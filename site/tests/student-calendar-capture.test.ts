@@ -125,10 +125,15 @@ test('a reviewed attachment export imports into the originating student’s day 
  const extraction=await f.post(a,f.file());
  assert.equal(extraction.status,200);
  const preview=await extraction.json() as CapturePreview;
+ const path='/api/student-workspace/calendar-import';
+ const other='BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:unselected-review\r\nDTSTAMP:20270117T110000Z\r\nDTSTART:20270118T120000Z\r\nSUMMARY:Unselected class\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+ const pending=await f.request(a,path,'POST',{operation:'review',file:'another.ics',ics:other,timeZone:'Europe/London'});
+ assert.equal(pending.status,200);
+ const {purgeStudentCalendarReviews}=await import('../lib/oron/student-calendar-import.ts');
+ await purgeStudentCalendarReviews(Date.now());
  const exported=await f.post(a,approve(preview));
  assert.equal(exported.status,200);
  const raw=await exported.text();
- const path='/api/student-workspace/calendar-import';
  const reviewed=await f.request(a,path,'POST',{operation:'review',file:'reviewed-seminar.ics',ics:raw,timeZone:'Europe/London'});
  assert.equal(reviewed.status,200);
  const confirmation=await reviewed.json() as {token:string;events:{index:number}[]};

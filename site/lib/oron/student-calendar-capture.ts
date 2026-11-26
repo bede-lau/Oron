@@ -11,7 +11,7 @@ export type CaptureFields={title:string;start:string;end:string;timeZone:string;
 export type CapturePreview={fields:CaptureFields|null;question:string|null;source:{name:string;fingerprint:string};expires:number;token:string;canCorrect:boolean};
 type Ticket=Omit<CapturePreview,'token'|'canCorrect'>&{revision:string;eventId:string;stamp:number;readable:boolean};
 const types=new Map([['image/jpeg','jpg'],['image/png','png'],['application/pdf','pdf'],['text/plain','txt'],['text/csv','csv']]);
-const currentKey=(g:StudentGrant)=>'student-calendar-review:'+g.scope;
+const currentKey=(g:StudentGrant)=>'student-calendar-capture-review:'+g.scope;
 const aad=(g:StudentGrant)=>JSON.stringify(['student-calendar-file',g.scope,g.generation]);
 const stale=()=>new HttpError(409,'This review expired or changed. Select the attachment again.');
 async function permitted(g:StudentGrant){
