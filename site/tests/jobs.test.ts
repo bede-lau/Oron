@@ -1260,9 +1260,8 @@ test('the private journal compares two local weeks using distinct rated days and
  await saveSettings('owner',{timeZone:'Pacific/Auckland'});
  const now=Date.parse('2026-03-01T13:00:00Z'); // Monday 02:00 in Auckland.
  const write=(date:string,mood:number|null)=>writeJournalEntry('owner',{date,mood,note:'synthetic fixture only'},null,now);
- await write('2026-03-02',1);
- await write('2026-03-02',1);
- await write('2026-03-02',1);
+ const sameDay=[await write('2026-03-02',1),await write('2026-03-02',1),await write('2026-03-02',1)];
+ await write('2026-03-02',null);
  await write('2026-03-01',5);
  await write('2026-02-24',4);
  await write('2026-02-23',2);
@@ -1280,7 +1279,16 @@ test('the private journal compares two local weeks using distinct rated days and
   ['2026-02-17','2026-02-23',3,['2026-02-17','2026-02-22','2026-02-23']],
  ]);
  assert.equal(comparison[1].evidence[0].entryId,third.id);
+ const currentDay=view.overview?.evidence.find(day=>day.date==='2026-03-02');
+ assert.ok(currentDay);
+ assert.deepEqual(new Set(currentDay.entryIds),new Set(sameDay.map(entry=>entry.id)));
+ assert.deepEqual(comparison[0].evidence.at(-1),currentDay);
+ assert.equal(view.overview?.ratingCount,5);
  assert.ok(!JSON.stringify(comparison).includes('synthetic fixture'));
+ const {removeJournalEntry}=await import('../lib/oron/wellbeing-journal.ts');
+ await removeJournalEntry('owner',sameDay[0]);
+ const reduced=await readJournal('owner',now);
+ assert.deepEqual(new Set(reduced.overview?.evidence.at(-1)?.entryIds),new Set(sameDay.slice(1).map(entry=>entry.id)));
  assert.equal((await readJournal('other',now)).overview,null);
  await saveJournalPreferences('owner',{enabled:true,overview:false});
  assert.equal((await readJournal('owner',now)).overview,null);
@@ -1301,7 +1309,7 @@ test('the private journal compares two local weeks using distinct rated days and
  const revoked=await readJournal('owner',now);
  assert.equal(revoked.overview,null);
  assert.equal(revoked.preferences.overview,false);
- assert.equal(revoked.entries.length,view.entries.length);
+ assert.equal(revoked.entries.length,reduced.entries.length);
 });
 
 test('journal mutations reject cross-origin input and respect revocation at the guarded write',async t=>{
