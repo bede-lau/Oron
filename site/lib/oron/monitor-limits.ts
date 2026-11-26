@@ -1,7 +1,7 @@
 import { db } from './store';
 
 /** Shared per-provider limit across owners; each reservation represents one bounded read. */
-export async function reserveMonitorRead(provider: 'apple' | 'gov' | 'scot' | 'wales' | 'github' | 'search' | 'publisher' | 'grocer' | 'mastodon' | 'bluesky', now = Date.now(), owner?: string): Promise<boolean> {
+export async function reserveMonitorRead(provider: 'apple' | 'gov' | 'scot' | 'wales' | 'github' | 'search' | 'publisher' | 'grocer' | 'mastodon' | 'bluesky' | 'tfl', now = Date.now(), owner?: string): Promise<boolean> {
   const minute = Math.floor(now / 60_000);
   const ownerDigest = owner ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner)))).slice(0, 12).map(byte => byte.toString(16).padStart(2, '0')).join('') : null;
   const ownerKey = ownerDigest ? `monitor-rate-owner:${provider}:${ownerDigest}` : null;
@@ -9,7 +9,7 @@ export async function reserveMonitorRead(provider: 'apple' | 'gov' | 'scot' | 'w
   // Apple documents approximately 20 requests/minute. Leave capacity for other callers.
   const limit = provider === 'apple' ? 15 : provider === 'search' ? 6 : 10;
   if (ownerKey) {
-    const ownerLimit = provider === 'search' ? 2 : provider === 'publisher' || provider === 'mastodon' || provider === 'bluesky' ? 4 : limit;
+    const ownerLimit = provider === 'search' ? 2 : provider === 'tfl' || provider === 'publisher' || provider === 'mastodon' || provider === 'bluesky' ? 4 : limit;
     const ownerInitial = JSON.stringify({ minute, count: 1 });
     const ownerResult = await db().prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(keys.value,'$.minute')<>? THEN excluded.value ELSE json_set(keys.value,'$.count',json_extract(keys.value,'$.count')+1) END,updated_at=excluded.updated_at WHERE json_extract(keys.value,'$.minute')<>? OR COALESCE(json_extract(keys.value,'$.count'),0)<?")
       .bind(ownerKey, ownerInitial, now, minute, minute, ownerLimit).run();

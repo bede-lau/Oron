@@ -39,10 +39,11 @@ test('two Chromium students review independent public watches, pause, resume and
  t.mock.method(Date,'now',()=>now);
  await f.link('student-a',101);
  const {atomChannel,atomEntry,atomFeed,atomResponse}=await import('./youtube-atom-fixture.ts');
- let xml=atomFeed([]);
+ let xml=atomFeed([]),tubeSeverity=10;
  const priorFetch=globalThis.fetch;
  globalThis.fetch=async(target,init)=>{
   if(String(target)==='https://www.youtube.com/feeds/videos.xml?channel_id='+atomChannel)return atomResponse(xml);
+  if(String(target)==='https://api.tfl.gov.uk/Line/victoria/Status')return Response.json([{id:'victoria',name:'Victoria',modeName:'tube',lineStatuses:[{statusSeverity:tubeSeverity,statusSeverityDescription:tubeSeverity===10?'Good Service':'Minor Delays',validityPeriods:[]}]}],{headers:{date:new Date(now).toUTCString(),age:'0'}});
   if(String(target).startsWith('https://api.telegram.org/'))return priorFetch(target,init);
   if(String(target).endsWith('/robots.txt'))return new Response('User-agent: *\nAllow: /',{headers:{'Content-Type':'text/plain'}});
   return new Response(revision,{headers:{'Content-Type':'text/plain'}});
@@ -92,5 +93,16 @@ test('two Chromium students review independent public watches, pause, resume and
  await channel.getByText('Uploaded '+published.slice(0,16).replace('T',' ')+' UTC',{exact:false}).waitFor();
  await b.reload();assert.equal(await b.getByRole('article',{name:'https://www.youtube.com/channel/'+atomChannel}).count(),0);
  await channel.getByRole('button',{name:'Stop watch'}).click();await channel.getByText(/stopped ·/).waitFor();
+ await a.getByLabel('Watch source').selectOption('tfl-line');await a.getByLabel('Tube line',{exact:true}).selectOption('victoria');
+ await a.getByLabel('Check frequency').selectOption(String(5/60));await a.getByRole('button',{name:'Review Tube watch'}).click();
+ const tubeReview=a.getByRole('region',{name:'Review Tube watch'});await tubeReview.getByText('Victoria line status',{exact:true}).waitFor();
+ await tubeReview.getByText(/Every 5 minutes.*Workspace only/).waitFor();await tubeReview.getByRole('button',{name:'Confirm watch'}).click();
+ const tube=a.getByRole('article',{name:'https://api.tfl.gov.uk/Line/victoria/Status'});await tube.getByText('Awaiting first check').waitFor();
+ await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
+ const status=tube.getByRole('list',{name:'Last verified Tube line status'});await status.getByRole('link',{name:'Victoria line · Good Service'}).waitFor();
+ tubeSeverity=9;now+=300_000;await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
+ const delay=status.getByRole('link',{name:'Victoria line · Minor Delays'});await delay.waitFor();assert.equal(await delay.getAttribute('href'),'https://tfl.gov.uk/tube-dlr-overground/status/');
+ await tube.getByText(/Powered by TfL Open Data/).waitFor();await b.reload();assert.equal(await b.getByRole('article',{name:'https://api.tfl.gov.uk/Line/victoria/Status'}).count(),0);
+ await tube.getByRole('button',{name:'Stop watch'}).click();await tube.getByText(/stopped ·/).waitFor();
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.deepEqual(errors,[]);
 });

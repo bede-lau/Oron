@@ -3,14 +3,18 @@ import {observeSlcNews,readStudentSlcNews,slcCoverage,slcUrl,studentNewsLabel,ty
 import {readYouTubeAtom} from './youtube-atom';
 import {isYouTubeFeedId,youtubeChannelUrl,youtubeFeedFromUrl,type YouTubeFeedId} from './youtube-uploads';
 
-export type StudentFeedSource='slc-news'|'youtube-uploads';
+import {observeStudentTube,type TubeObservation} from './student-tube-status';
+import {exactTubeLine,tubeApiUrl} from './tube-lines';
+
+export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line';
 type Upload={kind:'Uploaded';id:string;url:string;title:string;published:number};
-export type StudentFeedChange=StudentNewsChange|Upload;
+export type StudentFeedChange=StudentNewsChange|Upload|TubeObservation;
 export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'slc-news':slcCoverage,
+ 'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
  if(typeof input!=='string'||input.length>200)return null;
@@ -20,17 +24,20 @@ export function studentChannelId(input:unknown):YouTubeFeedId|null {
  return youtubeFeedFromUrl(value);
 }
 export function studentFeedUrl(source:unknown,input:unknown):string|null {
+ if(source==='tfl-line'){const line=exactTubeLine(input);return line?tubeApiUrl(line):null;}
  if(source==='slc-news')return input===undefined||input===slcUrl?slcUrl:null;
  if(source!=='youtube-uploads')return null;
  const id=studentChannelId(input);return id?youtubeChannelUrl(id):null;
 }
 export function studentFeedLabel(item:StudentFeedChange) {
+ if(item.kind==='Observed')return item.title+' · Observed '+new Date(item.observed).toISOString().slice(0,16).replace('T',' ')+' UTC';
  if(item.kind!=='Uploaded')return studentNewsLabel(item);
  // Keep creator-supplied URLs and Telegram mentions out of notification text.
  const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?'YouTube video':item.title;
  return 'Uploaded '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
 }
-export async function observeStudentFeed(scope:string,source:StudentFeedSource,url:string,raw:string|null,now:number):Promise<{baseline:string;changes:StudentFeedChange[]}>{
+export async function observeStudentFeed(scope:string,source:StudentFeedSource,url:string,raw:string|null,now:number):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[]}>{
+ if(source==='tfl-line')return observeStudentTube(scope,url,raw,now);
  if(source==='slc-news')return observeSlcNews(raw,await readStudentSlcNews(scope,now),now);
  const id=studentChannelId(url);
  if(!id||youtubeChannelUrl(id)!==url)throw new Error('Invalid YouTube channel.');

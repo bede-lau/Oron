@@ -38,6 +38,73 @@ async function setup(t:TestContext){
  };
  return {...f,api,allow,list,review,save,tick,signed,reads,advance:(ms=3600_000)=>{now+=ms;},page:(value:string)=>{page=value;},response:(cb?:typeof response)=>{response=cb;}};
 }
+test('two students select independent Tube lines and only status transitions reach each permitted recipient',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'10:00','12:00','Europe/London');
+ const open=(actor:string,line:string,hours=5/60)=>f.api<StudentWatchReview>(actor,{operation:'review',source:'tfl-line',url:line,hours,telegram:true});
+ for(const bad of ['Oxford Circus','Victoria or Central','https://api.tfl.gov.uk/Line/victoria/Arrivals','victoria?branch=private'])assert.equal((await open(a,bad)).status,400);
+ assert.equal((await open(a,'Victoria',0.1)).status,400);
+ const review=await open(a,'Victoria');assert.equal(review.status,200);assert.match(review.data.coverage,/Powered by TfL Open Data/);
+ assert.equal(review.data.url,'https://api.tfl.gov.uk/Line/victoria/Status');
+ assert.equal((await f.save(b,review.data.token)).status,409);await f.save(a,review.data.token);
+ const propose=async(id:number)=>{await f.hook(f.update(202,'Watch TfL Central line status every 15 minutes and alert me here',id));return /confirm watch ([a-f0-9]{8})/.exec(f.sends.at(-1)!.text)![1];};
+ const no=await propose(49101);await f.hook(f.update(202,'cancel watch '+no,49102));assert.deepEqual(await f.list(b),[]);
+ const yes=await propose(49103);await f.hook(f.update(202,'confirm watch '+yes,49104));
+ const before=f.sends.length,base=globalThis.fetch;
+ let victoria=[[10,'Good Service']],central=[[10,'Good Service']],fail=false,stale=false,wrong=false;let revision=0;
+ const reads:string[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));if(url.hostname!=='api.tfl.gov.uk')return base(input,init);
+  reads.push(url.href);assert.equal(url.search,'');assert.match(url.pathname,/^\/Line\/(victoria|central)\/Status$/);
+  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'error');assert.deepEqual([...new Headers(init?.headers).keys()].sort(),['accept','user-agent']);
+  const line=url.pathname.split('/')[2];
+  if(fail&&line==='victoria')return new Response(null,{status:503});
+  const statuses=(line==='victoria'?victoria:central).map(([code,text])=>({statusSeverity:code,statusSeverityDescription:text,validityPeriods:[],reason:'Changed message '+revision,timeToStation:60-revision}));
+  const future={statusSeverity:4,statusSeverityDescription:'Planned Closure',validityPeriods:[{fromDate:'2027-01-01T00:00:00Z',toDate:'2027-01-02T00:00:00Z',isNow:true}]};
+  const id=wrong&&line==='victoria'?'bakerloo':line;
+  return Response.json([{id,name:line==='central'?'Central':'Victoria',modeName:'tube',lineStatuses:[...statuses,future]}],{headers:{date:new Date(Date.now()).toUTCString(),age:stale&&line==='victoria'?'720':'0'}});
+ };
+ await f.signed();assert.equal(f.sends.length,before);
+ assert.equal((await f.list(a))[0].news?.[0].title,'Victoria line · Good Service');assert.equal((await f.list(b))[0].news?.[0].title,'Central line · Good Service');
+ for(const mode of ['fail','stale','wrong']){
+  f.advance(5*60_000);fail=mode==='fail';stale=mode==='stale';wrong=mode==='wrong';await f.signed();
+  assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal((await f.list(a))[0].news?.[0].title,'Victoria line · Good Service');
+ }
+ fail=false;stale=false;wrong=false;victoria=[[9,'Minor Delays']];central=[[6,'Severe Delays']];
+ f.advance(15*60_000);await f.signed();const held=(await f.list(a))[0];assert.equal(held.pending?.count,1);assert.equal(held.pending?.zone,'Europe/London');
+ assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/Central line · Good Service → Severe Delays/);
+ assert.equal((await f.api(b,{operation:'stop',id:held.id,version:held.version})).status,409);
+ revision++;f.advance(5*60_000);await f.signed();assert.equal((await f.list(a))[0].pending?.count,1);
+ victoria=[[6,'Severe Delays'],[3,'Part Suspended']];f.advance(5*60_000);await f.signed();assert.equal((await f.list(a))[0].pending?.count,2);
+ victoria.reverse();revision++;f.advance(5*60_000);await f.signed();assert.equal((await f.list(a))[0].pending?.count,2);
+ await quiet(f,'00:00','06:00','Europe/London');await f.signed();assert.equal(f.sends.length,before+2);
+ assert.equal(f.sends.at(-1)!.chatId,'101');assert.match(f.sends.at(-1)!.text,/Victoria line · Minor Delays → Part Suspended, Severe Delays/);
+ assert.match(f.sends.at(-1)!.text,/Powered by TfL Open Data/);assert.doesNotMatch(f.sends.at(-1)!.text,/Central|Changed message|arrival/);
+ victoria=[[10,'Good Service']];f.advance(5*60_000);await f.signed();assert.match(f.sends.at(-1)!.text,/Part Suspended, Severe Delays → Good Service/);
+ const r=(await f.list(a))[0];assert.equal((await f.api(a,{operation:'stop',id:r.id,version:r.version})).status,200);
+ const previous=f.sends.length;f.advance(15*60_000);await f.signed();assert.equal(f.sends.length,previous);assert.ok(reads.every(url=>url.endsWith('/Status')));
+});
+
+test('TfL active intervals follow the clock, distinguish scheduled closure, and reject conflicting or obsolete snapshots',async()=>{
+ const {readTubeStatus}=await import('../lib/oron/student-tube-status.ts');
+ const now=Date.parse('2026-11-26T05:00:00Z');
+ const status={statusSeverity:20,statusSeverityDescription:'Service Closed',validityPeriods:[{fromDate:'2026-11-26T00:25:40Z',toDate:'2026-11-26T07:21:04Z',isNow:false}]};
+ const read=(rows:unknown[],age='30',date=new Date(now).toUTCString())=>readTubeStatus('waterloo-city',now,async()=>Response.json([{id:'waterloo-city',name:'Waterloo & City',modeName:'tube',lineStatuses:rows}],{headers:{date,age}}));
+ const cachedForecast={...status,validityPeriods:[{fromDate:'2026-11-26T04:59:50Z',toDate:'2026-11-26T05:30:00Z'}]};
+ await assert.rejects(read([cachedForecast],'30'));assert.deepEqual((await read([cachedForecast],'0')).codes,[20]);
+ const verified=await read([status,status]);assert.deepEqual(verified.codes,[20]);assert.equal(verified.observed,now-30_000);
+ for(const rows of [[],[{...status,lineId:'victoria'}],[{...status,statusSeverity:1}],[{...status,validityPeriods:[{fromDate:'bad',toDate:'bad'}]}],[status,{statusSeverity:10,statusSeverityDescription:'Good Service',validityPeriods:[]}]])await assert.rejects(read(rows));
+ await assert.rejects(read([status],'301'));await assert.rejects(read([status],'0','Thu, 26 Nov 2026 00:00:00 GMT'));
+});
+
+test('actual current Tube line status matches TfL network listing',{skip:process.env.ORON_VERIFY_TFL_LINE!=='1'},async()=>{
+ const {readTubeStatus}=await import('../lib/oron/student-tube-status.ts');
+ const now=Date.now(),s=await readTubeStatus('waterloo-city',now);
+ const res=await fetch('https://api.tfl.gov.uk/Line/Mode/tube/Status',{headers:{Accept:'application/json','User-Agent':'Oron public status monitor'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(9000)});
+ assert.equal(res.status,200);const lines=await res.json() as {id:string;name:string;lineStatuses:{statusSeverity:number;statusSeverityDescription:string}[]}[];
+ const line=lines.find(x=>x.id==='waterloo-city');assert.ok(line);assert.ok(s.codes.every(c=>line.lineStatuses.some(x=>x.statusSeverity===c)));
+ console.log('Verified official no-key TfL state',line.name,s.codes.map(c=>line.lineStatuses.find(x=>x.statusSeverity===c)!.statusSeverityDescription).join(', '),new Date(s.observed).toISOString());
+});
+
 test('two signed student accounts use exact YouTube channel reviews, isolated quiet queues and original upload dates',async t=>{
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'11:00','18:00','Europe/Paris');
  const {atomChannel,otherAtomChannel,atomEntry,atomFeed,atomResponse}=await import('./youtube-atom-fixture.ts');
