@@ -224,3 +224,41 @@ test('read-only paired browser: asks for a reading, matches it exactly on check,
  assert.equal(h.interpreted.length,1,'check and yes need no model call');assert.deepEqual([...new Set(origins)],['https://blueheron.example']);
  assert.equal(h.sent.some(message=>/^Booked|has a table, not booked yet|Reply yes/.test(message.text)),false);assert.equal(h.count('book'),0);
 });
+
+test('Google handoff preserves private details, guides contact refresh, and verifies a receipt on check',async()=>{
+ const h=harness();
+ let checks=0;
+ h.deps.checkGoogleReceipt=async(owner,request)=>{
+  assert.equal(owner,'owner');assert.equal(request.partySize,4);
+  assert.equal(request.date,'2026-12-04');assert.equal(request.time,'19:30');
+  return ++checks===1?'missing':'found';
+ };
+ await h.start(ASK+' through Google with my phone 07000123456');
+ const handoff=h.last();
+ assert.match(handoff.text,/Edit contact info.*Update info before Book/);
+ const url=new URL(handoff.text.split('\n').at(-1)!);
+ assert.equal(url.origin,'https://www.google.com');
+ assert.equal(url.searchParams.get('query'),'Blue Heron Sheffield restaurant');
+ assert.equal(url.searchParams.size,2);
+ assert.doesNotMatch(handoff.text,/07000123456/);
+ assert.deepEqual(h.queries,[]);assert.deepEqual(h.calls,[]);
+ await h.reply('yes',handoff.id);
+ assert.match(h.last().text,/Finish with Book in Google/);
+ await h.reply('check',handoff.id);
+ assert.match(h.last().text,/couldn’t find a matching confirmation/);
+ await h.reply('check',handoff.id);
+ assert.match(h.last().text,/Google emailed a confirmation for Blue Heron on Friday, 4 December 2026 at 19:30 for 4 guests/);
+ await h.reply('no',handoff.id);
+ await h.reply('check',handoff.id);
+ assert.match(h.last().text,/older version/);
+ assert.equal(checks,2);assert.equal(h.count('book'),0);
+});
+
+test('Google handoff asks before using an area inferred from private context',async()=>{
+ const h=harness();
+ await h.start('Book a table at Blue Heron for four on 4 December at 19:30 through Google');
+ assert.equal(h.last().text,'Search the web for “Sheffield”?');
+ await h.reply('yes');
+ assert.match(h.last().text,/www.google.com\/maps\/search/);
+ assert.deepEqual(h.queries,[]);
+});

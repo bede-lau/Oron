@@ -311,7 +311,7 @@ async function telegramDiningDeps(token:string,owner:string,first?:{text:string;
    const {browserForms}=await import('./browser-forms'),forms=browserForms(db(),{siteOrigin:runtime().SITE_ORIGIN?.trim()||'https://oron.invalid'});
    if(!await forms.hasPairedDevice(owner))return null;
    return dining.readOnlyDiningBrowser(async(origin,accept)=>(await forms.availabilityReadings(owner,origin)).find(reading=>!accept||accept(reading))??null,request.area,Date.now,request.venue);
-  },guestName:async()=>''};
+  },guestName:async()=>'',checkGoogleReceipt:async(account:string,request:import('./dining').DiningRequest)=>(await import('./google-dining')).checkGoogleDiningReceipt(account,request)};
 }
 async function reviewPendingAction(owner:string,token:string,chatId:string,userId:string,text:string){
  const requested=reviewCommand.exec(text.trim())?.[1];
