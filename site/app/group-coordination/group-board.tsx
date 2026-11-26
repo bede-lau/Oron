@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import SharedTasks from './shared-tasks';
+import type {GroupTaskOperation} from '@/lib/oron/group-tasks';
 import type { GroupView } from "@/lib/oron/group-coordination";
 
 const api = "/api/group-coordination";
@@ -14,8 +16,7 @@ type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availabil
   | { operation: "share-availability"; start: number; end: number }
   | { operation: "propose-plan"; title: string; start: number; end: number }
   | { operation: "accept-plan" | "withdraw-plan" | "withdraw-plan-vote" | "export-plan"; planId: string }
-  | { operation: "add-task"; title: string }
-  | { operation: "complete-task"; taskId: string }
+  | GroupTaskOperation
   | { operation: "invite" | "revoke"; participant: string };
 const deliveryText={queued:'Telegram queued',deferred:'Waiting for your delivery hours',sent:'Delivered to your linked Telegram',failed:'Telegram delivery failed',uncertain:'Telegram delivery unconfirmed',cancelled:'Telegram delivery cancelled'};
 const noticeText={
@@ -159,11 +160,11 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   function change(input: Operation) {
     return view ? run({ ...input, revision: view.revision }) : Promise.resolve(false);
   }
-  async function submit(event: FormEvent<HTMLFormElement>, kind: "task" | "invite") {
+  async function inviteMember(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const value = String(new FormData(form).get("value") ?? "");
-    const input: Operation = kind === "task" ? { operation: "add-task", title: value } : { operation: "invite", participant: value };
+    const input: Operation = { operation: "invite", participant: value };
     if (await change(input)) form.reset();
   }
 
@@ -272,22 +273,11 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
           </div>
         </form> : <p className="text-sm">Share an overlapping time to propose a plan.</p>}
       </section>
-      <section className="space-y-3" aria-label="Shared tasks">
-        <h2 className="text-lg font-semibold">Shared tasks</h2>
-        {!view.tasks.length ? <p>No shared tasks yet.</p> : <ul className="divide-y divide-border">
-          {view.tasks.map(task => <li key={task.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-            <div className="min-w-0 flex-1"><p className="break-words font-medium">{task.title}</p><p className="text-sm text-muted-foreground">{task.status === "done" ? "Done" : task.assignee === actor ? "Assigned to you" : task.assignee ? "Assigned to a member" : "Unassigned"}</p></div>
-            {task.status === "open" && (view.access === "owner" || task.assignee === actor) && <Button type="button" variant="outline" disabled={busy} aria-label={`Mark ${task.title} done`} onClick={() => void change({operation:"complete-task",taskId:task.id})}>Mark done</Button>}
-          </li>)}
-        </ul>}
-        <form className="space-y-2" onSubmit={event => void submit(event,"task")}>
-          <label className="block text-sm font-medium" htmlFor="group-task">Task to share</label>
-          <div className="flex flex-wrap items-center gap-2"><input className={inputClass} id="group-task" name="value" required maxLength={180} /><Button type="submit" disabled={busy}>Add task</Button></div>
-        </form>
-      </section>
+      <SharedTasks tasks={view.tasks} joined={view.members.filter(member=>member.state==='joined').map(member=>member.actor)}
+        actor={actor} owner={view.access==='owner'} busy={busy} change={change}/>
       {view.access === "owner" ? <section className="space-y-3" aria-label="Group access">
         <h2 className="text-lg font-semibold">Group access</h2>
-        <form className="space-y-2" onSubmit={event => void submit(event,"invite")}>
+        <form className="space-y-2" onSubmit={event => void inviteMember(event)}>
           <label className="block text-sm font-medium" htmlFor="group-participant">Participant account ID</label>
           <div className="flex flex-wrap items-center gap-2"><input className={inputClass} id="group-participant" name="value" required maxLength={160} /><Button type="submit" disabled={busy}>Create invitation</Button></div>
         </form>

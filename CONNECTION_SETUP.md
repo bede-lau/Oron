@@ -208,6 +208,10 @@ The student reviews the source filename, fingerprint, event title, location and 
 
 **Approve and download .ics** produces one event for manual import. Timed events export UTC timestamps. All-day events use dates with an exclusive end. A repeated download of the same review has the same event UID. The student chooses the calendar and completes import in their calendar app. [iCalendar standard](https://www.rfc-editor.org/rfc/rfc5545) · [Independent test parser](https://github.com/mozilla-comm/ical.js)
 
+### Shared group tasks
+
+Under **Shared tasks**, choose **I’ll own this task** or invite another joined member as the proposed owner. That member can accept or decline on the board. Once accepted, only the member who took the task can mark it done. The proposer can withdraw an unanswered invitation. A declined or released task can be offered again. Leaving or losing membership clears open ownership and outstanding invitations involving that member. New membership requires fresh acceptance. Each board supports up to 40 tasks. Task changes stay on the shared board and do not generate plan notices or Telegram messages.
+
 ### Private Telegram alerts for group plans
 
 Set `STUDENT_GROUP_TELEGRAM_PARTICIPANTS` to a JSON array of exact student account IDs already enrolled in the student workspace, study goals and private Telegram. The group preview and signed scheduler must be enabled. Opening or joining a group leaves Telegram alerts off. A joined member can turn on **Show plan updates on this board**, review the displayed suffix of their linked private chat and select **Alert my linked private Telegram**. Each board and each member has a separate choice.

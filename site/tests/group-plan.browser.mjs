@@ -79,6 +79,26 @@ test('students use independent Chromium sessions to propose, agree, download a p
   await notices(sam).getByText('No new plan notices.').waitFor();
   await sam.getByLabel('Alert my linked private Telegram').click();
   await sam.waitForFunction(()=>document.querySelector('input[aria-describedby="group-telegram-detail"]').checked);
+  const tasks=page=>page.getByRole('region',{name:'Shared tasks'});
+  const title='Prepare the practice equations';
+  const row=page=>tasks(page).getByRole('listitem',{name:title,exact:true});
+  await tasks(sam).getByLabel('Task to share').fill(title);
+  await tasks(sam).getByLabel('Task owner').selectOption('mira');
+  await tasks(sam).getByRole('button',{name:'Add task'}).click();
+  await row(sam).getByText('Awaiting an answer from mira').waitFor();
+  assert.equal(await row(sam).getByRole('button',{name:'Mark '+title+' done'}).count(),0);
+  await refresh(mira);await row(mira).getByText('sam invited you to own this task.').waitFor();
+  await row(mira).getByRole('button',{name:'Decline task'}).click();await row(mira).getByText(/Invitation declined/).waitFor();
+  await refresh(sam);await row(sam).getByLabel('Proposed owner').selectOption('mira');
+  await row(sam).getByRole('button',{name:'Propose ownership'}).click();await row(sam).getByText('Awaiting an answer from mira').waitFor();
+  await refresh(mira);await row(mira).getByRole('button',{name:'Accept task'}).click();
+  await row(mira).getByText('Assigned to you').waitFor();
+  await refresh(sam);await row(sam).getByText('Assigned to mira').waitFor();
+  assert.equal(await row(sam).getByRole('button',{name:'Mark '+title+' done'}).count(),0);
+  await row(mira).getByRole('button',{name:'Mark '+title+' done'}).click();await row(mira).getByText('Completed by you').waitFor();
+  await refresh(sam);await row(sam).getByText('Completed by mira').waitFor();
+  await notices(sam).getByText('No new plan notices.').waitFor();await notices(mira).getByText('No new plan notices.').waitFor();
+  assert.deepEqual(f.sends,[]);
   const day = new Date(Date.now()+2*86_400_000).toISOString().slice(0,10);
   const share = async page => {
     await page.getByLabel('Start (UTC)', {exact:true}).fill(day+'T16:00');
