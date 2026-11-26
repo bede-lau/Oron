@@ -50,6 +50,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
   await segment('student-memory-review-expiry',async()=>(await import('./student-memory')).purgeStudentMemoryReviews(Date.now()),null);
   await segment('student-google-review-expiry',async()=>(await import('./student-google-calendar')).purgeStudentGoogleReviews(Date.now()),null);
   await segment('student-calendar-review-expiry',async()=>(await import('./student-calendar-import')).purgeStudentCalendarReviews(Date.now()),null);
+  await segment('student-voice-expiry',async()=>(await import('./student-voice-reminder')).purgeStudentVoiceState(Date.now()),null);
   await segment('student-goal-chat-expiry',async()=>(await import('./student-goal-chat')).purgeExpiredStudentGoalChats(Date.now()),null);
  }
  async function proactiveEmail(){result.proactiveEmail=await segment('proactive-email',async()=>(await import('./proactive-email')).checkProactiveEmail(owner),{status:'error',lastError:'Email checking could not start; the next scheduler tick will retry.'});}

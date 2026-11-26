@@ -184,7 +184,7 @@ export function conversationStore(database: D1Database) {
     const now = Date.now();
     const userId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
-    const preview = details.privateCalculation===true ? "Private budget calculation" : typeof reply === "object" && reply && "summary" in reply ? String(reply.summary).slice(0, 160) : "";
+    const preview = details.privateRide===true ? "Private ride handoff" : details.privateCalculation===true ? "Private budget calculation" : typeof reply === "object" && reply && "summary" in reply ? String(reply.summary).slice(0, 160) : "";
     const sourceRevisions = JSON.stringify(details.sourceRevisions || []);
     const memoryIds = JSON.stringify(details.memoryIds || []), wikiIds = JSON.stringify(details.wikiIds || []);
     const memoryRevisions=JSON.stringify(details.memoryRevisions||[]),autoMemoryGuards=JSON.stringify(details.autoMemoryGuards||[]);
@@ -241,8 +241,8 @@ export function conversationStore(database: D1Database) {
       ...claim,
       database.prepare(`UPDATE records SET data=json_set(data,'$.title',CASE WHEN json_extract(data,'$.title')='New chat' THEN ? ELSE json_extract(data,'$.title') END,
         '$.preview',?,'$.messageCount',COALESCE(json_extract(data,'$.messageCount'),0)+2),updated_at=MAX(updated_at+2,?) WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
-        .bind(details.privateCalculation===true?"Budget check":conversationTitle(prompt)==='New chat'&&attachments[0]?conversationTitle(attachments[0].name):conversationTitle(prompt), preview, now + 1, owner, id,...provenanceBindings,...claimBindings),
-      insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id,...(details.privateCalculation===true?{privateCalculation:true}:{}), generatedPrompt:details.generatedPrompt===true,memoryPendingDelivery:details.deferMemoryJob===true }, 1),
+        .bind(details.privateRide===true?"Ride handoff":details.privateCalculation===true?"Budget check":conversationTitle(prompt)==='New chat'&&attachments[0]?conversationTitle(attachments[0].name):conversationTitle(prompt), preview, now + 1, owner, id,...provenanceBindings,...claimBindings),
+      insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id,...(details.privateCalculation===true?{privateCalculation:true}:{}),...(details.privateRide===true?{privateRide:true}:{}), generatedPrompt:details.generatedPrompt===true,memoryPendingDelivery:details.deferMemoryJob===true }, 1),
       insert(assistantId, { ...safeDetails, sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0, role: "assistant", content: reply, conversationId: id }, 0),
       // The turn receipt commits in the same transaction as the message pair, so
       // a saved answer and its terminal request status can never diverge.

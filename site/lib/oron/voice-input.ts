@@ -34,7 +34,7 @@ export function openaiTranscriptionAdapter():TranscriptionAdapter{
   const type=mediaType(mimeType), extension=voiceExtensions.get(type);
   if(!extension)throw new HttpError(400,'Unsupported voice format.');
   const form=new FormData();form.append('model',runtime().OPENAI_TRANSCRIBE_MODEL||'gpt-4o-mini-transcribe');form.append('response_format','json');form.append('file',new Blob([audio as BlobPart],{type}),'voice.'+extension);
-  const response=await fetch('https://api.openai.com/v1/audio/transcriptions',{method:'POST',headers:{Authorization:`Bearer ${key}`},body:form,signal});
+  const response=await fetch('https://api.openai.com/v1/audio/transcriptions',{method:'POST',headers:{Authorization:`Bearer ${key}`},body:form,signal,redirect:'error'});
   if(!response.ok)throw new HttpError(502,'The voice note could not be transcribed.');
   const body=await response.json() as Data;
   return {text:typeof body.text==='string'?body.text:'',confidence:null};

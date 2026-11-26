@@ -85,12 +85,25 @@ export async function studentBotTransport(owner:string){
  return {botId,tag,url,storedToken:typeof cfg.telegramToken==='string'?cfg.telegramToken:null,
   getIdentity:()=>call(token,'getMe') as Promise<Data>,
   getWebhook:()=>call(token,'getWebhookInfo') as Promise<Data>,
+  async downloadVoice(id:string,unique:string,declaredSize:number|null,limit:number,stillCurrent:()=>Promise<boolean>){
+   if(!await stillCurrent())throw new HttpError(409,'The voice review changed.');
+   const file=await call(token,'getFile',{file_id:id}) as Data;
+   const size=file?.file_size??declaredSize;
+   if(file?.file_id!==id||file?.file_unique_id!==unique||size!==null&&(!Number.isSafeInteger(size)||size<=0||size>limit)||
+      declaredSize!==null&&size!==declaredSize||typeof file.file_path!=='string'||!/^([\w-]+\/)+[\w.-]+$/.test(file.file_path)||!await stillCurrent())throw new HttpError(400,'Telegram could not verify this voice note.');
+   const audio=await downloadTelegramFile(token,file.file_path,limit);
+   if(size!==null&&audio.length!==size)throw new HttpError(400,'Telegram returned an incomplete voice note.');
+   return audio;
+  },
   send:(chatId:string,text:string)=>call(token,'sendMessage',{chat_id:chatId,text},true) as Promise<Data>};
 }
 /** Bounded image download. Neither the token nor the media URL leaves this module. */
 export async function telegramFile(owner:string,path:string,limit:number){
+ return downloadTelegramFile(await resolveToken(owner),path,limit);
+}
+async function downloadTelegramFile(token:string,path:string,limit:number){
  if(!/^[A-Za-z0-9_/.-]+$/.test(path)||path.includes('..'))throw new HttpError(400,'Invalid Telegram image path.');
- let response:Response;try{response=await fetch(`https://api.telegram.org/file/bot${await resolveToken(owner)}/${path}`,{redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{throw new HttpError(502,'The Telegram image could not be downloaded.');}
+ let response:Response;try{response=await fetch(`https://api.telegram.org/file/bot${token}/${path}`,{redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{throw new HttpError(502,'The Telegram image could not be downloaded.');}
  if(!response.ok||!response.body||Number(response.headers.get('content-length'))>limit)throw new HttpError(502,'The Telegram image could not be read.');
  const reader=response.body.getReader(),chunks:Uint8Array[]=[];let length=0;
  try{for(;;){const {value,done}=await reader.read();if(done)break;length+=value.byteLength;if(length>limit)throw new HttpError(413,'Use an image under 4 MB.');chunks.push(value);}}catch(error){await reader.cancel().catch(()=>undefined);throw error;}

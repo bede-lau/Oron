@@ -1,4 +1,5 @@
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
+import {readStudentSlcNews,observeSlcNews,slcCoverage,slcUrl,studentNewsLabel,type StudentNewsChange} from './student-loans-news';
 import {HttpError} from './auth';
 import {publicWatchUrl} from './public-page-watch';
 import {readStudentPublicPage} from './public-watch-store';
@@ -8,13 +9,17 @@ import {sendStudentCheckin,studentDeliveryBinding,studentDeliveryGuard,type Stud
 
 const KIND='student-public-page-watch';
 export const studentWatchCoverage='Visible text at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com. Public HTTPS links without query parameters only.';
-type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null};
-type Settings={url:string;hours:number;channel:string|null};
+type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string};
+type Settings={url:string;hours:number;channel:string|null;source?:'slc-news'};
 type Proposal=Settings&{id:string;generation:string|null;expires:number;via:string|null};
 type Gate={sql:string;bindings:(string|null)[]};
 export type StudentWatchReview=Settings&{token:string;coverage:string;chatSuffix:string|null};
-export type StudentWatchView={id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:PendingChange|null;alertAt:number|null;alertZone:string|null};
+export type StudentWatchView={source?:'slc-news';news?:StudentNewsChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
 const aad=(g:StudentGrant)=>g.scope+':public-watch';
+const newsContext=(g:StudentGrant,id:string)=>aad(g)+id+':articles';
+async function newsOf(g:StudentGrant,id:string,sealed?:string):Promise<StudentNewsChange[]>{
+ return sealed?JSON.parse(await unseal(sealed,newsContext(g,id))):[];
+}
 const supportError=()=>new HttpError(400,studentWatchCoverage);
 const changed=()=>new HttpError(409,'Your watch, access or Telegram connection changed. Refresh and review it again.');
 async function access(g:StudentGrant){
@@ -26,15 +31,16 @@ function gate(g:StudentGrant,channel?:StudentDeliveryBinding):Gate{
 }
 async function configOf(g:StudentGrant,row:RecordItem):Promise<Settings>{
  const cfg:Settings=JSON.parse(await unseal(String(row.config),aad(g)+row.id));
- if(publicWatchUrl(cfg.url)!==cfg.url || ![1,6,24].includes(cfg.hours) || !(cfg.channel===null||typeof cfg.channel==='string'))throw changed();
+ if((cfg.source!==undefined && (cfg.source!=='slc-news'||cfg.url!==slcUrl)) || publicWatchUrl(cfg.url)!==cfg.url || ![1,6,24].includes(cfg.hours) || !(cfg.channel===null||typeof cfg.channel==='string'))throw changed();
  return cfg;
 }
 async function view(g:StudentGrant,row:RecordItem):Promise<StudentWatchView>{
  const active=row.generation===g.generation;
+ const pending=row.pending?{...row.pending}:null;if(pending)delete pending.news;
  const base={id:row.id,version:row.version,status:active?row.status:'revoked',outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert,nextAt:active?row.nextAt:null,
-  pending:active?row.pending??null:null,alertAt:row.alertAt??null,alertZone:row.alertZone??null};
+  pending:active?pending:null,alertAt:row.alertAt??null,alertZone:row.alertZone??null};
  try{
-  const cfg=await configOf(g,row);return {...base,url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel};
+  const cfg=await configOf(g,row);return {...base,url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news:active?await newsOf(g,row.id,row.news):[]}: {})};
  }catch{return {...base,url:'',hours:0,telegram:false,status:'unavailable',outcome:'Saved page settings could not be read.',pending:null,nextAt:null};}
 }
 export async function studentWatches(g:StudentGrant){
@@ -43,13 +49,14 @@ export async function studentWatches(g:StudentGrant){
 }
 export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentDeliveryBinding,now=Date.now()):Promise<StudentWatchReview>{
  await access(g);
- let url:string;try{url=publicWatchUrl(input.url);}catch{throw supportError();}
+ if(input.source!==undefined && (input.source!=='slc-news' || (input.url!==undefined && input.url!==slcUrl)))throw supportError();
+ let url:string;try{url=input.source==='slc-news'?slcUrl:publicWatchUrl(input.url);}catch{throw supportError();}
  if(![1,6,24].includes(input.hours)||typeof input.telegram!=='boolean')throw new HttpError(400,'Choose every 1, 6 or 24 hours and a notification destination.');
  const channel=input.telegram?await studentDeliveryBinding(g):null;
  if(input.telegram&&!channel)throw new HttpError(409,'Connect your private Telegram first, or choose workspace updates.');
- const cfg={url,hours:Number(input.hours),channel:channel?.version??null};
+ const cfg:Settings={url,hours:Number(input.hours),channel:channel?.version??null,...(input.source==='slc-news'?{source:'slc-news'}:{})};
  const proposal:Proposal={...cfg,id:crypto.randomUUID(),generation:g.generation,via:via?.version??null,expires:now+600_000};
- return {...cfg,coverage:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
+ return {...cfg,coverage:cfg.source?slcCoverage:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
 }
 export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:StudentDeliveryBinding,now=Date.now(),reviewFence?:Gate){
  await access(g);let p:Proposal;
@@ -61,9 +68,9 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  if(p.channel&&channel?.version!==p.channel)throw changed();
  const permission=gate(g,via??channel??undefined);
  if(reviewFence){permission.sql+=reviewFence.sql;permission.bindings.push(...reviewFence.bindings);}
- const cfg:Settings={url:p.url,hours:p.hours,channel:p.channel};
+ const cfg:Settings={url:p.url,hours:p.hours,channel:p.channel,...(p.source?{source:p.source}:{})};
  const config=await seal(JSON.stringify(cfg),aad(g)+p.id);
- const sourceHash=await digest(JSON.stringify([g.scope,p.url]));
+ const sourceHash=await digest(JSON.stringify(p.source?[g.scope,p.url,p.source]:[g.scope,p.url]));
  const data={config,sourceHash,version:crypto.randomUUID(),generation:g.generation,status:'active',nextAt:now,baseline:null,outcome:'Awaiting first check',checkedAt:null,changedAt:null,alert:'None'};
  await db().prepare(`INSERT OR IGNORE INTO records(id,owner,kind,data,created_at,updated_at)
   SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.status')<>'stopped' AND json_extract(data,'$.generation') IS ?)<8 AND (SELECT count(*) FROM records WHERE owner=? AND kind=?)<50
@@ -72,9 +79,9 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  const row=await get(g.scope,KIND,p.id);if(!row)throw new HttpError(409,'Review your saved watches: this page may already be open, access changed, or the eight-open / 50-saved limit was reached.');
  return view(g,row);
 }
-type RowState={pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
+type RowState={news?:string;pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
 function dataOf(row:RecordItem):RowState{
- return {pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
+ return {...(row.news?{news:row.news}:{}),pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
 }
 async function edit(g:StudentGrant,row:RecordItem,next:RowState,now:number,channel?:StudentDeliveryBinding,extra?:Gate){
  const permission=gate(g,channel);
@@ -126,7 +133,9 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:nu
  let recheck=false,alert:string;
  try{
   const date=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:policy.timeZone}).format(pending.lastAt);
-  const text=(pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
+  const headlines=cfg.source?await newsOf(g,row.id,pending.news):[];
+  const text=cfg.source==='slc-news'?'Student Loans Company news · '+pending.count+' '+(pending.count===1?'change':'changes')+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentNewsLabel(item)+'\n'+item.url).join('\n'):
+   (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
   const sent=await sendStudentCheckin(g,channel,text,async()=>{
    const fence=gate(g,channel);
    recheck=studentQuietUntil(Date.now(),policy)!==null||!await db().prepare("SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.status')='active'"+fence.sql+policy.guard.sql)
@@ -151,18 +160,26 @@ async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickRepo
  const reading={...original,version:crypto.randomUUID(),nextAt:now+5*60_000,pending:original.pending?{...original.pending,releaseAt:Math.max(original.pending.releaseAt,now+5*60_000)}:null};
  if(!await edit(g,row,reading,now))return;
  const claimed={...row,...reading};
- let observed:string;
- try{observed=await digest((await readStudentPublicPage(g.scope,cfg.url)).content);}
+ let observed:string,news:StudentNewsChange[]|null=null;
+ try{
+  if(cfg.source==='slc-news'){
+   const context=aad(g)+row.id+':news-baseline';
+   const previous=original.baseline?await unseal(original.baseline,context):null;
+   const result=observeSlcNews(previous,await readStudentSlcNews(g.scope,now),now);
+   observed=await seal(result.baseline,context);news=result.changes;
+  }else observed=await digest((await readStudentPublicPage(g.scope,cfg.url)).content);
+ }
  catch{
   const failed={...reading,pending:original.pending,version:crypto.randomUUID(),outcome:'Source unavailable; previous baseline retained',checkedAt:now,nextAt:now+Math.min(cfg.hours*60,15)*60_000};
   if(await edit(g,claimed,failed,now))await dispatchPending(g,{...row,...failed},cfg,now,report);
   report.failed++;return;
  }
- const different=!!row.baseline&&row.baseline!==observed;
+ const different=news!==null?news.length>0:!!row.baseline&&row.baseline!==observed;
  const next={...reading,pending:original.pending,version:crypto.randomUUID(),baseline:observed,nextAt:now+cfg.hours*3_600_000,checkedAt:now,
-  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?'Visible text changed':'No change'};
+  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(news?'Verified news changed':'Visible text changed'):'No change',...(news?.length?{news:await seal(JSON.stringify(news),newsContext(g,row.id))}: {})};
  if(different&&cfg.channel){
-  next.pending={count:(reading.pending?.count??0)+1,firstAt:reading.pending?.firstAt??now,lastAt:now,releaseAt:now,zone:reading.pending?.zone??'Europe/London',policyVersion:reading.pending?.policyVersion??null};
+  const priorNews=news?await newsOf(g,row.id,reading.pending?.news):[];
+  next.pending={...(news?{news:await seal(JSON.stringify([...news,...priorNews].slice(0,3)),newsContext(g,row.id))}:{}),count:(reading.pending?.count??0)+(news?.length??1),firstAt:reading.pending?.firstAt??now,lastAt:now,releaseAt:now,zone:reading.pending?.zone??'Europe/London',policyVersion:reading.pending?.policyVersion??null};
   next.alert='Pending';
  }else if(different)next.alert='Workspace only';
  if(!await edit(g,claimed,next,now))return;
@@ -193,8 +210,8 @@ export async function tickStudentWatches(owner:string,now=Date.now()){
 export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBinding,updateId:number,text:string):Promise<string|null>{
  const message=text.trim();
  const decision=/^(confirm|cancel) watch ([a-z0-9]{8})[.!]?$/i.exec(message);
- const capture=/^(?:please )?(?:watch|monitor) (https?:\/\/\S+)(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
- if(!decision&&!capture&&!/^(?:please )?(?:watch|monitor) https?:\/\//i.test(message))return null;
+ const capture=/^(?:please )?(?:watch|monitor) (Student Loans Company news|https?:\/\/\S+)(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
+ if(!decision&&!capture&&!/^(?:please )?(?:watch|monitor) (?:Student Loans Company news|https?:\/\/)/i.test(message))return null;
  if(!studentWatchEnabled(g.actor))return 'Public page watches are not enabled in your student workspace.';
  if(!Number.isSafeInteger(updateId))return null;
  const key='student-public-watch-review:'+g.scope;
@@ -213,7 +230,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  }
  if(!capture)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
  let review:StudentWatchReview;
- try{review=await reviewStudentWatch(g,{url:capture[1],hours:Number(capture[2]||6),telegram:!!capture[3]},binding,at);}
+ try{review=await reviewStudentWatch(g,{...(/^Student Loans Company news$/i.test(capture[1])?{source:'slc-news'}:{url:capture[1]}),hours:Number(capture[2]||6),telegram:!!capture[3]},binding,at);}
  catch(e){if(e instanceof HttpError)return e.message;throw e;}
  const code=crypto.randomUUID().slice(0,8);
  const stored=JSON.stringify({code,token:review.token,binding:binding.version,expires:at+600_000,update:updateId});
@@ -221,5 +238,5 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE COALESCE(json_extract(keys.value,'$.update'),-1)<? OR json_extract(keys.value,'$.binding') IS NOT ?`)
   .bind(key,stored,at,...guard.bindings,updateId,binding.version).run();
  if(!res.meta.changes)return 'A newer watch review is waiting.';
- return 'Review '+review.url+' every '+review.hours+' hours for a change in visible text. '+studentWatchCoverage+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
+ return 'Review '+review.url+' every '+review.hours+(review.source?' hours. ':' hours for a change in visible text. ')+review.coverage+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
 }

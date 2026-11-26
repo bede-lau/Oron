@@ -123,7 +123,10 @@ export function selectRoute(text:string,web:boolean,escalate=false,multiStep=fal
  return planRoute(text,web,{multiStep,calculation,fast:env.OPENAI_MODEL_FAST,standard:env.OPENAI_MODEL_DEFAULT,reasoning:env.OPENAI_MODEL_REASONING,reasoningEnabled:env.OPENAI_REASONING_ENABLED==='true',maxCostUsd:env.OPENAI_MAX_OUTPUT_COST_USD?Number(env.OPENAI_MAX_OUTPUT_COST_USD):undefined,outputUsdPerMillion},escalate);
 }
 function shieldCalculation<T extends {privateCalculation?:boolean;content:unknown}>(turn:T):T{
- return turn.privateCalculation?{...turn,content:'[Private budget calculation]'}:turn;
+ if(!turn.privateCalculation)return turn;
+ const redacted={...turn,content:(turn as Data).privateRide?'[Private ride handoff]':'[Private budget calculation]'};
+ delete (redacted as Data).rideReview;
+ return redacted;
 }
 /** Greetings and thanks only, as the whole message. "ok", "yes" and anything with a request stay with the router. */
 export function simpleSocialReply(message:string):string|null{
@@ -245,6 +248,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // The upload is persisted with the extraction review first. Subsequent drafts can
  // then refer to the original message in the existing action lineage guard.
  const reviewTurn=priorTurns.at(-1);
+ if(!options.generatedPrompt && sourceIds===undefined && !attachments.length){
+  const {rideHandoffTurn}=await import('./ride-handoff');
+  const last=earlyThread?.messages.at(-1);
+  const pending=last?.role==='assistant' && last.id===reviewTurn?.id?(last as Data).rideReview:undefined;
+  const ride=rideHandoffTurn(message,pending);
+  if(ride)return saveDeterministicAnswer({reply:ride.reply,completion:{status:ride.reply.sources.length?'evidence_ready':'needs_input',checks:[],limitations:[]},
+   details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{})},reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
+ }
  const previousUploadReview=reviewTurn?.role==='assistant'?(reviewTurn as Data).attachmentEventReview as AttachmentEventReview|undefined:undefined;
  const newUploadEvent=attachments.length>0&&requestsAttachmentEvent(message);
  const newPageUrl=!attachments.length&&sourceIds===undefined&&!options.generatedPrompt?calendarPageRequest(message):null;

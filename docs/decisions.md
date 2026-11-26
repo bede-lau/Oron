@@ -2,6 +2,10 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Student voice and check-ins.** A student's explicit command authorizes one voice note for ten minutes. Media goes to OpenAI for transcription after that consent. The workspace keeps the reviewed reminder and bounded replay metadata. Keep names editable without changing the date or time. Recurring goal revisions require a fresh preview. A skip preserves the cadence and leaves completion unchanged.
+
+**Student Loans Company and rides.** Verify the official primary publisher and date for SLC news. Current coverage checks the three most recent stories and distinguishes revisions from publications. Keep reviewed ride drafts private in the existing conversation. For recognized station markers or explicit pins, share the reviewed route when the rider opens Uber. For text-only locations, open Uber for manual entry.
+
 **Student calendar files.** Accept or remove calendar data only after showing the selected events or exact current snapshot. File review is private and has no Google credentials. Student attachment extraction passes the chosen file to the configured model and leaves no file body in Oron's persistent storage. A live student Google connector needs separate OAuth consent and provider identity. Use a separate Google Cloud project to isolate provider revocation from the owner connection.
 
 **Restaurant sandbox.** Use a disposable provider with seeded tables and no external mail or payment. The reviewed action sends once. A lost response triggers only exact provider readback. A confirmed row includes the same date, time, party and assigned table as the approval. This evidence is scoped to the test restaurant.

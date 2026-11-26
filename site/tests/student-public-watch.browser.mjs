@@ -64,5 +64,15 @@ test('two Chromium students review independent public watches, pause, resume and
  await saved.getByRole('button',{name:'Resume with new baseline'}).click();await saved.getByText('Awaiting new baseline').waitFor();
  await saved.getByRole('button',{name:'Stop watch'}).click();await saved.getByText(/stopped ·/).waitFor();
  await b.reload();await b.getByRole('article',{name:other}).getByText(/active ·/).waitFor();
+ await a.getByLabel('Watch source').selectOption('slc-news');
+ assert.equal(await a.getByLabel('Public page URL').count(),0);
+ await a.getByRole('button',{name:'Review news watch'}).click();
+ const review=a.getByRole('region',{name:'Review news watch'});await review.getByText(/three most recently/).waitFor();
+ await review.getByRole('button',{name:'Edit watch review'}).click();
+ assert.equal(await a.getByRole('link',{name:'Student Loans Company news'}).count(),0);
+ await a.getByRole('button',{name:'Review news watch'}).click();await review.getByRole('button',{name:'Confirm watch'}).click();
+ const slc=a.getByRole('article',{name:'https://www.gov.uk/government/organisations/student-loans-company'});await slc.getByRole('link',{name:'Student Loans Company news'}).waitFor();
+ await b.reload();assert.equal(await b.getByRole('link',{name:'Student Loans Company news'}).count(),0);
+ await slc.getByRole('button',{name:'Stop watch'}).click();await slc.getByText(/stopped ·/).waitFor();
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.deepEqual(errors,[]);
 });

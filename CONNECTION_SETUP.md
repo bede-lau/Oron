@@ -157,6 +157,12 @@ During quiet hours the watch shows the number of changes waiting and the next de
 
 The implementation uses the baseline-and-change pattern also found in changedetection.io. Oron's reader uses its existing four-host public source controls. [changedetection.io](https://github.com/dgtlmoon/changedetection.io) · [Live GOV.UK student finance page](https://www.gov.uk/student-finance)
 
+### Student Telegram voice reminders
+
+In a linked private Telegram chat, type **voice reminder**. Oron explains that OpenAI will transcribe the next voice note. Send an original Ogg/Opus or M4A/AAC note within ten minutes, for example “Remind me to ask Maya about the group project tomorrow”. A note can be up to 60 seconds and 2 MiB. If the day or time is missing, type it in the same chat. If a name or task was misheard, type **change task to** followed by the full corrected task. Check the task, date, time and time zone, then type **confirm reminder**, send a corrected time, or type **cancel reminder**. **Cancel voice reminder** withdraws unused transcription permission.
+
+The signed webhook checks the private student, current bot and current chat link before fetching and transcribing. Oron keeps the audio and full transcript in memory during that request. It stores the private encrypted reminder review for ten minutes and retains content-free duplicate and usage markers for one day. The limit is four voice attempts per fifteen minutes and twelve per day for each student. The Site needs its existing OpenAI transcription configuration. Telegram and OpenAI operate their own services and retention policies.
+
 ### Student Google Calendar
 
 An enrolled student can connect one Google account in **Student Google Calendar**. The student chooses an account on Google, returns to the same signed-in Site identity, and confirms the account shown in the workspace. **Read today** and **Read tomorrow** fetch up to 50 primary-calendar events in the selected time zone. Oron indicates when Google has another result page. These reads run only when the student asks on the web. The ordinary day brief continues to use the student’s workspace records.
@@ -199,3 +205,11 @@ Set `STUDENT_GROUP_TELEGRAM_PARTICIPANTS` to a JSON array of exact student accou
 A future proposal, time change, vote or withdrawal by another member queues a generic prompt to open the board. The message contains no group name, people, times or plan details. The board shows Telegram status beside the member's own notices. A confirmed receipt means Telegram accepted the message in the exact private chat. A missing provider receipt stays unconfirmed. The worker does not replay an uncertain attempt.
 
 Delivery follows the student's configured quiet hours. Clearing the notice, opting out of board or Telegram notices, leaving the group, having membership or workspace access revoked, or relinking the chat prevents a pending notice from being sent under the former consent. After relinking, review the new chat suffix to enable alerts again. Only the latest twelve board notices remain eligible. A signed tick checks up to eight alerts and expires pending alerts over seven days old. During active scheduling, it prunes delivery receipts older than fourteen days in batches of up to thirty-two.
+
+### Uber ride handoff from owner chat
+
+Ask “Get me an Uber from London Euston station to London Paddington station.” Review both places, correct either one with “Pickup:” or “Destination:”, then reply “Prepare Uber link”. Opening the link transfers the displayed pins and labels to Uber. Uber handles availability, fare, payment, pickup-point selection and final booking. Oron stores this exchange in the current owner's conversation and excludes it from automatic memory formation. An unfinished review expires after 15 minutes.
+
+For any other location, supply its label and a map pin in parentheses, such as `Example Gallery (51.506, -0.131)`. Oron does not geocode private addresses. If either pin is missing, the link opens Uber for manual entry of both locations. For timed trips, select the date and time in Uber. No client secret, rider token or paid API is used. [Uber ride deep-link specification](https://developer.uber.com/docs/riders/ride-requests/tutorials/deep-links/introduction)
+
+The local London station markers cover Euston, Waterloo, Victoria, Paddington, Liverpool Street and King's Cross. Use “London” in the station name to select these markers. They represent the station, and the rider chooses the precise legal pickup point in Uber. Powered by TfL Open Data. [TfL StopPoint API example](https://api.tfl.gov.uk/StopPoint/940GZZLUEUS)
