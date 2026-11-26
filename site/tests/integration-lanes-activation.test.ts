@@ -181,8 +181,11 @@ test('thanks and capability questions never touch a provider',async t=>{
  f.insert('gmail-source','source',{provider:'gmail',title:'Mailbox',content:'',status:'ready',accessStatus:'available',revision:1});
  f.mail.messages=[{id:'m1',subject:'Hello',body:'Hi'}];
  const thanks=await ask('owner','thanks!',false,undefined,'conversation');
- assert.equal(thanks.route.reason,'model_selected_direct_reply');
+ assert.equal(thanks.route.reason,'deterministic_social_reply');
  assert.equal(f.providerRequests(/googleapis\.com/).length,0);
+ assert.equal(f.providerRequests(/api\.openai\.com/).length,0,'a bare thanks needs no model call');
+ const chat=await ask('owner','haha that was a long day',false,undefined,'conversation');
+ assert.equal(chat.route.reason,'model_selected_direct_reply','other social chat still goes through the router');
 });
 
 test('a capabilities question never touches a provider',async t=>{
@@ -325,4 +328,83 @@ test('B2-5 an ambiguous named Drive file asks which Q3 Plan is intended, despite
  assert.ok(!f.synthesisInputs.some(input=>/DRIVE_Q3_PRODUCT|DRIVE_Q3_FINANCE|MAIL_ACME|NOTION_RISKS|GITHUB_AUTH|VAULT_ATLAS|PLAIN_ATLAS/.test(input)),'no ambiguous or foreign content reaches synthesis');
  assert.equal(f.providerRequests(/gmail\.googleapis\.com|api\.notion\.com|api\.github\.com/).length,0,'foreign providers are never substituted');
  assert.equal(f.providerRequests(/\/drive\/v3\/files\/[^/]+\/export/).length,0,'neither ambiguous Drive file is read');
+});
+
+/* ---------- Router-free fast paths ---------- */
+const persistedTurn=(f:ReturnType<typeof fixture>,content:Data,extra:Data={})=>{
+ f.insert('prior-user','message',{conversationId:'conversation',role:'user',content:'earlier message',...extra.user as Data},NOW-120_000);
+ f.insert('prior-assistant','message',{conversationId:'conversation',role:'assistant',content,...extra.assistant as Data},NOW-110_000);
+};
+const mailbox=(f:ReturnType<typeof fixture>)=>{
+ f.insert('gmail-source','source',{provider:'gmail',title:'Mailbox',content:'',status:'ready',accessStatus:'available',revision:1});
+ f.mail.messages=[{id:'acme-inv-0042',subject:'Acme invoice #0042',body:'Invoice 0042 for October: £1,200 due 30 October 2026.'}];
+};
+
+test('admission grammar: only a bounded literal retrieval skips the router',async()=>{
+ const {isHighConfidenceSourceRead,routerFreeSourceRead}=await import('../lib/oron/source-read-intent');
+ const free=(message:string)=>routerFreeSourceRead(message,isHighConfidenceSourceRead(message));
+ for(const message of ['return my latest Acme invoice email','show me my latest emails','check my inbox','Can you please find my unread emails from Dana Lee?','get my latest email about the lease','open the Q3 Plan file in my Drive','find Roadmap in my Notion','look up tax notes in my vault','open my Drive file Q3 Plan','show my emails'])assert.equal(free(message),true,message);
+ for(const message of [
+  'From my Gmail, subtract the deposit from the invoice amount','multiply the unit quantities from my Gmail','From my Gmail, what is the invoice total minus the deposit','find my emails about the lease and add them up',
+  'show me my latest emails then summarize the second one','find the cheapest quote in my inbox','find the longest layover in my Gmail','find the biggest invoice in my Drive','show me my latest highest email','find the earlier draft in my Notion','find total cost in my Drive','get my email about how much rent went up','check my inbox for 3 x 40 invoices',
+  'find it in my Drive','open that file in my Drive','actually find Roadmap in my Notion','find Roadmap in my Notion, no the other one','find Roadmap in my Notion and email it to Sam',
+  'busca en mi Gmail y suma los importes de las facturas','从我的 Gmail 里把订金从发票金额中减去','trouve la facture dans mon Drive et calcule la TVA','find Fähre tickets in my inbox',
+  'what did Dana say in my inbox about the deposit','which of my emails mention Acme','find my latest emails from Dana about the invoice amount due after the deposit',
+ ])assert.equal(free(message),false,message);
+});
+
+test('an admitted personal read makes zero router calls and records zero router attempts',async t=>{
+ const f=fixture(t,{router:'reply_directly'});await f.connect();mailbox(f);
+ const result=await ask('owner','return my latest Acme invoice email',false,undefined,'conversation');
+ assert.equal(f.routerCalls(),0,'no router call');
+ assert.ok(f.providerRequests(/\/messages\/acme-inv-0042/).length>=1,'the mailbox was still read');
+ assert.ok(f.synthesisInputs.some(input=>/Invoice 0042/.test(input)),'synthesis still runs on the mail evidence');
+ const router=(result.performance as Data).router as Data;
+ assert.equal(router.tool,'search_personal_sources');assert.equal(router.attempts,0);assert.deepEqual(router.providers,['gmail']);assert.equal(router.needsCalculation,false);
+ assert.equal(f.actionCount(),0);
+});
+
+for(const message of ['From my Gmail, subtract the deposit from the invoice amount','multiply the unit quantities from my Gmail','busca en mi Gmail y suma los importes de las facturas']){
+ test(`arithmetic over a personal source keeps the router and its needsCalculation: ${message}`,async t=>{
+  const f=fixture(t,{router:'personal_sources'});await f.connect();mailbox(f);
+  await ask('owner',message,false,undefined,'conversation');
+  assert.equal(f.routerCalls(),1,'the ordinary router path ran');
+ });
+}
+
+test('an admitted read still goes through the router while the assistant is waiting on the owner',async t=>{
+ const f=fixture(t,{router:'personal_sources'});await f.connect();mailbox(f);
+ persistedTurn(f,{summary:'I found two Acme threads.',sections:[],sources:[],followUp:'Which one did you mean?'});
+ await ask('owner','return my latest Acme invoice email',false,undefined,'conversation');
+ assert.equal(f.routerCalls(),1);
+});
+
+test('a bare greeting or thanks is answered with no model call and a short natural reply',async t=>{
+ const f=fixture(t,{router:'reply_directly'});await f.connect();
+ const hi=await ask('owner','hi',false,undefined,'conversation');
+ assert.equal(hi.reply.summary,'hey');assert.equal(hi.route.reason,'deterministic_social_reply');
+ // The reply to a greeting is not a question, so a second greeting is still deterministic and never nags.
+ const again=await ask('owner','Hello!',false,undefined,'conversation');
+ assert.equal(again.reply.summary,'hey');
+ const morning=await ask('owner','good morning',false,undefined,'conversation');
+ assert.equal(morning.reply.summary,'morning');
+ const thanks=await ask('owner','thanks',false,undefined,'conversation');
+ assert.equal(thanks.reply.summary,'anytime');
+ for(const reply of [hi,again,morning,thanks]){assert.doesNotMatch(reply.reply.summary,/[.?]$|what do you need/);assert.equal(reply.reply.followUp,null);}
+ assert.equal(f.providerRequests(/api\.openai\.com/).length,0);assert.equal(f.actionCount(),0);
+});
+
+test('a bare greeting after a persisted question (no needs_input, no actions) keeps the router',async t=>{
+ const {awaitingOwnerInput}=await import('../lib/oron/agent');
+ // Real persisted shapes: structured content, with the question in the summary or in followUp, and as a JSON string.
+ assert.equal(awaitingOwnerInput([{role:'assistant',content:{summary:'Which Dana did you mean?',sections:[],sources:[],followUp:null}}]),true);
+ assert.equal(awaitingOwnerInput([{role:'assistant',content:{summary:'I found two.',sections:[],sources:[],followUp:'Which one'}}]),true);
+ assert.equal(awaitingOwnerInput([{role:'assistant',content:JSON.stringify({summary:'Send it today?',sections:[],sources:[],followUp:null})}]),true);
+ assert.equal(awaitingOwnerInput([{role:'assistant',content:{summary:'Booked',sections:[],sources:[],followUp:null}}]),false);
+ assert.equal(awaitingOwnerInput([{role:'assistant',content:{summary:'Draft’s ready',sections:[],sources:[],followUp:null},actionIds:['a1']}]),true);
+ const f=fixture(t,{router:'reply_directly'});await f.connect();
+ persistedTurn(f,{summary:'I found two Acme threads. Which one did you mean?',sections:[],sources:[],followUp:null});
+ const result=await ask('owner','hi',false,undefined,'conversation');
+ assert.equal(f.routerCalls(),1,'the router sees the greeting together with the open question');
+ assert.equal(result.route.reason,'model_selected_direct_reply');
 });

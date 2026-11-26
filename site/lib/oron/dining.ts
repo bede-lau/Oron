@@ -248,6 +248,8 @@ export function diningReply(booking:DiningBooking):string{
  * site-wide booking pages, are offered: another branch's page is never returned. Returns nothing when no
  * link matches, so the owner is told no official page was found rather than being sent to a guess.
  */
+/** A booking platform, review site or partner API host: never a venue's own site. */
+export const isBookingPlatformHost=(hostname:string)=>PLATFORM.test(hostname)||PARTNER_API.test(hostname);
 const TRADE_WORD=/^(?:restaurants?|kitchen|bar|cafe|dining|group|uk|london)?$/;
 const SECOND_LEVEL=new Set(['co','com','org','net','ac','gov']);
 export function officialSiteFrom(venueName:string,urls:string[],area=''):{officialSite:string|null;bookingLinks:string[]}{

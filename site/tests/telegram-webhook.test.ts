@@ -291,13 +291,16 @@ test('webhook asks Telegram to retry a tracked update that is still being proces
   } finally { database.close(); }
 });
 
-test('webhook waits for generation, then delivers one owner reply exactly once', { timeout: 10_000 }, async () => {
+test('webhook waits for generation, then delivers one owner reply exactly once', { timeout: 10_000 }, async (t) => {
+  // Date is frozen (real timers stay live) so the message age at delivery is an exact, load-independent number.
+  const frozenNow = Math.floor(Date.now() / 1000) * 1000 + 250;
+  t.mock.timers.enable({ apis: ['Date'], now: frozenNow });
   const database = await fixture();
   const waits: Promise<unknown>[] = [];
   const context = { waitUntil(promise: Promise<unknown>) { waits.push(promise); } };
   let release!: (value: {reply:unknown}) => void;
   const started = new Promise<void>((resolve) => { askImpl = () => { resolve(); return new Promise((done) => { release = done; }); }; });
-  const update = { update_id: 61, message: { text: 'What is next?', date: Math.floor(Date.now() / 1000) - 3, chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  const update = { update_id: 61, message: { text: 'What is next?', date: Math.floor(frozenNow / 1000) - 3, chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
   try {
     const response = webhookRequest(request(update), context);
     await started;
@@ -311,7 +314,7 @@ test('webhook waits for generation, then delivers one owner reply exactly once',
     const trace = JSON.parse(telegramPerformanceLogs[0]) as Record<string, unknown>;
     assert.deepEqual(Object.keys(trace).sort(), ['askMs', 'claimMs', 'messageAgeAtDeliveryMs', 'receiveMs', 'sendMs', 'totalMs'].sort());
     assert.ok(Object.values(trace).every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0));
-    assert.ok(Number(trace.messageAgeAtDeliveryMs) >= 2000 && Number(trace.messageAgeAtDeliveryMs) <= 4000);
+    assert.equal(trace.messageAgeAtDeliveryMs, 3000, 'delivery time minus the message timestamp (3,250 ms), reported to the nearest second');
     assert.doesNotMatch(telegramPerformanceLogs[0], /What is next|chat-1|user-1|Ready\./);
     assert.equal((await webhookRequest(request(update), context)).status, 200);
     assert.equal(askCalls, 1);
