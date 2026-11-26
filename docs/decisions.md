@@ -2,6 +2,8 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Named commitments, budget and current deals.** Keep the optional person as literal reviewed text with the exact task and deadline. A private web commitment stays out of Telegram. A student can explicitly include Google Calendar in the web brief for the selected date and see the read timestamp. Keep budget set-asides local to the selected month and currency. A delayed price notification requires a current verified quote for the exact variant. Advancing failed retail retry deadlines preserves other students' watch slots.
+
 **Private coaching and Inbox.** Offer supportive replies only for the currently verified Telegram occurrence, respecting quiet hours and preserving the goal on partial progress. Require exact one-time confirmation before opening an external public social link in a student chat. Apply a separately authorized Gmail metadata connector to one bounded Inbox page and run exact subject matching locally. Revocation clears outstanding student reviews and credentials.
 
 **Shared tasks, calls and social evidence.** Require the invited joined member’s acceptance before assigning a new task. Only the accepted owner can complete it, and an open assignment is cleared on membership withdrawal. Phone handoffs open only the exact reviewed tel URI on an explicit click. For title-only public media, report the exact available metadata and bypass the synthesis model.

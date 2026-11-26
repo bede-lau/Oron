@@ -165,6 +165,14 @@ During quiet hours the watch shows the number of changes waiting and the next de
 
 The implementation uses the baseline-and-change pattern also found in changedetection.io. Oron's reader uses its existing four-host public source controls. [changedetection.io](https://github.com/dgtlmoon/changedetection.io) · [Live GOV.UK student finance page](https://www.gov.uk/student-finance)
 
+### Exact UK shoe-price watches
+
+In the enrolled public watch panel, choose the SwiSh UK men’s basketball source, then paste the selected variant URL, enter the exact UK size and choose a GBP item-price target. Review the scope and channel before confirming. A valid in-stock price must cross the threshold from above. Delivery costs stay with the retailer. Restock establishes a fresh baseline. A delayed alert checks the exact item again before sending. Unreadable release checks retry after 15 minutes and expire the alert after three failures. Other watches remain schedulable.
+
+### Reviewed public social links in private Telegram
+
+Add the consenting student's Site ID to `STUDENT_SOCIAL_READ_PARTICIPANTS` in addition to the values needed for private student Telegram. In that chat, paste one original public Instagram, Facebook, X or YouTube post. The review shows the exact link, reader scope and possible model processing. A matching confirmation in the same binding is valid for ten minutes. The feature reads the one approved link. External posting, continuous account following and fetched-media storage are outside this flow.
+
 ### Student Telegram voice reminders
 
 In a linked private Telegram chat, type **voice reminder**. Oron explains that OpenAI will transcribe the next voice note. Send an original Ogg/Opus or M4A/AAC note within ten minutes, for example “Remind me to ask Maya about the group project tomorrow”. A note can be up to 60 seconds and 2 MiB. If the day or time is missing, type it in the same chat. If a name or task was misheard, type **change task to** followed by the full corrected task. Check the task, date, time and time zone, then type **confirm reminder**, send a corrected time, or type **cancel reminder**. **Cancel voice reminder** withdraws unused transcription permission.
