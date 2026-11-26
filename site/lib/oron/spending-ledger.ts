@@ -1,4 +1,5 @@
 import {HttpError} from './auth';
+import {ledgerCurrencyTotals} from './spending-ledger-summary';
 import {db,keyGet,seal,unseal} from './store';
 import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,type StudentGrant} from './student-workspace';
 
@@ -60,14 +61,9 @@ async function read(owner:string,student?:StudentGrant) {
   return {raw,value};
 }
 function view(contents:Contents) {
-  const totals=new Map<LedgerCurrency,{currency:LedgerCurrency;recordedExpense:number;recordedIncome:number;estimatedExpense:number;estimatedIncome:number}>();
-  const entries:LedgerEntry[]=contents.entries.map(entry=>{
-    const total=totals.get(entry.currency)||{currency:entry.currency,recordedExpense:0,recordedIncome:0,estimatedExpense:0,estimatedIncome:0};
-    const field=entry.basis==='recorded'?(entry.kind==='expense'?'recordedExpense':'recordedIncome'):(entry.kind==='expense'?'estimatedExpense':'estimatedIncome');
-    total[field]+=entry.amountMinor;totals.set(entry.currency,total);
-    return {id:entry.id,version:entry.version,date:entry.date,amountMinor:entry.amountMinor,currency:entry.currency,kind:entry.kind,basis:entry.basis,category:entry.category};
-  });
-  return {entries:entries.sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id)),totals:[...totals.values()].sort((a,b)=>a.currency.localeCompare(b.currency)),currencies};
+  const entries:LedgerEntry[]=contents.entries.map(({id,version,date,amountMinor,currency,kind,basis,category})=>({id,version,date,amountMinor,currency,kind,basis,category}));
+  entries.sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
+  return {entries,totals:ledgerCurrencyTotals(entries),currencies};
 }
 export type SpendingLedger=ReturnType<typeof view>;
 export async function spendingLedger(owner:string,student?:StudentGrant):Promise<SpendingLedger> {

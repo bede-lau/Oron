@@ -3,6 +3,7 @@
 import {useId,useState} from 'react';
 import type {LedgerCurrency,LedgerEntry,LedgerReview,SpendingLedger} from '@/lib/oron/spending-ledger';
 import {request} from './oron-shared';
+import {ledgerCurrencyTotals,ledgerExpenseCategories} from '@/lib/oron/spending-ledger-summary';
 
 type Form={date:string;amount:string;currency:LedgerCurrency;kind:'expense'|'income';basis:'recorded'|'estimated';category:string};
 function localToday(){const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');}
@@ -12,6 +13,7 @@ const amount=(minor:number,code:LedgerCurrency,model:SpendingLedger)=>number(min
 export default function SpendingLedgerPanel({endpoint='/api/spending-ledger'}:{endpoint?:'/api/spending-ledger'|'/api/student-workspace/spending-ledger'}={}){
   const id=useId();
   const [ledger,setLedger]=useState<SpendingLedger|null>(null),[form,setForm]=useState<Form>(newForm);
+  const [month,setMonth]=useState('');
   const [editing,setEditing]=useState<LedgerEntry|null>(null),[entryId,setEntryId]=useState(''),[review,setReview]=useState<LedgerReview|null>(null);
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
   const reset=()=>{setForm(newForm());setEditing(null);setEntryId('');setReview(null);};
@@ -32,16 +34,31 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger'}:{e
     const updated=await request<SpendingLedger>(endpoint+'/confirm',{method:'POST',body:JSON.stringify({confirmed:true,token:review.token})});
     setLedger(updated);setNotice(review.operation==='forget'?'Entry forgotten.':review.operation==='edit'?'Correction saved.':'Entry saved.');reset();
   });
+  const allEntries=ledger?.entries??[];
+  const months=Array.from(new Set(allEntries.map(entry=>entry.date.slice(0,7)))).sort().reverse();
+  if(month&&!months.includes(month))months.unshift(month);
+  const entries=month?allEntries.filter(entry=>entry.date.slice(0,7)===month):allEntries;
+  const totals=month?ledgerCurrencyTotals(entries):ledger?.totals??[];
+  const categories=month?ledgerExpenseCategories(entries):[];
   return <section aria-label="Spending ledger" className="settings-card">
     <h3>Spending ledger</h3>
     {!ledger && <><p>Review your own income and expenses in each currency.</p><button type="button" disabled={busy} onClick={()=>void load()}>Open private ledger</button></>}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {ledger && <>
       <p>Source: your manual entries. Recorded figures and estimates are totalled separately.</p>
-      <div><button type="button" disabled={busy} onClick={()=>void load()}>Refresh ledger</button> <button type="button" disabled={busy} onClick={()=>{setLedger(null);reset();setError('');setNotice('');}}>Close private ledger</button></div>
-      {ledger.totals.length>0 && <section aria-label="Currency totals"><h4>Totals by currency</h4><ul>{ledger.totals.map(t=><li key={t.currency}>
+      <div><button type="button" disabled={busy} onClick={()=>void load()}>Refresh ledger</button> <button type="button" disabled={busy} onClick={()=>{setLedger(null);setMonth('');reset();setError('');setNotice('');}}>Close private ledger</button></div>
+      <label>Ledger period <select value={month} onChange={event=>setMonth(event.target.value)}>
+        <option value="">All entries</option>
+        {months.map(period=><option key={period} value={period}>{new Intl.DateTimeFormat(undefined,{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(period+'-01T00:00:00Z'))}</option>)}
+      </select></label>
+      {totals.length>0 && <section aria-label="Currency totals"><h4>Totals by currency</h4><ul>{totals.map(t=><li key={t.currency}>
         <strong>{t.currency}</strong> · Recorded expenses {amount(t.recordedExpense,t.currency,ledger)}, income {amount(t.recordedIncome,t.currency,ledger)}. Estimated expenses {amount(t.estimatedExpense,t.currency,ledger)}, income {amount(t.estimatedIncome,t.currency,ledger)}.
       </li>)}</ul></section>}
+      {categories.length>0 && <section aria-label="Expenses by category"><h4>Expenses by category</h4>
+        <ul>{categories.map(total=><li key={JSON.stringify([total.currency,total.category])}>
+          <strong>{total.category||'Uncategorized'}</strong> · Recorded {amount(total.recordedExpense,total.currency,ledger)}, estimated {amount(total.estimatedExpense,total.currency,ledger)}.
+        </li>)}</ul>
+      </section>}
       {review?.fields ? <section aria-label="Review ledger change"><h4>{review.operation==='forget'?'Review removal':review.operation==='edit'?'Review correction':'Review new entry'}</h4>
         <p>{review.fields.date} · {amount(review.fields.amountMinor,review.fields.currency,ledger)} · {review.fields.basis} {review.fields.kind}{review.fields.category&&' · '+review.fields.category}</p>
         {review.operation==='forget' && <p>Forgetting this entry removes its amount from the totals.</p>}
@@ -58,7 +75,7 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger'}:{e
         <button type="submit" disabled={busy}>{editing?'Review correction':'Review entry'}</button>
         {editing && <button type="button" disabled={busy} onClick={reset}>Cancel edit</button>}
       </form>}
-      <section aria-label="Ledger entries"><h4>Entries</h4>{ledger.entries.length===0?<p>No entries yet.</p>:<ul>{ledger.entries.map(e=><li key={e.id}>
+      <section aria-label="Ledger entries"><h4>Entries</h4>{entries.length===0?<p>{month?"No entries for this month.":"No entries yet."}</p>:<ul>{entries.map(e=><li key={e.id}>
         {e.date} · {amount(e.amountMinor,e.currency,ledger)} · {e.basis} {e.kind}{e.category&&' · '+e.category}
         <button type="button" disabled={busy||!!review} onClick={()=>choose(e)}>Edit</button>
         <button type="button" disabled={busy||!!review} onClick={()=>void prepare(e)}>Forget</button>
