@@ -1,5 +1,5 @@
 import {HttpError} from './auth';
-import {ledgerCurrencyTotals} from './spending-ledger-summary';
+import {ledgerCurrencyTotals,parseLedgerMinor} from './spending-ledger-summary';
 import {db,keyGet,seal,unseal} from './store';
 import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,type StudentGrant} from './student-workspace';
 
@@ -46,10 +46,8 @@ function validated(body:unknown):Draft {
   if(typeof date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(date)||date<'1900-01-01'||!Number.isFinite(Date.parse(date+'T00:00:00Z'))||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date)throw fail('Choose a valid calendar date.');
   if(typeof currency!=='string'||!Object.hasOwn(currencies,currency))throw fail('Choose a supported currency.');
   const code=currency as LedgerCurrency,scale=currencies[code];
-  if(typeof amount!=='string'||!/^\d{1,8}(?:\.\d{1,3})?$/.test(amount))throw fail('Enter a positive amount with the currency’s permitted decimal places.');
-  const [whole,fraction='']=amount.split('.');
-  const amountMinor=Number(whole)*10**scale+Number(fraction.padEnd(scale,'0'));
-  if(fraction.length>scale||amountMinor<=0||!Number.isSafeInteger(amountMinor))throw fail('Choose a positive amount with up to '+scale+' decimal places for '+code+'.');
+  const amountMinor=parseLedgerMinor(amount,scale);
+  if(amountMinor===null)throw fail('Choose a positive amount with up to '+scale+' decimal places for '+code+'.');
   if(kind!=='expense'&&kind!=='income'||basis!=='recorded'&&basis!=='estimated')throw fail('Choose expense or income and recorded or estimated.');
   if(typeof category!=='string'||category.trim().length>60||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(category))throw fail('Keep the optional category under 61 plain-text characters.');
   return {...base,fields:{date,currency:code,amountMinor,kind,basis,category:category.trim()}};

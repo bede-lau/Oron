@@ -178,6 +178,32 @@ async function handle(request:Request){
    if(path[1]==='tick')return json(await serviceTick(owner,GOAL_RUN_SOURCE_PATHS.automationTick));
    throw new HttpError(404,'Not found.');
   }
+  if(path[0]==='student-workspace'&&path[1]==='google-event'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentEventEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentEventEnabled(actor.userId))throw new HttpError(404,'Student calendar event creation is unavailable.');
+   const g=access.grant,events=await import('@/lib/oron/student-google-event');
+   if(method==='GET'&&path.length===3&&path[2]==='callback'){
+    try{await events.eventCallback(g,new URL(request.url));}
+    catch(e){
+     if(!(e instanceof HttpError)||!request.headers.get('accept')?.includes('text/html'))throw e;
+     return new Response('<!doctype html><html lang="en"><title>Event permission incomplete</title><h1>Event permission incomplete</h1><p>Choose the same Google account as your connected calendar.</p><a href="/#student-google-calendar">Return to your student calendar</a></html>',{status:e.status,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'"}});
+    }
+    return new Response(null,{status:303,headers:{Location:'/#student-google-calendar','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
+   }
+   if(path.length!==2)throw new HttpError(404,'Unknown event operation.');
+   let result;
+   if(method==='GET')result=await events.eventStatus(g);
+   else if(method==='POST'){
+    const b=await jsonBody(request);
+    if(b?.operation==='review')result=await events.reviewEvent(g,b.readVersion,b.version,b.fields);
+    else if(b?.operation==='authorize')result=await events.beginEventConsent(g,b.version);
+    else result=await events.resolveEvent(g,b?.operation,b?.version);
+   }else throw new HttpError(405,'Use the student calendar event controls.');
+   if(!studentEventEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar event creation is unavailable.');
+   return json(result);
+  }
   if(path[0]==='student-workspace'&&path[1]==='google-calendar'){
    const actor=await authenticatedRequest(request);
    const {studentWorkspace,studentGoogleEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');

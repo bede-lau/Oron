@@ -460,6 +460,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   }
  }
  if(!options.generatedPrompt&&options.allowAutoWeb!==false&&sourceIds===undefined&&!attachments.length){
+  const previousBasket=priorTurns.at(-1);
+  const {groceryBasketTurn}=await import('./grocery-basket');
+  const grocery=await groceryBasketTurn(owner,message,previousBasket?.role==='assistant'?(previousBasket as Data).groceryBasket:undefined);
+  if(grocery)return await saveDeterministicAnswer({reply:grocery.reply,completion:{status:grocery.status,checks:[],limitations:[]},
+   details:grocery.pending?{groceryBasket:grocery.pending}:{},reason:'grocery_basket_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
   const priceLinks=appStoreComparisonLinks(message);
   if(priceLinks){
    const comparison=await latency.measure('public_research',()=>compareAppStorePrices(priceLinks));

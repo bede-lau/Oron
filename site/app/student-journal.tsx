@@ -9,13 +9,13 @@ import StudentTelegram from './student-telegram';
 import StudentStudyGoals from './student-study-goals';
 import WellbeingJournal from './oron-wellbeing-journal';
 
-export default function StudentJournal({googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
+export default function StudentJournal({googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
  return <main className="mx-auto w-full max-w-2xl space-y-5 px-4 py-10 sm:px-8">
   <h1 className="text-2xl font-semibold">Your student workspace</h1>
   {telegram&&<StudentTelegram/>}
   {watches&&<StudentWatches telegram={telegram}/>}
   {studyGoals&&<StudentDay telegram={telegram}/>}
-  {googleCalendar&&<StudentGoogleCalendar/>}
+  {googleCalendar&&<StudentGoogleCalendar canCreate={googleEvent}/>}
   {studyGoals&&<StudentStudyGoals telegram={telegram}/>}
   {healthImport&&<HealthKitReview endpoint="/api/student-workspace/healthkit"/>}
   {calendarCapture&&<StudentCalendarCapture/>}

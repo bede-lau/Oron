@@ -4,16 +4,15 @@ import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
-import {studentFixture} from './student-workspace-fixture.ts';
+import {groceryFixture} from './grocery-basket-fixture.ts';
 const require=createRequire(import.meta.url);
 let playwright;
 try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
-const {db}=await import('../lib/oron/store.ts'),{conversationStore}=await import('../lib/oron/conversations.ts');
 
-test('Chromium receives the owner chat review and opens the exact Uber link only after a click',async t=>{
- const f=studentFixture();t.after(f.close);
- const serverCalls=[];t.mock.method(globalThis,'fetch',async url=>{serverCalls.push(String(url));throw Error('Unexpected outbound provider call');});
- const room=await conversationStore(db()).create('private-owner');
+
+test('Chromium reviews owner chat handoffs and opens the exact Uber or grocery cart link only after a click',async t=>{
+ const f=await groceryFixture();t.after(f.close);
+ const room=f.room,serverCalls=f.requests;
  const entry='/ride.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'ride-browser',resolveId(id){if(id===entry)return '\0ride';},load(id){if(id==='\0ride')return `import React from 'react';import {createRoot} from 'react-dom/client';
@@ -24,6 +23,8 @@ const data=await res.json();document.querySelector('output').textContent=data.re
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(i=>i.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
  const ctx=await browser.newContext(),page=await ctx.newPage(),outbound=[];
+ const basketClicks=[];
+ await ctx.route('https://hodmedods.co.uk/**',async r=>{basketClicks.push({url:r.request().url(),headers:r.request().headers()});await r.fulfill({contentType:'text/html',body:'<title>Intercepted cart link</title>'});});
  await ctx.route('https://m.uber.com/**',async r=>{outbound.push({url:r.request().url(),referer:r.request().headers().referer});await r.fulfill({contentType:'text/html',body:'<title>Intercepted rider handoff</title>'});});
  await page.route('https://fixture.example/',r=>r.fulfill({contentType:'text/html',body:'<form><label>Message<input name="message"></label><button>Send</button></form><output></output><main></main><script type="module" src="/ride.js"></script>'}));
  await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
@@ -38,4 +39,13 @@ const data=await res.json();document.querySelector('output').textContent=data.re
  assert.equal(outbound.length,1);assert.equal(outbound[0].referer,undefined);const target=new URL(outbound[0].url);
  assert.equal(target.origin+target.pathname,'https://m.uber.com/looking');assert.equal(JSON.parse(target.searchParams.get('drop[0]')).addressLine1,'London Paddington station');
  assert.equal(JSON.parse(target.searchParams.get('pickup')).addressLine1,'London Euston station');assert.deepEqual(serverCalls,[]);
+ await send('Build a grocery basket with 2 x 500g jumbo oats and 1kg split yellow peas');
+ await page.getByText(/Review these grocery packs/).waitFor();assert.equal(await page.getByRole('link').count(),0);
+ await send('Prepare basket link');const basket=page.getByRole('link',{name:'Open reviewed Hodmedod’s basket'});await basket.waitFor();
+ assert.equal(basketClicks.length,0);assert.equal(await basket.getAttribute('rel'),'noreferrer noopener');
+ const next=ctx.waitForEvent('page');await basket.click();await (await next).waitForLoadState();
+ assert.equal(basketClicks.length,1);const clicked=basketClicks[0];assert.equal(clicked.url,'https://hodmedods.co.uk/buy/20904720433206:2,11497076677:1?continue_to=%2Fcart');
+ assert.equal(clicked.headers.referer,undefined);assert.equal(clicked.headers.cookie,undefined);
+ assert.deepEqual(serverCalls,['/api/2026-10/graphql.json','/api/2026-10/graphql.json','/.well-known/ucp']);
+
 });

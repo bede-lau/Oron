@@ -3,6 +3,14 @@ import type {LedgerCurrency,LedgerEntry} from './spending-ledger';
 export type CurrencyTotals={currency:LedgerCurrency;recordedExpense:number;recordedIncome:number;estimatedExpense:number;estimatedIncome:number};
 type CategoryTotals={currency:LedgerCurrency;category:string;recordedExpense:number;estimatedExpense:number};
 
+export function parseLedgerMinor(value:unknown,scale:number):number|null {
+  if(typeof value!=='string'||!/^\d{1,8}(?:\.\d{1,3})?$/.test(value))return null;
+  const [whole,fraction='']=value.split('.');
+  if(fraction.length>scale)return null;
+  const minor=Number(whole)*10**scale+Number(fraction.padEnd(scale,'0'));
+  return minor>0&&Number.isSafeInteger(minor)?minor:null;
+}
+
 export function ledgerCurrencyTotals(entries:LedgerEntry[]):CurrencyTotals[] {
   const totals=new Map<LedgerCurrency,CurrencyTotals>();
   for(const {currency,kind,basis,amountMinor} of entries){
