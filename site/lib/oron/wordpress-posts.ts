@@ -29,12 +29,12 @@ function cleanText(raw: unknown, limit: number) {
 
 const validId = (id: unknown): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
 
-export async function readWordPressPosts(id: WordPressFeedId, fetcher: typeof fetch = fetch, expectedSiteId?: number): Promise<PublisherFeedSnapshot & {siteId:number}> {
+export async function readWordPressPosts(id: WordPressFeedId, fetcher: typeof fetch = fetch, expectedSiteId?: number, expectedOrigin?: string): Promise<PublisherFeedSnapshot & {siteId:number}> {
   const home = wordPressHome(id);
   const root = 'https://public-api.wordpress.com/rest/v1.1/sites/';
   const signal = AbortSignal.timeout(12_000);
   async function json(path: string) {
-    const response = await fetcher(root + path, {headers: {Accept:'application/json'}, redirect:'error', signal});
+    const response = await fetcher(root + path, {headers: {Accept:'application/json'}, redirect:'error', credentials:'omit', signal});
     if (!response.ok || !/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) {
       await response.body?.cancel();
       throw new Error('WordPress.com could not read this public blog (HTTP ' + response.status + ').');
@@ -46,6 +46,7 @@ export async function readWordPressPosts(id: WordPressFeedId, fetcher: typeof fe
   if (expectedSiteId !== undefined && site.ID !== expectedSiteId) throw new Error('The WordPress.com blog identity changed. Confirm a new watch.');
   const canonical = new URL(site.URL);
   if (canonical.protocol !== 'https:' || canonical.username || canonical.password || canonical.port || canonical.hostname.endsWith('.') || isPrivateHost(canonical.hostname)) throw new Error('The blog needs a verified HTTPS address.');
+  if (expectedOrigin && canonical.origin !== expectedOrigin) throw new Error('The WordPress.com publisher address changed.');
   const feedTitle = cleanText(site.name,140) || new URL(home).hostname;
   const entries = await json(site.ID + '/posts/?number=20&order_by=date&order=DESC&fields=ID,site_ID,title,date,URL,status,type,password,excerpt');
   if (!Array.isArray(entries?.posts) || entries.posts.length > 20) throw new Error('The blog returned an incomplete post list.');

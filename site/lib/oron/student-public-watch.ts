@@ -56,6 +56,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  if(input.source===undefined){try{url=publicWatchUrl(input.url);}catch{throw supportError();}}
  else{
   const verified=studentFeedUrl(input.source,input.url);
+  if(!verified&&input.source==='wordpress-posts')throw new HttpError(400,'Choose Terence Tao’s public WordPress.com blog.');
   if(!verified&&input.source==='tfl-line')throw new HttpError(400,'Choose one exact London Underground line.');
   if(!verified)throw input.source==='youtube-uploads'?new HttpError(400,'Enter an exact YouTube channel ID starting with UC or its https://www.youtube.com/channel/ URL.'):supportError();
   url=verified;
@@ -143,7 +144,7 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:nu
  try{
   const date=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:policy.timeZone}).format(pending.lastAt);
   const headlines=cfg.source?await newsOf(g,row.id,pending.news):[];
-  const text=cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
+  const text=cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='wordpress-posts'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
    (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
   const sent=await sendStudentCheckin(g,channel,text,async()=>{
    const fence=gate(g,channel);
@@ -185,7 +186,7 @@ async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickRepo
  }
  const different=news!==null?news.length>0:!!row.baseline&&row.baseline!==observed;
  const next={...reading,pending:original.pending,version:crypto.randomUUID(),baseline:observed,nextAt:now+cfg.hours*3_600_000,checkedAt:now,
-  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='youtube-uploads'?'New channel uploads':news?'Verified news changed':'Visible text changed'):'No change',...(latest?.length?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
+  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':news?'Verified news changed':'Visible text changed'):'No change',...(latest?.length?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
  if(different&&cfg.channel){
   const priorNews=news?await newsOf(g,row.id,reading.pending?.news):[];
   next.pending={...(news?{news:await seal(JSON.stringify([...news,...priorNews].slice(0,3)),newsContext(g,row.id))}:{}),count:(reading.pending?.count??0)+(news?.length??1),firstAt:reading.pending?.firstAt??now,lastAt:now,releaseAt:now,zone:reading.pending?.zone??'Europe/London',policyVersion:reading.pending?.policyVersion??null};
@@ -220,7 +221,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const message=text.trim();
  const tube=/^(?:please )?(?:watch|monitor) (?:TfL )?([a-z &-]{2,30}) line status(?: every ((?:5|15|60) minutes?|1 hour))?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  const decision=/^(confirm|cancel) watch ([a-z0-9]{8})[.!]?$/i.exec(message);
- const capture=/^(?:please )?(?:watch|monitor) (Student Loans Company news|YouTube channel \S+|UC[A-Za-z0-9_-]{22}|https?:\/\/\S+)(?: for new (?:public )?uploads)?(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
+ const capture=/^(?:please )?(?:watch|monitor) (Terence Tao['’]s blog|Student Loans Company news|YouTube channel \S+|UC[A-Za-z0-9_-]{22}|https?:\/\/\S+)(?: for new (?:public )?uploads)?(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  if(!decision&&!capture&&!tube&&!/^(?:please )?(?:watch|monitor) (?:Student Loans Company news|YouTube channel|https?:\/\/)/i.test(message))return null;
  if(!studentWatchEnabled(g.actor))return 'Public page watches are not enabled in your student workspace.';
  if(!Number.isSafeInteger(updateId))return null;
@@ -241,7 +242,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  if(!capture&&!tube)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
  let review:StudentWatchReview;
  const target=tube?tube[1]:capture![1].replace(/^YouTube channel\s+/i,'');
- const source=tube?{source:'tfl-line',url:target}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
+ const source=tube?{source:'tfl-line',url:target}:studentFeedUrl('wordpress-posts',target)||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts'}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
   /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)?{source:'youtube-uploads',url:target}:{url:target};
  const hours=tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
  try{review=await reviewStudentWatch(g,{...source,hours,telegram:!!(tube??capture)![3]},binding,at);}

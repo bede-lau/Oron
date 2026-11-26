@@ -38,6 +38,53 @@ async function setup(t:TestContext){
  };
  return {...f,api,allow,list,review,save,tick,signed,reads,advance:(ms=3600_000)=>{now+=ms;},page:(value:string)=>{page=value;},response:(cb?:typeof response)=>{response=cb;}};
 }
+test('enrolled students independently review the pinned WordPress publisher and receive only original new public posts',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'10:00','12:00','Europe/London');
+ const origin='https://terrytao.wordpress.com',home=origin+'/';
+ const review=(actor:string,input?:string)=>f.api<StudentWatchReview>(actor,{operation:'review',source:'wordpress-posts',url:input,hours:1,telegram:true});
+ for(const bad of ['https://another.wordpress.com/',home+'?preview=true',origin+'.example/'])assert.equal((await review(a,bad)).status,400);
+ assert.equal((await review(a,origin)).data.url,home);
+ const pending=await review(a);assert.equal(pending.status,200);assert.equal(pending.data.url,home);assert.match(pending.data.coverage,/latest 20/);
+ assert.equal((await f.save(b,pending.data.token)).status,409);await f.save(a,pending.data.token);
+ await f.hook(f.update(202,"watch Terence Tao's blog every 1 hour and alert me here",50001));
+ const code=/confirm watch ([a-f0-9]{8})/.exec(f.sends.at(-1)!.text)![1];await f.hook(f.update(202,'confirm watch '+code,50002));
+ const before=f.sends.length,base=globalThis.fetch;let siteId=817149,canonical=origin,error=false;
+ const make=(ID:number,title:string,ageMs:number)=>({site_ID:817149,ID,title,URL:home+'post-'+ID,date:new Date(Date.now()-ageMs).toISOString(),type:'post',password:'',status:'publish'});
+ const initial=make(1,'Earlier lecture',60_000);let posts=[initial];const reads:string[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const address=new URL(String(input));if(address.hostname!=='public-api.wordpress.com')return base(input,init);
+  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'error');assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);reads.push(address.pathname);
+  if(address.pathname==='/rest/v1.1/sites/terrytao.wordpress.com')return Response.json({ID:siteId,name:"What's new",URL:canonical});
+  assert.equal(address.pathname,'/rest/v1.1/sites/817149/posts/');assert.equal(address.searchParams.get('number'),'20');
+  return error?new Response(null,{status:503}):Response.json({posts});
+ };
+ await f.signed();assert.equal(f.sends.length,before);assert.equal((await f.list(a))[0].outcome,'Baseline saved');
+ f.advance();posts=[{...initial,title:'Edited historical lecture'},make(2,'New number theory lecture',60_000),make(3,'Backdated lecture',90*60_000),{...make(4,'Private draft',12_000),status:'draft'}];
+ await f.signed();const held=(await f.list(a))[0];assert.equal(held.pending?.count,1);
+ const news=(await f.list(b))[0].news!;assert.deepEqual(news.map(x=>[x.kind,x.id,x.url]),[['Posted','817149/2',home+'post-2']]);
+ assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/New number theory lecture/);assert.doesNotMatch(f.sends.at(-1)!.text,/Edited|Backdated|Private/);
+ assert.equal((await f.api(b,{operation:'stop',id:held.id,version:held.version})).status,409);
+ await quiet(f,'00:00','06:00','Europe/London');await f.signed();assert.equal(f.sends.at(-1)!.chatId,'101');
+ const delivered=f.sends.length;f.advance();siteId=777;await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);
+ assert.equal((await f.list(a))[0].news![0].id,'817149/2');siteId=817149;canonical='https://renamed.wordpress.com';
+ f.advance();await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal(f.sends.length,delivered);
+ canonical=origin;error=true;f.advance();await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);
+ error=false;f.allow([a]);f.advance();posts=[{...posts[1],title:'Edited again'},make(5,'Recovery lecture',90*60_000)];await f.signed();
+ assert.equal(f.sends.length,delivered+1);assert.equal(f.sends.at(-1)!.chatId,'101');assert.match(f.sends.at(-1)!.text,/Recovery lecture/);assert.equal((await f.api(b)).status,404);
+ assert.deepEqual(new Set(reads),new Set(['/rest/v1.1/sites/terrytao.wordpress.com','/rest/v1.1/sites/817149/posts/']));
+});
+
+test('the pilot WordPress blog matches its numeric site and an independent published post endpoint',{skip:process.env.ORON_VERIFY_STUDENT_WORDPRESS!=='1'},async()=>{
+ const {readWordPressPosts}=await import('../lib/oron/wordpress-posts.ts');
+ const origin='https://terrytao.wordpress.com',snapshot=await readWordPressPosts('wpcom:terrytao',fetch,817149,origin);
+ assert.equal(snapshot.feedUrl,origin+'/');assert.equal(snapshot.siteId,817149);assert.ok(snapshot.items.length>0);
+ const post=snapshot.items[0],id=post.id.split('/')[1],url='https://public-api.wordpress.com/rest/v1.1/sites/817149/posts/'+id+'?fields=ID,site_ID,date,URL,status,type,password';
+ const r=await fetch(url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(9000)});assert.equal(r.status,200);
+ const single=await r.json() as {ID:number;site_ID:number;date:string;URL:string;status:string;type:string;password:string};
+ assert.equal(single.site_ID+'/'+single.ID,post.id);assert.equal(single.URL,post.url);assert.equal(new Date(single.date).toISOString(),post.publishedAt);assert.deepEqual([single.status,single.type,single.password],['publish','post','']);
+ console.log('Verified public WordPress publisher/post',post.id,post.title,post.publishedAt,post.url);
+});
+
 test('two students select independent Tube lines and only status transitions reach each permitted recipient',async t=>{
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'10:00','12:00','Europe/London');
  const open=(actor:string,line:string,hours=5/60)=>f.api<StudentWatchReview>(actor,{operation:'review',source:'tfl-line',url:line,hours,telegram:true});
