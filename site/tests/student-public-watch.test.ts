@@ -99,6 +99,83 @@ test('seven-day snooze crossing daylight saving, early resume, indefinite pause 
  assert.equal(f.reads.length,reads);assert.equal((await f.api(a,{operation:'resume',id:snoozed.id,version:snoozed.version})).status,409);
 });
 
+async function endingWatch(f:Awaited<ReturnType<typeof setup>>,actor:string,date:string,zone:string,notify=false,page=url){
+ return f.api<StudentWatchReview>(actor,{operation:'review',hours:1,telegram:notify,url:page,endDate:date,endZone:zone});
+}
+test('review pins an inclusive local day to the exclusive following midnight, across DST, and rejects invalid or expired input',async t=>{
+ const f=await setup(t);f.allow([a,b]);
+ for(const [date,zone,expected] of [
+  ['2027-03-28','Europe/London','2027-03-28T23:00:00.000Z'],['2027-10-31','Europe/London','2027-11-01T00:00:00.000Z'],
+  ['2027-03-14','America/New_York','2027-03-15T04:00:00.000Z'],['2028-02-29','UTC','2028-03-01T00:00:00.000Z']
+ ]){
+  const r=await endingWatch(f,a,date,zone);assert.equal(r.status,200);
+  assert.deepEqual(r.data.end,{date,zone,at:Date.parse(expected)});
+ }
+ for(const [date,zone] of [['2027-02-29','UTC'],['2020-01-01','UTC'],['2027-03-28','GMT+1'],['today','UTC'],['',''],['9999-12-31','UTC'],['0000-01-01','UTC'],['2027-13-32','UTC'],['2027-03-28','America/DoesNotExist']]){
+  assert.equal((await endingWatch(f,a,date,zone)).status,400);
+ }
+ const cut=Date.parse('2026-11-26T00:00:00Z');f.advance(cut-Date.now()-1000);
+ const r=await endingWatch(f,a,'2026-11-25','UTC');assert.equal((await f.save(b,r.data.token)).status,409);
+ f.advance(1000);assert.equal((await f.save(a,r.data.token)).status,409);assert.deepEqual(await f.list(a),[]);
+});
+
+test('expiry is visible without a scheduler tick, releases the source and eighth open slot, and preserves private evidence',async t=>{
+ const f=await setup(t);f.allow([a,b]);const cut=Date.parse('2026-11-26T00:00:00Z');
+ const review=await endingWatch(f,a,'2026-11-25','UTC');const old=(await f.save(a,review.data.token)).data;await f.tick();
+ for(let n=1;n<8;n++){const extra=await f.review(a,url+'-'+n);assert.equal((await f.save(a,extra.data.token)).status,200);}
+ const denied=await f.review(a,url+'-extra');assert.equal((await f.save(a,denied.data.token)).status,409);
+ const verified=(await f.list(a)).find(row=>row.id===old.id)!.verifiedAt;assert.ok(verified);
+ f.advance(cut-Date.now()-1);assert.equal((await f.list(a)).find(row=>row.id===old.id)!.status,'active');
+ f.advance(1);const ended=(await f.list(a)).find(row=>row.id===old.id)!;
+ assert.equal(ended.status,'expired');assert.equal(ended.nextAt,null);assert.equal(ended.verifiedAt,verified);assert.ok(ended.end);
+ for(const operation of ['snooze','pause','resume','stop']){
+  assert.equal((await f.api(a,{operation,id:ended.id,version:ended.version,hours:24})).status,409);
+ }
+ const replace=await f.review(a);assert.equal((await f.save(a,replace.data.token)).status,200);assert.equal((await f.list(a)).length,9);
+ assert.equal((await f.save(a,review.data.token)).data.status,'expired');assert.deepEqual(await f.list(b),[]);
+});
+
+test('snooze, paused polling and quiet-held Telegram work terminate at the watch deadline, including late ticks',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await quiet(f,'10:00','09:00');
+ const end='2026-11-25',cut=Date.parse('2026-11-26T00:00:00Z');
+ const create=async(page:string,notify=false)=>(await f.save(a,(await endingWatch(f,a,end,'UTC',notify,page)).data.token)).data;
+ const watch=await create(url,true);await f.tick();f.advance();f.page('Changed before end');await f.tick();
+ const queued=(await f.list(a)).find(r=>r.id===watch.id)!;assert.equal(queued.pending?.count,1);
+ const paused=await create(url+'-paused'),snoozed=await create(url+'-snoozed');
+ assert.equal((await f.api(a,{id:paused.id,version:paused.version,operation:'pause'})).status,200);
+ assert.equal((await f.api(a,{id:snoozed.id,version:snoozed.version,operation:'snooze',hours:168})).status,200);
+ f.advance(cut-Date.now());const reads=f.reads.length;await f.signed();f.advance(8*86400000);await f.signed();
+ assert.equal(f.reads.length,reads);assert.equal(f.sends.length,0);const expired=await f.list(a);
+ assert.ok(expired.every(r=>r.status==='expired'&&r.nextAt===null&&r.pending===null));
+ assert.equal(expired.find(r=>r.id===watch.id)!.alert,'Pending alert expired');
+});
+
+test('a final permit crossing into quiet hours buffers the alert while the watch is still active',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await quiet(f,'12:00','15:00');
+ const midday=Date.parse('2026-11-25T12:00:00Z');f.advance(midday-Date.now()-3600001);
+ await f.save(a,(await endingWatch(f,a,'2026-11-25','UTC',true)).data.token);await f.tick();f.advance();f.page('One update');
+ f.onNext('SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=?',()=>f.advance(1));
+ await f.tick();assert.equal(f.sends.length,0);await f.tick();
+ const [held]=await f.list(a);assert.equal(held.pending?.count,1);assert.equal(held.pending?.releaseAt,midday+3*3600000);
+ f.advance(3*3600000);await f.tick();await f.tick();assert.equal(f.sends.length,1);
+});
+
+for(const phase of ['source','provider fence','accepted'] as const)test('deadline during '+phase+' preserves the last verified observation or actual provider receipt',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await quiet(f,'02:00','03:00');
+ const cut=Date.parse('2026-11-26T00:00:00Z');f.advance(cut-Date.now()-3600001);
+ await f.save(a,(await endingWatch(f,a,'2026-11-25','UTC',true)).data.token);await f.tick();
+ const [before]=await f.list(a);f.advance();f.page('Change at deadline');
+ if(phase==='source')f.response(()=>{f.advance(1);return new Response('Late change',{headers:{'Content-Type':'text/plain'}});});
+ if(phase==='provider fence')f.onNext('SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=?',()=>f.advance(1));
+ if(phase==='accepted')f.respond((chat)=>{f.advance(1);return Response.json({ok:true,result:{chat:{id:Number(chat),type:'private'},message_id:281}});});
+ await f.tick();const [after]=await f.list(a);assert.equal(after.status,'expired');assert.equal(after.nextAt,null);assert.equal(after.pending,null);
+ if(phase==='provider fence'){assert.equal(after.alert,'Expired before delivery');assert.equal(after.alertAt,null);}
+ if(phase==='source'){assert.equal(after.verifiedAt,before.verifiedAt);assert.equal(after.changedAt,null);}
+ assert.equal(f.sends.length,phase==='accepted'?1:0);
+ if(phase==='accepted')assert.match(after.alert,/Sent · Telegram message 281/);
+ await f.tick();assert.equal(f.sends.length,phase==='accepted'?1:0);
+});
+
 async function priceReleaseFixture(t:TestContext,end='16:00'){
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);f.advance(-3600000);
  await quiet(f,'14:00',end,'Europe/London');
@@ -109,11 +186,17 @@ async function priceReleaseFixture(t:TestContext,end='16:00'){
   const {query,variables}=JSON.parse(String(init?.body));assert.match(query,/^query /);reads++;await after();
   return Response.json({data:{localization:{country:{isoCode:'GB'}},node:{__typename:'ProductVariant',id:variables.id,selectedOptions:[{name:'UK Shoe Size',value:'9'}],availableForSale:available,currentlyNotInStock:false,price:{amount,currencyCode:bad?'USD':'GBP'},product:{id:'gid://shopify/Product/4321',handle:'nike-fixture',title:'Nike Fixture Basketball Shoe',onlineStoreUrl:home,productType:'Footwear - Mens'}}}},{headers:{date:new Date(Date.now()).toUTCString()}});
  };
- const watch=async(variant:string)=>{
-  const r=await f.api<StudentWatchReview>(a,{operation:'review',source:'retail-price',url:home+'?variant='+variant,size:'9',target:'50',region:'GB',currency:'GBP',hours:6,telegram:true});assert.equal(r.status,200);assert.equal((await f.save(a,r.data.token)).status,200);
+ const watch=async(variant:string,end?:{endDate:string;endZone:string})=>{
+  const r=await f.api<StudentWatchReview>(a,{operation:'review',source:'retail-price',url:home+'?variant='+variant,size:'9',target:'50',region:'GB',currency:'GBP',hours:6,telegram:true,...end});assert.equal(r.status,200);assert.equal((await f.save(a,r.data.token)).status,200);
  };
  return {...f,watch,price:(n:string)=>{amount=n;},stock:(v:boolean)=>{available=v;},bad:(v:boolean)=>{bad=v;},after:(v:typeof after)=>{after=v;},readCount:()=>reads};
 }
+test('a quiet-held retail alert scheduled for release exactly at the cutoff never polls or sends',async t=>{
+ const f=await priceReleaseFixture(t);await f.watch('12345',{endDate:'2026-11-25',endZone:'Asia/Singapore'});await f.signed();
+ f.advance(6*3600000);f.price('49');await f.signed();const [row]=await f.list(a);
+ assert.equal(row.pending?.releaseAt,row.end?.at);const reads=f.readCount();f.advance();await Promise.all([f.signed(),f.signed()]);
+ assert.equal(f.readCount(),reads);assert.equal(f.sends.length,0);assert.equal((await f.list(a))[0].status,'expired');
+});
 for(const change of ['stock lost','price rebounded','still eligible','unreadable','relinked'] as const)test('six-hour price watch revalidates at 16:00 quiet release: '+change,async t=>{
  const f=await priceReleaseFixture(t);await f.watch('12345');await f.signed();f.advance(6*3600000);f.price('49');await f.signed();
  assert.equal((await f.list(a))[0].pending?.count,1);const before=f.readCount();assert.equal(f.sends.length,0);f.advance();
@@ -503,6 +586,27 @@ test('blocked source responses keep baseline; in-flight permission withdrawal su
  assert.equal(f.reads.filter(x=>x.includes('elsewhere')).length,0);
 });
 
+test('a signed watch confirmation at its end instant replies clearly and preserves a newer review',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);
+ const cut=Date.parse('2026-11-26T00:00:00Z');f.advance(cut-Date.now()-35000);
+ const say=async(text:string,id:number)=>{
+  const previous=f.sends.length;await f.hook(f.update(101,text,id));assert.equal(f.sends.length,previous+1);return f.sends.at(-1)!.text;
+ };
+ const code=(reply:string)=>/confirm watch ([a-f0-9]{8})/.exec(reply)![1];
+ const first=code(await say('watch '+url+' every 1 hour through 2026-11-25 UTC',9710));
+ f.advance(35000);assert.match(await say('confirm watch '+first,9711),/end date passed/i);assert.deepEqual(await f.list(a),[]);
+ const next=code(await say('watch '+url+' every 1 hour through 2026-11-26 UTC',9712));
+ assert.match(await say('confirm watch '+first,9713),/unavailable/);assert.deepEqual(await f.list(a),[]);
+ const forwards=[{forward_origin:{type:'hidden_user',sender_user_name:'Example'}},{via_bot:{id:111,is_bot:true}},{is_automatic_forward:true}];
+ for(const [index,meta] of forwards.entries()){
+  const update=f.update(101,(index===1?'cancel':'confirm')+' watch '+next,9714+index);
+  const before=f.sends.length;await f.hook({...update,message:{...update.message,...meta}});
+  assert.equal(f.sends.length,before+1);assert.match(f.sends.at(-1)!.text,/directly in this chat/);assert.deepEqual(await f.list(a),[]);
+ }
+ assert.match(await say('confirm watch '+next,9717),/Watching/);
+ assert.deepEqual((await f.list(a)).map(r=>r.end?.date),['2026-11-26']);
+});
+
 test('normal private Telegram watch proposals name the supported sources and require the matching current review code',async t=>{
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);
  const say=async(chat:number,text:string,id:number)=>{
@@ -510,11 +614,15 @@ test('normal private Telegram watch proposals name the supported sources and req
   assert.equal(f.sends.length,start+1);return f.sends.at(-1)!.text;
  };
  assert.match(await say(101,'watch https://example.org/events',9001),/www.gov.uk.*raw.githubusercontent.com/);
- const proposed=await say(101,'WATCH HTTPS://WWW.GOV.UK/student-finance every 1 hour and alert me here',9002);
+ const proposed=await say(101,'WATCH HTTPS://WWW.GOV.UK/student-finance every 1 hour and alert me here through 2026-12-02 Europe/London',9002);
+ assert.match(proposed,/Watch through 2026-12-02 in Europe\/London.*2026-12-03T00:00:00.000Z/);
  assert.match(proposed,/www.gov.uk.*www.gov.scot.*www.gov.wales.*raw.githubusercontent.com/i);
  assert.match(proposed,/private chat/);assert.match(proposed,/first check is silent/);
  const code=/confirm watch ([a-f0-9]{8})/.exec(proposed)![1];
  assert.equal((await f.list(a)).length,0);assert.equal(f.reads.length,0);
+ assert.match(await say(101,'confirm watch '+code+' through 2027-03-28 UTC',8998),/exact confirm or cancel code/);
+ assert.match(await say(101,'cancel watch '+code+' through 2027-03-28 UTC',8999),/exact confirm or cancel code/);
+ assert.equal((await f.list(a)).length,0);
  assert.match(await say(202,'confirm watch '+code,9003),/unavailable/);
  await say(101,'confirm watch '+code,9004);
  assert.equal((await f.list(a)).length,1);assert.equal((await f.list(b)).length,0);

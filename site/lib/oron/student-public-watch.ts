@@ -1,3 +1,4 @@
+import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
 import {observeStudentFeed,studentChannelId,studentFeedCoverage,studentFeedLabel,studentFeedNames,studentFeedUrl,type StudentFeedChange,type StudentFeedSource} from './student-watch-feeds';
 import {priceTarget,ukShoeSize,verifiedTerms,type PriceTerms} from './retail-variants';
@@ -13,7 +14,21 @@ import {sendStudentCheckin,studentDeliveryBinding,studentDeliveryGuard,type Stud
 const KIND='student-public-page-watch';
 export const studentWatchCoverage='Visible text at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com. Public HTTPS links without query parameters only.';
 type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string;priceFailures?:number};
-type Settings={url:string;hours:number;channel:string|null;source?:StudentFeedSource;terms?:PriceTerms};
+type WatchEnd={date:string;zone:string;at:number};
+const beforeEndSql="(json_extract(data,'$.endAt') IS NULL OR json_extract(data,'$.endAt')>?)";
+function watchEnd(input:Data,now:number):WatchEnd|undefined{
+ const {endDate:date,endZone:zone}=input;
+ if(date===undefined&&zone===undefined)return;
+ if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||addLocalDays(date,0)!==date||
+    typeof zone!=='string'||!(zone==='UTC'||zone.includes('/'))||!validTimeZone(zone))throw new HttpError(400,'Choose a valid end date and named time zone.');
+ const at=zonedTimeToUtc(addLocalDays(date,1),'00:00',zone);
+ if(!Number.isFinite(at)||localDateTime(at-1,zone).date!==date||localDateTime(at,zone).date<=date)
+  throw new HttpError(400,'The end of this date could not be resolved in that time zone.');
+ if(at<=now)throw new HttpError(400,'Choose a watch end date that has not passed in its time zone.');
+ return {date,zone,at};
+}
+const hasEnded=(row:RecordItem,at:number)=>row.endAt!=null&&row.endAt<=at;
+type Settings={end?:WatchEnd;url:string;hours:number;channel:string|null;source?:StudentFeedSource;terms?:PriceTerms};
 type Proposal=Settings&{id:string;generation:string|null;expires:number;via:string|null};
 type Gate={sql:string;bindings:(string|null)[]};
 export type StudentWatchReview=Settings&{token:string;coverage:string;chatSuffix:string|null};
@@ -27,7 +42,7 @@ function readFailureReason(error:unknown){
  return 'The reader could not verify this source.';
 }
 type ReadHistory={failureReason:string|null;verifiedAt:number|null;failureAt:number|null;consecutiveFailures:number;checkingSince:number|null};
-export type StudentWatchView=ReadHistory&{terms?:PriceTerms;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
+export type StudentWatchView=ReadHistory&{end?:WatchEnd;terms?:PriceTerms;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
 const aad=(g:StudentGrant)=>g.scope+':public-watch';
 const newsContext=(g:StudentGrant,id:string)=>aad(g)+id+':articles';
 async function newsOf(g:StudentGrant,id:string,sealed?:string):Promise<StudentFeedChange[]>{
@@ -46,6 +61,7 @@ function gate(g:StudentGrant,channel?:StudentDeliveryBinding):Gate{
 async function configOf(g:StudentGrant,row:RecordItem):Promise<Settings>{
  const cfg:Settings=JSON.parse(await unseal(String(row.config),aad(g)+row.id));
  const canonical=cfg.source===undefined?publicWatchUrl(cfg.url):studentFeedUrl(cfg.source,cfg.url);
+ if((cfg.end?.at??null)!==(row.endAt??null))throw changed();
  if(cfg.source==='retail-price'&&!verifiedTerms(cfg.terms))throw changed();
  if(!canonical || canonical!==cfg.url || !intervals(cfg.source).includes(cfg.hours) || !(cfg.channel===null||typeof cfg.channel==='string'))throw changed();
  return cfg;
@@ -57,13 +73,14 @@ function readHistory(row:RecordItem):ReadHistory{
   failureAt:row.failureAt??(row.outcome===unavailable?row.checkedAt:null),
   consecutiveFailures:row.consecutiveFailures??0,checkingSince:row.checkingSince??null};
 }
-async function view(g:StudentGrant,row:RecordItem):Promise<StudentWatchView>{
+async function view(g:StudentGrant,row:RecordItem,now=Date.now()):Promise<StudentWatchView>{
  const active=row.generation===g.generation;
- const pending=row.pending?{...row.pending}:null;if(pending)delete pending.news;
- const base={...readHistory(row),id:row.id,version:row.version,status:active?row.status:'revoked',outcome:row.outcome===unavailable&&!row.baseline?'Source could not be verified':row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert,nextAt:active?row.nextAt:null,
+ const expired=row.status!=='stopped'&&hasEnded(row,now);
+ const pending=!expired&&row.pending?{...row.pending}:null;if(pending)delete pending.news;
+ const base={...readHistory(row),...(expired?{checkingSince:null}:{}),id:row.id,version:row.version,status:!active?'revoked':expired?'expired':row.status,outcome:row.outcome===unavailable&&!row.baseline?'Source could not be verified':row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:expired&&row.pending?'Pending alert expired':row.alert,nextAt:active&&!expired&&(row.endAt==null||row.nextAt<row.endAt)?row.nextAt:null,
   pending:active?pending:null,alertAt:row.alertAt??null,alertZone:row.alertZone??null};
  try{
-  const cfg=await configOf(g,row);return {...base,...(cfg.terms?{terms:cfg.terms}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news:active?await newsOf(g,row.id,row.news):[]}: {})};
+  const cfg=await configOf(g,row);return {...base,...(cfg.end?{end:cfg.end}:{}),...(cfg.terms?{terms:cfg.terms}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news:active?await newsOf(g,row.id,row.news):[]}: {})};
  }catch{return {...base,url:'',hours:0,telegram:false,status:'unavailable',outcome:'Saved page settings could not be read.',pending:null,nextAt:null};}
 }
 export async function studentWatches(g:StudentGrant){
@@ -72,6 +89,7 @@ export async function studentWatches(g:StudentGrant){
 }
 export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentDeliveryBinding,now=Date.now()):Promise<StudentWatchReview>{
  await access(g);
+ const end=watchEnd(input,now);
  let url:string;
  if(input.source===undefined){try{url=publicWatchUrl(input.url);}catch{throw supportError();}}
  else{
@@ -93,7 +111,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
   terms={title:quote.title,productId:quote.productId,size:input.size,targetPence};
   priceAtReview=' '+priceDescription(terms)+'. '+(quote.available?'In stock at '+gbp(quote.pence)+' GBP':'This size is unavailable')+' at '+new Date(quote.observed).toISOString().slice(0,16).replace('T',' ')+' UTC.';
  }
- const cfg:Settings={url,...(terms?{terms}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
+ const cfg:Settings={url,...(end?{end}:{}),...(terms?{terms}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
  const proposal:Proposal={...cfg,id:crypto.randomUUID(),generation:g.generation,via:via?.version??null,expires:now+600_000};
  return {...cfg,coverage:cfg.source?studentFeedCoverage[cfg.source]+priceAtReview:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
 }
@@ -102,38 +120,39 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  try{if(typeof token!=='string'||token.length>8000)throw changed();p=JSON.parse(await unseal(token,aad(g)+':review'));}catch{throw changed();}
  if(p.generation!==g.generation||p.via!==(via?.version??null))throw changed();
  const existing=await get(g.scope,KIND,p.id);if(existing)return view(g,existing);
+ if(p.end&&p.end.at<=Math.max(now,Date.now()))throw new HttpError(409,'The watch end date passed. Review a new watch.');
  if(p.expires<=now)throw new HttpError(409,'The watch review expired. Review the page again.');
  const channel=p.channel?await studentDeliveryBinding(g):null;
  if(p.channel&&channel?.version!==p.channel)throw changed();
  const permission=gate(g,via??channel??undefined);
  if(reviewFence){permission.sql+=reviewFence.sql;permission.bindings.push(...reviewFence.bindings);}
- const cfg:Settings={url:p.url,...(p.terms?{terms:p.terms}:{}),hours:p.hours,channel:p.channel,...(p.source?{source:p.source}:{})};
+ const cfg:Settings={url:p.url,...(p.end?{end:p.end}:{}),...(p.terms?{terms:p.terms}:{}),hours:p.hours,channel:p.channel,...(p.source?{source:p.source}:{})};
  const config=await seal(JSON.stringify(cfg),aad(g)+p.id);
  const sourceHash=await digest(JSON.stringify(p.source?[g.scope,p.url,p.source]:[g.scope,p.url]));
- const data={config,sourceHash,version:crypto.randomUUID(),generation:g.generation,status:'active',nextAt:now,baseline:null,outcome:'Awaiting first check',checkedAt:null,changedAt:null,alert:'None'};
+ const data={config,sourceHash,...(p.end?{endAt:p.end.at}:{}),version:crypto.randomUUID(),generation:g.generation,status:'active',nextAt:now,baseline:null,outcome:'Awaiting first check',checkedAt:null,changedAt:null,alert:'None'};
  await db().prepare(`INSERT OR IGNORE INTO records(id,owner,kind,data,created_at,updated_at)
-  SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.status')<>'stopped' AND json_extract(data,'$.generation') IS ?)<8 AND (SELECT count(*) FROM records WHERE owner=? AND kind=?)<50
-   AND NOT EXISTS(SELECT 1 FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.generation') IS ? AND json_extract(data,'$.status')<>'stopped' AND json_extract(data,'$.sourceHash')=?)${permission.sql}`)
-  .bind(p.id,g.scope,KIND,JSON.stringify(data),now,now,g.scope,KIND,g.generation,g.scope,KIND,g.scope,KIND,g.generation,sourceHash,...permission.bindings).run();
+  SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.status')<>'stopped' AND json_extract(data,'$.generation') IS ? AND ${beforeEndSql})<8 AND (SELECT count(*) FROM records WHERE owner=? AND kind=?)<50
+   AND NOT EXISTS(SELECT 1 FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.generation') IS ? AND json_extract(data,'$.status')<>'stopped' AND json_extract(data,'$.sourceHash')=? AND ${beforeEndSql}) AND (? IS NULL OR ?>?)${permission.sql}`)
+  .bind(p.id,g.scope,KIND,JSON.stringify(data),now,now,g.scope,KIND,g.generation,now,g.scope,KIND,g.scope,KIND,g.generation,sourceHash,now,p.end?.at??null,p.end?.at??null,Math.max(now,Date.now()),...permission.bindings).run();
  const row=await get(g.scope,KIND,p.id);if(!row)throw new HttpError(409,'Review your saved watches: this page may already be open, access changed, or the eight-open / 50-saved limit was reached.');
  return view(g,row);
 }
-type RowState=ReadHistory&{news?:string;pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
+type RowState=ReadHistory&{endAt?:number;news?:string;pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
 function dataOf(row:RecordItem):RowState{
- return {...readHistory(row),...(row.news?{news:row.news}:{}),pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
+ return {...readHistory(row),...(row.endAt!=null?{endAt:row.endAt}:{}),...(row.news?{news:row.news}:{}),pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
 }
-async function edit(g:StudentGrant,row:RecordItem,next:RowState,now:number,channel?:StudentDeliveryBinding,extra?:Gate){
+async function edit(g:StudentGrant,row:RecordItem,next:RowState,now:number,channel?:StudentDeliveryBinding,extra?:Gate,finishReceipt=false){
  const permission=gate(g,channel);
  if(extra){permission.sql+=extra.sql;permission.bindings.push(...extra.bindings);}
- const result=await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=?${permission.sql}`)
-  .bind(JSON.stringify(next),now,g.scope,KIND,row.id,row.version,...permission.bindings).run();
+ const result=await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=?${finishReceipt?'':' AND '+beforeEndSql}${permission.sql}`)
+  .bind(JSON.stringify(next),now,g.scope,KIND,row.id,row.version,...(finishReceipt?[]:[Math.max(now,Date.now())]),...permission.bindings).run();
  return Boolean(result.meta.changes);
 }
 export async function changeStudentWatch(g:StudentGrant,input:Data,now=Date.now()){
  await access(g);
  if(typeof input.id!=='string'||typeof input.version!=='string')throw changed();
  const row=await get(g.scope,KIND,input.id);
- if(!row||row.version!==input.version||row.generation!==g.generation||row.status==='stopped')throw changed();
+ if(!row||row.version!==input.version||row.generation!==g.generation||row.status==='stopped'||hasEnded(row,now))throw changed();
  const next={...dataOf(row),version:crypto.randomUUID(),checkingSince:null};
  if(input.operation==='snooze'&&row.status==='active'){
   if(input.hours!==24&&input.hours!==168)throw new HttpError(400,'Choose a 24-hour or seven-day snooze.');
@@ -152,7 +171,7 @@ async function digest(text:string){
 type TickReport={checked:number;changes:number;sent:number;failed:number};
 async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:number,report:TickReport,priceObservation?:StudentFeedChange){
  const pending=row.pending as PendingChange|null;
- if(!pending)return;
+ if(!pending||hasEnded(row,Math.max(now,Date.now())))return;
  const state=dataOf(row),channel=cfg.channel?await studentDeliveryBinding(g):null;
  if(!channel || channel.version!==cfg.channel){
   await edit(g,row,{...state,version:crypto.randomUUID(),pending:null,alert:'Connection changed'},now);return;
@@ -178,7 +197,7 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:nu
  // Claim before external I/O. An interrupted or ambiguous provider send cannot replay this group of changes.
  const sending={...state,version:crypto.randomUUID(),pending:null,alert:'Uncertain',alertAt:now,alertZone:policy.timeZone};
  if(!await edit(g,row,sending,now,channel,policy.guard))return;
- let recheck=false,alert:string;
+ let recheck=false,expiredBeforeSend=false,alert:string;
  try{
   const date=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:policy.timeZone}).format(pending.lastAt);
   const headlines=cfg.source?await newsOf(g,row.id,pending.news):[];
@@ -187,17 +206,22 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:nu
   const verified=priceObservation&&pending.lastAt<now?'\nVerified again · '+studentFeedLabel(priceObservation):'';
   const sent=await sendStudentCheckin(g,channel,text+verified,async()=>{
    const fence=gate(g,channel);
-   const quoteExpired=priceObservation?.kind==='Observed'&&Date.now()-priceObservation.observed>300_000;
-   recheck=quoteExpired||studentQuietUntil(Date.now(),policy)!==null||!await db().prepare("SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.status')='active'"+fence.sql+policy.guard.sql)
-    .bind(g.scope,KIND,row.id,sending.version,...fence.bindings,...policy.guard.bindings).first();
-   return !recheck;
+   const permitted=await db().prepare("SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.status')='active' AND "+beforeEndSql+fence.sql+policy.guard.sql)
+    .bind(g.scope,KIND,row.id,sending.version,Date.now(),...fence.bindings,...policy.guard.bindings).first();
+   const sendAt=Date.now();
+   const quoteExpired=priceObservation?.kind==='Observed'&&sendAt-priceObservation.observed>300_000;
+   recheck=!permitted||quoteExpired||studentQuietUntil(sendAt,policy)!==null;
+   expiredBeforeSend=hasEnded(row,sendAt);
+   return !recheck&&!expiredBeforeSend;
   });
   alert='Sent · Telegram message '+sent.messageId;report.sent++;
  }catch(error){alert=error&&typeof error==='object'&&'uncertain' in error&&error.uncertain===false?'Not sent':'Uncertain';}
  const claimed={...row,...sending};
- if(recheck){
+ if(expiredBeforeSend){
+  await edit(g,claimed,{...sending,version:crypto.randomUUID(),alert:'Expired before delivery',alertAt:state.alertAt,alertZone:state.alertZone},now,undefined,undefined,true);
+ }else if(recheck){
   await edit(g,claimed,{...sending,version:crypto.randomUUID(),pending:{...pending,releaseAt:now},alert:'Waiting to recheck permissions',alertAt:state.alertAt,alertZone:state.alertZone},now);
- }else await edit(g,claimed,{...sending,version:crypto.randomUUID(),alert},now);
+ }else await edit(g,claimed,{...sending,version:crypto.randomUUID(),alert},now,undefined,undefined,true);
 }
 async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickReport){
  let cfg:Settings;
@@ -211,13 +235,14 @@ async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickRepo
 async function readWatch(g:StudentGrant,row:RecordItem,cfg:Settings,now:number,report:TickReport,deliveryRecheck?:{channel:StudentDeliveryBinding;policy:Gate}){
  const original=dataOf(row);
  const reading={...original,status:'active',checkingSince:now,version:crypto.randomUUID(),nextAt:now+5*60_000,pending:original.pending?{...original.pending,releaseAt:Math.max(original.pending.releaseAt,now+5*60_000)}:null};
- if(!await edit(g,row,reading,now,deliveryRecheck?.channel,deliveryRecheck?.policy))return;
+ if(!await edit(g,row,reading,now,deliveryRecheck?.channel,deliveryRecheck?.policy)||hasEnded(row,Date.now()))return;
  const claimed={...row,...reading};
  let observed:string,news:StudentFeedChange[]|null=null,latest:StudentFeedChange[]|undefined,suppressPending=false;
  try{
   if(cfg.source){
    const context=aad(g)+row.id+':news-baseline';
    const previous=original.baseline?await unseal(original.baseline,context):null;
+   if(hasEnded(row,Date.now()))return;
    const result=await observeStudentFeed(g.scope,cfg.source,cfg.url,previous,now,cfg.terms);
    if(cfg.source==='retail-price'&&result.latest?.[0]?.kind!=='Observed')throw Error('Missing fresh variant observation.');
    observed=await seal(result.baseline,context);news=result.changes;latest=result.latest??news;suppressPending=!!result.suppressPending;
@@ -260,7 +285,7 @@ export async function tickStudentWatches(owner:string,now=Date.now()){
  const due="CASE WHEN "+policyEdited+" THEN 0 ELSE min(json_extract(data,'$.nextAt'),COALESCE(json_extract(data,'$.pending.releaseAt'),json_extract(data,'$.nextAt'))) END";
  const rows=await db().prepare(`SELECT id,owner,(${policyEdited}) AS policyEdited FROM records WHERE kind=? AND json_valid(data) AND owner IN (${[...scopes].map(()=>'?').join(',')}) AND json_extract(data,'$.status') IN ('active','snoozed')
   AND json_extract(data,'$.generation') IS (SELECT value FROM keys WHERE key='student-workspace-access:'||records.owner)
-  AND ${due}<=? ORDER BY ${due},id LIMIT 2`).bind(KIND,...scopes.keys(),now).all<{id:string;owner:string;policyEdited:number}>();
+  AND ${beforeEndSql} AND ${due}<=? ORDER BY ${due},id LIMIT 2`).bind(KIND,...scopes.keys(),Math.max(now,Date.now()),now).all<{id:string;owner:string;policyEdited:number}>();
  for(const item of rows.results){
   const auth=await studentWorkspace(scopes.get(item.owner)!);if(auth.mode!=='student')continue;
   const row=await get(auth.grant.scope,KIND,item.id);
@@ -271,11 +296,14 @@ export async function tickStudentWatches(owner:string,now=Date.now()){
 }
 
 /** A one-turn watch proposal remains bound to the reviewed source and this individual chat. */
-export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBinding,updateId:number,text:string):Promise<string|null>{
- const message=text.trim();
+export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBinding,updateId:number,text:string,forwarded=false):Promise<string|null>{
+ const input=text.trim();
+ const through=/\s+through (\d{4}-\d{2}-\d{2}) (UTC|[A-Za-z][A-Za-z0-9_+./-]*)$/i.exec(input);
+ const message=through?input.slice(0,through.index):input;
  const tube=/^(?:please )?(?:watch|monitor) (?:TfL )?([a-z &-]{2,30}) line status(?: every ((?:5|15|60) minutes?|1 hour))?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  const deal=/^(?:please )?(?:watch|monitor) (https:\/\/swishbasketball\.co\.uk\/\S+) UK (?:shoe )?size (\d{1,2}(?:\.5)?) at or below £(\d{1,5}(?:\.\d{1,2})?)(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
- const decision=/^(confirm|cancel) watch ([a-z0-9]{8})[.!]?$/i.exec(message);
+ const decision=/^(confirm|cancel) watch ([a-z0-9]{8})[.!]?$/i.exec(input);
+ if(!decision&&/^(?:confirm|cancel) watch\b/i.test(input))return 'Send just the exact confirm or cancel code, or review a new watch to change its end date.';
  const capture=/^(?:please )?(?:watch|monitor) (Terence Tao['’]s blog|Student Loans Company news|YouTube channel \S+|UC[A-Za-z0-9_-]{22}|https?:\/\/\S+)(?: for new (?:public )?uploads)?(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  if(!decision&&!capture&&!tube&&!deal&&!/^(?:please )?(?:watch|monitor) (?:Student Loans Company news|YouTube channel|https?:\/\/)/i.test(message))return null;
  if(!studentWatchEnabled(g.actor))return 'Public page watches are not enabled in your student workspace.';
@@ -283,6 +311,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const key='student-public-watch-review:'+g.scope;
  const guard=gate(g,binding),at=Date.now();
  if(decision){
+  if(forwarded)return 'Type the watch confirmation or cancellation code directly in this chat.';
   const raw=await keyGet(key);
   if(!raw)return 'That watch review is unavailable. Send the page again.';
   const stored=JSON.parse(raw) as {code:string;token:string;binding:string;expires:number;update:number};
@@ -291,8 +320,13 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
    const res=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),at,key,raw,...guard.bindings).run();
    return res.meta.changes?'Watch review cancelled.':'That watch review changed.';
   }
-  const watch=await confirmStudentWatch(g,stored.token,binding,at,{sql:' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[key,raw]});
-  return watch.status==='active'?'Watching '+watch.url+'. The first successful read sets the baseline.':'That watch is '+watch.status+'.';
+  try{
+   const watch=await confirmStudentWatch(g,stored.token,binding,at,{sql:' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[key,raw]});
+   return watch.status==='active'?'Watching '+watch.url+'. The first successful read sets the baseline.':'That watch is '+watch.status+'.';
+  }catch(error){
+   if(error instanceof HttpError&&error.status===409)return error.message;
+   throw error;
+  }
  }
  if(!deal&&/^(?:please )?(?:watch|monitor) https:\/\/swishbasketball\.co\.uk\//i.test(message))return 'Include the selected variant URL, UK size and GBP target, for example “watch [SwiSh variant URL] UK size 9 at or below £55 every 6 hours and alert me here”.';
  if(!capture&&!tube&&!deal)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
@@ -301,7 +335,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const source=deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:studentFeedUrl('wordpress-posts',target)||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts'}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
   /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)?{source:'youtube-uploads',url:target}:{url:target};
  const hours=deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
- try{review=await reviewStudentWatch(g,{...source,hours,telegram:deal?!!deal[5]:!!(tube??capture)![3]},binding,at);}
+ try{review=await reviewStudentWatch(g,{...source,hours,...(through?{endDate:through[1],endZone:through[2]}:{}),telegram:deal?!!deal[5]:!!(tube??capture)![3]},binding,at);}
  catch(e){if(e instanceof HttpError)return e.message;throw e;}
  const code=crypto.randomUUID().slice(0,8);
  const stored=JSON.stringify({code,token:review.token,binding:binding.version,expires:at+600_000,update:updateId});
@@ -309,5 +343,5 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE COALESCE(json_extract(keys.value,'$.update'),-1)<? OR json_extract(keys.value,'$.binding') IS NOT ?`)
   .bind(key,stored,at,...guard.bindings,updateId,binding.version).run();
  if(!res.meta.changes)return 'A newer watch review is waiting.';
- return 'Review '+review.url+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
+ return 'Review '+review.url+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+(review.end?' Watch through '+review.end.date+' in '+review.end.zone+'. Checks and alerts stop at '+new Date(review.end.at).toISOString()+'.':'')+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
 }
