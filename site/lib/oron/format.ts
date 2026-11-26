@@ -260,7 +260,9 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
   const cards = normalized.venueCards ?? [];
   const none = { buttons: [], photo: null, photoBackup: null };
   if (!cards.length) return { ...renderNormalizedReply(normalized, sources, true), ...none };
-  const reply = withoutRedundantVenueMarkup(normalized, cards, !links);
+  const lone = cards.length === 1 && cards[0].photo ? cards[0] : null;
+  // A native photo replaces any picture the text spells out as Markdown, whichever site it is on.
+  const reply = withoutRedundantVenueMarkup(normalized, cards, !links, photos && !!lone);
   // Text only: the venue's raw URLs are still folded out, since Telegram would turn them into the links the owner declined.
   if (!links && !photos) return { ...renderNormalizedReply(reply, false, true), ...none };
   if (!links) {
@@ -311,7 +313,7 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
  * those on the venue's own host, are folded into plain words so the linked name and the native photo stand alone.
  * Every other word, number and link is kept, and the original is returned if the venue's name would be lost.
  */
-function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false): AssistantReply {
+function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false, everyPicture = false): AssistantReply {
   // Only what the card already carries is redundant: its exact website, map, booking and photo addresses, and any
   // other image file on a host whose photo is sent natively. A menu or any other page on the venue's site stays.
   const key = (value: string) => { try { const url = new URL(value); return /^https?:$/.test(url.protocol) ? `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}` : ''; } catch { return ''; } };
@@ -319,14 +321,16 @@ function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], 
   const photoHosts = new Set(cards.map(card => card.photo).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
   // The owner declined links: Telegram would make any raw URL clickable, so every URL on a card venue's own site goes.
   const venueHosts = new Set(cards.flatMap(card => [card.website, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
-  const own = (value: string) => { const id = key(value); if (!id) return false; if (exact.has(id)) return true; const url = new URL(value); if (everyVenueUrl && venueHosts.has(url.hostname.replace(/^www\./, ''))) return true; return photoHosts.has(url.hostname.replace(/^www\./, '')) && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname); };
+  // One verified place with a Map button: a map search the text spells out says the same thing again.
+  const mapped = cards.length === 1 && !!cards[0].map;
+  const own = (value: string) => { const id = key(value); if (!id) return false; if (exact.has(id)) return true; const url = new URL(value); if (mapped && /^(?:www\.|maps\.)?google\.[a-z.]{2,6}$/i.test(url.hostname) && /^\/maps(?:\/|$)/.test(url.pathname)) return true; if (everyVenueUrl && venueHosts.has(url.hostname.replace(/^www\./, ''))) return true; return photoHosts.has(url.hostname.replace(/^www\./, '')) && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname); };
   const GONE = '\u0001';
-  const LABEL = /(?:[,;]?\s*(?:\b(?:and|with|plus)\s+)?(?:\b(?:the|its|their|a|an|official|venue|restaurant|main|here(?:'|’)s|here\s+is|see|visit|view)\s+)*\b(?:web\s?site|site|links?|photos?|images?|pictures?|pics?|home\s?page|page|menus?)\s*(?:\b(?:is|at|here)\b\s*)?[:\-–]?\s*)?\u0001/giu;
+  const LABEL = /(?:[,;]?\s*(?:\b(?:and|with|plus)\s+)?(?:\b(?:the|its|their|a|an|official|venue|restaurant|main|here(?:'|’)s|here\s+is|see|visit|view)\s+)*\b(?:web\s?site|site|links?|photos?|images?|pictures?|pics?|home\s?page|page|menus?|(?:google\s+)?maps?)\s*(?:\b(?:is|at|here)\b\s*)?[:\-–]?\s*)?\u0001/giu;
   const tidy = (text: string): string => {
     if (!/https?:\/\/|\]\(/i.test(text)) return text;
     let changed = false;
     let next = text
-      .replace(/!\[[^\]\n]{0,200}\]\(\s*<?([^\s)>]{1,2000})>?\s*\)/g, (whole, url: string) => own(url) ? (changed = true, GONE) : whole)
+      .replace(/!\[[^\]\n]{0,200}\]\(\s*<?([^\s)>]{1,2000})>?\s*\)/g, (whole, url: string) => everyPicture || own(url) ? (changed = true, GONE) : whole)
       .replace(/\[([^\]\n]{1,200})\]\(\s*<?([^\s)>]{1,2000})>?\s*\)/g, (whole, label: string, url: string) => own(url) ? (changed = true, /^https?:\/\//i.test(label.trim()) ? GONE : label) : whole)
       .replace(/<?https?:\/\/[^\s<>()\[\]]{1,2000}>?/gi, whole => { const url = whole.replace(/^<|>$/g, '').replace(/[.,;:!?]+$/, ''); return own(url) ? (changed = true, GONE + whole.replace(/^<|>$/g, '').slice(url.length)) : whole; });
     if (!changed) return text;

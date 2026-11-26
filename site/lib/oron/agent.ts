@@ -51,7 +51,8 @@ import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
 import {KIND_DEFAULTS,answerAvailability,calendarsLabel,clockLabel,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability,readCalendarBusy,shortDate} from './calendar-availability';
 import {isHighConfidenceCalendarRead,isCalendarAgendaFollowUp,looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,calendarDayLabel,type CalendarAgendaClarification,type CalendarAgendaRequest} from './calendar-agenda-intent';
 import {isHighConfidenceSourceRead,routerFreeSourceRead} from './source-read-intent';
-import {buildVenueCards,isVenueDiscoveryRequest} from './venue-cards';
+import {buildVenueCards,isVenueDiscoveryRequest,visualPreference} from './venue-cards';
+import type {VenuePagePlace} from './venue-public-page';
 /** The longest a finished answer waits for the optional venue photo and map before going out with links only. */
 const VENUE_VISUAL_GRACE_MS=2500;
 import {assertOperation,operationFor,sourceProviderFor} from './integration-operations';
@@ -2204,22 +2205,31 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   }
  }
  reply=withoutRenderedTerminalPeriod(reply);
+ // Which gate a venue visual stopped at: fixed words, counts and milliseconds only, never owner text or an address.
+ const venueTrace:{state:string;candidates?:number;typed?:boolean;page?:string;pageMs?:number;pageBytes?:number;photo?:boolean;backup?:boolean;map?:boolean}={state:'not_eligible'};
  if(venueCardsWanted&&webEvidence&&!preparedAction&&!actionClarification){
   try{
    const evidence={urls:webEvidence.urls,searchSourceUrls:webEvidence.searchSourceUrls,citations:webEvidence.citations};
    const first=buildVenueCards({reply,message,evidence});
    let venueCards=first.cards;
+   Object.assign(venueTrace,{state:first.state,candidates:first.candidates,typed:first.typed});
    // A reply about one venue: that venue's own page from the search results (its branch page when the results have
    // it, never a guessed URL) is read once for its declared address and photo. Bounded, anonymous and capped.
    if(first.readUrl){
-    const site=first.readUrl;
-    const read=import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>result.pages.flatMap(page=>page.places??[]),()=>[]);
-    const places=await Promise.race([read,new Promise<[]>(resolve=>setTimeout(()=>resolve([]),VENUE_VISUAL_GRACE_MS))]);
-    if(places.length)venueCards=buildVenueCards({reply,message,evidence,places}).cards;
+    const site=first.readUrl,began=Date.now();
+    const read=import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>({places:result.pages.flatMap(page=>page.places??[]),status:result.pages[0]?.status??'not_attempted',bytes:result.bytes}),()=>({places:[] as VenuePagePlace[],status:'unavailable',bytes:0}));
+    const outcome=await Promise.race([read,new Promise<{places:VenuePagePlace[];status:string;bytes:number}>(resolve=>setTimeout(()=>resolve({places:[],status:'grace_timeout',bytes:0}),VENUE_VISUAL_GRACE_MS))]);
+    Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(outcome.status)?outcome.status:'other',pageMs:Date.now()-began,pageBytes:outcome.bytes});
+    if(outcome.places.length){const second=buildVenueCards({reply,message,evidence,places:outcome.places});venueCards=second.cards;venueTrace.state=second.state;if(second.lead&&venueCards.length===1)reply={...reply,summary:`${second.lead}\n${reply.summary}`};}
+    else venueTrace.state=outcome.status==='grace_timeout'||outcome.status==='timeout'?'page_timeout':outcome.bytes?'place_not_declared':'page_unavailable';
    }
    if(venueCards.length)reply=normalizeAssistantReply({...reply,venueCards});
-  }catch{/* visuals are optional: the text reply stands */}
+   const card=venueCards.length===1?venueCards[0]:null;
+   Object.assign(venueTrace,{photo:!!card?.photo,backup:!!card?.photoBackup,map:!!card?.map});
+   if(card?.photo&&!visualPreference(message).photos)venueTrace.state='photo_declined';
+  }catch{venueTrace.state='error';/* visuals are optional: the text reply stands */}
  }
+ if(venueCardsWanted||isVenueDiscoveryRequest(message))try{console.info('oron.venue_visual',JSON.stringify(venueTrace));}catch{/* Telemetry must never affect the answer. */}
  const assessedCompletion=assessTaskCompletion(reply,{mailboxRequested:taskPlan.sourceStrategy.providers.includes('gmail'),mailboxStatus:gmailSearch.status,mailboxMatches:gmailSearch.documents.length,linksRequested:linkedResearchRequested,pagesRead:linkedEvidence?.pages.filter(p=>p.content.trim()).length||0,linkFailures:linkedEvidence?.trace.filter(t=>t.outcome==='failed'||t.outcome==='skipped').length||0,linkedUrls:linkedEvidence?.pages.filter(p=>p.content.trim()).map(p=>p.url),requiredTargetUrls:linkedResearchRequested&&/\b(?:model|config(?:uration)?)\b/i.test(taskPlan.topic.join(' ')+' '+message)?evidenceAssessment.urls:undefined,targetValues:evidenceAssessment.identifiers,externalActionRequested:!readOnlyActionCandidate&&requestsUnavailableAction(message)});
  const completion=pendingCalendarDraft?{...assessedCompletion,status:'needs_input' as const,checks:[...assessedCompletion.checks,{id:'calendar_update_confirmation',status:'missing' as const,detail:'The existing calendar draft remains unchanged while the restaurant is confirmed.'}],limitations:[...assessedCompletion.limitations,'The pending Calendar update still needs a confirmed restaurant and explicit approval.']}:pendingCalendarResearch?{...assessedCompletion,status:'needs_input' as const,checks:[...assessedCompletion.checks,{id:pendingCalendarResearch.pendingEndTime?'calendar_location_confirmation':'calendar_end_time',status:'missing' as const,detail:pendingCalendarResearch.pendingEndTime?'The date, start time and duration are saved; the restaurant still needs confirmation.':'The event details are retained while the restaurant or location is checked.'}],limitations:[...assessedCompletion.limitations,pendingCalendarResearch.pendingEndTime?'The event still needs a verified restaurant before Oron can prepare it for approval.':'The event still needs an end time before Oron can prepare it for approval.']}:assessedCompletion;
  if(preparedAction){
