@@ -58,6 +58,21 @@ async function read(owner:string,student?:StudentGrant) {
   const value:Contents=raw?JSON.parse(await unseal(raw,binding(owner,'entries'))):{entries:[],removed:[]};
   return {raw,value};
 }
+export const studentBillKind='student-bill-reminder';
+export const studentBillId=(scope:string,id:string)=>'student-bill:'+scope+':'+id;
+// These expressions are internal SQL fragments. Keep receipt evidence independent
+// of the source amount, reminder dates, transport binding and notification queue.
+export function carryBillReceipts(next:'?'|'excluded.data',prior:'data'|'records.data'){
+  const read=(key:string)=>`json_extract(${prior},'$.telegram.latest.${key}')`;
+  return `json_set(${next},'$.previousReceipt',CASE WHEN json_type(${prior},'$.telegram.latest')='object' THEN json_object('attemptId',${read('attemptId')},'status',${read('status')},'messageId',${read('messageId')}) ELSE json_extract(${prior},'$.previousReceipt') END,'$.billSettlement',json_extract(${prior},'$.billSettlement'))`;
+}
+export async function studentBillSource(grant:StudentGrant,id:string,version:string){
+  const {raw,value}=await read(grant.scope,grant);
+  const entry=value.entries.find(e=>e.id===id&&e.version===version&&e.kind==='expense');
+  if(!entry)throw conflict();
+  const {date,amountMinor,currency,kind,basis,category}=entry;
+  return {entry:{id,version,date,amountMinor,currency,kind,basis,category},guard:{sql:' AND (SELECT value FROM keys WHERE key=?) IS ?',bindings:[key(grant.scope),raw]}};
+}
 function view(contents:Contents) {
   const entries:LedgerEntry[]=contents.entries.map(({id,version,date,amountMinor,currency,kind,basis,category})=>({id,version,date,amountMinor,currency,kind,basis,category}));
   entries.sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
@@ -106,9 +121,18 @@ export async function confirmSpending(owner:string,body:unknown,now=Date.now(),s
     const encrypted=await seal(JSON.stringify(value),binding(owner,'entries'));
     await currentLedger(owner,student);
     const access=student?studentMutationGuard(student):{sql:" AND (SELECT value FROM keys WHERE key='owner')=?",bindings:[owner]};
-    const result=await db().prepare("INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1"+access.sql+
+    const update=db().prepare("INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1"+access.sql+
       ' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE keys.value=?')
-      .bind(key(owner),encrypted,now,...access.bindings,raw).run();
+      .bind(key(owner),encrypted,now,...access.bindings,raw);
+    // Fence the linked reminder in the same transaction as its exact source revision.
+    let result;
+    if(student&&approval.operation!=='add'){
+      const reason=approval.operation==='forget'?'Source forgotten':'Source edited';
+      const replace=JSON.stringify({version:crypto.randomUUID(),generation:student.generation,entryId:approval.id,status:'cancelled',reason});
+      const invalidate=db().prepare("UPDATE records SET data=CASE WHEN json_extract(data,'$.generation') IS ? THEN "+carryBillReceipts('?','data')+" ELSE json_set(?,'$.generation',json_extract(data,'$.generation')) END,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.entryVersion')=? AND (SELECT value FROM keys WHERE key=?)=?")
+        .bind(student.generation,replace,replace,now,owner,studentBillKind,studentBillId(owner,approval.id),approval.expectedVersion,key(owner),encrypted);
+      [result]=await db().batch([update,invalidate]);
+    }else result=await update.run();
     if(result.meta.changes){await currentLedger(owner,student);return view(value);}
   }
   throw conflict();

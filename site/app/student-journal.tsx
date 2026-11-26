@@ -23,7 +23,7 @@ export default function StudentJournal({grocery=false,gmail=false,googleEvent=fa
   {calendarCapture&&<StudentCalendarCapture/>}
   {grocery&&<StudentGroceries/>}
   <StudentMemoryPanel/>
-  {spendingLedger&&<SpendingLedgerPanel endpoint="/api/student-workspace/spending-ledger"/>}
+  {spendingLedger&&<SpendingLedgerPanel endpoint="/api/student-workspace/spending-ledger" telegram={telegram}/>}
   <WellbeingJournal apiPath="/api/student-workspace/journal"/>
  </main>;
 }
