@@ -23,7 +23,7 @@ const permittedNotice=`SELECT CASE WHEN ${responseNotice} THEN json_extract(g.da
  AND json_extract(m.value,'$.telegram.id')=? AND json_extract(m.value,'$.telegram.scope')=?
  AND json_extract(m.value,'$.telegram.binding')=? AND json_extract(n.value,'$.id')=?
  AND (NOT (${responseNotice}) OR (json_extract(g.data,'$.plan.id')=json_extract(n.value,'$.planId')
- AND COALESCE(json_extract(g.data,'$.plan.latestResponseNotice'),json_extract(n.value,'$.id'))=json_extract(n.value,'$.id')))`;
+ AND json_extract(g.data,'$.plan.latestResponseNotice')=json_extract(n.value,'$.id')))`;
 const boardGate=` AND EXISTS (${permittedNotice})`;
 const allowed=(actor:string)=>runtime().GROUP_COORDINATION_PREVIEW==='true'&&studentGroupNoticeActors().includes(actor);
 

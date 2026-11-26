@@ -6,6 +6,15 @@ import type {Data} from '../lib/oron/store.ts';
 
 const a='student-a',b='student-b',owner='private-owner',path='/api/group-coordination';
 const noon=Date.parse('2027-01-11T12:00:00Z'),hour=3600_000;
+async function signedWake(){
+ const secret='fixture-only-signed-group-service-secret';
+ Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true'});
+ const {POST}=await import('../app/api/[...path]/route.ts');
+ const {signSchedulerRequest}=await import('../lib/oron/scheduler-ingress.ts');
+ const timestamp=String(noon/1000),nonce=crypto.randomUUID().replaceAll('-',''),signature=await signSchedulerRequest(secret,timestamp,nonce);
+ const req=()=>new Request('https://fixture.example/api/scheduler/tick',{method:'POST',headers:{'content-type':'application/json','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,authorization:'Oron-HMAC '+signature},body:'{}'});
+ return ()=>POST(req());
+}
 async function fixture(){
  const f=await studentTelegramFixture();
  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:JSON.stringify([a,b])});
@@ -38,19 +47,31 @@ test('independent students opt in, receive only their own generic alerts via sig
  await f.enable(b);const plan=(await f.propose()).plan;
  assert.equal(f.receipts().length,1);assert.equal((await f.get(b)).notices[0].delivery,'queued');
  assert.ok(!JSON.stringify((await f.get(a)).members).includes('telegram'));
- const secret='fixture-only-signed-group-service-secret';
- Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true'});
- const {POST}=await import('../app/api/[...path]/route.ts');
- const {signSchedulerRequest}=await import('../lib/oron/scheduler-ingress.ts');
- const timestamp=String(noon/1000),nonce=crypto.randomUUID().replaceAll('-',''),signature=await signSchedulerRequest(secret,timestamp,nonce);
- const req=()=>new Request('https://fixture.example/api/scheduler/tick',{method:'POST',headers:{'content-type':'application/json','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,authorization:'Oron-HMAC '+signature},body:'{}'});
- assert.equal((await POST(req())).status,200);assert.equal((await POST(req())).status,401);
+ const wake=await signedWake();assert.equal((await wake()).status,200);assert.equal((await wake()).status,401);
  assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
  assert.equal((await f.get(b)).notices[0].delivery,'sent');assert.ok(f.receipts()[0].messageId);
  await f.post(b,{operation:'accept-plan',planId:plan.id});assert.equal(f.receipts().length,1);
  await f.enable(a);await f.post(b,{operation:'withdraw-plan-vote',planId:plan.id});
  await Promise.all([f.tick(),f.tick()]);await f.tick();assert.deepEqual(f.sends.map(s=>s.chatId),['202','101']);
  assert.ok(f.sends.every(s=>s.text===f.groupNoticeMessage));
+});
+test('signed upgrade wake keeps a legacy proposal alert but cancels unverifiable agreement and withdrawal; a fresh response delivers once',async t=>{
+ t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);
+ await f.enable(b);const plan=(await f.propose()).plan;
+ await f.enable(a);await f.post(a,{operation:'accept-plan',planId:plan.id});await f.post(b,{operation:'accept-plan',planId:plan.id});
+ await f.post(a,{operation:'withdraw-plan-vote',planId:plan.id});
+ f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.plan.latestResponseNotice','$.plan.unavailableBy') WHERE id=?").run(f.group.id);
+ const before=await f.get(b);assert.equal(before.plan.myResponse,'accepted');assert.equal(before.plan.agreed,false);
+ assert.equal(before.notices.find((n:Data)=>n.kind==='vote-withdrawn').delivery,'queued');
+ assert.equal((await f.get(a)).notices.find((n:Data)=>n.kind==='agreed').delivery,'queued');
+ async function tick(){const wake=await signedWake();assert.equal((await wake()).status,200);}
+ await tick();
+ assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
+ assert.deepEqual(f.receipts().map(r=>r.status).sort(),['cancelled','cancelled','cancelled','sent']);
+ const current=await f.post(a,{operation:'unavailable-plan',planId:plan.id});
+ assert.equal(current.plan.unavailableCount,1);await tick();await tick();
+ assert.deepEqual(f.sends.map(s=>s.chatId),['202','202']);
+ assert.equal((await f.get(b)).notices.find((n:Data)=>n.kind==='response-changed').delivery,'sent');
 });
 test('legacy accepted votes survive; an unavailable answer supersedes a queued agreement and shares only a generic private prompt',async t=>{
  t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);
