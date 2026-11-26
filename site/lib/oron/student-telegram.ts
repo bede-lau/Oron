@@ -174,7 +174,8 @@ export async function studentTelegramUpdate(update:Data){
    ??await studentDayChat(access.grant,binding,update.update_id,m.text)
    ??await studentGoalChat(access.grant,binding,update.update_id,m.text)
    ??studentChatHelp;
-  if(reply){const sent=await sendStudentCheckin(access.grant,binding,reply);outcome='sent:'+sent.messageId;}
+  const text=typeof reply==='string'?reply:reply?.text;
+  if(text){const sent=await sendStudentCheckin(access.grant,binding,text,typeof reply==='object'&&reply?reply.beforeSend:undefined);outcome='sent:'+sent.messageId;}
   else outcome='ignored';
  }catch(error){outcome=error instanceof TelegramDeliveryError && error.uncertain?'uncertain':'failed';}
  await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(outcome,Date.now(),receipt,claim).run();

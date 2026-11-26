@@ -279,7 +279,7 @@ export function classifyCheckinReply(text:string):CheckinReply{
  if(plainTone)return {kind:'tone',tone:plainTone};
  const missed=/^I (?:missed|skipped|didn[’']t (?:make it to|manage|get to)) (?:my |the )?(study session|revision session|workout|run|gym session)(?: (?:today|yesterday|this week))?[.!]*$/i.exec(t);
  if(missed)return {kind:'missed-session',area:/study|revision/i.test(missed[1])?'study':'workout'};
- if(/^(?:can you (?:suggest|give me)|what(?:[’']s| is)|help me (?:choose|find)) (?:a|one) (?:small|smaller|tiny) (?:next )?step(?: for (?:studying|my workout))?[?!\.]*$/i.test(t))return {kind:'small-step',area:/studying/i.test(t)?'study':/workout/i.test(t)?'workout':null};
+ if(/^(?:(?:(?:can|could) you (?:suggest|give me)|what(?:[’']s| is)|help me (?:choose|find)|(?:please )?(?:suggest|give me)) )?(?:a|one) (?:small|smaller|tiny|gentle) (?:next )?step(?: for (?:studying|my workout))?[?!\.]*$/i.test(t))return {kind:'small-step',area:/studying/i.test(t)?'study':/workout/i.test(t)?'workout':null};
  if(/^(?:I (?:finished|completed) (?:my (?:first )?(?:workout|run|study session|practice set|5k)|the practice questions)|I (?:passed my exam|went for my run|did it)|I finally (?:went to the gym|submitted my assignment))[.!]*$/i.test(t))return {kind:'victory'};
  const cadenceCommand=/^(?:please\s+)?(?:(?:change|switch|move|set|make|update)(?:\s+(?:it|them|my|the))?(?:\s+(?:check-?ins?|schedule|cadence|time|reminders?))?\s+to\s+)?((?:daily(?:\s+at)?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|weekly(?:\s+on)?\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s+(?:in\s+|time\s+zone\s*[:=]?\s*)?[A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)+)?)\s*(?:please)?\s*[.!]?$/i.exec(t);
  if(cadenceCommand){
@@ -327,15 +327,19 @@ export async function answerWebGoalCheckin(owner:string,id:string,input:Data,tur
  return {answer:await applyCheckinReply(owner,{id,version:goal.version},reply,onRevision,input.runId,turn)};
 }
 
+export function smallGoalStep(goal:{title:string;nextStep:string},area:'workout'|'study'|null){
+ const context=goal.title+' '+goal.nextStep;
+ const selected=area??(/\b(?:run|running|workout|gym|training)\b/i.test(context)?'workout':/\b(?:study|studying|revision|revise|exam|assignment)\b/i.test(context)?'study':null);
+ return selected==='workout'?'Put your kit by the door':selected==='study'?'Open your notes and choose one question':'Set aside two minutes for the first part of your next step';
+}
+
 async function applyCheckinReply(owner:string,binding:{id:string;version:string},reply:Exclude<CheckinReply,{kind:'unknown'}>,rebind?:(version:string)=>Promise<void>,webRunId?:string|null,turn?:TurnFence){
  if(reply.kind==='safety')return SAFETY_REPLY;
  if(reply.kind==='victory'||reply.kind==='missed-session'||reply.kind==='small-step'){
   const goal=await getGoal(owner,binding.id);
   if(!goal || goal.status!=='active' || goal.version!==binding.version)return 'This goal changed. Open it again for a current check-in.';
   if(reply.kind==='victory')return goal.tone==='gentle'?'That is worth celebrating. What helped today? Your next check-in stays scheduled.':'Nice work. What helped you follow through? The next check-in stays scheduled.';
-  const context=goal.title+' '+goal.nextStep;
-  const area=reply.area??(/\b(?:run|running|workout|gym|training)\b/i.test(context)?'workout':/\b(?:study|studying|revision|revise|exam|assignment)\b/i.test(context)?'study':null);
-  const suggestion=area==='workout'?'Put your kit by the door':area==='study'?'Open your notes and choose one question':'Set aside two minutes for the first part of your next step';
+  const suggestion=smallGoalStep(goal,reply.area);
   const lead=reply.kind==='missed-session'?(goal.tone==='gentle'?'Plans change. You can start again when you are ready. ':'You can restart with one manageable action. '):'';
   return lead+'One small next step: '+suggestion+'. If it fits, reply “next step: '+suggestion+'”. Your current plan is still in place.';
  }

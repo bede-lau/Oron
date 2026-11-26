@@ -18,8 +18,8 @@ async function setup(t:TestContext){
   return {status:res.status,data:await res.json() as T};
  };
  const list=async(actor:string)=>(await api<{goals:StudentStudyGoal[]}>(actor)).data.goals;
- const save=async(actor:string,title:string,time='18:00')=>{
-  const review=await api<StudyGoalReview>(actor,{operation:'review',title,nextStep:'Study '+title,schedule:{type:'daily',time},timeZone:'Europe/London',tone:'gentle'});
+ const save=async(actor:string,title:string,time='18:00',tone='gentle')=>{
+  const review=await api<StudyGoalReview>(actor,{operation:'review',title,nextStep:'Study '+title,schedule:{type:'daily',time},timeZone:'Europe/London',tone});
   assert.equal(review.status,200);
   const result=await api<StudentStudyGoal>(actor,{operation:'confirm',token:review.data.token});
   assert.equal(result.status,200);return result.data;
@@ -146,6 +146,86 @@ test('signed private replies check, pause or stop only the current goal which pr
  assert.ok(!f.sends.some(s=>s.chatId==='901'));
 });
 
+
+function progressReply(f:Awaited<ReturnType<typeof setup>>,chat:number,id:number,text:string,parent:number){
+ const input=f.update(chat,text,id);
+ return {...input,message:{...input.message,reply_to_message:{message_id:parent,chat:{id:chat,type:'private'},from:{id:123456,is_bot:true}}}};
+}
+
+test('two students can ask for encouragement on their own signed recurring check-ins without recording progress',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ for(const [actor,title,tone] of [[a,'Private algebra revision','gentle'],[b,'Private workout','direct']]){
+  assert.equal((await f.control(actor,await f.save(actor,title,'18:00',tone),'enableTelegram')).status,200);
+ }
+ f.set(due);await f.tick();const [math]=await f.list(a),[gym]=await f.list(b);
+ const mathId=math.telegram!.latest!.messageId!,gymId=gym.telegram!.latest!.messageId!,initial=f.sends.length;
+ const partial=progressReply(f,101,91001,'I did 2 of 5 practice questions',mathId);
+ assert.equal((await f.hook(partial,'invalid-secret')).status,401);
+ await Promise.all([f.hook(partial),f.hook(partial)]);
+ await f.hook({...partial,update_id:91002});
+ assert.deepEqual(f.sends.slice(initial).map(s=>s.chatId),['101']);
+ assert.match(f.sends.at(-1)!.text,/part you did counts.*Open your notes and choose one question/);
+ await f.hook(progressReply(f,202,91004,'I missed my workout yesterday. Could you give me one gentle next step?',gymId));
+ assert.match(f.sends.at(-1)!.text,/restart.*One next step: Put your kit by the door/);
+ assert.equal(f.sends.at(-1)!.chatId,'202');
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE data LIKE '%2 of 5 practice questions%'").get()!.n,0);
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM telegram_updates").get()!.n,0);
+ await f.hook(progressReply(f,101,91005,'Could you give me one gentle next step?',mathId));
+ assert.match(f.sends.at(-1)!.text,/If it helps.*Open your notes/);
+ await f.hook(progressReply(f,101,91006,'I missed my study session today',mathId));
+ assert.match(f.sends.at(-1)!.text,/Plans change.*Open your notes/);
+ assert.deepEqual((await f.list(a))[0],math);assert.deepEqual((await f.list(b))[0],gym);
+ assert.ok(f.sends.slice(initial).every(s=>!s.text.includes('Private') && !s.text.includes('2 of 5') && s.chatId!=='901'));
+ const n=f.sends.length;
+ await f.hook(progressReply(f,101,91007,'I did half',gymId));
+ const wrongBot=progressReply(f,101,91008,'I did half',mathId);wrongBot.message.reply_to_message.from.id=777;await f.hook(wrongBot);
+ const forwarded=progressReply(f,101,91009,'I did half',mathId);await f.hook({...forwarded,message:{...forwarded.message,forward_origin:{type:'user'}}});
+ await f.hook({...forwarded,update_id:91010,message:{...forwarded.message,reply_to_message:{...forwarded.message.reply_to_message,forward_date:123}}});
+ assert.equal(f.sends.length,n);
+ await f.control(a,math,'pauseTelegram');
+ await f.hook(progressReply(f,101,91011,'I did half',mathId));assert.equal(f.sends.length,n);
+ await f.hook(progressReply(f,202,91012,'check in',gymId));
+ assert.equal((await f.list(b))[0].lastCheckedAt,due);
+ await f.hook(progressReply(f,202,91013,'I did half',gymId));assert.equal(f.sends.length,n+1);
+ const previous=await f.channel(b);await f.channel(b,{operation:'unlink',version:previous.data.version});await f.link(b,202);
+ await f.hook(progressReply(f,202,91014,'I did half',gymId));assert.equal(f.sends.length,n+1);
+});
+
+test('a one-time reminder, unsupported mixed command or unthreaded report cannot coach or change a recurring goal',async t=>{
+ const f=await setup(t);await f.link(a,101);
+ const draft=await f.request(a,path,'POST',{operation:'review',title:'Bring the notes',nextStep:'Pack notebook',schedule:{type:'once',date:'2026-11-25',time:'18:00'},timeZone:'Europe/London',tone:'gentle',notifyTelegram:true});
+ assert.equal(draft.status,200);const review=await draft.json() as StudyGoalReview;
+ const saved=await f.request(a,path,'POST',{operation:'confirm',token:review.token});assert.equal(saved.status,200);
+ const recurring=await f.save(a,'Study algebra');await f.control(a,recurring,'enableTelegram');f.set(due);await f.tick();
+ const rows=await f.list(a),once=rows.find(g=>g.schedule.type==='once')!,study=rows.find(g=>g.id===recurring.id)!;
+ const before=f.sends.length;
+ await f.hook(progressReply(f,101,92001,'I did half',once.telegram!.latest!.messageId!));assert.equal(f.sends.length,before);
+ await f.hook(progressReply(f,101,92002,'I did half. Stop.',study.telegram!.latest!.messageId!));
+ await f.hook(f.update(101,'I did half',92003));
+ assert.ok(f.sends.slice(before).every(s=>!/(?:part you did counts|Put your kit|Open your notes)/i.test(s.text)));
+ assert.deepEqual(await f.list(a),rows);
+});
+
+test('coaching stays silent through quiet hours, policy changes at final send and replacement occurrences',async t=>{
+ const f=await setup(t);await f.link(a,101);const goal=await f.save(a,'Study biology');await f.control(a,goal,'enableTelegram');
+ f.set(due);await f.tick();const original=(await f.list(a))[0],ref=original.telegram!.latest!.messageId!,n=f.sends.length;
+ f.set(due+5*3600_000);const asleep=progressReply(f,101,93001,'I missed my study session',ref);
+ await f.hook(asleep);assert.equal(f.sends.length,n);
+ f.set(due+14*3600_000);await f.hook({...asleep,update_id:93901});assert.equal(f.sends.length,n);
+ await f.hook(progressReply(f,101,93002,'One gentle next step?',ref));assert.equal(f.sends.length,n+1);
+ const fence="AND json_extract(data,'$.telegram.latest.coachingMessageId')=?";
+ f.onNext(fence,()=>{f.set(due+28*3600_000);}); // Enter default quiet hours while the final transport guard reads its row.
+ await f.hook(progressReply(f,101,93003,'I did half',ref));assert.equal(f.sends.length,n+1);
+ f.set(due+24*3600_000);
+ await f.tick();const current=(await f.list(a))[0],next=current.telegram!.latest!.messageId!;
+ assert.notEqual(next,ref);const before=f.sends.length;
+ await f.hook(progressReply(f,101,93004,'I did half',ref));assert.equal(f.sends.length,before);
+ const access=await (await import('../lib/oron/student-workspace.ts')).studentWorkspace(a);assert.equal(access.mode,'student');
+ const key='student-delivery-preferences:'+access.grant.scope;
+ f.onNext(fence,()=>{f.sqlite.prepare('INSERT INTO keys(key,value,updated_at) VALUES(?,?,?)').run(key,'{}',due);});
+ await f.hook(progressReply(f,101,93005,'Can you suggest one small next step?',next));assert.equal(f.sends.length,before);
+ assert.equal((await f.list(a))[0].lastCheckedAt,null);
+});
 
 test('after Telegram acceptance a storage fault leaves uncertainty and a fresh worker does not repeat the send',async t=>{
  const f=await setup(t);await f.link(a,101);
