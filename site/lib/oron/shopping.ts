@@ -267,7 +267,7 @@ function readDelivery(text:string,price:Money|null):Delivery{
 const availabilityOf=(value:string):Offer['availability']=>/out\s?of\s?stock|sold\s?out|soldout|unavailable|discontinued|no longer available|temporarily out/i.test(value)?'out_of_stock':/in\s?stock|instock|available|only \d+ left|limitedavailability|onlineonly|preorder|add to (?:basket|cart|bag)/i.test(value)?'in_stock':'unknown';
 /** "Cotton feel", "cotton-like", "faux leather": words about how something feels or looks, never evidence of what it is made of. */
 const LOOKALIKE_WORDS='egyptian cotton|organic cotton|turkish cotton|cotton|polyester|microfib(?:re|er)|bamboo|linen|wool(?:len)?|silk|leather|wood(?:en)?|glass|ceramic|velvet';
-const LOOKALIKE=new RegExp(`\\b(?:(?:${LOOKALIKE_WORDS})[- ](?:feel(?:ing)?|like|touch|look(?:ing)?|style|effect|soft(?:ness)?(?= feel))|(?:feels?|looks?) like (?:${LOOKALIKE_WORDS})|(?:faux|imitation|fake|mock)[- ](?:${LOOKALIKE_WORDS}))\\b`,'gi');
+const LOOKALIKE=new RegExp(`\\b(?:(?:${LOOKALIKE_WORDS})[- ](?:feel(?:ing)?|like|touch|look(?:ing)?|style|effect)|(?:feels?|looks?) like (?:${LOOKALIKE_WORDS})|(?:faux|imitation|fake|mock)[- ](?:${LOOKALIKE_WORDS}))\\b`,'gi');
 export const lookalikeMaterial=(text:string)=>clean(text.match(LOOKALIKE)?.[0]??'');
 function findMaterial(source:string):{name:string;evidence:string}{
  const text=source.replace(LOOKALIKE,' ');
@@ -449,7 +449,9 @@ export function assessOffer(offer:Offer,request:ShopRequest):Verdict{
   else if(Math.abs(offer.size.a-want.size.a)/want.size.a>0.06||Math.abs(offer.size.b-want.size.b)/want.size.b>0.06)reasons.push(`size is ${offer.size.a}x${offer.size.b}cm, not ${want.size.a}x${want.size.b}cm`);
   else matched.push(`${offer.size.a}x${offer.size.b}cm`);
  }
- if(want.pack){const pack=offer.pack??1;if(pack<want.pack)reasons.push(offer.pack?`pack of ${offer.pack}, fewer than ${want.pack}`:`sold singly, not as a pack of ${want.pack}`);else matched.push(`pack of ${pack}`);}
+ // A catalogue card that states no pack size has not said it is a single: the item page decides.
+ if(want.pack&&!offer.pack&&offer.priceSource==='catalog_card')unverified.push(`pack size is not stated on the catalogue card, so a pack of ${want.pack} cannot be confirmed`);
+ else if(want.pack){const pack=offer.pack??1;if(pack<want.pack)reasons.push(offer.pack?`pack of ${offer.pack}, fewer than ${want.pack}`:`sold singly, not as a pack of ${want.pack}`);else matched.push(`pack of ${pack}`);}
  if(want.colour){if(!offer.colour)unverified.push('colour is not stated');else if(!offer.colour.includes(want.colour))reasons.push(`colour is ${offer.colour}, not ${want.colour}`);else matched.push(offer.colour);}
  if(offer.availability==='out_of_stock')reasons.push('out of stock');
  if(offer.priceSource==='catalog_card')unverified.push('catalogue lead: suitability, options, stock, delivery and purchase price need an item-page recheck');
