@@ -21,7 +21,7 @@ Instalment amounts, crossed-out or reference prices, and minimum-order shipping 
 | Store | Discovery | Product pages | Basket |
 |---|---|---|---|
 | Amazon UK | Server search read | Paired browser only (server read is refused) | One approved add in the paired browser, then basket readback |
-| Temu | Paired browser reads listing prices from up to two built-in public catalogue pages (towels only); on-site search needs sign-in; public web search when a key is configured; pasted links | Server read gives title, no price; item pages ask a signed-out browser to sign in, so a price is confirmed only from an item page you open yourself | You add it yourself |
+| Temu | Paired browser reads catalogue leads (listing prices, not confirmed matches) from up to two built-in public catalogue pages (towels only); on-site search needs sign-in; public web search when a key is configured; pasted links | Server read gives title, no price; item pages ask a signed-out browser to sign in, so a price is confirmed only from an item page you open yourself | You add it yourself |
 | Dunelm | Server search read | Server read | You add it yourself |
 | IKEA UK | Same path as Dunelm, not exercised in the live smoke | | You add it yourself |
 | Any other public store | Public web search when a key is configured, or a pasted link | Server read of pages that publish standard Product data | You add it yourself |
@@ -56,17 +56,22 @@ Oron therefore keeps three separate things:
 | Kind | Where it comes from | What Oron claims |
 |---|---|---|
 | Indexed lead | A pasted or publicly indexed item link, read by the server | Title only, "no payable price was readable", unverified |
-| Catalogue listing price | A card on a public catalogue page, read in your paired browser (`priceSource: catalog_card`) | Title and card price in GBP. Options, pack on the item page, delivery and stock are not read. Never a verified cheapest |
+| Catalogue lead | The store's own result card on a public catalogue page, read in your paired browser (`priceSource: catalog_card`) | Title and listing price in GBP, shown and sortable by price. Always "Catalogue lead, suitability not confirmed" with stock and delivery unknown. Never a match, never in the confirmed shortlist, never a cheapest |
 | Confirmed offer | The item page, opened by you (signed in by you if Temu asks) and read with "Read this shop page" | Price, options and delivery as that page shows them |
 
-Live result through the app and companion: 12 listing prices read from the bath towels catalogue page after one retry past the first sign-in redirect, from £3.33 to £28.79 (for example "Large Bath Towel - Pack of 1 - Soft 100% Cotton - 70x140cm" at £6.00). The indexed example stayed an unpriced lead and its browser read stopped at "Temu asked for a sign-in. Oron never signs in for you". Answer given: "No match has a fully known delivered total. Lowest item price of 13 read: £3.33 plus an unknown delivery cost". No confirmed Temu offer was produced, because that needs a signed-in item page.
+Live result through the app and companion (rerun after the lead semantics below): 12 leads read from the bath towels catalogue page after one retry past the first sign-in redirect, £6.11 to £15.43. Every one is "Catalogue lead, suitability not confirmed", none is a match. The page and the answer said: "No confirmed match yet. Lowest catalogue listing price of 12 Temu lead(s): £6.11 for 2x Large Bath Sheets Towel 100% Egyptian Cotton Bathroom Jumbo Towels Super Soft -500GSM F. Options, stock, delivery and purchase price are pending an item-page recheck". The indexed example link was not confirmed either: its server read gave no usable product this time (an earlier run the same day gave a title with no price, and its browser read stopped at "Temu asked for a sign-in. Oron never signs in for you"). The listings Temu shows differ from visit to visit. No confirmed Temu offer was produced, because that needs an item page, which needs a sign-in only you can do.
+
+A separate browser (not this VM) was shown Temu's security verification on the bath towels address. Oron treats that as a halt: the page is not reopened and nothing is read from it (regression in `tests/shopping-flow.test.ts`).
+
+Material wording: "cotton feel", "cotton-like", "feels like cotton" or "faux cotton" alone is not evidence of the material on any store. Such a listing is "not confirmed" unless the page also states a composition (for example "100% cotton").
 
 Limits:
 
 - Only two catalogue pages are built in, both for towels (requests containing "bath towel" or "cotton towel"). Other products fall back to the on-site search (sign-in) or public web search (not configured here).
 - A catalogue page is opened at most twice (one retry after a sign-in redirect). A second sign-in, or any verification page, ends it.
 - At most 12 listings per store; the second catalogue page added nothing in the live run because the first filled that limit.
-- Only the card's own price element is read; "Was" prices are ignored and a card priced as instalments or with no price becomes an unread listing.
+- Only the price element inside the store's own result card is read; a price near a loose link is never used, "Was" prices are ignored, and a card priced as instalments or with no price becomes an unread listing.
+- A card title is not evidence of delivery or stock ("free shipping" in a title stays unknown delivery).
 - Choosing a catalogue listing rechecks its item page, which stops at the sign-in and hands the page to you.
 
 ## Tests

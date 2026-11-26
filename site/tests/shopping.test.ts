@@ -187,3 +187,16 @@ test('structured intent from the model is bounded, keeps what the owner ruled ou
  const noisy=applyIntent(offline,{product:'mug',required:Array.from({length:40},(_,index)=>({label:`f${index} ${'x'.repeat(200)}`,phrases:Array.from({length:50},()=>'<script>alert(1)</script>')})),preferred:[],excluded:[{}],materials:[7],search:'x'.repeat(900)});
  assert.equal(noisy.want.features.length,5);assert.ok(noisy.want.features.every(item=>item.any.length<=9&&item.any.every(phrase=>phrase.length<=40&&!/[<>]/.test(phrase))));assert.ok(noisy.query.length<=80);
 });
+test('"cotton feel" or "cotton-like" alone is not material evidence on any store',()=>{
+ const request=parseShoppingRequest('find cheap cotton bath towels on Dunelm')!,url='https://www.dunelm.com/product/towel-1000300';
+ for(const [name,description] of [['Large Bath Towels 75x175 cm 550 GSM Soft Thick Cotton Feel','Highly absorbent bath towel for the bathroom, soft and thick for every day'],['Cotton-like Bath Towel','Feels like cotton. A quick drying bath towel for the bathroom and the gym bag'],['Faux Cotton Bath Towel','A soft bath towel for the bathroom, quick drying and thick for every day use']]){
+  const offer=read(url,product(name,description));
+  assert.equal(offer.material,'',name);
+  const verdict=assessOffer(offer,request);
+  assert.equal(verdict.status,'unverified',name);assert.match(verdict.reasons.join(' '),/describes the feel or look, not the material, which is not stated/);
+ }
+ const real=read(url,product('Cotton Feel Bath Towel','Soft bath towel. Material: 100% cotton. Machine washable'));
+ assert.equal(real.material,'100% cotton','a stated composition still counts');assert.equal(assessOffer(real,request).status,'suitable');
+ const other=read(url,product('Cotton Feel Bath Towel','Soft bath towel made from 100% polyester microfibre'));
+ assert.equal(assessOffer(other,request).status,'unsuitable');
+});

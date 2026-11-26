@@ -118,7 +118,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   const unread=session.candidates.filter(candidate=>(candidate.state==='needs_browser'||candidate.state==='blocked')&&session.merchants.some(merchant=>merchant.id===candidate.merchantId&&merchant.state==='read')).length;
   if(unread)gaps.push(`${unread} listing(s) were found but not read`);
   const cards=session.offers.filter(item=>item.offer.priceSource==='catalog_card').length;
-  if(cards)gaps.push(`${cards} price(s) come from a public catalogue page, not the item page`);
+  if(cards)gaps.push(`${cards} catalogue lead(s) still need an item-page recheck`);
   session.ranking=rankOffers(session.offers,session.request,gaps);
   if(session.status!=='closed')session.status=waiting&&!session.checkout?'needs_browser':session.offers.length?'ready':waiting?'needs_browser':'empty';
  };
@@ -190,14 +190,14 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   }else if(!found.length)notes.push('Public web search is not available here.');
   // A store whose search is closed may still publish category pages. Their cards are read in the paired browser, two pages at most.
   const wanted=new Set([...session.request.want.product,...session.request.want.materials.flatMap(name=>tokens(name))]);
-  const pages=found.length?[]:(merchant.profile?.catalog??[]).filter(page=>page.terms.every(term=>wanted.has(term))).slice(0,2);
+  const pages=(merchant.profile?.catalog??[]).filter(page=>page.terms.every(term=>wanted.has(term))).slice(0,2);
   for(const page of pages)queue(session,{kind:'search',merchantId:merchant.id,url:page.url,catalog:true});
   if(pages.length)notes.push(`Queued ${pages.length} public ${merchant.name} catalogue page(s) for your paired browser.`);
   else if(!found.length&&merchant.searchUrl){queue(session,{kind:'search',merchantId:merchant.id,url:merchant.searchUrl.replace('{query}',encodeURIComponent(session.request.query))});notes.push('Queued the store search for your paired browser.');}
   state.discovery=notes.join(' ');
   await Promise.all(found.slice(0,READS_PER_MERCHANT).map(candidate=>readCandidate(owner,session,merchant,candidate)));
  }
- const blank=():Ranking=>({ranked:[],cheapestId:null,cheapestKnownTotalId:null,lowestItemPriceId:null,winner:'none',caveats:[],summary:'',inspected:0,suitable:0});
+ const blank=():Ranking=>({ranked:[],cheapestId:null,cheapestKnownTotalId:null,lowestListingId:null,lowestItemPriceId:null,winner:'none',caveats:[],summary:'',inspected:0,suitable:0});
  async function start(owner:string,input:{message?:unknown;conversationId?:unknown;assume?:unknown}){
   let request=typeof input.message==='string'?parseShoppingRequest(input.message,extra,{assume:input.assume===true}):null,intentNote='';
   if(request?.descriptive&&deps.intent){
@@ -369,12 +369,15 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
     else if(reading.kind==='blocked'){blocked();state.discovery+=` In your browser: ${reading.note}`;}
     else if(task.catalog){
      const added=addCandidates(session,merchant,reading.results,'catalog');let priced=0;
-     for(const candidate of added){
-      const card=reading.results.find(item=>item.url===candidate.url),offer=card?catalogOffer(merchant,card,clock()):null;
+     // A listing seen earlier without a price (another catalogue page, or a public-search lead) takes the price of its own card here.
+     const unpriced=session.candidates.filter(candidate=>candidate.merchantId===merchant.id&&!added.includes(candidate)&&!session.offers.some(item=>item.candidateId===candidate.id&&item.offer.price)&&reading.results.some(item=>item.card&&item.url===candidate.url&&item.priceText));
+     for(const candidate of [...added,...unpriced]){
+      // Only the store's own result card counts: a price found near a loose link may belong to another item.
+      const card=reading.results.find(item=>item.card&&item.url===candidate.url),offer=card?catalogOffer(merchant,card,clock()):null;
       if(offer){upsertOffer(session,candidate,offer);candidate.note=CATALOG_PRICE_NOTE;priced+=1;}
-      else{candidate.state='needs_browser';candidate.note='Listed on the catalogue page with no readable price. Open it yourself and press "Read this shop page" in the Oron companion.';}
+      else if(added.includes(candidate)){candidate.state='needs_browser';candidate.note='Listed on the catalogue page with no readable price. Open it yourself and press "Read this shop page" in the Oron companion.';}
      }
-     task.state='done';summary=`Read ${priced} priced listing(s) from a public ${merchant.name} catalogue page. They are listing prices: the item pages were not read.`;task.note=summary;state.discovery+=` In your browser: ${summary}`;
+     task.state='done';summary=`Read ${priced} priced listing(s) from a public ${merchant.name} catalogue page. They are leads, not confirmed matches: the item pages were not read.`;task.note=summary;state.discovery+=` In your browser: ${summary}`;
     }
     else{const added=addCandidates(session,merchant,reading.results,'merchant_search');task.state='done';summary=`Found ${added.length} product link(s) on ${merchant.name}.`;task.note=summary;for(const candidate of added.slice(0,READS_PER_MERCHANT)){candidate.state='needs_browser';queue(session,{kind:'read',merchantId:merchant.id,url:candidate.url,candidateId:candidate.id});}session.merchants.find(item=>item.id===merchant.id)!.discovery+=` In your browser: store search returned ${reading.results.length} product link(s).`;}
    }else if(task.kind==='read'){

@@ -410,5 +410,50 @@ test('Temu catalogue cards are listing prices: one retry past a first sign-in, n
  assert.equal(offer.hasAddToCart,false);
  assert.equal(view.ranking.cheapestId,null,'a catalogue price is never a verified cheapest');
  assert.match(offer.priceNote,/catalogue page, not the item page/);
+  assert.equal(offer.verdict.status,'unverified','a catalogue card is a lead, never a confirmed match');
+  assert.match(offer.verdict.reasons.join(' '),/catalogue lead: suitability, options, stock, delivery and purchase price need an item-page recheck/);
+  assert.equal(offer.availability,'unknown');
+  assert.equal(view.ranking.ranked.length,0,'leads stay out of the confirmed shortlist');
+  assert.equal(view.ranking.suitable,0);assert.equal(view.ranking.lowestItemPriceId,null);assert.equal(view.ranking.lowestListingId,offer.id);
+  assert.match(view.ranking.summary,/^No confirmed match yet\. Lowest catalogue listing price of 1 Temu lead\(s\): £7\.49 .*Options, stock, delivery and purchase price are pending an item-page recheck\.$/);
+  assert.doesNotMatch(view.ranking.summary,/No match has a fully known delivered total/);
  assert.ok(view.blockedBrowser.some((task:{note:string})=>/sign-in/.test(task.note)));
+});
+
+test('Temu catalogue page showing a security verification is a halt: no retry, no leads',async()=>{
+ const {database}=memoryD1();
+ const store=shoppingStore(database as unknown as D1Database,{read:async(url:string)=>captureFromHtml(url,'',202),publicSearch:null,merchants:[]});
+ const view=await store.start('owner-v',{message:'find cheap cotton bath towels on Temu'});
+ const first=(await store.deviceNext('owner-v','device-v',{})).task;
+ assert.ok(first&&/bath-towels-5020278843730-s\.html$/.test(first.url));
+ const challenge={url:'https://www.temu.com/uk/bath-towels-5020278843730-s.html',title:'',h1:'',canonical:'',slots:{},hasAddToCart:false,meta:{},microdata:[],struckPrices:[],jsonLd:[],text:'',results:[],links:[],options:[],cart:[],cartTotal:'',order:null,blockers:['challenge'],capturedAt:Date.now()};
+ await store.deviceReport('owner-v','device-v',{sessionId:view.id,taskId:first.id,capture:challenge});
+ const next=(await store.deviceNext('owner-v','device-v',{})).task;
+ assert.notEqual(next?.id,first.id,'a verification page is never opened again');
+ const after=await store.get('owner-v',view.id);
+ assert.equal(after.offers.length,0);
+ assert.ok(after.blockedBrowser.some((task:{url:string;note:string})=>task.url===first.url&&/verif|check/i.test(task.note)));
+});
+test('Temu catalogue leads: card titles give no delivery, loose-link prices are not used, a later page prices an earlier unpriced lead',async()=>{
+ const {database}=memoryD1();
+ const store=shoppingStore(database as unknown as D1Database,{read:async(url:string)=>captureFromHtml(url,'',202),publicSearch:null,merchants:[]});
+ let view=await store.start('owner-w',{message:'find cheap cotton bath towels on Temu'});
+ const blank={title:'',h1:'',canonical:'',slots:{},hasAddToCart:false,meta:{},microdata:[],struckPrices:[],jsonLd:[],text:'',results:[],links:[],options:[],cart:[],cartTotal:'',order:null,blockers:[],capturedAt:Date.now()};
+ const item=(slug:string)=>`https://www.temu.com/uk/${slug}.html`,late=item('cotton-bath-towel-late-g-603675015660700'),loose=item('cotton-bath-towel-loose-g-603675015660701'),free=item('cotton-bath-towel-free-shipping-g-603675015660702');
+ const first=(await store.deviceNext('owner-w','device-w',{})).task!;
+ await store.deviceReport('owner-w','device-w',{sessionId:view.id,taskId:first.id,capture:{...blank,url:'https://www.temu.com/bmw.html',
+  results:[{url:free,title:'Cotton Bath Towel 100% Cotton Free Shipping In Stock',priceText:'£5.00'},{url:late,title:'Cotton Bath Towel Late',priceText:''}],
+  links:[{url:loose,text:'Cotton Bath Towel Loose Link',priceText:'£0.99'}]}});
+ const second=(await store.deviceNext('owner-w','device-w',{})).task!;
+ assert.match(second.url,/towels-cotton-5020004748212-s\.html$/);
+ await store.deviceReport('owner-w','device-w',{sessionId:view.id,taskId:second.id,capture:{...blank,url:'https://www.temu.com/bmw.html',results:[{url:late,title:'Cotton Bath Towel Late',priceText:'£4.00'}]}});
+ view=await store.get('owner-w',view.id);
+ const by=(url:string)=>view.offers.find((offer:{url:string})=>offer.url===url)!;
+ assert.equal(by(loose),undefined,'a price found near a loose link is never attributed to the item');
+ assert.deepEqual(by(late).price,{amount:4,currency:'GBP'},'the second page prices the lead the first page listed without one');
+ assert.equal(by(free).delivery.state,'unknown');assert.equal(by(free).availability,'unknown');
+ for(const offer of view.offers)assert.equal(offer.verdict.status,'unverified');
+ assert.equal(view.ranking.ranked.length,0);assert.equal(view.ranking.cheapestKnownTotalId,null);
+ assert.equal(view.ranking.lowestListingId,by(late).id);
+ assert.match(view.ranking.summary,/Lowest catalogue listing price of 2 Temu lead\(s\): £4\.00/);
 });

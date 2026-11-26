@@ -66,10 +66,15 @@ test("live read-only shopping smoke", { skip: process.env.ORON_LIVE_SHOPPING !==
     await app.bringToFront();
     await app.getByRole("button", { name: /^Shop(ping)?$/ }).first().click();
     await app.getByRole("heading", { name: "Shopping", level: 1 }).waitFor();
+    await app.locator(".shopping-recent__item").first().click();
+    await app.getByTestId("shopping-summary").waitFor();
     await app.waitForTimeout(1500);
+    const page = { summary: await app.getByTestId("shopping-summary").innerText(), labels: await app.getByTestId("shopping-offer").evaluateAll(nodes => nodes.map(node => ({ item: node.getAttribute("data-item"), tags: [...node.querySelectorAll(".shopping-offer__tags > *")].map(tag => tag.innerText.trim()) }))) };
+    // A catalogue card is a lead on the page too: never the "Matches" badge.
+    for (const card of page.labels) if (card.tags.some(tag => /item page not read/.test(tag))) assert.ok(!card.tags.includes("Matches") && card.tags.some(tag => /Catalogue lead, suitability not confirmed/.test(tag)), JSON.stringify(card));
     if (out) await app.screenshot({ path: join(out, "live-shopping.png"), fullPage: true });
     const report = {
-      at: new Date().toISOString(), request: requestText, query: view.query, status: view.status,
+      at: new Date().toISOString(), request: requestText, page, query: view.query, status: view.status,
       afterServerRead: afterServer,
       merchants: view.merchants.map(merchant => ({ store: merchant.name, state: merchant.state, discovery: merchant.discovery })),
       companion, linkResults, blockedBrowser: view.blockedBrowser, summary: view.ranking?.summary ?? "", cheapestVerified: view.ranking?.cheapestId ?? "",

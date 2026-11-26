@@ -67,7 +67,8 @@ export default function Shopping({ onError, onNotice }: { onError: (e: string) =
   const cancel = () => view && void run("cancel", async () => show(await post<ShopSessionView>("cancel", { id: view.id })));
   const addLink = (event: FormEvent) => { event.preventDefault(); if (!view || !link.trim()) return; void run("link", async () => { show(await post<ShopSessionView>("link", { id: view.id, url: link.trim() })); setLink(""); }); };
 
-  const offers = view ? [...view.offers].sort((a, b) => (a.rank?.rank ?? 999) - (b.rank?.rank ?? 999) || (a.verdict.status === "unverified" ? 0 : 1) - (b.verdict.status === "unverified" ? 0 : 1)) : [];
+  const isLead = (offer: { priceSource: string }) => offer.priceSource === "catalog_card";
+  const offers = view ? [...view.offers].sort((a, b) => (a.rank?.rank ?? 999) - (b.rank?.rank ?? 999) || Number(isLead(a)) - Number(isLead(b)) || (isLead(a) && isLead(b) ? (a.price?.amount ?? Infinity) - (b.price?.amount ?? Infinity) : 0) || (a.verdict.status === "unverified" ? 0 : 1) - (b.verdict.status === "unverified" ? 0 : 1)) : [];
   const shown = showAll ? offers : offers.filter((offer) => offer.verdict.status !== "unsuitable");
   const hidden = offers.length - shown.length;
   const best = view?.ranking.cheapestKnownTotalId ?? view?.ranking.lowestItemPriceId ?? null;
@@ -157,11 +158,12 @@ export default function Shopping({ onError, onNotice }: { onError: (e: string) =
             </div>
             <div className="shopping-offer__tags">
               {offer.id === best && <Badge variant="default">{view.ranking.winner === "verified" ? "Cheapest verified" : view.ranking.winner === "provisional" ? "Cheapest known total so far" : "Lowest item price"}</Badge>}
-              <Badge variant="outline" data-verdict={offer.verdict.status}>{verdictLabel[offer.verdict.status]}</Badge>
+              {offer.id === view.ranking.lowestListingId && !best && <Badge variant="default">Lowest catalogue listing price</Badge>}
+              <Badge variant="outline" data-verdict={offer.verdict.status} data-lead={isLead(offer) || undefined}>{isLead(offer) && offer.verdict.status === "unverified" ? "Catalogue lead, suitability not confirmed" : verdictLabel[offer.verdict.status]}</Badge>
               {offer.availability !== "in_stock" && <Badge variant="outline">{offer.availability === "out_of_stock" ? "Out of stock" : "Stock not confirmed"}</Badge>}
               {offer.stale && <Badge variant="outline">Price may be out of date</Badge>}
               {offer.via !== "direct" && <Badge variant="outline">Read in your browser</Badge>}
-              {offer.priceSource === "catalog_card" && <Badge variant="outline">Catalogue price, item page not read</Badge>}
+              {offer.priceSource === "catalog_card" && <Badge variant="outline">Listing price, item page not read</Badge>}
             </div>
             {offer.verdict.reasons.length > 0 && <p className="shopping-reasons">{offer.verdict.reasons.join("; ")}</p>}
             <details>

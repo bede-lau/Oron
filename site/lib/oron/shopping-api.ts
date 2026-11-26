@@ -76,6 +76,8 @@ export function shoppingReply(view:ShopSessionView):AssistantReply{
   if(ranking.winner==='provisional')sections.push({title:'Not confirmed as the cheapest',items:ranking.caveats});
   const others=ranking.ranked.filter(row=>row.offerId!==best.id).slice(0,3).map(row=>offers.find(item=>item.id===row.offerId)).filter((item):item is typeof offers[number]=>!!item);
   if(others.length){sections.push({title:'Also suitable',items:others.map(label)});for(const item of others)sources.push({title:item.title,url:item.url});}
+ }else if(ranking.lowestListingId){
+  const lead=offers.find(item=>item.id===ranking.lowestListingId)!;summary=`No confirmed match yet. Lowest catalogue listing price: ${formatMoney(lead.price)} for ${lead.title} on ${lead.merchantName}. Options, stock, delivery and purchase price are pending an item-page recheck`;sources.push({title:lead.title,url:lead.url});
  }else summary=offers.length?`I read ${offers.length} listing(s) but could not confirm any as a match`:'I could not read any product page for that';
  const notes:string[]=[];
  if(view.want.ignored)notes.push(`I did not use this part of your description: ${view.want.ignored}`);

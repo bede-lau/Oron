@@ -26,8 +26,8 @@ export type Offer={
 };
 export type Verdict={status:'suitable'|'unsuitable'|'unverified';reasons:string[];matched:string[]};
 export type RankedOffer={offerId:string;rank:number;/** Item price plus every known cost. A lower bound when `totalKnown` is false. */total:number;totalKnown:boolean;/** Costs the page did not let Oron pin down: delivery, tax. */unknownCosts:string[];/** Delivered total divided by pack size. */unitPrice:number;note:string};
-export type Ranking={ranked:RankedOffer[];/** Set only when the winner is verified: a fully known delivered total that nothing uncertain could undercut. */cheapestId:string|null;cheapestKnownTotalId:string|null;lowestItemPriceId:string|null;winner:'verified'|'provisional'|'unknown_total'|'none';/** Why the best known total is not claimed as the cheapest. */caveats:string[];summary:string;inspected:number;suitable:number};
-export type PageReading={kind:'blocked'|'product'|'search'|'cart'|'order'|'other';blocker:string;offer:Offer|null;results:{url:string;title:string;priceText:string}[];cart:{title:string;price:Money|null;quantity:number|null;variant:string;ref:string}[];cartTotal:Money|null;order:ShopCapture['order'];note:string;/** Addresses of this listing's individual options, when the page publishes them. */variantUrls:string[]};
+export type Ranking={ranked:RankedOffer[];/** Set only when the winner is verified: a fully known delivered total that nothing uncertain could undercut. */cheapestId:string|null;cheapestKnownTotalId:string|null;/** The cheapest catalogue lead in the request currency that is not ruled out. A lead, never a match. */lowestListingId:string|null;lowestItemPriceId:string|null;winner:'verified'|'provisional'|'unknown_total'|'none';/** Why the best known total is not claimed as the cheapest. */caveats:string[];summary:string;inspected:number;suitable:number};
+export type PageReading={kind:'blocked'|'product'|'search'|'cart'|'order'|'other';blocker:string;offer:Offer|null;results:{url:string;title:string;priceText:string;/** Read from the store's own result card, so the price belongs to this item. */card?:boolean}[];cart:{title:string;price:Money|null;quantity:number|null;variant:string;ref:string}[];cartTotal:Money|null;order:ShopCapture['order'];note:string;/** Addresses of this listing's individual options, when the page publishes them. */variantUrls:string[]};
 
 const lower=(value:string)=>value.toLocaleLowerCase('en-GB');
 const clean=(value:unknown)=>String(value??'').replace(/[\u200b-\u200f\ufeff]/g,'').replace(/\s+/g,' ').trim();
@@ -265,7 +265,12 @@ function readDelivery(text:string,price:Money|null):Delivery{
  return {state:'unknown',amount:null,minOrder:null,evidence:''};
 }
 const availabilityOf=(value:string):Offer['availability']=>/out\s?of\s?stock|sold\s?out|soldout|unavailable|discontinued|no longer available|temporarily out/i.test(value)?'out_of_stock':/in\s?stock|instock|available|only \d+ left|limitedavailability|onlineonly|preorder|add to (?:basket|cart|bag)/i.test(value)?'in_stock':'unknown';
-function findMaterial(text:string):{name:string;evidence:string}{
+/** "Cotton feel", "cotton-like", "faux leather": words about how something feels or looks, never evidence of what it is made of. */
+const LOOKALIKE_WORDS='egyptian cotton|organic cotton|turkish cotton|cotton|polyester|microfib(?:re|er)|bamboo|linen|wool(?:len)?|silk|leather|wood(?:en)?|glass|ceramic|velvet';
+const LOOKALIKE=new RegExp(`\\b(?:(?:${LOOKALIKE_WORDS})[- ](?:feel(?:ing)?|like|touch|look(?:ing)?|style|effect|soft(?:ness)?(?= feel))|(?:feels?|looks?) like (?:${LOOKALIKE_WORDS})|(?:faux|imitation|fake|mock)[- ](?:${LOOKALIKE_WORDS}))\\b`,'gi');
+export const lookalikeMaterial=(text:string)=>clean(text.match(LOOKALIKE)?.[0]??'');
+function findMaterial(source:string):{name:string;evidence:string}{
+ const text=source.replace(LOOKALIKE,' ');
  const percent=text.match(/(\d{2,3})\s?%\s+(?:[a-z]+\s+)?(egyptian cotton|organic cotton|turkish cotton|cotton|polyester|microfib(?:re|er)|bamboo|linen|wool|viscose|nylon|acrylic)(?:[^.]{0,30}?(\d{1,2})\s?%\s+([a-z]+))?/i);
  if(percent){const blend=Number(percent[1])<100;return {name:lower(blend?`${percent[1]}% ${percent[2]}${percent[4]?`, ${percent[3]}% ${percent[4]}`:' blend'}`:`100% ${percent[2]}`),evidence:clean(percent[0])};}
  const labelled=text.match(/\b(?:material|fabric(?: type)?|composition|made (?:of|from))\s?:?\s+([A-Za-z% ,-]{3,40}?)(?=\s{2,}|[.;|]|\s[A-Z][a-z]+\s?:|$)/);
@@ -301,8 +306,8 @@ export function interpretCapture(capture:ShopCapture,merchant:ShopMerchant,via:O
  if(!isProduct){
   if(cart.length||/\/(?:cart|basket|bag)\b/i.test(new URL(capture.url).pathname))return {...empty,kind:'cart',blocker:'',cart,cartTotal:parseMoney(capture.cartTotal,currency),note:''};
   const seen=new Set<string>(),results:PageReading['results']=[];
-  const push=(url:string,title:string,priceText:string)=>{const canonical=canonicalProductUrl(merchant,url);if(!canonical||seen.has(canonical)||!isProductUrl(merchant,url)||results.length>=40)return;seen.add(canonical);results.push({url:canonical,title:clean(title).slice(0,240),priceText:clean(priceText)});};
-  for(const item of capture.results||[])if(!item.sponsored)push(item.url,item.title,item.priceText);
+  const push=(url:string,title:string,priceText:string,card=false)=>{const canonical=canonicalProductUrl(merchant,url);if(!canonical||seen.has(canonical)||!isProductUrl(merchant,url)||results.length>=40)return;seen.add(canonical);results.push({url:canonical,title:clean(title).slice(0,240),priceText:clean(priceText),...(card?{card}:{})});};
+  for(const item of capture.results||[])if(!item.sponsored)push(item.url,item.title,item.priceText,true);
   for(const node of nodes.filter(node=>typeIs(node,'ItemList')))for(const entry of asArray(node.itemListElement)){const item=entry as Json,inner=(item.item&&typeof item.item==='object'?item.item:item) as Json;const url=String(inner.url||item.url||(typeof item.item==='string'?item.item:''));if(url)push(new URL(url,capture.url).href,String(inner.name||item.name||''),'');}
   for(const link of capture.links||[])push(link.url,link.text,link.priceText);
   return {...empty,kind:results.length?'search':'other',blocker:'',results,note:results.length?'':'No product links were readable on this page.'};
@@ -383,7 +388,9 @@ export function catalogOffer(merchant:ShopMerchant,card:{url:string;title:string
  if(!title||!price||price.currency==='unknown'||NOT_PAYABLE.test(priceText)||INSTALMENT.test(priceText))return null;
  const reading=interpretCapture({url:card.url,title,h1:title,canonical:'',slots:{title,price:priceText},hasAddToCart:false,meta:{},microdata:[],struckPrices:[],jsonLd:[],text:title,results:[],links:[],options:[],cart:[],cartTotal:'',order:null,blockers:[],capturedAt:now},merchant,'companion',now);
  if(reading.kind!=='product'||!reading.offer?.price)return null;
- return {...reading.offer,priceSource:'catalog_card',priceEvidence:`catalogue card: ${priceText}`,priceNote:CATALOG_PRICE_NOTE,hasAddToCart:false,unknowns:[...new Set([...reading.offer.unknowns,'item page not read'])]};
+ return {...reading.offer,priceSource:'catalog_card',priceEvidence:`catalogue card: ${priceText}`,priceNote:CATALOG_PRICE_NOTE,hasAddToCart:false,
+  // A card title is not evidence of delivery, stock or tax: those are read on the item page only.
+  delivery:{state:'unknown',amount:null,minOrder:null,evidence:''},availability:'unknown',availabilityEvidence:'',unknowns:[...new Set([...reading.offer.unknowns,'delivery','item page not read'])]};
 }
 const ACCESSORY=/\b(?:rail|holder|rack|hook|ring|stand|bar|warmer|radiator|ladder|cover|case|bag|hanger|clip|shelf|storage|organi[sz]er|dispenser|mat|wrap|robe|poncho|turban|lid|strap|sleeve|pouch|mount|protector|refill|filter|brush|attachment|spare|replacement)s?\b/i;
 /** Item price plus every cost the page pins down. `lower` is a floor when something is still unknown. */
@@ -427,7 +434,8 @@ export function assessOffer(offer:Offer,request:ShopRequest):Verdict{
  }
  if(want.materials.length){
   const material=lower(offer.material);
-  if(!material)unverified.push('material is not stated on the page');
+  const lookalike=lookalikeMaterial(`${offer.title} . ${details}`);
+  if(!material)unverified.push(lookalike?`"${lookalike}" describes the feel or look, not the material, which is not stated`:'material is not stated on the page');
   else{
    const has=want.materials.every(name=>material.includes(name)||name==='cotton'&&/cotton/.test(material)||/cotton/.test(name)&&material==='cotton'&&false);
    if(!has)reasons.push(`material is ${offer.material}, not ${want.materials.join(' and ')}`);
@@ -444,6 +452,7 @@ export function assessOffer(offer:Offer,request:ShopRequest):Verdict{
  if(want.pack){const pack=offer.pack??1;if(pack<want.pack)reasons.push(offer.pack?`pack of ${offer.pack}, fewer than ${want.pack}`:`sold singly, not as a pack of ${want.pack}`);else matched.push(`pack of ${pack}`);}
  if(want.colour){if(!offer.colour)unverified.push('colour is not stated');else if(!offer.colour.includes(want.colour))reasons.push(`colour is ${offer.colour}, not ${want.colour}`);else matched.push(offer.colour);}
  if(offer.availability==='out_of_stock')reasons.push('out of stock');
+ if(offer.priceSource==='catalog_card')unverified.push('catalogue lead: suitability, options, stock, delivery and purchase price need an item-page recheck');
  if(!offer.price)unverified.push(offer.priceNote||'no payable price was readable');
  else if(offer.price.currency!==request.currency)unverified.push(offer.price.currency==='unknown'?'the page does not say which currency the price is in':`priced in ${offer.price.currency}, which is not compared with ${request.currency}`);
  else if(want.maxPrice){
@@ -485,11 +494,13 @@ export function rankOffers(offers:{id:string;offer:Offer;verdict:Verdict}[],requ
   caveats.push(...gaps);
  }
  const winner:Ranking['winner']=!lowest?'none':!known?'unknown_total':caveats.length?'provisional':'verified';
- const summary=!offers.length?'No product page could be read.':!lowest?`None of the ${offers.length} listing(s) read could be confirmed as a match.`
+ const leads=offers.filter(item=>item.offer.priceSource==='catalog_card'&&item.verdict.status==='unverified'&&item.offer.price?.currency===request.currency).sort((a,b)=>a.offer.price!.amount-b.offer.price!.amount||a.id.localeCompare(b.id)),lead=leads[0]??null;
+ const leadNote=lead?`Lowest catalogue listing price of ${leads.length} ${lead.offer.merchantName} lead(s): ${formatMoney(lead.offer.price)} for ${lead.offer.title.slice(0,90)}. Options, stock, delivery and purchase price are pending an item-page recheck`:'';
+ const summary=!offers.length?'No product page could be read.':!lowest?(lead?`No confirmed match yet. ${leadNote}.`:`None of the ${offers.length} listing(s) read could be confirmed as a match.`)
   :winner==='verified'?`Cheapest verified match of ${offers.length} read: ${known!.note}.`
   :winner==='provisional'?`Cheapest with a known delivered total so far: ${known!.note}. Not confirmed as the cheapest: ${caveats.join('; ')}.`
   :`No match has a fully known delivered total. Lowest item price of ${offers.length} read: ${lowest.note}.`;
- return {ranked,cheapestId:winner==='verified'?known!.offerId:null,cheapestKnownTotalId:known?.offerId??null,lowestItemPriceId:lowest?.offerId??null,winner,caveats,summary,inspected:offers.length,suitable:ranked.length};
+ return {ranked,cheapestId:winner==='verified'?known!.offerId:null,cheapestKnownTotalId:known?.offerId??null,lowestListingId:lead?.id??null,lowestItemPriceId:lowest?.offerId??null,winner,caveats,summary,inspected:offers.length,suitable:ranked.length};
 }
 
 // ---------- server-side page read (no DOM) ----------
