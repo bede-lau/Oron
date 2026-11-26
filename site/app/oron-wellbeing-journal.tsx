@@ -7,6 +7,31 @@ import { Card } from "@/components/ui/card";
 import type { JournalEntry, JournalView } from "@/lib/oron/wellbeing-journal";
 import { request } from "./oron-shared";
 
+type RatedDays = NonNullable<JournalView["overview"]>["evidence"];
+
+function RatedEntries({days,entries,label}:{days:RatedDays;entries:ReadonlyMap<string,JournalEntry>;label:string}) {
+  return <details>
+    <summary>{label}</summary>
+    <ul>{days.map(day => {
+      const ids = day.entryIds ?? [day.entryId];
+      return <li key={day.date}>
+        <time dateTime={day.date}>{day.date}</time>
+        <ul>{ids.map((id,index) => {
+          const entry = entries.get(id);
+          if (!entry || entry.mood === null) return null;
+          const entryLabel = ids.length === 1 ? "Entry" : `Entry ${index+1} of ${ids.length}`;
+          return <li key={id}>
+            <Button type="button" variant="ghost" aria-label={`View ${entryLabel.toLowerCase()} from ${day.date}, rating ${entry.mood} out of 5`}
+              onClick={()=>document.getElementById(`oron-journal-entry-${id}`)?.focus()}>
+              {entryLabel} · {entry.mood}/5
+            </Button>
+          </li>;
+        })}</ul>
+      </li>;
+    })}</ul>
+  </details>;
+}
+
 export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/api/journal"|"/api/student-workspace/journal"}={}) {
   const [view, setView] = useState<JournalView | null>(null);
   const [error, setError] = useState("");
@@ -82,6 +107,9 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
     window.requestAnimationFrame(() => document.getElementById("oron-journal-note")?.focus());
   };
 
+  const entriesById = new Map(view?.entries.map(item=>[item.id,item]));
+  const ratedDays = view?.overview?.evidence ?? [];
+
   return <Card render={<section />} className="settings-card" aria-labelledby="oron-wellbeing-title">
     <div className="settings-title">
       <BookHeart size={19} aria-hidden="true" />
@@ -126,22 +154,17 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
       {view.overview && <section aria-label="Seven-day overview">
         <h3>Seven-day overview</h3>
         <p>{view.overview.entryCount ? `${view.overview.entryCount} entries on ${view.overview.dates.length} days. ${view.overview.ratingCount} included a mood rating.` : "Add an entry to see your weekly overview."}</p>
-        {view.overview.ratingCount >= 3 && view.overview.dates.length >= 3 && view.overview.range && <p>Your recorded ratings ranged from {view.overview.range.low} to {view.overview.range.high} out of 5.</p>}
+        {view.overview.entryCount > 0 && <p>Ratings on {ratedDays.length} of 7 days.</p>}
+        {view.overview.range && <p>Your recorded ratings ranged from {view.overview.range.low} to {view.overview.range.high} out of 5.</p>}
         {!!view.overview.dates.length && <p>Entry dates {view.overview.dates.join(", ")}</p>}
+        {!!ratedDays.length && <RatedEntries days={ratedDays} entries={entriesById} label="View this week’s ratings" />}
         {view.overview.comparison ? <section aria-label="Two-week rating comparison">
           <h4>Compare your ratings</h4>
           <p>Each day you rated counts once. The comparison uses the median of those daily ratings.</p>
           <ul>{view.overview.comparison.map((week, index) => <li key={week.start}>
             <strong>{index === 0 ? "Last seven days" : "Previous seven days"}</strong>
             <p><time dateTime={week.start}>{week.start}</time> to <time dateTime={week.end}>{week.end}</time> · {week.median}/5 across {week.evidence.length} rated days</p>
-            <details>
-              <summary>View rated days</summary>
-              <ul>{week.evidence.map(day => <li key={day.date}>
-                <Button type="button" variant="ghost" onClick={()=>document.getElementById(`oron-journal-entry-${day.entryId}`)?.focus()}>
-                  <time dateTime={day.date}>{day.date}</time><span className="sr-only"> journal entries</span>
-                </Button>
-              </li>)}</ul>
-            </details>
+            {index===1 && <RatedEntries days={week.evidence} entries={entriesById} label="View previous week’s ratings" />}
           </li>)}</ul>
         </section> : view.overview.entryCount > 0 && <p>Rate at least three days in each week to see a comparison.</p>}
       </section>}

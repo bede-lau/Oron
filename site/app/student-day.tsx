@@ -32,9 +32,11 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
    .catch(reason=>{if(!signal?.aborted){setBrief(null);setError(reason instanceof Error?reason.message:'Could not read your day.');}});
  },[day,zone]);
  useEffect(()=>{
-  const controller=new AbortController();
+  let controller=new AbortController();
+  const refresh=()=>{controller.abort();controller=new AbortController();void read(controller.signal);};
   void read(controller.signal);
-  return ()=>controller.abort();
+  window.addEventListener('oron-student-goal-changed',refresh);
+  return ()=>{controller.abort();window.removeEventListener('oron-student-goal-changed',refresh);};
  },[read]);
  async function post(body:object){return request<StudentDayResult>(endpoint,{method:'POST',body:JSON.stringify(body)});}
  async function send(message:string,corrected?:CommitmentFields){

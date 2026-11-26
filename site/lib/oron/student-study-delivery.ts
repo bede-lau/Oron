@@ -52,6 +52,15 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
    report.failed++;continue;
   }
   const guard={sql:channelGuard.sql+policy.guard.sql,bindings:[...channelGuard.bindings,...policy.guard.bindings]};
+  if(goal.deferredFrom!==undefined&&goal.nextDueAt===schedule.dueAt){
+   const regular=nextOccurrence(goal.schedule,goal.timeZone,goal.deferredFrom);
+   if(regular!==null&&regular<=now){
+    // A long quiet window or outage can carry the exception into the next regular slot.
+    await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.dueAt',?,'$.telegram.readyAt',?,'$.telegram.quietDueAt',NULL,'$.telegram.attempts',0)"+sameGoal+guard.sql)
+     .bind(regular,regular,...pins,...guard.bindings).run();
+    continue;
+   }
+  }
   const alreadyHeld=schedule.quietDueAt===schedule.dueAt;
   const changedAfterHold=alreadyHeld&&schedule.checkedPolicyVersion!==policy.version;
   // Moving a quiet window does not turn an hours-late unobserved check-in into a fresh one.
@@ -91,7 +100,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   try{
    const text=goal.schedule.type==='once'
     ?'Reminder: '+goal.title+'\nReply “done” to record it or “dismiss” to close it.'
-    :'Study check-in: '+goal.title+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+'\nYou can reply “I did half”, “I missed my study session”, or “one small next step?”. To change this check-in, reply “check in”, “skip”, “pause”, or “stop”.';
+    :'Study check-in: '+goal.title+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+'\nYou can reply “I did half”, “I missed my study session”, or “one small next step?”. To change this check-in, reply “check in”, '+(goal.deferOccurrence===schedule.dueAt?'“defer 30 minutes”, ':'')+'“skip”, “pause”, or “stop”.';
    const sent=await sendStudentCheckin(grant,binding,text,beforeSend);
    messageId=sent.messageId;
   }catch(error){
@@ -121,11 +130,12 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
 
 
 const replyChoices=new Map([
- ['skip','skip'],['skip this check-in','skip'],['pause','pauseTelegram'],['pause check-ins','pauseTelegram'],['stop','stop'],['stop goal','stop'],['dismiss','dismiss'],
+ ['defer 30 minutes','defer'],['skip','skip'],['skip this check-in','skip'],['pause','pauseTelegram'],['pause check-ins','pauseTelegram'],['stop','stop'],['stop goal','stop'],['dismiss','dismiss'],
  ['check','check'],['check in','check'],['checked in','check'],['done','check'],
 ]);
 const controlAnswers:Record<string,string>={
  pauseTelegram:'Telegram check-ins for this goal are paused. You can resume them in your workspace.',
+ defer:'Deferred this check-in for 30 minutes. Your regular schedule stays the same. Telegram quiet hours still apply.',
  skip:'Skipped this check-in. Your next one stays on schedule.',
  dismiss:'Your reminder was dismissed.',stop:'This study goal is stopped.',check:'Your check-in was recorded.',
 };
@@ -167,9 +177,21 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  if(matches.length!==1)return stale;
  const goal=await get(grant.scope,KIND,matches[0].id), latest=(goal?.telegram as StudentNotification|undefined)?.latest;
  if(!goal||!latest)return stale;
- if(support){
-  if(!Number.isSafeInteger(message.message_id)||message.message_id<=parent.message_id || latest.goalVersion!==goal.version || !latest.attemptId)return noCoaching;
-  const view=await studyGoalView(grant,goal,Date.now());
+ if(op&&latest.replyUpdateId===updateId&&latest.replyOperation===op)return controlAnswers[op];
+ if(latest.goalVersion!==goal.version)return stale;
+ const occurrenceScoped=support||op==='skip'||op==='check'||op==='defer';
+ const view=occurrenceScoped?await studyGoalView(grant,goal,Date.now()):null;
+ // A quiet-hours delivery may arrive long after its slot. The original cadence sets the
+ // receipt deadline even when the scheduler has not yet replaced the previous receipt.
+ let expiresAt=Infinity;
+ if(view&&view.schedule.type!=='once'){
+  if(!Number.isSafeInteger(latest.scheduledFor))return stale;
+  expiresAt=nextOccurrence(view.schedule,view.timeZone,latest.scheduledFor)??0;
+ }
+ const replyAt=Date.now();
+ if(replyAt>=expiresAt)return stale;
+ if(support&&view){
+  if(!Number.isSafeInteger(message.message_id)||message.message_id<=parent.message_id||!latest.attemptId)return noCoaching;
   if(view.schedule.type==='once'||view.status!=='active'||!view.telegram?.enabled)return noCoaching;
   const policy=await studentNotificationPolicy(grant,view.timeZone);
   const where=" WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.telegram.enabled')=1 AND json_extract(data,'$.telegram.bindingVersion')=? AND json_extract(data,'$.telegram.latest.attemptId')=?"+receiptWhere+channel.sql+policy.guard.sql;
@@ -185,14 +207,13 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
   return {text,beforeSend:async()=>{
    const current=await db().prepare("SELECT 1 AS ok FROM records"+where+" AND json_extract(data,'$.telegram.latest.coachingMessageId')=?")
     .bind(...args,message.message_id).first();
-   return Boolean(current) && studentQuietUntil(Date.now(),policy)===null;
+   const sendAt=Date.now();
+   return Boolean(current) && sendAt<expiresAt && studentQuietUntil(sendAt,policy)===null;
   }};
  }
  if(!op)return oldReply;
- if(latest.replyUpdateId===updateId&&latest.replyOperation===op)return controlAnswers[op];
- if(latest.goalVersion!==goal.version)return oldReply;
  try{
-  await changeStudyGoal(grant,{operation:op,id:goal.id,version:goal.version},Date.now(),{
+  await changeStudyGoal(grant,{operation:op,id:goal.id,version:goal.version,...(op==='defer'?{occurrence:latest.scheduledFor}:{})},replyAt,{
    sql:receiptWhere+" AND json_extract(data,'$.telegram.latest.attemptId')=?"+channel.sql,bindings:[...pins,latest.attemptId,...channel.bindings],updateId,
   });
  }catch(error){

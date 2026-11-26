@@ -66,8 +66,12 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
  function cancelRevision(){
   setEditing(null);setReview(null);setTitle('');setNextStep('');setDay('daily');setTime('18:00');setTone('gentle');
  }
- function change(goal:StudentStudyGoal,operation:'stop'|'check'|'skip'|'remove'|'enableTelegram'|'pauseTelegram'){
-  return perform(async()=>{await post({operation,id:goal.id,version:goal.version});await read();});
+ function change(goal:StudentStudyGoal,operation:'stop'|'check'|'defer'|'skip'|'remove'|'enableTelegram'|'pauseTelegram'){
+  return perform(async()=>{
+   await post({operation,id:goal.id,version:goal.version,...(operation==='defer'?{occurrence:goal.deferOccurrence}:{})});
+   if(['defer','check','skip','stop'].includes(operation))window.dispatchEvent(new Event('oron-student-goal-changed'));
+   await read();
+  });
  }
  return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-goals-title">
   <h2 id="student-goals-title" className="text-lg font-semibold">Study goals</h2>
@@ -98,8 +102,9 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
     <p>{cadence(goal)}</p>
     {goal.due?<><p>{goal.tone==='gentle'?'Ready for a small step?':'Time for your study check-in.'}</p>
      <Button type="button" disabled={busy} onClick={()=>void change(goal,'check')}>Record check-in</Button>
+     {goal.deferOccurrence!==undefined&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'defer')}>Defer 30 minutes</Button>}
      <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'skip')}>Skip this check-in</Button></>:
-     goal.nextDueAt!==null&&<p>Next check-in {new Date(goal.nextDueAt).toLocaleString(undefined,{timeZone:goal.timeZone})} ({goal.timeZone})</p>}
+     goal.nextDueAt!==null&&<p>{goal.deferredFrom!==undefined?'Deferred check-in':'Next check-in'} {new Date(goal.nextDueAt).toLocaleString(undefined,{timeZone:goal.timeZone})} ({goal.timeZone})</p>}
     {goal.lastCheckedAt!==null&&<p>Last checked in {new Date(goal.lastCheckedAt).toLocaleDateString(undefined,{timeZone:goal.timeZone})}</p>}
     {telegram&&<div className="space-y-1">
      <p>Telegram sends this title and next step to your linked private chat. Change the delivery window in your private Telegram settings.</p>

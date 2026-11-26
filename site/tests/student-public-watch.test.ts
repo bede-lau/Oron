@@ -38,6 +38,67 @@ async function setup(t:TestContext){
  };
  return {...f,api,allow,list,review,save,tick,signed,reads,advance:(ms=3600_000)=>{now+=ms;},page:(value:string)=>{page=value;},response:(cb?:typeof response)=>{response=cb;}};
 }
+test('private watch tracks failed attempts and recovery independently from its next due source read',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.save(a,(await f.review(a)).data.token);
+ const start=Date.now();await f.tick();let [row]=await f.list(a);
+ assert.equal(row.verifiedAt,start);assert.equal(row.failureAt,null);assert.equal(row.nextAt,start+3600000);
+ f.advance();f.response(()=>new Response(null,{status:503}));await f.tick();[row]=await f.list(a);
+ assert.equal(row.failureReason,'The source returned HTTP 503.');assert.equal(row.verifiedAt,start);assert.equal(row.failureAt,Date.now());assert.equal(row.consecutiveFailures,1);assert.equal(row.nextAt,Date.now()+900000);
+ f.advance(900000);await f.tick();const lastFailure=Date.now();[row]=await f.list(a);assert.equal(row.consecutiveFailures,2);
+ f.response();f.advance(899999);assert.equal((await f.tick()).checked,0);f.advance(1);await f.tick();[row]=await f.list(a);
+ assert.equal(row.outcome,'No change');assert.equal(row.verifiedAt,Date.now());assert.equal(row.failureAt,lastFailure);assert.equal(row.consecutiveFailures,0);
+ assert.equal(row.nextAt,Date.now()+3600000);assert.equal(row.checkingSince,null);assert.deepEqual(await f.list(b),[]);
+});
+
+test('24-hour private snooze cancels queued alerts, wakes once on its exact UTC deadline and silently rebaselines',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'10:00','12:00');
+ await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();f.advance();f.page('During quiet hours');await f.tick();
+ const [row]=await f.list(a);assert.equal(row.pending?.count,1);
+ const input={operation:'snooze',hours:24,id:row.id,version:row.version};
+ assert.equal((await f.api(b,input)).status,409);assert.equal((await f.api(a,{...input,hours:'24'})).status,400);
+ const result=await f.api<StudentWatchView>(a,input);assert.equal(result.status,200);assert.equal(result.data.status,'snoozed');assert.equal(result.data.pending,null);
+ assert.equal(result.data.nextAt,Date.now()+86400000);assert.equal((await f.api(a,input)).status,409);
+ f.page('Missed during snooze');const prior=f.reads.length;f.advance(86400000-1);await f.tick();assert.equal(f.reads.length,prior);
+ f.advance(1);const ticks=await Promise.all([f.tick(),f.tick()]);assert.equal(ticks[0].checked+ticks[1].checked,1);
+ const [awake]=await f.list(a);assert.equal(awake.outcome,'Baseline saved');assert.equal(awake.status,'active');assert.equal(awake.nextAt,Date.now()+3600000);
+ assert.equal(f.sends.length,0);f.advance();f.page('After wake');await f.tick();await f.tick();
+ assert.deepEqual(f.sends.map(x=>x.chatId),['101']);assert.deepEqual(await f.list(b),[]);
+});
+
+test('snoozing in flight fences a late result, and overdue snoozes require current student enrollment',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();f.advance();
+ const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.response(async()=>{entered.resolve();await release.promise;return new Response('Changed',{headers:{'Content-Type':'text/plain'}});});
+ const pending=f.tick();await entered.promise;const [reading]=await f.list(a);assert.equal(reading.checkingSince,Date.now());
+ const reply=await f.api<StudentWatchView>(a,{operation:'snooze',hours:24,id:reading.id,version:reading.version});assert.equal(reply.data.checkingSince,null);
+ release.resolve();await pending;const [slept]=await f.list(a);assert.equal(slept.status,'snoozed');assert.equal(slept.changedAt,null);
+ f.allow([b]);f.advance(86400000);const reads=f.reads.length;await f.tick();assert.equal(f.reads.length,reads);assert.equal((await f.api(a)).status,404);
+ assert.equal(f.sends.length,0);
+});
+
+test('legacy watch history recovers only provable timestamps and generic failures redact private exception text',async t=>{
+ const f=await setup(t);f.allow([a]);const watch=(await f.save(a,(await f.review(a)).data.token)).data;
+ f.response(()=>{throw Error('private response, credential or page content');});await f.tick();
+ let [row]=await f.list(a);assert.equal(row.verifiedAt,null);assert.equal(row.outcome,'Source unavailable before baseline');
+ assert.equal(row.failureReason,'The reader could not verify this source.');assert.ok(!JSON.stringify(row).includes('private response'));
+ const legacy=(outcome:string)=>f.sqlite.prepare("UPDATE records SET data=json_set(json_remove(data,'$.verifiedAt','$.failureAt','$.consecutiveFailures','$.failureReason'),'$.outcome',?) WHERE id=?").run(outcome,watch.id);
+ legacy('Source unavailable; previous baseline retained');[row]=await f.list(a);assert.equal(row.verifiedAt,null);assert.equal(row.failureAt,Date.now());assert.equal(row.consecutiveFailures,0);assert.equal(row.outcome,'Source could not be verified');
+ legacy('Baseline saved');[row]=await f.list(a);assert.equal(row.verifiedAt,Date.now());assert.equal(row.failureAt,null);
+});
+
+test('seven-day snooze crossing daylight saving, early resume, indefinite pause and stop use the latest private revision',async t=>{
+ const f=await setup(t);f.allow([a]);f.advance(Date.parse('2027-03-27T12:00:00Z')-Date.now());
+ await f.save(a,(await f.review(a)).data.token);const change=async(operation:string)=>{
+  const [row]=await f.list(a);return (await f.api<StudentWatchView>(a,{id:row.id,version:row.version,operation,hours:168})).data;
+ };
+ let snoozed=await change('snooze');assert.equal(new Date(snoozed.nextAt!).toISOString(),'2027-04-03T12:00:00.000Z');
+ assert.equal((await change('pause')).nextAt,null);f.advance(8*86400000);await f.tick();assert.equal(f.reads.length,0);
+ assert.equal((await change('resume')).nextAt,Date.now());snoozed=await change('snooze');
+ f.advance(4000);assert.equal((await change('resume')).nextAt,Date.now());await f.tick();assert.equal((await f.list(a))[0].outcome,'Baseline saved');
+ await change('snooze');assert.equal((await change('stop')).nextAt,null);const reads=f.reads.length;f.advance(8*86400000);await f.tick();
+ assert.equal(f.reads.length,reads);assert.equal((await f.api(a,{operation:'resume',id:snoozed.id,version:snoozed.version})).status,409);
+});
+
 async function priceReleaseFixture(t:TestContext,end='16:00'){
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);f.advance(-3600000);
  await quiet(f,'14:00',end,'Europe/London');

@@ -1,6 +1,12 @@
 # Student roadmap decisions
 
-Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
+Updated 26 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
+
+**Student watch snoozes.** Present the last verified observation, last failure and due time separately. An explicit 24-hour or seven-day snooze cancels held notifications. The first successful read after it ends saves a fresh baseline quietly. Use the existing revision, enrollment and destination checks before any send. [changedetection.io watch model](https://github.com/dgtlmoon/changedetection.io/blob/master/changedetectionio/model/Watch.py)
+
+**One recurring check-in deferral.** The student can defer the exact current occurrence by 30 minutes once from the web or by replying to that occurrence in their verified private Telegram chat. This preserves cadence and leaves progress unrecorded. Respect quiet hours and discard an obsolete deferred retry when the next regular occurrence arrives. [dateutil recurrence implementation](https://github.com/dateutil/dateutil/blob/master/src/dateutil/rrule.py)
+
+**Weekly wellbeing evidence.** Each rated date contributes one day of coverage. All its rated entry IDs support the report. Show those entries only in the private journal while the overview is enabled, including weeks with sparse ratings. Turning off the report hides the derived view and preserves the journal. [Daily You](https://github.com/demizo/daily_you) · [DailyMood](https://github.com/ThoHi/DailyMood)
 
 **Scheduled source reads.** The signed scheduler shares a 12-second read budget across one automatic provider wave. Keep manual source refresh behavior. Await started operations and preserve the source revision and cursor rules through deadline, authorization changes and database overload. A confirmed 401 keeps its authorization meaning if the error body cannot finish. An unreadable 403 lacks the evidence needed to change access. A nested transient failure cannot override a confirmed permission failure.
 

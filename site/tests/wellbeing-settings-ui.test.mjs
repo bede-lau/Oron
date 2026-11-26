@@ -81,3 +81,45 @@ test('private Settings reviews local steps and preserves a chosen question throu
   assert.equal(healthWrites,1);
   assert.deepEqual(errors,[]);
 });
+
+
+test('the weekly overview links each rated entry and hides evidence when turned off', async t => {
+  const server = await createServer({configFile:false, root:process.cwd(), plugins:[react()], resolve:{alias:{'@':process.cwd()}}, server:{host:'127.0.0.1', port:0}});
+  await server.listen();
+  t.after(() => server.close());
+  const browser = await playwright.chromium.launch({headless:true});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const date = '2026-03-08';
+  const entries = [
+    {id:'earlier',revision:'v1',date,mood:1,note:'Earlier entry'},
+    {id:'later',revision:'v1',date,mood:4,note:'Later entry'},
+    {id:'unrated',revision:'v1',date,mood:null,note:'Unrated entry'},
+  ];
+  const overview = {entryCount:3,ratingCount:2,dates:[date],range:null,comparison:null,
+    evidence:[{date,entryId:'earlier',entryIds:['earlier','later']}]};
+  let preferences = {enabled:true,overview:true};
+  await page.route('**/api/journal**', async route => {
+    if (route.request().method() === 'POST') {
+      preferences = route.request().postDataJSON();
+      return route.fulfill({json:preferences});
+    }
+    await route.fulfill({json:{today:date,entries,preferences,overview:preferences.overview?overview:null}});
+  });
+  await page.route('**/api/healthkit', route=>route.fulfill({json:{enabled:false,revision:null,snapshot:null}}));
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/tests/wellbeing-settings-harness.html');
+
+  const report = page.getByRole('region',{name:'Seven-day overview'});
+  await report.getByText('Ratings on 1 of 7 days.').waitFor();
+  await report.getByText('View this week’s ratings').click();
+  const evidence = report.getByRole('button',{name:/View entry/});
+  assert.equal(await evidence.count(),2);
+  await report.getByRole('button',{name:'View entry 1 of 2 from 2026-03-08, rating 1 out of 5'}).click();
+  await page.waitForFunction(()=>document.activeElement?.id==='oron-journal-entry-earlier');
+  await report.getByRole('button',{name:'View entry 2 of 2 from 2026-03-08, rating 4 out of 5'}).click();
+  await page.waitForFunction(()=>document.activeElement?.id==='oron-journal-entry-later');
+
+  await page.getByRole('button',{name:'Turn off weekly overview'}).click();
+  await report.waitFor({state:'detached'});
+  await page.getByRole('region',{name:'Saved journal entries'}).getByText('Unrated entry').waitFor();
+});

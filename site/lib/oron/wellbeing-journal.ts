@@ -125,29 +125,32 @@ function median(values: number[]) {
 }
 
 function describeRatedPeriod(entries: JournalEntry[], start: string, end: string) {
-  const days = new Map<string, { entryId: string; ratings: number[] }>();
+  const days = new Map<string, { entryIds: string[]; ratings: number[] }>();
   for (const entry of entries) {
     if (entry.mood === null || entry.date < start || entry.date > end) continue;
-    const day = days.get(entry.date);
-    if (day) day.ratings.push(entry.mood);
-    else days.set(entry.date, { entryId: entry.id, ratings: [entry.mood] });
+    const day = days.get(entry.date) ?? { entryIds: [], ratings: [] };
+    day.entryIds.push(entry.id);
+    day.ratings.push(entry.mood);
+    days.set(entry.date, day);
   }
-  if (days.size < 3) return null;
-  const evidence = [...days].map(([date, content]) => ({ date, entryId: content.entryId })).sort((a, b) => a.date.localeCompare(b.date));
-  return { start, end, median: median([...days.values()].map(day => median(day.ratings))), evidence };
+  const evidence = [...days].map(([date, {entryIds}]) => ({date, entryId:entryIds[0], entryIds}))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const middle = days.size >= 3 ? median([...days.values()].map(day => median(day.ratings))) : null;
+  return { start, end, median: middle, evidence };
 }
 
 function describeWeek(entries: JournalEntry[], today: string) {
   const earliest = addLocalDays(today,-6);
   const recent = entries.filter(entry=>entry.date>=earliest && entry.date<=today);
-  const rated = recent.filter(entry=>entry.mood!==null);
+  const ratings = recent.flatMap(entry=>entry.mood===null?[]:[entry.mood]);
   const dates = [...new Set(recent.map(entry=>entry.date))].sort();
-  const ratedDays = new Set(rated.map(entry=>entry.date)).size;
-  const range = ratedDays >= 3 ? {low:Math.min(...rated.map(entry=>entry.mood!)),high:Math.max(...rated.map(entry=>entry.mood!))} : null;
   const current = describeRatedPeriod(recent, earliest, today);
-  const prior = current ? describeRatedPeriod(entries, addLocalDays(today, -13), addLocalDays(today, -7)) : null;
-  const comparison = current && prior ? [current, prior] as const : null;
-  return {entryCount:recent.length,ratingCount:rated.length,dates,range,comparison};
+  const range = current.median===null ? null : {low:Math.min(...ratings),high:Math.max(...ratings)};
+  const prior = current.median===null ? null : describeRatedPeriod(entries, addLocalDays(today,-13), addLocalDays(today,-7));
+  const comparison = current.median!==null && prior && prior.median!==null
+    ? [{...current,median:current.median},{...prior,median:prior.median}] as const
+    : null;
+  return {entryCount:recent.length,ratingCount:ratings.length,dates,evidence:current.evidence,range,comparison};
 }
 
 export async function readJournal(owner: string, now = Date.now()) {
