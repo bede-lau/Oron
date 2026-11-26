@@ -14,7 +14,7 @@ type Saved=Fields&{nextDueAt:number|null;lastCheckedAt:number|null;status:'activ
 export type StudentCheckinReceipt={status:'sent'|'failed'|'uncertain'|'missed';at:number;scheduledFor:number;sourcePath:GoalRunSourcePath;messageId?:number};
 export type StudentNotification={enabled:boolean;bindingVersion?:string;dueAt:number|null;readyAt:number|null;attempts:number;quietDueAt?:number|null;checkedPolicyVersion?:string|null;latest?:StudentCheckinReceipt & {attemptId:string;bindingVersion:string;goalVersion:string;replyUpdateId?:number;replyOperation?:string}};
 export type StudentStudyGoal=Saved&{id:string;version:string;due:boolean;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
-export type StudyGoalReview={fields:Fields;token:string;nextDueAt:number};
+export type StudyGoalReview={fields:Fields;token:string;nextDueAt:number;telegram?:boolean};
 const aad=(grant:StudentGrant,purpose:string)=>grant.scope+':study-goal:'+purpose;
 
 function requireGoalAccess(grant:StudentGrant){
@@ -45,6 +45,12 @@ export async function studentStudyGoals(grant:StudentGrant,now=Date.now()){
   return goal;
  }));
 }
+function checkGoalRevision(current:StudentStudyGoal,fields:Fields,now:number){
+ const wasReminder=current.schedule.type==='once',isReminder=fields.schedule.type==='once';
+ if(wasReminder!==isReminder)throw new HttpError(409,'A one-time reminder and a study goal are revised separately.');
+ if(current.status!=='active')throw new HttpError(409,'Choose an active study goal or upcoming reminder to revise.');
+ if(wasReminder&&(!current.nextDueAt||current.nextDueAt<=now))throw new HttpError(409,'Choose an upcoming active reminder to reschedule.');
+}
 export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),target?:ReminderTarget):Promise<StudyGoalReview>{
  requireGoalAccess(grant);
  if(typeof input.timeZone!=='string' || !input.timeZone.trim())throw new HttpError(400,'Choose a time zone for your check-in.');
@@ -63,10 +69,14 @@ export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now
   const original=await get(grant.scope,KIND,target.id);
   if(!original||original.version!==target.version)throw new HttpError(409,'That reminder changed. Open it again.');
   const current=await studyGoalView(grant,original,now);
-  if(current.status!=='active'||current.schedule.type!=='once'||!current.nextDueAt||current.nextDueAt<=now)throw new HttpError(409,'Choose an upcoming active reminder to reschedule.');
+  checkGoalRevision(current,fields,now);
+  if(fields.schedule.type!=='once'&&current.telegram?.enabled){
+   const binding=await (await import('./student-telegram')).studentDeliveryBinding(grant);
+   if(binding&&original.telegram.bindingVersion===binding.version)channelVersion=binding.version;
+  }
  }
  const proposal:Proposal={id:crypto.randomUUID(),fields,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
- return {fields,nextDueAt,token:await seal(JSON.stringify(proposal),aad(grant,'review'))};
+ return {fields,nextDueAt,token:await seal(JSON.stringify(proposal),aad(grant,'review')),...(target?{telegram:!!channelVersion}:{})};
 }
 export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>){
  requireGoalAccess(grant);
@@ -78,10 +88,11 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  const id=proposal.target?.id??proposal.id;
  const existing=await get(grant.scope,KIND,id);
  if(existing&&(!proposal.target||existing.appliedReview===proposal.id))return studyGoalView(grant,existing,now);
+ let revision:StudentStudyGoal|undefined;
  if(proposal.target){
   if(!existing||existing.version!==proposal.target.version)throw new HttpError(409,'The original reminder changed. Review the revised time again.');
-  const original=await studyGoalView(grant,existing,now);
-  if(original.status!=='active'||original.schedule.type!=='once'||!original.nextDueAt||original.nextDueAt<=now)throw new HttpError(409,'The original reminder is no longer upcoming.');
+  revision=await studyGoalView(grant,existing,now);
+  checkGoalRevision(revision,proposal.fields,now);
  }
  if(proposal.expires<=now)throw new HttpError(409,'The review expired. Review your goal again.');
  if(proposal.fields.schedule.type==='once'&&proposal.nextDueAt<=now)throw new HttpError(409,'That reminder time has passed. Choose a future time.');
@@ -94,12 +105,20 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
   channelGuard=studentDeliveryGuard(grant,binding);
   telegram={enabled:true,bindingVersion:binding.version,dueAt:proposal.nextDueAt,readyAt:proposal.nextDueAt,attempts:0};
  }
- const saved:Saved={...proposal.fields,nextDueAt:proposal.nextDueAt,lastCheckedAt:null,status:'active'};
+ const recurringRevision=revision&&revision.schedule.type!=='once';
+ const revisedDue=proposal.nextDueAt;
+ if(recurringRevision&&revisedDue<=now)throw new HttpError(409,'The next check-in passed. Review your revised time again.');
+ if(telegram&&recurringRevision){telegram.dueAt=revisedDue;telegram.readyAt=revisedDue;}
+ const saved:Saved={...proposal.fields,nextDueAt:revisedDue,lastCheckedAt:recurringRevision?revision?.lastCheckedAt??null:null,status:'active'};
  const version=crypto.randomUUID(),payload=await seal(JSON.stringify(saved),aad(grant,id)),guard=mutationGuard(grant);
  const fence=guard.sql+(originGuard?.sql??'')+(channelGuard?.sql??'');
  const pins=[...guard.bindings,...(originGuard?.bindings??[]),...(channelGuard?.bindings??[])];
  const data=JSON.stringify({version,payload,telegram,appliedReview:proposal.id});
- if(proposal.target){
+ if(recurringRevision&&proposal.target){
+  // Revise the next due occurrence without replacing a concurrently completed receipt.
+  await db().prepare("UPDATE records SET data=json_set(data,'$.version',?,'$.payload',?,'$.appliedReview',?,'$.telegram.enabled',json(?),'$.telegram.bindingVersion',?,'$.telegram.dueAt',?,'$.telegram.readyAt',?,'$.telegram.attempts',0,'$.telegram.quietDueAt',NULL),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=?"+fence)
+   .bind(version,payload,proposal.id,JSON.stringify(!!telegram),telegram?.bindingVersion??null,telegram?.dueAt??null,telegram?.readyAt??null,now,id,grant.scope,KIND,proposal.target.version,...pins).run();
+ }else if(proposal.target){
   await db().prepare("UPDATE records SET data=?,updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=?"+fence)
    .bind(data,now,id,grant.scope,KIND,proposal.target.version,...pins).run();
  }else{
@@ -151,9 +170,10 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  let next:Saved;
  if(input.operation==='dismiss'&&schedule.type!=='once')throw new HttpError(400,'Choose a one-time reminder to dismiss.');
  if(input.operation==='stop'||input.operation==='dismiss')next={title,nextStep,schedule,timeZone,tone,status:'stopped',lastCheckedAt:goal.lastCheckedAt,nextDueAt:null};
- else if(input.operation==='check'){
+ else if(input.operation==='check'||input.operation==='skip'){
+  if(input.operation==='skip'&&schedule.type==='once')throw new HttpError(400,'A one-time reminder can be dismissed or recorded.');
   if(!goal.due)throw new HttpError(409,'Your next check-in is still ahead.');
-  next={title,nextStep,schedule,timeZone,tone,status:schedule.type==='once'?'stopped':'active',lastCheckedAt:now,nextDueAt:nextOccurrence(schedule,timeZone,now)};
+  next={title,nextStep,schedule,timeZone,tone,status:schedule.type==='once'?'stopped':'active',lastCheckedAt:input.operation==='check'?now:goal.lastCheckedAt,nextDueAt:nextOccurrence(schedule,timeZone,now)};
  }else throw new HttpError(400,'Choose a study goal action.');
  const version=crypto.randomUUID(),payload=await seal(JSON.stringify(next),aad(grant,row.id));
  // Stop also revokes delivery; logging a check-in advances only a still-unclaimed
@@ -162,7 +182,7 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
   ?",'$.telegram.enabled',json('false'),'$.telegram.dueAt',NULL,'$.telegram.readyAt',NULL,'$.telegram.bindingVersion',NULL"
   :", '$.telegram.attempts',0,'$.telegram.dueAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN MAX(COALESCE(json_extract(data,'$.telegram.dueAt'),0),?) ELSE NULL END, '$.telegram.readyAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN MAX(COALESCE(json_extract(data,'$.telegram.readyAt'),0),?) ELSE NULL END";
  const scheduled=goal.telegram?changeDelivery:'';
- const nextTimes=goal.telegram&&input.operation==='check'&&next.status==='active'?[next.nextDueAt,next.nextDueAt]:[];
+ const nextTimes=goal.telegram&&next.status==='active'?[next.nextDueAt,next.nextDueAt]:[];
  const update=await db().prepare("UPDATE records SET data=json_set(data,'$.version',?,'$.payload',?"+scheduled+replyMark+"),updated_at=?"+where)
   .bind(version,payload,...nextTimes,...replyValues,now,...bindings).run();
  if(!update.meta.changes)throw new HttpError(409,'Your goal or access changed. Refresh your workspace.');

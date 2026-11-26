@@ -220,3 +220,58 @@ test('a quiet-hour edit after the claim prevents external I/O and rechecks the s
  assert.equal((await f.tick()).sent,1);assert.equal(f.sends.length,1);
  assert.equal((await f.list(a))[0].telegram?.latest?.scheduledFor,due);
 });
+
+
+test('a signed skip and web skip advance the exact occurrence without recording completion',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ const initial=await f.save(a,'Chemistry review'),enabled=(await f.control(a,initial,'enableTelegram')).data;
+ const webOnly=await f.save(a,'Quiet library');
+ assert.equal((await f.control(a,enabled,'skip')).status,409);
+ f.set(due);assert.equal((await f.tick()).sent,1);
+ const delivered=(await f.list(a)).find(row=>row.id===initial.id)!;
+ const reply=(chat:number,id:number,text:string)=>{
+  const update=f.update(chat,text,id);
+  return {...update,message:{...update.message,reply_to_message:{message_id:delivered.telegram!.latest!.messageId,chat:{id:chat,type:'private'},from:{id:123456,is_bot:true}}}};
+ };
+ await f.hook(reply(202,86100,'skip'));
+ assert.equal((await f.list(a)).find(row=>row.id===initial.id)!.due,true);
+ await f.hook(reply(101,86101,'skip'));
+ await f.hook(reply(101,86101,'skip'));
+ await f.hook(reply(101,86102,'check in'));
+ const updated=(await f.list(a)).find(row=>row.id===initial.id)!;
+ assert.equal(updated.lastCheckedAt,null);
+ assert.equal(updated.nextDueAt,due+24*60*60_000);
+ assert.equal(updated.telegram!.latest!.messageId,delivered.telegram!.latest!.messageId);
+ assert.equal((await f.control(a,webOnly,'skip')).data.lastCheckedAt,null);
+ assert.equal((await f.control(a,webOnly,'check')).status,409);
+ assert.equal((await f.tick()).sent,0);
+ f.set(due+24*60*60_000);assert.equal((await f.tick()).sent,1);
+ assert.equal(f.sends.filter(item=>/Study check-in: Chemistry review/.test(item.text)).length,2);
+});
+
+test('a reviewed goal revision preserves history and exact delivery but invalidates a stale occurrence',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ const initial=await f.save(a,'Chemistry');
+ await f.control(a,initial,'enableTelegram');
+ f.set(due);assert.equal((await f.tick()).sent,1);
+ const original=(await f.list(a))[0];
+ const last=original.telegram?.latest?.messageId;
+ const checked=(await f.control(a,original,'check')).data;
+ const revise={operation:'reviewRevision',id:checked.id,version:checked.version,title:'Small chemistry step',
+  nextStep:'Read one paragraph',schedule:{type:'daily',time:'19:00'},timeZone:'Europe/London',tone:'direct'};
+ const post=(actor:string,input:object)=>f.request(actor,path,'POST',input);
+ assert.equal((await post(b,revise)).status,409);
+ const reviewResponse=await post(a,revise);assert.equal(reviewResponse.status,200);
+ const review=await reviewResponse.json() as StudyGoalReview;
+ assert.equal(review.nextDueAt,due+60*60_000);assert.equal(review.telegram,true);
+ assert.equal((await f.list(a))[0].title,'Chemistry');
+ assert.equal((await post(b,{operation:'confirm',token:review.token})).status,409);
+ const commit=await post(a,{operation:'confirm',token:review.token});assert.equal(commit.status,200);
+ const result=await commit.json() as StudentStudyGoal;
+ assert.equal(result.id,initial.id);assert.equal(result.lastCheckedAt,due);assert.equal(result.telegram?.latest?.messageId,last);
+ assert.equal(result.telegram?.nextAt,review.nextDueAt);
+ assert.equal((await post(a,{operation:'confirm',token:review.token})).status,200);
+ assert.equal((await f.control(a,checked,'stop')).status,409);
+ f.set(review.nextDueAt);assert.equal((await f.tick()).sent,1);
+ assert.match(f.sends.at(-1)!.text,/Small chemistry step[\s\S]*Next step: Read one paragraph/);
+});

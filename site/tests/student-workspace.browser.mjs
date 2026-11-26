@@ -120,6 +120,16 @@ test('two independent students use private journals and an owner withdraws and r
  await makeGoal(a,'Algebra practice','Solve an equation');await makeGoal(b,'French vocab','Review a word');
  await b.reload();await b.getByRole('article',{name:'French vocab'}).waitFor();
  assert.equal(await b.getByRole('article',{name:'Algebra practice'}).count(),0);
+ const algebra=a.getByRole('article',{name:'Algebra practice'});
+ await algebra.getByRole('button',{name:'Revise goal'}).click();
+ assert.equal(await a.getByLabel('First step').inputValue(),'Solve an equation today');
+ await a.getByLabel('First step').fill('Read the first example');
+ await a.getByRole('button',{name:'Review changes',exact:true}).click();
+ await chatReview.getByText('Read the first example').waitFor();
+ await algebra.getByText('Solve an equation').waitFor();
+ await chatReview.getByRole('button',{name:'Save reviewed changes'}).click();
+ await algebra.getByText('Read the first example').waitFor();
+ assert.equal(await b.getByText('Read the first example').count(),0);
  await a.getByRole('article',{name:'Algebra practice'}).getByRole('button',{name:'Stop goal'}).click();
  await a.getByRole('article',{name:'Algebra practice'}).getByText('Stopped',{exact:true}).waitFor();
  await save(a,'A quiet afternoon');await save(b,'B study group');

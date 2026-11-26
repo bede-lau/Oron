@@ -357,6 +357,9 @@ async function handle(request:Request){
      const input=await jsonBody(request);
      if(!input || typeof input.operation!=='string')throw new HttpError(400,'Choose a study goal action.');
      if(input.operation==='review')result=json(await goals.reviewStudyGoal(access.grant,input));
+     else if(input.operation==='reviewRevision'&&typeof input.id==='string'&&typeof input.version==='string'&&input.schedule?.type!=='once'){
+      result=json(await goals.reviewStudyGoal(access.grant,input,Date.now(),{id:input.id,version:input.version}));
+     }
      else if(input.operation==='confirm')result=json(await goals.confirmStudyGoal(access.grant,input.token));
      else result=json(await goals.changeStudyGoal(access.grant,input));
     }else throw new HttpError(405,'Use the study goal controls.');

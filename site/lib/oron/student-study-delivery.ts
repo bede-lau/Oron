@@ -88,7 +88,9 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   sends++;
   let messageId:number;
   try{
-   const text=goal.schedule.type==='once'?'Reminder: '+goal.title+'\nReply “done” to record it or “dismiss” to close it.':'Study check-in: '+goal.title+'\n'+goal.nextStep+'\nReply to this message with “check in”, “pause”, or “stop”.';
+   const text=goal.schedule.type==='once'
+    ?'Reminder: '+goal.title+'\nReply “done” to record it or “dismiss” to close it.'
+    :'Study check-in: '+goal.title+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+'\nReply “check in”, “skip”, “pause”, or “stop”.';
    const sent=await sendStudentCheckin(grant,binding,text,beforeSend);
    messageId=sent.messageId;
   }catch(error){
@@ -118,11 +120,12 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
 
 
 const replyChoices=new Map([
- ['pause','pauseTelegram'],['pause check-ins','pauseTelegram'],['stop','stop'],['stop goal','stop'],['dismiss','dismiss'],
+ ['skip','skip'],['skip this check-in','skip'],['pause','pauseTelegram'],['pause check-ins','pauseTelegram'],['stop','stop'],['stop goal','stop'],['dismiss','dismiss'],
  ['check','check'],['check in','check'],['checked in','check'],['done','check'],
 ]);
 const controlAnswers:Record<string,string>={
  pauseTelegram:'Telegram check-ins for this goal are paused. You can resume them in your workspace.',
+ skip:'Skipped this check-in. Your next one stays on schedule.',
  dismiss:'Your reminder was dismissed.',stop:'This study goal is stopped.',check:'Your check-in was recorded.',
 };
 const oldReply='This reply does not match a current check-in. Open your workspace to choose a goal.';
