@@ -56,16 +56,18 @@ test('two Chromium students review independent public watches, pause, resume and
   return new Response(revision,{headers:{'Content-Type':'text/plain'}});
  };
  const [a,b]=await Promise.all([open('student-a'),open('student-b')]);
- async function watch(page,url){
+ async function watch(page,url,through){
+  if(through){await page.getByLabel('Watch through (optional)').fill(through);await page.getByLabel('End date time zone').fill('Europe/London');}
   await page.getByLabel('Public page URL').fill(url);await page.getByRole('button',{name:'Review public page watch'}).click();
   const panel=page.getByRole('region',{name:'Review public page watch'});await panel.getByText(url,{exact:true}).waitFor();
   await panel.getByText(/first successful check/).waitFor();
+  if(through)await panel.getByText(/Watch through 2026-11-26 in Europe\/London/).getByText('2026-11-27T00:00:00.000Z').waitFor();
   await panel.getByRole('button',{name:'Confirm watch'}).click();
   const saved=page.getByRole('article',{name:url});await saved.getByText('Awaiting first check').waitFor();return saved;
  }
  const url='https://www.gov.uk/student-finance',other='https://www.gov.scot/publications/';
  await a.getByRole('checkbox',{name:/Alert my verified/}).check();await a.getByLabel('Check frequency').selectOption('1');
- const saved=await watch(a,url);await watch(b,other);assert.equal(await b.getByRole('article',{name:url}).count(),0);
+ const saved=await watch(a,url);await watch(b,other,'2026-11-26');assert.equal(await b.getByRole('article',{name:url}).count(),0);
  await tickStudentWatches('private-owner',now);now+=3600_000;revision='Quiet change';
  await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
  await saved.getByText(/1 change waiting.*Europe\/London/).waitFor();assert.equal(f.sends.length,0);
@@ -140,5 +142,8 @@ test('two Chromium students review independent public watches, pause, resume and
  price='54.99';now+=3600_000;await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();await priceCard.getByText(/Price crossed your target/).waitFor();
  assert.equal(await priceCard.getByRole('link',{name:/£54.99 GBP in stock/}).getAttribute('href'),variantUrl);
  await b.reload();assert.equal(await b.getByRole('article',{name:variantUrl}).count(),0);await priceCard.getByRole('button',{name:'Stop watch'}).click();await priceCard.getByText(/stopped ·/).waitFor();
+ now=Date.parse('2026-11-27T00:00:00Z');await b.getByRole('button',{name:'Refresh watch status'}).click();
+ const ended=b.getByRole('article',{name:other});await ended.getByText(/expired ·/).waitFor();await ended.getByText(/Last verified read/).waitFor();
+ assert.equal(await ended.getByRole('button').count(),0);assert.equal(await a.getByRole('article',{name:other}).count(),0);
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.deepEqual(errors,[]);
 });

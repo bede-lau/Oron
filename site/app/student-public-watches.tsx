@@ -20,6 +20,7 @@ const articleId=(id:string)=>'student-watch-'+id;
 const post=<T,>(input:object)=>request<T>(path,{method:'POST',body:JSON.stringify(input)});
 export default function StudentWatches({telegram=false}:{telegram?:boolean}){
  const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
+ const [endDate,setEndDate]=useState(''),[endZone,setEndZone]=useState('Europe/London');
  const [size,setSize]=useState(''),[target,setTarget]=useState('');
  const [source,setSource]=useState<Source>('page');
  const [review,setReview]=useState<StudentWatchReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -51,10 +52,11 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
   <p role="status" className="sr-only">{notice?.message}</p>
   {review?<section aria-label={reviewNames[review.source??'page']}>
    <h3>Review your watch</h3>{review.source&&<p>{review.source==='retail-price'?'SwiSh UK price watch':review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
+   {review.end&&<p>Watch through {review.end.date} in {review.end.zone}. Checks and alerts stop at <time dateTime={new Date(review.end.at).toISOString()}>{new Date(review.end.at).toISOString()}</time>.</p>}
    <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
-   <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});setReview(null);setUrl('');await refresh();})}>Confirm watch</Button>
+   <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});setReview(null);setUrl('');setEndDate('');await refresh();})}>Confirm watch</Button>
    <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Edit watch review</Button>
-  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...(['slc-news','wordpress-posts'].includes(source)?{}:{url}),hours,telegram:notify})));}}>
+  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...(['slc-news','wordpress-posts'].includes(source)?{}:{url}),hours,telegram:notify,...(endDate?{endDate,endZone}:{})})));}}>
    <label>Watch source<select value={source} onChange={e=>{setSource(e.target.value as Source);setUrl('');if(e.target.value==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);}}><option value="page">Public page text</option><option value="retail-price">SwiSh UK men’s basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">What’s new by Terence Tao (WordPress.com)</option><option value="tfl-line">TfL Tube line status</option></select></label>
    {source==='retail-price'&&<>
     <label>Selected SwiSh variant URL<input type="url" required value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://swishbasketball.co.uk/products/…?variant=…"/></label>
@@ -67,12 +69,15 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
    {source==='page'&&<><label>Public page URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
     <p>Use a public HTTPS link without a query string at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com.</p></>}
    <label>Check frequency<select value={hours} onChange={e=>setHours(Number(e.target.value))}>{(source==='tfl-line'?[5/60,0.25,1]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
+   <label>Watch through (optional)<input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)}/></label>
+   {endDate&&<label>End date time zone<input required value={endZone} onChange={e=>setEndZone(e.target.value)} placeholder="Europe/London"/></label>}
    {telegram&&<label><input type="checkbox" checked={notify} onChange={e=>setNotify(e.target.checked)}/> Alert my verified private Telegram when this watch changes</label>}
    <Button type="submit" disabled={busy}>{reviewNames[source]}</Button>
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
   {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.url}>
     {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
+   {row.end&&<p>Watch through {row.end.date} in {row.end.zone}. Cutoff <time dateTime={new Date(row.end.at).toISOString()}>{new Date(row.end.at).toISOString()}</time>.</p>}
    <p>{row.outcome}</p>
    {row.verifiedAt!=null&&<p>Last verified read {watchTime(row.verifiedAt)}</p>}
    {row.failureAt!=null&&<p>Last failed read {watchTime(row.failureAt)}{row.failureReason?' · '+row.failureReason:''}{row.consecutiveFailures>0?' · consecutive failed checks: '+row.consecutiveFailures:''}</p>}
@@ -80,7 +85,7 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
    {!!row.news?.length&&<ul aria-label={row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=><li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
    {row.source==='tfl-line'&&<p>Powered by TfL Open Data · line-wide status</p>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
-   {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. Next delivery check {new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})} ({row.pending.zone}).</p>}
+   {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. {row.end&&row.pending.releaseAt>=row.end.at?'The current delivery window opens after this watch ends.':'Next delivery check '+new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})+' ('+row.pending.zone+').'}</p>}
    {row.alertAt&&row.alertZone&&<p>Delivery attempt {new Date(row.alertAt).toLocaleString(undefined,{timeZone:row.alertZone})} ({row.alertZone})</p>}
    {row.status==='active'&&<><Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'snooze',24)}>Snooze for 24 hours</Button> <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'snooze',168)}>Snooze for 7 days</Button></>}
    {['active','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'pause')}>Pause watch</Button>}
