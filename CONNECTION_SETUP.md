@@ -137,6 +137,10 @@ Under **Notification quiet hours**, a student can set the start, end and deliver
 
 **Unlink Telegram** stops future deliveries to that destination. A Site owner revoking workspace access also clears the pairing and pending conversation. Regranting workspace access requires the student to connect again. Use the owner revoke control before rolling out narrower server bindings. A change to the configured bot or its webhook requires the student to verify the connection again. Messages already accepted by Telegram remain with that service. [Telegram private bot deep links](https://core.telegram.org/bots/features#deep-linking) · [Telegram webhook authentication](https://core.telegram.org/bots/api#setwebhook)
 
+### Student spending ledger
+
+Set `STUDENT_LEDGER_PARTICIPANTS` to a JSON list of exact signed-in identities already enrolled in the student workspace. A student opens their private ledger to review additions, corrections or removal. They can enter amounts in supported currencies and keep recorded figures separate from estimates. Entries stay encrypted in the student's namespace and do not use bank credentials. Review tokens expire and become unusable if access is revoked or restored. The owner sees enrollment status only.
+
 ### Student Apple Health imports
 
 Set `STUDENT_HEALTH_IMPORT_PARTICIPANTS` to a JSON array of the exact signed-in identities already enrolled in the student workspace. Enrollment exposes the Apple Health card. Each student must enable imports, choose a reviewed iPhone export, and confirm its contents. The student route stores one encrypted snapshot in that student's namespace. Workspace revocation blocks reading and writing immediately. Restoring access retains previous totals and invalidates older review screens. The student's Disconnect control removes their stored snapshot. No Apple, Google or Telegram token is required for the file import. The physical iPhone app still requires HealthKit permission. See the [iPhone checklist](ios-health/README.md).
