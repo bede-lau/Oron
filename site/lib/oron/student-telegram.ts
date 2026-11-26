@@ -1,7 +1,7 @@
 import {HttpError} from './auth';
 import {db,keyGet,type Data} from './store';
 import {studentBotTransport,TelegramDeliveryError} from './telegram';
-import {studentDeliveryActors,studentGrantCurrent,studentMutationGuard,studentTelegramEnabled,studentWorkspace,type StudentGrant} from './student-workspace';
+import {studentDeliveryActors,studentGrantCurrent,studentMutationGuard,studentSocialReadEnabled,studentTelegramEnabled,studentWorkspace,type StudentGrant} from './student-workspace';
 
 export {studentDeliveryActors};
 export type StudentDeliveryBinding={chatId:string;userId:string;version:string;botId:string};
@@ -41,7 +41,7 @@ async function replace(grant:StudentGrant,raw:string|null,next:Pair,bot?:Transpo
   SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}${channel.sql}${unique}${timely}
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
   .bind(key(grant),JSON.stringify(next),Date.now(),key(grant),raw,...guard.bindings,...channel.bindings,...(unique?[next.chatId]:[]),...(timely?[key(grant),Date.now()]:[]));
- const result=next.state==='off'?(await db().batch([write,db().prepare("DELETE FROM keys WHERE key IN (?,?,?) AND (SELECT json_extract(value,'$.version') FROM keys WHERE key=?)=?").bind('student-goal-chat:'+grant.scope,'student-reminder-chat:telegram:'+grant.scope,'student-voice-consent:'+grant.scope,key(grant),next.version)]))[0]:await write.run();
+ const result=next.state==='off'?(await db().batch([write,db().prepare("DELETE FROM keys WHERE key IN (?,?,?,?) AND (SELECT json_extract(value,'$.version') FROM keys WHERE key=?)=?").bind('student-goal-chat:'+grant.scope,'student-reminder-chat:telegram:'+grant.scope,'student-voice-consent:'+grant.scope,'student-social-read:'+grant.scope,key(grant),next.version)]))[0]:await write.run();
  if(!result.meta.changes)throw blocked();
 }
 function display(grant:StudentGrant,p:Pair|null){
@@ -125,11 +125,11 @@ export async function studentDeliveryBinding(grant:StudentGrant):Promise<Student
  const gate=studentDeliveryGuard(grant,binding);
  return await db().prepare('SELECT 1 AS ok WHERE 1=1'+gate.sql).bind(...gate.bindings).first()?binding:null;
 }
-export async function sendStudentCheckin(grant:StudentGrant,binding:StudentDeliveryBinding,text:string,beforeSend?:()=>Promise<boolean>):Promise<{messageId:number}>{
+export async function sendStudentCheckin(grant:StudentGrant,binding:StudentDeliveryBinding,text:string,beforeSend?:()=>Promise<boolean>,disablePreview=false):Promise<{messageId:number}>{
  const current=await studentDeliveryBinding(grant);
  if(!current||current.version!==binding.version||current.botId!==binding.botId||current.chatId!==binding.chatId||current.userId!==binding.userId)throw new TelegramDeliveryError(false);
  if(beforeSend&&!await beforeSend())throw new TelegramDeliveryError(false);
- const result=await witnesses.get(current)!.send(current.chatId,text);
+ const result=await witnesses.get(current)!.send(current.chatId,text,disablePreview);
  if(!Number.isSafeInteger(result?.message_id)||result.message_id<=0||String(result.chat?.id)!==current.chatId||result.chat?.type!=='private')throw new TelegramDeliveryError(true);
  return {messageId:result.message_id};
 }
@@ -168,13 +168,16 @@ export async function studentTelegramUpdate(update:Data){
   const {studentMemoryChat}=await import('./student-memory-chat');
   const voiceReply=voice||/^(?:voice reminder|cancel (?:voice )?reminder)[.!]?$/i.test(m.text.trim())?
    await (await import('./student-voice-reminder')).studentVoiceReminder(access.grant,binding,update.update_id,m,witnesses.get(binding)!.downloadVoice):null;
-  const reply=voice?voiceReply:voiceReply??await studentGoalDeliveryReply(access.grant,binding,update.update_id,m)
+  const social=voice?null:await (await import('./student-social-read')).studentSocialChat(access.grant,binding,update.update_id,m);
+  const reply=social?social.text:voice?voiceReply:voiceReply??await studentGoalDeliveryReply(access.grant,binding,update.update_id,m)
    ??await studentMemoryChat(access.grant,binding,m.text)
    ??await studentWatchChat(access.grant,binding,update.update_id,m.text)
    ??await studentDayChat(access.grant,binding,update.update_id,m.text)
    ??await studentGoalChat(access.grant,binding,update.update_id,m.text)
-   ??studentChatHelp;
-  if(reply){const sent=await sendStudentCheckin(access.grant,binding,reply);outcome='sent:'+sent.messageId;}
+   ??(studentSocialReadEnabled(access.grant.actor)?studentChatHelp+' You can also paste a public Instagram, Facebook, X or YouTube post to review a one-time read.':studentChatHelp);
+  const text=typeof reply==='string'?reply:reply?.text;
+  const beforeSend=social?.beforeSend??(typeof reply==='object'&&reply?reply.beforeSend:undefined);
+  if(text){const sent=await sendStudentCheckin(access.grant,binding,text,beforeSend,!!social);outcome='sent:'+sent.messageId;}
   else outcome='ignored';
  }catch(error){outcome=error instanceof TelegramDeliveryError && error.uncertain?'uncertain':'failed';}
  await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(outcome,Date.now(),receipt,claim).run();
