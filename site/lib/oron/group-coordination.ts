@@ -1,3 +1,6 @@
+import {groupChannelConsent,groupNoticeStatuses,queueGroupNotice,type GroupChannel,type GroupNoticeStatus} from './group-notice-delivery';
+import {studentDeliveryBinding} from './student-telegram';
+import {studentGroupNoticeActors,studentWorkspace} from './student-workspace';
 import {calendarTimestamp,calendarText,calendarLines} from './calendar-file';
 import { HttpError } from './auth';
 import { db, put, runtime, type Data } from './store';
@@ -8,7 +11,7 @@ const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 type TimeWindow = { start: number; end: number };
 type NoticeKind='proposed'|'time-changed'|'accepted'|'agreed'|'vote-withdrawn'|'withdrawn';
 type PlanNotice={id:string;kind:NoticeKind;at:number;planId?:string};
-type Member = { notices?:PlanNotice[]; actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
+type Member = { telegram?:GroupChannel; notices?:PlanNotice[]; actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
 type Task = { id: string; title: string; assignee: string | null; status: 'open'|'done' };
 type Plan = TimeWindow & { id: string; title: string; proposer: string; acceptedBy: string[] };
 type Group = { title: string; revision: string; members: Member[]; tasks: Task[]; plan?: Plan };
@@ -16,7 +19,7 @@ type Row = { id: string; owner: string; data: string };
 type GroupPreview = { id: string; title: string; revision: string };
 export type GroupView =
   | (GroupPreview & { access: 'invited'; expiresAt?: number })
-  | (GroupPreview & { access: 'owner' | 'member'; members: Omit<Member,'notices'>[]; tasks: Task[]; overlap: TimeWindow[]; noticesEnabled:boolean; notices:(PlanNotice & {currentTime?:TimeWindow})[]; plan: (Plan & { agreed: boolean }) | null });
+  | (GroupPreview & { access: 'owner' | 'member'; members: Omit<Member,'notices'|'telegram'>[]; tasks: Task[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: (Plan & { agreed: boolean }) | null });
 
 export function groupPreviewEnabled() {
   return runtime().GROUP_COORDINATION_PREVIEW === 'true';
@@ -132,10 +135,13 @@ function planAction(group: Group, actor: string, body: Data, now: number) {
 // A member opts in to future board notices by creating an empty private list.
 function notifyMembers(group:Group,actor:string,kind:NoticeKind,now:number){
   const notice={id:crypto.randomUUID(),kind,at:now,...(group.plan?{planId:group.plan.id}:{})};
+  const recipients:{actor:string;channel:GroupChannel;notice:string}[]=[];
   for(const member of group.members){
     if(member.actor===actor || member.state!=='joined' || !member.notices)continue;
     member.notices=[notice,...member.notices].slice(0,12);
+    if(member.telegram)recipients.push({actor:member.actor,channel:member.telegram,notice:notice.id});
   }
+  return recipients;
 }
 
 function calendarFile(plan: Plan, now: number) {
@@ -159,7 +165,7 @@ function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now
   const overlap = groupOverlap(currentMembers, now);
   const plan=visiblePlan(group,overlap);
   const notices=(personal.notices??[]).map(notice=>plan && notice.planId===plan.id ? {...notice,currentTime:{start:plan.start,end:plan.end}} : notice);
-  return {...basic,access:own?'owner':'member',members:currentMembers,tasks:group.tasks,overlap,noticesEnabled:!!personal.notices,notices,plan};
+  return {...basic,access:own?'owner':'member',members:currentMembers,tasks:group.tasks,overlap,noticesEnabled:!!personal.notices,telegramEligible:studentGroupNoticeActors().includes(actor),telegramEnabled:!!personal.telegram,notices,plan};
 }
 
 export async function createGroup(actor: string, body: Data, now = Date.now()) {
@@ -170,7 +176,19 @@ export async function createGroup(actor: string, body: Data, now = Date.now()) {
 
 export async function readGroup(actor: string, id: string, now = Date.now()) {
   const {row,group}=await loadGroup(id);
-  return groupView(row,group,actor,now);
+  const view=groupView(row,group,actor,now),personal=group.members.find(m=>m.actor===actor);
+  if(view.access!=='invited' && view.telegramEligible){
+    const access=await studentWorkspace(actor);
+    view.telegramEligible=access.mode==='student';
+    const binding=access.mode==='student'&&view.noticesEnabled?await studentDeliveryBinding(access.grant):null;
+    if(binding)view.telegramDestination={version:binding.version,suffix:binding.chatId.slice(-4)};
+    view.telegramEnabled=!!(binding && personal?.telegram?.binding===binding.version && access.mode==='student' && personal.telegram.generation===access.grant.generation);
+    if(view.telegramEnabled && personal?.telegram && view.notices.length){
+      const statuses=await groupNoticeStatuses(id,personal.telegram,view.notices);
+      for(const n of view.notices)n.delivery=statuses.get(n.id);
+    }
+  }
+  return view;
 }
 
 function setMember(group: Group, actor: string, state: Member['state'], expiresAt?: number) {
@@ -195,6 +213,7 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
   if (body?.revision!==group.revision) throw stale();
   const previousPlan=group.plan && group.plan.start>now?group.plan:undefined;
   let notice:NoticeKind|undefined;
+  let guard:{sql:string;bindings:(string|null)[]}={sql:'',bindings:[]};
   if (op==='invite'||op==='revoke') {
     if (!own) throw new HttpError(403,'Only the group owner can manage invitations.');
     const participant=body.participant;
@@ -225,6 +244,14 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     else { delete member.availability; delete group.plan; }
   } else if (['propose-plan','reschedule-plan','withdraw-plan','accept-plan','withdraw-plan-vote'].includes(op)) {
     notice=planAction(group, actor, body, now);
+  } else if (op==='set-telegram-notices'){
+    if('actor' in body||'participant' in body||typeof body.enabled!=='boolean')throw new HttpError(400,'Choose your own private Telegram notification preference.');
+    const member=group.members.find(m=>m.actor===actor)!;
+    if(body.enabled){
+      if(!member.notices)throw new HttpError(409,'Enable board notices first.');
+      const consent=await groupChannelConsent(actor,body.binding);
+      member.telegram=consent.channel;guard=consent.guard;
+    }else delete member.telegram;
   } else if (op==='set-plan-notices' || op==='clear-plan-notices') {
     if('actor' in body || 'participant' in body)throw new HttpError(400,'You can only change your own notices.');
     const member=group.members.find(member=>member.actor===actor)!;
@@ -232,7 +259,7 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     else {
       if(typeof body.enabled!=='boolean')throw new HttpError(400,'Choose whether to receive board notices.');
       if(body.enabled)member.notices??=[];
-      else delete member.notices;
+      else {delete member.notices;delete member.telegram;}
     }
   } else if (op === 'export-plan') {
     const current = visiblePlan(group, groupOverlap(group.members, now));
@@ -249,10 +276,11 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     throw new HttpError(400,'Choose a supported group action.');
   }
   if(!notice && previousPlan && !group.plan)notice='withdrawn';
-  if(notice)notifyMembers(group,actor,notice,now);
+  const recipients=notice?notifyMembers(group,actor,notice,now):[];
   group.revision=crypto.randomUUID();
-  const result=await db().prepare('UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND data=?')
-    .bind(JSON.stringify(group),now,row.owner,KIND,row.id,row.data).run();
+  const write=db().prepare('UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND data=?'+guard.sql)
+    .bind(JSON.stringify(group),now,row.owner,KIND,row.id,row.data,...guard.bindings);
+  const result=recipients.length?(await db().batch([write,...recipients.map(r=>queueGroupNotice(row.id,group.revision,r.actor,r.channel,r.notice,now))]))[0]:await write.run();
   if (!result.meta.changes) throw stale();
-  return op==='leave'||op==='decline' ? {id:row.id,revision:group.revision,access:op==='leave'?'left':'declined'} : groupView(row,group,actor,now);
+  return op==='leave'||op==='decline' ? {id:row.id,revision:group.revision,access:op==='leave'?'left':'declined'} : await readGroup(actor,id,now);
 }

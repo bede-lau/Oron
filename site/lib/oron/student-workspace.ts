@@ -1,6 +1,6 @@
 import { db, keyGet, runtime } from './store';
 
-type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS'|'STUDENT_CALENDAR_CAPTURE_PARTICIPANTS';
+type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS'|'STUDENT_CALENDAR_CAPTURE_PARTICIPANTS'|'STUDENT_GROUP_TELEGRAM_PARTICIPANTS';
 function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):string[]{
  const raw=(runtime() as Partial<Record<StudentBinding,string>>)[binding];
  if(!raw || raw.length>12000)return [];
@@ -18,6 +18,7 @@ export const studentWatchActors=()=>participants('STUDENT_PUBLIC_WATCH_PARTICIPA
 export const studentWatchEnabled=(actor:string)=>studentWatchActors().includes(actor);
 export const studentDeliveryActors=()=>participants('STUDENT_TELEGRAM_PARTICIPANTS').filter(studentStudyEnabled);
 export const studentTelegramEnabled=(actor:string)=>studentDeliveryActors().includes(actor);
+export const studentGroupNoticeActors=()=>participants('STUDENT_GROUP_TELEGRAM_PARTICIPANTS').filter(studentTelegramEnabled);
 export async function studentWorkspaceScope(owner:string,actor:string){
  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,actor])));
  return 'student-journal:'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');

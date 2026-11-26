@@ -9,7 +9,7 @@ import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from '../../site/tests/student-telegram-fixture.ts';
 import {createService, readConfig, TICK_PATH} from '../index.mjs';
 
-test('unattended service timer sends each due student goal exactly once across two signed HTTP wake-ups', {timeout: 65000}, async t => {
+test('unattended service timer sends each due student goal and one opted-in group alert exactly once across two signed HTTP wake-ups', {timeout: 65000}, async t => {
   const networkFetch = globalThis.fetch;
   const fixture = await studentTelegramFixture();
   t.after(fixture.close);
@@ -40,6 +40,22 @@ test('unattended service timer sends each due student goal exactly once across t
   const algebra = await createGoal('student-a', 'Private algebra', true);
   const history = await createGoal('student-b', 'Private history', true);
   await createGoal('student-a', 'Web only biology', false);
+  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'["student-b"]'});
+  const groupPath='/api/group-coordination';
+  const created=await (await fixture.request('student-a',groupPath,'POST',{title:'Confidential group'})).json();
+  const board=groupPath+'/'+created.id;
+  async function act(actor,input){
+    const current=await (await fixture.request(actor,board)).json();
+    const r=await fixture.request(actor,board,'POST',{...input,revision:current.revision,...(input.operation==='set-telegram-notices'?{binding:current.telegramDestination.version}:{})});
+    assert.equal(r.status,200);
+  }
+  await act('student-a',{operation:'invite',participant:'student-b'});
+  await act('student-b',{operation:'join'});
+  const slot=Date.parse('2026-11-26T15:00:00Z');
+  for(const actor of ['student-a','student-b'])await act(actor,{operation:'share-availability',start:slot,end:slot+3600000});
+  await act('student-b',{operation:'set-plan-notices',enabled:true});
+  await act('student-b',{operation:'set-telegram-notices',enabled:true});
+  await act('student-a',{operation:'propose-plan',title:'Private board proposal',start:slot,end:slot+1800000});
   assert.equal(fixture.sends.length, 0);
   const responses = [];
   const server = createServer(async (incoming, outgoing) => {
@@ -75,9 +91,15 @@ test('unattended service timer sends each due student goal exactly once across t
   }
   assert.deepEqual(responses, [200, 200]);
   assert.equal(service.health().failures, 0);
-  assert.deepEqual(fixture.sends.map(send => send.chatId).sort(), ['101', '202']);
-  assert.match(fixture.sends.find(send => send.chatId === '101').text, /Private algebra/);
-  assert.match(fixture.sends.find(send => send.chatId === '202').text, /Private history/);
+  const groupAlerts=fixture.sends.filter(send=>send.text.includes('group boards'));
+  assert.deepEqual(groupAlerts.map(send=>send.chatId),['202']);
+  assert.doesNotMatch(groupAlerts[0].text,/Confidential|proposal|student-|15:00/i);
+  const member=await (await fixture.request('student-b',board)).json();
+  assert.equal(member.notices[0].delivery,'sent');
+  const goalSends=fixture.sends.filter(send=>!groupAlerts.includes(send));
+  assert.deepEqual(goalSends.map(send => send.chatId).sort(), ['101', '202']);
+  assert.match(goalSends.find(send => send.chatId === '101').text, /Private algebra/);
+  assert.match(goalSends.find(send => send.chatId === '202').text, /Private history/);
   assert.doesNotMatch(JSON.stringify(fixture.sends), /Web only biology/);
   for (const [student, id] of [['student-a', algebra], ['student-b', history]]) {
     const {goals} = await goalApi(student);
