@@ -27,7 +27,7 @@ export type TelegramDiningDeps={
  /** The browser for a venue's own site: a booking driver, a read-only reader, or null (the owner then gets the link). */
  browserFor:(route:BookingRoute,request:DiningRequest)=>DiningBrowser|null|Promise<DiningBrowser|null>;
  guestName:(owner:string)=>Promise<string>;
- checkGoogleReceipt?:(owner:string,request:DiningRequest)=>Promise<'found'|'missing'|'unavailable'>;
+ checkGoogleReceipt?:(owner:string,request:DiningRequest,location:'mail'|'trash')=>Promise<'found'|'missing'|'unavailable'>;
  now?:()=>number;
  id?:()=>string;
 };
@@ -123,13 +123,14 @@ export async function replyTelegramDining(deps:TelegramDiningDeps,owner:string,c
    await advance(deps,owner,raw,{...state,revision:state.revision+1,approved:[...state.approved,state.consentText],consentText:undefined});return true;
   }
   if(state.stage==='google_checkout'){
-   if(CHECK.test(answer)){
-    const receipt=await deps.checkGoogleReceipt?.(owner,state.request)??'unavailable';
+   const checkTrash=/^check trash[.! ]*$/i.test(answer);
+   if(CHECK.test(answer)||checkTrash){
+    const receipt=await deps.checkGoogleReceipt?.(owner,state.request,checkTrash?'trash':'mail')??'unavailable';
     if(await deps.keyGet(key)!==raw)return true;
     await deps.send(chatId,receipt==='found'
       ?googleDiningReceiptReply(state.request)
       :receipt==='missing'
-       ?'I couldn’t find a matching confirmation in your connected Gmail. Check Google’s booking history before submitting again'
+       ?(checkTrash?'I couldn’t find a matching confirmation in Gmail Trash. Check Google’s booking history before submitting again':'I couldn’t find a matching confirmation in your connected Gmail. If you put it in Trash, reply “check trash”. Check Google’s booking history before submitting again')
        :'I couldn’t check your connected Gmail. You can verify the reservation in Google’s booking history');
     return true;
    }

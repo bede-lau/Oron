@@ -50,7 +50,7 @@ export function matchesGoogleDiningReceipt(message: SourceDocument, request: Din
   return expectedZones.includes(summary[3].trim().toLowerCase());
 }
 
-export async function checkGoogleDiningReceipt(owner: string, request: DiningRequest): Promise<'found'|'missing'|'unavailable'> {
+export async function checkGoogleDiningReceipt(owner: string, request: DiningRequest, location: 'mail'|'trash'): Promise<'found'|'missing'|'unavailable'> {
   try {
     const before = await settings(owner);
     if (!before.googleAccessToken || !Array.isArray(before.googleScopes) || !before.googleScopes.includes(gmailReadScope)) return 'unavailable';
@@ -59,7 +59,7 @@ export async function checkGoogleDiningReceipt(owner: string, request: DiningReq
     const token = await googleToken(owner);
     if (identity(await settings(owner)) !== identity(before)) return 'unavailable';
     const messages = await new GoogleClient(token, {timeoutMs:5_000,maxContentChars:8_000})
-      .listGmail(`from:${receiptSender} subject:confirmed newer_than:7d`, 8, {verifyGoogleSender:true});
+      .listGmail(`${location === 'trash' ? 'in:trash ' : ''}from:${receiptSender} subject:confirmed newer_than:7d`, 8, {verifyGoogleSender:true});
     if (identity(await settings(owner)) !== identity(before)) return 'unavailable';
     return messages.some(message => matchesGoogleDiningReceipt(message, request)) ? 'found' : 'missing';
   } catch {
