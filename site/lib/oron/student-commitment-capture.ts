@@ -17,12 +17,12 @@ export function extractStudentCommitment(text:string,timeZone:string,now:number)
  let person='',personState:CommitmentFields['personState']='none';
  // Keep ordinary phrases such as “by hand” in the task. Take the first plausible
  // deadline so a later alternative cannot silently replace what the student said.
- const due=/^([\s\S]+?)\s+(?:by|due(?: on)?|before)\s+((?:today|tomorrow|tonight|this|next|the end|end of|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|\d+)(?=\b)[^\n]*)$/iu.exec(task);
+ const due=/^([\s\S]+?)\s+(?:by|due(?: on)?|before)\s+((?:today|tomorrow|tonight|(?:this|next)\s+(?:day|week|month|year|term|semester|weekend|morning|afternoon|evening|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:the )?end of (?:the )?(?:day|week|month|year|term|semester)|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|\d+)(?=\b)[^\n]*)$/iu.exec(task);
  if(due)task=due[1].trim();
  const promised=/^I (?:promised|told)\s+(.+?)\s+(?:that\s+)?I(?:[’'](?:d|ll)|\s+(?:would|will))\s+(.+)$/iu.exec(task);
  if(promised)task=promised[2].trim();
  else task=task.replace(/^(?:I (?:promised to|need to|have to)|need to)\s+/iu,'');
- const recipient=promised?.[1]??(/^(?:send|give|return|show|bring|hand|email|forward)\b/iu.test(task)?/\s+to\s+(.+)$/iu.exec(task)?.[1]:undefined)
+ const recipient=promised?.[1]??(/^(?:send|give|return|show|bring|hand|email|forward)\b/iu.test(task)?/\s+to\s+(.+?)(?=\s+(?:by|via|using)\b|$)/iu.exec(task)?.[1]:undefined)
   ??/^(?:call|email|ask|message|tell|text)\s+(.+?)(?:\s+(?:about|for|to)\b|$)/iu.exec(task)?.[1];
  if(recipient){
   if(literalPerson(recipient)&&/^\p{Lu}/u.test(recipient)&&!/\b(?:maybe|possibly|probably|perhaps|think|guess|actually|sorry|instead|not|either)\b/iu.test(recipient)){person=recipient;personState='named';}
@@ -35,10 +35,15 @@ export function extractStudentCommitment(text:string,timeZone:string,now:number)
  if(dateAndTime){
   const day=dateAndTime[1].toLowerCase();
   let clock=(dateAndTime[2]??'').trim();
-  const abbreviation=/\s+(?:in\s+)?(utc|gmt|[ecmp][ds]t|ist|bst|cet|cest|aest|aedt)$/iu.exec(clock);
-  const suffix=abbreviation??/\s+(?:in\s+)?(UTC|GMT|[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)+|[A-Z]{2,5}|[\p{L} -]+ time)$/u.exec(clock);
-  if(suffix&&!/^(?:AM|PM)$/iu.test(suffix[1])){
-   const zone=/^(?:utc|gmt)$/iu.test(suffix[1])?suffix[1].toUpperCase():suffix[1];timeZone=exactCommitmentZone(zone)?zone:'';clock=clock.slice(0,suffix.index).trim();
+  // A short label following a complete clock is evidence of a qualifier, even if
+  // speech transcription lower-cased it. Only UTC/GMT may be resolved as abbreviations.
+  const abbreviation=/(?:\d(?::\d\d)?(?:\s*[ap]\.?m\.?)?|\b[ap]\.?m\.?|\bnoon|\bmidnight)\s+(?:in\s+)?([a-z]{2,5})$/iu.exec(clock);
+  const suffix=/\s+(?:in\s+)?(UTC|GMT|[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)+|[A-Z]{2,5}|[\p{L} -]+ time)$/u.exec(clock);
+  const qualifier=suffix?.[1]??abbreviation?.[1];
+  if(qualifier&&!/^(?:AM|PM)$/iu.test(qualifier)){
+   const zone=/^(?:utc|gmt)$/iu.test(qualifier)?qualifier.toUpperCase():qualifier;
+   timeZone=exactCommitmentZone(zone)?zone:'';
+   clock=clock.slice(0,clock.length-qualifier.length).trim().replace(/\s+in$/iu,'');
   }
   if(day==='today'||day==='tomorrow'){
    if(timeZone){const today=localDateTime(now,timeZone).date;date=day==='today'?today:addLocalDays(today,1);}

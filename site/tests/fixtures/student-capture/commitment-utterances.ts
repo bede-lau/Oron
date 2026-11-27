@@ -28,8 +28,13 @@ export const commitmentUtterances:Example[]=[
  example('ambiguous timezone and relative date','I promised Rue I would send it by tomorrow at 4pm CST','send it','Rue','','16:00',''),
  example('lowercase ambiguous timezone','I promised Rue I would send it by tomorrow at 4pm ist','send it','Rue','','16:00',''),
  example('two explicit days','I promised Eli I would pack by today and tomorrow at 16:00','pack','Eli','',''),
+ example('lowercase unsupported zone after 24-hour clock','I promised May I would call by tomorrow at 09:00 jst','call','May','','09:00',''),
+ example('lowercase opaque zone after meridiem','I promised Jo I would call by 2026-11-28 at four pm hkt','call','Jo','2026-11-28','16:00',''),
  example('unknown IANA zone, absolute date retained','I promised Rue I would send it by 2026-11-29 at 4pm Mars/Olympus','send it','Rue','2026-11-29','16:00',''),
  example('method is not a deadline','Capture a commitment: Deliver the exhibit by hand','Deliver the exhibit by hand','','',''),
  example('location is not a deadline','Capture a commitment: Leave the portfolio by the side entrance','Leave the portfolio by the side entrance','','',''),
+ example('method demonstrative after exact recipient','Capture a commitment: send to Maya by this route','send to Maya by this route','Maya','',''),
+ example('location with the end of','Capture a commitment: Leave the print by the end of the hall','Leave the print by the end of the hall','','',''),
+ example('qualified relative week stays unresolved','Capture a commitment: Write the chapter by next Friday','Write the chapter','','',''),
  example('method plus actual deadline','Capture a commitment: Deliver the exhibit by hand by tomorrow at noon','Deliver the exhibit by hand','','2026-11-28','12:00'),
 ];
