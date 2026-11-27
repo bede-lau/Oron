@@ -51,7 +51,7 @@ export default function StudentTubeTimetable(){
       <p>{reply.date} · London time{reply.pattern?' · '+reply.pattern:''}</p>
       <p>{reply.message}</p>
       {reply.rows.length>0&&<ul>{reply.rows.map(row=><li key={row.depart+row.arrive}>Depart {row.depart} · Arrive {row.arrive}</li>)}</ul>}
-      <p>{reply.source?'TfL data checked':'Request checked'} {new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/London'}).format(reply.checkedAt)} London time{reply.source&&<> · <a href={reply.source} rel="noreferrer">TfL timetable data</a></>}</p>
+      <p>{reply.source?'TfL data checked':'Request checked'} {new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/London'}).format(reply.checkedAt)} London time{reply.source&&<> · <a href={reply.source} rel="noreferrer">TfL timetable data</a> · Powered by TfL Open Data</>}</p>
     </section>}</div>
     <a href={timetablePlanner} rel="noreferrer">TfL Journey Planner for transfers, fares and service changes</a>
   </Card>;

@@ -39,7 +39,7 @@ test('two student browsers explicitly check London services, revise the time, ig
   await select(a,from,to,'bakerloo');assert.equal(f.calls.length,0);await submit(a).click();
   const result=a.getByRole('region',{name:'Tube timetable result'});
   await result.getByText('Depart 09:02 · Arrive 09:12').waitFor();
-  assert.match(await result.innerText(),/Monday - Friday/);assert.equal(await result.getByRole('link',{name:'TfL timetable data'}).getAttribute('href'),f.calls[1]);
+  assert.match(await result.innerText(),/Monday - Friday/);assert.match(await result.innerText(),/Powered by TfL Open Data/);assert.equal(await result.getByRole('link',{name:'TfL timetable data'}).getAttribute('href'),f.calls[1]);
   assert.equal(await b.getByRole('region',{name:'Tube timetable result'}).count(),0);
   await select(b,to,from,'jubilee');await b.getByLabel('Time constraint').selectOption('arrive');await submit(b).click();await b.getByText('Depart 08:51 · Arrive 09:00').waitFor();
   let started,finish;

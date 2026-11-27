@@ -24,7 +24,8 @@ function ordinaryDay(calendar:ObjectRow,date:string){
   const division=obj(calendar['england-and-wales']),events=rows(division.events),dates=events.map(e=>e.date);
   if(division.division!=='england-and-wales'||!dates.length||!dates.every(calendarDate))return false;
   const sorted=[...dates].sort();
-  return sorted[0]<=date&&date<=sorted[sorted.length-1]&&!dates.includes(date);
+  const year=date.slice(0,4);
+  return sorted[0]<=date&&date<=sorted[sorted.length-1]&&dates.some(event=>event.slice(0,4)===year)&&!dates.includes(date);
 }
 function timetableRows(data:ObjectRow,line:TimetableLine,from:string,to:string,date:string,time:string,arriveBy:boolean,earliest:string){
   const table=obj(data.timetable);

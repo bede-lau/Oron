@@ -49,6 +49,18 @@ test('calendar coverage, holidays, published identity, direction, pattern and so
   t.mock.method(Date,'now',()=>Date.parse('2026-12-23T12:00:00Z'));
   const before=f.calls.length;assert.match((await run({date:'2026-12-24'})).message,/Holiday service/);assert.equal(f.calls.length,before);
 });
+test('an absent holiday year stops at the government calendar; duplicate exact destination offsets cannot substantiate a train',async t=>{
+  const f=setup(t);f.enroll('student-a');
+  f.provider(()=>Response.json({'england-and-wales':{division:'england-and-wales',events:[{date:'2025-12-25'},{date:'2027-01-01'}]}}));
+  const missing=await f.post('student-a');assert.equal(missing.status,200);
+  const result=await missing.json() as TimetableResult;
+  assert.deepEqual(result.rows,[]);assert.equal(result.source,undefined);assert.match(result.message,/TfL Journey Planner/);
+  assert.deepEqual(f.calls,['https://www.gov.uk/bank-holidays.json']);
+  const timetable=providerTimetable();timetable.timetable.routes[0].stationIntervals[1].intervals.push({stopId:to,timeToArrival:15});
+  f.provider(url=>Response.json(url.hostname==='www.gov.uk'?ordinaryCalendar:timetable));
+  const ambiguous=await(await f.post('student-a')).json() as TimetableResult;
+  assert.deepEqual(ambiguous.rows,[]);assert.match(ambiguous.message,/did not verify/);
+});
 test('London date rollover and both daytime DST transition dates select the right service day, with near-midnight rows excluded',async t=>{
   const f=setup(t);f.enroll('student-a');
   for(const [at,date] of [['2026-03-28T23:59:00Z','2026-03-29'],['2026-10-24T23:30:00Z','2026-10-25']]){
