@@ -49,6 +49,9 @@ test('private Settings reviews local steps and preserves a chosen question throu
   await page.getByText('On My iPhone → Oron Health → Reviewed exports').waitFor();
   assert.equal(healthWrites,0);
   const prompt = page.getByLabel('Reflection question (optional)');
+  const goal = page.getByLabel('Growth goal (optional)');
+  await goal.fill('Practice drawing after class');
+  assert.equal(await page.locator('option[value="What small step would I like to try next?"]').count(),1);
   await prompt.fill('What did I enjoy about studying?');
   await page.getByLabel('Reflection', {exact:true}).fill('Working together.');
   await page.getByRole('button',{name:'Save entry'}).click();
@@ -60,13 +63,16 @@ test('private Settings reviews local steps and preserves a chosen question throu
   await saved.getByText('What did I enjoy about studying?').waitFor();
   await saved.getByRole('button',{name:/Edit/}).click();
   assert.equal(await prompt.inputValue(),'What did I enjoy about studying?');
+  assert.equal(await goal.inputValue(),'Practice drawing after class');
   const downloadEvent = page.waitForEvent('download');
   await saved.getByRole('button',{name:'Export entries as JSON'}).click();
   const file = await downloadEvent;
   const stream = await file.createReadStream();
   const chunks = [];
   for await (const chunk of stream) chunks.push(chunk);
-  assert.equal(JSON.parse(Buffer.concat(chunks).toString())[0].prompt,'What did I enjoy about studying?');
+  const exported = JSON.parse(Buffer.concat(chunks).toString())[0];
+  assert.equal(exported.prompt,'What did I enjoy about studying?');
+  assert.equal(exported.growthGoal,'Practice drawing after class');
   const snapshot = {format:'oron.apple-health.steps.v1',generatedAt:today+'T12:00:00Z',timeZone:'UTC',
     days:[0,null,6000,null,6000,22,null].map((steps,index)=>({date:'2026-03-0'+(index+1),steps}))};
   await page.getByLabel('Choose your reviewed Oron Health JSON file').setInputFiles({
@@ -83,7 +89,7 @@ test('private Settings reviews local steps and preserves a chosen question throu
 });
 
 
-test('the weekly overview links each rated entry and hides evidence when turned off', async t => {
+test('the weekly overview links ratings and growth reflections and hides evidence when turned off', async t => {
   const server = await createServer({configFile:false, root:process.cwd(), plugins:[react()], resolve:{alias:{'@':process.cwd()}}, server:{host:'127.0.0.1', port:0}});
   await server.listen();
   t.after(() => server.close());
@@ -92,12 +98,13 @@ test('the weekly overview links each rated entry and hides evidence when turned 
   const page = await browser.newPage();
   const date = '2026-03-08';
   const entries = [
-    {id:'earlier',revision:'v1',date,mood:1,note:'Earlier entry'},
+    {id:'earlier',revision:'v1',date,mood:1,note:'Earlier entry',growthGoal:'Make time to read'},
     {id:'later',revision:'v1',date,mood:4,note:'Later entry'},
-    {id:'unrated',revision:'v1',date,mood:null,note:'Unrated entry'},
+    {id:'unrated',revision:'v1',date,mood:null,note:'Unrated entry',growthGoal:'Make time to read'},
   ];
   const overview = {entryCount:3,ratingCount:2,dates:[date],range:null,comparison:null,
-    evidence:[{date,entryId:'earlier',entryIds:['earlier','later']}]};
+    evidence:[{date,entryId:'earlier',entryIds:['earlier','later']}],
+    growth:[{goal:'Make time to read',evidence:[{id:'earlier',date},{id:'unrated',date}]}]};
   let preferences = {enabled:true,overview:true};
   await page.route('**/api/journal**', async route => {
     if (route.request().method() === 'POST') {
@@ -118,6 +125,11 @@ test('the weekly overview links each rated entry and hides evidence when turned 
   await page.waitForFunction(()=>document.activeElement?.id==='oron-journal-entry-earlier');
   await report.getByRole('button',{name:'View entry 2 of 2 from 2026-03-08, rating 4 out of 5'}).click();
   await page.waitForFunction(()=>document.activeElement?.id==='oron-journal-entry-later');
+
+  const growth = report.getByRole('region',{name:'Growth reflections'});
+  await growth.getByText('Make time to read · 2 entries').click();
+  await growth.getByRole('button',{name:'View reflection 2 for Make time to read from 2026-03-08'}).press('Enter');
+  await page.waitForFunction(()=>document.activeElement?.id==='oron-journal-entry-unrated');
 
   await page.getByRole('button',{name:'Turn off weekly overview'}).click();
   await report.waitFor({state:'detached'});

@@ -1,6 +1,12 @@
 # Student roadmap decisions
 
-Updated 26 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
+Updated 27 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
+
+**Private growth reflections.** The active plan continues with the owner’s Apple Watch deferral. Let the student optionally enter a literal goal on each private journal entry. The consented weekly view links the exact dated reflections, including unrated entries. Edits, export and entry removal follow the existing private journal lifecycle. [Daily You](https://github.com/demizo/daily_you) · [Loop Habit Tracker](https://github.com/iSoron/uhabits)
+
+**Reviewed student watch schedules.** Confirm exact changes to cadence or end date on the current watch revision. Keep the existing source, destination, evidence and next check. Preserve idle, paused and snoozed state. The same confirmed receipt can acknowledge a retry. Preserve the delivery evidence for an already submitted notification on its own attempt. [changedetection.io scheduling](https://changedetection.io/docs/api_v1/) · [urlwatch jobs](https://urlwatch.readthedocs.io/en/latest/jobs.html)
+
+**Direct Tube timetables.** Verify exact named stations, line, direction, destination interval and ordinary England and Wales service date before presenting published times. Use a separate default-off student enrollment. The explicit lookup sends the public station and line IDs, and retains no journey selection or provider result. Official TfL Journey Planner covers the wider network and dated service changes. [TfL Unified API](https://api.tfl.gov.uk/) · [GOV.UK bank holidays](https://www.gov.uk/bank-holidays)
 
 **Student bills.** Review a one-time due time and separate reminder from the exact revision of one manually entered expense. An edit or forget invalidates its schedule. The shared student delivery loop retains a receipt for an already submitted request. Optional private Telegram uses a generic message and no spending details. [Actual Budget](https://actualbudget.org/docs/schedules/) · [GnuCash](https://code.gnucash.org/docs/C/gnucash-manual/sched-editor.html)
 

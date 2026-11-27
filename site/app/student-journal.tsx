@@ -1,3 +1,4 @@
+import StudentTubeTimetable from './student-tube-timetable';
 import StudentGroceries from './student-groceries';
 import SpendingLedgerPanel from './oron-spending-ledger';
 import StudentCalendarCapture from './student-calendar-capture';
@@ -10,7 +11,7 @@ import StudentTelegram from './student-telegram';
 import StudentStudyGoals from './student-study-goals';
 import WellbeingJournal from './oron-wellbeing-journal';
 
-export default function StudentJournal({grocery=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{grocery?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
+export default function StudentJournal({tube=false,grocery=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{tube?:boolean;grocery?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
  return <main className="mx-auto w-full max-w-2xl space-y-5 px-4 py-10 sm:px-8">
   <h1 className="text-2xl font-semibold">Your student workspace</h1>
   {telegram&&<StudentTelegram/>}
@@ -21,6 +22,7 @@ export default function StudentJournal({grocery=false,gmail=false,googleEvent=fa
   {studyGoals&&<StudentStudyGoals telegram={telegram}/>}
   {healthImport&&<HealthKitReview endpoint="/api/student-workspace/healthkit"/>}
   {calendarCapture&&<StudentCalendarCapture/>}
+  {tube&&<StudentTubeTimetable/>}
   {grocery&&<StudentGroceries/>}
   <StudentMemoryPanel/>
   {spendingLedger&&<SpendingLedgerPanel endpoint="/api/student-workspace/spending-ledger" telegram={telegram}/>}

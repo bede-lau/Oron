@@ -11,7 +11,7 @@ const encryptionScope = (owner: string) => `${owner}:wellbeing-journal`;
 const consentSql = "EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.enabled')=1)";
 
 type Preferences = { enabled: boolean; overview: boolean };
-type JournalInput = { date: string; mood: number | null; note: string; prompt?: string };
+type JournalInput = { date: string; mood: number | null; note: string; prompt?: string; growthGoal?: string };
 export type JournalEntry = JournalInput & { id: string; revision: string };
 type Target = { id: string; revision: string };
 
@@ -52,8 +52,12 @@ function validateEntry(value: Partial<JournalInput>, today: string): JournalInpu
   if (value.prompt !== undefined && (typeof value.prompt !== 'string' || value.prompt.length > 200)) {
     throw new HttpError(400,'Keep your reflection question within 200 characters.');
   }
+  if (value.growthGoal !== undefined && (typeof value.growthGoal !== 'string' || value.growthGoal.length > 120 || /[\u0000-\u001f\u007f]/u.test(value.growthGoal))) {
+    throw new HttpError(400,'Keep your growth goal on one line, up to 120 characters.');
+  }
   const prompt = value.prompt?.trim();
-  return {date,mood,note,...(prompt ? {prompt} : {})};
+  const growthGoal = value.growthGoal?.trim();
+  return {date,mood,note,...(prompt ? {prompt} : {}),...(growthGoal ? {growthGoal} : {})};
 }
 
 function targetIsValid(target: Target) {
@@ -64,12 +68,13 @@ export async function writeJournalEntry(owner: string, value: Partial<JournalInp
   if (!(await preferences(owner)).enabled) throw new HttpError(409,'Enable your private journal before adding or editing an entry.');
   if (target && !targetIsValid(target)) throw new HttpError(400,'Choose a valid journal entry and revision.');
   const entry = validateEntry(value, await journalDate(owner,now));
-  if (target && value.prompt === undefined) {
-    // Older clients edit the note and mood without sending a reflection question.
+  if (target && (value.prompt === undefined || value.growthGoal === undefined)) {
+    // Keep fields omitted by older clients while allowing an intentional clear.
     const prior = await get(owner,KIND,target.id);
     if (prior?.revision !== target.revision) throw new HttpError(409,'This entry or your consent changed. Refresh and try again.');
     const original = JSON.parse(await unseal(String(prior.payload),encryptionScope(owner))) as JournalInput;
-    if (original.prompt) entry.prompt = original.prompt;
+    if (value.prompt === undefined && original.prompt) entry.prompt = original.prompt;
+    if (value.growthGoal === undefined && original.growthGoal) entry.growthGoal = original.growthGoal;
   }
   const revision = crypto.randomUUID();
   const id = target?.id ?? crypto.randomUUID();
@@ -96,7 +101,7 @@ export async function writeJournalEntry(owner: string, value: Partial<JournalInp
       const saved = savedId ? await get(owner,KIND,savedId) : null;
       if (saved && (await preferences(owner)).enabled) {
         const stored = JSON.parse(await unseal(String(saved.payload),encryptionScope(owner))) as JournalInput;
-        if (stored.date===entry.date && stored.mood===entry.mood && stored.note===entry.note && stored.prompt===entry.prompt)
+        if (stored.date===entry.date && stored.mood===entry.mood && stored.note===entry.note && stored.prompt===entry.prompt && stored.growthGoal===entry.growthGoal)
           return {id:saved.id,revision:String(saved.revision),...stored};
       }
       throw new HttpError(409,'Check your saved entries before starting another. The entry, your permission or the journal limit may have changed.');
@@ -150,7 +155,15 @@ function describeWeek(entries: JournalEntry[], today: string) {
   const comparison = current.median!==null && prior && prior.median!==null
     ? [{...current,median:current.median},{...prior,median:prior.median}] as const
     : null;
-  return {entryCount:recent.length,ratingCount:ratings.length,dates,evidence:current.evidence,range,comparison};
+  const goals = new Map<string, {id:string;date:string}[]>();
+  for (const entry of recent) {
+    if (!entry.growthGoal) continue;
+    const evidence = goals.get(entry.growthGoal) ?? [];
+    evidence.push({id:entry.id,date:entry.date});
+    goals.set(entry.growthGoal,evidence);
+  }
+  const growth = [...goals].map(([goal,evidence])=>({goal,evidence}));
+  return {entryCount:recent.length,ratingCount:ratings.length,dates,evidence:current.evidence,range,comparison,growth};
 }
 
 export async function readJournal(owner: string, now = Date.now()) {

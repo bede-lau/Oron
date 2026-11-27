@@ -92,3 +92,43 @@ test('owner revocation fences stale approvals, mutations and pending reads acros
  assert.deepEqual((await call(actor,journal)).body.entries.map((e:{note:string})=>e.note),['original entry']);
  assert.equal((await call('student-b',journal)).body.entries.length,0);
 });
+
+test('growth reflections stay private, use exact recent entries, and respect overview consent',async t=>{
+ const f=studentFixture();t.after(f.close);
+ const now=Date.parse('2026-11-27T12:00:00Z');
+ t.mock.method(Date,'now',()=>now);
+ const path='/api/student-workspace/journal',a='student-a',b='student-b';
+ const goal='Keep Thursday evenings for sketching';
+ const call=async(actor:string,url=path,method='GET',body?:object)=>{
+  const response=await f.request(actor,url,method,body);
+  return {status:response.status,body:await response.json() as JournalResponse};
+ };
+ for(const actor of [a,b])assert.equal((await call(actor,path+'/preferences','POST',{enabled:true,overview:true})).status,200);
+ const draft={date:'2026-11-27',note:'Tried one sketch.',mood:null,growthGoal:goal,requestId:crypto.randomUUID()};
+ const first=await call(a,path,'POST',draft);
+ assert.equal(first.status,201);
+ assert.equal((await call(a,path,'POST',draft)).body.id,first.body.id);
+ assert.equal((await call(a,path,'POST',{...draft,growthGoal:'Different goal'})).status,409);
+ const second=await call(a,path,'POST',{...draft,date:'2026-11-22',note:'Tried another sketch.',requestId:crypto.randomUUID()});
+ await call(a,path,'POST',{...draft,date:'2026-11-20',requestId:crypto.randomUUID()});
+ assert.equal((await call(a,path,'POST',{...draft,growthGoal:'line one\nline two',requestId:crypto.randomUUID()})).status,400);
+ assert.equal((await call(a,path,'POST',{...draft,growthGoal:'x'.repeat(121),requestId:crypto.randomUUID()})).status,400);
+ const grouped=(await call(a)).body.overview;
+ assert.deepEqual(grouped?.growth,[{goal,evidence:[{id:first.body.id,date:'2026-11-27'},{id:second.body.id,date:'2026-11-22'}]}]);
+ assert.equal(grouped?.ratingCount,0);
+ assert.deepEqual((await call(b)).body.overview?.growth,[]);
+ assert.equal((await call(b,path+'/'+first.body.id,'PATCH',{...draft,revision:first.body.revision})).status,409);
+ const oldEditor=await call(a,path+'/'+first.body.id,'PATCH',{date:draft.date,note:'An older editor revised my note.',mood:4,revision:first.body.revision});
+ assert.equal(oldEditor.body.growthGoal,goal);
+ const clear=await call(a,path+'/'+first.body.id,'PATCH',{date:draft.date,note:draft.note,mood:null,growthGoal:'',revision:oldEditor.body.revision});
+ assert.equal(clear.status,200);assert.equal(clear.body.growthGoal,undefined);
+ assert.equal((await call(a)).body.overview?.growth[0].evidence.length,1);
+ assert.equal((await call(a,path+'/'+second.body.id,'DELETE',{revision:second.body.revision})).status,200);
+ assert.deepEqual((await call(a)).body.overview?.growth,[]);
+ assert.ok(f.sqlite.prepare("SELECT data FROM records WHERE kind='wellbeing-journal'").all().every(row=>!String(row.data).includes(goal)));
+ await call(a,path+'/preferences','POST',{enabled:true,overview:false});
+ const paused=await call(a);
+ assert.equal(paused.body.overview,null);
+ assert.ok(paused.body.entries.some(entry=>entry.growthGoal===goal));
+ f.allow([b]);assert.equal((await call(a)).status,404);
+});

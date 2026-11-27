@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test,{type TestContext} from 'node:test';
 import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
-import type {StudentWatchView,StudentWatchReview} from '../lib/oron/student-public-watch.ts';
+import type {StudentWatchView,StudentWatchReview,WatchScheduleReview} from '../lib/oron/student-public-watch.ts';
 import {tickHeaders} from '../../scheduler-service/index.mjs';
 const {tickStudentWatches}=await import('../lib/oron/student-public-watch.ts');
 const {POST}=await import('../app/api/[...path]/route.ts');
@@ -676,4 +676,164 @@ test('one unreadable encrypted watch does not hide or starve an independently en
  assert.equal((await f.list(b))[0].outcome,'Baseline saved');
  assert.equal(f.sqlite.prepare("SELECT json_extract(data,'$.status') AS status FROM records WHERE id=?").get(bad.id)!.status,'paused');
  assert.equal((await f.tick()).failed,0);assert.equal(f.sends.length,0);
+});
+
+test('a reviewed schedule edit keeps the source, queued quiet change and receipt; overlapping confirmations share one write',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await quiet(f,'10:00','12:00');
+ await f.save(a,(await f.review(a,url,true)).data.token);await f.signed();f.advance();f.page('Changed during quiet hours');await f.signed();
+ const [original]=await f.list(a);const stored=()=>JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(original.id)!.data));
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.legacyAudit',?) WHERE id=?").run('retained historical marker',original.id);
+ const previous=stored(),reads=f.reads.length;
+ const request={operation:'reviewSchedule',id:original.id,version:original.version,hours:6,endDate:'2026-11-26',endZone:'Europe/London'};
+ assert.equal((await f.api(b,request)).status,409);assert.equal((await f.api(a,{...request,telegram:false})).status,400);
+ assert.equal((await f.api(a,{...request,hours:5/60})).status,400);
+ const draft=(await f.api<WatchScheduleReview>(a,request)).data;
+ assert.equal(draft.before.hours,1);assert.equal(draft.after.hours,6);assert.equal(draft.nextAt,original.nextAt);
+ assert.equal((await f.list(a))[0].version,original.version);
+ const approve={operation:'confirmSchedule',confirmed:true,token:draft.token};
+ assert.equal((await f.api(b,approve)).status,409);assert.equal((await f.api(a,{...approve,confirmed:false})).status,409);
+ assert.equal((await f.api(a,{...approve,hours:24})).status,409);
+ const one=await Promise.all([f.api<StudentWatchView>(a,approve),f.api<StudentWatchView>(a,approve)]);
+ assert.deepEqual(one.map(c=>c.status),[200,200]);assert.equal(one[0].data.version,one[1].data.version);
+ assert.equal(stored().legacyAudit,previous.legacyAudit);assert.equal(stored().baseline,previous.baseline);assert.deepEqual(stored().pending,previous.pending);
+ assert.equal(stored().verifiedAt,previous.verifiedAt);assert.equal(stored().sourceHash,previous.sourceHash);
+ assert.equal(f.reads.length,reads);assert.equal(f.sends.length,0);
+ f.advance();await f.signed();await f.signed();assert.deepEqual(f.sends.map(s=>s.chatId),['101']);
+ const result=(await f.api<StudentWatchView>(a,approve)).data;
+ assert.match(result.alert,/Sent · Telegram message/);assert.equal(result.nextAt,Date.now()+6*3600000);
+ assert.equal((await f.list(a)).length,1);assert.deepEqual(await f.list(b),[]);
+});
+
+test('schedule review preserves snooze and pause, scope gates and historical evidence; ended watches cannot extend themselves',async t=>{
+ const f=await setup(t);f.allow([a,b]);f.advance(Date.parse('2027-03-27T10:00:00Z')-Date.now());
+ await f.save(a,(await f.review(a)).data.token);await f.tick();const get=async()=>(await f.list(a))[0];
+ const modify=async(operation:string)=>{const w=await get();return f.api<StudentWatchView>(a,{id:w.id,version:w.version,operation,hours:24});};
+ const review=async(hours:number,endDate?:string)=>{const w=await get();return f.api<WatchScheduleReview>(a,{id:w.id,version:w.version,operation:'reviewSchedule',hours,...(endDate?{endDate,endZone:'Europe/London'}:{})});};
+ const save=(token:string)=>f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token});
+ const stale=(await review(6)).data;const snooze=(await modify('snooze')).data;assert.equal((await save(stale.token)).status,409);
+ const approved=(await review(24,'2027-03-28')).data;
+ assert.equal(approved.after.end!.at,Date.parse('2027-03-28T23:00:00Z'));
+ const snoozed=(await save(approved.token)).data;assert.equal(snoozed.status,'snoozed');assert.equal(snoozed.nextAt,snooze.nextAt);
+ await modify('pause');const paused=(await review(6)).data;assert.equal(paused.nextAt,null);assert.equal(paused.after.end,undefined);
+ assert.equal((await save(paused.token)).data.status,'paused');
+ const ends=(await review(1,'2027-03-27')).data;await save(ends.token);
+ f.advance(ends.after.end!.at-Date.now()-1);const extension=(await review(24,'2027-03-29')).data;
+ f.onNext('SELECT * FROM records WHERE owner=? AND kind=? AND id=?',()=>f.advance(1));
+ assert.equal((await save(extension.token)).status,409);assert.equal((await get()).status,'expired');
+ assert.equal((await review(6)).status,409);assert.equal((await save(ends.token)).data.status,'expired');assert.equal(f.sends.length,0);
+});
+
+test('unapplied expired, revoked, newly superseded and active source-check reviews cannot change a watch',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.save(a,(await f.review(a)).data.token);
+ const review=async()=>{const [w]=await f.list(a);return f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:w.id,version:w.version,hours:6});};
+ const confirm=(token:string)=>f.api(a,{operation:'confirmSchedule',confirmed:true,token});
+ const stale=(await review()).data;f.advance(600000-1);
+ f.onNext('SELECT * FROM records WHERE owner=? AND kind=? AND id=?',()=>f.advance(1));assert.equal((await confirm(stale.token)).status,409);
+ const raced=(await review()).data,entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.response(async()=>{entered.resolve();await release.promise;return new Response('A real change in a fixture',{headers:{'Content-Type':'text/plain'}});});
+ const checking=f.tick();await entered.promise;assert.equal((await review()).status,409);assert.equal((await confirm(raced.token)).status,409);
+ release.resolve();await checking;
+ const revoke=(await review()).data;const access='/api/student-workspace-access';
+ const denied=await f.request(owner,access,'POST',{actor:a,active:false,generation:null});
+ const generation=(await denied.json() as {participants:{actor:string;generation:string}[]}).participants.find(p=>p.actor===a)!.generation;
+ assert.equal((await confirm(revoke.token)).status,404);await f.request(owner,access,'POST',{actor:a,active:true,generation});
+ assert.equal((await confirm(revoke.token)).status,409);assert.equal((await f.list(a))[0].status,'revoked');assert.equal(f.sends.length,0);
+});
+
+test('a newly reviewed end withholds an already queued quiet-hours change at the cutoff',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);
+ f.advance(Date.parse('2026-11-25T21:00:00Z')-Date.now());await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();
+ f.advance();f.page('Evening announcement');await f.tick();const [w]=await f.list(a);
+ assert.equal(w.pending?.count,1);
+ const draft=(await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:w.id,version:w.version,hours:w.hours,endDate:'2026-11-25',endZone:'UTC'})).data;
+ const saved=(await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:draft.token})).data;
+ assert.deepEqual(saved.pending,w.pending);const reads=f.reads.length;
+ f.advance(draft.after.end!.at-Date.now());await f.signed();f.advance(8*3600000);await f.signed();
+ const [ended]=await f.list(a);assert.equal(ended.status,'expired');assert.equal(ended.verifiedAt,w.verifiedAt);
+ assert.equal(ended.pending,null);assert.equal(ended.alert,'Pending alert expired');assert.equal(f.reads.length,reads);assert.equal(f.sends.length,0);
+});
+
+test('a pending provider receipt cannot be displaced by a schedule edit; resolved uncertainty remains editable',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await f.save(a,(await f.review(a,url,true)).data.token);
+ await f.tick();f.advance();f.page('Changed guidance');
+ const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.respond(async()=>{entered.resolve();await release.promise;throw Error('Synthetic lost acknowledgement');});
+ const worker=f.tick();await entered.promise;
+ const revise=async()=>{const [w]=await f.list(a);return f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:w.id,version:w.version,hours:6});};
+ assert.equal((await revise()).status,409);release.resolve();await worker;
+ const draft=await revise();assert.equal(draft.status,200);
+ const saved=(await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:draft.data.token})).data;
+ assert.equal(saved.alert,'Uncertain');assert.equal(saved.pending,null);await f.tick();assert.equal(f.sends.length,1);
+});
+
+for(const finalStatus of ['paused','stopped'])test('a signed accepted delivery settles its exact receipt after the student has '+finalStatus+' the watch',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();
+ f.advance();f.page('A qualifying change');const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.respond(async()=>{entered.resolve();await release.promise;return Response.json({ok:true,result:{message_id:961,chat:{id:101,type:'private'}}});});
+ const worker=f.signed();await entered.promise;
+ const [sending]=await f.list(a);const paused=(await f.api<StudentWatchView>(a,{operation:'pause',id:sending.id,version:sending.version})).data;
+ const review=(await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:paused.id,version:paused.version,hours:24})).data;
+ const revised=(await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:review.token})).data;
+ if(finalStatus==='stopped')await f.api(a,{operation:'stop',id:revised.id,version:revised.version});
+ release.resolve();await worker;await f.signed();const [after]=await f.list(a);
+ assert.equal(after.status,finalStatus);assert.equal(after.hours,24);assert.equal(after.pending,null);assert.equal(after.nextAt,null);
+ assert.equal(after.alert,'Sent · Telegram message 961');assert.equal(after.deliveryReceipt?.outcome,after.alert);assert.equal(f.sends.length,1);
+});
+
+test('a still leased quiet-hours release excludes the watch from its next ordinary poll',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await quiet(f,'10:00','12:00');f.advance(1000);
+ await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();f.advance();f.page('Quiet change');await f.tick();
+ f.advance(3600000-1000);const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.respond(async()=>{entered.resolve();await release.promise;return Response.json({ok:true,result:{message_id:962,chat:{id:101,type:'private'}}});});
+ const worker=f.tick();await entered.promise;const reads=f.reads.length;f.advance(1000);
+ assert.equal((await f.tick()).checked,0);assert.equal(f.reads.length,reads);const [held]=await f.list(a);
+ assert.equal((await f.api(a,{operation:'reviewSchedule',id:held.id,version:held.version,hours:24})).status,409);
+ release.resolve();await worker;await f.tick();const [settled]=await f.list(a);
+ assert.equal(settled.deliveryReceipt?.outcome,'Sent · Telegram message 962');assert.equal(f.sends.length,1);
+});
+
+test('two orphaned in-flight leases allow an unrelated due student through the worker limit and then expire without replay',async t=>{
+ const f=await setup(t);f.allow([a,b]);let firstId='';
+ for(const path of [url,'https://www.gov.uk/other-guidance']){
+  const w=(await f.save(a,(await f.review(a,path)).data.token)).data;if(!firstId)firstId=w.id;
+  const transport={id:crypto.randomUUID(),at:Date.now(),zone:'UTC',status:'pending'};
+  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.transport',json(?),'$.alert','Uncertain','$.alertAt',?,'$.nextAt',?) WHERE id=?")
+   .run(JSON.stringify(transport),Date.now(),Date.now()-1000,w.id);
+ }
+ await f.save(b,(await f.review(b)).data.token);await f.tick();assert.equal((await f.list(b))[0].outcome,'Baseline saved');
+ const row=(await f.list(a)).find(w=>w.id===firstId)!;
+ const revise={operation:'reviewSchedule',id:row.id,version:row.version,hours:6};
+ assert.equal((await f.api(a,revise)).status,409);f.advance(5*60_000);
+ const draft=await f.api<WatchScheduleReview>(a,revise);assert.equal(draft.status,200);
+ const confirmed=(await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:draft.data.token})).data;
+ assert.equal(confirmed.deliveryReceipt?.outcome,'Uncertain');assert.equal(confirmed.pending,null);await f.tick();assert.equal(f.sends.length,0);
+});
+
+test('a displaced late provider response is retained under its historical attempt and leaves the newer receipt intact',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();
+ f.advance();f.page('First change');const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.respond(async()=>{entered.resolve();await release.promise;return Response.json({ok:true,result:{message_id:971,chat:{id:101,type:'private'}}});});
+ const first=f.tick();await entered.promise;f.advance();f.page('Second change');
+ f.respond(()=>Response.json({ok:true,result:{message_id:972,chat:{id:101,type:'private'}}}));await f.tick();
+ const [newer]=await f.list(a);
+ const historical=Array.from({length:8},(_,i)=>({id:'historical-'+i,status:'uncertain',at:Date.now()-24*3600000+i,zone:'UTC'}));
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.priorReceipts',json(?)) WHERE id=?").run(JSON.stringify(historical),newer.id);
+ release.resolve();await first;await f.tick();const [current]=await f.list(a);
+ assert.equal(current.deliveryReceipt?.outcome,'Sent · Telegram message 972');assert.equal(f.sends.length,2);
+ const history=JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(current.id)!.data)).priorReceipts;
+ assert.equal(history.length,8);assert.equal(history[0].id,'historical-1');assert.equal(history[7].status,'sent');assert.equal(history[7].messageId,971);
+ assert.equal(current.previousReceipts?.[0].outcome,'Sent · Telegram message 971');
+ assert.deepEqual(Object.keys(history[7]).sort(),['at','id','messageId','status','zone']);
+});
+
+test('a failed watch status write after provider acknowledgement preserves truthful delivery evidence',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();
+ f.advance();f.page('Changed publication');
+ f.respond(()=>{
+  f.onNext("UPDATE records SET data=json_set(?,'$.transport'",()=>{throw Error('synthetic optional state write failure');});
+  return Response.json({ok:true,result:{message_id:973,chat:{id:101,type:'private'}}});
+ });
+ await assert.rejects(f.tick(),/synthetic optional state write failure/);
+ const [row]=await f.list(a);assert.equal(row.alert,'Sent · Telegram message 973');assert.equal(row.deliveryReceipt?.outcome,row.alert);
+ await f.tick();assert.equal(f.sends.length,1);
 });
