@@ -1,3 +1,4 @@
+import StudentAppointments from './student-appointments';
 import StudentContacts from './student-contacts';
 import StudentSecFilings from './student-sec-filings';
 import StudentTubeTimetable from './student-tube-timetable';
@@ -13,7 +14,7 @@ import StudentTelegram from './student-telegram';
 import StudentStudyGoals from './student-study-goals';
 import WellbeingJournal from './oron-wellbeing-journal';
 
-export default function StudentJournal({contacts=false,secFilings=false,tube=false,grocery=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{contacts?:boolean;secFilings?:boolean;tube?:boolean;grocery?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
+export default function StudentJournal({appointments=false,contacts=false,secFilings=false,tube=false,grocery=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{appointments?:boolean;contacts?:boolean;secFilings?:boolean;tube?:boolean;grocery?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
  return <main className="mx-auto w-full max-w-2xl space-y-5 px-4 py-10 sm:px-8">
   <h1 className="text-2xl font-semibold">Your student workspace</h1>
   {telegram&&<StudentTelegram/>}
@@ -26,6 +27,7 @@ export default function StudentJournal({contacts=false,secFilings=false,tube=fal
   {healthImport&&<HealthKitReview endpoint="/api/student-workspace/healthkit"/>}
   {calendarCapture&&<StudentCalendarCapture/>}
   {tube&&<StudentTubeTimetable/>}
+  {appointments&&<StudentAppointments/>}
   {grocery&&<StudentGroceries/>}
   {secFilings&&<StudentSecFilings/>}
   <StudentMemoryPanel/>
