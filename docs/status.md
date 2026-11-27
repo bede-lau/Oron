@@ -2,7 +2,11 @@
 
 Updated 27 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
-**Current production v260.** The reviewed SEC filing watch published at 05:25:03 London. The first fully post-release Railway wake returned HTTP 200 in 26.560 seconds, and the Telegram webhook remained confirmed. No delivery was due. Direct SEC lookup requires filing enrollment and an approved operator contact, and filing alerts also require watch enrollment. [PR 58](https://github.com/bede-lau/Oron/pull/58)
+**Current production v261.** The separate Contacts lookup published at 05:36:24 London. The exact release passed 3,126 backend checks, 21 Chromium checks, 39 evaluations, TypeScript, build and two timed integrations. The private routes still require sign-in. Railway's first fully post-release wake returned HTTP 200 in 22.580 seconds with its confirmed Telegram webhook. No alert was due. Live People API consent and student enrollment remain open. [PR 60](https://github.com/bede-lau/Oron/pull/60)
+
+**Previous production v260.** The reviewed SEC filing watch matches the merged application tree at `3706e1d`. Direct SEC lookup requires filing enrollment and an approved operator contact, and filing alerts also require watch enrollment. [PR 58](https://github.com/bede-lau/Oron/pull/58)
+
+The next private journal candidate supports an author-entered next step per named growth goal. It appears with its original dated reflection and in the private export. Signed fixtures cover exact retries, optional fields in older clients, clearing, opting out and independent student views.
 
 The Contacts candidate adds separate read-only OAuth and an explicit exact saved-name lookup. The 30 focused checks cover two fixture accounts, one-character Unicode names, duplicate results, deliberate email selection, cancellation before the named request and no saved queries or rows. A separate live People API project and real student consent remain open. [Google Contacts search guide](https://developers.google.com/people/v1/contacts#search_the_users_contacts)
 
