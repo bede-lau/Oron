@@ -428,7 +428,7 @@ test('two signed student accounts use exact YouTube channel reviews, isolated qu
  assert.match(f.sends.at(-1)!.text,/Uploaded 2026-11-25 10:55 UTC/);assert.match(f.sends.at(-1)!.text,/watch\?v=xyzdefgh002/);
  error='off-channel';f.advance(16*60_000);await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal(f.sends.length,before+1);
  error=null;f.advance(16*60_000);await f.signed();
- const row=(await f.list(a))[0];assert.equal(row.pending?.count,1);assert.deepEqual(row.news?.map(x=>[x.kind,x.title,x.published]),[['Uploaded','A new lecture',Date.parse(published)]]);
+ const row=(await f.list(a))[0];assert.equal(row.pending?.count,1);assert.deepEqual(row.news?.map(x=>[x.kind,x.title,x.kind==='Uploaded'?x.published:null]),[['Uploaded','A new lecture',Date.parse(published)]]);
  assert.equal((await f.list(b))[0].news?.[0].title,'B new lecture');
  const dbRow=String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(row.id)!.data);
  for(const privateField of [atomChannel,'abcdefgh002','A new lecture'])assert.ok(!dbRow.includes(privateField));
@@ -533,7 +533,7 @@ test('two authenticated students review the fixed SLC source, verify dated relea
  await f.api(a,{operation:'stop',id:latest.id,version:latest.version});
  f.advance();items[1]={...items[1],title:'Revised guidance',public_updated_at:new Date(Date.now()-1000).toISOString()};
  await f.signed();assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/Updated 2026-11-25.*Revised guidance/);
- assert.equal((await f.list(b))[0].news?.[0].published,Date.parse(old));assert.equal((await f.list(a))[0].pending,null);
+ const updatedNews=(await f.list(b))[0].news?.[0];assert.equal(updatedNews?.kind==='Updated'?updatedNews.published:null,Date.parse(old));assert.equal((await f.list(a))[0].pending,null);
  const after=f.sends.length;f.advance(8*3600_000);await f.signed();assert.equal(f.sends.length,after);
  assert.equal((await f.list(b))[0].outcome,'No change');
 });
