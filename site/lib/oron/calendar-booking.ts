@@ -134,6 +134,32 @@ export function priorPendingBooking(priorTurns:BookingTurn[]|undefined):PendingB
  return null;
 }
 
+const BOOKING_CONFLICT_TTL_MS=12*3_600_000;
+/** A conflict follow-up only acts on the exact draft saved by the latest answer. */
+export function latestBookingConflict(turns:BookingTurn[],now:number):{plan:BookingDraft;turnId:string;booking:unknown;sourceId?:string}|null{
+ const turn=turns.findLast(item=>item.role==='assistant');
+ if(!turn?.id||typeof turn.createdAt!=='number'||!Number.isFinite(turn.createdAt)||turn.createdAt>now+60_000||now-turn.createdAt>BOOKING_CONFLICT_TTL_MS)return null;
+ const pending=readPending(turn.booking);
+ const conflict=isRecord(turn.booking)&&isRecord(turn.booking.conflict)?turn.booking.conflict:null;
+ const slot=readSlot(conflict?.slot),payload=conflict?.payload;
+ if(!pending||!slot||slot.start<=now||!isRecord(payload)||payload.kind!=='calendar'||payload.allDay===true||
+  typeof payload.title!=='string'||typeof payload.description!=='string'||typeof payload.location!=='string'||
+  Date.parse(String(payload.start))!==slot.start||Date.parse(String(payload.end))!==slot.end||
+  payload.calendarId!==slot.calendarId||payload.timeZone!==slot.timeZone)return null;
+ const sourceId=typeof conflict?.sourceId==='string'?conflict.sourceId:undefined;
+ if(sourceId&&!turns.some(item=>item.role==='user'&&item.id===sourceId))return null;
+ return {turnId:turn.id,booking:turn.booking,sourceId,plan:{kind:'draft',payload:payload as CalendarAction,slot,request:pending.request,omitted:pending.omitted,assumed:[],availabilityMessageId:pending.availabilityMessageId}};
+}
+
+export function bookingConflictReply(text:string):'explain'|'allow'|null{
+ const value=text.trim().toLowerCase().replace(/’/g,"'");
+ if(/^(?:taken by(?: what| whom)?|(?:what|who|which event) (?:is|was) (?:it |this )?(?:taken|blocking (?:it|that|the slot)|overlapping)|what(?:'s| is) (?:the conflict|conflicting(?: with it)?))[?.!\s]*$/.test(value))return 'explain';
+ if(value.length>200||/\b(?:don't|do not|never|unless|new|separate|different)\b|\d/.test(value))return null;
+ const add=/^(?:(?:can|could|would) you\s+)?(?:(?:please|just|go ahead and)\s+)*(?:add|create|schedule|book)\s+(?:it|that|the (?:same )?(?:calendar )?event)(?:\s+(?:anyway|anyways|at the original time))?(?:[,.]?\s+(?:it's|it is|that's|that is)\s+(?:ok(?:ay)?|fine)\s+(?:if|that)\s+it\s+(?:conflicts?|overlaps?)|\s+even if it\s+(?:conflicts?|overlaps?))?[.!?]*$/;
+ const accept=/^(?:(?:yes|okay|ok)[,.]?\s+)?(?:(?:it's|it is|that's|that is)\s+)?(?:ok(?:ay)?|fine)\s+(?:if|that)\s+it\s+(?:conflicts?|overlaps?)[.!?]*$/;
+ return accept.test(value)||(add.test(value)&&/\b(?:anyways?|overlaps?|conflicts?)\b/.test(value))?'allow':null;
+}
+
 function quotedTitleAtStart(value:string):{matched:boolean;title:string|null}{
  const opening=/^\s*["“'‘]/.exec(value);
  if(!opening)return {matched:false,title:null};

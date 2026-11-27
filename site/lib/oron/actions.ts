@@ -80,6 +80,7 @@ async function recheckAvailability(owner:string,payload:ActionPayload,check:Avai
  if(!Number.isFinite(start)||!Number.isFinite(end))return {status:'unavailable' as const,detail:'The event times could not be re-checked, so nothing was added.'};
  const read=await readCalendarBusy(owner,[...new Set([payload.calendarId,...check.calendars])],start,end,payload.timeZone);
  if(read.status!=='complete')return {status:'unavailable' as const,detail:`The calendar could not be re-checked before adding this event (${read.reason}). Nothing was added; try again.`};
+ if(check.allowOverlap?.calendarId===payload.calendarId&&check.allowOverlap.timeZone===payload.timeZone&&check.start===start&&check.end===end)return {status:'free' as const};
  const local=localDateTime(start,payload.timeZone),until=localDateTime(end,payload.timeZone);
  return read.busy.some(item=>item.end>start&&item.start<end)?{status:'busy' as const,detail:`${local.weekday} ${local.date} ${local.time}–${until.time} (${payload.timeZone}) is no longer free on your calendar, so this event was not added. Ask for a new time to get a fresh draft.`}:{status:'free' as const};
 }

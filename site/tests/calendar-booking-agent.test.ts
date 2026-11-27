@@ -47,7 +47,7 @@ function fixture(t:Context){
  const original=globalThis.fetch;
  const requests:{url:URL;method:string;body:unknown}[]=[];
  t.after(()=>{globalThis.fetch=original;});
- const busy:{start:string;end:string}[]=[];
+ const busy:{start:string;end:string;title?:string;transparency?:string}[]=[];
  const inserted:unknown[]=[];
  const modelDecisions:{name:string;arguments:Data}[]=[];
  const routingRequests:Data[]=[];
@@ -79,7 +79,7 @@ function fixture(t:Context){
   if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/profile')return Response.json({emailAddress:'owner@example.com'});
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='GET'){
    const min=Date.parse(url.searchParams.get('timeMin')!),max=Date.parse(url.searchParams.get('timeMax')!);
-   return Response.json({items:busy.filter(item=>Date.parse(item.end)>min&&Date.parse(item.start)<max).map(item=>({id:'e-'+item.start,status:'confirmed',start:{dateTime:item.start},end:{dateTime:item.end}}))});
+   return Response.json({items:busy.filter(item=>Date.parse(item.end)>min&&Date.parse(item.start)<max).map(item=>({id:'e-'+item.start,status:'confirmed',summary:item.title,transparency:item.transparency,start:{dateTime:item.start},end:{dateTime:item.end}}))});
   }
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='POST'){
    inserted.push(body);
@@ -100,6 +100,65 @@ function fixture(t:Context){
  return {sqlite,requests,busy,inserted,insert,connect,modelCalls,actionCount,telegram,enqueueModelDecision,routingRequests,modelDecisions};
 }
 const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet, no notes';
+
+for(const scenario of ['current','legacy','edited'])test(`Telegram exam window and overlap scope: ${scenario}`,async t=>{
+ const f=fixture(t);await f.connect({telegram:true});
+ const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ f.busy.push(
+  {start:'2026-12-01T10:00:00Z',end:'2026-12-01T11:00:00Z',title:'Course seminar'},
+  {start:'2026-12-01T10:15:00Z',end:'2026-12-01T10:45:00Z',title:'Free time note',transparency:'transparent'}
+ );
+ const {handleUpdate}=await import('../lib/oron/telegram.ts');
+ const message=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
+ const notes='https://course.example/assignments/math';
+ await handleUpdate(message(1,`Set an event on my calendar for my Math Exam:
+Opens: Tuesday, 1 December 2026, 9:30 AM
+Due: Tuesday, 1 December 2026, 12:00 PM
+
+Add this in the description:
+${notes}`));
+ assert.match(f.telegram.sent.at(-1)?.text??'',/That time’s taken/);
+ assert.equal(f.actionCount(),0);
+ if(scenario==='legacy')assert.equal(f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.booking.conflict') WHERE kind='message' AND json_type(data,'$.booking.conflict')='object'").run().changes,1);
+ await handleUpdate(message(2,'taken by?'));
+ assert.match(f.telegram.sent.at(-1)?.text??'',/Course seminar/);
+ assert.doesNotMatch(f.telegram.sent.at(-1)?.text??'',/Free time note/);
+ const read=f.requests.find(request=>request.url.searchParams.get('fields')?.includes('attendees(self,responseStatus),summary'));
+ assert.equal(read?.url.searchParams.get('timeMin'),'2026-12-01T09:30:00.000Z');
+ assert.equal(read?.url.searchParams.get('timeMax'),'2026-12-01T12:00:00.000Z');
+ await handleUpdate(message(3,"Can you just add the event anyways, it's okay if it conflicts"));
+ assert.equal(f.modelCalls(),0);
+ assert.equal(f.actionCount(),1);
+ assert.equal(f.inserted.length,0);
+ const [draft]=await ownerActions().list('owner');
+ assert.deepEqual(draft.payload,{kind:'calendar',calendarId:'primary',title:'Math Exam',start:'2026-12-01T09:30:00.000Z',end:'2026-12-01T12:00:00.000Z',timeZone:'Europe/London',description:notes,location:''});
+ assert.deepEqual(draft.availabilityCheck?.allowOverlap,{calendarId:'primary',timeZone:'Europe/London'});
+ assert.ok(f.telegram.sent.some(item=>item.text.includes('add it with the overlap')));
+ if(scenario==='edited'){
+  const actions=ownerActions();
+  const edited=await actions.edit('owner',draft.id,draft.revision,{...draft.payload,start:'2026-12-01T10:00:00Z',end:'2026-12-01T10:30:00Z'});
+  assert.equal(edited.availabilityCheck?.allowOverlap,undefined);
+  const inspected=await actions.inspect('owner',edited.id,edited.revision);
+  const approved=await actions.approve('owner',edited.id,inspected.revision);
+  const outcome=await actions.execute('owner',edited.id,approved.revision);
+  assert.equal(outcome.status,'failed');
+  assert.equal(f.inserted.length,0);
+  return;
+ }
+ const button=f.telegram.buttons.at(-1)!;
+ assert.equal(button.label,'Approve & run');
+ assert.match(f.telegram.sent.find(item=>item.message_id===button.message_id)?.text??'',/this time can overlap other events/);
+ const tap=(update_id:number)=>({update_id,callback_query:{id:'cb-'+update_id,data:button.callback_data,from:{id:9001,is_bot:false},message:{message_id:button.message_id,chat:{id:7001,type:'private'}}}});
+ await handleUpdate(tap(4));
+ await handleUpdate(tap(5));
+ const done=await ownerActions().get('owner',draft.id);
+ assert.equal(done.status,'succeeded',done.error);
+ assert.equal(done.receipt?.verified,true);
+ assert.equal(f.inserted.length,1);
+ assert.deepEqual((f.inserted[0] as Data).start,{dateTime:'2026-12-01T09:30:00.000Z',timeZone:'Europe/London'});
+ assert.deepEqual((f.inserted[0] as Data).end,{dateTime:'2026-12-01T12:00:00.000Z',timeZone:'Europe/London'});
+ assert.equal((f.inserted[0] as Data).description,notes);
+});
 
 test('a new Calendar request with a from-to interval produces a real review or clarification, never a prose-only draft',async t=>{
  const f=fixture(t);await f.connect();const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});

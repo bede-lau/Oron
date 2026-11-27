@@ -287,7 +287,9 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
  try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't confirm where this goes. Check the action in Oron${handoff?`: ${handoff}`:''}`);return;}
  const target=action.target;
  if(!target){await sendActionText(token,chatId,"I couldn't confirm where this goes. Check the action in Oron.");return;}
- const text=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?renderTelegramCalendarReview(action.payload):`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
+ const text=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'
+  ?renderTelegramCalendarReview(action.payload)+(action.availabilityCheck?.allowOverlap?'\n\nYou said this time can overlap other events.':'')
+  :`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
  await attachActionButton(token,chatId,messageId,challenge.callbackData,'Approve & run');
@@ -585,7 +587,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       await meetingApi.saveWhatsAppOwnerSourceFollowup(owner,{promptMessageId,chatId:String(message.chat.id),userId:String(message.from.id),purpose:'hiking',ownerRequest:message.text,sourceQuery:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-hiking`,conversationId:conversation.id,senderName});
      }else await sendPlainText(owner,lookup.message||'I couldn’t find a recent WhatsApp invitation advisory to match that request.');
      replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;}
-    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
+    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',voiceDerived,deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.
     // Completed and replayed outcomes both carry the original user-message ID, so

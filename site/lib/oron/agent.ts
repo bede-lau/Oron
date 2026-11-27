@@ -60,7 +60,7 @@ import {readCalendarAgenda} from './calendar-agenda';
 import {formatCalendarAgendaReply} from './calendar-agenda-reply';
 import {currentClassReply,isCurrentClassQuestion} from './calendar-class';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
-import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,priorPendingBooking,isoWithOffset,type BookingSlot,type PendingBooking,type BookingPlan} from './calendar-booking';
+import {bookingConflictReply,describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,latestBookingConflict,looksLikeBookingRequest,parseBookingRequest,priorPendingBooking,isoWithOffset,slotLabel,type BookingSlot,type PendingBooking,type BookingPlan} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
 import {actionIntentFor,findActionContinuation,isActionCancellation,isActionCheckFollowup,isActionDetailAnswer,isActionStatusQuestion,isPendingActionResearchFollowup,isFreshCalendarScheduleRequest,isPausedReadDetour,type ActionIntent} from './action-continuation';
@@ -82,7 +82,7 @@ import {calendarBookingRequest,routeUserTurn,type TurnDispatch} from './turn-rou
 import {maybeRunComposedTurn} from './composition';
 import {rebindCompositionHead} from './composition-store';
 import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
-import {activePendingEvent,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,isStandaloneRequest,mergeEventState,missingEventFields,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
+import {activePendingEvent,calendarWindowDraft,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,isStandaloneRequest,mergeEventState,missingEventFields,recoverCalendarWindowConflict,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
 import {calendarColorIdFor} from './calendar-colors';
 import {canEditVenue,confirmsVenueCandidate,confirmsPublicLocationSearch,declinesPublicLocationSearch,isAmbiguousBarePublicArea,isRecognizedPublicArea,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
 import {modelStageReceipt,type ModelStageReceipt} from './web-research';
@@ -163,7 +163,7 @@ function notionSectionTextMatches(content:string,title:string):boolean{
  const pattern=`(?:^| )${[...words.map(escape),lastPattern].join(' ')}(?: |$)`;
  return new RegExp(pattern,'u').test(directSourceTitleKey(content));
 }
-type AskOptions={ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
+type AskOptions={ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;voiceDerived?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
  /** A claimed durable turn. Every write below re-checks its fence; the final append commits its receipt. */
  turn?:TurnFence};
 function reportStage(callback:AskOptions['onStage'],entered:OronAgentStage[],stage:OronAgentStage){entered.push(stage);try{callback?.(stage);}catch{/* UI observers never change assistant behaviour. */}}
@@ -652,11 +652,33 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const modelFirst=runtime().MODEL_FIRST_ROUTER!=='false';
  const routingSettings=modelFirst?await turnSettings():{};
  const routingZone=validTimeZone(routingSettings.timeZone)?routingSettings.timeZone as string:'Europe/London';
+ const ownerCalendarText=sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&!options.voiceDerived;
+ const conflictReply=ownerCalendarText?bookingConflictReply(message):null;
+ const activeConflict=conflictReply?(latestBookingConflict(priorTurns,Date.now())??recoverCalendarWindowConflict(priorTurns,routingZone,Date.now())):null;
+ const acceptedOverlap=conflictReply==='allow'?activeConflict:null;
+ const exactWindow=ownerCalendarText?calendarWindowDraft(message,routingZone,Date.now()):null;
+ const exactCalendarPlan=acceptedOverlap?.plan??exactWindow;
+ if(activeConflict&&conflictReply==='explain'){
+  const {slot}=activeConflict.plan;
+  const sources=(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
+  const ids=[...new Set([slot.calendarId,'primary',...sources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')])];
+  let guard:GoogleConnectionGuard|undefined;
+  const read=await latency.measure('document_retrieval',()=>readCalendarBusy(owner,ids,slot.start,slot.end,slot.timeZone,{includeTitles:true,onConnectionGuard:value=>{guard=value;}}));
+  const overlaps=read.status==='complete'?read.busy.filter(item=>item.start<slot.end&&item.end>slot.start):[];
+  const summary=read.status!=='complete'?`I couldn’t verify what overlaps ${slotLabel(slot)} just now.`
+   :overlaps.length?`Here’s what overlaps ${slotLabel(slot)} on ${calendarsLabel(read.calendars)}.`
+   :`I no longer see a conflict for ${slotLabel(slot)} on ${calendarsLabel(read.calendars)}.`;
+  const items=overlaps.slice(0,5).map(item=>`${item.title||'Busy event (title unavailable)'} · ${formatInterval(item.start,item.end,slot.timeZone,item.allDay)}`);
+  if(overlaps.length>items.length)items.push(`And ${overlaps.length-items.length} more.`);
+  const refs=sources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
+  const contextMessageRefs=[activeConflict.turnId,...(activeConflict.sourceId?[activeConflict.sourceId]:[])].map(id=>({id,conversationId:conversation.id}));
+  return await saveDeterministicAnswer({reply:{summary,sections:items.length?[{title:'Calendar conflicts',items}]:[],sources:[],followUp:null},completion:{status:read.status==='complete'?'evidence_ready':'incomplete',checks:[],limitations:[]},details:{booking:activeConflict.booking,actionIntent:actionIntentFor(activeConflict.plan.request,'needs_input',undefined,activeConflict.turnId)},reason:'calendar_booking_conflicts',sourceRevisions:refs,contextMessageRefs,guard,anchor:false});
+ }
  // Dialogue state is resolved before routing: an unresolved Calendar
  // clarification in this owner's conversation stays active until a draft,
  // an explicit cancellation, or a clearly separate event. A router label alone
  // (new_event, a direct reply) can never reset it.
- const eventChain=sourceIds===undefined&&attachments.length===0&&!isActionCancellation(message)&&!isSeparateEventRequest(message)?activePendingEvent(priorTurns as Data[],routingZone,Date.now()):null;
+ const eventChain=!exactCalendarPlan&&sourceIds===undefined&&attachments.length===0&&!isActionCancellation(message)&&!isSeparateEventRequest(message)?activePendingEvent(priorTurns as Data[],routingZone,Date.now()):null;
  // A self-contained request that carries no detail of the pending event is its
  // own turn: the event is paused (and resumes afterwards), never re-asked.
  // The older pending-booking state (slot offers, drafted follow-ups) gets the same separation.
@@ -998,7 +1020,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   console.info('oron.integration.router_bypass',JSON.stringify({operation:'chat.social_reply',pendingEvent:false}));
   return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:social,sections:[],sources:[],followUp:null}),completion:{status:'evidence_ready' as const,checks:[],limitations:[]},details:{},reason:'deterministic_social_reply',sourceRevisions:[]});
  }
- if(routerFreeRead&&sourceRead){
+ if(exactCalendarPlan){
+  dispatch={tool:'prepare_calendar_booking',arguments:{contextMode:'new_event',title:exactCalendarPlan.payload.title},model:'deterministic',usage:null};
+ }else if(routerFreeRead&&sourceRead){
   operationFor(sourceRead.operation);
   console.info('oron.integration.router_bypass',JSON.stringify({operation:sourceRead.operation,pendingEvent:false}));
   dispatch={tool:'search_personal_sources',arguments:{query:message,providers:[sourceRead.provider]},model:'deterministic',usage:null,attempts:0};
@@ -1304,7 +1328,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const latestTurn=[...priorTurns].reverse().find(turn=>turn.role==='assistant');
  const calendarTaskState=freshCalendarTask?null:parseCalendarTask((latestTurn as Data|undefined)?.calendarTask);
  const calendarTaskCapabilitySelected=!dispatch||deterministicCalendarRead||['check_calendar_availability','read_calendar_agenda','prepare_calendar_booking','prepare_external_action','check_action_status','cancel_action'].includes(dispatch.tool);
- if(!eventChainDraft&&sourceIds===undefined&&attachments.length===0&&calendarTaskCapabilitySelected&&mayBeCalendarTaskTurn(message,calendarTaskState)){
+ if(!exactCalendarPlan&&!eventChainDraft&&sourceIds===undefined&&attachments.length===0&&calendarTaskCapabilitySelected&&mayBeCalendarTaskTurn(message,calendarTaskState)){
   const taskSettings=await turnSettings();
   const taskZone=validTimeZone(taskSettings.timeZone)?taskSettings.timeZone as string:'Europe/London';
   const legacyIntent=(latestAssistant as Data|undefined)?.actionIntent as ActionIntent|undefined;
@@ -1366,7 +1390,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const bookingRequestText=freshCalendarTask?currentNewEventText:requestText;
  const bookingHistory=freshCalendarTask?[]:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}));
  const retainedVenueQuery=freshCalendarTask?null:priorPendingBooking(bookingHistory)?.venueSearchQuery;
- let bookingPlan=eventChainDraft??(bookingCandidate?parseBookingRequest(bookingRequestText,{now:Date.now(),timeZone:bookingZone,priorTurns:bookingHistory}):null);
+ let bookingPlan=exactCalendarPlan??eventChainDraft??(bookingCandidate?parseBookingRequest(bookingRequestText,{now:Date.now(),timeZone:bookingZone,priorTurns:bookingHistory}):null);
  if(bookingPlan?.kind==='clarify'&&(routedVenueQuery||retainedVenueQuery)){
   const query=publicVenueQuery(routedVenueQuery||retainedVenueQuery,message,bookingPlan.pending.title||'',retainedVenueQuery||'',bookingPlan.pending.description||'');
   if(query)bookingPlan={...bookingPlan,pending:{...bookingPlan.pending,location:null,venueSearchQuery:query}};
@@ -1420,7 +1444,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Novel nontrivial workflows enter the adaptive path once and never also run the legacy synthesis/action path.
  // A completed event or a paused-event read detour never enters the adaptive
  // workflow path: the detour answer must be saved with its pausedEvent marker.
- const workflowResult=eventChainDraft||pausedEvent||pendingPublicLocationConsent?null:await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:['status','cancel','capabilities'].includes(intent.intent),continuation:!!activeContinuation,linkedResearch:sourceIds===undefined&&wantsLinkedResearch(message)&&/\b(?:gmail|e-?mails?|inbox)\b/i.test(message),stages:[...enteredStages]});
+ const workflowResult=exactCalendarPlan||eventChainDraft||pausedEvent||pendingPublicLocationConsent?null:await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:['status','cancel','capabilities'].includes(intent.intent),continuation:!!activeContinuation,linkedResearch:sourceIds===undefined&&wantsLinkedResearch(message)&&/\b(?:gmail|e-?mails?|inbox)\b/i.test(message),stages:[...enteredStages]});
  if(workflowResult){completed=true;return {...workflowResult,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};}
  const liveActionCapabilities=intent.intent==='prepare'||intent.intent==='capabilities'||activeContinuation?.kind==='clarification'?await actionCapabilities(owner):undefined;
  let recentActions:ActionRecord[]=[];
@@ -1569,7 +1593,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const lineageId=bookingPlan.kind==='draft'?bookingPlan.availabilityMessageId:bookingPlan.kind==='clarify'?bookingPlan.pending.availabilityMessageId:null;
   // The availability answer this booking relies on is lineage: forgetting it blocks the draft and the reply.
   // A draft completed from saved event state also depends on the turns that supplied it.
-  const contextMessageRefs=[...(lineageId&&priorTurns.some(turn=>turn.id===lineageId)?[{id:lineageId,conversationId:conversation.id}]:[]),...(eventChainDraft?eventChainRefs:[])];
+  const contextIds=[...new Set([lineageId,acceptedOverlap?.turnId,acceptedOverlap?.sourceId].filter((id):id is string=>!!id&&priorTurns.some(turn=>turn.id===id)))];
+  const contextMessageRefs=[...contextIds.map(id=>({id,conversationId:conversation.id})),...(eventChainDraft?eventChainRefs:[])];
   const plain=(summary:string):AssistantReply=>({summary,sections:[],sources:[],followUp:null});
   const saveBooking=async(reply:AssistantReply,status:'approval_required'|'needs_input'|'incomplete',detail:string,extra:Data,actionIds:string[]=[],guard?:GoogleConnectionGuard,intentStatus:'needs_input'|'drafted'='needs_input',sourceRevisions:{id:string;revision:number|string}[]=[])=>{
    reply=withoutRenderedTerminalPeriod(reply);
@@ -1674,13 +1699,16 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(guardChanged||(preflightGuard&&!bookingGuard))return await saveBooking(plain('The Google connection changed while Oron was preparing this event. Nothing has been drafted. Ask again'),'incomplete','The Google account changed between the evidence check and the calendar read, so nothing was saved.',{booking:{pending:false}},[],undefined,'needs_input',calendarSourceRevisions);
   bookingGuard=bookingGuard??preflightGuard;
   if(read.status!=='complete')return await saveBooking(plain(describeBookingUnavailable(slot,read.reason)),'incomplete','The fresh calendar re-check failed, so no draft was prepared.',{booking:pendingAgain('choice',[slot])},[],undefined,'needs_input',calendarSourceRevisions);
-  if(!evidenceAllDay&&read.busy.some(item=>item.end>slot.start&&item.start<slot.end)){
+  const approvedSlot=acceptedOverlap?.plan.slot;
+  const allowOverlap=!!approvedSlot&&approvedSlot.start===slot.start&&approvedSlot.end===slot.end&&approvedSlot.calendarId===slot.calendarId&&approvedSlot.timeZone===slot.timeZone;
+  if(!evidenceAllDay&&!allowOverlap&&read.busy.some(item=>item.end>slot.start&&item.start<slot.end)){
    const durationMinutes=Math.round((slot.end-slot.start)/60_000),defaults=KIND_DEFAULTS[slot.kind];
    const scope={label:'on '+shortDate(slotDate),startDate:slotDate,endDate:slotDate};
    const alternatives=freeSlots({durationMinutes,dayStart:defaults.dayStart,dayEnd:defaults.dayEnd,scope,timeZone:slot.timeZone},read.busy,now).slice(0,3);
    const options=alternatives.map(item=>({start:item.start,end:item.end,timeZone:slot.timeZone,calendarId:slot.calendarId,kind:slot.kind,from:'offered' as const,durationMinutes}));
    const availabilityIntent={kind:slot.kind,durationMinutes,dayStart:defaults.dayStart,dayEnd:defaults.dayEnd,scope,calendars:read.calendars,fixedStart:null,timeZone:slot.timeZone,checkedAt:now,offered:options.map(item=>({start:item.start,end:item.end}))};
-   return await saveBooking(plain(describeBookingConflict(slot,alternatives)),'needs_input','The selected interval is no longer free, so no draft was prepared.',{availability:availabilityIntent,booking:pendingAgain(options.length?'choice':'time',options)},[],bookingGuard,'needs_input',calendarSourceRevisions);
+   const blocked={...pendingAgain(options.length?'choice':'time',options),conflict:{slot,payload:plan.payload}};
+   return await saveBooking(plain(describeBookingConflict(slot,alternatives)),'needs_input','The selected interval is busy. The exact event is retained for a follow-up.',{availability:availabilityIntent,booking:blocked},[],bookingGuard,'needs_input',calendarSourceRevisions);
   }
   const newVenueQuery=evidenceRefs.length&&plan.payload.location?null:(eventChainState?.venueSearchQuery||routedVenueQuery||retainedVenueQuery||publicBookingVenueQuery(message));
   const normalized=normalizeAction(newVenueQuery?{...plan.payload,location:''}:plan.payload);
@@ -1695,7 +1723,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const sibling=await activeSibling();
   if(sibling)return await saveControlReply(sibling.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(sibling),[sibling]);
   let action:ActionRecord;
-  try{action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:accessFenced(calendarSourceRevisions),memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,...(evidenceAllDay?{}:{availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now}}),...(identity?{eventIdentity:identity}:{}),...(evidenceRefs.length?{evidenceRefs}:{})});}
+  try{action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:accessFenced(calendarSourceRevisions),memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,...(evidenceAllDay?{}:{availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now,...(allowOverlap?{allowOverlap:{calendarId:slot.calendarId,timeZone:slot.timeZone}}:{})}}),...(identity?{eventIdentity:identity}:{}),...(evidenceRefs.length?{evidenceRefs}:{})});}
   catch(error){
    if(error instanceof ActionError&&error.message===DUPLICATE_IDENTITY_MESSAGE){const raced=await activeSibling();if(raced)return await saveControlReply(raced.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(raced),[raced]);}
    // The live connection/provenance guard inside the insert rejected the save (account or context changed): say so, keep nothing.
@@ -1709,7 +1737,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const reply:AssistantReply={summary:evidenceSummary,sections:[{title:'Calendar',items:eventRows(payload?.title||plan.payload.title,slot.start,slot.end,evidenceAllDay,payload?.location||null)}],sources:sourcesOf(evidenceRefs),followUp:null};
    return await saveBooking(reply,'approval_required','An evidence-backed draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord,evidenceRefs},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
   }
-  if(action.status==='draft')return await saveBooking(plain(evidenceNote?`${describeBookingDraft(plan,calendarsLabel(read.calendars))}. ${evidenceNote}`:describeBookingDraft(plan,calendarsLabel(read.calendars))),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
+  if(action.status==='draft'){
+   const summary=allowOverlap?`I kept “${plan.payload.title}” at ${slotLabel(slot)}. Review it and tap Approve & run to add it with the overlap.`:describeBookingDraft(plan,calendarsLabel(read.calendars));
+   return await saveBooking(plain(evidenceNote?`${summary} ${evidenceNote}`:summary),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
+  }
   return await saveBooking(actionStatusReply(action),action.status==='approved'?'approval_required':'incomplete',`Saved action status: ${action.status}.`,{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
  }
  if(intent.intent==='capabilities'&&liveActionCapabilities)return await saveControlReply(liveCapabilityReply(liveActionCapabilities));
