@@ -1,3 +1,6 @@
+import {secIssuerPage} from './sec-filings';
+import {observeSecWatch,secWatchCoverage,secWatchIssuer,type StudentFilingNotice} from './student-sec-watch';
+import type {StudentGrant} from './student-workspace';
 import {claimMonitorFetch,releaseMonitorFetch,reserveMonitorRead} from './monitor-limits';
 import {observeSlcNews,readStudentSlcNews,slcCoverage,slcUrl,studentNewsLabel,type StudentNewsChange} from './student-loans-news';
 import {swishVariantUrl,type PriceTerms} from './retail-variants';
@@ -10,17 +13,18 @@ import {observeStudentTube,type TubeObservation} from './student-tube-status';
 import {exactTubeLine,tubeApiUrl} from './tube-lines';
 
 export const studentBlogHome='https://terrytao.wordpress.com/';
-export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'retail-price';
+export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'retail-price'|'sec-filings';
 type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number};
-export type StudentFeedChange=StudentNewsChange|Publication|TubeObservation;
+export type StudentFeedChange=StudentNewsChange|Publication|TubeObservation|StudentFilingNotice;
 export const studentFeedCoverage:Record<StudentFeedSource,string>={
+ 'sec-filings':secWatchCoverage,
  'slc-news':slcCoverage,
  'retail-price':priceCoverage,
  'wordpress-posts':'New public posts on Terence Tao’s mathematics blog What’s new. Each alert includes the original publication date and post link. Edits do not trigger alerts. Posts indexed late or outside the latest 20 can be missed.',
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'retail-price':'SwiSh UK price watch','wordpress-posts':'Terence Tao’s blog','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'Terence Tao’s blog','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
  if(typeof input!=='string'||input.length>200)return null;
@@ -30,6 +34,7 @@ export function studentChannelId(input:unknown):YouTubeFeedId|null {
  return youtubeFeedFromUrl(value);
 }
 export function studentFeedUrl(source:unknown,input:unknown):string|null {
+ if(source==='sec-filings'){const issuer=secWatchIssuer(input);return issuer?secIssuerPage(issuer):null;}
  if(source==='retail-price')return swishVariantUrl(input);
  if(source==='wordpress-posts')return input===undefined||input===studentBlogHome||input===studentBlogHome.slice(0,-1)?studentBlogHome:null;
  if(source==='tfl-line'){const line=exactTubeLine(input);return line?tubeApiUrl(line):null;}
@@ -38,13 +43,16 @@ export function studentFeedUrl(source:unknown,input:unknown):string|null {
  const id=studentChannelId(input);return id?youtubeChannelUrl(id):null;
 }
 export function studentFeedLabel(item:StudentFeedChange) {
+ if(item.kind==='Filed')return item.issuer+' Form '+item.form+' · Filed '+item.filedDate;
  if(item.kind==='Observed')return item.title+' · Observed '+new Date(item.observed).toISOString().slice(0,16).replace('T',' ')+' UTC';
  if(item.kind==='Published'||item.kind==='Updated')return studentNewsLabel(item);
  // Keep creator-supplied URLs and Telegram mentions out of notification text.
  const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?(item.kind==='Posted'?'WordPress post':'YouTube video'):item.title;
  return item.kind+' '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
 }
-export async function observeStudentFeed(scope:string,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];suppressPending?:boolean}>{
+export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms,secBinding?:string):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];suppressPending?:boolean}>{
+ const scope=grant.scope;
+ if(source==='sec-filings')return observeSecWatch(grant,url,raw,secBinding);
  if(source==='retail-price')return observeStudentPrice(scope,url,terms,raw,now);
  if(source==='tfl-line')return observeStudentTube(scope,url,raw,now);
  if(source==='slc-news')return observeSlcNews(raw,await readStudentSlcNews(scope,now),now);

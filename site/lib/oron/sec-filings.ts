@@ -88,7 +88,7 @@ async function submissionRows(id:SecFeedId,email:string|undefined,dateColumn:'fi
 }
 
 /** SEC's submissions acceptance clock can differ from the index. Student lookups use only the official filed date. */
-export async function readStudentFilingDates(issuer:SecIssuer,email:string,guard:DispatchGuard){
+export async function verifiedStudentFilings(issuer:SecIssuer,email:string,guard:DispatchGuard){
   const id:SecFeedId=`sec:${issuer}`;
   const rows=await submissionRows(id,email,'filingDate',undefined,guard);
   // Public EDGAR filings are disseminated on or after their assigned filing date.
@@ -98,9 +98,14 @@ export async function readStudentFilingDates(issuer:SecIssuer,email:string,guard
        new Date(date).toISOString().slice(0,10)!==date||date>today)throw new Error('The SEC returned an unverifiable filing date.');
     return {form,accession,filedDate:date,url};
   });
-  // Accession is only a deterministic tie-breaker for the five-row limit.
+  // Accession is a deterministic tie-breaker. It does not indicate intraday chronology.
   items.sort((a,b)=>b.filedDate.localeCompare(a.filedDate)||b.accession.localeCompare(a.accession));
-  return {sourceUrl:filingUrl(id),items:items.slice(0,5).map(({form,filedDate,url})=>({form,filedDate,url}))};
+  return items;
+}
+
+export async function readStudentFilingDates(issuer:SecIssuer,email:string,guard:DispatchGuard){
+  const items=await verifiedStudentFilings(issuer,email,guard);
+  return {sourceUrl:filingUrl(`sec:${issuer}`),items:items.slice(0,5).map(({form,filedDate,url})=>({form,filedDate,url}))};
 }
 
 export async function readFilings(id:SecFeedId,email:string|undefined,fetcher?:typeof fetch,now=Date.now()):Promise<FilingsSnapshot> {
