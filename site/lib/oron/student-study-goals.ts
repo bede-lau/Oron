@@ -11,11 +11,11 @@ const LIMIT=100;
 type Fields=ReturnType<typeof validateScheduledGoalFields>;
 export type ReminderTarget={id:string;version:string};
 type PrivateCommitment={person:string|null};
-type Proposal={id:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
+type Proposal={id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
 type Saved=Fields&{commitment?:PrivateCommitment;deferredFrom?:number;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'};
 export type StudentCheckinReceipt={status:'sent'|'failed'|'uncertain'|'missed';at:number;scheduledFor:number;sourcePath:GoalRunSourcePath;messageId?:number};
 export type StudentNotification={enabled:boolean;bindingVersion?:string;dueAt:number|null;readyAt:number|null;attempts:number;quietDueAt?:number|null;checkedPolicyVersion?:string|null;latest?:StudentCheckinReceipt & {attemptId:string;bindingVersion:string;goalVersion:string;replyUpdateId?:number;replyOperation?:string;coachingMessageId?:number}};
-export type StudentStudyGoal=Saved&{id:string;version:string;due:boolean;deferOccurrence?:number;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
+export type StudentStudyGoal=Saved&{hasGmailSource?:true;id:string;version:string;due:boolean;deferOccurrence?:number;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
 export type StudyGoalReview={fields:Fields;token:string;nextDueAt:number;telegram?:boolean};
 const aad=(grant:StudentGrant,purpose:string)=>grant.scope+':study-goal:'+purpose;
 
@@ -43,7 +43,9 @@ export async function studyGoalView(grant:StudentGrant,row:RecordItem,now:number
  const notification=row.telegram as StudentNotification|undefined;
  const latest=notification?.latest;
  const receipt=latest?{status:latest.status,at:latest.at,scheduledFor:latest.scheduledFor,sourcePath:latest.sourcePath,...(latest.messageId?{messageId:latest.messageId}:{})}:undefined;
- return {...stored,id:row.id,version:String(row.version),deferOccurrence:deferrableOccurrence(stored,now),due:stored.nextDueAt!==null&&stored.nextDueAt<=now,
+ const {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,deferredFrom,commitment}=stored;
+ return {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,...(deferredFrom!==undefined?{deferredFrom}:{}),
+  ...(commitment?{commitment:{person:commitment.person},...(typeof row.gmailOrigin==='string'?{hasGmailSource:true as const}:{})}:{}),id:row.id,version:String(row.version),deferOccurrence:deferrableOccurrence(stored,now),due:stored.nextDueAt!==null&&stored.nextDueAt<=now,
   ...(notification?{telegram:{enabled:notification.enabled,nextAt:notification.readyAt,latest:receipt}}:{})};
 }
 export async function studentStudyGoals(grant:StudentGrant,now=Date.now()){
@@ -64,7 +66,7 @@ function checkGoalRevision(current:StudentStudyGoal,fields:Fields,now:number){
  if(current.status!=='active')throw new HttpError(409,'Choose an active study goal or upcoming reminder to revise.');
  if(wasReminder&&(!current.nextDueAt||current.nextDueAt<=now))throw new HttpError(409,'Choose an upcoming active reminder to reschedule.');
 }
-export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),target?:ReminderTarget,commitment?:PrivateCommitment):Promise<StudyGoalReview>{
+export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),target?:ReminderTarget,commitment?:PrivateCommitment,origin?:{id:string;gmailSource:string}):Promise<StudyGoalReview>{
  requireGoalAccess(grant);
  if(typeof input.timeZone!=='string' || !input.timeZone.trim())throw new HttpError(400,'Choose a time zone for your check-in.');
  const fields=validateScheduledGoalFields(input,input.timeZone);
@@ -91,10 +93,10 @@ export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now
   if(!binding)throw new HttpError(409,'Link your private Telegram chat first or choose the workspace.');
   channelVersion=binding.version;
  }
- const proposal:Proposal={id:crypto.randomUUID(),fields,commitment,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
+ const proposal:Proposal={id:origin?.id??crypto.randomUUID(),...(origin?{gmailOrigin:origin.gmailSource}:{}),fields,commitment,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
  return {fields,nextDueAt,token:await seal(JSON.stringify(proposal),aad(grant,'review')),...(target?{telegram:!!channelVersion}:{})};
 }
-export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>){
+export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number){
  requireGoalAccess(grant);
  if(typeof token!=='string'||token.length>8000)throw new HttpError(400,'Review the goal before saving.');
  let proposal:Proposal;
@@ -129,7 +131,9 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  const version=crypto.randomUUID(),payload=await seal(JSON.stringify(saved),aad(grant,id)),guard=mutationGuard(grant);
  const fence=guard.sql+(originGuard?.sql??'')+(channelGuard?.sql??'');
  const pins=[...guard.bindings,...(originGuard?.bindings??[]),...(channelGuard?.bindings??[])];
- const data=JSON.stringify({version,payload,telegram,appliedReview:proposal.id});
+ const gmailOrigin=existing?.gmailOrigin??proposal.gmailOrigin;
+ const data=JSON.stringify({version,payload,telegram,appliedReview:proposal.id,...(gmailOrigin?{gmailOrigin}:{})});
+ if(originExpires!==undefined&&Math.max(now,Date.now())>=Math.min(originExpires,proposal.expires,revisedDue))throw new HttpError(409,'This follow-up review or due time passed. Review the details again.');
  if(recurringRevision&&proposal.target){
   // Revise the next due occurrence without replacing a concurrently completed receipt.
   await db().prepare("UPDATE records SET data=json_set(data,'$.version',?,'$.payload',?,'$.appliedReview',?,'$.telegram',CASE WHEN json_type(data,'$.telegram')='object' THEN json_set(json_extract(data,'$.telegram'),'$.enabled',json(?),'$.bindingVersion',?,'$.dueAt',?,'$.readyAt',?,'$.attempts',0,'$.quietDueAt',NULL) ELSE NULL END),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=?"+fence)
