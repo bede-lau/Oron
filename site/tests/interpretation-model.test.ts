@@ -48,7 +48,7 @@ test('a configured Railway runtime receives the exact signed Terra tool request 
   assert.equal(String(input),'https://runtime.example.com'+path);
   const headers=new Headers(init?.headers),body=String(init?.body);
   assert.equal(headers.get('authorization'),null);
-  assert.equal(init?.redirect,'error');
+  assert.equal(init?.redirect,'manual');
   const message=`${headers.get('x-oron-timestamp')}.${headers.get('x-oron-nonce')}.POST.${path}.${body}`;
   assert.equal(headers.get('x-oron-signature'),createHmac('sha256',secret).update(message).digest('hex'));
   assert.deepEqual(JSON.parse(body),{role:'action_preparation',response:{
@@ -230,4 +230,18 @@ test('shared provider transport signs API requests without exposing the Site key
  assert.match(atob(sent[2].body??''),/voice fixture/);
  await assert.rejects(fetchOpenAI('https://untrusted.example/v1/responses'),/canonical OpenAI endpoint/);
  assert.equal(sent.length,3);
+});
+
+test('signed runtime calls reject redirects without forwarding the payload', async (t) => {
+ const {sendAgentRuntime}=await import('../lib/oron/agent-runtime-client.ts');
+ const original=globalThis.fetch;
+ t.after(()=>{globalThis.fetch=original;});
+ let calls=0;
+ globalThis.fetch=(async (_input:RequestInfo|URL, init?:RequestInit)=>{
+  calls++;
+  assert.equal(init?.redirect,'manual');
+  return new Response('redirect body',{status:307,headers:{Location:'https://unrelated.example/'}});
+ }) as typeof fetch;
+ await assert.rejects(sendAgentRuntime({endpoint:new URL('https://runtime.example.com'),secret:'runtime-fixture-signing-secret-32-bytes'},'/v1/openai','{}',AbortSignal.timeout(1000)),/unexpected redirect/);
+ assert.equal(calls,1);
 });

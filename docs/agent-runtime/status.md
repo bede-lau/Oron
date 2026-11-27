@@ -70,3 +70,9 @@ The Railway reader now owns a Chromium process lease. It starts close immediatel
 Added runtime regressions for provider method/query/header and stream preservation, multipart bytes, rejected upstream operations, and immediate single-flight browser cleanup on abort or navigation failure. Running package and Site qualification now.
 
 Candidate Site TypeScript and all 3,131 backend checks passed, with 16 skipped. Added a Site-side contract test for HMAC, absence of credentials, stream headers, and multipart upload. Eight Railway checks and a local real Chromium process-exit smoke passed. The updated build still needs Railway and production Site verification.
+
+Site v265 deployed with the signed client and live environment, then the first owner chat and Telegram probes failed before Railway received the requests. Cloudflare Workers rejects the Fetch API redirect mode used by the signed client at request construction. Restored the direct provider configuration while preparing the fix. The client now uses Workers-supported manual redirects and explicitly refuses 3xx without following them. Source checks and live reactivation are pending. Railway itself remained healthy and logged Chromium exit on success, navigation failure and a cancelled HTTP request.
+
+Added a regression requiring manual redirects, rejection of a 307 and a single outbound call. Next verify the real Cloudflare runtime against Railway, then publish the repaired Site.
+
+Real workerd confirmed the rejected redirect mode and returned HTTP 200 from Railway with the repaired signer and exact GitHub API evidence. The direct-path recovery deployment succeeded at environment revision 15. Seventeen focused Site tests passed. The corrected source is being built, type-checked and tested before reactivation.

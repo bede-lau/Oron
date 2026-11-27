@@ -25,10 +25,15 @@ export async function sendAgentRuntime(config: Config, path: '/v1/interpretation
  signal.throwIfAborted();
  const signature = await crypto.subtle.sign('HMAC',key,encoder.encode(`${timestamp}.${nonce}.POST.${path}.${body}`));
  const hex = Array.from(new Uint8Array(signature), byte=>byte.toString(16).padStart(2,'0')).join('');
- return fetch(new URL(path,config.endpoint),{
-  method:'POST',redirect:'error',body,signal,
+ const response = await fetch(new URL(path,config.endpoint),{
+  method:'POST',redirect:'manual',body,signal,
   headers:{'Content-Type':'application/json','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,'x-oron-signature':hex},
  });
+ if (response.status >= 300 && response.status < 400) {
+  await response.body?.cancel();
+  throw new Error('The Railway runtime returned an unexpected redirect');
+ }
+ return response;
 }
 
 export function registeredAgentWebsite(env: RuntimeEnv, url: string) {
