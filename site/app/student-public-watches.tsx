@@ -114,7 +114,8 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
    {row.source==='tfl-line'&&<p>Powered by TfL Open Data · line-wide status</p>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. {row.end&&row.pending.releaseAt>=row.end.at?'The current delivery window opens after this watch ends.':'Next delivery check '+new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})+' ('+row.pending.zone+').'}</p>}
-   {row.alertAt&&row.alertZone&&<p>Delivery attempt {new Date(row.alertAt).toLocaleString(undefined,{timeZone:row.alertZone})} ({row.alertZone})</p>}
+   {row.alertAt&&row.alertZone&&<p>Delivery attempt {new Date(row.alertAt).toLocaleString(undefined,{timeZone:row.alertZone})} ({row.alertZone}){row.deliveryReceipt&&row.deliveryReceipt.outcome!==row.alert?' · '+row.deliveryReceipt.outcome:''}</p>}
+   {!!row.previousReceipts?.length&&<details><summary>Earlier delivery receipts</summary><ul>{row.previousReceipts.map((r,i)=><li key={i}>{watchTime(r.at)} · {r.outcome}</li>)}</ul></details>}
    {['active','paused','snoozed'].includes(row.status)&&<ScheduleEditor key={row.version} row={row} onSaved={updated=>{
     setRows(current=>current.map(item=>item.id===updated.id?updated:item));setNotice({id:updated.id,message:'Watch schedule updated.',origin:document.activeElement});
    }}/>}

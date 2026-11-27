@@ -765,3 +765,75 @@ test('a pending provider receipt cannot be displaced by a schedule edit; resolve
  const saved=(await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:draft.data.token})).data;
  assert.equal(saved.alert,'Uncertain');assert.equal(saved.pending,null);await f.tick();assert.equal(f.sends.length,1);
 });
+
+for(const finalStatus of ['paused','stopped'])test('a signed accepted delivery settles its exact receipt after the student has '+finalStatus+' the watch',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();
+ f.advance();f.page('A qualifying change');const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.respond(async()=>{entered.resolve();await release.promise;return Response.json({ok:true,result:{message_id:961,chat:{id:101,type:'private'}}});});
+ const worker=f.signed();await entered.promise;
+ const [sending]=await f.list(a);const paused=(await f.api<StudentWatchView>(a,{operation:'pause',id:sending.id,version:sending.version})).data;
+ const review=(await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:paused.id,version:paused.version,hours:24})).data;
+ const revised=(await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:review.token})).data;
+ if(finalStatus==='stopped')await f.api(a,{operation:'stop',id:revised.id,version:revised.version});
+ release.resolve();await worker;await f.signed();const [after]=await f.list(a);
+ assert.equal(after.status,finalStatus);assert.equal(after.hours,24);assert.equal(after.pending,null);assert.equal(after.nextAt,null);
+ assert.equal(after.alert,'Sent · Telegram message 961');assert.equal(after.deliveryReceipt?.outcome,after.alert);assert.equal(f.sends.length,1);
+});
+
+test('a still leased quiet-hours release excludes the watch from its next ordinary poll',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await quiet(f,'10:00','12:00');f.advance(1000);
+ await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();f.advance();f.page('Quiet change');await f.tick();
+ f.advance(3600000-1000);const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.respond(async()=>{entered.resolve();await release.promise;return Response.json({ok:true,result:{message_id:962,chat:{id:101,type:'private'}}});});
+ const worker=f.tick();await entered.promise;const reads=f.reads.length;f.advance(1000);
+ assert.equal((await f.tick()).checked,0);assert.equal(f.reads.length,reads);const [held]=await f.list(a);
+ assert.equal((await f.api(a,{operation:'reviewSchedule',id:held.id,version:held.version,hours:24})).status,409);
+ release.resolve();await worker;await f.tick();const [settled]=await f.list(a);
+ assert.equal(settled.deliveryReceipt?.outcome,'Sent · Telegram message 962');assert.equal(f.sends.length,1);
+});
+
+test('two orphaned in-flight leases allow an unrelated due student through the worker limit and then expire without replay',async t=>{
+ const f=await setup(t);f.allow([a,b]);let firstId='';
+ for(const path of [url,'https://www.gov.uk/other-guidance']){
+  const w=(await f.save(a,(await f.review(a,path)).data.token)).data;if(!firstId)firstId=w.id;
+  const transport={id:crypto.randomUUID(),at:Date.now(),zone:'UTC',status:'pending'};
+  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.transport',json(?),'$.alert','Uncertain','$.alertAt',?,'$.nextAt',?) WHERE id=?")
+   .run(JSON.stringify(transport),Date.now(),Date.now()-1000,w.id);
+ }
+ await f.save(b,(await f.review(b)).data.token);await f.tick();assert.equal((await f.list(b))[0].outcome,'Baseline saved');
+ const row=(await f.list(a)).find(w=>w.id===firstId)!;
+ const revise={operation:'reviewSchedule',id:row.id,version:row.version,hours:6};
+ assert.equal((await f.api(a,revise)).status,409);f.advance(5*60_000);
+ const draft=await f.api<WatchScheduleReview>(a,revise);assert.equal(draft.status,200);
+ const confirmed=(await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:draft.data.token})).data;
+ assert.equal(confirmed.deliveryReceipt?.outcome,'Uncertain');assert.equal(confirmed.pending,null);await f.tick();assert.equal(f.sends.length,0);
+});
+
+test('a displaced late provider response is retained under its historical attempt and leaves the newer receipt intact',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();
+ f.advance();f.page('First change');const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.respond(async()=>{entered.resolve();await release.promise;return Response.json({ok:true,result:{message_id:971,chat:{id:101,type:'private'}}});});
+ const first=f.tick();await entered.promise;f.advance();f.page('Second change');
+ f.respond(()=>Response.json({ok:true,result:{message_id:972,chat:{id:101,type:'private'}}}));await f.tick();
+ const [newer]=await f.list(a);
+ const historical=Array.from({length:8},(_,i)=>({id:'historical-'+i,status:'uncertain',at:Date.now()-24*3600000+i,zone:'UTC'}));
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.priorReceipts',json(?)) WHERE id=?").run(JSON.stringify(historical),newer.id);
+ release.resolve();await first;await f.tick();const [current]=await f.list(a);
+ assert.equal(current.deliveryReceipt?.outcome,'Sent · Telegram message 972');assert.equal(f.sends.length,2);
+ const history=JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(current.id)!.data)).priorReceipts;
+ assert.equal(history.length,8);assert.equal(history[0].id,'historical-1');assert.equal(history[7].status,'sent');assert.equal(history[7].messageId,971);
+ assert.equal(current.previousReceipts?.[0].outcome,'Sent · Telegram message 971');
+ assert.deepEqual(Object.keys(history[7]).sort(),['at','id','messageId','status','zone']);
+});
+
+test('a failed watch status write after provider acknowledgement preserves truthful delivery evidence',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await f.save(a,(await f.review(a,url,true)).data.token);await f.tick();
+ f.advance();f.page('Changed publication');
+ f.respond(()=>{
+  f.onNext("UPDATE records SET data=json_set(?,'$.transport'",()=>{throw Error('synthetic optional state write failure');});
+  return Response.json({ok:true,result:{message_id:973,chat:{id:101,type:'private'}}});
+ });
+ await assert.rejects(f.tick(),/synthetic optional state write failure/);
+ const [row]=await f.list(a);assert.equal(row.alert,'Sent · Telegram message 973');assert.equal(row.deliveryReceipt?.outcome,row.alert);
+ await f.tick();assert.equal(f.sends.length,1);
+});
