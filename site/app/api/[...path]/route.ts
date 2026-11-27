@@ -501,7 +501,15 @@ async function handle(request:Request){
   }
   if(path[0]==='journal')return await journalRoute(request,owner,path.slice(1));
   if(path[0]==='browser')return json(await browserApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin).ownerRequest(owner,request,path[1]||''));
-  if(path[0]==='computer')return json(await computerApi(runtime()).ownerRequest(owner,request,path[1]||''));
+  if(path[0]==='computer'){
+   // Leads from the cloud computer become offers only through ordinary Shopping link verification.
+   const shop=shoppingApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin).store;
+   return json(await computerApi(runtime(),{verifyLeads:async(person,input)=>{
+    const session=await shop.start(person,{message:`${input.query} from ${input.site}`,assume:true}),results:{url:string;ok:boolean;note:string}[]=[];
+    for(const url of input.urls){try{await shop.addLink(person,{id:session.id,url});results.push({url,ok:true,note:'Sent to Shopping to read the product page'});}catch(error){results.push({url,ok:false,note:error instanceof ShoppingError?error.message:'Shopping could not read this page'});}}
+    return {sessionId:session.id,results};
+   }}).ownerRequest(owner,request,path[1]||''));
+  }
   if(path[0]==='shopping')return json(await shoppingApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin).ownerRequest(owner,request,path[1]||''));
   if(path[0]==='compositions'){
    if(path[1]==='vault'&&path[2]){

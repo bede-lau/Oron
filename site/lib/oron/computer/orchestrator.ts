@@ -36,7 +36,11 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     if (supplied !== undefined && (typeof supplied !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(supplied))) throw new ComputerError(400, 'The request key must be 8 to 80 letters, digits, dashes or underscores.', 'invalid_input');
     const key = typeof supplied === 'string' ? supplied : newId();
     const existing = await store.findJobByKey(owner, key);
-    if (existing) return { job: existing, created: false };
+    if (existing) {
+      // A key names one task. Reusing it for a different task is refused instead of silently returning the old job.
+      if (JSON.stringify(existing.input) !== JSON.stringify(input)) throw new ComputerError(409, 'That request key was already used for a different task.', 'key_conflict');
+      return { job: existing, created: false };
+    }
     registry.get(deps.provider);
     if ((await store.activeJobs(owner)).length >= limits.maxConcurrentPerOwner) throw new ComputerError(429, 'A cloud computer task is already running for you. Wait for it or cancel it.', 'busy');
     if ((await store.activeJobs()).length >= limits.maxConcurrent) throw new ComputerError(429, 'The cloud computer is busy. Try again shortly.', 'busy');

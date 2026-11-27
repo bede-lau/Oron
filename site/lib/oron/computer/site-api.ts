@@ -13,11 +13,20 @@ export function computerConfig(env: ComputerEnv): ComputerConfig | null {
   if ((url.protocol !== 'https:' && !loopback) || url.username || url.password) return null;
   return { url: url.origin, secret: env.COMPUTER_EXECUTOR_SECRET as string };
 }
-/** Words that explicitly ask for the cloud computer. Ordinary chat and shopping never match. */
-export const asksForCloudComputer = (message: string) => /\b(?:use|using|with|on|via|through)\s+(?:the|a|your|oron'?s)\s+cloud (?:computer|browser)\b/i.test(message);
-export const stripCloudComputerPhrase = (message: string) => message.replace(/[,;:]?\s*\b(?:use|using|with|on|via|through)\s+(?:the|a|your|oron'?s)\s+cloud (?:computer|browser)\b\s*(?:to|and|for|,|:)?\s*/i, ' ').replace(/\s+/g, ' ').trim();
+// An explicit request for the executor: a verb or preposition, then a cloud or sandbox machine. "What is a cloud VM?",
+// "my computer" or "cloud storage" never match, and the chat hook additionally needs a buying request that names a store.
+const MACHINE = String.raw`(?:(?:cloud|remote|sandbox(?:ed)?|disposable|virtual)\s+(?:computer|browser|desktop|machine|vm|sandbox)|cloud\s+virtual\s+machine|sandbox\s+vm|vm|sandbox)`;
+const PHRASE = new RegExp(String.raw`[,;:]?\s*\b(?:use|using|with|on|in|via|through|spin\s+up|start|launch|open|run)\s+(?:up\s+)?(?:the|a|an|your|oron'?s)\s+${MACHINE}\b\s*(?:to|and|for|,|:)?\s*`, 'i');
+export const asksForCloudComputer = (message: string) => !/^\s*(?:what|why|how|when|who|is|are|does|do|can|could|should|explain|define)\b/i.test(message) && PHRASE.test(message);
+export const stripCloudComputerPhrase = (message: string) => message.replace(PHRASE, ' ').replace(/\s+/g, ' ').trim();
+/** The chat hook's fixed instruction, and its inverse for sending leads to Shopping. */
+const SUFFIX = '. Scroll the results, open the best matching products and note each exact title and displayed price';
+export const discoveryInstruction = (query: string) => `${query.replace(/\s+/g, ' ').trim().slice(0, 300)}${SUFFIX}`;
+export const discoveryQuery = (instruction: string) => instruction.endsWith(SUFFIX) ? instruction.slice(0, -SUFFIX.length) : instruction.slice(0, 300);
 
-export type ComputerDeps = { fetcher?: typeof fetch; now?: () => number; timeoutMs?: number };
+/** How verified leads enter ordinary Shopping. Supplied by the composition root so this module does not know Shopping. */
+export type LeadVerifier = (owner: string, input: { query: string; site: string; urls: string[] }) => Promise<{ sessionId: string; results: { url: string; ok: boolean; note: string }[] }>;
+export type ComputerDeps = { fetcher?: typeof fetch; now?: () => number; timeoutMs?: number; verifyLeads?: LeadVerifier };
 export function computerApi(env: ComputerEnv, deps: ComputerDeps = {}) {
   const config = computerConfig(env), fetcher = deps.fetcher ?? fetch, now = deps.now ?? Date.now;
   async function call(method: 'GET' | 'POST', path: string, owner: string, data?: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -52,9 +61,19 @@ export function computerApi(env: ComputerEnv, deps: ComputerDeps = {}) {
     // Only these fields cross to the service; the service validates them again.
     if (action === 'start') return { job: await start(owner, { instruction: String(input.instruction ?? ''), startUrl: String(input.startUrl ?? ''), kind: input.kind === 'shopping_discovery' ? 'shopping_discovery' : 'general', ...(typeof input.key === 'string' ? { key: input.key } : {}) }) };
     if (action === 'cancel') return call('POST', '/cancel', owner, { id: String(input.id ?? '') });
+    if (action === 'verify') {
+      // Leads are claims until Shopping reads the product page itself. Only leads the cloud computer actually opened,
+      // on the task's own site, are sent; Shopping then applies its ordinary evidence rules.
+      const job = await get(owner, String(input.id ?? '')), leads = handoffLeads(job).slice(0, MAX_VERIFY);
+      if (job.kind !== 'shopping_discovery' || !['done', 'blocked'].includes(job.status)) throw new ComputerError(409, 'Only a finished shopping search has product pages to check.', 'not_ready');
+      if (!leads.length) throw new ComputerError(409, 'The cloud computer did not open any product page that can be checked.', 'no_leads');
+      if (!deps.verifyLeads) throw new ComputerError(503, 'Shopping is not available here.', 'unavailable');
+      return deps.verifyLeads(owner, { query: discoveryQuery(job.instruction), site: job.site, urls: leads.map(lead => lead.url) });
+    }
     throw new ComputerError(404, 'Cloud computer operation not found.', 'not_found');
   }
   return { enabled: !!config, ownerRequest, start, get };
 }
+export const MAX_VERIFY = 4;
 /** Leads a person may be handed: on the task's site and actually opened by the cloud computer. Still unverified until Shopping reads the page. */
 export const handoffLeads = (job: JobView) => (job.result?.leads ?? []).filter(lead => lead.allowed && lead.observed);

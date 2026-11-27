@@ -7,7 +7,7 @@ import { createOrchestrator } from '../lib/oron/computer/orchestrator.ts';
 import { createProviderRegistry } from '../lib/oron/computer/registry.ts';
 import { createResponsesClient } from '../lib/oron/computer/responses-loop.ts';
 import { createService } from '../lib/oron/computer/service.ts';
-import { asksForCloudComputer, computerApi, computerConfig, handoffLeads, stripCloudComputerPhrase } from '../lib/oron/computer/site-api.ts';
+import { asksForCloudComputer, computerApi, computerConfig, discoveryInstruction, discoveryQuery, handoffLeads, stripCloudComputerPhrase } from '../lib/oron/computer/site-api.ts';
 import { ownerRef, sign } from '../lib/oron/computer/wire.ts';
 import { e2bProvider, type Desktop, type DesktopSdk } from '../../computer-executor/e2b-provider.ts';
 import { gateRules } from '../../computer-executor/vm-files.ts';
@@ -17,10 +17,10 @@ import { ORIGIN, PRODUCTS, START, happyScript, scriptedOpenAI } from './computer
 const SECRET = 'test-secret-test-secret-test-secret-0001';
 const ENV = { COMPUTER_EXECUTOR: 'on', COMPUTER_EXECUTOR_URL: 'https://executor.internal', COMPUTER_EXECUTOR_SECRET: SECRET };
 function stack(steps = happyScript()) {
-  const openai = scriptedOpenAI(steps), fixture = fixtureProvider({ products: PRODUCTS }), work: Promise<unknown>[] = [], seen: Request[] = [];
+  const openai = scriptedOpenAI(steps), fixture = fixtureProvider({ products: PRODUCTS }), work: Promise<unknown>[] = [], seen: { text(): Promise<string> }[] = [];
   const orchestrator = createOrchestrator({ store: memoryJobStore(), registry: createProviderRegistry([fixture]), provider: 'fixture', policy: { limits: DEFAULT_LIMITS, hosts: ['shop.example'] }, client: createResponsesClient({ apiKey: 'model-key', model: 'm', fetcher: openai.fetcher as typeof fetch, timeoutMs: 1000, requestBytes: 3_500_000, responseBytes: 400_000 }) });
   const service = createService({ orchestrator, secret: SECRET, background: job => { work.push(job); } });
-  const fetcher = (async (url: string, init: RequestInit) => { const request = new Request(url, init); seen.push(request.clone()); return service(request); }) as typeof fetch;
+  const fetcher = (async (url: string, init: RequestInit) => { const request = new Request(url, init); seen.push(request.clone() as never); return service(request as never); }) as typeof fetch;
   const api = computerApi(ENV, { fetcher });
   const post = (action: string, body: unknown, owner = 'owner-1') => api.ownerRequest(owner, new Request(`https://oron.test/api/computer/${action}`, { method: 'POST', body: JSON.stringify(body) }), action);
   const read = (action: string, owner = 'owner-1') => api.ownerRequest(owner, new Request(`https://oron.test/api/computer/${action}`), action.split('?')[0]);
@@ -38,7 +38,7 @@ test('owner entry point: start, poll to done, cleanup visible, nothing private i
   const view = JSON.stringify(job);
   for (const hidden of ['owner-1', 'own_', 'fx_1', 'start-key-0001', SECRET]) assert.ok(!view.includes(hidden), hidden);
   // The same key returns the same job and creates nothing new.
-  const again = await s.post('start', { instruction: 'Find a cotton bath towel', startUrl: START, key: 'start-key-0001' }) as { job: { id: string } };
+  const again = await s.post('start', { instruction: 'Find a cotton bath towel', startUrl: START, kind: 'shopping_discovery', key: 'start-key-0001' }) as { job: { id: string } };
   assert.equal(again.job.id, started.job.id); assert.equal(s.fixture.created.length, 1);
   // The owner id never crosses to the service, and the forwarded body holds only the allowed fields.
   const sent = await s.seen[0].text();
@@ -80,6 +80,49 @@ test('feature gate: off unless on, with a safe service address and a real secret
   // A failing or hostile service never leaks its body to the owner.
   const api = computerApi(ENV, { fetcher: (async () => new Response('stack trace with sk-secret', { status: 500 })) as typeof fetch });
   await assert.rejects(api.start('o', { instruction: 'x', startUrl: START, kind: 'general' }), (error: Error) => !error.message.includes('sk-secret'));
+});
+
+test('explicit phrases only: natural VM and sandbox wording, never ordinary chat', () => {
+  for (const text of ['Use a cloud VM to find cheap cotton bath towels on Amazon', 'find cotton towels on Amazon in a sandbox', 'Spin up a sandbox VM and look for cotton bath towels on Temu', 'buy a kettle from Amazon using a remote browser', 'Launch a virtual machine to shop for towels on Amazon', 'shop for towels on Amazon with a disposable desktop'])
+    assert.ok(asksForCloudComputer(text), text);
+  for (const text of ['What is a cloud VM?', 'How do I use a sandbox in Python?', 'Buy a sandbox for the kids from Amazon', 'Compare cloud storage plans', 'Should I use a VM for this course?', 'Buy cheap towels from Amazon', 'My computer is slow', 'Book a meeting about the cloud migration', 'Find a vm tutorial'])
+    assert.ok(!asksForCloudComputer(text), text);
+  assert.equal(stripCloudComputerPhrase('find cotton towels on Amazon in a sandbox'), 'find cotton towels on Amazon');
+  assert.equal(discoveryQuery(discoveryInstruction('cotton bath towel')), 'cotton bath towel');
+});
+
+test('verify: only opened, on-site leads of a finished shopping search go to Shopping', async () => {
+  const sent: { query: string; site: string; urls: string[] }[] = [];
+  const s = stack();
+  const api = computerApi(ENV, { fetcher: ((url: string, init: RequestInit) => s.service(new Request(url, init) as never)) as typeof fetch, verifyLeads: async (_owner, input) => { sent.push(input); return { sessionId: 'shop_1', results: input.urls.map(url => ({ url, ok: true, note: '' })) }; } });
+  const call = (action: string, body: unknown, owner = 'owner-1') => api.ownerRequest(owner, new Request(`https://oron.test/api/computer/${action}`, { method: 'POST', body: JSON.stringify(body) }), action);
+  const { job } = await call('start', { instruction: discoveryInstruction('cotton bath towel'), startUrl: START, kind: 'shopping_discovery' }) as { job: { id: string } };
+  await Promise.all(s.work);
+  await assert.rejects(call('verify', { id: job.id }, 'owner-2'), /not found/);
+  assert.deepEqual(await call('verify', { id: job.id }), { sessionId: 'shop_1', results: [{ url: `${ORIGIN}${PRODUCTS[0].path}`, ok: true, note: '' }] });
+  assert.deepEqual(sent, [{ query: 'cotton bath towel', site: 'shop.example', urls: [`${ORIGIN}${PRODUCTS[0].path}`] }]);
+});
+
+test('store is bounded and a request key names one task', async () => {
+  let clock = 1_000;
+  const store = memoryJobStore({ maxJobs: 3, retentionMs: 1_000, now: () => clock });
+  const job = (id: string, status: 'done' | 'running', at: number) => ({ id, owner: 'o', key: id, provider: 'fixture', input: { instruction: 'x', startUrl: START, allowedHosts: ['shop.example'], kind: 'general' as const }, status, createdAt: at, startedAt: at, finishedAt: status === 'done' ? at : null, cancelRequested: false, result: null, error: null, usage: { outerTurns: 0, computerTurns: 0, actions: 0, screenshotBytes: 0, toolErrors: 0 }, leaseId: null });
+  await store.putJob(job('a', 'done', 1)); await store.putJob(job('b', 'running', 2)); await store.putJob(job('c', 'done', 3));
+  await store.putJob(job('d', 'done', 4));
+  assert.equal(await store.getJob('a'), null, 'the oldest finished job is evicted first'); assert.ok(await store.getJob('b'));
+  // A finished job whose sandbox is not confirmed gone is never forgotten.
+  await store.putJob({ ...job('c', 'done', 3), leaseId: 'lease_c' });
+  await store.insertLease({ id: 'lease_c', jobId: 'c', owner: 'o', provider: 'fixture', externalId: 'fx_9', status: 'cleanup_failed', control: 'model', createdAt: 0, expiresAt: 0, releasedAt: null, cleanupError: 'x', cleanupAttempts: 1 });
+  await store.putJob(job('e', 'running', 5));
+  assert.ok(await store.getJob('c')); assert.equal(await store.getJob('d'), null);
+  await assert.rejects(store.putJob(job('f', 'running', 6)), /too many tasks/);
+  clock = 10_000; await store.putJob({ ...job('b', 'done', 2) }); await store.putJob({ ...job('e', 'done', 5) });
+  await store.putJob(job('g', 'running', 7));
+  assert.equal(await store.getJob('b'), null, 'finished jobs past retention are dropped');
+  const s = stack();
+  const first = await s.post('start', { instruction: 'towels', startUrl: START, key: 'same-key-0001' }) as { job: { id: string } };
+  await assert.rejects(s.post('start', { instruction: 'kettles', startUrl: START, key: 'same-key-0001' }), /different task/);
+  assert.equal(((await s.post('start', { instruction: 'towels', startUrl: START, key: 'same-key-0001' })) as { job: { id: string } }).job.id, first.job.id);
 });
 
 /* E2B adapter against an SDK stand-in. This proves the adapter's calls and failure handling, not a real E2B sandbox. */
