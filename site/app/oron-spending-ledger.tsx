@@ -3,6 +3,7 @@
 import {useId,useState} from 'react';
 import type {LedgerCurrency,LedgerEntry,LedgerReview,SpendingLedger} from '@/lib/oron/spending-ledger';
 import {request} from './oron-shared';
+import StudentBillReminders from './student-bill-reminders';
 import {ledgerCurrencyTotals,ledgerExpenseCategories,parseLedgerMinor,type CurrencyTotals} from '@/lib/oron/spending-ledger-summary';
 
 type Form={date:string;amount:string;currency:LedgerCurrency;kind:'expense'|'income';basis:'recorded'|'estimated';category:string};
@@ -45,7 +46,7 @@ function MonthlyExpenseLimit({ledger,totals}:{ledger:SpendingLedger;totals:Curre
   </section>;
 }
 
-export default function SpendingLedgerPanel({endpoint='/api/spending-ledger'}:{endpoint?:'/api/spending-ledger'|'/api/student-workspace/spending-ledger'}={}){
+export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',telegram=false}:{telegram?:boolean;endpoint?:'/api/spending-ledger'|'/api/student-workspace/spending-ledger'}={}){
   const id=useId();
   const [ledger,setLedger]=useState<SpendingLedger|null>(null),[form,setForm]=useState<Form>(newForm);
   const [month,setMonth]=useState('');
@@ -111,6 +112,7 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger'}:{e
         <button type="submit" disabled={busy}>{editing?'Review correction':'Review entry'}</button>
         {editing && <button type="button" disabled={busy} onClick={reset}>Cancel edit</button>}
       </form>}
+      {endpoint==='/api/student-workspace/spending-ledger'&&<StudentBillReminders ledger={ledger} telegram={telegram}/>}
       <section aria-label="Ledger entries"><h4>Entries</h4>{entries.length===0?<p>{month?"No entries for this month.":"No entries yet."}</p>:<ul>{entries.map(e=><li key={e.id}>
         {e.date} · {amount(e.amountMinor,e.currency,ledger)} · {e.basis} {e.kind}{e.category&&' · '+e.category}
         <button type="button" disabled={busy||!!review} onClick={()=>choose(e)}>Edit</button>

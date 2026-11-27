@@ -6,6 +6,15 @@ import type {Data} from '../lib/oron/store.ts';
 
 const a='student-a',b='student-b',owner='private-owner',path='/api/group-coordination';
 const noon=Date.parse('2027-01-11T12:00:00Z'),hour=3600_000;
+async function signedWake(){
+ const secret='fixture-only-signed-group-service-secret';
+ Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true'});
+ const {POST}=await import('../app/api/[...path]/route.ts');
+ const {signSchedulerRequest}=await import('../lib/oron/scheduler-ingress.ts');
+ const timestamp=String(noon/1000),nonce=crypto.randomUUID().replaceAll('-',''),signature=await signSchedulerRequest(secret,timestamp,nonce);
+ const req=()=>new Request('https://fixture.example/api/scheduler/tick',{method:'POST',headers:{'content-type':'application/json','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,authorization:'Oron-HMAC '+signature},body:'{}'});
+ return ()=>POST(req());
+}
 async function fixture(){
  const f=await studentTelegramFixture();
  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:JSON.stringify([a,b])});
@@ -38,13 +47,7 @@ test('independent students opt in, receive only their own generic alerts via sig
  await f.enable(b);const plan=(await f.propose()).plan;
  assert.equal(f.receipts().length,1);assert.equal((await f.get(b)).notices[0].delivery,'queued');
  assert.ok(!JSON.stringify((await f.get(a)).members).includes('telegram'));
- const secret='fixture-only-signed-group-service-secret';
- Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true'});
- const {POST}=await import('../app/api/[...path]/route.ts');
- const {signSchedulerRequest}=await import('../lib/oron/scheduler-ingress.ts');
- const timestamp=String(noon/1000),nonce=crypto.randomUUID().replaceAll('-',''),signature=await signSchedulerRequest(secret,timestamp,nonce);
- const req=()=>new Request('https://fixture.example/api/scheduler/tick',{method:'POST',headers:{'content-type':'application/json','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,authorization:'Oron-HMAC '+signature},body:'{}'});
- assert.equal((await POST(req())).status,200);assert.equal((await POST(req())).status,401);
+ const wake=await signedWake();assert.equal((await wake()).status,200);assert.equal((await wake()).status,401);
  assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
  assert.equal((await f.get(b)).notices[0].delivery,'sent');assert.ok(f.receipts()[0].messageId);
  await f.post(b,{operation:'accept-plan',planId:plan.id});assert.equal(f.receipts().length,1);
@@ -52,6 +55,82 @@ test('independent students opt in, receive only their own generic alerts via sig
  await Promise.all([f.tick(),f.tick()]);await f.tick();assert.deepEqual(f.sends.map(s=>s.chatId),['202','101']);
  assert.ok(f.sends.every(s=>s.text===f.groupNoticeMessage));
 });
+test('signed upgrade wake keeps a legacy proposal alert but cancels unverifiable agreement and withdrawal; a fresh response delivers once',async t=>{
+ t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);
+ await f.enable(b);const plan=(await f.propose()).plan;
+ await f.enable(a);await f.post(a,{operation:'accept-plan',planId:plan.id});await f.post(b,{operation:'accept-plan',planId:plan.id});
+ await f.post(a,{operation:'withdraw-plan-vote',planId:plan.id});
+ f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.plan.latestResponseNotice','$.plan.unavailableBy') WHERE id=?").run(f.group.id);
+ const before=await f.get(b);assert.equal(before.plan.myResponse,'accepted');assert.equal(before.plan.agreed,false);
+ assert.equal(before.notices.find((n:Data)=>n.kind==='vote-withdrawn').delivery,'queued');
+ assert.equal((await f.get(a)).notices.find((n:Data)=>n.kind==='agreed').delivery,'queued');
+ async function tick(){const wake=await signedWake();assert.equal((await wake()).status,200);}
+ await tick();
+ assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
+ assert.deepEqual(f.receipts().map(r=>r.status).sort(),['cancelled','cancelled','cancelled','sent']);
+ const current=await f.post(a,{operation:'unavailable-plan',planId:plan.id});
+ assert.equal(current.plan.unavailableCount,1);await tick();await tick();
+ assert.deepEqual(f.sends.map(s=>s.chatId),['202','202']);
+ assert.equal((await f.get(b)).notices.find((n:Data)=>n.kind==='response-changed').delivery,'sent');
+});
+test('legacy accepted votes survive; an unavailable answer supersedes a queued agreement and shares only a generic private prompt',async t=>{
+ t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);
+ const id=(await f.propose()).plan.id,accept={operation:'accept-plan',planId:id},decline={operation:'unavailable-plan',planId:id};
+ await f.post(a,accept);
+ f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.plan.unavailableBy','$.plan.latestResponseNotice') WHERE id=?").run(f.group.id);
+ assert.equal((await f.get(a)).plan.myResponse,'accepted');assert.equal((await f.get(b)).plan.myResponse,'unanswered');
+ await f.enable(a);await f.enable(b);await f.post(b,accept);
+ const stale=(await f.get(a)).revision;await f.post(a,decline);await f.post(a,decline);
+ await f.post(b,{operation:'export-plan',planId:id,revision:stale},409);await f.tick();await f.tick();
+ assert.deepEqual(f.sends.map(s=>[s.chatId,s.text]),[['202',f.groupNoticeMessage]]);
+ assert.deepEqual(f.receipts().map(r=>r.status).sort(),['cancelled','sent']);
+ assert.equal((await f.get(b)).notices[0].kind,'response-changed');
+ assert.equal((await f.get(b)).plan.unavailableCount,1);assert.equal((await f.get(b)).plan.myResponse,'accepted');
+ const left=await f.post(b,{operation:'leave'});assert.equal(left.access,'left');assert.equal((await f.get(a)).plan,null);
+ assert.equal((await f.request(b,path+'/'+f.group.id)).status,404);
+});
+
+test('the default-off group preview gates both response controls and an already queued alert',async t=>{
+ t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);
+ const proposal=await f.propose();await f.enable(b);await f.post(a,{operation:'unavailable-plan',planId:proposal.plan.id});
+ Object.assign(env,{GROUP_COORDINATION_PREVIEW:undefined});
+ const url=path+'/'+f.group.id;
+ assert.equal((await f.request(b,url)).status,404);
+ assert.equal((await f.request(b,url,'POST',{operation:'accept-plan',planId:proposal.plan.id,revision:proposal.revision})).status,404);
+ assert.deepEqual(await f.tick(),{checked:0});assert.equal(f.sends.length,0);
+});
+
+test('a response racing a reschedule belongs only to the exact previously reviewed revision',async t=>{
+ t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);
+ const proposal=await f.propose(),plan=proposal.plan,url=path+'/'+f.group.id;
+ const reschedule={operation:'reschedule-plan',planId:plan.id,start:plan.start+60000,end:plan.end};
+ const [decline,moved]=await Promise.all([
+  f.request(b,url,'POST',{operation:'unavailable-plan',planId:plan.id,revision:proposal.revision}),
+  f.request(a,url,'POST',{...reschedule,revision:proposal.revision}),
+ ]);
+ assert.deepEqual([decline.status,moved.status].sort(),[200,409]);
+ let current=await f.get(a);
+ if(current.plan.id===plan.id){assert.equal(current.plan.unavailableCount,1);current=await f.post(a,reschedule);}
+ assert.equal(current.plan.unavailableCount,0);assert.equal(current.plan.awaitingCount,2);
+ await f.post(b,{operation:'unavailable-plan',planId:plan.id},409);
+});
+
+for(const action of ['reschedule','revoke','expired','expiry during final authorization'] as const)test('queued unavailable response is withheld after '+action,async t=>{
+ let now=noon;t.mock.method(Date,'now',()=>now);const f=await fixture();t.after(f.close);
+ const plan=(await f.propose()).plan;await f.enable(b);await f.post(a,{operation:'unavailable-plan',planId:plan.id});
+ if(action==='reschedule'){
+  const moved=await f.post(a,{operation:'reschedule-plan',planId:plan.id,start:plan.start+60000,end:plan.end});
+  assert.notEqual(moved.plan.id,plan.id);assert.equal(moved.plan.unavailableCount,0);assert.equal(moved.plan.awaitingCount,2);
+  await f.post(b,{operation:'accept-plan',planId:plan.id},409);
+ }else if(action==='revoke'){await f.post(a,{operation:'revoke',participant:b});}
+ else if(action==='expiry during final authorization'){
+  now=plan.start-1;
+  f.onNext('SELECT 1 AS ok FROM records WHERE id=? AND owner=? AND kind=? AND data=?',()=>{now=plan.start;});
+ }else now=plan.start;
+ await f.tick(now);await f.tick(now);assert.ok(f.receipts().some(r=>r.status==='cancelled'));
+ assert.equal(f.sends.length,action==='reschedule'?1:0);
+});
+
 test('quiet hours defer, preference edits release, and membership removal between claim and dispatch withholds the alert',async t=>{
  const now=noon+11*hour;t.mock.method(Date,'now',()=>now);
  const f=await fixture();t.after(f.close);

@@ -15,7 +15,7 @@ type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availabil
   | { operation:"reschedule-plan"; planId:string;start:number;end:number }
   | { operation: "share-availability"; start: number; end: number }
   | { operation: "propose-plan"; title: string; start: number; end: number }
-  | { operation: "accept-plan" | "withdraw-plan" | "withdraw-plan-vote" | "export-plan"; planId: string }
+  | { operation: "accept-plan" | "unavailable-plan" | "withdraw-plan" | "withdraw-plan-vote" | "export-plan"; planId: string }
   | GroupTaskOperation
   | { operation: "invite" | "revoke"; participant: string };
 const deliveryText={queued:'Telegram queued',deferred:'Waiting for your delivery hours',sent:'Delivered to your linked Telegram',failed:'Telegram delivery failed',uncertain:'Telegram delivery unconfirmed',cancelled:'Telegram delivery cancelled'};
@@ -25,6 +25,7 @@ const noticeText={
   accepted:"A member accepted the plan.",
   agreed:"Everyone agreed to the plan.",
   "vote-withdrawn":"A member withdrew their acceptance.",
+  "response-changed":"A member changed their response to the proposed time.",
   withdrawn:"The proposed plan was withdrawn.",
 };
 type Closed = { access: "left" | "declined" };
@@ -248,6 +249,8 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
           <p className="break-words font-medium">{view.plan.title}</p>
           <p className="text-sm">{timeRange(view.plan)}</p>
           <p className="text-sm">{view.plan.agreed ? "Everyone accepted." : `${view.plan.acceptedBy.length} of ${view.members.filter(member => member.state === "joined").length} members accepted.`}</p>
+          {!view.plan.agreed&&<p className="text-sm">{view.plan.unavailableCount} unavailable · {view.plan.awaitingCount} awaiting a response</p>}
+          <p className="text-sm">Your response · {view.plan.myResponse==="accepted"?"Accepted":view.plan.myResponse==="unavailable"?"Can’t make this time":"No response yet"}</p>
           {view.plan.proposer===actor && <details key={view.plan.id} className="text-sm">
             <summary>Change proposed time</summary>
             <form className="mt-2 flex flex-wrap items-end gap-3" onSubmit={event=>void proposePlan(event)}>
@@ -257,14 +260,16 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
             </form>
           </details>}
           <div className="flex flex-wrap gap-2">
-            {view.plan.acceptedBy.includes(actor)
+            {view.plan.myResponse==="accepted"
               ? <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"withdraw-plan-vote",planId:view.plan!.id})}>Withdraw my acceptance</Button>
               : <Button type="button" disabled={busy} onClick={() => void change({operation:"accept-plan",planId:view.plan!.id})}>Accept this plan</Button>}
+            {view.plan.myResponse!=="unavailable"&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change({operation:"unavailable-plan",planId:view.plan!.id})}>Can’t make this time</Button>}
+            {view.plan.myResponse==="unavailable"&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change({operation:"withdraw-plan-vote",planId:view.plan!.id})}>Clear my response</Button>}
             {view.plan.proposer === actor && <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"withdraw-plan",planId:view.plan!.id})}>Withdraw proposal</Button>}
             {view.plan.agreed && <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"export-plan",planId:view.plan!.id})}>Download for my calendar</Button>}
           </div>
         </div> : view.overlap.length ? <form className="space-y-2" onSubmit={event => void proposePlan(event)}>
-          <p className="text-sm">Choose a time within the group’s shared availability. Each member can then accept the proposal.</p>
+          <p className="text-sm">Choose a time within the group’s shared availability. Each member can respond to the proposed time.</p>
           <label className="block text-sm">Plan title<input className={inputClass + " block"} name="title" maxLength={100} required /></label>
           <div className="flex flex-wrap items-end gap-3">
             <label className="text-sm">Plan start (UTC)<input className={inputClass + " block"} type="datetime-local" name="start" required /></label>

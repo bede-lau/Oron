@@ -228,6 +228,12 @@ The student reviews the source filename, fingerprint, event title, location and 
 
 **Approve and download .ics** produces one event for manual import. Timed events export UTC timestamps. All-day events use dates with an exclusive end. A repeated download of the same review has the same event UID. The student chooses the calendar and completes import in their calendar app. [iCalendar standard](https://www.rfc-editor.org/rfc/rfc5545) · [Independent test parser](https://github.com/mozilla-comm/ical.js)
 
+### Responding to a proposed group time
+
+A joined member can accept, choose **Can’t make this time**, or clear their own response. The board shows the number accepted, unavailable and still to respond, alongside the viewer’s own answer. Small groups can sometimes infer individual answers from counts. Choosing unavailable leaves shared availability and membership intact. A newly proposed time needs fresh responses from everyone. Each member can download a personal calendar file only while all current members accept the current proposal. These choices follow the distinction between unanswered, accepted and declined participation in [iCalendar](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.2.12) and the yes/no scheduling option in [Rallly](https://github.com/lukevella/rallly/releases/tag/v4.16.0).
+
+Only members who enabled board notices see response-change notices. Private Telegram delivery requires its separate existing consent. A queued response alert can be sent while it is the latest response for a current future plan. The board retains earlier notices as history. Leave `GROUP_COORDINATION_PREVIEW` unset to keep the group feature off.
+
 ### Shared group tasks
 
 Under **Shared tasks**, choose **I’ll own this task** or invite another joined member as the proposed owner. That member can accept or decline on the board. Once accepted, only the member who took the task can mark it done. The proposer can withdraw an unanswered invitation. A declined or released task can be offered again. Leaving or losing membership clears open ownership and outstanding invitations involving that member. New membership requires fresh acceptance. Each board supports up to 40 tasks. Task changes stay on the shared board and do not generate plan notices or Telegram messages.

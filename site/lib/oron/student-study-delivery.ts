@@ -4,41 +4,50 @@ import {classifyCheckinReply,smallGoalStep} from './accountability';
 import {JOB_LIMITS,nextOccurrence,type GoalRunSourcePath,type GoalRunCredentialEvidence} from './jobs';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
 import {studentDeliveryActors,studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin,type StudentDeliveryBinding} from './student-telegram';
-import {studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
+import {billMessage,billTimes} from './student-bill-reminders';
+import {studentBillKind} from './spending-ledger';
+import {studentLedgerEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {changeStudyGoal,studyGoalView,type StudentNotification} from './student-study-goals';
 
 const KIND='student-study-goal';
 export const STUDENT_DELIVERY_LIMITS={perTick:4,candidates:12,retryMs:10*60_000} as const;
-const sameGoal=" WHERE id=? AND owner=? AND kind='student-study-goal' AND json_extract(data,'$.version')=? AND json_extract(data,'$.telegram.enabled')=1 AND json_extract(data,'$.telegram.dueAt')=? AND json_extract(data,'$.telegram.readyAt')=?";
+const sameGoal=" WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.telegram.enabled')=1 AND json_extract(data,'$.telegram.dueAt')=? AND json_extract(data,'$.telegram.readyAt')=?";
 
 export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:GoalRunSourcePath,schedulerCredential?:GoalRunCredentialEvidence){
  const report={sent:0,failed:0,uncertain:0,deferred:0,missed:0};
  const scopes=new Map(await Promise.all(studentDeliveryActors().filter(actor=>actor!==owner).map(async actor=>[await studentWorkspaceScope(owner,actor),actor] as const)));
  if(!scopes.size)return report;
- const candidates=(await db().prepare(`SELECT id,owner FROM records WHERE kind=? AND json_valid(data)=1 AND owner IN (${[...scopes].map(()=>'?').join(',')})
+ const candidates=(await db().prepare(`SELECT id,owner,kind FROM records WHERE kind IN (?,?) AND json_valid(data)=1 AND owner IN (${[...scopes].map(()=>'?').join(',')})
   AND json_extract(data,'$.telegram.enabled')=1 AND json_type(data,'$.telegram.readyAt') IN ('integer','real')
   AND (json_extract(data,'$.telegram.readyAt')<=? OR (
    json_extract(data,'$.telegram.quietDueAt')=json_extract(data,'$.telegram.dueAt')
    AND json_extract(data,'$.telegram.dueAt')<=?
    AND (SELECT json_extract(value,'$.version') FROM keys WHERE key='student-delivery-preferences:'||records.owner) IS NOT json_extract(data,'$.telegram.checkedPolicyVersion')))
   ORDER BY json_extract(data,'$.telegram.readyAt'),id LIMIT ?`)
-  .bind(KIND,...scopes.keys(),now,now,STUDENT_DELIVERY_LIMITS.candidates).all<{id:string;owner:string}>()).results;
+  .bind(KIND,studentBillKind,...scopes.keys(),now,now,STUDENT_DELIVERY_LIMITS.candidates).all<{id:string;owner:string;kind:string}>()).results;
  let sends=0;
  for(const candidate of candidates){
   if(sends>=STUDENT_DELIVERY_LIMITS.perTick)break;
-  const row=await get(candidate.owner,KIND,candidate.id);
+  const bill=candidate.kind===studentBillKind;
+  const row=await get(candidate.owner,candidate.kind,candidate.id);
   const schedule=row?.telegram as StudentNotification|undefined;
   if(!row||!schedule?.enabled||!schedule.dueAt||!schedule.readyAt||schedule.dueAt>now)continue;
   const access=await studentWorkspace(scopes.get(candidate.owner)!);
   const binding=access.mode==='student'&&access.grant.scope===candidate.owner?await studentDeliveryBinding(access.grant):null;
-  const pins=[row.id,candidate.owner,row.version,schedule.dueAt,schedule.readyAt];
-  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion){
+  const pins=[row.id,candidate.owner,candidate.kind,row.version,schedule.dueAt,schedule.readyAt];
+  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion||bill&&(!studentLedgerEnabled(access.grant.actor)||row.generation!==access.grant.generation)){
    await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.enabled',json('false'),'$.telegram.dueAt',NULL,'$.telegram.readyAt',NULL)"+sameGoal).bind(...pins).run();
    continue;
   }
   const grant=access.grant;
   let goal;
-  try{goal=await studyGoalView(grant,row,now);}catch{
+  try{
+   if(bill){
+    const times=await billTimes(grant,row);
+    goal={title:billMessage,nextStep:'',tone:'gentle',timeZone:times.timeZone,status:row.status,nextDueAt:times.remindAt,
+     schedule:{type:'once' as const,date:times.remindDate,time:times.remindTime},deferredFrom:undefined,deferOccurrence:undefined};
+   }else goal=await studyGoalView(grant,row,now);
+  }catch{
    // Defer an unreadable goal without withdrawing consent or blocking peers.
    await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.readyAt',?)"+sameGoal).bind(now+60*60_000,...pins).run();
    report.failed++;continue;
@@ -83,14 +92,25 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
    .bind(JSON.stringify(latest),next,next,...pins,...guard.bindings).run();
   if(!claimed.meta.changes)continue;
   if(missed){report.missed++;continue;}
-  const current=" WHERE id=? AND owner=? AND kind='student-study-goal' AND json_extract(data,'$.telegram.latest.attemptId')=?";
-  const receiptPins=[row.id,grant.scope,attemptId];
+  const current=" WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.telegram.latest.attemptId')=?";
+  const receiptPins=[row.id,grant.scope,candidate.kind,attemptId];
   const sendFence=" AND json_extract(data,'$.version')=? AND json_extract(data,'$.telegram.enabled')=1";
-  let preferenceChanged=false;
+  let preferenceChanged=false,handedOff=false;
+  // Only the provider outcome may settle an old claim after its source changed.
+  // This statement cannot change scheduling, consent, or any newer attempt.
+  const billSettlement=(status:string,messageId?:number)=>{
+   const receipt=JSON.stringify({attemptId,status,...(messageId?{messageId}:{})});
+   return db().prepare("UPDATE records SET data=json_set(data,'$.billSettlement',json(?),'$.previousReceipt',CASE WHEN json_extract(data,'$.previousReceipt.attemptId')=? THEN json(?) ELSE json_extract(data,'$.previousReceipt') END) WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.generation') IS ?")
+    .bind(receipt,attemptId,receipt,row.id,grant.scope,studentBillKind,grant.generation);
+  };
   const beforeSend=async()=>{
    const permitted=await db().prepare("SELECT 1 AS ok FROM records"+current+sendFence+guard.sql)
     .bind(...receiptPins,row.version,...guard.bindings).first();
-   if(permitted)return true;
+   if(bill&&!studentLedgerEnabled(grant.actor))return false;
+   if(permitted){
+    if(bill&&studentQuietUntil(Date.now(),policy)!==null){preferenceChanged=true;return false;}
+    handedOff=true;return true;
+   }
    preferenceChanged=!!await db().prepare("SELECT 1 AS ok FROM records"+current+sendFence+channelGuard.sql)
     .bind(...receiptPins,row.version,...channelGuard.bindings).first();
    return false;
@@ -98,13 +118,14 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   sends++;
   let messageId:number;
   try{
-   const text=goal.schedule.type==='once'
+   const text=bill?billMessage:goal.schedule.type==='once'
     ?'Reminder: '+goal.title+'\nReply “done” to record it or “dismiss” to close it.'
     :'Study check-in: '+goal.title+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+'\nYou can reply “I did half”, “I missed my study session”, or “one small next step?”. To change this check-in, reply “check in”, '+(goal.deferOccurrence===schedule.dueAt?'“defer 30 minutes”, ':'')+'“skip”, “pause”, or “stop”.';
    const sent=await sendStudentCheckin(grant,binding,text,beforeSend);
    messageId=sent.messageId;
   }catch(error){
    if(!(error && typeof error==='object' && 'uncertain' in error && error.uncertain===false)){report.uncertain++;continue;}
+   if(bill)await billSettlement(handedOff?'failed':'not sent').run();
    if(preferenceChanged){
     // The final check stopped the provider request. Reconsider the same occurrence with the new preference.
     await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.latest.status','failed','$.telegram.dueAt',?,'$.telegram.readyAt',?,'$.telegram.attempts',?)"+current+sendFence+channelGuard.sql)
@@ -121,9 +142,10 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
    report.failed++;continue;
   }
   // A storage failure after Telegram acceptance keeps the prewritten uncertainty.
-  const finished=await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.latest.status','sent','$.telegram.latest.messageId',?)"+current)
-   .bind(messageId,...receiptPins).run();
-  if(finished.meta.changes)report.sent++;else report.uncertain++;
+  const finish=db().prepare("UPDATE records SET data=json_set(data,'$.telegram.latest.status','sent','$.telegram.latest.messageId',?)"+current)
+   .bind(messageId,...receiptPins);
+  if(bill){await db().batch([finish,billSettlement('sent',messageId)]);report.sent++;}
+  else if((await finish.run()).meta.changes)report.sent++;else report.uncertain++;
  }
  return report;
 }

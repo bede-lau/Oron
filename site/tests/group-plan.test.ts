@@ -41,6 +41,20 @@ test('two students agree on a study plan, export their own copy, and retain cont
   assert.equal((await route('outsider', accept)).status, 404);
   assert.equal((await route('sam', {operation:'withdraw-plan', planId})).status, 403);
   assert.equal((await route('sam', {...accept, actor:'mira'})).status, 400);
+  const unavailable={operation:'unavailable-plan',planId};
+  assert.equal((await route('outsider',unavailable)).status,404);
+  for(const extra of [{actor:'mira'},{participant:'mira'},{unavailableBy:['mira']},{reason:'Private appointment'}]){
+    assert.equal((await route('sam',{...unavailable,...extra})).status,400);
+  }
+  assert.equal(created.view.plan.myResponse,'unanswered');assert.equal(created.view.plan.awaitingCount,2);
+  const cannot=await route('sam',unavailable);assert.equal(cannot.view.plan.myResponse,'unavailable');
+  const same=await route('sam',unavailable);assert.equal(same.view.revision,cannot.view.revision);
+  const peer=(await route('mira')).view.plan;assert.equal(peer.myResponse,'unanswered');assert.equal(peer.unavailableCount,1);
+  assert.equal(peer.awaitingCount,1);assert.ok(!('unavailableBy' in peer));assert.ok(!('latestResponseNotice' in peer));
+  assert.equal((await route('sam',download)).status,409);
+  const changedMind=await route('sam',accept);assert.equal(changedMind.view.plan.unavailableCount,0);assert.equal(changedMind.view.plan.myResponse,'accepted');
+  await route('sam',unavailable);const cleared=await route('sam',{operation:'withdraw-plan-vote',planId});
+  assert.equal(cleared.view.plan.myResponse,'unanswered');assert.equal(cleared.view.plan.awaitingCount,2);
   assert.equal((await route('sam', download)).status, 409);
   const original = revision;
   const results = await Promise.all([route('sam', accept, original),route('mira', accept, original)]);

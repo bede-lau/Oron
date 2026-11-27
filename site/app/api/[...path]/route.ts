@@ -276,7 +276,16 @@ async function handle(request:Request){
    const ledger=await import('@/lib/oron/spending-ledger');
    const {scope}=access.grant;
    let report;
-   if(!path[2]&&method==='GET')report=await ledger.spendingLedger(scope,access.grant);
+   if(path[2]==='bills'){
+    const bills=await import('@/lib/oron/student-bill-reminders');
+    if(method==='GET'){const checkedAt=Date.now();report={checkedAt,reminders:await bills.studentBills(access.grant,checkedAt)};}
+    else if(method==='POST'){
+     const input=await jsonBody(request);
+     if(input?.operation==='review')report=await bills.reviewStudentBill(access.grant,input);
+     else if(input?.operation==='confirm')report=await bills.confirmStudentBill(access.grant,input);
+     else throw new HttpError(400,'Review the bill reminder first.');
+    }else throw new HttpError(405,'Use the private bill reminder controls.');
+   }else if(!path[2]&&method==='GET')report=await ledger.spendingLedger(scope,access.grant);
    else if(path[2]==='review'&&method==='POST')report=await ledger.reviewSpending(scope,await jsonBody(request),Date.now(),access.grant);
    else if(path[2]==='confirm'&&method==='POST')report=await ledger.confirmSpending(scope,await jsonBody(request),Date.now(),access.grant);
    else throw new HttpError(404,'Unknown ledger operation.');

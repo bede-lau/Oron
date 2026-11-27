@@ -61,7 +61,6 @@ export async function confirmCommitmentChange(g:StudentGrant,input:Data,now=Date
  if(!row||row.commitmentReview!==review||row.version!==version||draft.expires<=now){if(await accepted())return {saved:true};throw stale();}
  const goal=await studyGoalView(g,row,now),current=commitmentItem(goal);
  if(!current)throw stale();
- if(draft.action==='edit'&&draft.at!==goal.nextDueAt&&draft.at<=now)throw stale();
  const {fields,action}=draft,guard=studentMutationGuard(g),receipt={commitmentReceipt:review,receiptGeneration:g.generation};
  let resultData:Data=receipt;
  if(action!=='forget'){
@@ -89,9 +88,14 @@ export async function confirmCommitmentChange(g:StudentGrant,input:Data,now=Date
   // invalidate that exact cursor so a new draft in another tab survives.
   legacy=raw;
  }
+ const writeAt=Math.max(now,Date.now());
+ if(draft.expires<=writeAt||(action==='edit'&&draft.at!==goal.nextDueAt&&draft.at<=writeAt)){
+  if(await accepted())return {saved:true};
+  throw stale();
+ }
  const changed=await db().batch([
   db().prepare("UPDATE records SET kind=?,data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.commitmentReview')=?"+guard.sql)
-   .bind(action==='forget'?removed:kind,JSON.stringify(resultData),now,g.scope,kind,id,version,review,...guard.bindings),
+   .bind(action==='forget'?removed:kind,JSON.stringify(resultData),writeAt,g.scope,kind,id,version,review,...guard.bindings),
   db().prepare("DELETE FROM keys WHERE key=? AND (value=? OR CASE WHEN json_valid(value) THEN json_extract(value,'$.targetId') END=?) AND EXISTS (SELECT 1 FROM records WHERE owner=? AND id=? AND json_extract(data,'$.commitmentReceipt')=?)"+guard.sql)
    .bind(cursor,legacy,id,g.scope,id,review,...guard.bindings),
  ]);
