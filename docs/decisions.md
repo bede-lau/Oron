@@ -2,6 +2,12 @@
 
 Updated 27 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Recurring goal achievement.** Explicitly review the exact active recurring goal before recording achievement. Record the server completion timestamp and disable future and held check-ins. Preserve the latest checked occurrence and provider receipt. Ordinary check-in and stop retain their separate meaning. [Todoist recurring completion](https://www.todoist.com/help/todoist/features/complete-a-task-with-a-recurring-date-dmI6SVqdP) · [Vikunja task model](https://github.com/go-vikunja/vikunja/blob/main/pkg/models/tasks.go)
+
+**Journal edit focus.** Move to the reflection field during the explicit edit action. A deferred focus change can steal the focus from a subsequent field click. A signed browser probe verifies both the input and the saved journal entry.
+
+**Achievement confirmation focus.** Move focus after the terminal state renders and the pending control completes. Preserve a deliberate focus change made while the request is pending.
+
 **Private growth next steps.** Let the writer add an optional small next step to a private reflection with an exact named goal. Keep it with the encrypted entry and in the student's private export. The enabled weekly overview shows the newest dated step per goal with its exact source. Older editors preserve an omitted same-goal step, while changing the goal requires a fresh step. [Daily You tags](https://github.com/Demizo/Daily_You/releases) · [Loop habit questions](https://github.com/iSoron/uhabits/discussions/689)
 
 **Private saved-contact lookup.** Keep Contacts in its own student Google OAuth project and token namespace. A student deliberately requests one saved display name after reviewing their linked account. Warm the provider search cache without the name and check the current permission before the query and before returning results. Preserve duplicate or Unicode display names. Return saved email addresses only on request. Names and results are not persisted. [Google People API](https://developers.google.com/people/v1/contacts#search_the_users_contacts) · [Nextcloud address-books](https://docs.nextcloud.com/server/stable/admin_manual/groupware/contacts.html)
