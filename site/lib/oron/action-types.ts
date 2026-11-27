@@ -1,7 +1,7 @@
 import type {ContactCreateAction} from './contact-create';
 export type EmailAction={kind:'email';to:string;subject:string;body:string};
 /** A booking drafted from a checked free interval: its current interval is re-read right before the write. */
-export type AvailabilityCheck={calendars:string[];start:number;end:number;checkedAt:number};
+export type AvailabilityCheck={calendars:string[];start:number;end:number;checkedAt:number;allowOverlap?:{calendarId:string;timeZone:string}};
 /** `colorId` is the Google Calendar event colour identifier ("1"–"11"; "9" is blue). */
 export type CalendarAction={kind:'calendar';calendarId:string;title:string;start:string;end:string;timeZone:string;description:string;location:string;allDay?:boolean;colorId?:string;/** Ask Google Calendar to attach a new Google Meet conference. */meet?:boolean;/** The location is a venue whose name is also a no-location word (for example a bar called Blank). */literalLocation?:boolean};
 /** A public venue candidate must be confirmed before it is applied to an event. */

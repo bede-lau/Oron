@@ -1,7 +1,7 @@
 import type {CalendarAction} from './action-types';
 import type {BookingDraft} from './calendar-booking';
-import {extractExplicitCalendarTitle,isoWithOffset} from './calendar-booking';
-import {shortDate} from './calendar-availability';
+import {bookingConflictReply,extractExplicitCalendarTitle,isoWithOffset,priorPendingBooking,type BookingTurn} from './calendar-booking';
+import {readIntent,shortDate} from './calendar-availability';
 import {calendarColorIdFor,isCalendarEventColorId,CALENDAR_EVENT_COLORS,CALENDAR_COLOR_WORDS} from './calendar-colors';
 import {parseExplicitCalendarDate,requestsSupportedAction} from './action-preparation';
 import {isFreshCalendarScheduleRequest,isPausedReadDetour} from './action-continuation';
@@ -81,6 +81,56 @@ function clockValue(token:string):string|null{
  return plain&&Number(plain[1])<24&&Number(plain[2])<60?`${plain[1].padStart(2,'0')}:${plain[2]}`:null;
 }
 const escape=(value:string)=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+
+/** A copied opening/deadline window is an exact event interval. Parse each line independently. */
+export function calendarWindowDraft(message:string,timeZone:string,now:number):BookingDraft|null{
+ if(message.length>12_000)return null;
+ const [heading,opening,deadline,...rest]=message.trim().split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+ if(!heading||!opening||!deadline)return null;
+ const target=/^(?:please\s+)?(?:set|add|create|schedule)\s+(?:an?\s+)?(?:calendar\s+)?event\s+(?:on|in|to)\s+my\s+calendar\s+for\s+(?:my\s+)?([^:\n]{1,160}):?$/i.exec(heading);
+ const from=/^(?:opens?|starts?)\s*:\s*(.+)$/i.exec(opening)?.[1];
+ const to=/^(?:due|closes?|ends?)\s*:\s*(.+)$/i.exec(deadline)?.[1];
+ if(!target||!from||!to)return null;
+ const read=(value:string)=>{
+  const normalized=value.replace(/,/g,' ');
+  let date:string|null;
+  try{date=parseExplicitCalendarDate(normalized,new Date(now).toISOString());}catch{return null;}
+  const clocks=[...normalized.matchAll(new RegExp(`\\b${CLOCK_TOKEN}\\b`,'gi'))];
+  const time=clockValue(clocks.length===1?clocks[0][0]:'');
+  if(!date||!time)return null;
+  const instant=zonedTimeToUtc(date,time,timeZone);
+  return localDateTime(instant,timeZone).time===time?instant:null;
+ };
+ const start=read(from),end=read(to);
+ if(start===null||end===null||start<now||end<=start)return null;
+ const description=/^(?:add (?:this|the following) (?:in|to) the description|description|notes)\s*:\s*([\s\S]*)$/i.exec(rest.join('\n'));
+ if(rest.length&&!description)return null;
+ const title=target[1].trim(),notes=description?.[1].trim().slice(0,8000)??'';
+ if(!title||title.includes('\0')||notes.includes('\0'))return null;
+ const slot={start,end,timeZone,calendarId:'primary',kind:'general' as const,from:'explicit' as const};
+ const payload:CalendarAction={kind:'calendar',calendarId:slot.calendarId,title,start:isoWithOffset(start,timeZone),end:isoWithOffset(end,timeZone),timeZone,description:notes,location:''};
+ return {kind:'draft',payload,slot,assumed:[],availabilityMessageId:null,request:message,omitted:[]};
+}
+
+/** Before conflicts stored their requested interval, recover only an unchanged, explicitly copied window. */
+export function recoverCalendarWindowConflict(turns:(BookingTurn&{content?:unknown;completion?:unknown})[],timeZone:string,now:number){
+ const index=turns.findLastIndex(turn=>turn.role==='assistant'),last=turns[index];
+ const pending=priorPendingBooking(turns);
+ if(!last?.id||!isRecord(last.completion)||last.completion.status!=='needs_input'||typeof last.createdAt!=='number'||last.createdAt>now+60_000||now-last.createdAt>PENDING_EVENT_TTL_MS||!pending?.title||pending.slot)return null;
+ const checked=readIntent(last.availability);
+ if(!checked?.checkedAt||checked.fixedStart||checked.scope.startDate!==checked.scope.endDate)return null;
+ const zone=checked.timeZone??timeZone,title=pending.title.trim().toLocaleLowerCase();
+ for(const turn of turns.slice(Math.max(0,index-16),index).reverse()){
+  if(turn.role!=='user')continue;
+  if(typeof turn.content!=='string')return null;
+  if(bookingConflictReply(turn.content)||turn.content.trim().toLocaleLowerCase()===title)continue;
+  const plan=calendarWindowDraft(turn.content,zone,now);
+  if(!turn.id||!plan||plan.payload.title.toLocaleLowerCase()!==title||plan.slot.calendarId!==(pending.options[0]?.calendarId??'primary')||
+    localDateTime(plan.slot.start,zone).date!==checked.scope.startDate||(plan.slot.end-plan.slot.start)/60_000!==checked.durationMinutes)return null;
+  return {plan,turnId:last.id,sourceId:turn.id,booking:{...pending,request:plan.request,conflict:{slot:plan.slot,payload:plan.payload,sourceId:turn.id}}};
+ }
+ return null;
+}
 
 /**
  * Deterministic extraction from one human turn. It recovers an anchored request
