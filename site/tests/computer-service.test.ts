@@ -159,7 +159,7 @@ test('e2b adapter (SDK stand-in): scoped create, guarded driver, idempotent dest
   const fake = fakeSdk(), provider = e2bProvider({ sdk: fake.sdk, apiKey: 'e2b-key', assetHosts: { 'shop.example': ['cdn.shop.example'] } });
   const driver = await provider.create(spec, live());
   const opts = fake.created[0];
-  assert.deepEqual(opts.network, { allowOut: ['shop.example', 'cdn.shop.example'], denyOut: ['0.0.0.0/0'] });
+  assert.deepEqual(opts.network, { allowOut: ['shop.example', 'cdn.shop.example'], denyOut: ['0.0.0.0/0'], allowPublicTraffic: false });
   assert.deepEqual([opts.timeoutMs, opts.resolution, opts.metadata], [420_000, [1024, 768], { oron: 'oron-computer', oron_lease: 'lease_cj_1' }]);
   // The key goes to the SDK only: never into a file, a command or the VM environment.
   assert.ok(![...fake.files.values(), ...fake.calls].join('\n').includes('e2b-key'));

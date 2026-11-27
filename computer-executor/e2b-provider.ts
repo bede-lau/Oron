@@ -86,7 +86,8 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
           apiKey, timeoutMs: spec.ttlMs, resolution: [spec.screen.width, spec.screen.height],
           metadata: { oron: tag, oron_lease: spec.leaseId },
           // Network edge: only the task's host and its configured asset hosts are reachable from the VM.
-          network: { allowOut: [host, ...assets], denyOut: ['0.0.0.0/0'] },
+          // No public ingress: the sandbox's ports (including the browser's debugging port) are never reachable from outside.
+          network: { allowOut: [host, ...assets], denyOut: ['0.0.0.0/0'], allowPublicTraffic: false },
         }), signal, late => { void late.kill().catch(() => undefined); });
       } catch (error) {
         if (signal.aborted) throw signal.reason;

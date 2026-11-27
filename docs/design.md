@@ -68,10 +68,10 @@ Cancel marks the job, aborts the in-flight model request and driver call through
 | Orchestrator (lease, caps, cancel, teardown, reconciliation) | yes | yes | offline tests |
 | Second fixture adapter added with no stable edits | yes | yes | offline test |
 | Owner API (`/api/computer`: status, start, jobs, job, cancel, verify) and chat routing behind the gate | yes | yes | offline tests; ordinary chat and Shopping unchanged when off |
-| Shopping panel: status, results, cancel, opened leads sent to Shopping link verification | yes | yes | typecheck and build only; no browser test of the panel |
+| Shopping panel: status, results, cancel, opened leads sent to Shopping link verification | yes | yes | real Chromium against the local app, local D1 and simulated shop, with a fixture executor service (`tests/computer-panel.e2e.mjs`): chat start, unverified leads, Shopping reads the opened page itself, cancel. Fixture evidence only |
 | Acceptance path: application to outer tool calls to computer calls to mock merchant to cleanup | yes | yes | offline test |
 | Node executor service (signed requests, bounded single-instance store) | yes | yes | offline tests; starts and refuses without configuration |
-| E2B Desktop adapter | yes | yes | against an SDK stand-in only; the locked SDK exports the calls used |
+| E2B Desktop adapter (no public ingress, outbound limited to the job's hosts) | yes | yes | against an SDK stand-in only; the locked SDK exports the calls used |
 | VM browser gate and page inspector | yes | yes | real local Chromium with a local HTTPS shop: readiness with no request sent, writes and other sites blocked, asset host honoured, hit test |
 | Human sign-in hand-off with capture and control paused | yes, future | reserved state only | no |
 | Live cloud VM run (real E2B sandbox, real computer-use model, real store) | yes, only with an already provisioned credential | adapter present | **no**: no E2B credential or computer model setting exists in the development environment |

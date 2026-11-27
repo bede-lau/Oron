@@ -21,8 +21,9 @@ export default function ComputerPanel({ onError, onNotice, onSession }: { onErro
   useEffect(() => { void request<{ enabled: boolean }>("/api/computer/status").then((data) => { setEnabled(data.enabled); if (data.enabled) void refresh(); }).catch(() => undefined); }, [refresh]);
   const anyActive = jobs.some(active);
   useEffect(() => {
-    if (!enabled || !anyActive) return;
-    const timer = window.setInterval(() => { void refresh(); }, 3000);
+    if (!enabled) return;
+    // A job started from chat appears here without a reload; a running one is followed more closely.
+    const timer = window.setInterval(() => { void refresh(); }, anyActive ? 3000 : 10000);
     return () => window.clearInterval(timer);
   }, [enabled, anyActive, refresh]);
   async function run(label: string, work: () => Promise<void>) {
