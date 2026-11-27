@@ -16,7 +16,7 @@ export default function StudentJournal({secFilings=false,tube=false,grocery=fals
  return <main className="mx-auto w-full max-w-2xl space-y-5 px-4 py-10 sm:px-8">
   <h1 className="text-2xl font-semibold">Your student workspace</h1>
   {telegram&&<StudentTelegram/>}
-  {watches&&<StudentWatches telegram={telegram}/>}
+  {watches&&<StudentWatches telegram={telegram} secFilings={secFilings}/>}
   {studyGoals&&<StudentDay telegram={telegram} googleCalendar={googleCalendar}/>}
   {gmail&&<StudentGoogleCalendar gmail/>}
   {googleCalendar&&<StudentGoogleCalendar canCreate={googleEvent}/>}

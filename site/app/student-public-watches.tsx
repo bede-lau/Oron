@@ -9,7 +9,16 @@ import {exactTubeLine,tubeLines,watchInterval} from '@/lib/oron/tube-lines';
 
 const path='/api/student-workspace/watches';
 type Source=NonNullable<StudentWatchReview['source']>|'page';
-const reviewNames:Record<Source,string>={page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
+const reviewNames:Record<Source,string>={'sec-filings':'Review filing watch',page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
+const filingIssuers={
+ AAPL:{name:'Apple (AAPL)',cik:'0000320193'},
+ MSFT:{name:'Microsoft (MSFT)',cik:'0000789019'},
+} as const;
+function filingWatchName(url:string){
+ const issuer=Object.values(filingIssuers).find(item=>url==='https://www.sec.gov/edgar/browse/?CIK='+item.cik+'&owner=exclude');
+ return issuer?issuer.name+' SEC filings':'SEC filings';
+}
+const filedDay=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'UTC'});
 const tubeName=(url:string)=>tubeLines[exactTubeLine(url)!]+' line status';
 const watchTimeText=(date:Date)=>date.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 function watchTime(timestamp:number){
@@ -46,11 +55,21 @@ function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:Student
   {error&&<p role="alert">{error}</p>}
  </form>;
 }
-export default function StudentWatches({telegram=false}:{telegram?:boolean}){
+export default function StudentWatches({telegram=false,secFilings=false}:{telegram?:boolean;secFilings?:boolean}){
  const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
  const [endDate,setEndDate]=useState(''),[endZone,setEndZone]=useState('Europe/London');
  const [size,setSize]=useState(''),[target,setTarget]=useState('');
  const [source,setSource]=useState<Source>('page');
+ const [linkedForFilings,setLinkedForFilings]=useState(false);
+ const canNotify=telegram&&(source!=='sec-filings'||linkedForFilings);
+ useEffect(()=>{
+  if(source!=='sec-filings'||!secFilings||!telegram)return;
+  const controller=new AbortController();
+  request<{status:string}>('/api/student-workspace/telegram',{signal:controller.signal})
+   .then(channel=>{if(!controller.signal.aborted)setLinkedForFilings(channel.status==='linked');})
+   .catch(()=>{if(!controller.signal.aborted)setLinkedForFilings(false);});
+  return ()=>controller.abort();
+ },[source,secFilings,telegram]);
  const [review,setReview]=useState<StudentWatchReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [notice,setNotice]=useState<{id:string;message:string;origin:Element|null}|null>(null);
  useEffect(()=>{
@@ -79,13 +98,19 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
   {error&&<p role="alert">{error}</p>}
   <p role="status" className="sr-only">{notice?.message}</p>
   {review?<section aria-label={reviewNames[review.source??'page']}>
-   <h3>Review your watch</h3>{review.source&&<p>{review.source==='retail-price'?'SwiSh UK price watch':review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
+   <h3>Review your watch</h3>{review.source&&<p>{review.source==='sec-filings'?filingWatchName(review.url):review.source==='retail-price'?'SwiSh UK price watch':review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
    {review.end&&<p>Watch through {review.end.date} in {review.end.zone}. Checks and alerts stop at <time dateTime={new Date(review.end.at).toISOString()}>{new Date(review.end.at).toISOString()}</time>.</p>}
    <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
    <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});setReview(null);setUrl('');setEndDate('');await refresh();})}>Confirm watch</Button>
    <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Edit watch review</Button>
-  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...(['slc-news','wordpress-posts'].includes(source)?{}:{url}),hours,telegram:notify,...(endDate?{endDate,endZone}:{})})));}}>
-   <label>Watch source<select value={source} onChange={e=>{setSource(e.target.value as Source);setUrl('');if(e.target.value==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);}}><option value="page">Public page text</option><option value="retail-price">SwiSh UK men’s basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">What’s new by Terence Tao (WordPress.com)</option><option value="tfl-line">TfL Tube line status</option></select></label>
+  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...(['slc-news','wordpress-posts'].includes(source)?{}:{url}),hours,telegram:canNotify&&notify,...(endDate?{endDate,endZone}:{})})));}}>
+   <label>Watch source<select value={source} onChange={e=>{if(e.target.value==='sec-filings'||source==='sec-filings'){setLinkedForFilings(false);setNotify(false);}setSource(e.target.value as Source);setUrl('');if(e.target.value==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);}}><option value="page">Public page text</option>{secFilings&&<option value="sec-filings">SEC company filings</option>}<option value="retail-price">SwiSh UK men’s basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">What’s new by Terence Tao (WordPress.com)</option><option value="tfl-line">TfL Tube line status</option></select></label>
+   {source==='sec-filings'&&<>
+    <label>Filing issuer<select required value={url} onChange={e=>{setUrl(e.target.value);setNotify(false);}}>
+     <option value="">Choose a company</option>{Object.entries(filingIssuers).map(([id,item])=><option key={id} value={id}>{item.name}</option>)}
+    </select></label>
+    <p>Watch new SEC Forms 8-K, 10-Q and 10-K, including amendments. Each update links to the filing and shows its filed date.</p>
+   </>}
    {source==='retail-price'&&<>
     <label>Selected SwiSh variant URL<input type="url" required value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://swishbasketball.co.uk/products/…?variant=…"/></label>
     <label>UK shoe size<input required type="number" min="1" max="20.5" step="0.5" value={size} onChange={e=>setSize(e.target.value)}/></label>
@@ -96,21 +121,22 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
    {source==='youtube-uploads'&&<label>YouTube channel URL or ID<input required value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://www.youtube.com/channel/UC…"/></label>}
    {source==='page'&&<><label>Public page URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
     <p>Use a public HTTPS link without a query string at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com.</p></>}
-   <label>Check frequency<select value={hours} onChange={e=>setHours(Number(e.target.value))}>{(source==='tfl-line'?[5/60,0.25,1]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
+   <label>Check frequency<select aria-label="Check frequency" value={hours} onChange={e=>setHours(Number(e.target.value))}>{(source==='tfl-line'?[5/60,0.25,1]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
    <label>Watch through (optional)<input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)}/></label>
    {endDate&&<label>End date time zone<input required value={endZone} onChange={e=>setEndZone(e.target.value)} placeholder="Europe/London"/></label>}
-   {telegram&&<label><input type="checkbox" checked={notify} onChange={e=>setNotify(e.target.checked)}/> Alert my verified private Telegram when this watch changes</label>}
+   {source==='sec-filings'&&!canNotify&&<p>Filing updates appear in your workspace.</p>}
+   {canNotify&&<label><input type="checkbox" checked={notify} onChange={e=>setNotify(e.target.checked)}/> Alert my verified private Telegram when this watch changes</label>}
    <Button type="submit" disabled={busy}>{reviewNames[source]}</Button>
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
   {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.url}>
-    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
+    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='sec-filings'?filingWatchName(row.url):row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
    {row.end&&<p>Watch through {row.end.date} in {row.end.zone}. Cutoff <time dateTime={new Date(row.end.at).toISOString()}>{new Date(row.end.at).toISOString()}</time>.</p>}
    <p>{row.outcome}</p>
    {row.verifiedAt!=null&&<p>Last verified read {watchTime(row.verifiedAt)}</p>}
    {row.failureAt!=null&&<p>Last failed read {watchTime(row.failureAt)}{row.failureReason?' · '+row.failureReason:''}{row.consecutiveFailures>0?' · consecutive failed checks: '+row.consecutiveFailures:''}</p>}
    {row.nextAt!=null&&(row.status==='snoozed'?<p>Snooze ends {watchTime(row.nextAt)}. The next successful check sets a fresh baseline. Changes during the snooze are skipped.</p>:row.checkingSince!=null?<p>Check started {watchTime(row.checkingSince)}. Retry eligible {watchTime(row.nextAt)} if interrupted.</p>:<p>Next source check due {watchTime(row.nextAt)}</p>)}
-   {!!row.news?.length&&<ul aria-label={row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=><li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
+   {!!row.news?.length&&<ul aria-label={row.source==='sec-filings'?'Verified SEC filings':row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=>item.kind==='Filed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.issuer} Form {item.form}</a> · Filed <time dateTime={item.filedDate}>{filedDay.format(new Date(item.filedDate))}</time></li>:<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
    {row.source==='tfl-line'&&<p>Powered by TfL Open Data · line-wide status</p>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. {row.end&&row.pending.releaseAt>=row.end.at?'The current delivery window opens after this watch ends.':'Next delivery check '+new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})+' ('+row.pending.zone+').'}</p>}
