@@ -23,7 +23,7 @@ test('two signed study workspaces distinguish achievement from an occurrence and
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const js=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- let loseConfirm=false,hideCheck=false;const approvals=[],errors=[];
+ let loseConfirm=false,hideCheck=false,holdCancel;const approvals=[],errors=[];
  async function open(actor){
   const ctx=await browser.newContext(),page=await ctx.newPage();page.setDefaultTimeout(6000);
   page.on('pageerror',e=>errors.push(e.message));
@@ -36,6 +36,7 @@ test('two signed study workspaces distinguish achievement from an occurrence and
    const req=r.request(),path=new URL(req.url()).pathname,body=req.postData()?req.postDataJSON():undefined;
    const res=await f.request(actor,path,req.method(),body);
    if(path===endpoint&&actor==='student-a'){
+    if(body?.operation==='cancelAchievement'&&holdCancel){const gate=holdCancel;holdCancel=undefined;gate.started.resolve();await gate.release.promise;}
     if(body?.operation==='confirmAchievement'){
      approvals.push(body);
      if(res.ok&&loseConfirm){loseConfirm=false;hideCheck=true;await r.fulfill({status:504,json:{error:'Fixture lost the completion acknowledgement.'}});return;}
@@ -70,6 +71,13 @@ test('two signed study workspaces distinguish achievement from an occurrence and
  await review(a).getByText(/ends future workspace and private Telegram check-ins/).waitFor();
  assert.equal((await goals('student-a'))[0].status,'active');
  await button(review(a),'Cancel achievement review').click();await button(card(a,title),'Mark goal as achieved').waitFor();
+ await a.waitForFunction(id=>document.activeElement?.id==='finish-goal-'+id,checked.id);
+ await button(card(a,title),'Mark goal as achieved').click();await review(a).waitFor();
+ const cancelling={started:Promise.withResolvers(),release:Promise.withResolvers()};holdCancel=cancelling;
+ await button(review(a),'Cancel achievement review').click();await cancelling.started.promise;
+ const chosenField=a.getByLabel('Study goal',{exact:true});await chosenField.focus();cancelling.release.resolve();
+ await a.waitForFunction(id=>document.getElementById('finish-goal-'+id)?.disabled===false,checked.id);
+ assert.equal(await chosenField.evaluate(field=>field===document.activeElement),true);
  assert.equal((await goals('student-a'))[0].status,'active');
  await button(card(a,title),'Mark goal as achieved').click();await review(a).waitFor();
  const otherTab=await open('student-a');await button(card(otherTab,title),'Revise goal').click();

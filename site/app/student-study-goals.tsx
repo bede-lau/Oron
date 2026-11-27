@@ -1,6 +1,6 @@
 "use client";
 
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import type {GoalAchievementReview,StudyGoalReview,StudentStudyGoal} from '@/lib/oron/student-study-goals';
@@ -26,6 +26,15 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
  const [title,setTitle]=useState(''),[nextStep,setNextStep]=useState(''),[day,setDay]=useState('daily'),[time,setTime]=useState('18:00');
  const [zone,setZone]=useState('Europe/London'),[tone,setTone]=useState('gentle');
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const focusAfterReview=useRef<{target:string;origin:Element|null}|null>(null);
+ useLayoutEffect(()=>{
+  const pending=focusAfterReview.current;
+  if(!pending||busy)return;
+  focusAfterReview.current=null;
+  if(document.activeElement===document.body||document.activeElement===pending.origin){
+   document.getElementById(pending.target)?.focus();
+  }
+ },[busy,goals,achievement]);
  const loadGoals=useCallback(async(signal?:AbortSignal)=>{
   const version=++readVersion.current;
   let data:{goals:StudentStudyGoal[]};
@@ -95,28 +104,25 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
    setAchievement(proposal);
   });
  }
- function focusGoalControl(id:string,achieved:boolean){
-  requestAnimationFrame(()=>document.getElementById((achieved?'achieved-':'finish-goal-')+id)?.focus());
- }
  function finishCompletion(approved:GoalAchievementReview,cancel:boolean){
   return perform(async()=>{
-   const {id,version,token}=approved;
+   const {id,version,token}=approved,origin=document.activeElement;
    if(cancel)setAchievement(null);
    try{
     if(cancel){
-     await post({operation:'cancelAchievement',id,version,token});setNotice('Achievement review cancelled.');focusGoalControl(id,false);
+     await post({operation:'cancelAchievement',id,version,token});setNotice('Achievement review cancelled.');focusAfterReview.current={target:'finish-goal-'+id,origin};
     }else{
      const updated=await post<StudentStudyGoal>({operation:'confirmAchievement',id,version,token,confirmed:true});
      ++readVersion.current;
      setGoals(current=>current.map(goal=>goal.id===updated.id?updated:goal));setAchievement(null);
      if(editing?.id===id)cancelRevision();
-     focusGoalControl(id,true);setNotice('Your goal is marked achieved.');window.dispatchEvent(new Event('oron-student-goal-changed'));
+     focusAfterReview.current={target:'achieved-'+id,origin};setNotice('Your goal is marked achieved.');window.dispatchEvent(new Event('oron-student-goal-changed'));
     }
    }catch(reason){
     let current:StudentStudyGoal[]|undefined;
     try{current=await loadGoals();}catch{/* Retain the exact review if the current status cannot be read. */}
     if(current?.some(goal=>goal.id===id&&goal.status==='completed')){
-     setAchievement(null);if(editing?.id===id)cancelRevision();focusGoalControl(id,true);setNotice('Your goal is marked achieved.');window.dispatchEvent(new Event('oron-student-goal-changed'));return;
+     setAchievement(null);if(editing?.id===id)cancelRevision();focusAfterReview.current={target:'achieved-'+id,origin};setNotice('Your goal is marked achieved.');window.dispatchEvent(new Event('oron-student-goal-changed'));return;
     }
     throw reason;
    }
