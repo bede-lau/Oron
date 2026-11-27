@@ -109,12 +109,14 @@ export async function appointmentTurn(owner:string, message:string):Promise<Assi
   } catch(error) {return reply(error instanceof HttpError ? error.message : 'The provider could not verify this free appointment. Try its booking page.');}
 }
 
-function matches(item:Record<string,unknown>, review:Review, expectedId?:number) {
-  const q=review.quote;
+export {name as appointmentPersonName,stamp as appointmentStamp};
+export function verifiedAppointment(item:Record<string,unknown>,q:Pick<Quote,'start'|'end'|'serviceId'|'providerId'|'customerId'>,revision:string,expectedId?:number) {
   return item && Number.isSafeInteger(item.id) && Number(item.id)>0 && (expectedId===undefined || item.id===expectedId) && item.start===q.start && item.end===q.end &&
     item.serviceId===q.serviceId && item.customerId===q.customerId && item.providerId===q.providerId &&
-    item.notes===('Oron appointment '+review.revision) && item.status==='Booked';
+    item.notes===('Oron appointment '+revision) && item.status==='Booked';
 }
+
+function matches(item:Record<string,unknown>,review:Review,expectedId?:number){return verifiedAppointment(item,review.quote,review.revision,expectedId);}
 
 export async function changeAppointment(owner:string,id:string,input:{operation?:unknown;revision?:unknown}) {
   const {raw,record}=await read(owner,id);

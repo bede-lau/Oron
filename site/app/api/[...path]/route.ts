@@ -260,6 +260,19 @@ async function handle(request:Request){
    if('file' in result)return new Response(result.file,{headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Type':'text/calendar; charset=utf-8','Content-Disposition':'attachment; filename="oron-event.ics"'}});
    return json(result);
   }
+  if(path.join('/')==='student-workspace/appointments'){
+   const user=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentAppointmentsEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentAppointmentsEnabled(user.userId))throw new HttpError(404,'Student test appointments unavailable.');
+   const sandbox=await import('@/lib/oron/student-appointment-sandbox');
+   const config=runtime().STUDENT_APPOINTMENT_SANDBOX,legacy=runtime().APPOINTMENT_SANDBOX;
+   if(method!=='GET'&&method!=='POST')throw new HttpError(405,'Use the student test appointment controls.');
+   const result=method==='GET'?await sandbox.studentAppointmentStatus(access.grant):await sandbox.studentAppointmentAction(access.grant,await jsonBody(request));
+   if(!await studentGrantCurrent(access.grant)||!studentAppointmentsEnabled(user.userId))throw new HttpError(404,'Student test appointments unavailable.');
+   if(config!==runtime().STUDENT_APPOINTMENT_SANDBOX||legacy!==runtime().APPOINTMENT_SANDBOX)throw new HttpError(409,'Test appointment settings changed. Refresh your appointments.');
+   return json(result);
+  }
   if(path.join('/')==='student-workspace/watches'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');

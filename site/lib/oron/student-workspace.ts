@@ -1,6 +1,6 @@
 import { db, keyGet, runtime } from './store';
 
-type StudentBinding='STUDENT_CONTACTS_PARTICIPANTS'|'STUDENT_SEC_FILINGS_PARTICIPANTS'|'STUDENT_TUBE_TIMETABLE_PARTICIPANTS'|'STUDENT_GROCERY_PARTICIPANTS'|'STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS'|'STUDENT_CALENDAR_CAPTURE_PARTICIPANTS'|'STUDENT_GROUP_TELEGRAM_PARTICIPANTS'|'STUDENT_GOOGLE_CALENDAR_PARTICIPANTS'|'STUDENT_GOOGLE_EVENT_PARTICIPANTS'|'STUDENT_SOCIAL_READ_PARTICIPANTS'|'STUDENT_GMAIL_PARTICIPANTS';
+type StudentBinding='STUDENT_APPOINTMENT_PARTICIPANTS'|'STUDENT_CONTACTS_PARTICIPANTS'|'STUDENT_SEC_FILINGS_PARTICIPANTS'|'STUDENT_TUBE_TIMETABLE_PARTICIPANTS'|'STUDENT_GROCERY_PARTICIPANTS'|'STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS'|'STUDENT_CALENDAR_CAPTURE_PARTICIPANTS'|'STUDENT_GROUP_TELEGRAM_PARTICIPANTS'|'STUDENT_GOOGLE_CALENDAR_PARTICIPANTS'|'STUDENT_GOOGLE_EVENT_PARTICIPANTS'|'STUDENT_SOCIAL_READ_PARTICIPANTS'|'STUDENT_GMAIL_PARTICIPANTS';
 function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):string[]{
  const raw=(runtime() as Partial<Record<StudentBinding,string>>)[binding];
  if(!raw || raw.length>12000)return [];
@@ -14,6 +14,7 @@ export const studentCaptureEnabled=(actor:string)=>studentEnrolled(actor)&&parti
 export const studentSecFilingsEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_SEC_FILINGS_PARTICIPANTS').includes(actor);
 export const studentTubeEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_TUBE_TIMETABLE_PARTICIPANTS').includes(actor);
 export const studentGroceryEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_GROCERY_PARTICIPANTS').includes(actor);
+export const studentAppointmentsEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_APPOINTMENT_PARTICIPANTS').includes(actor);
 export const studentContactsEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_CONTACTS_PARTICIPANTS').includes(actor);
 export const studentGmailEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_GMAIL_PARTICIPANTS').includes(actor);
 export const studentGoogleEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_GOOGLE_CALENDAR_PARTICIPANTS').includes(actor);
@@ -55,7 +56,7 @@ export async function studentGrantCurrent(grant:StudentGrant){
 export async function studentAccessList(owner:string){
  return Promise.all(participants().filter(id=>id!==owner).map(async actor=>{
   const value=await keyGet(accessKey(await studentWorkspaceScope(owner,actor)));
-  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor),telegram:studentTelegramEnabled(actor),publicWatches:studentWatchEnabled(actor),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor),calendarCapture:studentCaptureEnabled(actor),grocery:studentGroceryEnabled(actor),tubeTimetable:studentTubeEnabled(actor),contacts:studentContactsEnabled(actor),secFilings:studentSecFilingsEnabled(actor)};
+  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor),telegram:studentTelegramEnabled(actor),publicWatches:studentWatchEnabled(actor),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor),calendarCapture:studentCaptureEnabled(actor),grocery:studentGroceryEnabled(actor),tubeTimetable:studentTubeEnabled(actor),contacts:studentContactsEnabled(actor),appointments:studentAppointmentsEnabled(actor),secFilings:studentSecFilingsEnabled(actor)};
  }));
 }
 export async function updateStudentAccess(owner:string,actor:string,active:boolean,generation:string|null){
