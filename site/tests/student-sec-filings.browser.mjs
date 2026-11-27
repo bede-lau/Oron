@@ -16,11 +16,11 @@ const endpoint='/api/student-workspace/sec-filings';
 const issuers={AAPL:'0000320193',MSFT:'0000789019'};
 const source=issuer=>'https://data.sec.gov/submissions/CIK'+issuers[issuer]+'.json';
 const browse=issuer=>'https://www.sec.gov/edgar/browse/?CIK='+issuers[issuer]+'&owner=exclude';
-const acceptedAt='2026-11-23T17:32:00Z';
+const filedDate='2026-07-31';
 
 function feed(issuer,form){
   return {cik:Number(issuers[issuer]),tickers:[issuer],filings:{recent:{
-    form:[form],acceptanceDateTime:[acceptedAt],accessionNumber:[issuers[issuer]+'-26-000007'],
+    form:[form],filingDate:[filedDate],acceptanceDateTime:['2026-07-30T18:03:31Z'],accessionNumber:[issuers[issuer]+'-26-000007'],
   }}};
 }
 
@@ -96,7 +96,11 @@ test('two student sessions explicitly check SEC forms with verified dates, disti
   const filing=result(a).getByRole('link',{name:'Form 10-K/A'});
   await filing.waitFor();
   assert.equal(await filing.getAttribute('href'),'https://www.sec.gov/Archives/edgar/data/320193/000032019326000007/0000320193-26-000007-index.htm');
-  assert.match(await result(a).innerText(),/23 Nov 2026, 17:32 UTC/);
+  const filingRow=result(a).getByRole('listitem');
+  assert.match(await filingRow.innerText(),/Filed 31 Jul 2026/);
+  assert.doesNotMatch(await filingRow.innerText(),/UTC|Accepted|[0-9]{2}:[0-9]{2}/i);
+  assert.equal(await filingRow.locator('time').getAttribute('datetime'),filedDate);
+  assert.match(await result(a).innerText(),/Checked 26 Nov 2026, 15:20 UTC/);
   assert.equal(await result(a).getByRole('link',{name:'SEC submissions data'}).getAttribute('href'),source('AAPL'));
   assert.equal(await result(b).count(),0);
   advance();

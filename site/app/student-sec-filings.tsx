@@ -8,6 +8,7 @@ import {request} from './oron-shared';
 
 const issuers = {AAPL:'Apple (AAPL)', MSFT:'Microsoft (MSFT)'} as const;
 type Issuer = keyof typeof issuers;
+const filedDay = new Intl.DateTimeFormat('en-GB', {dateStyle:'medium',timeZone:'UTC'});
 const utc = new Intl.DateTimeFormat('en-GB', {dateStyle:'medium',timeStyle:'short',timeZone:'UTC'});
 
 export default function StudentSecFilings(){
@@ -65,8 +66,8 @@ export default function StudentSecFilings(){
         {result.kind==='available'?<>
           <p>Checked <time dateTime={new Date(result.checkedAt).toISOString()}>{utc.format(result.checkedAt)} UTC</time></p>
           {result.items.length>0?<ul className="list-disc space-y-1 pl-5">{result.items.map(item=>
-            <li key={item.url}><a href={item.url} rel="noreferrer">Form {item.form}</a>{' · Accepted '}
-              <time dateTime={item.acceptedAt}>{utc.format(new Date(item.acceptedAt))} UTC</time>
+            <li key={item.url}><a href={item.url} rel="noreferrer">Form {item.form}</a>{' · Filed '}
+              <time dateTime={item.filedDate}>{filedDay.format(new Date(item.filedDate))}</time>
             </li>)}</ul>:<p>The SEC’s recent submissions for this company contained no matching forms.</p>}
           <a href={result.sourceUrl} rel="noreferrer">SEC submissions data</a>
         </>:<>
