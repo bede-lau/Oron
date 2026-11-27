@@ -12,7 +12,9 @@ const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 type TimeWindow = { start: number; end: number };
 type NoticeKind='proposed'|'time-changed'|'accepted'|'agreed'|'vote-withdrawn'|'response-changed'|'withdrawn';
 type PlanNotice={id:string;kind:NoticeKind;at:number;planId?:string};
-type Member = { telegram?:GroupChannel; notices?:PlanNotice[]; actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
+const GROUP_MEETING_FORMATS = ['online', 'in-person', 'either'] as const;
+export type MeetingFormat = typeof GROUP_MEETING_FORMATS[number];
+type Member = { meetingFormat?: MeetingFormat; telegram?:GroupChannel; notices?:PlanNotice[]; actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
 type PlanResponse='unanswered'|'accepted'|'unavailable';
 type Plan = TimeWindow & { id: string; title: string; proposer: string; acceptedBy: string[]; unavailableBy?:string[]; latestResponseNotice?:string };
 type VisiblePlan=Omit<Plan,'unavailableBy'|'latestResponseNotice'>&{agreed:boolean;myResponse:PlanResponse;unavailableCount:number;awaitingCount:number};
@@ -170,6 +172,7 @@ function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now
   const members = group.members.filter(item=>item.state==='joined'||own&&item.state==='invited'&&(item.expiresAt??0)>now);
   const currentMembers = members.map(member => ({
     actor:member.actor,state:member.state,...(member.expiresAt!==undefined?{expiresAt:member.expiresAt}:{}),
+    ...(member.meetingFormat ? { meetingFormat: member.meetingFormat } : {}),
     ...(member.availability?{availability:member.availability.filter(window=>window.end>now)}:{}),
   }));
   const personal=members.find(member=>member.actor===actor)!;
@@ -248,6 +251,16 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     if (own) throw new HttpError(409,'The group owner must remain in this preview.');
     delete group.plan;
     setMember(group,actor,'left');
+  } else if (op === 'set-meeting-format') {
+    const format: unknown = body.format;
+    if ('actor' in body || 'participant' in body ||
+        (format !== null && !GROUP_MEETING_FORMATS.some(option => option === format))) {
+      throw new HttpError(400, 'Choose your own meeting preference.');
+    }
+    const member = group.members.find(item => item.actor === actor)!;
+    if ((member.meetingFormat ?? null) === format) return readGroup(actor, id, now);
+    if (format === null) delete member.meetingFormat;
+    else member.meetingFormat = format as MeetingFormat;
   } else if (op==='share-availability' || op==='withdraw-availability') {
     if ('participant' in body || 'actor' in body) throw new HttpError(400,'You can only change your own availability.');
     const member = group.members.find(member => member.actor === actor)!;
