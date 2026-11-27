@@ -75,6 +75,21 @@ test('after quiet hours a fresh official read removes cancelled or elapsed listi
  assert.doesNotMatch(f.sends[0].text,/event-[23]|Cancelled later|Ends in quiet/);await f.tick();assert.equal(f.sends.length,1);assert.equal((await f.list(a))[0].pending,null);
 });
 
+test('manual Vortex checks retain the existing quiet release and nominal cadence, including an outage, then signed release revalidates eligibility',async t=>{
+ const f=await setup(t);await f.link(a,101);
+ const quiet='/api/student-workspace/notification-preferences',prior=await(await f.request(a,quiet)).json() as {version:string|null;grantVersion:string|null};
+ assert.equal((await f.request(a,quiet,'POST',{version:prior.version,grantVersion:prior.grantVersion,timeZone:'UTC',quietHours:{start:'15:00',end:'18:00'}})).status,200);
+ await f.save(a,undefined,true,6);await f.tick();f.advance(6);f.listings([[2,'Earlier show']]);await f.tick();
+ const [held]=await f.list(a),releaseAt=held.pending?.releaseAt;assert.ok(releaseAt&&releaseAt>Date.now());
+ const manual=(row:StudentWatchView)=>f.api<{kind:string;watch:StudentWatchView}>(a,{operation:'checkNow',id:row.id,version:row.version,requestId:crypto.randomUUID()});
+ f.advance(.25);f.listings([[2,'Earlier show'],[3,'Later show']]);const good=(await manual(held)).data;
+ assert.equal(good.kind,'checked');assert.equal(good.watch.pending?.count,2);assert.equal(good.watch.pending?.releaseAt,releaseAt);assert.equal(good.watch.nextAt,held.nextAt);
+ f.advance(.25);f.healthy(false);const failed=(await manual(good.watch)).data;
+ assert.equal(failed.kind,'unavailable');assert.equal(failed.watch.pending?.releaseAt,releaseAt);assert.equal(failed.watch.pending?.count,2);assert.equal(f.sends.length,0);
+ f.advance(1.5);f.healthy(true);f.listings([[2,'Earlier show',undefined,'STATUS:CANCELLED'],[3,'Later show']]);await f.tick();await f.tick();
+ assert.equal(f.sends.length,1);assert.match(f.sends[0].text,/Later show/);assert.doesNotMatch(f.sends[0].text,/Earlier show/);
+});
+
 test('removing the enrolled student while the final database send fence resolves suppresses delivery',async t=>{
  const f=await setup(t);await f.link(a,101);await f.save(a,'Trio',true);await f.tick();
  f.advance();f.listings([[2,'Trio']]);

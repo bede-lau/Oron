@@ -110,6 +110,15 @@ for(const phase of ['roster','contact rotation','final permit','observation'] as
   f.advance(24*3600000);await f.tick();assert.equal(f.sends.length,0);assert.equal(f.reads.length,reads);
 });
 
+test('manual SEC checks require live exact contact binding and SEC enrollment before any new source read',async t=>{
+ const f=await setup(t);const row=await f.create(a,'AAPL');await f.tick();const [current]=await f.list(a);
+ const request={operation:'checkNow',id:row.id,version:current.version,requestId:crypto.randomUUID()};
+ const reads=f.reads.length;f.cfg.STUDENT_SEC_FILINGS_PARTICIPANTS=JSON.stringify([b]);
+ assert.equal((await f.api(a,request)).status,409);assert.equal(f.reads.length,reads);
+ f.cfg.STUDENT_SEC_FILINGS_PARTICIPANTS=f.both;f.cfg.SEC_CONTACT_EMAIL='new-contact@example.invalid';
+ assert.equal((await f.api(a,request)).status,409);assert.equal(f.reads.length,reads);assert.equal(f.sends.length,0);
+});
+
 test('bounded same-day watch retains stable admission floor past 200 IDs and does not replay dropped or evicted filings',async t=>{
   const f=await setup(t);await f.create(a,'AAPL');
   const batch=(start:number,count:number)=>Array.from({length:count},(_,i)=>start+i);
