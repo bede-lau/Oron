@@ -837,3 +837,77 @@ test('a failed watch status write after provider acknowledgement preserves truth
  const [row]=await f.list(a);assert.equal(row.alert,'Sent · Telegram message 973');assert.equal(row.deliveryReceipt?.outcome,row.alert);
  await f.tick();assert.equal(f.sends.length,1);
 });
+
+type ManualResponse={kind:string;watch:StudentWatchView;retryAt:number|null};
+const requestCheck=(row:StudentWatchView)=>({operation:'checkNow',id:row.id,version:row.version,requestId:crypto.randomUUID()});
+
+test('manual check uses only the saved watch, preserves cadence, retains an exact lost acknowledgement and only a signed tick sends queued evidence',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);
+ const saved=(await f.save(a,(await f.review(a,url,true)).data.token)).data;
+ const check=requestCheck(saved);assert.equal((await f.api(b,check)).status,409);
+ assert.equal((await f.api(a,{...check,url})).status,400);assert.equal(f.reads.length,0);
+ const base=await f.api<ManualResponse>(a,check);assert.equal(base.data.kind,'checked');assert.equal(base.data.watch.manualCheck?.outcome,'Baseline saved');assert.equal(base.data.watch.pending,null);
+ assert.equal((await f.api<ManualResponse>(a,requestCheck(base.data.watch))).data.kind,'cooldown');
+ const due=base.data.watch.nextAt,count=f.reads.length;
+ const ack=await f.api<ManualResponse>(a,check);assert.equal(ack.data.watch.manualCheck?.requestId,check.requestId);assert.equal(f.reads.length,count);
+ assert.equal((await f.api(a,{...check,version:ack.data.watch.version})).status,409);
+ f.advance(120000);f.page('Changed approved source');const changed=requestCheck(ack.data.watch);
+ const result=(await f.api<ManualResponse>(a,changed)).data;assert.equal(result.kind,'checked');assert.equal(result.watch.nextAt,due);
+ assert.equal(result.watch.manualCheck?.outcome,'Visible text changed');assert.equal(result.watch.pending?.count,1);assert.equal(f.sends.length,0);
+ // A failing manual read must not dispatch the already deliverable prior alert or reset its evidence.
+ f.advance(120000);f.response(()=>new Response(null,{status:503}));const failed=(await f.api<ManualResponse>(a,requestCheck(result.watch))).data;
+ assert.equal(failed.kind,'unavailable');assert.equal(failed.watch.pending?.count,1);assert.equal(failed.watch.pending?.releaseAt,result.watch.pending?.releaseAt);assert.equal(failed.watch.nextAt,due);
+ assert.equal(failed.watch.verifiedAt,result.watch.verifiedAt);assert.equal(f.sends.length,0);
+ const before=f.reads.length;
+ assert.equal((await f.api<ManualResponse>(a,requestCheck(failed.watch))).data.kind,'cooldown');assert.equal(f.reads.length,before);
+ await f.signed();await f.signed();assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.equal(f.reads.length,before);
+ const [current]=await f.list(a);assert.equal(current.manualCheck?.state,'unavailable');assert.ok(current.deliveryReceipt?.outcome.startsWith('Sent'));
+});
+
+test('a manual read that spans the ordinary deadline and simultaneous duplicate clicks uses one source read and advances the nominal schedule once',async t=>{
+ const f=await setup(t);f.allow([a]);await f.save(a,(await f.review(a)).data.token);await f.signed();
+ const [first]=await f.list(a),due=first.nextAt!;f.advance(3_599_000);
+ let entered!:()=>void,release!:()=>void;const enteredRead=new Promise<void>(r=>entered=r),hold=new Promise<void>(r=>release=r);
+ f.response(async()=>{entered();await hold;return new Response('<main>Changed only once</main>',{headers:{'Content-Type':'text/html'}});});
+ const body=requestCheck(first),running=f.api<ManualResponse>(a,body);await enteredRead;
+ const reads=f.reads.length;
+ assert.equal((await f.api<ManualResponse>(a,body)).data.kind,'checking');f.advance(2000);
+ const [inFlight]=await f.list(a);assert.equal(inFlight.manualCheck?.state,'checking');assert.equal(inFlight.nextAt,due);
+ assert.equal((await f.api<ManualResponse>(a,requestCheck(inFlight))).data.kind,'checking');
+ await f.signed();assert.equal(f.reads.length,reads);release();const completed=(await running).data;
+ assert.equal(completed.kind,'checked');assert.equal(completed.watch.nextAt,due+3600_000);
+ assert.equal(completed.watch.manualCheck?.completedAt,Date.now());await f.signed();assert.equal(f.reads.length,reads);
+ assert.equal((await f.api<ManualResponse>(a,body)).data.kind,'checked');assert.equal(f.reads.length,reads);assert.equal(f.sends.length,0);
+});
+
+test('manual click during a scheduled source read coalesces without stealing its lease; pausing a blocked manual read prevents persistence and delivery',async t=>{
+ const f=await setup(t);f.allow([a]);const saved=(await f.save(a,(await f.review(a)).data.token)).data;
+ let entered!:()=>void,release!:()=>void;
+ const block=()=>{
+  const started=new Promise<void>(r=>entered=r),hold=new Promise<void>(r=>release=r);
+  f.response(async()=>{entered();await hold;return new Response('<main>Blocked source</main>',{headers:{'content-type':'text/html'}});});
+  return started;
+ };
+ const baseline=block(),scheduled=f.signed();await baseline;
+ const count=f.reads.length;assert.equal((await f.api<ManualResponse>(a,requestCheck(saved))).data.kind,'checking');assert.equal(f.reads.length,count);
+ release();await scheduled;const [row]=await f.list(a);assert.equal(row.manualCheck,undefined);assert.equal(row.outcome,'Baseline saved');
+ f.advance(120000);
+ const runningSource=block(),body=requestCheck(row),manual=f.api<ManualResponse>(a,body);await runningSource;
+ const [checking]=await f.list(a);assert.equal(checking.manualCheck?.state,'checking');
+ const paused=(await f.api<StudentWatchView>(a,{operation:'pause',id:checking.id,version:checking.version})).data;
+ assert.equal(paused.manualCheck?.state,'interrupted');release();assert.equal((await manual).status,409);
+ const [stored]=await f.list(a);assert.equal(stored.status,'paused');assert.equal(stored.manualCheck?.state,'interrupted');assert.equal(stored.verifiedAt,row.verifiedAt);assert.equal(stored.pending,null);assert.equal(f.sends.length,0);
+});
+
+test('manual controls on paused, snoozed, stopped, expired and revoked watches leave source and destination untouched',async t=>{
+ const f=await setup(t);f.allow([a,b]);const saved=(await f.save(a,(await f.review(a)).data.token)).data;
+ let row=saved;
+ for(const control of ['pause','snooze','stop']){
+  const controlled=(await f.api<StudentWatchView>(a,{operation:control,id:row.id,version:row.version,...(control==='snooze'?{hours:24}:{})})).data;
+  assert.equal((await f.api(a,requestCheck(controlled))).status,409);
+  if(control!=='stop')row=(await f.api<StudentWatchView>(a,{operation:'resume',id:controlled.id,version:controlled.version})).data;
+ }
+ const r=(await f.api<StudentWatchReview>(a,{operation:'review',url,hours:1,telegram:false,endDate:'2026-11-25',endZone:'UTC'})).data;
+ const exp=(await f.save(a,r.token)).data;f.advance(24*3600_000);assert.equal((await f.api(a,requestCheck(exp))).status,409);
+ f.allow([b]);assert.equal((await f.api(a,requestCheck(saved))).status,404);assert.equal(f.reads.length,0);assert.equal(f.sends.length,0);
+});

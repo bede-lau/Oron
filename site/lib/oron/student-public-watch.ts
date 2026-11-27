@@ -53,8 +53,24 @@ function readFailureReason(error:unknown){
  if(message==='The public page is blocked by a verification challenge.')return 'The publisher requires browser verification.';
  return 'The reader could not verify this source.';
 }
+type ManualReceipt={requestId:string;requestedAt:number;completedAt:number|null;state:'checking'|'checked'|'unavailable'|'interrupted';outcome:string};
+type ManualClaim=ManualReceipt&{baseVersion:string};
+const manualCooldown=60_000;
+const checking=(row:RecordItem,now:number)=>row.checkingSince!=null&&row.checkingSince+leaseMs>now;
+function manualReceipt(row:RecordItem,now:number):ManualReceipt|undefined{
+ const m:ManualClaim|undefined=row.manual;
+ if(!m)return;
+ const interrupted=m.state==='checking'&&(row.status!=='active'||row.checkingSince!==m.requestedAt||!checking(row,now)||hasEnded(row,now));
+ return {requestId:m.requestId,requestedAt:m.requestedAt,completedAt:m.completedAt,state:interrupted?'interrupted':m.state,outcome:interrupted?'Source check did not finish':m.outcome};
+}
+function manualEligibleAt(row:RecordItem,hours:number){
+ const cooldown=row.manual?row.manual.requestedAt+manualCooldown:0;
+ if(!row.consecutiveFailures||row.failureAt==null)return cooldown;
+ const retry=row.manual?.state==='unavailable'&&row.manual.completedAt===row.failureAt?row.failureAt+Math.min(hours*60,15)*60000:row.nextAt;
+ return Math.max(cooldown,retry??0);
+}
 type ReadHistory={failureReason:string|null;verifiedAt:number|null;failureAt:number|null;consecutiveFailures:number;checkingSince:number|null};
-export type StudentWatchView=ReadHistory&{phrase?:string;deliveryReceipt?:ReceiptView;previousReceipts?:ReceiptView[];end?:WatchEnd;terms?:PriceTerms;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
+export type StudentWatchView=ReadHistory&{manualCheck?:ManualReceipt;manualEligibleAt?:number;phrase?:string;deliveryReceipt?:ReceiptView;previousReceipts?:ReceiptView[];end?:WatchEnd;terms?:PriceTerms;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
 const aad=(g:StudentGrant)=>g.scope+':public-watch';
 const newsContext=(g:StudentGrant,id:string)=>aad(g)+id+':articles';
 async function newsOf(g:StudentGrant,id:string,sealed?:string):Promise<StudentFeedChange[]>{
@@ -99,7 +115,8 @@ async function view(g:StudentGrant,row:RecordItem,now=Date.now()):Promise<Studen
   const cfg=await configOf(g,row);
   const news=cfg.source&&active?await newsOf(g,row.id,row.news):[];
   if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding))return {...base,source:cfg.source,url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,status:base.status==='active'?'paused':base.status,outcome:secWatchChanged,nextAt:null,pending:null,news:[]};
-  return {...base,...(cfg.phrase&&active?{phrase:cfg.phrase}:{}),...(cfg.end?{end:cfg.end}:{}),...(cfg.terms?{terms:cfg.terms}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news}: {})};
+  const manual=active?manualReceipt(row,now):undefined;
+  return {...base,...(manual?{manualCheck:manual}:{}),...(active&&row.status==='active'?{manualEligibleAt:manualEligibleAt(row,cfg.hours)}:{}),...(cfg.phrase&&active?{phrase:cfg.phrase}:{}),...(cfg.end?{end:cfg.end}:{}),...(cfg.terms?{terms:cfg.terms}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news}: {})};
  }catch{return {...base,url:'',hours:0,telegram:false,status:'unavailable',outcome:'Saved page settings could not be read.',pending:null,nextAt:null};}
 }
 export async function studentWatches(g:StudentGrant){
@@ -167,9 +184,9 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  const row=await get(g.scope,KIND,p.id);if(!row)throw new HttpError(409,'Review your saved watches: this page may already be open, access changed, or the eight-open / 50-saved limit was reached.');
  return view(g,row);
 }
-type RowState=ReadHistory&{lastScheduleReview?:string;endAt?:number;news?:string;pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
+type RowState=ReadHistory&{manual?:ManualClaim;lastScheduleReview?:string;endAt?:number;news?:string;pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
 function dataOf(row:RecordItem):RowState{
- return {...readHistory(row),...(row.lastScheduleReview?{lastScheduleReview:row.lastScheduleReview}:{}),...(row.endAt!=null?{endAt:row.endAt}:{}),...(row.news?{news:row.news}:{}),pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
+ return {...readHistory(row),...(row.manual?{manual:row.manual}:{}),...(row.lastScheduleReview?{lastScheduleReview:row.lastScheduleReview}:{}),...(row.endAt!=null?{endAt:row.endAt}:{}),...(row.news?{news:row.news}:{}),pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
 }
 async function edit(g:StudentGrant,row:RecordItem,next:RowState,now:number,channel?:StudentDeliveryBinding,extra?:Gate,finishReceipt=false,claim?:Transport){
  const permission=gate(g,channel);
@@ -346,11 +363,12 @@ async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickRepo
  if(row.nextAt>now){await dispatchPending(g,row,cfg,now,report);return;}
  await readWatch(g,row,cfg,now,report);
 }
-async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:number,report:TickReport,deliveryRecheck?:{channel:StudentDeliveryBinding;policy:Gate}){
+async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:number,report:TickReport,deliveryRecheck?:{channel:StudentDeliveryBinding;policy:Gate},manual?:ManualClaim){
  const original=dataOf(row);
- const reading={...original,status:'active',checkingSince:now,version:crypto.randomUUID(),nextAt:now+leaseMs,pending:original.pending?{...original.pending,releaseAt:Math.max(original.pending.releaseAt,now+leaseMs)}:null};
+ const reading={...original,...(manual?{manual}:{}),status:'active',checkingSince:now,version:crypto.randomUUID(),nextAt:manual?row.nextAt:now+leaseMs,pending:manual?original.pending:original.pending?{...original.pending,releaseAt:Math.max(original.pending.releaseAt,now+leaseMs)}:null};
  if(!await edit(g,row,reading,now,deliveryRecheck?.channel,deliveryRecheck?.policy)||hasEnded(row,Date.now()))return;
  const claimed={...row,...reading};
+ if(manual)await access(g);
  let listings:ConcertListing[]|undefined;
  let observed:string,news:StudentFeedChange[]|null=null,latest:StudentFeedChange[]|undefined,suppressPending=false;
  try{
@@ -368,6 +386,14 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
   if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding)){await pauseSecWatch(g,claimed,now);return;}
   const retryAt=now+Math.min(cfg.hours*60,15)*60_000;
   const failed={...reading,pending:original.pending,version:crypto.randomUUID(),outcome:original.baseline?unavailable:'Source unavailable before baseline',checkedAt:now,checkingSince:null,failureReason:readFailureReason(error),failureAt:now,consecutiveFailures:original.consecutiveFailures+1,nextAt:retryAt};
+  if(manual){
+   const ended=Date.now();
+   const early=row.nextAt>ended;
+   failed.nextAt=early?row.nextAt:ended+Math.min(cfg.hours*60,15)*60_000;
+   failed.failureAt=ended;failed.checkedAt=ended;
+   failed.manual={...manual,state:'unavailable',completedAt:ended,outcome:failed.outcome};
+   await edit(g,claimed,failed,ended);report.failed++;return;
+  }
   if((cfg.source==='retail-price'||cfg.source==='vortex-concerts')&&original.pending){
    const pending=original.pending;
    const concert=cfg.source==='vortex-concerts';
@@ -396,9 +422,58 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
   next.alert='Pending';
  }else if(different)next.alert='Workspace only';
  if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding)){await pauseSecWatch(g,claimed,now);return;}
+ if(manual){
+  const finished=Date.now(),interval=cfg.hours*3_600_000;
+  // An early check leaves the cadence intact. If it spans a scheduled slot,
+  // advance from that nominal slot, even when the source took time to respond.
+  next.nextAt=row.nextAt>finished?row.nextAt:row.nextAt+(Math.floor((finished-row.nextAt)/interval)+1)*interval;
+  next.checkedAt=finished;next.verifiedAt=finished;
+  next.manual={...manual,state:'checked',completedAt:finished,outcome:next.outcome};
+  if(next.pending&&original.pending&&original.pending.releaseAt>finished){
+   next.pending.releaseAt=original.pending.releaseAt;next.alert=original.alert;
+  }
+ }
  if(!await edit(g,claimed,next,now))return;
+ if(manual)return;
  report.checked++;if(different)report.changes++;
  await dispatchPending(g,{...row,...next},cfg,now,report,cfg.source==='retail-price'?latest?.[0]:undefined,!!listings);
+}
+type CheckResult={kind:ManualReceipt['state']|'cooldown';watch:StudentWatchView;retryAt:number|null};
+export async function checkStudentWatchNow(g:StudentGrant,input:Data):Promise<CheckResult>{
+ await access(g);
+ if(!input||Object.keys(input).some(k=>!['operation','id','version','requestId'].includes(k))||
+    typeof input.id!=='string'||typeof input.version!=='string'||typeof input.requestId!=='string'||
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(input.requestId))
+  throw new HttpError(400,'Choose one saved watch to check.');
+ async function read(){
+  const row=await get(g.scope,KIND,input.id),now=Date.now();
+  if(!row||row.generation!==g.generation||row.status!=='active'||hasEnded(row,now)||!Number.isFinite(row.nextAt))throw changed();
+  const cfg=await configOf(g,row);
+  if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding))throw new HttpError(409,secWatchChanged);
+  return {row,cfg};
+ }
+ async function result(row:RecordItem,kind:CheckResult['kind'],retryAt:number|null=null):Promise<CheckResult>{
+  const watch=await view(g,row);await access(g);
+  if(watch.status!=='active'||hasEnded(row,Date.now()))throw changed();
+  return {kind,watch,retryAt};
+ }
+ function exact(row:RecordItem){
+  if(row.manual?.requestId!==input.requestId)return;
+  if(row.manual.baseVersion!==input.version)throw changed();
+  return manualReceipt(row,Date.now())!;
+ }
+ const {row,cfg}=await read();
+ const existing=exact(row);if(existing)return result(row,existing.state);
+ const now=Date.now();
+ if(checking(row,now)||inDelivery(row,now))return result(row,'checking',now+1000);
+ if(row.version!==input.version)throw changed();
+ const eligible=manualEligibleAt(row,cfg.hours);if(eligible>now)return result(row,'cooldown',eligible);
+ const manual:ManualClaim={baseVersion:input.version,requestId:input.requestId,requestedAt:now,completedAt:null,state:'checking',outcome:'Checking source'};
+ await readWatch(g,row,cfg,now,{checked:0,changes:0,sent:0,failed:0},undefined,manual);
+ const current=(await read()).row;
+ const receipt=exact(current);if(receipt)return result(current,receipt.state);
+ if(checking(current,Date.now())||inDelivery(current,Date.now()))return result(current,'checking',Date.now()+1000);
+ throw changed();
 }
 export async function tickStudentWatches(owner:string,now=Date.now()){
  const actors=studentWatchActors().filter(a=>a!==owner);
@@ -410,12 +485,13 @@ export async function tickStudentWatches(owner:string,now=Date.now()){
  const due="CASE WHEN "+policyEdited+" THEN 0 ELSE min(json_extract(data,'$.nextAt'),COALESCE(json_extract(data,'$.pending.releaseAt'),json_extract(data,'$.nextAt'))) END";
  const rows=await db().prepare(`SELECT id,owner,(${policyEdited}) AS policyEdited FROM records WHERE kind=? AND json_valid(data) AND owner IN (${[...scopes].map(()=>'?').join(',')}) AND json_extract(data,'$.status') IN ('active','snoozed')
   AND json_extract(data,'$.generation') IS (SELECT value FROM keys WHERE key='student-workspace-access:'||records.owner)
+  AND (json_extract(data,'$.checkingSince') IS NULL OR json_extract(data,'$.checkingSince')<=?)
   AND (json_extract(data,'$.transport.status') IS NOT 'pending' OR json_extract(data,'$.transport.at')<=?)
-  AND ${beforeEndSql} AND ${due}<=? ORDER BY ${due},id LIMIT 2`).bind(KIND,...scopes.keys(),now-leaseMs,Math.max(now,Date.now()),now).all<{id:string;owner:string;policyEdited:number}>();
+  AND ${beforeEndSql} AND ${due}<=? ORDER BY ${due},id LIMIT 2`).bind(KIND,...scopes.keys(),now-leaseMs,now-leaseMs,Math.max(now,Date.now()),now).all<{id:string;owner:string;policyEdited:number}>();
  for(const item of rows.results){
   const auth=await studentWorkspace(scopes.get(item.owner)!);if(auth.mode!=='student')continue;
   const row=await get(auth.grant.scope,KIND,item.id);
-  if(!row||!['active','snoozed'].includes(row.status)||row.generation!==auth.grant.generation||inDelivery(row,now))continue;
+  if(!row||!['active','snoozed'].includes(row.status)||row.generation!==auth.grant.generation||inDelivery(row,now)||checking(row,now))continue;
   if(row.nextAt<=now || row.pending?.releaseAt<=now || (row.pending&&item.policyEdited))await checkRow(auth.grant,row,now,result);
  }
  return result;

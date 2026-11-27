@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import type {StudentWatchReview,StudentWatchView,WatchScheduleReview} from '@/lib/oron/student-public-watch';
@@ -30,6 +30,58 @@ function watchTime(timestamp:number){
 }
 const articleId=(id:string)=>'student-watch-'+id;
 const post=<T,>(input:object)=>request<T>(path,{method:'POST',body:JSON.stringify(input)});
+type ManualRequest={id:string;version:string;requestId:string};
+type ManualResult={kind:'checked'|'unavailable'|'checking'|'interrupted'|'cooldown';watch:StudentWatchView;retryAt:number|null};
+function ManualSourceCheck({row,disabled,onUpdate}:{row:StudentWatchView;disabled:boolean;onUpdate:(before:string,row:StudentWatchView)=>void}){
+ const [waiting,setWaiting]=useState<ManualRequest|null>(null),[running,setRunning]=useState(false),[feedback,setFeedback]=useState('');
+ const active=useRef(false);
+ const saved=row.manualCheck;
+ const retry=waiting&&waiting.id===row.id&&waiting.version===row.version&&waiting.requestId!==saved?.requestId?waiting:null;
+ async function check(){
+  if(active.current)return;
+  const attempt=retry??{id:row.id,version:row.version,requestId:crypto.randomUUID()};
+  active.current=true;setRunning(true);setFeedback('');
+  try{
+   const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'checkNow',...attempt})});
+   if(!response.ok){
+    if(response.status<500){
+     const body=await response.json().catch(()=>({})) as {error?:string};
+     setWaiting(null);setFeedback(body.error??'The watch changed. Refresh its saved status.');return;
+    }
+    throw new Error('Check unacknowledged');
+   }
+   const result=await response.json() as ManualResult;
+   if(result.watch.id!==attempt.id)throw new Error('Watch changed');
+   onUpdate(attempt.version,result.watch);
+   if(result.kind==='cooldown'){
+    setWaiting(null);setFeedback(result.retryAt===null?'The source check is temporarily unavailable.':'Another source check is available '+watchTimeText(new Date(result.retryAt))+'.');return;
+   }
+   if(result.watch.manualCheck?.requestId!==attempt.requestId){
+    setWaiting(null);setFeedback('Another check is already in progress. Refresh the saved status.');return;
+   }
+   setWaiting(null);setFeedback('');
+  }catch{
+   // A lost response can follow a completed read. Reconcile this exact attempt before offering a safe replay.
+   try{
+    const current=(await request<{watches:StudentWatchView[]}>(path)).watches.find(item=>item.id===attempt.id);
+    if(!current){setWaiting(null);setFeedback('This watch is unavailable. Refresh the saved status.');return;}
+    onUpdate(attempt.version,current);
+    if(current.manualCheck?.requestId===attempt.requestId){setWaiting(null);setFeedback('');return;}
+    if(current.version!==attempt.version||current.status!=='active'){setWaiting(null);setFeedback('This request could not be confirmed. The saved watch changed.');return;}
+   }catch{/* The exact request can still be retried after connectivity returns. */}
+   setWaiting(attempt);setFeedback('This source check could not be confirmed. Retry the same request or refresh the saved status.');
+  }finally{active.current=false;setRunning(false);}
+ }
+ return <div className="space-y-2">
+  {row.status==='active'&&<><Button type="button" variant="outline" disabled={disabled||running} aria-describedby={row.id+'-manual-help'} onClick={()=>void check()}>{running?'Checking source…':retry?'Retry same source check':'Check source now'}</Button>
+   <p id={row.id+'-manual-help'}>Read this source now and keep your scheduled check. Any Telegram alert waits for the scheduler and respects your quiet hours.</p></>}
+  <div aria-live="polite" aria-atomic="true">
+   {running&&<p>Checking this source…</p>}
+   {saved&&<p>Last manual request {watchTime(saved.requestedAt)} · {saved.outcome}{saved.completedAt!=null&&<> · Finished {watchTime(saved.completedAt)}</>}</p>}
+   {feedback&&<p>{feedback}</p>}
+  </div>
+ </div>;
+}
 function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:StudentWatchView)=>void}){
  const [open,setOpen]=useState(false),[hours,setHours]=useState(row.hours),[date,setDate]=useState(row.end?.date??'');
  const [zone,setZone]=useState(row.end?.zone??'Europe/London'),[review,setReview]=useState<WatchScheduleReview|null>(null);
@@ -152,6 +204,12 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. {row.end&&row.pending.releaseAt>=row.end.at?'The current delivery window opens after this watch ends.':'Next delivery check '+new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})+' ('+row.pending.zone+').'}</p>}
    {row.alertAt&&row.alertZone&&<p>Delivery attempt {new Date(row.alertAt).toLocaleString(undefined,{timeZone:row.alertZone})} ({row.alertZone}){row.deliveryReceipt&&row.deliveryReceipt.outcome!==row.alert?' · '+row.deliveryReceipt.outcome:''}</p>}
    {!!row.previousReceipts?.length&&<details><summary>Earlier delivery receipts</summary><ul>{row.previousReceipts.map((r,i)=><li key={i}>{watchTime(r.at)} · {r.outcome}</li>)}</ul></details>}
+   {(row.status==='active'||row.manualCheck)&&<ManualSourceCheck row={row} disabled={busy} onUpdate={(before,updated)=>setRows(current=>current.map(item=>{
+    if(item.id!==updated.id)return item;
+    if(item.version===before)return updated;
+    if(item.status==='active'&&item.manualCheck?.state==='checking'&&item.manualCheck.requestId===updated.manualCheck?.requestId)return {...item,manualCheck:updated.manualCheck};
+    return item;
+   }))}/>}
    {['active','paused','snoozed'].includes(row.status)&&<ScheduleEditor key={row.version} row={row} onSaved={updated=>{
     setRows(current=>current.map(item=>item.id===updated.id?updated:item));setNotice({id:updated.id,message:'Watch schedule updated.',origin:document.activeElement});
    }}/>}
