@@ -305,6 +305,20 @@ async function handle(request:Request){
    if(!await studentGrantCurrent(access.grant)||!studentHealthEnabled(user.userId))throw new HttpError(404,'Student Health import unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/tube-timetable'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentTubeEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentTubeEnabled(actor))throw new HttpError(404,'Student Tube timetables are unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Choose a journey in the timetable form.');
+   const allowed=async()=>studentTubeEnabled(actor)&&await studentGrantCurrent(access.grant);
+   const body=await jsonBody(request);
+   if(!await allowed())throw new HttpError(404,'Student Tube timetables are unavailable.');
+   const {studentTubeTimetable}=await import('@/lib/oron/student-tube-timetable');
+   const result=await studentTubeTimetable(body,allowed);
+   if(!await allowed())throw new HttpError(404,'Student Tube timetables are unavailable.');
+   return json(result);
+  }
   if(path.join('/')==='student-workspace/grocery'){
    const actor=(await authenticatedRequest(request)).userId;
    const {studentWorkspace,studentGrantCurrent,studentGroceryEnabled}=await import('@/lib/oron/student-workspace');
