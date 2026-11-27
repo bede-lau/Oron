@@ -311,6 +311,15 @@ async function handle(request:Request){
    if(!await studentGrantCurrent(access.grant)||!studentHealthEnabled(user.userId))throw new HttpError(404,'Student Health import unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/sec-filings'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentSecFilingsEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentSecFilingsEnabled(actor))throw new HttpError(404,'Student filing lookups are unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Select a company to check its filings.');
+   const {studentSecFilings}=await import('@/lib/oron/student-sec-filings');
+   return json(await studentSecFilings(access.grant,await jsonBody(request)));
+  }
   if(path.join('/')==='student-workspace/tube-timetable'){
    const actor=(await authenticatedRequest(request)).userId;
    const {studentWorkspace,studentGrantCurrent,studentTubeEnabled}=await import('@/lib/oron/student-workspace');
