@@ -4,6 +4,7 @@ import { db, get, runtime, type RecordItem } from './store';
 import { HttpError } from './auth';
 import { turnFenceGuard, type TurnFence } from './turn-guard';
 import { publicWatchUrl, readPublicWatchPage } from './public-page-watch';
+import { registeredAgentWebsite } from './agent-runtime-client';
 import { readApplePrice, appleProductId } from './apple-price';
 import { readGovNews, GOV_NEWS_FEED } from './gov-news';
 import { reserveMonitorRead, claimMonitorFetch, releaseMonitorFetch } from './monitor-limits';
@@ -220,7 +221,7 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
       const value=await readPublisherFeed(feedId);
       return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:`${value.coverage} ${PUBLISHER_FEEDS[feedId].attribution}`};
     }
-    const value = await readPublicWatchPage(url, fetch, delay => { cooldown = delay; });
+    const value = await readPublicWatchPage(url, fetch, delay => { cooldown = delay; }, registeredAgentWebsite(runtime(), url));
     return { title:new URL(value.url).hostname + new URL(value.url).pathname, url:value.url, content:value.content, checkedAt:value.checkedAt, coverage:'Visible public page text; dynamic and inaccessible content may be absent.' };
   } finally { await releaseMonitorFetch(lockKey, lease, cooldown); }
 }
