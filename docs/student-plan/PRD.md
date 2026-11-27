@@ -55,7 +55,7 @@ The table records priority and release scope. Read [the acceptance register](../
 | F03 | Personal memory and commitment capture | First, then expand / Owner text capture live | Turn scattered thoughts into remembered context, tasks and follow-ups. |
 | F04 | Personal chief of staff and connected messaging | Pilot slice, then expand / Owner brief live | See what matters today and handle inbox/calendar loose ends. |
 | F05 | Everyday operator: shopping, booking and life admin | Later / UK App Store slice live | Delegate the work of finding and completing everyday errands. |
-| F06 | Health journal, Apple Watch and personal growth | Private journal live / Apple Watch discovery | Understand self-reported trends and support sustainable goals. |
+| F06 | Health journal and personal growth | Private journal live / Apple Watch deferred | Understand self-reported trends and support sustainable goals. |
 | F07 | Money and investments | Later / Owner budget calculation live | Understand spending and receive user-defined financial updates. |
 | F08 | Shared family or group agent | V2 / Default-off group preview verified offline | Coordinate plans and tasks with friends or family. |
 

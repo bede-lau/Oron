@@ -17,7 +17,7 @@ test('two private browsers choose, review, read and disconnect their own Google 
    load(id){if(id==='\0student-google-browser')return `import React from 'react';import {createRoot} from 'react-dom/client';import StudentJournal from '/app/student-journal.tsx';createRoot(document.getElementById('root')).render(React.createElement(StudentJournal,{googleCalendar:true,googleEvent:true,gmail:true,studyGoals:true}));`;}}],
   build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const js=(Array.isArray(bundle)?bundle[0]:bundle).output.find(x=>x.isEntry).code;
- let f,origin;
+ let f,origin,loseFollowupAck=false;
  const server=createServer(async(req,res)=>{
   try{
    const actor=req.headers.cookie?.match(/(?:^|; )fixture=(student-[ab])(?:;|$)/)?.[1],url=new URL(req.url,origin);
@@ -30,6 +30,7 @@ test('two private browsers choose, review, read and disconnect their own Google 
    if(!url.pathname.startsWith('/api/')){res.writeHead(404).end();return;}
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
    const body=Buffer.concat(chunks).toString(),response=await f.request(actor,url.pathname+url.search,req.method,body?JSON.parse(body):undefined);
+   if(loseFollowupAck&&response.ok&&body&&JSON.parse(body).operation==='confirmFollowup'){loseFollowupAck=false;res.writeHead(504,{'content-type':'application/json'}).end(JSON.stringify({error:'Fixture gateway lost the save acknowledgement.'}));return;}
    res.writeHead(response.status,Object.fromEntries(response.headers)).end(await response.text());
   }catch{res.writeHead(500).end('Fixture route failed');}
  });
@@ -109,8 +110,22 @@ test('two private browsers choose, review, read and disconnect their own Google 
  assert.equal(await firstMail.locator('bdi b').count(),0);assert.equal(await secondMail.getByRole('region',{name:'Inbox results'}).count(),0);
  await secondMail.getByRole('button',{name:'Read Inbox headers'}).click();await secondMail.getByText(/Checked 10 Inbox headers/).waitFor();
  assert.equal(await secondMail.getByText('100000000000001001@example.test').count(),0);
+ await firstMail.getByRole('button',{name:'Follow up in my workspace'}).click();
+ const follow=firstMail.getByRole('form',{name:'Private email follow-up'});
+ await follow.getByLabel('Follow-up task').fill('Check the seminar instructions');await follow.getByLabel('Follow-up due').fill(year+'-03-04T14:00');
+ await follow.getByRole('button',{name:'Review follow-up'}).click();await follow.getByText('Review private follow-up').waitFor();
+ await follow.getByRole('button',{name:'Edit follow-up'}).click();await follow.getByLabel('Follow-up due').fill(year+'-03-04T16:30');
+ await follow.getByRole('button',{name:'Review follow-up'}).click();await follow.getByText(/16:30 Europe\/London/).waitFor();
+ loseFollowupAck=true;await follow.getByRole('button',{name:'Save private follow-up'}).click();await follow.getByRole('alert').waitFor();
+ await follow.getByRole('button',{name:'Save private follow-up'}).click();await firstMail.getByText('Follow-up saved in Your day.').waitFor();
+ const active=one.page.getByRole('region',{name:'Active reminders'}),saved=active.getByRole('listitem').filter({hasText:'Check the seminar instructions'});
+ await saved.getByText(/16:30 Europe\/London/).waitFor();assert.equal(await saved.count(),1);
+ await saved.getByRole('button',{name:'Verify original Inbox header'}).click();await saved.getByText('100000000000001001@example.test').waitFor();
+ assert.equal(await two.page.getByText('Check the seminar instructions').count(),0);
  await firstMail.getByRole('button',{name:'Disconnect from this workspace'}).click();await firstMail.getByRole('button',{name:'Confirm disconnect'}).click();
  await firstMail.getByRole('button',{name:'Choose a Google account'}).waitFor();
+ await saved.getByRole('button',{name:'Verify original Inbox header'}).click();await saved.getByRole('alert').waitFor();
+ assert.equal(await saved.getByText('100000000000001001@example.test').count(),0);
  assert.equal(await firstMail.getByText('100000000000001001@example.test').count(),0);
  await two.page.reload();await secondMail.getByRole('button',{name:'Read Inbox headers'}).waitFor();assert.equal(await secondMail.getByRole('region',{name:'Inbox results'}).count(),0);
  assert.equal((await f.request('student-a',api)).status,200);assert.deepEqual(errors,[]);

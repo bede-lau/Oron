@@ -229,8 +229,10 @@ async function handle(request:Request){
    if(method==='GET')data=await service.studentGoogleStatus(g);
    else if(method==='POST'){
     const b=await jsonBody(request);
-    if(mail&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
-    if(b?.operation==='start')data=await service.beginStudentGoogle(g);
+    const followup=mail&&['reviewFollowup','confirmFollowup','cancelFollowup','followupSource'].includes(b?.operation);
+    if(mail&&!followup&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
+    if(followup)data=await (await import('@/lib/oron/student-gmail-followup')).gmailFollowup(g,b);
+    else if(b?.operation==='start')data=await service.beginStudentGoogle(g);
     else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone,b.expectedDate);
     else if(b?.operation==='confirm'||b?.operation==='disconnect')data=await service.changeStudentGoogle(g,b.operation,b.version);
     else throw new HttpError(400,'Choose a Google connection action.');

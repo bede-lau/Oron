@@ -4,11 +4,12 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Button } from "@/components/ui/button";
 import SharedTasks from './shared-tasks';
 import type {GroupTaskOperation} from '@/lib/oron/group-tasks';
-import type { GroupView } from "@/lib/oron/group-coordination";
+import type { GroupView, MeetingFormat } from "@/lib/oron/group-coordination";
 
 const api = "/api/group-coordination";
 const inputClass = "min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm";
 type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availability" }
+  | { operation: "set-meeting-format"; format: MeetingFormat | null }
   | { operation:"set-plan-notices"; enabled:boolean }
   | { operation:"clear-plan-notices" }
   | { operation:"set-telegram-notices"; enabled:boolean; binding?:string }
@@ -28,6 +29,11 @@ const noticeText={
   "response-changed":"A member changed their response to the proposed time.",
   withdrawn:"The proposed plan was withdrawn.",
 };
+const formatLabels = {
+  online: "Online",
+  "in-person": "In person",
+  either: "Either works",
+} satisfies Record<MeetingFormat, string>;
 type Closed = { access: "left" | "declined" };
 
 function timeRange(window: {start: number; end: number}) {
@@ -178,6 +184,18 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     if (await change({operation: "share-availability", start, end})) form.reset();
   }
 
+  async function shareMeetingFormat(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const format = new FormData(event.currentTarget).get("format");
+    if (format === "online" || format === "in-person" || format === "either") {
+      if (await change({operation: "set-meeting-format", format})) setMessage("Meeting preference shared.");
+    }
+  }
+
+  const myFormat = view && view.access !== "invited"
+    ? view.members.find(member => member.actor === actor)?.meetingFormat
+    : undefined;
+
   async function proposePlan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -242,6 +260,28 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
         <h3 className="font-medium">Suggested times</h3>
         {view.overlap.length ? <ul className="text-sm">{view.overlap.map(window => <li key={window.start}>{timeRange(window)}</li>)}</ul>
           : <p className="text-sm">A time appears here when at least two members have joined and everyone has shared an overlapping window.</p>}
+      </section>
+      <section className="space-y-3" aria-labelledby="group-preference-title">
+        <h2 id="group-preference-title" className="text-lg font-semibold">Meeting preferences</h2>
+        <p className="text-sm">Joined members can see what you share here.</p>
+        <form className="flex flex-wrap items-end gap-3" onSubmit={event => void shareMeetingFormat(event)}>
+          <label className="space-y-1 text-sm">My meeting format
+            <select className={inputClass + " block"} name="format" key={myFormat ?? "unshared"} defaultValue={myFormat ?? ""} required disabled={busy}>
+              <option value="" disabled>Choose a format</option>
+              {Object.entries(formatLabels).map(([option, label]) => <option key={option} value={option}>{label}</option>)}
+            </select>
+          </label>
+          <Button type="submit" disabled={busy}>Share my preference</Button>
+          {myFormat && <Button type="button" variant="outline" disabled={busy} onClick={async () => {
+            if (await change({operation: "set-meeting-format", format: null})) setMessage("Meeting preference withdrawn.");
+          }}>Withdraw my preference</Button>}
+        </form>
+        <ul className="space-y-1 text-sm">
+          {view.members.filter(member => member.state === "joined").map(member => <li key={member.actor}>
+            <span className="break-all font-medium">{member.actor === actor ? "You" : member.actor}</span>
+            <span> · {member.meetingFormat ? formatLabels[member.meetingFormat] : "No preference shared"}</span>
+          </li>)}
+        </ul>
       </section>
       <section className="space-y-3" aria-labelledby="group-plan-title">
         <h2 id="group-plan-title" className="text-lg font-semibold">Group plan</h2>

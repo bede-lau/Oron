@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
+import {GmailFollowupSource} from './student-gmail-followup';
 import type {CommitmentChangeReview,CommitmentItem} from '@/lib/oron/student-commitment-lifecycle';
 import StudentCommitmentFields from './student-commitment-fields';
 import {request} from './oron-shared';
@@ -40,6 +41,7 @@ export default function StudentCommitmentRow({item,overdue,changed}:{item:Commit
  const displayed=review?.fields??item.fields;
  return <li ref={row} className="space-y-2">
   <p>{displayed.task} · {displayed.person||'No person'} · {displayed.date} at {displayed.time} {displayed.timeZone} · {item.status}{overdue?' · Overdue':''}</p>
+  {item.gmailSource&&<GmailFollowupSource key={item.version} id={item.id} itemVersion={item.version}/>}
   {review?<section aria-label="Review commitment change">
    <h4 tabIndex={-1}>{actionLabel[review.action]}</h4>
    {review.action==='forget'&&<p>This removes the saved task, person and deadline from your workspace and day briefs.</p>}
