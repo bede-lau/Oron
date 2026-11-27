@@ -1,3 +1,5 @@
+import {observeConcerts,vortexCoverage,type ConcertListing} from './student-vortex-watch';
+import {readVortex,vortexListing} from './vortex-events';
 import {secIssuerPage} from './sec-filings';
 import {observeSecWatch,secWatchCoverage,secWatchIssuer,type StudentFilingNotice} from './student-sec-watch';
 import type {StudentGrant} from './student-workspace';
@@ -13,10 +15,11 @@ import {observeStudentTube,type TubeObservation} from './student-tube-status';
 import {exactTubeLine,tubeApiUrl} from './tube-lines';
 
 export const studentBlogHome='https://terrytao.wordpress.com/';
-export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'retail-price'|'sec-filings';
+export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'retail-price'|'sec-filings'|'vortex-concerts';
 type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number};
-export type StudentFeedChange=StudentNewsChange|Publication|TubeObservation|StudentFilingNotice;
+export type StudentFeedChange=StudentNewsChange|Publication|TubeObservation|StudentFilingNotice|ConcertListing;
 export const studentFeedCoverage:Record<StudentFeedSource,string>={
+ 'vortex-concerts':vortexCoverage,
  'sec-filings':secWatchCoverage,
  'slc-news':slcCoverage,
  'retail-price':priceCoverage,
@@ -24,7 +27,7 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'Terence Tao’s blog','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'Terence Tao’s blog','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
  if(typeof input!=='string'||input.length>200)return null;
@@ -34,6 +37,7 @@ export function studentChannelId(input:unknown):YouTubeFeedId|null {
  return youtubeFeedFromUrl(value);
 }
 export function studentFeedUrl(source:unknown,input:unknown):string|null {
+ if(source==='vortex-concerts')return input===undefined||input===vortexListing?vortexListing:null;
  if(source==='sec-filings'){const issuer=secWatchIssuer(input);return issuer?secIssuerPage(issuer):null;}
  if(source==='retail-price')return swishVariantUrl(input);
  if(source==='wordpress-posts')return input===undefined||input===studentBlogHome||input===studentBlogHome.slice(0,-1)?studentBlogHome:null;
@@ -43,6 +47,10 @@ export function studentFeedUrl(source:unknown,input:unknown):string|null {
  const id=studentChannelId(input);return id?youtubeChannelUrl(id):null;
 }
 export function studentFeedLabel(item:StudentFeedChange) {
+ if(item.kind==='Listed'){
+  const title=/https?:\/\/|www\.|(?:^|\s)@[\w]+|\b[a-z\d-]+\.[a-z]{2,}\b/i.test(item.title)?'Venue listing':item.title;
+  return title+' · Calendar start '+item.listedStart+' (London)';
+ }
  if(item.kind==='Filed')return item.issuer+' Form '+item.form+' · Filed '+item.filedDate;
  if(item.kind==='Observed')return item.title+' · Observed '+new Date(item.observed).toISOString().slice(0,16).replace('T',' ')+' UTC';
  if(item.kind==='Published'||item.kind==='Updated')return studentNewsLabel(item);
@@ -50,14 +58,14 @@ export function studentFeedLabel(item:StudentFeedChange) {
  const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?(item.kind==='Posted'?'WordPress post':'YouTube video'):item.title;
  return item.kind+' '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
 }
-export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms,secBinding?:string):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];suppressPending?:boolean}>{
+export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms,secBinding?:string,phrase?:string):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean}>{
  const scope=grant.scope;
  if(source==='sec-filings')return observeSecWatch(grant,url,raw,secBinding);
  if(source==='retail-price')return observeStudentPrice(scope,url,terms,raw,now);
  if(source==='tfl-line')return observeStudentTube(scope,url,raw,now);
  if(source==='slc-news')return observeSlcNews(raw,await readStudentSlcNews(scope,now),now);
  const blog=source==='wordpress-posts',channel=studentChannelId(url);
- if(blog?url!==studentBlogHome:!channel||youtubeChannelUrl(channel)!==url)throw new Error('Invalid public publisher address.');
+ if(source==='vortex-concerts'?url!==vortexListing:blog?url!==studentBlogHome:!channel||youtubeChannelUrl(channel)!==url)throw new Error('Invalid public publisher address.');
  const lock='provider:publisher',lease=await claimMonitorFetch(lock,Date.now(),60_000);
  if(!lease)throw new Error('The publisher is busy.');
  try{
@@ -65,6 +73,7 @@ export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSo
    if(!await reserveMonitorRead('publisher',Date.now(),scope))throw new Error('The publisher read budget is busy.');
    return fetch(input,init);
   };
+  if(source==='vortex-concerts')return observeConcerts(raw,await readVortex(boundedRead,now),phrase);
   const snapshot=blog
    ?await readWordPressPosts('wpcom:terrytao',boundedRead,817149,new URL(studentBlogHome).origin)
    :await readYouTubeAtom(channel!,boundedRead);

@@ -6,11 +6,11 @@ export const vortexListing='https://www.vortexjazz.co.uk/events/';
 export const vortexFeed=vortexListing+'?ical=1';
 const venue='Vortex Jazz Club';
 const address='11 Gillett Square, London, N16 8AZ';
-const words=(s:string)=>s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+export const vortexWords=(s:string)=>s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const clean=(s:string)=>s.replace(/\\([nN,;\\])/g,(_,v:string)=>v.toLowerCase()==='n'?' ':v).replace(/\s+/g,' ').trim();
 const unsafe=/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
 export function vortexMatches(item:PublisherFeedItem,artist:string|null){
-  return !artist||(' '+words(item.title)+' ').includes(' '+words(artist)+' ');
+  return !artist||(' '+vortexWords(item.title)+' ').includes(' '+vortexWords(artist)+' ');
 }
 
 /** Accept only venue-wide or artist-title requests. Other constraints remain with the public search workflow. */
@@ -21,7 +21,7 @@ export function vortexQuery(input:string):{artist:string|null}|null{
   const match=new RegExp('^'+e+' (?:by|featuring) (.+?) at '+v+'$','i').exec(text)
     ||new RegExp('^(?:'+e+' at '+v+'|'+v+' (?:events|listings)) (?:by|featuring|for) (.+?)$','i').exec(text);
   const artist=match?.[1]?.trim();
-  if(!artist||artist.length>80||!words(artist)||!/^[-\p{L}\p{M}\p{N} &'’.]+$/u.test(artist)||/\b(?:under|before|after|this weekend|tomorrow|tonight|next week|free entry)\b/i.test(artist))return null;
+  if(!artist||artist.length>80||!vortexWords(artist)||!/^[-\p{L}\p{M}\p{N} &'’.]+$/u.test(artist)||/\b(?:under|before|after|this weekend|tomorrow|tonight|next week|free entry)\b/i.test(artist))return null;
   return {artist};
 }
 export function vortexLookup(message:string){
@@ -39,13 +39,13 @@ function timestamp(value:string|undefined){
 // The exporter gives the venue's clock time and labels it UTC+0, including summer listings.
 // Use the earlier plausible instant at UK daylight-saving boundaries before calling a show upcoming or newly published.
 const londonZone=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',timeZoneName:'shortOffset'});
-function earliestVenueInstant(iso:string){
+export function earliestVenueInstant(iso:string){
   const utc=Date.parse(iso);
   const summer=[utc,utc-3_600_000].some(time=>londonZone.formatToParts(time).some(p=>p.type==='timeZoneName'&&p.value==='GMT+1'));
   return utc-(summer?3_600_000:0);
 }
 type State='listed'|'cancelled'|'confirmed';
-function observation(id:string){
+export function vortexObservation(id:string){
   const match=/^vx:(\d{1,12}):(\d{8}T\d{6}):(listed|cancelled|confirmed):(\d{8}T\d{6})$/.exec(id);
   return match?{key:match[1],start:match[2],status:match[3] as State,modified:match[4]}:null;
 }
@@ -68,7 +68,7 @@ function parseEvent(block:string,now:number):PublisherFeedItem|null{
   const url=val('URL')||'', rawStart=val('DTSTART'), start=timestamp(rawStart),zone=fields.get('DTSTART')?.params;
   if(!uid||!/^https:\/\/www\.vortexjazz\.co\.uk\/event\/[a-zA-Z0-9%_-]+\/$/.test(url)||!start||zone!=='TZID=UTC+0')return null;
   const location=clean(val('LOCATION')||'');
-  if(words(location)!==words(address)||earliestVenueInstant(start)<=now)return null;
+  if(vortexWords(location)!==vortexWords(address)||earliestVenueInstant(start)<=now)return null;
   const title=clean(val('SUMMARY')||'');if(!title||title.length>250||unsafe.test(title))return null;
   const status=val('STATUS');
   if(status&&!['TENTATIVE','CONFIRMED','CANCELLED'].includes(status))return null;
@@ -89,7 +89,7 @@ export async function readVortex(fetcher=fetch,now=Date.now()):Promise<Publisher
   const items:PublisherFeedItem[]=[];const keys=new Set<string>();
   for(const block of blocks){
     const item=parseEvent(block[1],now);if(!item)continue;
-    const key=observation(item.id)!.key;
+    const key=vortexObservation(item.id)!.key;
     if(keys.has(key))throw new Error('The Vortex calendar has ambiguous event identities.');
     keys.add(key);items.push(item);
   }
@@ -100,11 +100,11 @@ export async function readVortex(fetcher=fetch,now=Date.now()):Promise<Publisher
 /** Keep last known state across disappearing listings. New arrivals require a post date after watch setup. */
 export function evaluateVortex(previous:Iterable<string>,items:PublisherFeedItem[],artist:string|null,started:number,now:number){
   const known=new Map<string,string>();
-  for(const id of previous){const old=observation(id);if(old)known.set(old.key,id);}
+  for(const id of previous){const old=vortexObservation(id);if(old)known.set(old.key,id);}
   const fresh:PublisherFeedItem[]=[];
   for(const item of items){
-    const current=observation(item.id);if(!current)continue;
-    const old=observation(known.get(current.key)||'');
+    const current=vortexObservation(item.id);if(!current)continue;
+    const old=vortexObservation(known.get(current.key)||'');
     if(old && (current.modified<old.modified || current.modified===old.modified && (current.start!==old.start||current.status!==old.status)))continue;
     // A removed cancellation marker alone does not establish reinstatement.
     if(old?.status==='cancelled'&&current.status==='listed')continue;
