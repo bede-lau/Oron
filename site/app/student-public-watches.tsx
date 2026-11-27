@@ -19,6 +19,7 @@ function filingWatchName(url:string){
  return issuer?issuer.name+' SEC filings':'SEC filings';
 }
 function venueWatchName(phrase?:string){return 'Vortex Jazz Club · '+(phrase?'Title contains “'+phrase+'”':'All new listings');}
+function venueRowName(row:StudentWatchView){return row.status==='revoked'?'Revoked Vortex Jazz Club watch':venueWatchName(row.phrase);}
 function verifiesChannel(source:Source){return source==='sec-filings'||source==='vortex-concerts';}
 const filedDay=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'UTC'});
 const tubeName=(url:string)=>tubeLines[exactTubeLine(url)!]+' line status';
@@ -43,7 +44,7 @@ function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:Student
  function endLabel(end?:StudentWatchView['end']){return end?end.date+' in '+end.zone:'No end date';}
  if(!open)return <Button type="button" variant="outline" onClick={()=>setOpen(true)}>Change watch schedule</Button>;
  return <form className="grid gap-2" aria-label="Change watch schedule" onSubmit={e=>{e.preventDefault();void submit();}}>
-  {review?<><h3>Review schedule change</h3>{row.source==='vortex-concerts'&&<p>{venueWatchName(row.phrase)}</p>}<p>{review.url} · {row.telegram?'Your linked private Telegram and workspace':'Workspace only'}</p>
+  {review?<><h3>Review schedule change</h3>{row.source==='vortex-concerts'&&<p>{venueRowName(row)}</p>}<p>{review.url} · {row.telegram?'Your linked private Telegram and workspace':'Workspace only'}</p>
    <p>Currently every {watchInterval(review.before.hours)} · {endLabel(review.before.end)}{review.before.end&&<> · stops at {new Date(review.before.end.at).toISOString()}</>}</p>
    <p>Change to every {watchInterval(review.after.hours)} · {endLabel(review.after.end)}</p>
    {review.after.end&&<p>Checks and alerts stop at <time dateTime={new Date(review.after.end.at).toISOString()}>{new Date(review.after.end.at).toISOString()}</time>.</p>}
@@ -137,14 +138,14 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
    <Button type="submit" disabled={busy}>{reviewNames[source]}</Button>
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
-  {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.source==='vortex-concerts'?venueWatchName(row.phrase):row.url}>
-    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='vortex-concerts'?venueWatchName(row.phrase):row.source==='sec-filings'?filingWatchName(row.url):row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
+  {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.source==='vortex-concerts'?venueRowName(row):row.url}>
+    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='vortex-concerts'?venueRowName(row):row.source==='sec-filings'?filingWatchName(row.url):row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
    {row.end&&<p>Watch through {row.end.date} in {row.end.zone}. Cutoff <time dateTime={new Date(row.end.at).toISOString()}>{new Date(row.end.at).toISOString()}</time>.</p>}
    <p>{row.outcome}</p>
    {row.verifiedAt!=null&&<p>Last verified read {watchTime(row.verifiedAt)}</p>}
    {row.failureAt!=null&&<p>Last failed read {watchTime(row.failureAt)}{row.failureReason?' · '+row.failureReason:''}{row.consecutiveFailures>0?' · consecutive failed checks: '+row.consecutiveFailures:''}</p>}
    {row.nextAt!=null&&(row.status==='snoozed'?<p>Snooze ends {watchTime(row.nextAt)}. The next successful check sets a fresh baseline. Changes during the snooze are skipped.</p>:row.checkingSince!=null?<p>Check started {watchTime(row.checkingSince)}. Retry eligible {watchTime(row.nextAt)} if interrupted.</p>:<p>Next source check due {watchTime(row.nextAt)}</p>)}
-   {row.source==='vortex-concerts'&&row.verifiedAt!=null&&!row.news?.length&&<p>No new matching listing recorded since the baseline.</p>}
+   {row.source==='vortex-concerts'&&row.status!=='revoked'&&row.verifiedAt!=null&&!row.news?.length&&<p>No new matching listing recorded since the baseline.</p>}
    {!!row.news?.length&&<ul aria-label={row.source==='vortex-concerts'?'New matching Vortex listings':row.source==='sec-filings'?'Verified SEC filings':row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=>item.kind==='Listed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · Calendar start <time dateTime={item.listedStart.replace(' ','T')}>{item.listedStart}</time> (London)</li>:item.kind==='Filed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.issuer} Form {item.form}</a> · Filed <time dateTime={item.filedDate}>{filedDay.format(new Date(item.filedDate))}</time></li>:<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
    {row.source==='tfl-line'&&<p>Powered by TfL Open Data · line-wide status</p>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}

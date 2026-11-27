@@ -74,6 +74,11 @@ test('two student workspaces review independent venue watches and only the linke
   await page.getByLabel('Artist or title words (optional)').fill(phrase);
   await page.getByLabel('Check frequency',{exact:true}).selectOption('1');
  }
+ await select(b,'');
+ await b.getByRole('button',{name:'Review concert watch'}).click();
+ await review(b).getByText('Vortex Jazz Club · All new listings',{exact:true}).waitFor();
+ await review(b).getByRole('button',{name:'Edit watch review'}).click();
+ assert.equal((await watchRows('student-b')).length,0);
  await select(a,'Blue Quartet');await select(b,'Copper Trio');
  const telegram=page=>page.getByRole('checkbox',{name:/Alert my verified/});
  await telegram(a).check();assert.equal(await telegram(b).count(),0);
