@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import {
   assertRecord,
   OpenAIApiError,
@@ -120,7 +121,7 @@ function waitForAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T>
 
 export function createOpenAIAgentsApi(options: OpenAIApiClientOptions) {
   const apiKey = requiredApiKey(options.apiKey);
-  const fetcher = options.fetcher ?? fetch;
+  const fetcher = options.fetcher ?? fetchOpenAI;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   async function request(path: string, init: RequestInit = {}, idempotencyKey?: string): Promise<Response> {

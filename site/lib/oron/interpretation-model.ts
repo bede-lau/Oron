@@ -1,5 +1,6 @@
 import {runtime} from './store';
 import {HttpError} from './auth';
+import {agentRuntimeConfig,sendAgentRuntime} from './agent-runtime-client';
 
 /**
  * The one place that names the model reading owner input (intent, fields,
@@ -81,8 +82,11 @@ export async function callInterpretation(call:InterpretationCall):Promise<{data:
  let model:string;
  try{model=interpretationModel(env);}catch(error){if(error instanceof InterpretationModelError)record({role:call.role,model:error.model,state:'unsupported',httpStatus:null,attempts:0,ms:0,startedAt,revision:call.revision},call.trace);throw error;}
  const done=(state:InterpretationState,httpStatus:number|null,attempts:number)=>{const trace={role:call.role,model,state,httpStatus,attempts,ms:Date.now()-startedAt,startedAt,revision:call.revision};record(trace,call.trace);return trace;};
- if(typeof env.OPENAI_API_KEY!=='string'||!env.OPENAI_API_KEY){done('unconfigured',null,0);throw new InterpretationModelError(503,'The OpenAI connection needs an API key.','unconfigured',call.role,model);}
- const requestBody=JSON.stringify({...call.body,model,store:false});
+ let agentRuntime:ReturnType<typeof agentRuntimeConfig>;
+ try{agentRuntime=agentRuntimeConfig(env);}catch{done('unconfigured',null,0);throw new InterpretationModelError(503,'The Railway agent runtime connection needs its URL and signing secret.','unconfigured',call.role,model);}
+ if(!agentRuntime&&(typeof env.OPENAI_API_KEY!=='string'||!env.OPENAI_API_KEY)){done('unconfigured',null,0);throw new InterpretationModelError(503,'The OpenAI connection needs an API key.','unconfigured',call.role,model);}
+ const payload={...call.body,model,store:false};
+ const requestBody=JSON.stringify(agentRuntime?{role:call.role,response:payload}:payload);
  const maxAttempts=Math.max(1,call.maxAttempts??1),totalMs=call.totalMs??call.timeoutMs*maxAttempts;
  let attempts=0,response:Response|undefined;
  while(!response){
@@ -90,7 +94,10 @@ export async function callInterpretation(call:InterpretationCall):Promise<{data:
   const remaining=totalMs-(Date.now()-startedAt),canRetry=attempts<maxAttempts&&remaining-call.timeoutMs>=0;
   try{
    const timeout=AbortSignal.timeout(Math.max(1,Math.min(call.timeoutMs,remaining)));
-   const attempt=await fetch(INTERPRETATION_ENDPOINT,{method:'POST',redirect:'manual',headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'},body:requestBody,signal:call.signal?AbortSignal.any([timeout,call.signal]):timeout});
+   const signal=call.signal?AbortSignal.any([timeout,call.signal]):timeout;
+   const attempt=agentRuntime
+    ?await sendAgentRuntime(agentRuntime,'/v1/interpretation',requestBody,signal)
+    :await fetch(INTERPRETATION_ENDPOINT,{method:'POST',redirect:'manual',headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'},body:requestBody,signal});
    if((attempt.status>=500||attempt.status===408)&&canRetry)continue;
    response=attempt;
   }catch(error){

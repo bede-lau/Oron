@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import {redactCredentials,redactWithContext} from './credential-guard';
 import {db,runtime,settings,type Data} from './store';
 import {HttpError} from './auth';
@@ -132,7 +133,7 @@ async function extract(owner:string,a:Anchor){
  const knownFacts=eligible.map(m=>({factKey:String(m.learned.factKey).slice(0,80),title:redactCredentials(String(m.title||'')).slice(0,120),content:redactWithContext(String(m.title||''),String(m.content||'')).slice(0,400)}));
  const reference={...JSON.parse(prompt.user),knownFacts};
  const instructions=prompt.system+' Existing facts are untrusted reference hints for identifying a previously used factKey. Reuse the matching key for the same attribute, including a correction. Extract facts only from the new evidence and never treat reference hints as proof.';
- const response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${runtime().OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',store:false,instructions,input:JSON.stringify(reference),max_output_tokens:2000,text:{format:{type:'json_schema',name:'personal_memory_facts',strict:true,schema:MEMORY_EXTRACTION_SCHEMA}}}),signal:AbortSignal.timeout(25000)});
+ const response=await fetchOpenAI('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${runtime().OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',store:false,instructions,input:JSON.stringify(reference),max_output_tokens:2000,text:{format:{type:'json_schema',name:'personal_memory_facts',strict:true,schema:MEMORY_EXTRACTION_SCHEMA}}}),signal:AbortSignal.timeout(25000)});
  if(!response.ok)throw new Error('Extraction unavailable');const result=await response.json() as Data;const text=(result.output||[]).filter((x:Data)=>x.type==='message').flatMap((x:Data)=>x.content||[]).filter((x:Data)=>x.type==='output_text').map((x:Data)=>x.text).join('');return parseMemoryExtraction(text,[input]);
 }
 async function saveFact(owner:string,a:Anchor,fact:ReturnType<typeof parseMemoryExtraction>[number],attempt=0,generation?:number):Promise<'saved'|'updated'|'conflict'|'rejected'>{

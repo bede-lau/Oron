@@ -15,6 +15,23 @@ test('robots rules choose the longest match, including wildcards and specific ag
   assert.equal(robotsAllow('User-agent: *\nAllow: /\nUser-agent: OronWatch\nDisallow: /', '/guidance'), false);
 });
 
+test('a registered Railway reader still requires robots permission and the exact public address', async () => {
+  const target='https://www.gov.uk/example';
+  const requests:string[]=[];
+  const robots=(rule:string):typeof fetch=>async(input)=>{
+    requests.push(String(input));
+    return new Response(rule,{headers:{'content-type':'text/plain'}});
+  };
+  const read=async(url:string)=>({url,title:'Example',text:'Rendered   content'});
+  const result=await readPublicWatchPage(target,robots('User-agent: *\nAllow: /'),undefined,read);
+  assert.equal(result.content,'Rendered content');
+  assert.deepEqual(requests,['https://www.gov.uk/robots.txt']);
+  await assert.rejects(readPublicWatchPage(target,robots('User-agent: *\nDisallow: /'),undefined,
+    async()=>assert.fail('Robots-denied pages may not start a browser')),/does not allow/);
+  await assert.rejects(readPublicWatchPage(target,robots('User-agent: *\nAllow: /'),undefined,
+    async()=>({url:'https://www.gov.uk/other',title:'Example',text:'wrong page'})),/did not return/);
+});
+
 test('adapter reads bounded visible content and fails on unavailable or disallowed pages', async () => {
   const bodies = ['User-agent: *\nDisallow: /private', '<h1>Open now</h1><script>ignore me</script><p>£500</p>']; let calls = 0;
   const fetcher: typeof fetch = async () => new Response(bodies[calls++], { headers: { 'content-type': calls === 1 ? 'text/plain' : 'text/html' } });

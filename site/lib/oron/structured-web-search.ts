@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import { runtime, type Data } from './store';
 import { canonicalPublicSearchUrl } from './public-search-watch';
 import { modelStageReceipt, type ModelStageReceipt } from './web-research';
@@ -253,7 +254,7 @@ export async function searchStructuredWeb(query: string, options: StructuredWebS
   const checkedAt = Date.now();
   let response: Response;
   try {
-    response = await fetch('https://api.openai.com/v1/responses', {
+    response = await fetchOpenAI('https://api.openai.com/v1/responses', {
       method: 'POST', redirect: 'manual', signal,
       headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
