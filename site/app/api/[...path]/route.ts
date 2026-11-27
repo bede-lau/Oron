@@ -446,7 +446,9 @@ async function handle(request:Request){
     else if(method==='POST'){
      const input=await jsonBody(request);
      if(!input || typeof input.operation!=='string')throw new HttpError(400,'Choose a study goal action.');
-     if(input.operation==='review')result=json(await goals.reviewStudyGoal(access.grant,input));
+     if(input.operation==='reviewAchievement')result=json(await goals.reviewGoalAchievement(access.grant,input));
+     else if(input.operation==='confirmAchievement'||input.operation==='cancelAchievement')result=json(await goals.settleGoalAchievement(access.grant,input));
+     else if(input.operation==='review')result=json(await goals.reviewStudyGoal(access.grant,input));
      else if(input.operation==='reviewRevision'&&typeof input.id==='string'&&typeof input.version==='string'&&input.schedule?.type!=='once'){
       result=json(await goals.reviewStudyGoal(access.grant,input,Date.now(),{id:input.id,version:input.version}));
      }
