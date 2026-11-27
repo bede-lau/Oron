@@ -80,9 +80,21 @@ test('two private journals keep authored next steps with the goal and link the l
 
  const stale=await open('student-a');
  async function edit(p){await entryRow(p,'I tried a quick sketch.').getByRole('button',{name:/Edit/}).click();}
- await edit(stale);await edit(a);assert.equal(await step(a).inputValue(),original);
- await goal(a).fill('A different goal');assert.equal(await step(a).inputValue(),'');
- await goal(a).fill(idea);await step(a).fill(revised);await save(a);await saved(a).getByText(revised,{exact:true}).waitFor();
+ await edit(stale);
+ // A user can move to the goal field before the browser paints the Edit action.
+ const activeAfterPaint=await entryRow(a,'I tried a quick sketch.').getByRole('button',{name:/Edit/}).evaluate(button=>{
+  button.click();
+  document.querySelector('#oron-journal-growth').focus();
+  return new Promise(resolve=>requestAnimationFrame(()=>resolve(document.activeElement.id)));
+ });
+ assert.equal(activeAfterPaint,'oron-journal-growth');
+ assert.equal(await step(a).inputValue(),original);
+ await goal(a).fill('A different goal');
+ await a.waitForFunction(()=>document.querySelector('#oron-journal-next-step')?.value==='');
+ await save(a);await entryRow(a,'I tried a quick sketch.').getByText(/Growth goal · A different goal/).waitFor();
+ const reassigned=(await get('student-a')).find(item=>item.date===today);
+ assert.equal(reassigned.growthGoal,'A different goal');assert.equal(reassigned.nextStep,undefined);assert.equal(reassigned.note,'I tried a quick sketch.');
+ await edit(a);await goal(a).fill(idea);await step(a).fill(revised);await save(a);await saved(a).getByText(revised,{exact:true}).waitFor();
  await step(stale).fill('Obsolete step');await save(stale);await stale.getByRole('alert').waitFor();
  assert.equal((await get('student-a')).find(e=>e.date===today).nextStep,revised);
  const oldView=delay();holdRead=oldView;
