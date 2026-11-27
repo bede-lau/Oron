@@ -62,6 +62,7 @@ test('two students explicitly inspect workbook rows, retry the selected event, c
   return new ICAL.Event(events[0]);
  }
  await pickFile(a,'previous.xlsx');await a.getByText(/sends this workbook and its filename to Oron/).waitFor();
+ await a.getByText(/format Start and End as Text before entering ISO values/).waitFor();
  assert.equal(calls.length,0);
  let ready,release;
  const entered=new Promise(resolve=>{ready=resolve;});hold={ready,release:new Promise(resolve=>{release=resolve;})};

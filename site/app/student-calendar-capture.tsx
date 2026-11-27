@@ -101,12 +101,12 @@ export default function StudentCalendarCapture(){
   <h2 id="capture-heading" className="text-lg font-semibold">Make a calendar file</h2>
   {!review?<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
    {workbook?<><p>Inspecting sends this workbook and its filename to Oron. Oron reads visible event rows on its server to prepare your selection. OpenAI receives none of the workbook.</p>
-    <p>Use Title, Start and End headers in row 1, with optional TimeZone and Location. Use visible, unmerged cells and literal ISO text such as 2027-06-18 or 2027-06-18T14:00. Timed events need a UTC offset or a time zone such as Europe/London. For all-day events, End is the first day after the event.</p>
+    <p>Use Title, Start and End headers in row 1, with optional TimeZone and Location. Use visible, unmerged cells. In Excel, format Start and End as Text before entering ISO values such as 2027-06-18 or 2027-06-18T14:00. Timed events need a UTC offset or a time zone such as Europe/London. For all-day events, End is the first day after the event.</p>
     {!inspection?<Button type="button" disabled={busy} onClick={()=>void run(extract)}>Inspect workbook</Button>:<section aria-label="Workbook rows" className="space-y-2">
      <h3>Select one event row</h3><p>{inspection.source.name} · fingerprint {inspection.source.fingerprint.slice(0,12)}</p>
      {inspection.rows.length?<label>Worksheet and row<select ref={rowInput} value={selection} disabled={busy} onChange={e=>setSelection(e.target.value)}>
       <option value="">Choose a row</option>{inspection.rows.map((r,index)=><option key={r.token} value={String(index)}>{r.sheet} · Row {r.row} · {r.title} · {r.start||'Start missing'} – {r.end||'End missing'}</option>)}
-     </select></label>:<p role="status">No visible event rows could be selected. Check the headers and use literal text in the event columns.</p>}
+     </select></label>:<p role="status">No visible event rows could be selected. Check the headers and the Text format for Start and End. You can also save the intended row as CSV and choose the separate OpenAI extraction option.</p>}
      <Button type="button" disabled={busy||selection===''} onClick={()=>void run(selectRow)}>Review selected row</Button>
      <Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>Discard workbook review</Button>
     </section>}
