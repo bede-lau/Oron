@@ -7,7 +7,7 @@
  * publishes nothing. A booking is claimed on that record before the venue site is touched, is sent at most once,
  * and an unconfirmed result is reported as unconfirmed and resolved by read-back only.
  */
-import {DiningError,approveDining,bookingRoute,checkDining,diningIntentOf,diningQuestion,diningReply,publicVenueQuery,requestsGoogleDining,reconcileDining,venueSearchConsent,type BookingRoute,type DiningBooking,type DiningBrowser,type DiningRequest} from './dining';
+import {DiningError,approveDining,bookingRoute,checkDining,diningIntentOf,diningQuestion,diningReply,isDiningLookup,publicVenueQuery,requestsGoogleDining,reconcileDining,venueSearchConsent,type BookingRoute,type DiningBooking,type DiningBrowser,type DiningRequest} from './dining';
 
 import {googleDiningCheckout,googleDiningReceiptReply} from './google-dining';
 
@@ -59,7 +59,8 @@ async function advance(deps:TelegramDiningDeps,owner:string,raw:string|null,next
  const settle=async(result:Workflow,text:string,bind:boolean)=>{const value=JSON.stringify(result);if(!await deps.keyCas(key,held,value))throw new Superseded();held=value;await publish(deps,owner,result,text,bind);};
  const question=diningQuestion(working.request);
  if(question)return settle({...working,stage:'details'},question,true);
- const google=working.googleRequested===true;
+ const availabilityOnly=working.request.intent==='availability_only';
+ const google=!availabilityOnly&&working.googleRequested===true;
  const validated={ownerText:working.ownerText,approved:working.approved};
  const query=publicVenueQuery(working.request,validated,google?'maps':'web');
  if(!query){
@@ -73,19 +74,22 @@ async function advance(deps:TelegramDiningDeps,owner:string,raw:string|null,next
  }
  let venue:DiningVenue|null;
  try{venue=await deps.findVenue(query,{venue:working.request.venue,area:working.request.area});}catch{venue=null;}
- const route=bookingRoute(venue??{officialSite:null,bookingLinks:[]});
+ const offeredRoute=bookingRoute(venue??{officialSite:null,bookingLinks:[]});
+ const officialVenueUrl=offeredRoute.kind==='venue_browser'?offeredRoute.url:venue?.officialSite??null;
+ // For a check, the official origin also anchors eligible provider readings when search found no booking URL.
+ const route:BookingRoute=availabilityOnly&&officialVenueUrl?{kind:'venue_browser',url:officialVenueUrl}:offeredRoute;
  const browser=route.kind==='venue_browser'?await deps.browserFor(route,working.request)??NO_DRIVER:NO_DRIVER;
- const booking=await checkDining({id:working.id,conversationId:conversation(working.chatId),request:working.request,venueName:venue?.name||working.request.venue,route,guestName:await deps.guestName(owner),browser,now:(deps.now??Date.now)(),revision:working.revision});
- const open=booking.status==='awaiting_approval'||booking.status==='needs_owner_choice'||booking.status==='no_availability'||booking.handoffReason==='needs_reading'||booking.handoffReason==='read_only';
+ const booking=await checkDining({id:working.id,conversationId:conversation(working.chatId),request:working.request,venueName:venue?.name||working.request.venue,route,officialVenueUrl,guestName:availabilityOnly?'':await deps.guestName(owner),browser,now:(deps.now??Date.now)(),revision:working.revision});
+ const open=availabilityOnly||booking.status==='awaiting_approval'||booking.status==='needs_owner_choice'||booking.status==='no_availability'||booking.handoffReason==='needs_reading'||booking.handoffReason==='read_only';
  return settle({...working,stage:'proposal',booking},diningReply(booking),open);
 }
 
-/** Returns false when the message is not a reservation request, so normal handling (including Calendar) continues. */
+/** Returns false for messages outside dining availability and reservation requests. */
 export async function startTelegramDining(deps:TelegramDiningDeps,owner:string,chatId:string,userId:string,text:string):Promise<boolean>{
- if(diningIntentOf(text)!=='reservation')return false;
+ if(!isDiningLookup(diningIntentOf(text)))return false;
  let request:DiningRequest;
  try{request=await deps.interpret({text});}catch{await deps.send(chatId,'I couldn’t read that booking request just now. I haven’t searched or booked anything, try again in a bit');return true;}
- if(request.intent!=='reservation')return false;
+ if(!isDiningLookup(request.intent))return false;
  try{await advance(deps,owner,null,{id:(deps.id??(()=>crypto.randomUUID()))(),revision:1,chatId,userId,request,ownerText:text.slice(0,2000),approved:[],googleRequested:requestsGoogleDining(text)});}
  catch{await deps.send(chatId,'That didn’t work just now. I haven’t booked anything');}
  return true;
@@ -145,6 +149,10 @@ export async function replyTelegramDining(deps:TelegramDiningDeps,owner:string,c
    }
   }
   if(state.stage==='proposal'&&booking&&(YES.test(answer)||NO.test(answer))){
+   if(booking.request.intent==='availability_only'&&YES.test(answer)){
+    await deps.send(chatId,'This was an availability check only. Reply “check” if you want me to refresh it.');
+    return true;
+   }
    if(booking.status!=='awaiting_approval'){
     if(NO.test(answer)){
      if(!await deps.keyCas(key,raw,JSON.stringify({...state,revision:state.revision+1,booking:{...booking,status:'declined'}})))throw new Superseded();
@@ -166,7 +174,7 @@ export async function replyTelegramDining(deps:TelegramDiningDeps,owner:string,c
   if(state.stage==='proposal'&&booking&&CHECK.test(answer)){await advance(deps,owner,raw,{...state,revision:state.revision+1,consentText:undefined});return true;}
   // Anything else is a detail or an edit: re-read it against the request so far, then check again from scratch.
   const request=await deps.interpret({text:answer,previous:state.request});
-  if(request.intent!=='reservation'){await deps.send(chatId,'Not sure what to change. Tell me the restaurant, day, time or how many people');return true;}
+  if(!isDiningLookup(request.intent)){await deps.send(chatId,'Not sure what to change. Tell me the restaurant, day, time or how many people');return true;}
   await advance(deps,owner,raw,{...state,revision:state.revision+1,request,googleRequested:state.googleRequested||requestsGoogleDining(answer),ownerText:`${state.ownerText}\n${answer}`.slice(0,4000),consentText:undefined});
  }catch(error){
   if(claimed){

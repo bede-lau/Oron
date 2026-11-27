@@ -473,6 +473,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const grocery=await groceryBasketTurn(owner,message,previousBasket?.role==='assistant'?(previousBasket as Data).groceryBasket:undefined);
   if(grocery)return await saveDeterministicAnswer({reply:grocery.reply,completion:{status:grocery.status,checks:[],limitations:[]},
    details:grocery.pending?{groceryBasket:grocery.pending}:{},reason:'grocery_basket_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  // A request that names what to buy and which stores to check runs the shopping flow: real product pages are read
+  // and the reply names only what those pages showed. Anything else falls through untouched.
+  const shoppingApi=(await import('./shopping-api')).shoppingApi(db(),runtime().SITE_ORIGIN||'https://oron.invalid');
+  if((await import('./shopping')).parseShoppingRequest(message,[shoppingApi.testShop])){
+   const view=await latency.measure('public_research',()=>shoppingApi.store.start(owner,{message,conversationId:conversation.id}));
+   const verified=view.ranking.winner==='verified';
+   return saveDeterministicAnswer({reply:(await import('./shopping-api')).shoppingReply(view),completion:{status:verified?'evidence_ready':'incomplete',checks:[{id:'shopping_offers',status:verified?'satisfied':'missing',detail:`Read ${view.ranking.inspected} product page(s); ${view.ranking.suitable} confirmed as a match.`}],limitations:view.merchants.filter(item=>item.state!=='read').map(item=>`${item.name}: ${item.state==='needs_browser'?'needs the paired browser':'nothing verified'}.`)},details:{shopping:{sessionId:view.id,inspected:view.ranking.inspected,suitable:view.ranking.suitable}},reason:'shopping_search',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  }
   const priceLinks=appStoreComparisonLinks(message);
   if(priceLinks){
    const comparison=await latency.measure('public_research',()=>compareAppStorePrices(priceLinks));

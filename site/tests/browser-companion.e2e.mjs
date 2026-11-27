@@ -32,14 +32,15 @@ const approve = (id, operation, fields) => api("/api/browser/approve", { inspect
 const runPopupAction = async (popup, selector) => {
   const before = await popup.locator("#status").textContent();
   await popup.locator(selector).click();
-  await popup.waitForFunction(previous => { const text = document.querySelector("#status").textContent; return text !== previous && text !== "Working…"; }, before, { timeout: 5_000 });
+  // Polled from the test: the extension page's content security policy refuses injected string waiters.
+  for (let attempt = 0; ; attempt++) { const text = await popup.locator("#status").textContent(); if (text !== before && text !== "Working…") break; if (attempt >= 50) throw new Error("The companion status did not change."); await new Promise(resolve => setTimeout(resolve, 100)); }
   return popup.locator("#status").textContent();
 };
 const inspectFromPopup = async popup => {
   const before = await popup.locator("#inspection").textContent();
   const outcome = await runPopupAction(popup, "#inspect");
   if (!outcome.startsWith("Inspection ")) throw new Error(outcome);
-  await popup.waitForFunction(previous => { const text = document.querySelector("#inspection").textContent; return text !== previous && text.startsWith("Inspection: "); }, before);
+  for (let attempt = 0; ; attempt++) { const text = await popup.locator("#inspection").textContent(); if (text !== before && text.startsWith("Inspection: ")) break; if (attempt >= 300) throw new Error("The inspection did not finish."); await new Promise(resolve => setTimeout(resolve, 100)); }
   return inspectionId(popup);
 };
 

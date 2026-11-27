@@ -266,7 +266,7 @@ Choose **Correct memory** beside a saved answer, or open **Memory → Proposals*
 
 - Oron is one private owner. It is not a multi-user product. Local preview and the published Site do not share a database.
 - The router picks one tool per turn. It is not an open loop that calls the model again after every connector result.
-- Shopping comparison has no purchase or payment tools.
+- Shopping compares offers Oron read on product pages and, after your approval, can add one to the basket on Amazon UK in your paired browser. On other stores you add it yourself. It never signs in, pays, answers a verification page or places an order. See [docs/shopping-agent/README.md](docs/shopping-agent/README.md).
 - Email, calendar events, Google Tasks, and Notion appends are drafts. **Approve & run** covers one revision and expires after 10 minutes. Several writes need several reviews. A chat "yes" is not an approval.
 - Form submission in the product is the configured internal pilot. The Drafts still in this README is that pilot's receipt. Other sites need a manual handoff.
 - Wiki notes from **Compile sources** need review. Profile changes go through proposals.
