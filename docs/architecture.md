@@ -41,7 +41,7 @@ Each box is one module. Arrows are the only allowed dependencies. Adapters depen
 
 A **provider factory** has a stable `id` and three operations: `create(spec)` returns a driver for one new sandbox, `destroy(externalId)` is idempotent and succeeds when the sandbox is already gone, and `list()` returns the sandboxes carrying Oron's metadata so that reconciliation can find leftovers. `spec` carries only the lease ID, the provider TTL, the screen size and the start address. It never carries a key, a cookie or owner data.
 
-A **driver** exposes only: `screenshot`, `click`, `doubleClick`, `move`, `scroll`, `drag`, `type`, `keypress`, `wait`. There is no shell, file, clipboard, stream or remote-desktop operation in the contract, so an adapter cannot be asked for one.
+A **driver** exposes only `screenshot` and `act` with four actions: plain left `click`, `move`, `scroll` and `wait`, plus a required **page guard** (`location`, `hitTest`). There is no typing, key press, drag, address bar, shell, file, clipboard, stream or remote-desktop operation in the contract, so an adapter cannot be asked for one. A driver without a working guard gets no actions and no screenshots.
 
 Adapters register themselves with the registry at a composition root (the Site for in-process fixtures, the executor service for cloud providers). Adding an adapter is a new file plus one registration line. The fixture test suite adds a second adapter this way with no edit to contracts, policy, loop or orchestrator.
 
@@ -78,8 +78,11 @@ The official E2B Desktop SDK (`@e2b/desktop`) needs a current Node runtime and a
 
 ### Safety contract
 
-- Allowed hosts are fixed per job in code. Navigation happens only by the code-owned start address and by clicks; typed text that is an address outside the allow list is refused.
-- Typed text and key presses are checked: no secrets, no payment or account data, a bounded key set, bounded length.
+- The job has one exact HTTPS origin and port, fixed in code. Navigation happens only by the code-owned start address and by clicks.
+- A click is hit-tested against the live DOM first and is sent only for a plain link on that origin with no credential, session or redirect parameter and no sign-in, account, basket, checkout or payment path. Buttons, forms and inputs are never clicked.
+- The live address is inspected before and after every action and before every screenshot. A redirect off the origin, or a failed inspection, stops the job.
+- The first real provider adds a gate before requests: the VM browser loads a rule set that blocks every request except reads on the job origin and passive assets from `COMPUTER_ASSET_HOSTS`, and the VM network allows the same hosts only. The browser starts on a blank page; readiness is checked by asking the loaded rule engine for its verdicts (no request is sent anywhere), and only then is the store opened.
+- Request and response sizes to the model and provider are capped.
 - Page and screenshot content is untrusted and cannot change the task or grant permission.
 - Sign-in, verification and payment pages end the task with a blocked observation. Nothing is typed into them.
 - Real shopping is read-only discovery. Results are leads. A hand-off link is shown only after the existing shopping reader has read that product page; basket, review and payment keep the existing owner-reviewed boundary.
@@ -102,3 +105,9 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 ### Related stable contracts
 
 - Shopping evidence, ranking and the purchase boundary: [shopping-agent/README.md](shopping-agent/README.md).
+
+### Retention and deployment limits
+
+- The inner loop continues with `previous_response_id`, so requests are sent with `store: true`. OpenAI therefore retains the task instruction, the model's actions and the screenshots of the public store pages as stored response state under its own retention policy. Oron keeps no screenshots: they are held in memory for one turn and never written to a store or log. This is one reason nothing private may enter the VM.
+- The executor service keeps jobs and leases in memory and is single-instance: run one process. Jobs are lost on restart; sandboxes are not, so the service reconciles against the provider on start and every minute, and the provider TTL is the backstop. Stored jobs are capped (200) and finished jobs are dropped after 24 hours; a job whose sandbox is not confirmed removed is kept until it is. A request key names one task; reuse for a different task is refused.
+

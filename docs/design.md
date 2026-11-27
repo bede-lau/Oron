@@ -29,8 +29,10 @@ queued -> leasing -> running -> finishing -> done | blocked | failed | cancelled
 | Teardown timeout | 20 seconds, independent of the job clock |
 | Outer model turns | 8 |
 | Inner computer turns per job | 40 |
-| Actions per job / per batch | 120 / 12 |
-| Typed text per action | 200 characters |
+| Actions per job / per batch | 120 / 8 |
+| Model request / response size | capped in the client |
+| Stored jobs / retention of finished jobs | 200 / 24 hours (in memory, single instance) |
+| Leads sent to Shopping per job | 4 |
 | Screenshot bytes per image / per job | 2 MB / 40 MB |
 | Instruction length | 1,000 characters |
 
@@ -46,7 +48,10 @@ Cancel marks the job, aborts the in-flight model request and driver call through
 | Duplicate start with the same key | Same job returned, no second lease |
 | Second `create_sandbox_vm` | Existing lease returned; never a second VM |
 | Wrong `job_id` or `lease_id`, unknown tool, malformed arguments | Tool error to the model, counted; three in a row fail the job |
-| Disallowed action (key, text, address, count) | Batch refused, observation says why |
+| Disallowed action (typing, key, drag, non-link click, off-origin or sensitive link, count) | Batch refused, observation says why |
+| Page guard missing or failing | Job fails closed with no action and no screenshot |
+| Same key, different task | Refused (409) |
+| Job store full of unfinished jobs | New job refused (429) |
 | Sign-in, verification or payment page; pending safety check | Job ends `blocked` with the observation |
 | Model or provider error, timeout | Job ends `failed` or `timed_out`; teardown runs |
 | Provider create fails after an ID exists | Destroy attempted; lease `failed` |
@@ -57,17 +62,19 @@ Cancel marks the job, aborts the in-flight model request and driver call through
 
 | Behaviour | Intended | Implemented | Verified |
 |---|---|---|---|
-| Policy docs and contracts | yes | this commit | n/a |
-| Contracts, registry, fixture adapter | yes | no | no |
-| Task policy | yes | no | no |
-| Responses loop (three function tools, built-in computer tool) | yes | no | no |
-| Orchestrator (lease, caps, cancel, teardown, reconciliation) | yes | no | no |
-| Second fixture adapter added with no stable edits | yes | no | no |
-| Owner API and chat routing behind the gate | yes | no | no |
-| Acceptance path: application to outer tool calls to computer calls to mock merchant to cleanup | yes | no | no |
-| Node executor service and E2B Desktop adapter | yes | no | no |
+| Contracts, registry, fixture adapter | yes | yes | offline tests |
+| Task policy (read-only actions, exact origin, link and redirect checks) | yes | yes | offline tests, including hostile link, redirect, add and payment controls |
+| Responses loop (three strict function tools, built-in computer tool) | yes | yes | offline against a scripted OpenAI-shaped endpoint; not against the real API |
+| Orchestrator (lease, caps, cancel, teardown, reconciliation) | yes | yes | offline tests |
+| Second fixture adapter added with no stable edits | yes | yes | offline test |
+| Owner API (`/api/computer`: status, start, jobs, job, cancel, verify) and chat routing behind the gate | yes | yes | offline tests; ordinary chat and Shopping unchanged when off |
+| Shopping panel: status, results, cancel, opened leads sent to Shopping link verification | yes | yes | typecheck and build only; no browser test of the panel |
+| Acceptance path: application to outer tool calls to computer calls to mock merchant to cleanup | yes | yes | offline test |
+| Node executor service (signed requests, bounded single-instance store) | yes | yes | offline tests; starts and refuses without configuration |
+| E2B Desktop adapter | yes | yes | against an SDK stand-in only; the locked SDK exports the calls used |
+| VM browser gate and page inspector | yes | yes | real local Chromium with a local HTTPS shop: readiness with no request sent, writes and other sites blocked, asset host honoured, hit test |
 | Human sign-in hand-off with capture and control paused | yes, future | reserved state only | no |
-| Live cloud VM run | yes, only with an already provisioned credential | no | no |
+| Live cloud VM run (real E2B sandbox, real computer-use model, real store) | yes, only with an already provisioned credential | adapter present | **no**: no E2B credential or computer model setting exists in the development environment |
 
 A fixture run is fixture evidence. It is never counted as a real cloud VM run or a signed-in result; a missing provider, model or account credential is reported with its prerequisites.
 
