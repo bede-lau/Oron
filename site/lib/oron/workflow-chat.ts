@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 /**
  * Chat entry point for adaptive workflows. `ask()` calls `maybeRunWorkflowTurn`
  * once; eligible nontrivial requests are planned (or routed to a learned
@@ -54,7 +55,7 @@ async function defaultModelCall(request: ModelRequest): Promise<unknown> {
   const env = runtime() as Env;
   if (!env.OPENAI_API_KEY) throw new Error('model unavailable');
   if (!modelWithinBudget(env, env.OPENAI_MODEL_DEFAULT || 'gpt-6-sol', request.maxOutputTokens)) throw new Error('The configured model cost limit does not allow this step.');
-  const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(request.timeoutMs),
+  const response = await fetchOpenAI('https://api.openai.com/v1/responses', { method: 'POST', headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(request.timeoutMs),
     body: JSON.stringify({ model: env.OPENAI_MODEL_DEFAULT || 'gpt-6-sol', store: false, max_output_tokens: request.maxOutputTokens, instructions: request.instructions, input: JSON.stringify(request.input), text: { format: { type: 'json_schema', name: request.name, strict: true, schema: request.schema } } }) });
   if (!response.ok) throw new Error('model failed');
   const data = await response.json() as Data;

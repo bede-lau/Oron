@@ -104,7 +104,8 @@ export function publicPageText(body: string, type: string): string {
   }).replace(/\s+/gu, ' ').trim();
 }
 
-export async function readPublicWatchPage(input: unknown, fetcher: typeof fetch = fetch, onPolicy?: (delayMs:number)=>void): Promise<{ url: string; content: string; checkedAt: number; crawlDelayMs: number }> {
+type RegisteredPageReader = (url: string, signal: AbortSignal) => Promise<{ url: string; title: string; text: string }>;
+export async function readPublicWatchPage(input: unknown, fetcher: typeof fetch = fetch, onPolicy?: (delayMs:number)=>void, registeredReader?: RegisteredPageReader): Promise<{ url: string; content: string; checkedAt: number; crawlDelayMs: number }> {
   const url = publicWatchUrl(input); const parsed = new URL(url);
   const options: RequestInit = { method: 'GET', redirect: 'manual', headers: { 'User-Agent': 'OronWatch', Accept: 'text/html, text/plain;q=0.9' }, signal: AbortSignal.timeout(15_000) };
   let crawlDelayMs = 0;
@@ -118,6 +119,15 @@ export async function readPublicWatchPage(input: unknown, fetcher: typeof fetch 
     onPolicy?.(crawlDelayMs);
     if (crawlDelayMs > 10_000) throw new Error('The site requires a longer crawl delay than this monitor supports.');
     if (crawlDelayMs) await new Promise(resolve => setTimeout(resolve, crawlDelayMs));
+  }
+  if (registeredReader) {
+    const rendered = await registeredReader(url, options.signal!);
+    if (rendered.url !== url || /^(?:just a moment|access denied|attention required|verify you are human)\b/i.test(rendered.title.trim())) {
+      throw new Error('The registered website did not return the requested public page.');
+    }
+    const content = publicPageText(rendered.text, 'text/plain');
+    if (!content) throw new Error('The public page contains no readable text.');
+    return { url, content, checkedAt: Date.now(), crawlDelayMs };
   }
   const response = await fetcher(url, options);
   if (!response.ok) { await response.body?.cancel(); throw new Error(`The public page could not be read (HTTP ${response.status}).`); }

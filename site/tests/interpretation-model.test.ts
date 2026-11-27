@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {createHmac} from 'node:crypto';
 import {registerHooks} from 'node:module';
 import type {Data} from '../lib/oron/store.ts';
 
@@ -35,6 +36,40 @@ function capture(t:test.TestContext,reply:(sent:Sent,index:number)=>Response|Pro
 const routerInput={message:'pls put dinner w Sam on my calender fri 7pm',priorTurns:[],timeZone:'Europe/London',webAllowed:false,selectedSources:false,attachments:[]};
 const toolCall=(name:string,args:Data)=>Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}],usage:{input_tokens:5,output_tokens:2}});
 const SECRET_TEXT='zebra-private-phrase-91';
+
+test('a configured Railway runtime receives the exact signed Terra tool request without the Site API key',async(t)=>{
+ const original=globalThis.fetch;
+ const secret='runtime-fixture-signing-secret-32-bytes';
+ environment.ORON_AGENT_RUNTIME_URL='https://runtime.example.com';
+ environment.ORON_AGENT_RUNTIME_SECRET=secret;
+ t.after(()=>{globalThis.fetch=original;delete environment.ORON_AGENT_RUNTIME_URL;delete environment.ORON_AGENT_RUNTIME_SECRET;policy.clearInterpretationTraces();});
+ const path='/v1/interpretation';
+ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  assert.equal(String(input),'https://runtime.example.com'+path);
+  const headers=new Headers(init?.headers),body=String(init?.body);
+  assert.equal(headers.get('authorization'),null);
+  assert.equal(init?.redirect,'manual');
+  const message=`${headers.get('x-oron-timestamp')}.${headers.get('x-oron-nonce')}.POST.${path}.${body}`;
+  assert.equal(headers.get('x-oron-signature'),createHmac('sha256',secret).update(message).digest('hex'));
+  assert.deepEqual(JSON.parse(body),{role:'action_preparation',response:{
+   input:'fixture',tools:[{type:'function',name:'read_fixture'}],model:'gpt-6.1-terra',store:false,
+  }});
+  return toolCall('read_fixture',{});
+ }) as typeof fetch;
+ const outcome=await policy.callInterpretation({role:'action_preparation',timeoutMs:1000,body:{
+  input:'fixture',tools:[{type:'function',name:'read_fixture'}],model:'ignored',store:true,
+ }});
+ assert.deepEqual(outcome.data.output,[{type:'function_call',name:'read_fixture',arguments:'{}'}]);
+});
+
+test('a partially configured Railway runtime fails closed without sending to either provider',async(t)=>{
+ environment.ORON_AGENT_RUNTIME_URL='https://runtime.example.com';
+ t.after(()=>delete environment.ORON_AGENT_RUNTIME_URL);
+ const sent=capture(t,()=>assert.fail('partial runtime configuration may not send'));
+ await assert.rejects(policy.callInterpretation({role:'action_preparation',timeoutMs:1000,body:{}}),
+  (error:unknown)=>error instanceof policy.InterpretationModelError&&error.state==='unconfigured');
+ assert.equal(sent.length,0);
+});
 
 test('the policy names exactly gpt-6.1-terra on the Responses API and ignores the fast and default model settings',()=>{
  assert.equal(policy.TERRA_MODEL_ID,'gpt-6.1-terra');
@@ -163,4 +198,50 @@ test('the Forms roles send model gpt-6.1-terra with store:false, started togethe
  assert.deepEqual(policy.recentInterpretationTraces().map(trace=>trace.role).sort(),['form_private_evidence','form_public_drafter','form_revision']);
  assert.equal(JSON.stringify(policy.recentInterpretationTraces()).includes(SECRET_TEXT),false);
  assert.deepEqual(policy.recentInterpretationTraces().filter(trace=>trace.role!=='form_revision').map(trace=>trace.revision),[4,4]);
+});
+
+test('shared provider transport signs API requests without exposing the Site key', async (t) => {
+ const {fetchOpenAI}=await import('../lib/oron/openai-runtime-fetch.ts');
+ const original=globalThis.fetch,secret='runtime-fixture-signing-secret-32-bytes';
+ environment.ORON_AGENT_RUNTIME_URL='https://runtime.example.com';
+ environment.ORON_AGENT_RUNTIME_SECRET=secret;
+ t.after(()=>{ globalThis.fetch=original; delete environment.ORON_AGENT_RUNTIME_URL; delete environment.ORON_AGENT_RUNTIME_SECRET; });
+ const sent:captureRecord[]=[];
+ type captureRecord={path:string;method:string;body?:string;contentType?:string;idempotencyKey?:string;accept?:string};
+ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const path='/v1/openai',headers=new Headers(init?.headers),body=String(init?.body);
+  assert.equal(String(input),'https://runtime.example.com'+path);
+  assert.equal(headers.get('authorization'),null);
+  assert.equal(body.includes('terra-policy-key'),false);
+  const canonical=`${headers.get('x-oron-timestamp')}.${headers.get('x-oron-nonce')}.POST.${path}.${body}`;
+  assert.equal(headers.get('x-oron-signature'),createHmac('sha256',secret).update(canonical).digest('hex'));
+  sent.push(JSON.parse(body));
+  return Response.json({ok:true});
+ }) as typeof fetch;
+ const source='https://api.openai.com';
+ await fetchOpenAI(source+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer terra-policy-key','Content-Type':'application/json','Idempotency-Key':'receipt'},body:'{"store":false}'});
+ await fetchOpenAI(source+'/v1/agents/sessions/sess_1/events',{headers:{Accept:'text/event-stream'}});
+ const form=new FormData();
+ form.append('file',new Blob(['voice fixture'],{type:'audio/wav'}),'fixture.wav');
+ await fetchOpenAI(source+'/v1/audio/transcriptions',{method:'POST',body:form});
+ assert.deepEqual(sent[0],{path:'/v1/responses',method:'POST',body:'{"store":false}',contentType:'application/json',idempotencyKey:'receipt'});
+ assert.deepEqual(sent[1],{path:'/v1/agents/sessions/sess_1/events',method:'GET',accept:'text/event-stream'});
+ assert.match(sent[2].contentType??'',/^multipart\/form-data; boundary=/);
+ assert.match(atob(sent[2].body??''),/voice fixture/);
+ await assert.rejects(fetchOpenAI('https://untrusted.example/v1/responses'),/canonical OpenAI endpoint/);
+ assert.equal(sent.length,3);
+});
+
+test('signed runtime calls reject redirects without forwarding the payload', async (t) => {
+ const {sendAgentRuntime}=await import('../lib/oron/agent-runtime-client.ts');
+ const original=globalThis.fetch;
+ t.after(()=>{globalThis.fetch=original;});
+ let calls=0;
+ globalThis.fetch=(async (_input:RequestInfo|URL, init?:RequestInit)=>{
+  calls++;
+  assert.equal(init?.redirect,'manual');
+  return new Response('redirect body',{status:307,headers:{Location:'https://unrelated.example/'}});
+ }) as typeof fetch;
+ await assert.rejects(sendAgentRuntime({endpoint:new URL('https://runtime.example.com'),secret:'runtime-fixture-signing-secret-32-bytes'},'/v1/openai','{}',AbortSignal.timeout(1000)),/unexpected redirect/);
+ assert.equal(calls,1);
 });

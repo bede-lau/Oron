@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import { interpretationAbortState, interpretationStateForStatus, traceInterpretation } from './interpretation-model';
 import { redactCredentials } from './credential-guard';
 /**
@@ -201,7 +202,7 @@ export function openAiSemanticClassifier(config: { apiKey?: string; model?: stri
     const rate = config.outputUsdPerMillion && Object.hasOwn(config.outputUsdPerMillion, model) ? config.outputUsdPerMillion[model] : undefined;
     if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0 || SEMANTIC_LIMITS.maxOutputTokens * rate / 1_000_000 > config.maxCostUsd) return null;
   }
-  const fetcher = config.fetcher ?? fetch;
+  const fetcher = config.fetcher ?? fetchOpenAI;
   return async ({ candidates }) => {
     let response: Response;
     const startedAt = Date.now();

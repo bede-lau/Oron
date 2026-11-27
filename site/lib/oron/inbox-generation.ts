@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import { asModelContent, type ModelContent } from './attachments';
 import { withoutTerminalPeriod } from './final-text';
 import { validateChatAttachmentBytes } from './attachment-types';
@@ -311,7 +312,7 @@ export async function generateInboxDraft(owner: string, event: InboxEvent, histo
     const model = runtime().OPENAI_MODEL_FAST || 'gpt-6-luna', rate = rates?.[model];
     if (configuredBudget !== null && (!Number.isFinite(configuredBudget) || configuredBudget <= 0 || typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0 || 1_200 * rate / 1_000_000 > configuredBudget)) return fallback('The drafting request exceeds the configured model output budget.', expiresAt);
     const content: ModelContent[] = [{ type: 'input_text', text: serialized }, ...(image ? [image] : [])];
-    const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { Authorization: `Bearer ${runtime().OPENAI_API_KEY}`, 'Content-Type': 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(25_000), body: JSON.stringify({ model, store: false, instructions: SYSTEM, input: [{ role: 'user', content }], max_output_tokens: 1_200, text: { format: { type: 'json_schema', name: 'personal_inbox_draft', strict: true, schema: SCHEMA } } }) });
+    const response = await fetchOpenAI('https://api.openai.com/v1/responses', { method: 'POST', headers: { Authorization: `Bearer ${runtime().OPENAI_API_KEY}`, 'Content-Type': 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(25_000), body: JSON.stringify({ model, store: false, instructions: SYSTEM, input: [{ role: 'user', content }], max_output_tokens: 1_200, text: { format: { type: 'json_schema', name: 'personal_inbox_draft', strict: true, schema: SCHEMA } } }) });
     if (!response.ok) throw new Error('Draft model unavailable.');
     const result = await boundedJson(response, MAX_RESPONSE_BYTES);
     if (result.status === 'incomplete' || result.error) throw new Error('Incomplete draft.');
