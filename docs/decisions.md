@@ -64,3 +64,16 @@ Request Google Contacts write access separately and show the name, email and des
 Student journal enrollment uses an explicit list of platform identities. Each student has a distinct encrypted namespace. Revoking access in Settings invalidates outstanding operations. Owner Google, bank, health and messaging routes retain their existing authorization. A journal save receipt contains a random record ID so retrying a lost response cannot duplicate an entry or restore one the student removed.
 
 Keep manually entered money figures separate from bank data. Store amounts in integer minor units and show totals for each currency, separating estimated and recorded entries. Present the exact dated change for confirmation before adding, editing or forgetting an entry. The owner can recover a lost response without writing it twice.
+
+## Cloud computer executor (27 November 2026)
+
+Contracts are in [architecture.md](architecture.md), lifecycle and verification in [design.md](design.md).
+
+- **Executor.** Real multi-step computer work runs in Oron's OpenAI API executor on a disposable cloud VM. Codex computer use, a local browser, the Browser Companion and model-provisioned resources are excluded. The existing Browser Companion and production model routing are unchanged.
+- **Tools.** Three strict custom function tools (`create_sandbox_vm`, `run_computer_task`, `destroy_sandbox_vm`) wrap the Responses built-in `{type:"computer"}` loop. The model requests; code decides. [OpenAI computer use](https://developers.openai.com/api/docs/guides/tools-computer-use)
+- **Separation.** Provider factory and driver, task policy, Responses loop and orchestrator are separate modules joined by contracts. A new provider is a new adapter and one registration.
+- **Provider.** The first cloud adapter uses the official E2B Desktop SDK. It runs in a Node service because the SDK needs a current Node runtime and jobs outlive a Site request. Its key stays in that service. [E2B Desktop](https://github.com/e2b-dev/desktop)
+- **Model.** `OPENAI_COMPUTER_MODEL` is explicit and separate. Absent means off.
+- **Leases.** One new lease per job, deterministic lease ID, provider TTL, teardown in `finally` with its own timeout, visible cleanup failures, reconciliation after a crash.
+- **Shopping scope.** Read-only discovery and hand-off links verified by the existing shopping reader. The owner-reviewed basket and payment boundary is unchanged.
+- **Default.** Off. With the gate off, chat and shopping behave as before.
