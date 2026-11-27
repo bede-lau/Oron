@@ -11,6 +11,12 @@ function setup(t:import('node:test').TestContext){
 test('private web explicitly selects an exact supported direct route; absent grants and invalid inputs cause zero public reads',async t=>{
   const f=setup(t);assert.equal((await f.landing('student-a')).props.tube,false);f.enroll('student-a');
   assert.equal((await f.landing('student-a')).props.tube,true);assert.equal((await f.landing('student-b')).props.tube,false);
+  const access='/api/student-workspace-access';
+  assert.equal((await f.request('student-a',access)).status,403);
+  const roster=await (await f.request('private-owner',access)).json() as {participants:{actor:string;tubeTimetable:boolean}[]};
+  assert.deepEqual(roster.participants.map(({actor,tubeTimetable})=>({actor,tubeTimetable})),[
+    {actor:'student-a',tubeTimetable:true},{actor:'student-b',tubeTimetable:false},
+  ]);
   for(const user of ['student-b','private-owner','outsider',null])assert.ok([401,404].includes((await f.post(user)).status));
   assert.equal((await f.request('student-a',tubePath)).status,405);
   for(const change of [{consent:false},{line:'central'},{from:'Waterloo'},{from:'HUBWAT'},{to:from},{to:'940GZZLUGPK'},{from:'https://example.test'},{date:'2026-11-31'},{date:'2026-11-25'},{date:'2026-12-04'},{date:'2026-11-26',time:'10:00'},{time:'24:12'},{time:'04:59'},{actor:'student-b'}]){

@@ -53,7 +53,7 @@ export async function studentGrantCurrent(grant:StudentGrant){
 export async function studentAccessList(owner:string){
  return Promise.all(participants().filter(id=>id!==owner).map(async actor=>{
   const value=await keyGet(accessKey(await studentWorkspaceScope(owner,actor)));
-  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor),telegram:studentTelegramEnabled(actor),publicWatches:studentWatchEnabled(actor),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor),calendarCapture:studentCaptureEnabled(actor),grocery:studentGroceryEnabled(actor)};
+  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor),telegram:studentTelegramEnabled(actor),publicWatches:studentWatchEnabled(actor),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor),calendarCapture:studentCaptureEnabled(actor),grocery:studentGroceryEnabled(actor),tubeTimetable:studentTubeEnabled(actor)};
  }));
 }
 export async function updateStudentAccess(owner:string,actor:string,active:boolean,generation:string|null){
