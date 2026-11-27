@@ -2,7 +2,11 @@
 
 Updated 27 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
-**Current production v262.** The private growth reflection step live release matches main at `fa625ad` after all hosted checks passed. The complete tree passed 3,128 backend, 22 Chromium, 39 evaluations, types, build and both timed scheduler tests. The first wholly post-release wake returned HTTP 200 in 26.606 seconds with a confirmed Telegram webhook. No delivery was due. [PR 61](https://github.com/bede-lau/Oron/pull/61)
+**Current production v263.** The whole-goal achievement and keyboard focus release matches main at `ddad94a` after hosted checks passed. It passed 3,134 backend checks, 23 Chromium checks, 39 evaluations, TypeScript, build and both timed scheduler checks. A separate timed fixture kept the achieved goal quiet and delivered the other due student's message once to a simulated chat. The first wholly post-release Railway wake returned HTTP 200 and its Telegram webhook was confirmed. [PR 62](https://github.com/bede-lau/Oron/pull/62)
+
+**Previous production v262.** The private growth step release matches the merged application tree at `fa625ad`. It passed 3,128 backend checks and 22 Chromium checks, including exact journal edit, export and evidence. [PR 61](https://github.com/bede-lau/Oron/pull/61)
+
+The next monitored source is Vortex Jazz Club. The exact release candidate passed 3,138 backend checks, 24 Chromium checks and 39 evaluations. A signed loopback fixture read the real official calendar and established a silent baseline of 43 eligible listings. It kept the phrase inside Oron and returned the exact London calendar time and link for the named event. Simulated transport separately qualified one new matching alert and no repeat. [Vortex Jazz Club event](https://www.vortexjazz.co.uk/event/out-front-olie-brice-quartet-double-bill/)
 
 **Previous production v261.** The separate Contacts lookup exactly matches the merged source `9bd9e05`. Live People API consent and student enrollment remain open. [PR 60](https://github.com/bede-lau/Oron/pull/60)
 

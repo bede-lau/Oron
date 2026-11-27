@@ -2,6 +2,8 @@
 
 Updated 27 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Venue listing alerts.** Review one exact public event calendar, the optional private title phrase, and the check interval and destination. Use stable venue event IDs and keep the first successful read silent. Revalidate a held event against its current listing before delivery. Keep the venue’s calendar-listed London time and link to the event site for stage time, admission and current ticket information. [Vortex events](https://www.vortexjazz.co.uk/events/) · [icalendar events](https://icalendar.readthedocs.io/en/stable/reference/api/icalendar.cal.event.html)
+
 **Recurring goal achievement.** Explicitly review the exact active recurring goal before recording achievement. Record the server completion timestamp and disable future and held check-ins. Preserve the latest checked occurrence and provider receipt. Ordinary check-in and stop retain their separate meaning. [Todoist recurring completion](https://www.todoist.com/help/todoist/features/complete-a-task-with-a-recurring-date-dmI6SVqdP) · [Vikunja task model](https://github.com/go-vikunja/vikunja/blob/main/pkg/models/tasks.go)
 
 **Journal edit focus.** Move to the reflection field during the explicit edit action. A deferred focus change can steal the focus from a subsequent field click. A signed browser probe verifies both the input and the saved journal entry.
