@@ -263,6 +263,8 @@ async function handle(request:Request){
     if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a watch action.');
     if(input.operation==='review')data=await watch.reviewStudentWatch(access.grant,input);
     else if(input.operation==='confirm')data=await watch.confirmStudentWatch(access.grant,input.token);
+    else if(input.operation==='reviewSchedule')data=await watch.reviewWatchSchedule(access.grant,input);
+    else if(input.operation==='confirmSchedule')data=await watch.confirmWatchSchedule(access.grant,input);
     else data=await watch.changeStudentWatch(access.grant,input);
    }else throw new HttpError(405,'Use the student watch controls.');
    if(!await studentGrantCurrent(access.grant)||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');

@@ -137,9 +137,9 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  const row=await get(g.scope,KIND,p.id);if(!row)throw new HttpError(409,'Review your saved watches: this page may already be open, access changed, or the eight-open / 50-saved limit was reached.');
  return view(g,row);
 }
-type RowState=ReadHistory&{endAt?:number;news?:string;pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
+type RowState=ReadHistory&{lastScheduleReview?:string;endAt?:number;news?:string;pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
 function dataOf(row:RecordItem):RowState{
- return {...readHistory(row),...(row.endAt!=null?{endAt:row.endAt}:{}),...(row.news?{news:row.news}:{}),pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
+ return {...readHistory(row),...(row.lastScheduleReview?{lastScheduleReview:row.lastScheduleReview}:{}),...(row.endAt!=null?{endAt:row.endAt}:{}),...(row.news?{news:row.news}:{}),pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
 }
 async function edit(g:StudentGrant,row:RecordItem,next:RowState,now:number,channel?:StudentDeliveryBinding,extra?:Gate,finishReceipt=false){
  const permission=gate(g,channel);
@@ -147,6 +147,57 @@ async function edit(g:StudentGrant,row:RecordItem,next:RowState,now:number,chann
  const result=await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=?${finishReceipt?'':' AND '+beforeEndSql}${permission.sql}`)
   .bind(JSON.stringify(next),now,g.scope,KIND,row.id,row.version,...(finishReceipt?[]:[Math.max(now,Date.now())]),...permission.bindings).run();
  return Boolean(result.meta.changes);
+}
+type WatchSchedule={hours:number;end?:WatchEnd};
+export type WatchScheduleReview={before:WatchSchedule;after:WatchSchedule;url:string;status:string;nextAt:number|null;token:string};
+type ScheduleApproval={watch:string;version:string;generation:string|null;receipt:string;expires:number;after:WatchSchedule};
+function scheduleEditable(row:RecordItem,now:number){
+ if(!['active','paused','snoozed'].includes(row.status)||hasEnded(row,now))throw changed();
+ if(row.checkingSince!=null||row.dispatchingAt!=null)throw new HttpError(409,'A check or delivery is being settled. Refresh the watch before changing its schedule.');
+}
+export async function reviewWatchSchedule(g:StudentGrant,input:Data,now=Date.now()):Promise<WatchScheduleReview>{
+ await access(g);
+ if(Object.keys(input).some(k=>!['operation','id','version','hours','endDate','endZone'].includes(k)))throw new HttpError(400,'Only the check frequency and optional end date can change here.');
+ if(typeof input.id!=='string'||typeof input.version!=='string')throw changed();
+ const row=await get(g.scope,KIND,input.id);
+ if(!row||row.generation!==g.generation||row.version!==input.version)throw changed();
+ scheduleEditable(row,now);
+ const cfg=await configOf(g,row);
+ if(!intervals(cfg.source).includes(input.hours))throw new HttpError(400,'Choose a supported check frequency for this source.');
+ const end=watchEnd(input,now),before:WatchSchedule={hours:cfg.hours,...(cfg.end?{end:cfg.end}:{})},after:WatchSchedule={hours:input.hours,...(end?{end}:{})};
+ if(before.hours===after.hours&&before.end?.date===end?.date&&before.end?.zone===end?.zone)throw new HttpError(400,'Choose a different frequency or end date to review.');
+ const approval:ScheduleApproval={watch:row.id,version:row.version,generation:g.generation,receipt:crypto.randomUUID(),expires:now+600_000,after};
+ return {before,after,url:cfg.url,status:row.status,nextAt:row.nextAt!=null&&(!end||row.nextAt<end.at)?row.nextAt:null,token:await seal(JSON.stringify(approval),aad(g)+':schedule-review')};
+}
+export async function confirmWatchSchedule(g:StudentGrant,input:Data,now=Date.now()){
+ await access(g);let p:ScheduleApproval;
+ try{
+  if(input.confirmed!==true||typeof input.token!=='string'||input.token.length>8000||
+     Object.keys(input).some(k=>!['operation','token','confirmed'].includes(k)))throw changed();
+  p=JSON.parse(await unseal(input.token,aad(g)+':schedule-review'));
+ }catch{throw changed();}
+ if(p.generation!==g.generation)throw changed();
+ const row=await get(g.scope,KIND,p.watch);
+ if(!row||row.generation!==g.generation)throw changed();
+ if(row.lastScheduleReview===p.receipt)return view(g,row);
+ if(row.version!==p.version)throw changed();
+ scheduleEditable(row,Math.max(now,Date.now()));
+ const cfg=await configOf(g,row),channel=cfg.channel?await studentDeliveryBinding(g):null;
+ if(cfg.channel&&channel?.version!==cfg.channel)throw changed();
+ const settings={...cfg,hours:p.after.hours,end:p.after.end};
+ const config=await seal(JSON.stringify(settings),aad(g)+row.id);
+ const writeAt=Math.max(now,Date.now());
+ if(p.expires<=writeAt||p.after.end&&p.after.end.at<=writeAt)throw new HttpError(409,'The review or proposed end date passed. Review the schedule again.');
+ // Preserve the next ordinary check, quiet-hour release, and any existing snooze.
+ // The worker applies the new interval after its next successful source check.
+ const permission=gate(g,channel??undefined),version=crypto.randomUUID();
+ const updated=await db().prepare(`UPDATE records SET data=json_set(data,'$.config',?,'$.endAt',?,'$.version',?,'$.lastScheduleReview',?),updated_at=?
+  WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND ${beforeEndSql}${permission.sql}`)
+  .bind(config,p.after.end?.at??null,version,p.receipt,writeAt,g.scope,KIND,row.id,p.version,writeAt,...permission.bindings).run();
+ if(updated.meta.changes)return view(g,{...row,config,endAt:p.after.end?.at??null,version,lastScheduleReview:p.receipt});
+ const current=await get(g.scope,KIND,p.watch);
+ if(current?.generation===g.generation&&current.lastScheduleReview===p.receipt)return view(g,current);
+ throw changed();
 }
 export async function changeStudentWatch(g:StudentGrant,input:Data,now=Date.now()){
  await access(g);
@@ -195,7 +246,7 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:nu
   await readWatch(g,row,cfg,now,report,{channel,policy:policy.guard});return;
  }
  // Claim before external I/O. An interrupted or ambiguous provider send cannot replay this group of changes.
- const sending={...state,version:crypto.randomUUID(),pending:null,alert:'Uncertain',alertAt:now,alertZone:policy.timeZone};
+ const sending={...state,version:crypto.randomUUID(),pending:null,alert:'Uncertain',alertAt:now,alertZone:policy.timeZone,dispatchingAt:now};
  if(!await edit(g,row,sending,now,channel,policy.guard))return;
  let recheck=false,expiredBeforeSend=false,alert:string;
  try{
@@ -217,11 +268,12 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:nu
   alert='Sent · Telegram message '+sent.messageId;report.sent++;
  }catch(error){alert=error&&typeof error==='object'&&'uncertain' in error&&error.uncertain===false?'Not sent':'Uncertain';}
  const claimed={...row,...sending};
+ const settled={...sending,dispatchingAt:undefined};
  if(expiredBeforeSend){
-  await edit(g,claimed,{...sending,version:crypto.randomUUID(),alert:'Expired before delivery',alertAt:state.alertAt,alertZone:state.alertZone},now,undefined,undefined,true);
+  await edit(g,claimed,{...settled,version:crypto.randomUUID(),alert:'Expired before delivery',alertAt:state.alertAt,alertZone:state.alertZone},now,undefined,undefined,true);
  }else if(recheck){
-  await edit(g,claimed,{...sending,version:crypto.randomUUID(),pending:{...pending,releaseAt:now},alert:'Waiting to recheck permissions',alertAt:state.alertAt,alertZone:state.alertZone},now);
- }else await edit(g,claimed,{...sending,version:crypto.randomUUID(),alert},now,undefined,undefined,true);
+  await edit(g,claimed,{...settled,version:crypto.randomUUID(),pending:{...pending,releaseAt:now},alert:'Waiting to recheck permissions',alertAt:state.alertAt,alertZone:state.alertZone},now);
+ }else await edit(g,claimed,{...settled,version:crypto.randomUUID(),alert},now,undefined,undefined,true);
 }
 async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickReport){
  let cfg:Settings;

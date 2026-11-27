@@ -3,7 +3,7 @@
 import {useEffect,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
-import type {StudentWatchReview,StudentWatchView} from '@/lib/oron/student-public-watch';
+import type {StudentWatchReview,StudentWatchView,WatchScheduleReview} from '@/lib/oron/student-public-watch';
 import {request} from './oron-shared';
 import {exactTubeLine,tubeLines,watchInterval} from '@/lib/oron/tube-lines';
 
@@ -18,6 +18,34 @@ function watchTime(timestamp:number){
 }
 const articleId=(id:string)=>'student-watch-'+id;
 const post=<T,>(input:object)=>request<T>(path,{method:'POST',body:JSON.stringify(input)});
+function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:StudentWatchView)=>void}){
+ const [open,setOpen]=useState(false),[hours,setHours]=useState(row.hours),[date,setDate]=useState(row.end?.date??'');
+ const [zone,setZone]=useState(row.end?.zone??'Europe/London'),[review,setReview]=useState<WatchScheduleReview|null>(null);
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function submit(){
+  if(busy)return;setBusy(true);setError('');
+  try{
+   if(review)onSaved(await post<StudentWatchView>({operation:'confirmSchedule',confirmed:true,token:review.token}));
+   else setReview(await post<WatchScheduleReview>({operation:'reviewSchedule',id:row.id,version:row.version,hours,...(date?{endDate:date,endZone:zone}:{})}));
+  }catch(e){setError(e instanceof Error?e.message:'Could not change the watch schedule.');}finally{setBusy(false);}
+ }
+ function endLabel(end?:StudentWatchView['end']){return end?end.date+' in '+end.zone:'No end date';}
+ if(!open)return <Button type="button" variant="outline" onClick={()=>setOpen(true)}>Change watch schedule</Button>;
+ return <form className="grid gap-2" aria-label="Change watch schedule" onSubmit={e=>{e.preventDefault();void submit();}}>
+  {review?<><h3>Review schedule change</h3><p>{review.url} · {row.telegram?'Your linked private Telegram and workspace':'Workspace only'}</p>
+   <p>Currently every {watchInterval(review.before.hours)} · {endLabel(review.before.end)}{review.before.end&&<> · stops at {new Date(review.before.end.at).toISOString()}</>}</p>
+   <p>Change to every {watchInterval(review.after.hours)} · {endLabel(review.after.end)}</p>
+   {review.after.end&&<p>Checks and alerts stop at <time dateTime={new Date(review.after.end.at).toISOString()}>{new Date(review.after.end.at).toISOString()}</time>.</p>}
+   {row.pending&&review.after.end&&row.pending.releaseAt>=review.after.end.at&&<p>The current delivery window opens after the proposed end. The waiting alert would expire.</p>}
+   {review.status==='paused'?<p>This watch stays paused until you resume it.</p>:review.nextAt!==null?<p>{review.status==='snoozed'?'Snooze ends':'Next source check due'} {watchTime(review.nextAt)}. The new frequency follows the next successful check.</p>:<p>The watch ends before the next scheduled check.</p>}
+  </>:<><label>New check frequency<select value={hours} onChange={e=>setHours(Number(e.target.value))}>{(row.source==='tfl-line'?[5/60,0.25,1]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
+   <label>New end date (optional)<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+   {date&&<label>New end date time zone<input required value={zone} onChange={e=>setZone(e.target.value)}/></label>}</>}
+  <Button type="submit" disabled={busy}>{review?'Confirm schedule change':'Review schedule change'}</Button>
+  <Button type="button" variant="outline" disabled={busy} onClick={()=>{setReview(null);setOpen(false);setError('');}}>Cancel schedule change</Button>
+  {error&&<p role="alert">{error}</p>}
+ </form>;
+}
 export default function StudentWatches({telegram=false}:{telegram?:boolean}){
  const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
  const [endDate,setEndDate]=useState(''),[endZone,setEndZone]=useState('Europe/London');
@@ -87,6 +115,9 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. {row.end&&row.pending.releaseAt>=row.end.at?'The current delivery window opens after this watch ends.':'Next delivery check '+new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})+' ('+row.pending.zone+').'}</p>}
    {row.alertAt&&row.alertZone&&<p>Delivery attempt {new Date(row.alertAt).toLocaleString(undefined,{timeZone:row.alertZone})} ({row.alertZone})</p>}
+   {['active','paused','snoozed'].includes(row.status)&&<ScheduleEditor key={row.version} row={row} onSaved={updated=>{
+    setRows(current=>current.map(item=>item.id===updated.id?updated:item));setNotice({id:updated.id,message:'Watch schedule updated.',origin:document.activeElement});
+   }}/>}
    {row.status==='active'&&<><Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'snooze',24)}>Snooze for 24 hours</Button> <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'snooze',168)}>Snooze for 7 days</Button></>}
    {['active','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'pause')}>Pause watch</Button>}
    {['paused','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'resume')}>Resume with new baseline</Button>}
