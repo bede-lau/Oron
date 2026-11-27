@@ -206,14 +206,14 @@ test('model errors, turn limits and oversized payloads end the job and still cle
   const cases: [Step, Partial<Limits>, RegExp][] = [
     [[(_: unknown, c: { jobId: string }) => [fnCall('create_sandbox_vm', { job_id: c.jobId })], 'http_error'] as Step, {}, /HTTP 500/],
     [happyScript(), { computerTurns: 1 }, /turn limit/],
-    [happyScript(), { outerTurns: 2 }, /turn limit/],
+    [happyScript(), { outerTurns: 1 }, /turn limit/],
     [happyScript(), { requestBytes: 200 }, /larger than the limit/],
     [[[say('I will not use tools')]] as Step, {}, /without doing/],
   ];
   for (const [steps, limits, expected] of cases) {
     const w = world(steps, { limits });
     const job = await w.orchestrator.run((await w.start()).id);
-    assert.equal(job.status, 'failed'); assert.match(job.error ?? '', expected); assert.deepEqual(w.fixture.alive(), []);
+    assert.equal(job.status, 'failed', String(expected)); assert.match(job.error ?? '', expected); assert.deepEqual(w.fixture.alive(), []);
   }
 });
 
