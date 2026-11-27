@@ -2,16 +2,22 @@
 // Adapters depend on this file; nothing here depends on an adapter, a provider SDK or the OpenAI wire format.
 
 export type Point = { x: number; y: number };
-/** The only inputs a driver can be asked for. There is deliberately no shell, file, clipboard or remote-desktop action. */
+/** The only inputs a driver can be asked for. There is deliberately no typing, key press, drag, shell, file, clipboard,
+ *  address-bar or remote-desktop action: the executor is read-only and navigates only by verified links. */
 export type ScopedAction =
-  | { type: 'click'; x: number; y: number; button: 'left' | 'right' | 'middle' }
-  | { type: 'double_click'; x: number; y: number }
+  | { type: 'click'; x: number; y: number }
   | { type: 'move'; x: number; y: number }
   | { type: 'scroll'; x: number; y: number; dx: number; dy: number }
-  | { type: 'drag'; path: Point[] }
-  | { type: 'type'; text: string }
-  | { type: 'keypress'; keys: string[] }
   | { type: 'wait'; ms: number };
+
+/** What is under a screen point, from live DOM hit testing inside the sandbox browser. */
+export type HitTarget = { kind: 'link'; href: string } | { kind: 'control' } | { kind: 'other' };
+/** Live page inspection. A driver without a guard cannot be used: the orchestrator fails closed. */
+export interface PageGuard {
+  /** The address the browser shows now. Throws when it cannot be read. */
+  location(signal: AbortSignal): Promise<string>;
+  hitTest(point: Point, signal: AbortSignal): Promise<HitTarget>;
+}
 
 /** What the orchestrator asks a provider for. It never carries a key, a cookie or owner data. */
 export type SandboxSpec = { leaseId: string; ttlMs: number; screen: { width: number; height: number }; startUrl: string };
@@ -20,8 +26,8 @@ export interface SandboxDriver {
   readonly externalId: string;
   screenshot(signal: AbortSignal): Promise<Uint8Array>;
   act(action: ScopedAction, signal: AbortSignal): Promise<void>;
-  /** Optional honest observation of the address the sandbox browser shows. Absent when a provider cannot report it. */
-  currentUrl?(signal: AbortSignal): Promise<string | null>;
+  /** Required in practice: without it no action is ever sent. Optional in the type so that absence is a checked state. */
+  readonly guard?: PageGuard;
 }
 
 export type ListedSandbox = { externalId: string; leaseId: string | null; startedAt: number | null };
@@ -77,12 +83,12 @@ export interface JobStore {
 
 export type Limits = {
   maxConcurrentPerOwner: number; maxConcurrent: number; runtimeMs: number; providerTtlGraceMs: number; teardownMs: number;
-  outerTurns: number; computerTurns: number; actions: number; actionsPerBatch: number; typedChars: number;
+  outerTurns: number; computerTurns: number; actions: number; actionsPerBatch: number; requestBytes: number; responseBytes: number;
   screenshotBytes: number; screenshotBytesTotal: number; instructionChars: number; toolErrors: number; modelTimeoutMs: number;
 };
 export const DEFAULT_LIMITS: Limits = {
   maxConcurrentPerOwner: 1, maxConcurrent: 2, runtimeMs: 5 * 60_000, providerTtlGraceMs: 2 * 60_000, teardownMs: 20_000,
-  outerTurns: 8, computerTurns: 40, actions: 120, actionsPerBatch: 12, typedChars: 200,
+  outerTurns: 8, computerTurns: 40, actions: 120, actionsPerBatch: 8, requestBytes: 3_500_000, responseBytes: 400_000,
   screenshotBytes: 2_000_000, screenshotBytesTotal: 40_000_000, instructionChars: 1_000, toolErrors: 3, modelTimeoutMs: 60_000,
 };
 export const SCREEN = { width: 1024, height: 768 } as const;

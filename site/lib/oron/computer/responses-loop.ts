@@ -16,7 +16,7 @@ export const COMPUTER_TOOLS = [{ type: 'computer' }] as const;
 
 type Item = Record<string, unknown> & { type?: string };
 export type ResponsesClient = { create(body: Record<string, unknown>, signal: AbortSignal): Promise<{ id: string; output: Item[] }> };
-export type ResponsesClientOptions = { apiKey: string; model: string; fetcher?: typeof fetch; timeoutMs: number };
+export type ResponsesClientOptions = { apiKey: string; model: string; fetcher?: typeof fetch; timeoutMs: number; /** Caps on one request and one response body. */ requestBytes: number; responseBytes: number };
 
 export function createResponsesClient(options: ResponsesClientOptions): ResponsesClient {
   if (!options.apiKey) throw new ComputerError(503, 'The model key for the cloud computer is not configured.', 'not_configured');
@@ -25,14 +25,19 @@ export function createResponsesClient(options: ResponsesClientOptions): Response
   return {
     async create(body, signal) {
       let response: Response;
+      // `store: true` is required for previous_response_id; see docs/architecture.md for what OpenAI then retains.
+      const payload = JSON.stringify({ model: options.model, store: true, ...body });
+      if (payload.length > options.requestBytes) throw new ComputerError(502, 'A model request was larger than the limit.', 'too_large');
       try {
-        response = await fetcher(RESPONSES_ENDPOINT, { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${options.apiKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: options.model, ...body }), signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs)]) });
+        response = await fetcher(RESPONSES_ENDPOINT, { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${options.apiKey}`, 'content-type': 'application/json' }, body: payload, signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs)]) });
       } catch (error) {
         if (signal.aborted) throw signal.reason;
         throw new ComputerError(502, error instanceof DOMException && error.name === 'TimeoutError' ? 'The model did not answer in time.' : 'The model could not be reached.', 'model_unavailable');
       }
       if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw new ComputerError(502, `The model request failed (HTTP ${response.status}).`, 'model_error'); }
-      const data = await response.json().catch(() => null) as { id?: unknown; output?: unknown } | null;
+      const text = await response.text().catch(() => '');
+      if (text.length > options.responseBytes) throw new ComputerError(502, 'A model response was larger than the limit.', 'too_large');
+      let data: { id?: unknown; output?: unknown } | null = null; try { data = JSON.parse(text); } catch { data = null; }
       if (!data || typeof data.id !== 'string' || !Array.isArray(data.output)) throw new ComputerError(502, 'The model returned an unexpected response.', 'model_protocol');
       return { id: data.id, output: data.output as Item[] };
     },
