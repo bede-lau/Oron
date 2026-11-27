@@ -75,7 +75,7 @@ export default function StudentContacts(){
   finally{if(active.current===controller){active.current=null;setBusy(undefined);}}
  }
  async function search(){
-  if(link?.phase!=='connected'||!link.version||name.trim().length<2||busy)return;
+  if(link?.phase!=='connected'||!link.version||!name.trim()||busy)return;
   invalidate();setBusy('search');
   const controller=new AbortController();active.current=controller;
   try{
@@ -106,10 +106,10 @@ export default function StudentContacts(){
   {link?.phase==='connected'&&!removing&&<>
    <p>Connected to the Google account ending in {link.account}.</p>
    <form className="grid gap-2" onSubmit={e=>{e.preventDefault();void search();}}>
-    <label>Exact saved name <input required minLength={2} maxLength={100} autoComplete="off" value={name} onChange={e=>{invalidate();setName(e.target.value);}}/></label>
+    <label>Exact saved name <input required maxLength={100} autoComplete="off" value={name} onChange={e=>{invalidate();setName(e.target.value);}}/></label>
     <label><input type="checkbox" checked={includeEmail} onChange={e=>{invalidate();setEmail(e.target.checked);}}/> Include saved email addresses</label>
     <p>Google searches by prefix. Oron checks the first 10 returned records for an exact display name, ignoring case and extra spaces.</p>
-    <Button type="submit" disabled={name.trim().length<2||!!busy}>{busy==='search'?'Searching Google Contacts…':'Search saved contacts'}</Button>
+    <Button type="submit" disabled={!name.trim()||!!busy}>{busy==='search'?'Searching Google Contacts…':'Search saved contacts'}</Button>
    </form>
   </>}
   {result&&link?.phase==='connected'&&<section aria-label="Contact search results" aria-live="polite" className="space-y-2">

@@ -50,6 +50,7 @@ test('two signed workspaces confirm separate Contacts connections, compare exact
   const query=url.searchParams.get('query'),emails=url.searchParams.get('readMask').includes('emailAddresses');
   searches.push({sub,query,emails});
   if(!query)return Response.json({});
+  if(query==='李')return Response.json({results:[person('single','李')]});
   if(query==='Unknown')return Response.json({});
   if(query==='Provider failure')return new Response(null,{status:503});
   if(sub===subs['student-a'])return Response.json({results:[
@@ -116,6 +117,7 @@ test('two signed workspaces confirm separate Contacts connections, compare exact
  await found(a).getByText(/No exact name match/).waitFor();
  delayed.release.resolve();await delayed.done.promise;
  assert.equal(await found(a).getByText('sam.lab@example.invalid').count(),0);
+ await input(a).fill('李');await submit(a);await found(a).getByRole('listitem').getByText('李',{exact:true}).waitFor();
  await input(a).fill('Provider failure');await submit(a);
  await a.panel.getByRole('alert').waitFor();assert.equal(await found(a).count(),0);
 
