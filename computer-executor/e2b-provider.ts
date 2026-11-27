@@ -3,7 +3,7 @@
 // Commands in this file are fixed strings run by this adapter to set the sandbox up and inspect its page.
 // Nothing from a model, a web page or an owner is ever interpolated into a command except validated integers.
 import { SandboxCreateError, type HitTarget, type ListedSandbox, type PageGuard, type SandboxDriver, type SandboxProvider, type SandboxSpec, type ScopedAction } from '../site/lib/oron/computer/contracts.ts';
-import { CDP_SCRIPT, gateManifest, gateRules } from './vm-files.ts';
+import { CDP_SCRIPT, GATE_WORKER, checkAssetHosts, gateManifest, gateRules } from './vm-files.ts';
 
 type CommandResult = { exitCode: number; stdout: string; stderr: string };
 export type Desktop = {
@@ -39,12 +39,19 @@ const raceAbort = <T>(work: Promise<T>, signal: AbortSignal, onLate?: (value: T)
   work.then(value => { signal.removeEventListener('abort', abort); if (!signal.aborted) resolve(value); }, error => { signal.removeEventListener('abort', abort); reject(error); });
 });
 
+/** The gate is proven only when the extension's own rule engine gives exactly these answers. */
+export function gateVerified(report: unknown): boolean {
+  const r = report as Record<string, unknown> | null, is = (value: unknown, ids: unknown[]) => Array.isArray(value) && value.length === ids.length && ids.every((id, index) => value[index] === id);
+  // Rule 3 allows reads on the exact origin; rule 1 is the block rule. A probe host is never an asset host.
+  return !!r && is(r.sets, ['gate']) && is(r.read, [3]) && is(r.write, [1]) && is(r.form, [1]) && is(r.offsite, [1]) && is(r.offsiteData, [1]) && is(r.asset, [1]);
+}
+
 export function e2bProvider(options: E2bOptions): SandboxProvider {
   const { sdk, apiKey } = options, tag = options.tag ?? 'oron-computer';
   if (!apiKey) throw new Error('E2B_API_KEY is not set.');
   const kill = async (externalId: string) => { await sdk.Sandbox.kill(externalId, { apiKey }); };
 
-  function guardFor(desktop: Desktop): PageGuard {
+  function guardFor(desktop: Desktop, screen: SandboxSpec['screen']): PageGuard {
     const cdp = async (args: string, signal: AbortSignal) => {
       const result = await raceAbort(desktop.commands.run(`python3 ${DIR}/cdp.py ${args}`, { timeoutMs: 8_000 }), signal) as CommandResult;
       if (result.exitCode !== 0) throw new Error('Page inspection failed.');
@@ -60,7 +67,7 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
       async hitTest(point, signal) {
         const x = Math.round(point.x), y = Math.round(point.y);
         if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x > 10_000 || y > 10_000) throw new Error('Bad point.');
-        const hit = await cdp(`hit ${x} ${y}`, signal);
+        const hit = await cdp(`hit ${x} ${y} ${Math.round(screen.width)} ${Math.round(screen.height)}`, signal);
         if (hit.kind === 'link' && typeof hit.href === 'string') return { kind: 'link', href: hit.href.slice(0, 2_000) } satisfies HitTarget;
         return { kind: hit.kind === 'other' ? 'other' : 'control' };
       },
@@ -71,13 +78,15 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
     id: 'e2b',
     async create(spec: SandboxSpec, signal: AbortSignal): Promise<SandboxDriver> {
       const start = new URL(spec.startUrl), host = start.hostname;
+      if (start.protocol !== 'https:') throw new SandboxCreateError('The E2B adapter only opens https sites.');
+      const assets = checkAssetHosts(options.assetHosts?.[host] ?? []);
       let desktop: Desktop;
       try {
         desktop = await raceAbort(sdk.Sandbox.create({
           apiKey, timeoutMs: spec.ttlMs, resolution: [spec.screen.width, spec.screen.height],
           metadata: { oron: tag, oron_lease: spec.leaseId },
           // Network edge: only the task's host and its configured asset hosts are reachable from the VM.
-          network: { allowOut: [host, ...(options.assetHosts?.[host] ?? [])], denyOut: ['0.0.0.0/0'] },
+          network: { allowOut: [host, ...assets], denyOut: ['0.0.0.0/0'] },
         }), signal, late => { void late.kill().catch(() => undefined); });
       } catch (error) {
         if (signal.aborted) throw signal.reason;
@@ -87,14 +96,18 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
         const run = (command: string, extra: { background?: boolean; timeoutMs?: number } = {}) => raceAbort(desktop.commands.run(command, { timeoutMs: 15_000, ...extra, envs: { DISPLAY: desktop.display ?? ':0' } }), signal);
         await raceAbort(desktop.files.write(`${DIR}/cdp.py`, CDP_SCRIPT), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/manifest.json`, gateManifest()), signal);
-        await raceAbort(desktop.files.write(`${DIR}/gate/rules.json`, gateRules(start.origin)), signal);
+        await raceAbort(desktop.files.write(`${DIR}/gate/rules.json`, gateRules(start.origin, assets)), signal);
+        await raceAbort(desktop.files.write(`${DIR}/gate/gate.js`, GATE_WORKER), signal);
         await raceAbort(desktop.files.write(`${DIR}/start-url.txt`, start.href), signal);
         // Kiosk mode: no address bar, tabs or menus, and the page fills the screen so screen and page coordinates agree.
-        await run(`google-chrome --kiosk --no-first-run --no-default-browser-check --disable-sync --disable-background-networking --password-store=basic --user-data-dir=${DIR}/profile --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --disable-features=DisableLoadExtensionCommandLineSwitch,Translate --load-extension=${DIR}/gate --window-position=0,0 --window-size=${Math.round(spec.screen.width)},${Math.round(spec.screen.height)} "$(cat ${DIR}/start-url.txt)"`, { background: true });
-        // Fail closed: the request gate and page inspection must both be proven before the sandbox is handed out.
-        const check = await run(`python3 ${DIR}/cdp.py gatecheck`, { timeoutMs: 40_000 }) as CommandResult;
-        const verdict = check.exitCode === 0 ? JSON.parse(check.stdout.slice(0, 2_000)) as { offOriginBlocked?: boolean; writeBlocked?: boolean } : {};
-        if (verdict.offOriginBlocked !== true || verdict.writeBlocked !== true) throw new Error('The browser request gate could not be verified.');
+        // The browser starts on a blank page: nothing external is requested until the gate has been verified.
+        await run(`google-chrome --kiosk --no-first-run --no-default-browser-check --disable-sync --disable-background-networking --password-store=basic --user-data-dir=${DIR}/profile --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --disable-features=DisableLoadExtensionCommandLineSwitch,Translate --load-extension=${DIR}/gate --window-position=0,0 --window-size=${Math.round(spec.screen.width)},${Math.round(spec.screen.height)} about:blank`, { background: true });
+        // Fail closed: the loaded extension must report that reads on the exact origin are allowed and that writes and
+        // other sites hit the block rule. The probe asks the rule engine; it sends no request to any site.
+        const check = await run(`python3 ${DIR}/cdp.py gatecheck ${start.origin}`, { timeoutMs: 40_000 }) as CommandResult;
+        if (check.exitCode !== 0 || !gateVerified(JSON.parse(check.stdout.slice(0, 2_000)))) throw new Error('The browser request gate could not be verified.');
+        const opened = await run(`python3 ${DIR}/cdp.py navigate ${DIR}/start-url.txt`) as CommandResult;
+        if (opened.exitCode !== 0) throw new Error('The start page could not be opened.');
       } catch (error) {
         if (signal.aborted) { void desktop.kill().catch(() => undefined); throw signal.reason; }
         // The sandbox exists: hand its id back so the orchestrator destroys it.
@@ -102,7 +115,7 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
       }
       return {
         externalId: desktop.sandboxId,
-        guard: guardFor(desktop),
+        guard: guardFor(desktop, spec.screen),
         screenshot: inner => raceAbort(desktop.screenshot(), inner),
         async act(action: ScopedAction, inner: AbortSignal) {
           if (action.type === 'click') await raceAbort(desktop.leftClick(Math.round(action.x), Math.round(action.y)), inner);

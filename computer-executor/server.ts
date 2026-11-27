@@ -1,6 +1,6 @@
 // Composition root of the executor service. Run with Node 22.19 or newer: `node server.ts`.
 // Environment (never logged): COMPUTER_EXECUTOR_SECRET, OPENAI_API_KEY, OPENAI_COMPUTER_MODEL, COMPUTER_ALLOWED_HOSTS,
-// COMPUTER_PROVIDER (e2b), E2B_API_KEY, optional COMPUTER_ASSET_HOSTS (JSON: {"host": ["asset-host"]}), PORT, HOST.
+// COMPUTER_PROVIDER (e2b), E2B_API_KEY, optional COMPUTER_ASSET_HOSTS (JSON: {"host": ["asset-host"]}; applied to both the VM network policy and the browser gate), PORT, HOST.
 import { createServer } from 'node:http';
 import { DEFAULT_LIMITS } from '../site/lib/oron/computer/contracts.ts';
 import { memoryJobStore } from '../site/lib/oron/computer/memory-store.ts';

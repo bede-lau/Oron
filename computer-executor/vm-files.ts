@@ -3,29 +3,44 @@
 
 export const gateManifest = () => JSON.stringify({
   manifest_version: 3, name: 'Oron request gate', version: '1.0',
-  permissions: ['declarativeNetRequest'], host_permissions: ['<all_urls>'],
+  // The feedback permission lets the adapter ask which rule a hypothetical request would match, without sending one.
+  permissions: ['declarativeNetRequest', 'declarativeNetRequestFeedback'], host_permissions: ['<all_urls>'],
+  background: { service_worker: 'gate.js' },
   declarative_net_request: { rule_resources: [{ id: 'gate', enabled: true, path: 'rules.json' }] },
 });
+/** Answers the readiness probe from the loaded extension itself. No request is made. */
+export const GATE_WORKER = `self.oronGate = async (origin) => {
+  const sets = await chrome.declarativeNetRequest.getEnabledRulesets();
+  const ask = async (url, method, type) => { const r = await chrome.declarativeNetRequest.testMatchOutcome({ url, method, type }); return r.matchedRules.map(rule => rule.ruleId); };
+  return { sets, read: await ask(origin + '/', 'get', 'main_frame'), write: await ask(origin + '/x', 'post', 'xmlhttprequest'), form: await ask(origin + '/x', 'post', 'main_frame'), offsite: await ask('https://gate-probe.invalid/', 'get', 'main_frame'), offsiteData: await ask('https://gate-probe.invalid/x', 'get', 'xmlhttprequest'), asset: await ask('https://gate-probe.invalid/x.png', 'get', 'image') };
+};`;
 
 const ALL = ['main_frame', 'sub_frame', 'stylesheet', 'script', 'image', 'font', 'object', 'xmlhttprequest', 'ping', 'csp_report', 'media', 'websocket', 'webtransport', 'webbundle', 'other'];
+const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+/** Asset hosts are plain DNS names; anything else is a configuration error. */
+export function checkAssetHosts(hosts: string[]): string[] {
+  if (hosts.length > 20 || !hosts.every(host => typeof host === 'string' && HOST.test(host))) throw new Error('Asset hosts must be at most 20 plain host names.');
+  return hosts;
+}
 /** Before any request leaves the browser: everything is blocked, then only reads are allowed back.
- *  Pages, frames and data requests only on the exact origin; passive assets over https; nothing that is not GET or HEAD. */
-export function gateRules(origin: string): string {
+ *  Pages, frames and data requests only on the exact origin; passive assets only from the listed asset hosts; nothing that is not GET or HEAD. */
+export function gateRules(origin: string, assetHosts: string[] = []): string {
   const exact = new URL(origin);
   if (exact.origin !== origin || exact.protocol !== 'https:') throw new Error('The gate needs an exact https origin.');
+  const assets = checkAssetHosts(assetHosts);
   return JSON.stringify([
     { id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: '*', resourceTypes: ALL } },
-    { id: 2, priority: 2, action: { type: 'allow' }, condition: { urlFilter: '|https://', requestMethods: ['get'], resourceTypes: ['stylesheet', 'script', 'image', 'font', 'media'] } },
+    ...(assets.length ? [{ id: 2, priority: 2, action: { type: 'allow' }, condition: { urlFilter: '|https://', requestDomains: assets, requestMethods: ['get'], resourceTypes: ['stylesheet', 'script', 'image', 'font', 'media'] } }] : []),
     { id: 3, priority: 3, action: { type: 'allow' }, condition: { urlFilter: `|${origin}/`, requestMethods: ['get', 'head'], resourceTypes: ALL.filter(type => !['websocket', 'webtransport', 'ping', 'csp_report', 'object'].includes(type)) } },
   ]);
 }
 
-/** Usage: cdp.py location | hit X Y | gatecheck. Prints one JSON line. Standard library only. */
+/** Usage: cdp.py location | hit X Y W H | gatecheck ORIGIN | navigate FILE. Prints one JSON line. Standard library only. */
 export const CDP_SCRIPT = String.raw`import base64, json, os, socket, struct, sys, time, urllib.request
 
-def targets():
+def targets(kind='page'):
     with urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=4) as r:
-        return [t for t in json.load(r) if t.get('type') == 'page']
+        return [t for t in json.load(r) if t.get('type') == kind]
 
 class WS:
     def __init__(self, url):
@@ -67,10 +82,22 @@ class WS:
             if op in (0, 1): message += payload
             if op in (0, 1) and b0 & 0x80: return message.decode('utf-8', 'replace')
 
-def evaluate(expression, wait=False):
+def call(target, method, params):
+    ws = WS(target['webSocketDebuggerUrl'])
+    ws.send(json.dumps({'id': 1, 'method': method, 'params': params}))
+    while True:
+        reply = json.loads(ws.recv())
+        if reply.get('id') == 1:
+            if 'error' in reply: raise RuntimeError('cdp')
+            return reply.get('result', {})
+
+def one_page():
     pages = targets()
     if len(pages) != 1: raise RuntimeError('pages')
-    ws = WS(pages[0]['webSocketDebuggerUrl'])
+    return pages[0]
+
+def evaluate(expression, wait=False, target=None):
+    ws = WS((target or one_page())['webSocketDebuggerUrl'])
     ws.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {'expression': expression, 'returnByValue': True, 'awaitPromise': wait}}))
     while True:
         reply = json.loads(ws.recv())
@@ -80,7 +107,10 @@ def evaluate(expression, wait=False):
             return result.get('result', {}).get('value')
 
 HIT = '''(() => {
-  const e = document.elementFromPoint(%d, %d);
+  // Screen pixels to page pixels. The page must fill the screen (kiosk); otherwise the point cannot be trusted.
+  const sx = innerWidth / %d, sy = innerHeight / %d;
+  if (!(sx > 0) || Math.abs(sx - sy) > 0.02 * sx) return {kind: 'control'};
+  const e = document.elementFromPoint(%d * sx, %d * sy);
   if (!e) return {kind: 'other'};
   const control = e.closest('button,input,select,textarea,label,summary,details,iframe,embed,object,video,audio,[role=button],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=option],[role=combobox],[contenteditable],[onclick],[onmousedown],[onmouseup],[onpointerdown],[draggable=true]');
   const a = e.closest('a[href]');
@@ -89,36 +119,39 @@ HIT = '''(() => {
   if (a.hasAttribute('download') || a.hasAttribute('ping') || (a.target && a.target !== '_self') || a.querySelector('button,input,select,textarea') || !/^https?:$/.test(a.protocol)) return {kind: 'control'};
   return {kind: 'link', href: a.href};
 })()'''
-GATE = '''(async () => {
-  const blocked = async (url, init) => { try { await fetch(url, init); return false; } catch (e) { return true; } };
-  return {
-    offOriginBlocked: await blocked('https://example.org/oron-gate-check', {mode: 'no-cors', cache: 'no-store'}),
-    writeBlocked: await blocked(location.origin + '/oron-gate-check', {method: 'POST', body: 'x', cache: 'no-store'}),
-  };
-})()'''
-
 def main():
     mode = sys.argv[1]
     if mode == 'location':
         print(json.dumps({'pages': [t.get('url', '') for t in targets()]}))
     elif mode == 'hit':
-        print(json.dumps(evaluate(HIT % (int(sys.argv[2]), int(sys.argv[3])))))
+        x, y, w, h = (int(v) for v in sys.argv[2:6])
+        print(json.dumps(evaluate(HIT % (w, h, x, y))))
     elif mode == 'gatecheck':
+        # Asks the loaded gate extension which rule each kind of request would hit. Nothing is sent anywhere.
+        origin = sys.argv[2]
+        if not origin.startswith('https://') or '"' in origin or "'" in origin or '\\' in origin: raise RuntimeError('origin')
         deadline = time.time() + 30
         while True:
             try:
-                pages = targets()
-                if len(pages) == 1 and pages[0].get('url', '').startswith('https://'):
-                    print(json.dumps(evaluate(GATE, True))); return
+                workers = [t for t in targets('service_worker') if t.get('url', '').startswith('chrome-extension://') and t.get('url', '').endswith('/gate.js')]
+                if len(workers) == 1:
+                    print(json.dumps(evaluate('self.oronGate(%s)' % json.dumps(origin), True, workers[0]))); return
             except Exception:
                 pass
             if time.time() > deadline: raise RuntimeError('timeout')
             time.sleep(1)
+    elif mode == 'navigate':
+        with open(sys.argv[2]) as f: url = f.read().strip()
+        if not url.startswith('https://'): raise RuntimeError('url')
+        evaluate('location.replace(%s)' % json.dumps(url))
+        print(json.dumps({'ok': True}))
     else:
         raise RuntimeError('mode')
 
 try:
     main()
-except Exception:
+except Exception as error:
+    # Only the error class is reported: never page content or an address.
+    sys.stderr.write(type(error).__name__ + ':' + str(error)[:40] + '\n')
     sys.exit(1)
 `;
