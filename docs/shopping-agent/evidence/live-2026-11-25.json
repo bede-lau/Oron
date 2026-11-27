@@ -1,0 +1,295 @@
+{
+  "at": "2026-11-25T16:29:06.231Z",
+  "request": "cheap 100% cotton bath towels on Amazon, Temu and Dunelm",
+  "query": "cotton bath towels",
+  "status": "ready",
+  "afterServerRead": [
+    {
+      "store": "Amazon UK",
+      "state": "needs_browser",
+      "discovery": "Store search returned 40 product link(s)."
+    },
+    {
+      "store": "Temu",
+      "state": "needs_browser",
+      "discovery": "Store search returned no readable product links. Public web search is not configured, so no items could be found that way. Queued the store search for your paired browser."
+    },
+    {
+      "store": "Dunelm",
+      "state": "read",
+      "discovery": "Store search returned 40 product link(s)."
+    }
+  ],
+  "merchants": [
+    {
+      "store": "Amazon UK",
+      "state": "read",
+      "discovery": "Store search returned 40 product link(s)."
+    },
+    {
+      "store": "Temu",
+      "state": "read",
+      "discovery": "Store search returned no readable product links. Public web search is not configured, so no items could be found that way. Queued the store search for your paired browser. In your browser: Temu asked for a sign-in. Oron never signs in for you."
+    },
+    {
+      "store": "Dunelm",
+      "state": "read",
+      "discovery": "Store search returned 40 product link(s)."
+    }
+  ],
+  "companion": [
+    "Read GC GAVENO CAVAILIA Large Towels Bath Sheet - Highly Absorbent Egyptian Cotton Towel Set - 4 Pack Extra Soft Large Bath Towel White - Quick Dry Bath Sheets - 450 GSM Washable Towels, 75X135 Cm: $17.50. Read Amazon Basics 2 Bath towel for bathroom, Fade Resistant 100% Cotton Bath Towels, soft absorbent, 2-Pack (70x140 cm), Grey: $14.21. Read Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White: $7.12. Read Amazon Basics Bath Towels, 100% Cotton, 140 x 70 cm, Black, 2-Pack: $12.08. Oron never signs in, pays or answers a verification page.",
+    "Temu asked for a sign-in. Oron never signs in for you. Oron never signs in, pays or answers a verification page."
+  ],
+  "linkResults": [
+    {
+      "url": "https://www.temu.com/uk/2x-bath-towel-set-pack-of-2-100-cotton-towels-for-bathroom--absorbent-quick-drying-premium-towels-for--and-bathroom-towels-set-quick-dry-soft-high-absorbent-500-gsm-bath-towels-70x140-cm-g-603763599330734.html",
+      "status": 200,
+      "error": ""
+    }
+  ],
+  "blockedBrowser": [
+    {
+      "kind": "search",
+      "merchantId": "temu",
+      "url": "https://www.temu.com/uk/search_result.html?search_key=cotton%20bath%20towels",
+      "note": "Temu asked for a sign-in. Oron never signs in for you."
+    },
+    {
+      "kind": "read",
+      "merchantId": "temu",
+      "url": "https://www.temu.com/uk/2x-bath-towel-set-pack-of-2-100-cotton-towels-for-bathroom--absorbent-quick-drying-premium-towels-for--and-bathroom-towels-set-quick-dry-soft-high-absorbent-500-gsm-bath-towels-70x140-cm-g-603763599330734.html",
+      "note": "Temu asked for a sign-in. Oron never signs in for you."
+    }
+  ],
+  "summary": "Cheapest with a known delivered total so far: £16.00 + £3.95 delivery = £19.95, £9.97 each delivered. Not confirmed as the cheapest: 5 listing(s) could not be confirmed either way.",
+  "cheapestVerified": "",
+  "offers": [
+    {
+      "store": "Dunelm",
+      "via": "direct",
+      "title": "Ultra Soft 100% Cotton 2 Piece Towel Bale",
+      "url": "https://www.dunelm.com/product/ultra-soft-100-cotton-2-piece-towel-bale-1000289058?defaultSkuId=31028760",
+      "price": {
+        "amount": 16,
+        "currency": "GBP"
+      },
+      "priceSource": "structured_data",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "known",
+      "deliveryAmount": 3.95,
+      "deliveryEvidence": "hop now > Standard delivery £3.95, free over £60 Large item delivery £12.95 Free Same-Day Click & Collect in as little a",
+      "availability": "in_stock",
+      "material": "100% cotton",
+      "pack": 2,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Dunelm",
+      "via": "direct",
+      "title": "Luxury Heavyweight Egyptian Cotton Towel",
+      "url": "https://www.dunelm.com/product/luxury-heavyweight-egyptian-cotton-towel-1000287262?defaultSkuId=31004594",
+      "price": null,
+      "priceSource": "none",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "known",
+      "deliveryAmount": 3.95,
+      "deliveryEvidence": "hop now > Standard delivery £3.95, free over £60 Large item delivery £12.95 Free Same-Day Click & Collect in as little a",
+      "availability": "in_stock",
+      "material": "100% cotton",
+      "pack": null,
+      "options": [],
+      "verdict": "unsuitable",
+      "reasons": [
+        "title does not say bath"
+      ]
+    },
+    {
+      "store": "Dunelm",
+      "via": "direct",
+      "title": "Ultra Soft 100% Cotton 6 Piece Towel Bale",
+      "url": "https://www.dunelm.com/product/ultra-soft-100-cotton-6-piece-towel-bale-1000289060?defaultSkuId=31028804",
+      "price": {
+        "amount": 16,
+        "currency": "GBP"
+      },
+      "priceSource": "structured_data",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "known",
+      "deliveryAmount": 3.95,
+      "deliveryEvidence": "hop now > Standard delivery £3.95, free over £60 Large item delivery £12.95 Free Same-Day Click & Collect in as little a",
+      "availability": "in_stock",
+      "material": "100% cotton",
+      "pack": 6,
+      "options": [],
+      "verdict": "unsuitable",
+      "reasons": [
+        "title does not say bath"
+      ]
+    },
+    {
+      "store": "Amazon UK",
+      "via": "companion",
+      "title": "GC GAVENO CAVAILIA Large Towels Bath Sheet - Highly Absorbent Egyptian Cotton Towel Set - ",
+      "url": "https://www.amazon.co.uk/dp/B0B4F7NMQT",
+      "price": {
+        "amount": 17.5,
+        "currency": "USD"
+      },
+      "priceSource": "page_slot",
+      "listPrice": {
+        "amount": 21.88,
+        "currency": "USD"
+      },
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "in_stock",
+      "material": "egyptian cotton",
+      "pack": 4,
+      "options": [],
+      "verdict": "unverified",
+      "reasons": [
+        "page says egyptian cotton but not that it is 100%",
+        "priced in USD, which is not compared with GBP"
+      ]
+    },
+    {
+      "store": "Amazon UK",
+      "via": "companion",
+      "title": "Amazon Basics 2 Bath towel for bathroom, Fade Resistant 100% Cotton Bath Towels, soft abso",
+      "url": "https://www.amazon.co.uk/dp/B00Q4TI6S4",
+      "price": {
+        "amount": 14.21,
+        "currency": "USD"
+      },
+      "priceSource": "page_slot",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "in_stock",
+      "material": "100% cotton",
+      "pack": 2,
+      "options": [],
+      "verdict": "unverified",
+      "reasons": [
+        "priced in USD, which is not compared with GBP"
+      ]
+    },
+    {
+      "store": "Amazon UK",
+      "via": "companion",
+      "title": "Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White",
+      "url": "https://www.amazon.co.uk/dp/B01GV855NG",
+      "price": {
+        "amount": 7.12,
+        "currency": "USD"
+      },
+      "priceSource": "page_slot",
+      "listPrice": {
+        "amount": 9.85,
+        "currency": "USD"
+      },
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "in_stock",
+      "material": "cotton",
+      "pack": null,
+      "options": [],
+      "verdict": "unverified",
+      "reasons": [
+        "page says cotton but not that it is 100%",
+        "priced in USD, which is not compared with GBP"
+      ]
+    },
+    {
+      "store": "Amazon UK",
+      "via": "companion",
+      "title": "Amazon Basics Bath Towels, 100% Cotton, 140 x 70 cm, Black, 2-Pack",
+      "url": "https://www.amazon.co.uk/dp/B00Q4TIM3S",
+      "price": {
+        "amount": 12.08,
+        "currency": "USD"
+      },
+      "priceSource": "page_slot",
+      "listPrice": {
+        "amount": 14.21,
+        "currency": "USD"
+      },
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "in_stock",
+      "material": "100% cotton",
+      "pack": 2,
+      "options": [],
+      "verdict": "unverified",
+      "reasons": [
+        "priced in USD, which is not compared with GBP"
+      ]
+    },
+    {
+      "store": "Dunelm",
+      "via": "direct",
+      "title": "Egyptian Cotton Towel",
+      "url": "https://www.dunelm.com/product/egyptian-cotton-towel-1000248815?defaultSkuId=30924080",
+      "price": null,
+      "priceSource": "none",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "known",
+      "deliveryAmount": 3.95,
+      "deliveryEvidence": "hop now > Standard delivery £3.95, free over £60 Large item delivery £12.95 Free Same-Day Click & Collect in as little a",
+      "availability": "in_stock",
+      "material": "100% cotton",
+      "pack": null,
+      "options": [],
+      "verdict": "unsuitable",
+      "reasons": [
+        "title does not say bath"
+      ]
+    },
+    {
+      "store": "Temu",
+      "via": "direct",
+      "title": "2x bath towel set pack 2 100 cotton towels bathroom - Temu United Kingdom",
+      "url": "https://www.temu.com/uk/2x-bath-towel-set-pack-of-2-100-cotton-towels-for-bathroom--absorbent-quick-drying-premium-towels-for--and-bathroom-towels-set-quick-dry-soft-high-absorbent-500-gsm-bath-towels-70x140-cm-g-603763599330734.html",
+      "price": null,
+      "priceSource": "none",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "cotton",
+      "pack": 2,
+      "options": [],
+      "verdict": "unverified",
+      "reasons": [
+        "page says cotton but not that it is 100%",
+        "no payable price was readable"
+      ]
+    }
+  ],
+  "unread": [],
+  "notInspected": 16,
+  "checkout": null,
+  "externalMutations": [],
+  "steps": [
+    "Looking for cotton bath towels on Amazon UK, Temu, Dunelm",
+    "Cheapest with a known delivered total so far: £16.00 + £3.95 delivery = £19.95, £9.97 each delivered. Not confirmed as the cheapest: 2 listing(s) could not be confirmed either way; Amazon UK is waiting for your paired browser; Temu is waiting for your paired browser.",
+    "Read the link you added on Temu"
+  ]
+}

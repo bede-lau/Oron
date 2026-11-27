@@ -11,7 +11,7 @@ import {HttpError} from './auth';
 export const TERRA_MODEL_ID='gpt-6.1-terra' as const;
 export const INTERPRETATION_MODEL_ENV='OPENAI_MODEL_INTERPRETATION' as const;
 export const INTERPRETATION_ENDPOINT='https://api.openai.com/v1/responses' as const;
-export const INTERPRETATION_ROLES=['turn_router','action_classifier','action_preparation','form_field_draft','form_private_evidence','form_public_drafter','form_revision','dining_request','workflow_planner','behavior_classifier','whatsapp_meeting_extraction','email_invitation_booking'] as const;
+export const INTERPRETATION_ROLES=['turn_router','action_classifier','action_preparation','form_field_draft','form_private_evidence','form_public_drafter','form_revision','dining_request','workflow_planner','behavior_classifier','whatsapp_meeting_extraction','email_invitation_booking','shopping_intent'] as const;
 export type InterpretationRole=typeof INTERPRETATION_ROLES[number];
 export type InterpretationState='completed'|'unconfigured'|'unsupported'|'timeout'|'network_failed'|'cancelled'|'rate_limited'|'failed';
 /** Telemetry is limited to these fields: no prompt, owner text, form value or model output. */

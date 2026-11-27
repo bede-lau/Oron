@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-export const COMPANION_FILES=['manifest.json','background.js','protocol.mjs','protocol.d.mts','popup.html','popup.js','popup.css','README.md'];
+export const COMPANION_FILES=['manifest.json','background.js','protocol.mjs','protocol.d.mts','shopping.mjs','shopping.d.mts','popup.html','popup.js','popup.css','README.md'];
 export const COMPANION_ZIP=path.join(root,'public/downloads/oron-browser-companion.zip');
 const DOS_TIME=0,DOS_DATE=(2026-1980)<<9|1<<5|1;
 

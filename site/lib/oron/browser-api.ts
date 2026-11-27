@@ -3,8 +3,8 @@ import {suggestBrowserFields,facts} from './browser-suggestions';
 import {FormReviewError,createFormReview,decideFormReview,draftFormWithTwoRoles,editFormReview,formHandoff,formReviewText,publicSearchAddress,interpretFormReply,invalidateFormReview,submissionPolicy,type FormDraftInput,type FormEvidence,type PublicResearch,type FormReply,type FormReview} from './form-terra';
 import {schemaHash} from '../../browser-companion/protocol.mjs';
 /** Test seams for the Forms review flow; production uses the owner's saved memories and the Terra roles. */
-export type FormFlowDeps={evidence?:(owner:string)=>Promise<FormEvidence[]>;/** null turns public retrieval off. */research?:((query:string)=>Promise<PublicResearch>)|null;draft?:(input:FormDraftInput)=>ReturnType<typeof draftFormWithTwoRoles>;interpret?:(text:string,review:FormReview)=>Promise<FormReply>;now?:()=>number};
-async function body(request:Request){const text=await request.text();if(text.length>60000)throw new BrowserFormError(413,'This form is too large.');try{return JSON.parse(text);}catch{throw new BrowserFormError(400,'Use a JSON request.');}}
+export type FormFlowDeps={evidence?:(owner:string)=>Promise<FormEvidence[]>;/** null turns public retrieval off. */research?:((query:string)=>Promise<PublicResearch>)|null;draft?:(input:FormDraftInput)=>ReturnType<typeof draftFormWithTwoRoles>;interpret?:(text:string,review:FormReview)=>Promise<FormReply>;now?:()=>number;/** Test seams for the shopping device actions. */shopping?:import('./shopping-store').ShoppingDeps};
+async function body(request:Request){const text=await request.text();if(text.length>(/\/shop-(?:report|read)$/.test(new URL(request.url).pathname)?400000:60000))throw new BrowserFormError(413,'This form is too large.');try{return JSON.parse(text);}catch{throw new BrowserFormError(400,'Use a JSON request.');}}
 export const BROWSER_FIXTURE_HTML='<!doctype html><html><head><meta charset="utf-8"><title>Oron owned form fixture</title></head><body><h1>Owned form fixture</h1><p>Synthetic test data only</p><form id="fixture" method="post" action="/api/browser/fixture-submit"><label>Name<input name="name" autocomplete="name" required></label><label>Email<input type="email" name="email" autocomplete="email" required></label><label>Message<textarea name="message"></textarea></label><button type="submit">Submit test form</button></form><output id="attempts"></output><script>window.fixtureSubmitAttempts=0;document.querySelector("form").addEventListener("submit",()=>{window.fixtureSubmitAttempts++;});</script></body></html>';
 export function browserApi(database:D1Database,siteOrigin:string,flow:FormFlowDeps={}){
  const forms=browserForms(database,{siteOrigin,...(flow.now?{now:flow.now}:{})});
@@ -134,6 +134,7 @@ export function browserApi(database:D1Database,siteOrigin:string,flow:FormFlowDe
   if(action==='status'&&request.method==='GET')return forms.status(owner,id,new URL(request.url).searchParams.get('grantId')||undefined);
   if(request.method!=='POST')throw new BrowserFormError(405,'Use the supported browser operation.');
   const input=await body(request);
+  if(action.startsWith('shop-'))return (await import('./shopping-api')).shoppingApi(database,siteOrigin,flow.shopping??{}).deviceRequest(owner,id,action,input);
   if(action==='inspect')return forms.inspect(owner,id,input.snapshot);
   if(action==='observe')return forms.observe(owner,id,input.page);
   if(action==='availability'){const reading=await forms.readAvailability(owner,id,input.page);return {id:reading.id,url:reading.url,venue:reading.venue,branch:reading.branch,date:reading.date,partySize:reading.partySize,slots:reading.slots,soldOut:reading.soldOut,blocker:reading.blocker,readAt:reading.readAt};}
