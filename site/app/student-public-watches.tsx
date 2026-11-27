@@ -9,7 +9,7 @@ import {exactTubeLine,tubeLines,watchInterval} from '@/lib/oron/tube-lines';
 
 const path='/api/student-workspace/watches';
 type Source=NonNullable<StudentWatchReview['source']>|'page';
-const reviewNames:Record<Source,string>={'sec-filings':'Review filing watch',page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
+const reviewNames:Record<Source,string>={'vortex-concerts':'Review concert watch','sec-filings':'Review filing watch',page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
 const filingIssuers={
  AAPL:{name:'Apple (AAPL)',cik:'0000320193'},
  MSFT:{name:'Microsoft (MSFT)',cik:'0000789019'},
@@ -18,6 +18,9 @@ function filingWatchName(url:string){
  const issuer=Object.values(filingIssuers).find(item=>url==='https://www.sec.gov/edgar/browse/?CIK='+item.cik+'&owner=exclude');
  return issuer?issuer.name+' SEC filings':'SEC filings';
 }
+function venueWatchName(phrase?:string){return 'Vortex Jazz Club · '+(phrase?'Title contains “'+phrase+'”':'All new listings');}
+function venueRowName(row:StudentWatchView){return row.status==='revoked'?'Revoked Vortex Jazz Club watch':venueWatchName(row.phrase);}
+function verifiesChannel(source:Source){return source==='sec-filings'||source==='vortex-concerts';}
 const filedDay=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'UTC'});
 const tubeName=(url:string)=>tubeLines[exactTubeLine(url)!]+' line status';
 const watchTimeText=(date:Date)=>date.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
@@ -41,7 +44,7 @@ function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:Student
  function endLabel(end?:StudentWatchView['end']){return end?end.date+' in '+end.zone:'No end date';}
  if(!open)return <Button type="button" variant="outline" onClick={()=>setOpen(true)}>Change watch schedule</Button>;
  return <form className="grid gap-2" aria-label="Change watch schedule" onSubmit={e=>{e.preventDefault();void submit();}}>
-  {review?<><h3>Review schedule change</h3><p>{review.url} · {row.telegram?'Your linked private Telegram and workspace':'Workspace only'}</p>
+  {review?<><h3>Review schedule change</h3>{row.source==='vortex-concerts'&&<p>{venueRowName(row)}</p>}<p>{review.url} · {row.telegram?'Your linked private Telegram and workspace':'Workspace only'}</p>
    <p>Currently every {watchInterval(review.before.hours)} · {endLabel(review.before.end)}{review.before.end&&<> · stops at {new Date(review.before.end.at).toISOString()}</>}</p>
    <p>Change to every {watchInterval(review.after.hours)} · {endLabel(review.after.end)}</p>
    {review.after.end&&<p>Checks and alerts stop at <time dateTime={new Date(review.after.end.at).toISOString()}>{new Date(review.after.end.at).toISOString()}</time>.</p>}
@@ -60,14 +63,15 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
  const [endDate,setEndDate]=useState(''),[endZone,setEndZone]=useState('Europe/London');
  const [size,setSize]=useState(''),[target,setTarget]=useState('');
  const [source,setSource]=useState<Source>('page');
- const [linkedForFilings,setLinkedForFilings]=useState(false);
- const canNotify=telegram&&(source!=='sec-filings'||linkedForFilings);
+ const [phrase,setPhrase]=useState('');
+ const [linkedChannel,setLinkedChannel]=useState(false);
+ const canNotify=telegram&&(!verifiesChannel(source)||linkedChannel);
  useEffect(()=>{
-  if(source!=='sec-filings'||!secFilings||!telegram)return;
+  if(!verifiesChannel(source)||(source==='sec-filings'&&!secFilings)||!telegram)return;
   const controller=new AbortController();
   request<{status:string}>('/api/student-workspace/telegram',{signal:controller.signal})
-   .then(channel=>{if(!controller.signal.aborted)setLinkedForFilings(channel.status==='linked');})
-   .catch(()=>{if(!controller.signal.aborted)setLinkedForFilings(false);});
+   .then(channel=>{if(!controller.signal.aborted)setLinkedChannel(channel.status==='linked');})
+   .catch(()=>{if(!controller.signal.aborted)setLinkedChannel(false);});
   return ()=>controller.abort();
  },[source,secFilings,telegram]);
  const [review,setReview]=useState<StudentWatchReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -98,13 +102,17 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
   {error&&<p role="alert">{error}</p>}
   <p role="status" className="sr-only">{notice?.message}</p>
   {review?<section aria-label={reviewNames[review.source??'page']}>
-   <h3>Review your watch</h3>{review.source&&<p>{review.source==='sec-filings'?filingWatchName(review.url):review.source==='retail-price'?'SwiSh UK price watch':review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
+   <h3>Review your watch</h3>{review.source&&<p>{review.source==='vortex-concerts'?venueWatchName(review.phrase):review.source==='sec-filings'?filingWatchName(review.url):review.source==='retail-price'?'SwiSh UK price watch':review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
    {review.end&&<p>Watch through {review.end.date} in {review.end.zone}. Checks and alerts stop at <time dateTime={new Date(review.end.at).toISOString()}>{new Date(review.end.at).toISOString()}</time>.</p>}
    <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
-   <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});setReview(null);setUrl('');setEndDate('');await refresh();})}>Confirm watch</Button>
+   <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});setReview(null);setUrl('');setPhrase('');setEndDate('');await refresh();})}>Confirm watch</Button>
    <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Edit watch review</Button>
-  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...(['slc-news','wordpress-posts'].includes(source)?{}:{url}),hours,telegram:canNotify&&notify,...(endDate?{endDate,endZone}:{})})));}}>
-   <label>Watch source<select value={source} onChange={e=>{if(e.target.value==='sec-filings'||source==='sec-filings'){setLinkedForFilings(false);setNotify(false);}setSource(e.target.value as Source);setUrl('');if(e.target.value==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);}}><option value="page">Public page text</option>{secFilings&&<option value="sec-filings">SEC company filings</option>}<option value="retail-price">SwiSh UK men’s basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">What’s new by Terence Tao (WordPress.com)</option><option value="tfl-line">TfL Tube line status</option></select></label>
+  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...(source==='vortex-concerts'?{phrase:phrase.trim()}:['slc-news','wordpress-posts'].includes(source)?{}:{url}),hours,telegram:canNotify&&notify,...(endDate?{endDate,endZone}:{})})));}}>
+   <label>Watch source<select value={source} onChange={e=>{if(verifiesChannel(e.target.value as Source)||verifiesChannel(source)){setLinkedChannel(false);setNotify(false);}setSource(e.target.value as Source);setUrl('');setPhrase('');if(e.target.value==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);}}><option value="page">Public page text</option><option value="vortex-concerts">Vortex Jazz Club concerts (London)</option>{secFilings&&<option value="sec-filings">SEC company filings</option>}<option value="retail-price">SwiSh UK men’s basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">What’s new by Terence Tao (WordPress.com)</option><option value="tfl-line">TfL Tube line status</option></select></label>
+   {source==='vortex-concerts'&&<>
+    <label>Artist or title words (optional)<input value={phrase} maxLength={80} aria-describedby="vortex-watch-coverage" onChange={e=>setPhrase(e.target.value)}/></label>
+    <p id="vortex-watch-coverage">Watch new timed listings at Vortex Jazz Club, 11 Gillett Square, London. Enter consecutive words from the event title or leave this blank for all new listings. Calendar starts may be door times. Recurring and all-day events may be omitted.</p>
+   </>}
    {source==='sec-filings'&&<>
     <label>Filing issuer<select required value={url} onChange={e=>{setUrl(e.target.value);setNotify(false);}}>
      <option value="">Choose a company</option>{Object.entries(filingIssuers).map(([id,item])=><option key={id} value={id}>{item.name}</option>)}
@@ -124,19 +132,21 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
    <label>Check frequency<select aria-label="Check frequency" value={hours} onChange={e=>setHours(Number(e.target.value))}>{(source==='tfl-line'?[5/60,0.25,1]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
    <label>Watch through (optional)<input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)}/></label>
    {endDate&&<label>End date time zone<input required value={endZone} onChange={e=>setEndZone(e.target.value)} placeholder="Europe/London"/></label>}
+   {source==='vortex-concerts'&&!canNotify&&<p>Concert updates appear in your workspace.</p>}
    {source==='sec-filings'&&!canNotify&&<p>Filing updates appear in your workspace.</p>}
    {canNotify&&<label><input type="checkbox" checked={notify} onChange={e=>setNotify(e.target.checked)}/> Alert my verified private Telegram when this watch changes</label>}
    <Button type="submit" disabled={busy}>{reviewNames[source]}</Button>
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
-  {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.url}>
-    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='sec-filings'?filingWatchName(row.url):row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
+  {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.source==='vortex-concerts'?venueRowName(row):row.url}>
+    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='vortex-concerts'?venueRowName(row):row.source==='sec-filings'?filingWatchName(row.url):row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
    {row.end&&<p>Watch through {row.end.date} in {row.end.zone}. Cutoff <time dateTime={new Date(row.end.at).toISOString()}>{new Date(row.end.at).toISOString()}</time>.</p>}
    <p>{row.outcome}</p>
    {row.verifiedAt!=null&&<p>Last verified read {watchTime(row.verifiedAt)}</p>}
    {row.failureAt!=null&&<p>Last failed read {watchTime(row.failureAt)}{row.failureReason?' · '+row.failureReason:''}{row.consecutiveFailures>0?' · consecutive failed checks: '+row.consecutiveFailures:''}</p>}
    {row.nextAt!=null&&(row.status==='snoozed'?<p>Snooze ends {watchTime(row.nextAt)}. The next successful check sets a fresh baseline. Changes during the snooze are skipped.</p>:row.checkingSince!=null?<p>Check started {watchTime(row.checkingSince)}. Retry eligible {watchTime(row.nextAt)} if interrupted.</p>:<p>Next source check due {watchTime(row.nextAt)}</p>)}
-   {!!row.news?.length&&<ul aria-label={row.source==='sec-filings'?'Verified SEC filings':row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=>item.kind==='Filed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.issuer} Form {item.form}</a> · Filed <time dateTime={item.filedDate}>{filedDay.format(new Date(item.filedDate))}</time></li>:<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
+   {row.source==='vortex-concerts'&&row.status!=='revoked'&&row.verifiedAt!=null&&!row.news?.length&&<p>No new matching listing recorded since the baseline.</p>}
+   {!!row.news?.length&&<ul aria-label={row.source==='vortex-concerts'?'New matching Vortex listings':row.source==='sec-filings'?'Verified SEC filings':row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=>item.kind==='Listed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · Calendar start <time dateTime={item.listedStart.replace(' ','T')}>{item.listedStart}</time> (London)</li>:item.kind==='Filed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.issuer} Form {item.form}</a> · Filed <time dateTime={item.filedDate}>{filedDay.format(new Date(item.filedDate))}</time></li>:<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
    {row.source==='tfl-line'&&<p>Powered by TfL Open Data · line-wide status</p>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. {row.end&&row.pending.releaseAt>=row.end.at?'The current delivery window opens after this watch ends.':'Next delivery check '+new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})+' ('+row.pending.zone+').'}</p>}
