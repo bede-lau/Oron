@@ -2,7 +2,13 @@
 
 Updated 27 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
-**Current production v261.** The separate Contacts lookup published at 05:36:24 London. The exact release passed 3,126 backend checks, 21 Chromium checks, 39 evaluations, TypeScript, build and two timed integrations. The private routes still require sign-in. Railway's first fully post-release wake returned HTTP 200 in 22.580 seconds with its confirmed Telegram webhook. No alert was due. Live People API consent and student enrollment remain open. [PR 60](https://github.com/bede-lau/Oron/pull/60)
+**Current production v262.** The private growth reflection step live release matches main at `fa625ad` after all hosted checks passed. The complete tree passed 3,128 backend, 22 Chromium, 39 evaluations, types, build and both timed scheduler tests. The first wholly post-release wake returned HTTP 200 in 26.606 seconds with a confirmed Telegram webhook. No delivery was due. [PR 61](https://github.com/bede-lau/Oron/pull/61)
+
+**Previous production v261.** The separate Contacts lookup exactly matches the merged source `9bd9e05`. Live People API consent and student enrollment remain open. [PR 60](https://github.com/bede-lau/Oron/pull/60)
+
+The next study workflow adds a reviewed recurring goal achievement. It records a completion date and stops future check-ins. A frozen signed two-student fixture with actual service timers kept the achieved goal quiet and sent just one independent due check-in to the other simulated Telegram recipient. The candidate also corrects delayed journal editing focus and includes a signed saved-entry regression.
+
+Independent stress testing identified a second keyboard focus race when the achievement state first appeared. The corrected UI waits for the new state to render and honors deliberate focus changes. Both fixes passed five consecutive paired Chromium runs and the complete candidate passed 23 Chromium checks and 3,134 backend checks.
 
 **Previous production v260.** The reviewed SEC filing watch matches the merged application tree at `3706e1d`. Direct SEC lookup requires filing enrollment and an approved operator contact, and filing alerts also require watch enrollment. [PR 58](https://github.com/bede-lau/Oron/pull/58)
 

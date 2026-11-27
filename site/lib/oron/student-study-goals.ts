@@ -12,10 +12,11 @@ type Fields=ReturnType<typeof validateScheduledGoalFields>;
 export type ReminderTarget={id:string;version:string};
 type PrivateCommitment={person:string|null};
 type Proposal={id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
-type Saved=Fields&{commitment?:PrivateCommitment;deferredFrom?:number;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'};
+type Saved=Fields&{commitment?:PrivateCommitment;deferredFrom?:number;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'|'completed';completedAt?:number};
 export type StudentCheckinReceipt={status:'sent'|'failed'|'uncertain'|'missed';at:number;scheduledFor:number;sourcePath:GoalRunSourcePath;messageId?:number};
 export type StudentNotification={enabled:boolean;bindingVersion?:string;dueAt:number|null;readyAt:number|null;attempts:number;quietDueAt?:number|null;checkedPolicyVersion?:string|null;latest?:StudentCheckinReceipt & {attemptId:string;bindingVersion:string;goalVersion:string;replyUpdateId?:number;replyOperation?:string;coachingMessageId?:number}};
 export type StudentStudyGoal=Saved&{hasGmailSource?:true;id:string;version:string;due:boolean;deferOccurrence?:number;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
+export type GoalAchievementReview={id:string;version:string;title:string;expires:number;token:string};
 export type StudyGoalReview={fields:Fields;token:string;nextDueAt:number;telegram?:boolean};
 const aad=(grant:StudentGrant,purpose:string)=>grant.scope+':study-goal:'+purpose;
 
@@ -43,8 +44,8 @@ export async function studyGoalView(grant:StudentGrant,row:RecordItem,now:number
  const notification=row.telegram as StudentNotification|undefined;
  const latest=notification?.latest;
  const receipt=latest?{status:latest.status,at:latest.at,scheduledFor:latest.scheduledFor,sourcePath:latest.sourcePath,...(latest.messageId?{messageId:latest.messageId}:{})}:undefined;
- const {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,deferredFrom,commitment}=stored;
- return {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,...(deferredFrom!==undefined?{deferredFrom}:{}),
+ const {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,deferredFrom,commitment,completedAt}=stored;
+ return {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,...(status==='completed'&&completedAt!==undefined?{completedAt}:{}),...(deferredFrom!==undefined?{deferredFrom}:{}),
   ...(commitment?{commitment:{person:commitment.person},...(typeof row.gmailOrigin==='string'?{hasGmailSource:true as const}:{})}:{}),id:row.id,version:String(row.version),deferOccurrence:deferrableOccurrence(stored,now),due:stored.nextDueAt!==null&&stored.nextDueAt<=now,
   ...(notification?{telegram:{enabled:notification.enabled,nextAt:notification.readyAt,latest:receipt}}:{})};
 }
@@ -149,6 +150,64 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  if(!row||row.appliedReview!==proposal.id)throw new HttpError(409,'Access or the reminder changed, or your workspace reached its 100-goal limit.');
  return studyGoalView(grant,row,now);
 }
+type AchievementClaim={id:string;version:string;receipt:string;expires:number;generation:string|null};
+const changedAchievement=()=>new HttpError(409,'This achievement review changed or expired. Refresh your goals and review it again.');
+const achievementWhere=" WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=?";
+
+export async function reviewGoalAchievement(g:StudentGrant,input:Data):Promise<GoalAchievementReview>{
+ requireGoalAccess(g);
+ if(typeof input.id!=='string'||typeof input.version!=='string'||Object.keys(input).some(k=>!['operation','id','version'].includes(k)))throw changedAchievement();
+ const row=await get(g.scope,KIND,input.id);
+ if(!row||row.version!==input.version)throw changedAchievement();
+ const goal=await studyGoalView(g,row,Date.now());
+ if(goal.status!=='active'||goal.schedule.type==='once'||goal.commitment)throw new HttpError(409,'Choose an active recurring study goal.');
+ const claim:AchievementClaim={id:row.id,version:input.version,receipt:crypto.randomUUID(),expires:Date.now()+600_000,generation:g.generation};
+ const token=await seal(JSON.stringify(claim),aad(g,'achievement')),guard=mutationGuard(g);
+ // Opening another review supersedes the old one. Neither action changes the schedule.
+ const marked=await db().prepare("UPDATE records SET data=json_set(data,'$.achievementReview',?)"+achievementWhere+guard.sql)
+  .bind(claim.receipt,row.id,g.scope,KIND,input.version,...guard.bindings).run();
+ if(!marked.meta.changes)throw changedAchievement();
+ return {id:row.id,version:input.version,title:goal.title,expires:claim.expires,token};
+}
+
+export async function settleGoalAchievement(g:StudentGrant,input:Data){
+ requireGoalAccess(g);
+ const cancel=input.operation==='cancelAchievement';
+ const keys=cancel?['operation','id','version','token']:['operation','id','version','token','confirmed'];
+ if((!cancel&&(input.operation!=='confirmAchievement'||input.confirmed!==true))||Object.keys(input).some(k=>!keys.includes(k))||typeof input.token!=='string'||input.token.length>2000)throw changedAchievement();
+ let claim:AchievementClaim;
+ try{claim=JSON.parse(await unseal(input.token,aad(g,'achievement')));}catch{throw changedAchievement();}
+ if(claim.generation!==g.generation||claim.id!==input.id||claim.version!==input.version)throw changedAchievement();
+ const row=await get(g.scope,KIND,claim.id);
+ if(!row)throw changedAchievement();
+ if(!cancel&&row.achievementReceipt===claim.receipt)return studyGoalView(g,row,Date.now());
+ if(row.version!==claim.version||row.achievementReview!==claim.receipt)throw changedAchievement();
+ const where=achievementWhere+" AND json_extract(data,'$.achievementReview')=?";
+ const pins=[claim.id,g.scope,KIND,claim.version,claim.receipt];
+ const guard=mutationGuard(g);
+ if(cancel){
+  const result=await db().prepare("UPDATE records SET data=json_remove(data,'$.achievementReview')"+where+guard.sql).bind(...pins,...guard.bindings).run();
+  if(!result.meta.changes)throw changedAchievement();
+  return {cancelled:true};
+ }
+ const goal=await studyGoalView(g,row,Date.now());
+ if(goal.status!=='active'||goal.schedule.type==='once'||goal.commitment)throw changedAchievement();
+ const completedAt=Date.now();
+ const {title,nextStep,timeZone,tone,schedule,lastCheckedAt}=goal;
+ const saved:Saved={title,nextStep,timeZone,tone,schedule,lastCheckedAt,completedAt,nextDueAt:null,status:'completed'};
+ const payload=await seal(JSON.stringify(saved),aad(g,claim.id));
+ if(Date.now()>=claim.expires)throw changedAchievement();
+ const finalGuard=mutationGuard(g);
+ // Update only delivery consent and future deadlines. The in-flight provider still owns its exact attempt receipt.
+ await db().prepare(`UPDATE records SET data=json_remove(json_set(data,'$.version',?,'$.payload',?,'$.achievementReceipt',?,
+  '$.telegram',CASE WHEN json_type(data,'$.telegram')='object' THEN json_set(json_extract(data,'$.telegram'),
+  '$.enabled',json('false'),'$.dueAt',NULL,'$.readyAt',NULL,'$.bindingVersion',NULL,'$.quietDueAt',NULL,'$.checkedPolicyVersion',NULL,'$.attempts',0) ELSE NULL END),'$.achievementReview'),updated_at=?`+where+finalGuard.sql)
+  .bind(crypto.randomUUID(),payload,claim.receipt,completedAt,...pins,...finalGuard.bindings).run();
+ const current=await get(g.scope,KIND,claim.id);
+ if(!current||current.achievementReceipt!==claim.receipt)throw changedAchievement();
+ return studyGoalView(g,current,Date.now());
+}
+
 type ReplyFence={sql:string;bindings:(string|number|null)[];updateId:number;markReply?:boolean};
 export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),replyFence?:ReplyFence){
  requireGoalAccess(grant);
@@ -163,13 +222,13 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  const replyValues=replyMark&&replyFence?[replyFence.updateId,input.operation]:[];
  if(input.operation==='remove'){
   if(goal.commitment)throw new HttpError(409,'Review forgetting this private commitment in your day.');
-  if(goal.status!=='stopped')throw new HttpError(409,'Stop the goal before removing it.');
+  if(goal.status!=='stopped'&&goal.status!=='completed')throw new HttpError(409,'Stop the goal before removing it.');
   // Keep only an empty ID marker so retrying a confirmed review cannot recreate removed private text.
   const result=await db().prepare("UPDATE records SET kind='student-study-goal-removed',data='{}',updated_at=?"+where).bind(now,...bindings).run();
   if(!result.meta.changes)throw new HttpError(409,'Your goal or access changed. Refresh your workspace.');
   return {removed:true};
  }
- if(goal.status!=='active')throw new HttpError(409,'This study goal is stopped.');
+ if(goal.status!=='active')throw new HttpError(409,goal.status==='completed'?'This study goal has been achieved.':'This study goal is stopped.');
  if(input.operation==='enableTelegram'||input.operation==='pauseTelegram'){
   const enable=input.operation==='enableTelegram';
   if(enable&&goal.commitment)throw new HttpError(400,'This commitment stays in your private workspace.');

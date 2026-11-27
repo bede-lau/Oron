@@ -114,7 +114,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
 
   const focusEntry = (item: JournalEntry) => {
     setEntry(item); setDate(item.date); setMood(item.mood === null ? "" : String(item.mood)); setNote(item.note); setPrompt(item.prompt ?? ""); setGrowthGoal(item.growthGoal ?? ""); setNextStep(item.nextStep ?? "");
-    window.requestAnimationFrame(() => document.getElementById("oron-journal-note")?.focus());
+    document.getElementById("oron-journal-note")?.focus();
   };
 
   const entriesById = new Map(view?.entries.map(item=>[item.id,item]));

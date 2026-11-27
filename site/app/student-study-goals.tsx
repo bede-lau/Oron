@@ -1,9 +1,9 @@
 "use client";
 
-import {useCallback,useEffect,useState} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
-import type {StudyGoalReview,StudentStudyGoal} from '@/lib/oron/student-study-goals';
+import type {GoalAchievementReview,StudyGoalReview,StudentStudyGoal} from '@/lib/oron/student-study-goals';
 import {request} from './oron-shared';
 import {StudentGoalComposer} from './student-goal-composer';
 import {accountabilityGoalInput, type AccountabilitySetupDraft} from '@/lib/oron/accountability-conversation';
@@ -17,23 +17,47 @@ const post=<T,>(body:object)=>request<T>(endpoint,{method:'POST',body:JSON.strin
 
 export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={}){
  const [goals,setGoals]=useState<StudentStudyGoal[]>([]),[review,setReview]=useState<StudyGoalReview|null>(null);
+ const [achievement,setAchievement]=useState<GoalAchievementReview|null>(null),[notice,setNotice]=useState('');
+ const readVersion=useRef(0),achievementHeading=useRef<HTMLHeadingElement>(null);
+ useEffect(()=>{if(achievement)achievementHeading.current?.focus();},[achievement]);
  const [editing,setEditing]=useState<StudentStudyGoal|null>(null);
  const [conversational,setConversational]=useState(false);
  const [oneOffMentioned,setOneOffMentioned]=useState(false);
  const [title,setTitle]=useState(''),[nextStep,setNextStep]=useState(''),[day,setDay]=useState('daily'),[time,setTime]=useState('18:00');
  const [zone,setZone]=useState('Europe/London'),[tone,setTone]=useState('gentle');
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
- const read=useCallback((signal?:AbortSignal)=>request<{goals:StudentStudyGoal[]}>(endpoint,{signal})
-  .then(data=>{if(!signal?.aborted){setGoals(data.goals.filter(goal=>goal.schedule.type!=='once'));setError('');}})
-  .catch(reason=>{if(!signal?.aborted){setGoals([]);setError(reason instanceof Error?reason.message:'Could not load your study goals.');}}),[]);
+ const focusAfterReview=useRef<{target:string;origin:Element|null}|null>(null);
+ useLayoutEffect(()=>{
+  const pending=focusAfterReview.current;
+  if(!pending||busy)return;
+  focusAfterReview.current=null;
+  if(document.activeElement===document.body||document.activeElement===pending.origin){
+   document.getElementById(pending.target)?.focus();
+  }
+ },[busy,goals,achievement]);
+ const loadGoals=useCallback(async(signal?:AbortSignal)=>{
+  const version=++readVersion.current;
+  let data:{goals:StudentStudyGoal[]};
+  try{data=await request<{goals:StudentStudyGoal[]}>(endpoint,{signal});}
+  catch(reason){if(signal?.aborted||version!==readVersion.current)return;throw reason;}
+  if(signal?.aborted||version!==readVersion.current)return;
+  const current=data.goals.filter(goal=>goal.schedule.type!=='once');
+  setGoals(current);
+  setAchievement(previous=>previous&&current.some(goal=>goal.id===previous.id&&goal.version===previous.version&&goal.status==='active')?previous:null);
+  return current;
+ },[]);
+ const read=useCallback(async(signal?:AbortSignal)=>{
+  try{if(await loadGoals(signal))setError('');}
+  catch(reason){if(!signal?.aborted){setGoals([]);setAchievement(null);setError(reason instanceof Error?reason.message:'Could not load your study goals.');}}
+ },[loadGoals]);
  useEffect(()=>{
   const controller=new AbortController();
-  void read(controller.signal);
+  void Promise.resolve().then(()=>{if(!controller.signal.aborted)void read(controller.signal);});
   return ()=>controller.abort();
  },[read]);
  async function perform(work:()=>Promise<void>){
   if(busy)return;
-  setBusy(true);setError('');
+  setBusy(true);setError('');setNotice('');
   try{await work();}
   catch(reason){setError(reason instanceof Error?reason.message:'Could not complete your goal change.');}
   finally{setBusy(false);}
@@ -59,6 +83,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   });
  }
  function revise(goal:StudentStudyGoal){
+  setAchievement(null);
   setEditing(goal);setReview(null);setConversational(false);setOneOffMentioned(false);setError('');
   setTitle(goal.title);setNextStep(goal.nextStep);setZone(goal.timeZone);setTone(goal.tone);setTime(goal.schedule.time);
   setDay(goal.schedule.type==='weekly'?String(goal.schedule.weekday):'daily');
@@ -73,10 +98,41 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
    await read();
   });
  }
+ function reviewCompletion(goal:StudentStudyGoal){
+  return perform(async()=>{
+   const proposal=await post<GoalAchievementReview>({operation:'reviewAchievement',id:goal.id,version:goal.version});
+   setAchievement(proposal);
+  });
+ }
+ function finishCompletion(approved:GoalAchievementReview,cancel:boolean){
+  return perform(async()=>{
+   const {id,version,token}=approved,origin=document.activeElement;
+   if(cancel)setAchievement(null);
+   try{
+    if(cancel){
+     await post({operation:'cancelAchievement',id,version,token});setNotice('Achievement review cancelled.');focusAfterReview.current={target:'finish-goal-'+id,origin};
+    }else{
+     const updated=await post<StudentStudyGoal>({operation:'confirmAchievement',id,version,token,confirmed:true});
+     ++readVersion.current;
+     setGoals(current=>current.map(goal=>goal.id===updated.id?updated:goal));setAchievement(null);
+     if(editing?.id===id)cancelRevision();
+     focusAfterReview.current={target:'achieved-'+id,origin};setNotice('Your goal is marked achieved.');window.dispatchEvent(new Event('oron-student-goal-changed'));
+    }
+   }catch(reason){
+    let current:StudentStudyGoal[]|undefined;
+    try{current=await loadGoals();}catch{/* Retain the exact review if the current status cannot be read. */}
+    if(current?.some(goal=>goal.id===id&&goal.status==='completed')){
+     setAchievement(null);if(editing?.id===id)cancelRevision();focusAfterReview.current={target:'achieved-'+id,origin};setNotice('Your goal is marked achieved.');window.dispatchEvent(new Event('oron-student-goal-changed'));return;
+    }
+    throw reason;
+   }
+  });
+ }
  return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-goals-title">
   <h2 id="student-goals-title" className="text-lg font-semibold">Study goals</h2>
   <p>Check-ins appear here when you open or refresh your workspace.{telegram?' You can also enable Telegram for an individual goal.':''}</p>
   {error&&<p role="alert">{error}</p>}
+  <p className="sr-only" role="status">{notice}</p>
   {!review&&!conversational&&!editing&&<Button type="button" variant="outline" disabled={busy} onClick={()=>setConversational(true)}>Set up a goal in your own words</Button>}
   {review?<section aria-label="Review study goal" className="space-y-2">
    {oneOffMentioned&&<p>This schedules recurring check-ins. A one-off deadline needs a separate reminder.</p>}
@@ -98,7 +154,11 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void perform(()=>read())}>Refresh study goals</Button>
   {goals.map(goal=><article key={goal.id} aria-label={goal.title} className="space-y-2">
    <h3 className="font-semibold">{goal.title}</h3><p>{goal.nextStep}</p>
-   {goal.status==='stopped'?<><p>Stopped</p><Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'remove')}>Remove stopped goal</Button></>:<>
+   {goal.status==='completed'?<><p id={'achieved-'+goal.id} tabIndex={-1}><strong>Achieved</strong>{goal.completedAt!=null&&<> · <time dateTime={new Date(goal.completedAt).toISOString()}>{new Date(goal.completedAt).toLocaleString(undefined,{timeZone:goal.timeZone})}</time> ({goal.timeZone})</>}</p>
+    <p>Future check-ins have ended.</p>
+    {goal.lastCheckedAt!==null&&<p>Last checked in {new Date(goal.lastCheckedAt).toLocaleDateString(undefined,{timeZone:goal.timeZone})}</p>}
+    <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'remove')}>Remove achieved goal</Button>
+   </>:goal.status==='stopped'?<><p>Stopped</p><Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'remove')}>Remove stopped goal</Button></>:<>
     <p>{cadence(goal)}</p>
     {goal.due?<><p>{goal.tone==='gentle'?'Ready for a small step?':'Time for your study check-in.'}</p>
      <Button type="button" disabled={busy} onClick={()=>void change(goal,'check')}>Record check-in</Button>
@@ -114,6 +174,13 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
     </div>}
     <Button type="button" variant="outline" disabled={busy} onClick={()=>revise(goal)}>Revise goal</Button>
     <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'stop')}>Stop goal</Button>
+    {achievement?.id===goal.id?<section className="space-y-2" aria-label="Review goal achievement">
+     <h4 ref={achievementHeading} tabIndex={-1}>Mark this whole goal as achieved?</h4>
+     <p><strong>{achievement.title}</strong></p>
+     <p>{goal.telegram?.enabled?'This ends future workspace and private Telegram check-ins for this goal.':'This ends future workspace check-ins for this goal.'} Your last recorded check-in stays visible.</p>
+     <Button type="button" disabled={busy} onClick={()=>void finishCompletion(achievement,false)}>Confirm achievement</Button>
+     <Button type="button" variant="outline" disabled={busy} onClick={()=>void finishCompletion(achievement,true)}>Cancel achievement review</Button>
+    </section>:<Button id={"finish-goal-"+goal.id} type="button" variant="outline" disabled={busy} onClick={()=>void reviewCompletion(goal)}>Mark goal as achieved</Button>}
    </>}
    {goal.telegram?.latest&&<p>Last Telegram check-in · {new Date(goal.telegram.latest.scheduledFor).toLocaleString(undefined,{timeZone:goal.timeZone})} · {({
     sent:'Delivered',failed:'Delivery failed',uncertain:'Delivery could not be confirmed',missed:'Missed check-in window'
