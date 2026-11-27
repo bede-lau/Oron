@@ -84,6 +84,21 @@ The official E2B Desktop SDK (`@e2b/desktop`) needs a current Node runtime and a
 - Sign-in, verification and payment pages end the task with a blocked observation. Nothing is typed into them.
 - Real shopping is read-only discovery. Results are leads. A hand-off link is shown only after the existing shopping reader has read that product page; basket, review and payment keep the existing owner-reviewed boundary.
 
+### Cloud executor and Browser Companion
+
+| | Cloud computer executor | Browser Companion (existing, unchanged) |
+|---|---|---|
+| Where | Disposable provider VM, no owner account | The owner's own browser and sessions |
+| What the model sees | Screenshots of the VM | Nothing; structured page captures go to Oron code |
+| Who acts | Model requests scoped mouse and keyboard actions, code applies them | Fixed, owner-approved steps per store profile |
+| Sign-in | Stops and reports | The owner is already signed in; Oron never signs in |
+
+The two paths share no driver, permission or credential.
+
+### Extension point: human sign-in hand-off (intended, not built)
+
+A lease has a `control` state: `model` (default) or `human`. The contract reserves `human` for a future reviewed hand-off in which the owner authenticates inside the sandbox. While `control` is `human` the orchestrator must refuse `screenshot` and every action, the loop must send nothing to the model, and nothing typed or displayed is stored or logged. Returning to `model` requires an explicit owner action and a fresh policy check. Today nothing can set `human`; a blocked sign-in ends the job. Building the hand-off needs its own entry in decisions.md, and it adds a state and an adapter capability without changing the existing ones.
+
 ### Related stable contracts
 
 - Shopping evidence, ranking and the purchase boundary: [shopping-agent/README.md](shopping-agent/README.md).

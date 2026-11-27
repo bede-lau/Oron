@@ -66,6 +66,9 @@ Cancel marks the job, aborts the in-flight model request and driver call through
 | Owner API and chat routing behind the gate | yes | no | no |
 | Acceptance path: application to outer tool calls to computer calls to mock merchant to cleanup | yes | no | no |
 | Node executor service and E2B Desktop adapter | yes | no | no |
+| Human sign-in hand-off with capture and control paused | yes, future | reserved state only | no |
 | Live cloud VM run | yes, only with an already provisioned credential | no | no |
+
+A fixture run is fixture evidence. It is never counted as a real cloud VM run or a signed-in result; a missing provider, model or account credential is reported with its prerequisites.
 
 This table is updated in the same branch as the code. A row is **verified** only with the name of the test or run that observed it.
