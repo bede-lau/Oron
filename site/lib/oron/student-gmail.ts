@@ -1,7 +1,9 @@
 import {decodeMailHeader} from './mail-header';
 import {HttpError} from './auth';
 import {withStudentReadToken} from './student-google-calendar';
-import type {StudentGrant} from './student-workspace';
+import {studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {hash} from './student-google-provider';
+import {seal,unseal} from './store';
 
 const collection='https://gmail.googleapis.com/gmail/v1/users/me/messages';
 const limit=12;
@@ -18,8 +20,11 @@ async function gmailGet(url:URL,access:string,mayDisappear=false){
  try{const value:unknown=await r.json();if(!value||typeof value!=='object'||Array.isArray(value))throw unavailable();return value as Record<string,unknown>;}catch{throw unavailable();}
 }
 
-type Header={subject:string;from:string;received:string};
-async function message(access:string,id:string,exact:string|null):Promise<{header?:Header;skipped?:boolean}>{
+export type MailHeader={subject:string;from:string;received:string};
+type HeaderPick={id:string;version:string;generation:string|null;digest:string;expires:number};
+const context=(g:StudentGrant)=>g.scope+':gmail-header-pick';
+const stale=()=>new HttpError(409,'The selected Inbox message or connection changed. Read the Inbox again.');
+async function message(access:string,id:string,exact:string|null):Promise<{header?:MailHeader;digest?:string;skipped?:boolean}>{
  const url=new URL(collection+'/'+id);
  url.search=new URLSearchParams([['format','metadata'],['metadataHeaders','Subject'],['metadataHeaders','From'],['fields','id,labelIds,internalDate,payload/headers']]).toString();
  const mail=await gmailGet(url,access,true);
@@ -39,7 +44,8 @@ async function message(access:string,id:string,exact:string|null):Promise<{heade
  if(exact!==null&&normalize(subject)!==exact)return {};
  const when=new Date(Number(mail.internalDate));
  if(typeof mail.internalDate!=='string'||!/^\d{1,15}$/.test(mail.internalDate)||!Number.isFinite(when.getTime()))throw unavailable();
- return {header:{subject:safeText(subject).slice(0,500)||'(No subject)',from:safeText(field('from')).slice(0,320)||'(Sender unavailable)',received:when.toISOString()}};
+ const sender=field('from');
+ return {header:{subject:safeText(subject).slice(0,500)||'(No subject)',from:safeText(sender).slice(0,320)||'(Sender unavailable)',received:when.toISOString()},digest:await hash(JSON.stringify([id,subject,sender,mail.internalDate]))};
 }
 
 export async function studentInbox(grant:StudentGrant,version:unknown,mode:unknown,subject:unknown){
@@ -55,15 +61,32 @@ export async function studentInbox(grant:StudentGrant,version:unknown,mode:unkno
    if(typeof item?.id!=='string'||!/^[-a-zA-Z0-9_]{1,128}$/.test(item.id))throw unavailable();
    ids.add(item.id);
   }
-  const list=[...ids],headers:Header[]=[];let skipped=0;
+  const list=[...ids],headers:(MailHeader&{selection?:string})[]=[];let skipped=0;
   for(let i=0;i<list.length;i+=3){
    await stillConnected();
-   for(const result of await Promise.all(list.slice(i,i+3).map(id=>message(access,id,exact)))){
-    if(result.header)headers.push(result.header);
+   const batch=list.slice(i,i+3);
+   for(const [j,result] of (await Promise.all(batch.map(id=>message(access,id,exact)))).entries()){
+    if(result.header){
+     const selection=studentStudyEnabled(grant.actor)?await seal(JSON.stringify({id:batch[j],version,generation:grant.generation,digest:result.digest,expires:Date.now()+600000}),context(grant)):undefined;
+     headers.push({...result.header,...(selection?{selection}:{})});
+    }
     if(result.skipped)skipped++;
    }
   }
   headers.sort((a,b)=>b.received.localeCompare(a.received));
   return {headers,checked:list.length-skipped,skipped,more:!!page.nextPageToken||items.length>limit};
  });
+}
+
+export async function originalGmailHeader(g:StudentGrant,selection:unknown,version:unknown,stored=false){
+ let pick:HeaderPick;
+ try{if(typeof selection!=='string'||selection.length>3000)throw stale();pick=JSON.parse(await unseal(selection,context(g)));}catch{throw stale();}
+ if(pick.generation!==g.generation||(!stored&&(pick.version!==version||pick.expires<=Date.now())))throw stale();
+ const header=await withStudentReadToken({...g,readService:'gmail'},pick.version,async access=>{
+  const result=await message(access,pick.id,null);
+  if(!result.header||result.digest!==pick.digest)throw stale();
+  return result.header;
+ });
+ if(!stored&&pick.expires<=Date.now())throw stale();
+ return {header,version:pick.version,expires:pick.expires};
 }

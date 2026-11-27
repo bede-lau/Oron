@@ -1,7 +1,7 @@
 import {commitmentItem,type CommitmentItem} from './student-commitment-lifecycle';
 import {studentGoogleEnabled} from './student-workspace';
 import {HttpError} from './auth';
-import {extractStudentCommitment,literalPerson,startsStudentCommitment,type CommitmentFields} from './student-commitment-capture';
+import {exactCommitmentZone,extractStudentCommitment,literalPerson,startsStudentCommitment,type CommitmentFields} from './student-commitment-capture';
 import {studentCalendarDay} from './student-calendar-import';
 import {commitmentFromTurn,type CommitmentProposal} from './commitment-conversation';
 import {nextOccurrence} from './jobs';
@@ -99,7 +99,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   if(!validTimeZone(zone))throw new HttpError(400,'Choose a valid deadline time zone.');
   const fields=edit?options.commitmentFields!:extractStudentCommitment(message,zone,now);
   const {task,person,personState,date,time,timeZone}=fields;
-  if(typeof task!=='string'||task.length>600||typeof person!=='string'||person.length>100||typeof date!=='string'||date.length>10||typeof time!=='string'||time.length>5||!validTimeZone(timeZone)||!['named','none','unresolved'].includes(personState))throw new HttpError(400,'Check the task, person, deadline and time zone.');
+  if(typeof task!=='string'||task.length>600||typeof person!=='string'||person.length>100||typeof date!=='string'||date.length>10||typeof time!=='string'||time.length>5||(timeZone!==''&&!validTimeZone(timeZone))||!['named','none','unresolved'].includes(personState))throw new HttpError(400,'Check the task, person, deadline and time zone.');
   const cleanFields:CommitmentFields={task:task.trim(),person:person.trim(),personState,date,time,timeZone};
   const draft:CommitmentProposal={id:pending?.draft.id??crypto.randomUUID(),title:cleanFields.task,person:personState==='named'?cleanFields.person:null,deadline:null,reminder:null,timeZone,expiresAt:now+10*60_000};
   let review:Awaited<ReturnType<typeof reviewStudyGoal>>|undefined;
@@ -107,6 +107,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   if(edit){
    if(!cleanFields.task||cleanFields.task.length>120||/[\u0000-\u001f\u007f]/u.test(cleanFields.task))feedback='Enter one task of up to 120 characters.';
    else if(personState==='unresolved'||personState==='named'&&!literalPerson(cleanFields.person)||personState==='none'&&cleanFields.person)feedback='Enter a literal person name or choose “No person”.';
+   else if(!exactCommitmentZone(timeZone))feedback='Choose an exact deadline time zone such as Europe/London or UTC, then check the deadline date.';
    else if(!/^\d{4}-\d\d-\d\d$/.test(date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time))feedback='Choose an exact deadline date and time.';
    else{
     try{review=await reviewStudyGoal(grant,{title:cleanFields.task,nextStep:cleanFields.task,schedule:{type:'once',date,time},timeZone,tone:'gentle'},now,undefined,{person:draft.person});}

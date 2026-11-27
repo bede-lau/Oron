@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {diningKey,replyTelegramDining,startTelegramDining,type DiningVenue,type TelegramDiningDeps} from '../lib/oron/telegram-dining.ts';
-import {officialSiteFrom,type Availability,type BookingResult,type DiningBrowser,type DiningRequest} from '../lib/oron/dining.ts';
+import {diningIntentOf,interpretDiningRequest,normalizeAvailabilityPage,officialSiteFrom,readOnlyDiningBrowser,type Availability,type BookingResult,type DiningBrowser,type DiningRequest} from '../lib/oron/dining.ts';
 
 const full:DiningRequest={intent:'reservation',venue:'Blue Heron',area:'Sheffield',partySize:4,date:'2026-12-04',time:'19:30',timeZone:'Europe/London',notes:''};
 const ASK='book a table for 4 at Blue Heron in Sheffield on 4 Dec at 7:30pm';
@@ -34,6 +34,49 @@ test('calendar-only dinners and unrelated messages are left to normal handling, 
  for(const text of ['add dinner with Sam to my calendar Friday 7pm','I already booked a table at Nobu, schedule the event','what should I cook for dinner?'])assert.equal(await h.start(text),false,text);
  assert.equal(h.interpreted.length,0);assert.equal(h.sent.length,0);
  const narrowed=harness({requests:[{...full,intent:'calendar_only'}]});assert.equal(await narrowed.start(),false);assert.equal(narrowed.sent.length,0);
+});
+
+test('both availability-only phrasings use the same read-only Telegram workflow',async()=>{
+ const prefix='Please find a table for 2 at Dishoom in King’s Cross on Thursday 26 November 2026 at 16:45 London time.';
+ const phrasings=[
+  `${prefix} Check availability only using the current browser reading. Do not book anything.`,
+  `${prefix} Check availability only and show me the official venue link before any booking.`
+ ];
+ const fields={...full,venue:'Dishoom',area:"King's Cross",partySize:2,date:'2026-11-26',time:'16:45'};
+ const model=async()=>({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(fields)}]}]});
+ const h=harness(),now=Date.parse('2026-11-24T20:10:00Z');
+ const official='https://www.dishoom.com/kings-cross/';
+ const origin='https://www.sevenrooms.com';
+ const match=normalizeAvailabilityPage({url:`${origin}/explore/dishoomkingscross/reservations/create/search/`,provider:'sevenrooms',venue:"Dishoom King's Cross",branch:"Dishoom King's Cross",date:fields.date,partySize:2,slots:['16:45']})!;
+ let reading={...match,id:'r',deviceId:'d',readAt:now-60_000};
+ h.deps.now=()=>now;
+ h.deps.id=()=>`dining-test-${h.sent.length}`;
+ h.deps.interpret=input=>interpretDiningRequest({...input,today:'2026-11-24',defaultTimeZone:'Europe/London',call:model});
+ h.deps.findVenue=async()=>({name:'Dishoom',...officialSiteFrom('Dishoom',[`${official}halal-restaurant-kings-cross/`,official],fields.area)});
+ h.deps.browserFor=(_route,request)=>({
+  ...readOnlyDiningBrowser(async source=>source===origin?reading:null,request.area,()=>now,request.venue),
+  book:async()=>{assert.fail('availability checks cannot call book');}
+ });
+ for(const message of phrasings){
+  assert.equal(diningIntentOf(message),'availability_only');
+  assert.equal(await h.start(message),true);
+  assert.match(h.last().text,/Dishoom \(King's Cross\) showed 16:45 for 2 people on Thu, 26 Nov 2026 \(Europe\/London\) as available/);
+  assert.match(h.last().text,/in your browser showed that slot at 20:09\. Nothing was booked\./);
+  assert.ok(h.last().text.endsWith(official));
+  assert.doesNotMatch(h.last().text,/halal-restaurant|finish it|reply yes/i);
+  await h.reply('yes');
+  assert.match(h.last().text,/availability check only/);
+ }
+ const latestCheck=h.sent.at(-2)!.id;
+ reading={...reading,readAt:now-11*60_000};
+ await h.reply('check',latestCheck);
+ assert.match(h.last().text,/couldn’t verify .*availability.*16:45.*Nothing was booked/);
+ assert.doesNotMatch(h.last().text,/showed.*as available|finish it/i);
+ const today=Date.parse('2026-11-27T12:00:00Z');
+ h.deps.now=()=>today;
+ h.deps.browserFor=()=>({availability:async()=>assert.fail('past dates have no live availability'),book:async()=>assert.fail(),readback:async()=>null});
+ await h.start(phrasings[0]);
+ assert.match(h.last().text,/Thu, 26 Nov 2026 has already passed/);
 });
 
 test('available path: one question at a time, proposal, yes, then a receipt only after read-back',async()=>{

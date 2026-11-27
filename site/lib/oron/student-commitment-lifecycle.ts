@@ -7,7 +7,7 @@ import {studentMutationGuard,type StudentGrant} from './student-workspace';
 import {db,get,keyGet,seal,unseal,type Data} from './store';
 
 type Action='edit'|'complete'|'dismiss'|'forget';
-export type CommitmentItem={id:string;version:string;fields:CommitmentFields;status:'Unfinished'|'Completed'|'Dismissed'};
+export type CommitmentItem={id:string;version:string;gmailSource?:true;fields:CommitmentFields;status:'Unfinished'|'Completed'|'Dismissed'};
 export type CommitmentChangeReview={id:string;version:string;review:string;token:string;action:Action;fields:CommitmentFields};
 type Draft={version:string;action:Action;fields:CommitmentFields;at:number;expires:number;generation:string|null};
 const kind='student-study-goal',removed=kind+'-removed';
@@ -15,7 +15,7 @@ const stale=()=>new HttpError(409,'This commitment or its review changed. Refres
 
 export function commitmentItem(g:StudentStudyGoal):CommitmentItem|null{
  if(!g.commitment||g.schedule.type!=='once')return null;
- return {id:g.id,version:g.version,status:g.status==='active'?'Unfinished':g.lastCheckedAt!==null?'Completed':'Dismissed',
+ return {id:g.id,version:g.version,...(g.hasGmailSource?{gmailSource:true as const}:{}),status:g.status==='active'?'Unfinished':g.lastCheckedAt!==null?'Completed':'Dismissed',
   fields:{task:g.title,person:g.commitment.person??'',personState:g.commitment.person?'named':'none',date:g.schedule.date,time:g.schedule.time,timeZone:g.timeZone}};
 }
 function cleanEdit(value:unknown):CommitmentFields{
@@ -67,7 +67,7 @@ export async function confirmCommitmentChange(g:StudentGrant,input:Data,now=Date
   const active=action==='edit';
   const saved={title:fields.task,nextStep:fields.task,timeZone:fields.timeZone,tone:goal.tone,schedule:{type:'once',date:fields.date,time:fields.time},
    commitment:{person:fields.personState==='named'?fields.person:null},status:active?'active':'stopped',lastCheckedAt:action==='complete'?now:null,nextDueAt:active?draft.at:null};
-  resultData={...receipt,version:crypto.randomUUID(),payload:await seal(JSON.stringify(saved),g.scope+':study-goal:'+id),telegram:null};
+  resultData={...receipt,...(typeof row.gmailOrigin==='string'?{gmailOrigin:row.gmailOrigin}:{}),version:crypto.randomUUID(),payload:await seal(JSON.stringify(saved),g.scope+':study-goal:'+id),telegram:null};
  }
  // Older browser reschedule reviews were encrypted without a queryable target ID.
  const cursor='student-reminder-chat:web:'+g.scope,raw=await keyGet(cursor);

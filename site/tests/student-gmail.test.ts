@@ -66,3 +66,153 @@ test('revocation during read discards the result, restored student must reconnec
  const active=await f.mailConnect(a,sa,{short:true});f.atRefresh(async()=>{assert.equal((await f.mailOp(a,{operation:'disconnect',version:active})).status,200);});
  assert.equal((await f.read(a,active)).status,409);assert.equal((await f.mailStatus(a)).phase,'disconnected');
 });
+
+type Pick={subject:string;from:string;received:string;selection:string};
+type Draft={token:string;header:Pick;task:string;due:number};
+async function followFixture(t:import('node:test').TestContext){
+ const f=setup();t.after(f.close);let now=Date.now();t.mock.method(Date,'now',()=>now);
+ f.allowGoals([a,b]);const av=await f.mailConnect(a,sa),bv=await f.mailConnect(b,sb);
+ const pick=async(who:string,version:string)=>((await (await f.read(who,version,'Review <b>notes</b>')).json()) as {headers:Pick[]}).headers[0];
+ const selected=await pick(a,av),peer=await pick(b,bv);
+ const op=async(who:string,input:object)=>{const r=await f.mailOp(who,input);return {status:r.status,data:await r.json() as Draft&{saved?:boolean;cancelled?:boolean;error?:string}};};
+ const year=new Date(now).getUTCFullYear()+1,monthEnd=new Date(Date.UTC(year,3,0));
+ const springGap=new Date(Date.UTC(year,2,monthEnd.getUTCDate()-monthEnd.getUTCDay())).toISOString().slice(0,10);
+ const fields={operation:'reviewFollowup',version:av,selection:selected.selection,task:'Ask about my seminar',date:year+'-03-26',time:'15:45',timeZone:'Europe/London'};
+ const confirm=(draft:Draft,who=a,version=av)=>op(who,{operation:'confirmFollowup',confirmed:true,token:draft.token,version});
+ const day=async(who:string)=>(await (await f.request(who,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon')).json()) as {commitments:{id:string;version:string;gmailSource?:boolean;fields:Record<string,string>}[]};
+ return {...f,av,bv,pick,selected,peer,op,fields,springGap,confirm,day,advance:(ms:number)=>{now+=ms;}};
+}
+
+test('source-bound Gmail follow-up requires exact dual enrollment, editable review and one private workspace receipt',async t=>{
+ const f=await followFixture(t);
+ assert.equal((await f.op(b,{...f.fields,version:f.bv})).status,409);
+ f.allowGoals([b]);assert.equal((await f.op(a,f.fields)).status,404);assert.equal((await f.pick(a,f.av)).selection,undefined);f.allowGoals([a,b]);
+ const first=await f.op(a,f.fields);assert.equal(first.status,200);assert.equal(first.data.header.from,sa+'@example.test');
+ assert.deepEqual((await f.day(a)).commitments,[]);
+ assert.equal((await f.op(a,{...f.fields,notifyTelegram:true})).status,400);
+ assert.equal((await f.op(a,{...f.fields,date:f.springGap,time:'01:30'})).status,400);
+ const revised=await f.op(a,{...f.fields,task:'Send my own seminar notes',time:'16:30'});
+ assert.equal((await f.confirm(first.data)).status,409);assert.equal((await f.confirm(revised.data,b,f.bv)).status,409);
+ const saved=await Promise.all([f.confirm(revised.data),f.confirm(revised.data)]);assert.ok(saved.every(r=>r.status===200));
+ const one=(await f.day(a)).commitments;assert.equal(one.length,1);assert.equal(one[0].fields.task,'Send my own seminar notes');assert.equal(one[0].fields.time,'16:30');assert.equal(one[0].gmailSource,true);
+ assert.deepEqual((await f.day(b)).commitments,[]);
+ const general=await (await f.request(a,'/api/student-workspace/study-goals')).json() as {goals:{hasGmailSource:boolean;commitment:{person:string|null}}[]};
+ assert.equal(general.goals[0].hasGmailSource,true);assert.deepEqual(general.goals[0].commitment,{person:null});
+ for(const response of [general,await f.day(a)])assert.ok(!JSON.stringify(response).includes(f.selected.selection));
+ const source={operation:'followupSource',id:one[0].id,itemVersion:one[0].version};
+ assert.equal((await f.op(a,source)).data.header.subject,'Review <b>notes</b>');assert.equal((await f.op(b,source)).status,409);
+ const {studentWorkspace}=await import('../lib/oron/student-workspace.ts'),{studentDayBrief}=await import('../lib/oron/student-reminder-brief.ts');
+ const access=await studentWorkspace(a);assert.equal(access.mode,'student');if(access.mode==='student')assert.doesNotMatch(JSON.stringify(await studentDayBrief(access.grant,'tomorrow','Europe/London',Date.now(),true)),/seminar notes|gmailSource|example.test/i);
+ f.advance(600001);const calls=f.mailCalls.length;assert.equal((await f.confirm(revised.data)).status,200);assert.equal(f.mailCalls.length,calls);
+ assert.doesNotMatch(JSON.stringify(f.sqlite.prepare('SELECT * FROM records').all()),/seminar notes|review <b>|example.test|gmail-access/i);
+ await f.op(a,{operation:'disconnect',version:f.av});assert.equal((await f.op(a,source)).status,409);assert.equal((await f.confirm(revised.data)).status,409);
+ assert.equal((await f.day(a)).commitments[0].fields.task,'Send my own seminar notes');assert.equal(f.inserts.length,0);
+});
+
+test('changed, missing, archived or inaccessible Gmail headers cannot create a task; explicit cancellation, expiry and final revocation block writes',async t=>{
+ const f=await followFixture(t);
+ const original=globalThis.fetch;let disposition='normal';
+ globalThis.fetch=async(target,init)=>{
+  const answer=await original(target,init);
+  if(!String(target).includes('/gmail/v1/users/me/messages/m0?')||disposition==='normal')return answer;
+  if(disposition==='missing')return new Response(null,{status:404});
+  if(disposition==='forbidden')return new Response(null,{status:403});
+  const data=await answer.json() as {labelIds:string[];payload:{headers:{value:string}[]}};if(disposition==='archived')data.labelIds=['STARRED'];else data.payload.headers[0].value='Someone changed the subject';
+  return Response.json(data);
+ };
+ const cancel=await f.op(a,f.fields);assert.equal((await f.op(a,{operation:'cancelFollowup',version:f.av,token:cancel.data.token})).status,200);assert.equal((await f.confirm(cancel.data)).status,409);
+ for(const mode of ['changed','archived','missing','forbidden']){
+  disposition='normal';const draft=await f.op(a,f.fields);assert.equal(draft.status,200);
+  disposition=mode;assert.equal((await f.confirm(draft.data)).status,409);assert.deepEqual((await f.day(a)).commitments,[]);
+ }
+ disposition='normal';const expired=await f.op(a,f.fields);f.advance(600001);assert.equal((await f.confirm(expired.data)).status,409);
+ const fresh=await f.pick(a,f.av),last=await f.op(a,{...f.fields,selection:fresh.selection});assert.equal(last.status,200);
+ f.onNext('INSERT OR IGNORE INTO records(id,owner,kind,data,created_at,updated_at) SELECT',()=>{
+  f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.version','replaced') WHERE key GLOB 'student-gmail:*' AND json_extract(value,'$.version')=?").run(f.av);
+ });
+ assert.equal((await f.confirm(last.data)).status,409);assert.deepEqual((await f.day(a)).commitments,[]);
+});
+
+test('revising the saved private task preserves its verified origin; forgetting it during a source read discards the late header and blocks replay',async t=>{
+ const f=await followFixture(t),draft=(await f.op(a,f.fields)).data;await f.confirm(draft);
+ const dayPath='/api/student-workspace/day';
+ const mutate=async(body:object)=>{
+  const r=await f.request(a,dayPath,'POST',body);assert.equal(r.status,200);return await r.json() as Record<string,unknown>;
+ };
+ const initial=(await f.day(a)).commitments[0],{id}=initial;
+ const review=await mutate({operation:'review-commitment-change',id,version:initial.version,action:'edit',fields:{...initial.fields,task:'Check the revised choice',time:'17:45'}});
+ await mutate({...review,operation:'confirm-commitment-change'});
+ const revised=(await f.day(a)).commitments[0],source={operation:'followupSource',id,itemVersion:revised.version};
+ assert.equal(revised.gmailSource,true);assert.equal((await f.op(a,{...source,itemVersion:initial.version})).status,409);
+ assert.equal((await f.op(a,source)).data.header.subject,f.selected.subject);
+ f.advance(600001);const before=f.mailCalls.length;
+ assert.equal((await f.confirm(draft)).status,200);assert.equal(f.mailCalls.length,before);assert.equal((await f.day(a)).commitments[0].fields.task,'Check the revised choice');
+ const done=await mutate({operation:'review-commitment-change',id,version:revised.version,action:'complete'});
+ await mutate({...done,operation:'confirm-commitment-change'});
+ const completed=(await f.day(a)).commitments[0];source.itemVersion=completed.version;
+ assert.equal((await f.confirm(draft)).status,200);assert.equal(f.mailCalls.length,before);assert.equal((await f.day(a)).commitments.length,1);
+ const forgotten=await mutate({operation:'review-commitment-change',id,version:completed.version,action:'forget'});
+ const original=globalThis.fetch;let drop=true;
+ globalThis.fetch=async(target,init)=>{
+  const r=await original(target,init);
+  if(drop&&String(target).includes('/gmail/v1/users/me/messages/m0?')){drop=false;await mutate({...forgotten,operation:'confirm-commitment-change'});}
+  return r;
+ };
+ const late=await f.op(a,source);assert.equal(late.status,409);assert.equal(late.data.header,undefined);
+ assert.equal((await f.confirm(draft)).status,409);assert.deepEqual((await f.day(a)).commitments,[]);
+ const tomb=f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(id);assert.ok(tomb);assert.doesNotMatch(String(tomb.data),/gmail|source|payload|task|seminar|@/i);
+});
+
+test('two indistinguishable Inbox header labels keep distinct message identities; a late first approval or revoked source proof returns no data',async t=>{
+ const f=await followFixture(t),original=globalThis.fetch;let originalMissing=false,advanceOnMessage=false;
+ globalThis.fetch=async(target,init)=>{
+  const r=await original(target,init),path=new URL(String(target)).pathname;
+  if(!path.endsWith('/messages/m0')&&!path.endsWith('/messages/m1'))return r;
+  if(advanceOnMessage){advanceOnMessage=false;f.advance(2);}
+  if(originalMissing&&path.endsWith('/messages/m0'))return new Response(null,{status:404});
+  const data=await r.json() as {internalDate:string;payload:{headers:{value:string}[]}};
+  data.internalDate=String(Date.UTC(2026,10,25,8,0));data.payload.headers[0].value='Review <b>notes</b>';
+  return Response.json(data);
+ };
+ const read=async()=>((await (await f.read(a,f.av,'Review <b>notes</b>')).json()) as {headers:Pick[]}).headers;
+ const [one,two]=await read();assert.equal(one.subject,two.subject);assert.equal(one.received,two.received);
+ assert.notEqual(one.selection,two.selection);
+ const first=await f.op(a,{...f.fields,selection:one.selection});originalMissing=true;
+ assert.equal((await f.confirm(first.data)).status,409);assert.deepEqual((await f.day(a)).commitments,[]);
+ const second=await f.op(a,{...f.fields,selection:two.selection});f.advance(600000-1);advanceOnMessage=true;
+ assert.equal((await f.confirm(second.data)).status,409);assert.deepEqual((await f.day(a)).commitments,[]);
+ const [still]=await read(),fresh=await f.op(a,{...f.fields,selection:still.selection});assert.equal((await f.confirm(fresh.data)).status,200);
+ const [item]=(await f.day(a)).commitments;
+ f.onNext('SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=?',()=>{
+  f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.version','revoked') WHERE key GLOB 'student-gmail:*' AND json_extract(value,'$.version')=?").run(f.av);
+ });
+ const late=await f.op(a,{operation:'followupSource',id:item.id,itemVersion:item.version});assert.equal(late.status,409);assert.equal(late.data.header,undefined);
+});
+
+test('simultaneous confirmations recover the exact applied receipt after a sibling source failure and bind acknowledgement itself to current access',async t=>{
+ const f=await followFixture(t),draft=(await f.op(a,f.fields)).data,original=globalThis.fetch;
+ const entered=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>();let delay=true;
+ globalThis.fetch=async(target,init)=>{
+  if(delay&&String(target).includes('/gmail/v1/users/me/messages/m0?')){
+   delay=false;await original(target,init);entered.resolve();await resume.promise;return new Response(null,{status:404});
+  }
+  return original(target,init);
+ };
+ const late=f.confirm(draft);await entered.promise;
+ assert.equal((await f.confirm(draft)).status,200);resume.resolve();assert.equal((await late).status,200);
+ assert.equal((await f.day(a)).commitments.length,1);
+ f.onNext('SELECT 1 AS acknowledged FROM records',()=>{
+  f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.version','revoked') WHERE key GLOB 'student-gmail:*' AND json_extract(value,'$.version')=?").run(f.av);
+ });
+ assert.equal((await f.confirm(draft)).status,409);assert.equal((await f.day(a)).commitments.length,1);
+});
+
+test('a freshly forgotten Gmail follow-up rejects its still-valid creation confirmation before any provider read',async t=>{
+ const f=await followFixture(t),draft=(await f.op(a,f.fields)).data;await f.confirm(draft);
+ const [item]=(await f.day(a)).commitments,path='/api/student-workspace/day';
+ const r=await f.request(a,path,'POST',{operation:'review-commitment-change',id:item.id,version:item.version,action:'forget'});
+ assert.equal(r.status,200);const preview=await r.json() as object;
+ assert.equal((await f.request(a,path,'POST',{...preview,operation:'confirm-commitment-change'})).status,200);
+ const reads=f.mailCalls.length;assert.equal((await f.confirm(draft)).status,409);assert.equal(f.mailCalls.length,reads);
+ assert.deepEqual((await f.day(a)).commitments,[]);
+});

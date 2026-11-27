@@ -55,7 +55,7 @@ The table records priority and release scope. Read [the acceptance register](../
 | F03 | Personal memory and commitment capture | First, then expand / Owner text capture live | Turn scattered thoughts into remembered context, tasks and follow-ups. |
 | F04 | Personal chief of staff and connected messaging | Pilot slice, then expand / Owner brief live | See what matters today and handle inbox/calendar loose ends. |
 | F05 | Everyday operator: shopping, booking and life admin | Later / UK App Store slice live | Delegate the work of finding and completing everyday errands. |
-| F06 | Health journal, Apple Watch and personal growth | Private journal live / Apple Watch discovery | Understand self-reported trends and support sustainable goals. |
+| F06 | Health journal and personal growth | Private journal live / Apple Watch deferred | Understand self-reported trends and support sustainable goals. |
 | F07 | Money and investments | Later / Owner budget calculation live | Understand spending and receive user-defined financial updates. |
 | F08 | Shared family or group agent | V2 / Default-off group preview verified offline | Coordinate plans and tasks with friends or family. |
 
@@ -147,7 +147,7 @@ The table records priority and release scope. Read [the acceptance register](../
 
 **First step:** opt-in private self-reported journal with user-chosen prompts, entries, edit/delete/export and optional summaries. Show the underlying entries, dates and uncertainty when describing patterns; do not infer a diagnosis or claim causation. Optional goal reflections and practical general wellbeing suggestions should respect user preferences and avoid pressure.
 
-**Apple Watch exploration:** determine whether an iOS app, HealthKit permissions, supported metrics and background synchronization are needed; verify platform requirements, scope, regional restrictions and integration costs before committing. A paired watch does not automatically grant Oron access. If feasible, users choose exactly which data types and periods to share, revoke access, and inspect/delete imported and derived information. A report should explain missing data and distinguish observations from suggestions.
+**Apple Watch exploration (deferred by the owner on 27 November):** determine whether an iOS app, HealthKit permissions, supported metrics and background synchronization are needed; verify platform requirements, scope, regional restrictions and integration costs before committing. A paired watch does not automatically grant Oron access. If feasible, users choose exactly which data types and periods to share, revoke access, and inspect/delete imported and derived information. A report should explain missing data and distinguish observations from suggestions.
 
 **Acceptance:** a student can opt in, enter and delete journal data and turn reports off; a summary links its observations to the user's entries and admits insufficient data; revocation prevents future access and follows an explicit deletion policy. Before any wearable pilot, demonstrate real consent, permission revocation, provenance, data protection and quality review using supported devices.
 

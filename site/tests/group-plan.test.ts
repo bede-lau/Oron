@@ -106,6 +106,78 @@ test('two students agree on a study plan, export their own copy, and retain cont
   assert.equal((await route('sam', {operation:'export-plan',planId:expired.id})).status, 409);
 });
 
+test('meeting format is explicit, group-local and controlled by each joined account', async t => {
+  const fixture = groupPlanFixture();
+  t.after(fixture.close);
+  const first = await fixture.request('sam', '', {title:'Revision team'});
+  const {id, revision:initial} = await first.json() as Data;
+  let revision = initial;
+  async function call(actor: string, body?: Data, expected = revision) {
+    const response = await fixture.request(actor, id, body ? {...body, revision:expected} : undefined);
+    const view = await response.json() as Data;
+    if (response.ok && view.revision) revision = view.revision;
+    return {status:response.status, view};
+  }
+  const meeting = (format: unknown) => ({operation:'set-meeting-format', format});
+  const formatOf = (view: Data, actor: string) => view.members.find((member: Data) => member.actor === actor)?.meetingFormat;
+
+  await call('sam', {operation:'invite', participant:'mira'});
+  const saved = await call('sam', meeting('in-person'));
+  assert.equal(formatOf(saved.view, 'sam'), 'in-person');
+  assert.equal((await call('sam', meeting('in-person'))).view.revision, saved.view.revision);
+  assert.equal((await call('mira')).view.members, undefined);
+  assert.equal((await call('mira', meeting('online'))).status, 404);
+  assert.equal((await call('outsider')).status, 404);
+  const joined = await call('mira', {operation:'join'});
+  assert.equal(formatOf(joined.view,'sam'), 'in-person');
+  assert.equal(formatOf(joined.view,'mira'), undefined);
+  for (const value of [undefined, {}, 'hybrid', '\nOnline']) {
+    assert.equal((await call('mira', meeting(value))).status, 400);
+  }
+  assert.equal((await call('sam', {...meeting('online'), participant:'mira'})).status, 400);
+  assert.equal((await call('sam', {...meeting('online'), actor:'mira'})).status, 400);
+  const quorum = revision;
+  const concurrent = await Promise.all([call('sam', meeting('either'), quorum), call('mira', meeting('online'), quorum)]);
+  assert.deepEqual(concurrent.map(result => result.status).sort(), [200, 409]);
+  await call('mira', meeting('online'));
+  assert.equal(formatOf((await call('sam')).view, 'mira'), 'online');
+
+  const otherGroup = await (await fixture.request('mira', '', {title:'Other group'})).json() as Data;
+  assert.equal(formatOf(otherGroup,'mira'), undefined);
+  const slot = {start: Math.ceil(Date.now()/60_000)*60_000 + 86_400_000, end: 0};
+  slot.end = slot.start + 3_600_000;
+  await call('sam', {operation:'set-plan-notices', enabled:true});
+  await call('sam', {operation:'share-availability', ...slot});
+  await call('mira', {operation:'share-availability', ...slot});
+  const proposed = await call('sam', {operation:'propose-plan', title:'Library practice', ...slot});
+  const planId = proposed.view.plan.id;
+  await call('sam', {operation:'accept-plan', planId});
+  await call('mira', {operation:'accept-plan', planId});
+  const oldRevision = revision;
+  assert.equal((await call('mira', meeting(null), initial)).status, 409);
+  const withdrawn = await call('mira', meeting(null));
+  assert.notEqual(withdrawn.view.revision, oldRevision);
+  assert.equal(formatOf((await call('sam')).view, 'mira'), undefined);
+  assert.equal(withdrawn.view.plan.id, planId);
+  assert.equal(withdrawn.view.plan.agreed, true);
+  const notices=(await call('sam')).view.notices;
+  await call('mira', meeting('either'));
+  assert.deepEqual((await call('sam')).view.notices, notices);
+  const calendar = await call('mira', {operation:'export-plan', planId});
+  assert.equal(calendar.status, 200);
+  assert.doesNotMatch(calendar.view.calendar, /meetingFormat|either|in-person|online/i);
+
+  await call('mira', {operation:'leave'});
+  assert.equal((await call('mira')).status, 404);
+  await call('sam', {operation:'invite', participant:'mira'});
+  assert.equal(formatOf((await call('mira', {operation:'join'})).view, 'mira'), undefined);
+  await call('mira', meeting('online'));
+  await call('sam', {operation:'revoke', participant:'mira'});
+  assert.equal((await call('mira', meeting('either'))).status, 404);
+  await call('sam', {operation:'invite', participant:'mira'});
+  assert.equal(formatOf((await call('mira', {operation:'join'})).view, 'mira'), undefined);
+});
+
 test('plan notices belong only to opted-in current participants and commit once with the triggering revision',async t=>{
  const fixture=groupPlanFixture();t.after(fixture.close);
  let id='',revision='';

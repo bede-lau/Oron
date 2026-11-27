@@ -5,10 +5,11 @@ import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
 import StudentGoogleEvent from './student-google-event';
+import {GmailFollowup} from './student-gmail-followup';
 
 type Link={phase:'disconnected'|'pending'|'review'|'connected'|'stale';version?:string;account?:string};
 type Day={date:string;zone:string;events:{time:string;title:string}[];partial:boolean};
-type Inbox={headers:{subject:string;from:string;received:string}[];checked:number;skipped:number;more:boolean};
+type Inbox={headers:{subject:string;from:string;received:string;selection?:string}[];checked:number;skipped:number;more:boolean};
 export default function StudentGoogleCalendar({canCreate=false,gmail=false}:{canCreate?:boolean;gmail?:boolean}){
  const url=gmail?'/api/student-workspace/gmail':'/api/student-workspace/google-calendar';
  const heading=gmail?'Student Gmail Inbox':'Student Google Calendar';
@@ -38,7 +39,7 @@ export default function StudentGoogleCalendar({canCreate=false,gmail=false}:{can
    if(operation==='start'){const response=await post<{url:string}>({operation});if(id===serial.current)window.location.assign(response.url);}
    else if(operation==='read'&&gmail){const value=await post<Inbox>({operation,version:link?.version,mode:which,...(which==='subject'?{subject}:{})});if(id===serial.current)setInbox(value);}
    else if(operation==='read'){const value=await post<Day>({operation,version:link?.version,day:which,zone});if(id===serial.current)setDay(value);}
-   else{const value=await post<Link>({operation,version:link?.version});if(id===serial.current){setLink(value);setRemove(false);setSubject('');updates.current?.postMessage('changed');}}
+   else{const value=await post<Link>({operation,version:link?.version});if(id===serial.current){setLink(value);setRemove(false);setSubject('');if(gmail)window.dispatchEvent(new Event('oron-student-gmail-changed'));updates.current?.postMessage('changed');}}
   }catch(e){if(id===serial.current){await sync();setError(e instanceof Error?e.message:'Could not complete this Google request.');}}
   finally{setBusy(false);}
  }
@@ -59,7 +60,7 @@ export default function StudentGoogleCalendar({canCreate=false,gmail=false}:{can
    <Button disabled={busy} onClick={()=>void run('read','tomorrow')}>Read tomorrow</Button></>}</>}
   {inbox&&<section aria-label="Inbox results" aria-live="polite"><p>Checked {inbox.checked} Inbox {inbox.checked===1?'header':'headers'}.{inbox.more?' Google has more messages beyond this page.':''}</p>
    {inbox.skipped>0&&<p>{inbox.skipped} {inbox.skipped===1?'message changed':'messages changed'} before the read finished.</p>}
-   {inbox.headers.length?<ul>{inbox.headers.map((item,i)=><li key={i}><bdi>{item.subject}</bdi> · <bdi>{item.from}</bdi> · <time dateTime={item.received}>{new Date(item.received).toLocaleString()}</time></li>)}</ul>:<p>No matching messages on this Inbox page.</p>}</section>}
+   {inbox.headers.length?<ul>{inbox.headers.map((item,i)=><li key={i}><bdi>{item.subject}</bdi> · <bdi>{item.from}</bdi> · <time dateTime={item.received}>{new Date(item.received).toLocaleString()}</time>{item.selection&&link?.version&&<GmailFollowup key={item.selection} selection={item.selection} version={link.version}/>}</li>)}</ul>:<p>No matching messages on this Inbox page.</p>}</section>}
   {day&&<section aria-label="Primary calendar events"><h3>{day.date} · {day.zone}</h3>
    {day.events.length?<ul>{day.events.map((item,i)=><li key={i}>{item.time} · {item.title}</li>)}</ul>:<p>No events returned for this day.</p>}
    {day.partial&&<p>Google has more results. This view covers the first 50 entries.</p>}</section>}

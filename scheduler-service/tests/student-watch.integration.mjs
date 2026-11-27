@@ -42,7 +42,14 @@ test('real timer and signed HTTP observe two quiet-hour page changes and one sim
    const response=await POST(new Request('http://127.0.0.1'+req.url,{method:'POST',headers:req.headers,body:Buffer.concat(chunks)}));
    const {watches}=await api();observations.push({response:response.status,outcome:watches[0].outcome,alert:watches[0].alert,sends:f.sends.length});
    if(observations.length===1)content='First quiet revision';
-   if(observations.length===2)content='Second quiet revision';
+   if(observations.length===2){
+    const watch=watches[0],readsBefore=pageReads;
+    const schedule=await api({operation:'reviewSchedule',id:watch.id,version:watch.version,hours:6});
+    const updated=await api({operation:'confirmSchedule',token:schedule.token,confirmed:true});
+    assert.equal(updated.id,watch.id);assert.equal(updated.nextAt,watch.nextAt);
+    assert.equal(updated.pending.count,1);assert.equal(updated.hours,6);assert.equal(pageReads,readsBefore);
+    content='Second quiet revision';
+   }
    // Advance the app's monitoring clock, while preserving the real service timer and HTTP path.
    timeOffset+=observations.length===3?8*3600_000:3600_000;
    res.writeHead(response.status,{'content-type':'application/json'}).end(await response.text());
@@ -61,6 +68,6 @@ test('real timer and signed HTTP observe two quiet-hour page changes and one sim
  }finally{await service.stop();await new Promise(resolve=>server.close(resolve));}
  assert.equal(service.health().failures,0);
  assert.deepEqual(observations.map(x=>[x.response,x.outcome,x.sends]),[[200,'Baseline saved',0],[200,'Visible text changed',0],[200,'Visible text changed',0],[200,'No change',1],[200,'No change',1]]);
- assert.ok(arrivals[4]-arrivals[0]>=59_000);assert.equal(pageReads,5);
+ assert.ok(arrivals[4]-arrivals[0]>=59_000);assert.equal(pageReads,4); // The fifth tick is before the newly reviewed six-hour interval.
  assert.equal(observations[2].alert,'Waiting for quiet hours to end');assert.match(f.sends[0].text,/2 times/);assert.match(observations[3].alert,/Sent · Telegram message/);assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.ok(f.sends[0].text.includes(page));
 });

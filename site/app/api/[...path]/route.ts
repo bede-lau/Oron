@@ -231,8 +231,10 @@ async function handle(request:Request){
    if(method==='GET')data=await service.studentGoogleStatus(g);
    else if(method==='POST'){
     const b=await jsonBody(request);
-    if(mail&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
-    if(b?.operation==='start')data=await service.beginStudentGoogle(g);
+    const followup=mail&&['reviewFollowup','confirmFollowup','cancelFollowup','followupSource'].includes(b?.operation);
+    if(mail&&!followup&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
+    if(followup)data=await (await import('@/lib/oron/student-gmail-followup')).gmailFollowup(g,b);
+    else if(b?.operation==='start')data=await service.beginStudentGoogle(g);
     else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone,b.expectedDate);
     else if(b?.operation==='confirm'||b?.operation==='disconnect')data=await service.changeStudentGoogle(g,b.operation,b.version);
     else throw new HttpError(400,'Choose a Google connection action.');
@@ -267,6 +269,8 @@ async function handle(request:Request){
     if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a watch action.');
     if(input.operation==='review')data=await watch.reviewStudentWatch(access.grant,input);
     else if(input.operation==='confirm')data=await watch.confirmStudentWatch(access.grant,input.token);
+    else if(input.operation==='reviewSchedule')data=await watch.reviewWatchSchedule(access.grant,input);
+    else if(input.operation==='confirmSchedule')data=await watch.confirmWatchSchedule(access.grant,input);
     else data=await watch.changeStudentWatch(access.grant,input);
    }else throw new HttpError(405,'Use the student watch controls.');
    if(!await studentGrantCurrent(access.grant)||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
@@ -307,6 +311,29 @@ async function handle(request:Request){
    else if(method==='POST')result=await health.updateHealthImport(access.grant.scope,await jsonBody(request),Date.now(),access.grant);
    else throw new HttpError(405,'Use your Health import controls.');
    if(!await studentGrantCurrent(access.grant)||!studentHealthEnabled(user.userId))throw new HttpError(404,'Student Health import unavailable.');
+   return json(result);
+  }
+  if(path.join('/')==='student-workspace/sec-filings'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentSecFilingsEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentSecFilingsEnabled(actor))throw new HttpError(404,'Student filing lookups are unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Select a company to check its filings.');
+   const {studentSecFilings}=await import('@/lib/oron/student-sec-filings');
+   return json(await studentSecFilings(access.grant,await jsonBody(request)));
+  }
+  if(path.join('/')==='student-workspace/tube-timetable'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentTubeEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentTubeEnabled(actor))throw new HttpError(404,'Student Tube timetables are unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Choose a journey in the timetable form.');
+   const allowed=async()=>studentTubeEnabled(actor)&&await studentGrantCurrent(access.grant);
+   const body=await jsonBody(request);
+   if(!await allowed())throw new HttpError(404,'Student Tube timetables are unavailable.');
+   const {studentTubeTimetable}=await import('@/lib/oron/student-tube-timetable');
+   const result=await studentTubeTimetable(body,allowed);
+   if(!await allowed())throw new HttpError(404,'Student Tube timetables are unavailable.');
    return json(result);
   }
   if(path.join('/')==='student-workspace/grocery'){

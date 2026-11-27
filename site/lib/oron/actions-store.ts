@@ -297,6 +297,10 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(expectedStatus&&a.status!==expectedStatus||!['draft','approved'].includes(a.status))throw new ActionError(409,'This action has already been attempted, reviewed or cancelled.');
   const data=JSON.parse(old.data);delete data.approval;delete data.target;delete data.targetConnectionHash;delete data.targetInspectedAt;delete data.targetPayloadHash;
   const next=normalizeAction(payload);
+  const check=a.availabilityCheck;
+  if(check?.allowOverlap&&(next.kind!=='calendar'||next.allDay===true||check.allowOverlap.calendarId!==next.calendarId||check.allowOverlap.timeZone!==next.timeZone||check.start!==Date.parse(next.start)||check.end!==Date.parse(next.end))){
+   data.availabilityCheck={...check,allowOverlap:undefined};
+  }
   // An edited calendar payload is a different canonical event: recompute the identity (evidence UID no longer
   // vouches for changed details) and keep the one-active-copy rule inside the same conditional write.
   let extra:{sql:string;bindings:(string|number)[]}|undefined;

@@ -20,7 +20,7 @@ test('two Chromium students review independent public watches, pause, resume and
   build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(c=>c.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- const errors=[];
+ const errors=[];let loseScheduleAck=false;
  async function open(actor){
   const context=await browser.newContext(),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
   await page.route('https://student.example.test/',async route=>{
@@ -30,6 +30,9 @@ test('two Chromium students review independent public watches, pause, resume and
   await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
   await page.route('**/api/student-workspace/watches',async route=>{
    const req=route.request(),r=await f.request(actor,'/api/student-workspace/watches',req.method(),req.postData()?req.postDataJSON():undefined);
+   if(loseScheduleAck&&r.ok&&req.method()==='POST'&&req.postDataJSON().operation==='confirmSchedule'){
+    loseScheduleAck=false;await route.abort('failed');return;
+   }
    await route.fulfill({status:r.status,contentType:'application/json',body:await r.text()});
   });
   await page.goto('https://student.example.test/');return page;
@@ -83,6 +86,17 @@ test('two Chromium students review independent public watches, pause, resume and
  assert.equal(await saved.getByText(/Snooze ends/).locator('time').getAttribute('datetime'),new Date(now+86400000).toISOString());
  assert.equal(await saved.getByText(/Next source check due/).count(),0);
  await b.reload();assert.equal(await b.getByRole('article',{name:url}).count(),0);
+ await saved.getByRole('button',{name:'Change watch schedule'}).click();
+ const edit=saved.getByRole('form',{name:'Change watch schedule'});
+ await edit.getByLabel('New check frequency').selectOption('6');await edit.getByLabel('New end date (optional)').fill('2026-11-28');
+ await edit.getByRole('button',{name:'Review schedule change'}).click();await edit.getByText(/Currently every 1 hour/).waitFor();
+ await edit.getByText(/Change to every 6 hours.*2026-11-28/).waitFor();
+ assert.equal(await edit.getByText('2026-11-29T00:00:00.000Z').count(),1);
+ const oldSnooze=await saved.getByText(/Snooze ends/).first().locator('time').getAttribute('datetime');
+ loseScheduleAck=true;await edit.getByRole('button',{name:'Confirm schedule change'}).click();await edit.getByRole('alert').waitFor();
+ await edit.getByRole('button',{name:'Confirm schedule change'}).click();await saved.getByText(/snoozed · every 6 hours/).waitFor();
+ assert.equal(await saved.getByText(/Snooze ends/).locator('time').getAttribute('datetime'),oldSnooze);
+ await b.getByRole('button',{name:'Refresh watch status'}).click();assert.equal(await b.getByRole('article',{name:url}).count(),0);
  await saved.getByRole('button',{name:'Pause watch'}).click();await saved.getByText(/paused ·/).waitFor();
  await saved.getByRole('button',{name:'Resume with new baseline'}).click();await saved.getByText('Awaiting new baseline').waitFor();
  await saved.getByRole('button',{name:'Stop watch'}).click();await saved.getByText(/stopped ·/).waitFor();
