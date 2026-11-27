@@ -38,6 +38,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const createRequest = useRef<string | null>(null);
+  const readVersion = useRef(0);
   const [refresh, setRefresh] = useState(0);
   const [entry, setEntry] = useState<JournalEntry | null>(null);
   const [date, setDate] = useState("");
@@ -45,29 +46,37 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
   const [note, setNote] = useState("");
   const [prompt, setPrompt] = useState("");
   const [growthGoal, setGrowthGoal] = useState("");
+  const [nextStep, setNextStep] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
+    const version = ++readVersion.current;
     request<JournalView>(apiPath, { signal:controller.signal })
-      .then(next => { if (!controller.signal.aborted) { setView(next); setDate(previous => previous || next.today); } })
-      .catch(() => { if (!controller.signal.aborted) setError("I couldn’t load your journal."); });
+      .then(next => { if (!controller.signal.aborted && readVersion.current === version) { setView(next); setDate(previous => previous || next.today); } })
+      .catch(() => { if (!controller.signal.aborted && readVersion.current === version) setError("I couldn’t load your journal."); });
     return () => controller.abort();
   }, [apiPath, refresh]);
 
   async function change(operation: () => Promise<unknown>, message: string, reset = false) {
     if (busy) return;
+    const version = ++readVersion.current;
     setBusy(true); setError(""); setNotice("");
     try {
       await operation();
+      if (readVersion.current !== version) return;
       setNotice(message);
       if (reset) {
         createRequest.current = null;
-        setEntry(null); setDate(view?.today ?? ""); setMood(""); setNote(""); setPrompt(""); setGrowthGoal("");
+        setEntry(null); setDate(view?.today ?? ""); setMood(""); setNote(""); setPrompt(""); setGrowthGoal(""); setNextStep("");
       }
-      try { setView(await request<JournalView>(apiPath)); }
-      catch { setView(null); setError("Your change was saved. Refresh to see the latest entries."); }
+      try {
+        const next=await request<JournalView>(apiPath);
+        if (readVersion.current === version) setView(next);
+      } catch {
+        if (readVersion.current === version) { setView(null); setError("Your change was saved. Refresh to see the latest entries."); }
+      }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "I couldn’t update your journal.");
+      if (readVersion.current === version) setError(reason instanceof Error ? reason.message : "I couldn’t update your journal.");
     } finally { setBusy(false); }
   }
 
@@ -82,7 +91,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
   function saveEntry(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!entry) createRequest.current ??= crypto.randomUUID();
-    const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,prompt,growthGoal,...(entry ? {revision:entry.revision} : {requestId:createRequest.current})});
+    const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,prompt,growthGoal,nextStep,...(entry ? {revision:entry.revision} : {requestId:createRequest.current})});
     const target = entry ? `${apiPath}/${encodeURIComponent(entry.id)}` : apiPath;
     void change(() => request(target,{method:entry?"PATCH":"POST",body}),"Entry saved.",true);
   }
@@ -94,7 +103,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
 
   function exportEntries() {
     if (!view) return;
-    const content = view.entries.map(({ date:day, mood:rating, note:text, prompt:question, growthGoal:goal }) => ({date:day,rating,note:text,...(question ? {prompt:question} : {}),...(goal ? {growthGoal:goal} : {})}));
+    const content = view.entries.map(({ date:day, mood:rating, note:text, prompt:question, growthGoal:goal, nextStep:step }) => ({date:day,rating,note:text,...(question ? {prompt:question} : {}),...(goal ? {growthGoal:goal} : {}),...(goal && step ? {nextStep:step} : {})}));
     const link = document.createElement("a");
     const url = URL.createObjectURL(new Blob([JSON.stringify(content,null,2)],{type:"application/json"}));
     link.href = url;
@@ -104,7 +113,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
   }
 
   const focusEntry = (item: JournalEntry) => {
-    setEntry(item); setDate(item.date); setMood(item.mood === null ? "" : String(item.mood)); setNote(item.note); setPrompt(item.prompt ?? ""); setGrowthGoal(item.growthGoal ?? "");
+    setEntry(item); setDate(item.date); setMood(item.mood === null ? "" : String(item.mood)); setNote(item.note); setPrompt(item.prompt ?? ""); setGrowthGoal(item.growthGoal ?? ""); setNextStep(item.nextStep ?? "");
     window.requestAnimationFrame(() => document.getElementById("oron-journal-note")?.focus());
   };
 
@@ -134,18 +143,22 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
           <form onSubmit={saveEntry} className="settings-card">
             <h3>{entry?"Edit entry":"Add an entry"}</h3>
             <label htmlFor="oron-journal-date">Date</label>
-            <input id="oron-journal-date" type="date" required value={date} max={view.today} onChange={event=>setDate(event.target.value)} />
+            <input disabled={busy} id="oron-journal-date" type="date" required value={date} max={view.today} onChange={event=>setDate(event.target.value)} />
             <label htmlFor="oron-journal-mood">Mood rating</label>
-            <select id="oron-journal-mood" value={mood} onChange={event=>setMood(event.target.value)}>
+            <select disabled={busy} id="oron-journal-mood" value={mood} onChange={event=>setMood(event.target.value)}>
               <option value="">Skip</option><option value="1">1 · Very low</option><option value="2">2 · Low</option><option value="3">3 · Okay</option><option value="4">4 · Good</option><option value="5">5 · Very good</option>
             </select>
             <label htmlFor="oron-journal-growth">Growth goal (optional)</label>
-            <input id="oron-journal-growth" list="oron-journal-growth-goals" maxLength={120} value={growthGoal} onChange={event=>setGrowthGoal(event.target.value)} placeholder="Choose a goal or write your own" />
+            <input disabled={busy} id="oron-journal-growth" list="oron-journal-growth-goals" maxLength={120} value={growthGoal} onChange={event=>{setGrowthGoal(event.target.value);setNextStep("");}} placeholder="Choose a goal or write your own" />
             <datalist id="oron-journal-growth-goals">
               {pastGoals.map(goal=><option key={goal} value={goal} />)}
             </datalist>
+            {growthGoal.trim() && <>
+              <label htmlFor="oron-journal-next-step">My next small step (optional)</label>
+              <input disabled={busy} id="oron-journal-next-step" maxLength={200} value={nextStep} onChange={event=>setNextStep(event.target.value)} />
+            </>}
             <label htmlFor="oron-journal-prompt">Reflection question (optional)</label>
-            <input id="oron-journal-prompt" list="oron-journal-prompts" maxLength={200} value={prompt} onChange={event=>setPrompt(event.target.value)} placeholder="Choose a question or write your own" />
+            <input disabled={busy} id="oron-journal-prompt" list="oron-journal-prompts" maxLength={200} value={prompt} onChange={event=>setPrompt(event.target.value)} placeholder="Choose a question or write your own" />
             <datalist id="oron-journal-prompts">
               <option value="What gave me energy today?" />
               <option value="What made studying easier or harder?" />
@@ -156,10 +169,10 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
               </>}
             </datalist>
             <label htmlFor="oron-journal-note">Reflection</label>
-            <textarea id="oron-journal-note" value={note} onChange={event=>setNote(event.target.value)} maxLength={2000} rows={3} placeholder="What’s on your mind today?" />
+            <textarea disabled={busy} id="oron-journal-note" value={note} onChange={event=>setNote(event.target.value)} maxLength={2000} rows={3} placeholder="What’s on your mind today?" />
             <div className="settings-actions">
               <Button type="submit" disabled={busy || (!note.trim() && !mood)}>Save entry</Button>
-              {entry && <Button type="button" variant="ghost" onClick={()=>{setEntry(null);setDate(view.today);setMood("");setNote(""); setPrompt(""); setGrowthGoal("");}}>Cancel edit</Button>}
+              {entry && <Button type="button" variant="ghost" disabled={busy} onClick={()=>{setEntry(null);setDate(view.today);setMood("");setNote(""); setPrompt(""); setGrowthGoal(""); setNextStep("");}}>Cancel edit</Button>}
             </div>
           </form>
         </>}
@@ -172,8 +185,15 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
         {!!ratedDays.length && <RatedEntries days={ratedDays} entries={entriesById} label="View this week’s ratings" />}
         {growth.length>0 && <section aria-label="Growth reflections">
           <h4>Growth reflections</h4>
-          {growth.map(({goal,evidence})=><details key={goal}>
+          {growth.map(({goal,evidence,nextStep:step})=><details key={goal}>
             <summary>{goal} · {evidence.length} {evidence.length===1?"entry":"entries"}</summary>
+            {step && <div>
+              <p>Your next small step · <bdi>{step.text}</bdi></p>
+              <Button type="button" variant="ghost" aria-label={`View entry for the next step in ${goal} from ${step.date}`}
+                onClick={()=>document.getElementById(`oron-journal-entry-${step.entryId}`)?.focus()}>
+                From your entry on <time dateTime={step.date}>{step.date}</time>
+              </Button>
+            </div>}
             <ul>{evidence.map(({id,date}, index)=><li key={id}>
               <Button type="button" variant="ghost" aria-label={`View reflection ${index+1} for ${goal} from ${date}`}
                 onClick={()=>document.getElementById(`oron-journal-entry-${id}`)?.focus()}>
@@ -198,6 +218,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
         <ul>{view.entries.map(item=><li key={item.id} id={`oron-journal-entry-${item.id}`} tabIndex={-1}>
           <h4><time dateTime={item.date}>{item.date}</time>{item.mood !== null && ` · Mood ${item.mood}/5`}</h4>
           {item.growthGoal && <p>Growth goal · {item.growthGoal}</p>}
+          {item.growthGoal && item.nextStep && <p>My next small step · <bdi>{item.nextStep}</bdi></p>}
           {item.prompt && <p><strong>{item.prompt}</strong></p>}
           {item.note && <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{item.note}</p>}
           {view.preferences.enabled && <Button type="button" variant="ghost" disabled={busy} onClick={()=>focusEntry(item)}>Edit <span className="sr-only">entry from {item.date}</span></Button>}
