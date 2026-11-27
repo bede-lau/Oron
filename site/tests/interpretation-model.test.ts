@@ -199,3 +199,35 @@ test('the Forms roles send model gpt-6.1-terra with store:false, started togethe
  assert.equal(JSON.stringify(policy.recentInterpretationTraces()).includes(SECRET_TEXT),false);
  assert.deepEqual(policy.recentInterpretationTraces().filter(trace=>trace.role!=='form_revision').map(trace=>trace.revision),[4,4]);
 });
+
+test('shared provider transport signs API requests without exposing the Site key', async (t) => {
+ const {fetchOpenAI}=await import('../lib/oron/openai-runtime-fetch.ts');
+ const original=globalThis.fetch,secret='runtime-fixture-signing-secret-32-bytes';
+ environment.ORON_AGENT_RUNTIME_URL='https://runtime.example.com';
+ environment.ORON_AGENT_RUNTIME_SECRET=secret;
+ t.after(()=>{ globalThis.fetch=original; delete environment.ORON_AGENT_RUNTIME_URL; delete environment.ORON_AGENT_RUNTIME_SECRET; });
+ const sent:captureRecord[]=[];
+ type captureRecord={path:string;method:string;body?:string;contentType?:string;idempotencyKey?:string;accept?:string};
+ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const path='/v1/openai',headers=new Headers(init?.headers),body=String(init?.body);
+  assert.equal(String(input),'https://runtime.example.com'+path);
+  assert.equal(headers.get('authorization'),null);
+  assert.equal(body.includes('terra-policy-key'),false);
+  const canonical=`${headers.get('x-oron-timestamp')}.${headers.get('x-oron-nonce')}.POST.${path}.${body}`;
+  assert.equal(headers.get('x-oron-signature'),createHmac('sha256',secret).update(canonical).digest('hex'));
+  sent.push(JSON.parse(body));
+  return Response.json({ok:true});
+ }) as typeof fetch;
+ const source='https://api.openai.com';
+ await fetchOpenAI(source+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer terra-policy-key','Content-Type':'application/json','Idempotency-Key':'receipt'},body:'{"store":false}'});
+ await fetchOpenAI(source+'/v1/agents/sessions/sess_1/events',{headers:{Accept:'text/event-stream'}});
+ const form=new FormData();
+ form.append('file',new Blob(['voice fixture'],{type:'audio/wav'}),'fixture.wav');
+ await fetchOpenAI(source+'/v1/audio/transcriptions',{method:'POST',body:form});
+ assert.deepEqual(sent[0],{path:'/v1/responses',method:'POST',body:'{"store":false}',contentType:'application/json',idempotencyKey:'receipt'});
+ assert.deepEqual(sent[1],{path:'/v1/agents/sessions/sess_1/events',method:'GET',accept:'text/event-stream'});
+ assert.match(sent[2].contentType??'',/^multipart\/form-data; boundary=/);
+ assert.match(atob(sent[2].body??''),/voice fixture/);
+ await assert.rejects(fetchOpenAI('https://untrusted.example/v1/responses'),/canonical OpenAI endpoint/);
+ assert.equal(sent.length,3);
+});

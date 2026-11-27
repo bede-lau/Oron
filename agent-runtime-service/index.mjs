@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { verifier } from "./auth.mjs";
+import { openAIRequest, relayRequestLimit, relayResponse } from "./openai-relay.mjs";
 import { publicApiReaders } from "./public-apis.mjs";
 import { approvedBrowserOrigins, readWithPlaywright, websiteReader } from "./website.mjs";
 
@@ -15,7 +16,7 @@ const roles = new Set(["turn_router", "action_classifier", "action_preparation",
 const object = (value) => value && typeof value === "object" && !Array.isArray(value);
 
 function reply(res, status, body) {
-  if (res.destroyed) return;
+  if (res.destroyed || res.headersSent) return;
   res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   res.end(body);
 }
@@ -38,17 +39,23 @@ export function createAgentRuntime({ secret, openAIKey, website, request = fetch
   const server = createServer(async (req, res) => {
     const pending = new AbortController();
     res.once("close", () => pending.abort());
-    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(22_000)]);
+    const openAI = req.url === "/v1/openai";
+    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(openAI ? 120_000 : 22_000)]);
     try {
       if (req.method === "GET" && req.url === "/healthz") return reply(res, 200, '{"status":"ok"}');
-      if (req.method !== "POST" || !["/v1/interpretation", "/v1/website"].includes(req.url)) {
+      if (req.method !== "POST" || !openAI && !["/v1/interpretation", "/v1/website"].includes(req.url)) {
         return fail(res, 404, "not_found");
       }
-      const body = await boundedBytes(req, maxRequest);
+      const body = await boundedBytes(req, openAI ? relayRequestLimit : maxRequest);
       if (!validate(req.headers, req.url, body)) return fail(res, 401, "unauthorized");
       let input;
       try { input = JSON.parse(body); } catch { return fail(res, 400, "invalid_json"); }
       if (!object(input)) return fail(res, 400, "invalid_request");
+      if (openAI) {
+        const upstream = await openAIRequest(input, request, openAIKey, signal);
+        if (!upstream) return fail(res, 400, "unsupported_operation");
+        return await relayResponse(res, upstream, signal);
+      }
       if (req.url === "/v1/website") {
         try {
           return reply(res, 200, JSON.stringify(await website(input.url, signal)));

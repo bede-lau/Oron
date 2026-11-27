@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import {
   assertRecord,
   OpenAIApiError,
@@ -77,7 +78,7 @@ function parseProbabilities(value: unknown): DecisionProbability[] | undefined {
 
 export function createOpenAIDecisionsApi(options: OpenAIApiClientOptions) {
   const apiKey = requiredApiKey(options.apiKey);
-  const fetcher = options.fetcher ?? fetch;
+  const fetcher = options.fetcher ?? fetchOpenAI;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   return {

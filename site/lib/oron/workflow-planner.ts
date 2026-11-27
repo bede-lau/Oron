@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import { interpretationAbortState, interpretationStateForStatus, traceInterpretation } from './interpretation-model';
 import { redactModelContext } from './credential-guard';
 /**
@@ -82,7 +83,7 @@ export function openAiPlanner(config: { apiKey?: string; model?: string; maxCost
     const rate = config.outputUsdPerMillion && Object.hasOwn(config.outputUsdPerMillion, model) ? config.outputUsdPerMillion[model] : undefined;
     if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0 || WORKFLOW_LIMITS.plannerMaxOutputTokens * rate / 1_000_000 > config.maxCostUsd) return null;
   }
-  const fetcher = config.fetcher ?? fetch;
+  const fetcher = config.fetcher ?? fetchOpenAI;
   return async input => {
     let response: Response;
     const startedAt = Date.now();

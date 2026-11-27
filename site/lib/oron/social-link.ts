@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import { runtime, type Data } from './store';
 import { redactCredentials } from './credential-guard';
 import { modelStageReceipt, type ModelStageReceipt } from './web-research';
@@ -83,7 +84,7 @@ async function transcribe(audio: string, key: string, signal: AbortSignal) {
   form.append('prompt', 'Transcribe intelligible spoken words only in their original language. Background music or noise alone does not establish speech.');
   form.append('file', new Blob([data],{type:'audio/mpeg'}), 'reel.mp3');
   try {
-    const response = await fetch('https://api.openai.com/v1/audio/transcriptions',{
+    const response = await fetchOpenAI('https://api.openai.com/v1/audio/transcriptions',{
       method:'POST', redirect:'manual', headers:{Authorization:`Bearer ${key}`}, body:form, signal,
     });
     const result = response.ok ? await response.json() as Data : {};
@@ -154,7 +155,7 @@ export async function summarizeSocialLink(link: Target, mayRead?:()=>Promise<boo
   for (const image of images) content.push({type:'input_text',text:'Still image supplied by the post'},{type:'input_image',image_url:`data:${image.mime};base64,${image.base64}`});
   await checkPermission();
   try {
-    const response = await fetch('https://api.openai.com/v1/responses',{
+    const response = await fetchOpenAI('https://api.openai.com/v1/responses',{
       method:'POST', redirect:'manual', signal:deadline,
       headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'},
       body:JSON.stringify({

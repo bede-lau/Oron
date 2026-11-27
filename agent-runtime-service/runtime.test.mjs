@@ -138,3 +138,77 @@ test("a registered DNS address that resolves privately cannot launch a browser",
     launch: async () => assert.fail("unexpected browser allocation"),
   }), /public IPv4/);
 });
+
+test("signed transport preserves upstream methods, query, content and streaming", async (t) => {
+  const calls = [];
+  const base = await service(t, { request: async (url, init) => {
+    calls.push([url.href, init]);
+    assert.equal(init.headers.get("authorization"), "Bearer fixture-key");
+    if (url.pathname.endsWith("/events")) {
+      return new Response('data: {"type":"fixture"}\n\n', { headers: { "content-type": "text/event-stream" } });
+    }
+    return ok({ received: true });
+  } });
+  const path = "/v1/openai";
+  const invoke = (data) => fetch(base + path, signed(path, data));
+  const json = '{"model":"gpt-6.1-terra","store":false}';
+  const generated = await invoke({ path: "/v1/responses", method: "POST", body: json,
+    contentType: "application/json", idempotencyKey: "fixture:openai" });
+  assert.deepEqual(await generated.json(), { received: true });
+  assert.equal(calls[0][1].headers.get("idempotency-key"), "fixture:openai");
+  assert.equal(calls[0][1].body, json);
+  const items = await invoke({ path: "/v1/agents/sessions/sess_fixture/items?after=item_1&limit=10&order=asc", method: "GET" });
+  assert.equal(items.status, 200);
+  assert.equal(calls[1][0], "https://api.openai.com/v1/agents/sessions/sess_fixture/items?after=item_1&limit=10&order=asc");
+  const stream = await invoke({ path: "/v1/agents/sessions/sess_fixture/events", method: "GET", accept: "text/event-stream" });
+  assert.equal(stream.headers.get("content-type"), "text/event-stream");
+  assert.equal(await stream.text(), 'data: {"type":"fixture"}\n\n');
+  assert.equal(calls[2][1].headers.get("openai-beta"), "agents=v1");
+  const audio = Buffer.from([0, 254, 10]);
+  const transcribed = await invoke({ path: "/v1/audio/transcriptions", method: "POST",
+    contentType: "multipart/form-data; boundary=fixture-boundary", body: audio.toString("base64") });
+  assert.equal(transcribed.status, 200);
+  assert.deepEqual(calls[3][1].body, audio);
+});
+
+test("OpenAI transport rejects unsupported endpoints, methods and request types", async (t) => {
+  const base = await service(t, { request: async () => assert.fail("unexpected provider request") });
+  const path = "/v1/openai";
+  for (const input of [
+    { path: "/v1/files", method: "GET" },
+    { path: "/v1/responses", method: "DELETE" },
+    { path: "/v1/../v1/responses", method: "POST" },
+    { path: "/v1/agents/sessions/fixture/items?next_url=other", method: "GET" },
+    { path: "/v1/responses", method: "POST", body: "{}", contentType: "text/plain" },
+  ]) {
+    assert.equal((await fetch(base + path, signed(path, input))).status, 400);
+  }
+});
+
+test("Playwright closes exactly once on failed navigation and cancellation", async () => {
+  for (const abort of [false, true]) {
+    let closed = 0;
+    const controller = new AbortController();
+    const failure = readWithPlaywright(new URL("https://example.com/"), controller.signal, {
+      resolve: async () => [{ address: "93.184.215.14" }],
+      launch: async () => ({
+        close: async () => { closed++; },
+        newContext: async () => ({
+          route: async () => {},
+          routeWebSocket: async () => {},
+          newPage: async () => ({
+            goto: async () => {
+              if (abort) {
+                controller.abort();
+                assert.equal(closed, 1);
+              }
+              throw new Error("navigation failed");
+            },
+          }),
+        }),
+      }),
+    });
+    await assert.rejects(failure, /navigation failed/);
+    assert.equal(closed, 1);
+  }
+});

@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import {HttpError} from './auth';
 import {googleToken} from './google';
 import {assertOperation} from './integration-operations';
@@ -224,7 +225,7 @@ async function modelQueries(question:string):Promise<string[]>{
  if(!key)return [];
  let response:Response;
  try{
-  response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({
+  response=await fetchOpenAI('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({
    model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',store:false,max_output_tokens:512,reasoning:{effort:'low'},
    instructions:'Turn this private user question into one narrow Gmail search query. Return JSON only: {"queries":["..."]}. Use only the question, never invent names, senders, dates, or mailbox facts. Prefer subject/sender/topic/date terms actually stated. Do not use in:inbox or a date range unless the user explicitly asks. Gmail already excludes spam and trash; use in:anywhere only if the user explicitly asks to include spam, trash, bin, or deleted mail. If the question lacks a searchable topic, return an empty array.',
    input:question,text:{format:{type:'json_schema',name:'gmail_queries',strict:true,schema:{type:'object',additionalProperties:false,required:['queries'],properties:{queries:{type:'array',maxItems:1,items:{type:'string',maxLength:200}}}}}}

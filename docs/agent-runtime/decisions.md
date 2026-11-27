@@ -11,3 +11,11 @@ The production scheduler contains only the wakeup worker. Separate the new brows
 ## 3. Prefer an API and use browsers for registered gaps
 
 No fallback on an API authentication failure, rate limit or uncertain write. Public browsing is read-only, uses an exact registered origin, and starts a new headless browser per task. Review any new provider scope and any browser write separately.
+
+## 4. Preserve provider contracts across the Railway transport
+
+Route canonical OpenAI calls through one signed transport. Allow only the methods and paths used by the existing clients. Preserve request bodies, cancellation, idempotency, streaming and status codes. Railway owns the upstream key. The Site retains provider routing policy, OAuth access and approval checks.
+
+## 5. Prove browser process exit
+
+Own each Chromium process independently of the Playwright connection. Initiate close immediately, escalate to process kill after one second if needed, and verify process exit. Log elapsed cleanup time without URLs or content. The E2B desktop executor has its own hard kill expiry and provider confirmation.

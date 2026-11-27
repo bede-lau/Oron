@@ -1,3 +1,4 @@
+import { fetchOpenAI } from './openai-runtime-fetch';
 import {db,keyGet,keySet,put,runtime,settings,type Data} from './store';
 import {HttpError} from './auth';
 import {emitEvent} from './events';
@@ -65,7 +66,7 @@ export type GenerateResult={response:Response;provider:GenerationProvider;model:
  * provider is allowed for this data route and the remaining deadline and budget permit.
  */
 export async function generateWithFailover(input:GenerateInput):Promise<GenerateResult>{
- const fetchImpl=input.fetchImpl??fetch;const clock=input.now??Date.now;
+ const clock=input.now??Date.now;
  const started=clock();const deadlineAt=started+input.deadlineMs;
  const prefs=await failoverSettings(input.owner);
  const providers=configuredProviders(prefs);
@@ -89,7 +90,7 @@ export async function generateWithFailover(input:GenerateInput):Promise<Generate
   const attemptMs=Math.max(1,remaining-reserve);
   const attemptStart=clock();
   let response:Response|null=null;let failure:GenerationFailureCode|null=null;
-  try{response=await fetchImpl(`${provider.baseUrl}/responses`,{method:'POST',redirect:'manual',headers:{Authorization:`Bearer ${provider.apiKey}`,'Content-Type':'application/json','Idempotency-Key':`${input.idempotencyKey}:${provider.id}`},body:JSON.stringify({...input.body,model}),signal:AbortSignal.timeout(attemptMs)});
+  try{const fetchImpl=input.fetchImpl??(provider.id==='openai'?fetchOpenAI:fetch);response=await fetchImpl(`${provider.baseUrl}/responses`,{method:'POST',redirect:'manual',headers:{Authorization:`Bearer ${provider.apiKey}`,'Content-Type':'application/json','Idempotency-Key':`${input.idempotencyKey}:${provider.id}`},body:JSON.stringify({...input.body,model}),signal:AbortSignal.timeout(attemptMs)});
    // Buffer within the attempt deadline so a stalled body cannot consume the backup's window.
    {const reader=response.body?.getReader();const chunks:Uint8Array[]=[];let size=0;try{while(reader){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>FAILOVER_LIMITS.maxResponseBytes)throw new Error('Model response exceeds the bound');chunks.push(part.value);}}finally{void reader?.cancel().catch(()=>undefined);}const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}response=new Response(bytes,{status:response.status,headers:response.headers});}
   }

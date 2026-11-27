@@ -8,6 +8,6 @@ Set the Railway service root to `agent-runtime-service`. The service uses the No
 - Public websites eligible for a read-only Playwright fallback may be registered as exact HTTPS origins via `ORON_PLAYWRIGHT_ORIGINS`.
 - On the Site, use `ORON_AGENT_RUNTIME_WEBSITE_ORIGINS` to enable the signed reader for approved public-page monitor origins after staging validation. Existing host and robots rules still apply.
 
-Run one instance while the nonce cache is local. Use `GET /healthz` for deployment health. The HTTP service only accepts signed requests on `/v1/interpretation` and `/v1/website`. Existing Site approvals and scheduler routes keep their own authorization. Keychain credentials used for the E2B desktop smoke test stay on the Mac.
+Run one instance while the nonce cache is local. Use `GET /healthz` for deployment health. The HTTP service accepts signed requests on `/v1/interpretation`, `/v1/openai` and `/v1/website`. The OpenAI relay only accepts the existing client routes and uses the Railway credential. Launches start a fresh Chromium process with no application credentials and close it before returning evidence. Existing Site approvals and scheduler routes keep their own authorization. Keychain credentials used for the E2B desktop smoke test stay on the Mac.
 
 Run `npm ci` and `npm test` to test locally. Qualify Chromium sandbox support on Railway before enabling website traffic. See the [runtime status](../docs/agent-runtime/status.md) for release gates.

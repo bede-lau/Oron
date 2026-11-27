@@ -18,7 +18,7 @@ export function agentRuntimeConfig(env: RuntimeEnv): Config | null {
  return {endpoint, secret:env.ORON_AGENT_RUNTIME_SECRET};
 }
 
-export async function sendAgentRuntime(config: Config, path: '/v1/interpretation' | '/v1/website', body: string, signal: AbortSignal) {
+export async function sendAgentRuntime(config: Config, path: '/v1/interpretation' | '/v1/website' | '/v1/openai', body: string, signal: AbortSignal) {
  const timestamp = String(Date.now());
  const nonce = crypto.randomUUID();
  const key = await crypto.subtle.importKey('raw', encoder.encode(config.secret), {name:'HMAC',hash:'SHA-256'}, false, ['sign']);

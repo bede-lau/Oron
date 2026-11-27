@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
+import { launchChromiumLease } from "./chromium-lease.mjs";
 
 const denied = new BlockList();
 for (const [address, mask] of [
@@ -69,7 +70,7 @@ function fetchPinnedResource(url, ip, method, signal) {
 
 export async function readWithPlaywright(address, signal, {
   resolve = lookup,
-  launch = async (options) => (await import("playwright")).chromium.launch(options),
+  launch = launchChromiumLease,
   fetchResource = fetchPinnedResource,
 } = {}) {
   const addresses = await resolve(address.hostname, { all: true, family: 4 });
@@ -83,7 +84,7 @@ export async function readWithPlaywright(address, signal, {
     timeout: 10_000,
     args: ["--host-resolver-rules=MAP * ~NOTFOUND", "--no-proxy-server",
       "--disable-background-networking", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
-  });
+  }, signal);
   let closePromise;
   const close = () => {
     if (!closePromise) {

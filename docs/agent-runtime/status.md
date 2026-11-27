@@ -22,3 +22,51 @@ Candidate full Site suite on `4edb5e5c`: 3,094 passed, 10 failed, 15 skipped. Al
 Connected the registered website reader to public-page watches behind an explicit Site origin setting. The adapter still checks robots rules first and rejects an unexpected page or challenge. Targeted suites passed 69 tests with five skips. Type checking found a runtime-environment structural type mismatch and two missing packages in the borrowed dependency tree. Next, fix the type and verify using a fresh install of the current lockfile.
 
 Fresh lockfile dependencies resolved all earlier borrowed-tree failures. Final candidate results: Site TypeScript passed, Site backend 3,109 passed / 0 failed / 16 skipped, Railway runtime 5 passed, desktop executor 14 passed. Locally exercised Terra function calling, the official GitHub API and real headless Playwright. No Railway service or Site activation was performed in production. Additional direct model paths and authenticated browser writes remain outside this candidate.
+
+Provisioned a separate Railway runtime service and submitted the scoped, committed service archive for smoke testing. The Site is still on its existing production source. Added the allowlisted OpenAI relay module for Responses, audio and the existing Agents and Decisions endpoints. Relay integration, client migrations and checks are pending. The wakeup service is unchanged.
+
+Wired the signed OpenAI transport to its own Railway endpoint. Allowed upstream methods and paths are checked server-side, redirects are never followed, and response streams have a cancellation and byte bound. New client and regression checks are pending. The first Railway build is in progress.
+
+Extended the existing body-bound HMAC client to support the narrowly scoped OpenAI relay path. New provider wrapper, call-site wiring and tests are pending.
+
+Added the Site OpenAI transport wrapper with the normal caller deadline, provider headers required by existing clients, and bounded multipart serialization. Credentials and arbitrary headers are excluded from the signed envelope. Call-site migration and acceptance checks are next.
+
+Routed `agent.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `auto-memory.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `calendar-venue.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `gmail-history.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `inbox-generation.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `memory-select.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `social-link.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `structured-web-search.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `voice-input.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `web-research.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `workflow-chat.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `behavior-semantic.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `workflow-planner.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `openai-agents-api.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `openai-decisions-api.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+Routed `generation-failover.ts` OpenAI calls through the configured signed transport. Provider policy, deadlines and test injection remain with the caller. Qualification checks pending.
+
+The original Railway deployment is healthy. Signed live Terra, GitHub API and example.com Chromium checks all passed. Added a Chromium process lease with a minimal child environment and verified-exit teardown. Wiring and success, failure and cancellation checks are next.
+
+The Railway reader now owns a Chromium process lease. It starts close immediately on success, failure or abort, escalates to kill after a one-second shutdown bound, and verifies process exit before returning evidence. No API-only request allocates a browser. Live cleanup evidence still needs to be collected from the updated deployment.
+
+Added runtime regressions for provider method/query/header and stream preservation, multipart bytes, rejected upstream operations, and immediate single-flight browser cleanup on abort or navigation failure. Running package and Site qualification now.
+
+Candidate Site TypeScript and all 3,131 backend checks passed, with 16 skipped. Added a Site-side contract test for HMAC, absence of credentials, stream headers, and multipart upload. Eight Railway checks and a local real Chromium process-exit smoke passed. The updated build still needs Railway and production Site verification.
