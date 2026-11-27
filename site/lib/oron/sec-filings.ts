@@ -48,7 +48,7 @@ type FilingItem=PublisherFeedItem&{form:string;publishedAt:string};
 type FilingsSnapshot=Omit<PublisherFeedSnapshot,'items'>&{items:FilingItem[]};
 type FilingData={cik?:number|string;tickers?:unknown;name?:string;filings?:{recent?:Record<string,unknown>}};
 
-export async function readFilings(id:SecFeedId,email:string|undefined,fetcher?:typeof fetch,now=Date.now(),guard?:DispatchGuard):Promise<FilingsSnapshot> {
+async function submissionRows(id:SecFeedId,email:string|undefined,dateColumn:'filingDate'|'acceptanceDateTime',fetcher?:typeof fetch,guard?:DispatchGuard) {
   if(!secContactReady(email))
     throw new Error('SEC filings require a configured operator contact for EDGAR fair access.');
   const ticker=tickerFor(id);
@@ -68,24 +68,50 @@ export async function readFilings(id:SecFeedId,email:string|undefined,fetcher?:t
   const recent=data.filings?.recent;
   if((typeof data.cik!=='string'&&typeof data.cik!=='number')||!/^\d{1,10}$/.test(String(data.cik))||String(data.cik).padStart(10,'0')!==issuer.cik || !Array.isArray(data.tickers)||!data.tickers.includes(ticker)||!recent)
     throw new Error('The SEC response does not identify the selected issuer.');
-  const {form,acceptanceDateTime,accessionNumber}=recent;
-  if(!Array.isArray(form)||!Array.isArray(acceptanceDateTime)||!Array.isArray(accessionNumber)||form.length!==acceptanceDateTime.length||form.length!==accessionNumber.length)
+  const {form,accessionNumber}=recent,dates=recent[dateColumn];
+  if(!Array.isArray(form)||!Array.isArray(dates)||!Array.isArray(accessionNumber)||form.length!==dates.length||form.length!==accessionNumber.length)
     throw new Error('The SEC returned incomplete filing metadata.');
-  const items:FilingItem[]=[];
+  const rows:{form:string;accession:string;url:string;date:unknown}[]=[];
   const seen=new Set<string>();
-  for(let i=0;i<form.length;i++) {
+  for(let i=0;i<form.length;i++){
     const type=form[i];
     if(typeof type!=='string'||!type.trim()||type!==type.trim())throw new Error('The SEC returned invalid filing metadata.');
     if(!/^(?:8-K|10-K|10-Q)(?:\/A)?$/.test(type))continue;
-    const accession=accessionNumber[i],accepted=acceptanceDateTime[i];
-    if(typeof accession!=='string'||!/^\d{10}-\d{2}-\d{6}$/.test(accession)||seen.has(accession)||
-       typeof accepted!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(accepted)||!Number.isFinite(Date.parse(accepted))||new Date(accepted).toISOString().slice(0,19)!==accepted.slice(0,19)||Date.parse(accepted)>now)
-      throw new Error('The SEC returned an unverifiable filing date or accession number.');
+    const accession=accessionNumber[i];
+    if(typeof accession!=='string'||!/^\d{10}-\d{2}-\d{6}$/.test(accession)||seen.has(accession))
+      throw new Error('The SEC returned an unverifiable accession number.');
     seen.add(accession);
     const path=String(Number(issuer.cik))+'/'+accession.replaceAll('-','')+'/'+accession+'-index.htm';
-    items.push({id:accession,form:type,publishedAt:new Date(accepted).toISOString(),updatedAt:null,url:'https://www.sec.gov/Archives/edgar/data/'+path,
-      title:issuer.name+' ('+ticker+') filed Form '+type,summary:'Accepted '+accepted,publisher:'U.S. Securities and Exchange Commission'});
+    rows.push({form:type,accession,date:dates[i],url:'https://www.sec.gov/Archives/edgar/data/'+path});
   }
+  return rows;
+}
+
+/** SEC's submissions acceptance clock can differ from the index. Student lookups use only the official filed date. */
+export async function readStudentFilingDates(issuer:SecIssuer,email:string,guard:DispatchGuard){
+  const id:SecFeedId=`sec:${issuer}`;
+  const rows=await submissionRows(id,email,'filingDate',undefined,guard);
+  // Public EDGAR filings are disseminated on or after their assigned filing date.
+  const today=new Date(Date.now()).toISOString().slice(0,10);
+  const items=rows.map(({form,accession,date,url})=>{
+    if(typeof date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(date)||!Number.isFinite(Date.parse(date))||
+       new Date(date).toISOString().slice(0,10)!==date||date>today)throw new Error('The SEC returned an unverifiable filing date.');
+    return {form,accession,filedDate:date,url};
+  });
+  // Accession is only a deterministic tie-breaker for the five-row limit.
+  items.sort((a,b)=>b.filedDate.localeCompare(a.filedDate)||b.accession.localeCompare(a.accession));
+  return {sourceUrl:filingUrl(id),items:items.slice(0,5).map(({form,filedDate,url})=>({form,filedDate,url}))};
+}
+
+export async function readFilings(id:SecFeedId,email:string|undefined,fetcher?:typeof fetch,now=Date.now()):Promise<FilingsSnapshot> {
+  const ticker=tickerFor(id),issuer=issuers[ticker],feedUrl=filingUrl(id);
+  const rows=await submissionRows(id,email,'acceptanceDateTime',fetcher);
+  const items:FilingItem[]=rows.map(({form,accession,date:accepted,url})=>{
+    if(typeof accepted!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(accepted)||!Number.isFinite(Date.parse(accepted))||new Date(accepted).toISOString().slice(0,19)!==accepted.slice(0,19)||Date.parse(accepted)>now)
+      throw new Error('The SEC returned an unverifiable filing date or accession number.');
+    return {id:accession,form,publishedAt:new Date(accepted).toISOString(),updatedAt:null,url,
+      title:issuer.name+' ('+ticker+') filed Form '+form,summary:'Accepted '+accepted,publisher:'U.S. Securities and Exchange Commission'};
+  });
   items.sort((a,b)=>b.publishedAt.localeCompare(a.publishedAt)||b.id.localeCompare(a.id));
   return {feedId:id,feedUrl,feedTitle:issuer.name+' ('+ticker+') SEC filings',checkedAt:now,items:items.slice(0,50),coverage:'Latest 50 current, quarterly and annual reports including amendments from the official SEC submissions feed. An issuer may have no new material filings between checks.'};
 }

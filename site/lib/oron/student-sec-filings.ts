@@ -1,10 +1,10 @@
 import {HttpError} from './auth';
-import {readFilings,secContactReady,secIssuerPage,type SecIssuer} from './sec-filings';
+import {readStudentFilingDates,secContactReady,secIssuerPage,type SecIssuer} from './sec-filings';
 import {runtime} from './store';
 import {studentGrantCurrent,studentMutationGuard,studentSecFilingsEnabled,type StudentGrant} from './student-workspace';
 
 export type StudentSecFilingsResult=
-  |{kind:'available';issuer:SecIssuer;checkedAt:number;items:{form:string;acceptedAt:string;url:string}[];sourceUrl:string}
+  |{kind:'available';issuer:SecIssuer;checkedAt:number;items:{form:string;filedDate:string;url:string}[];sourceUrl:string}
   |{kind:'unavailable';issuer:SecIssuer;reason:'configuration'|'provider';sourceUrl:string};
 
 export async function studentSecFilings(grant:StudentGrant,input:unknown):Promise<StudentSecFilingsResult>{
@@ -25,8 +25,8 @@ export async function studentSecFilings(grant:StudentGrant,input:unknown):Promis
   let result:StudentSecFilingsResult;
   try{
     const guard={...studentMutationGuard(grant),stillEnrolled:()=>studentSecFilingsEnabled(grant.actor)};
-    const filings=await readFilings(`sec:${issuer}`,contact,undefined,Date.now(),guard);
-    result={kind:'available',issuer,checkedAt:Date.now(),sourceUrl:filings.feedUrl,items:filings.items.slice(0,5).map(item=>({form:item.form,acceptedAt:item.publishedAt,url:item.url}))};
+    const filings=await readStudentFilingDates(issuer,contact,guard);
+    result={kind:'available',issuer,checkedAt:Date.now(),...filings};
   }catch(error){
     if(error instanceof HttpError&&error.status===404)throw error;
     result={kind:'unavailable',issuer,reason:'provider',sourceUrl};

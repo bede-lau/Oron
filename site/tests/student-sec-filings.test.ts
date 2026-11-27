@@ -14,7 +14,7 @@ const accession=(issuer:SecIssuer,n:number)=>tickers[issuer]+'-26-'+String(n).pa
 const acceptance=(n:number)=>'2026-11-'+String(n).padStart(2,'0')+'T17:00:00Z';
 function filings(issuer:SecIssuer,days=[1],forms=days.map(()=>'10-Q')){
   return {cik:Number(tickers[issuer]),tickers:[issuer],name:'private fixture extra field',filings:{recent:{
-    form:forms,acceptanceDateTime:days.map(acceptance),accessionNumber:days.map(n=>accession(issuer,n)),
+    form:forms,filingDate:days.map(n=>acceptance(n).slice(0,10)),acceptanceDateTime:days.map(acceptance),accessionNumber:days.map(n=>accession(issuer,n)),
     primaryDocument:days.map(()=>'https://untrusted.example.invalid/')
   }}};
 }
@@ -60,7 +60,7 @@ test('two enrolled sessions see verified issuers and the five newest supported f
   f.respond(async url=>Response.json(String(url)===endpoint('AAPL')?filings('AAPL',days,forms):filings('MSFT',[20],['4'])));
   const response=await f.post();
   assert.equal(response.headers.get('cache-control'),'no-store');
-  const expected=[22,18,16,7,5].map(n=>({form:forms[days.indexOf(n)],acceptedAt:new Date(acceptance(n)).toISOString(),
+  const expected=[22,18,16,7,5].map(n=>({form:forms[days.indexOf(n)],filedDate:acceptance(n).slice(0,10),
     url:'https://www.sec.gov/Archives/edgar/data/320193/'+accession('AAPL',n).replaceAll('-','')+'/'+accession('AAPL',n)+'-index.htm'}));
   assert.deepEqual(await response.json(),{kind:'available',issuer:'AAPL',checkedAt:Date.now(),items:expected,sourceUrl:endpoint('AAPL')});
   assert.deepEqual(await (await f.post('student-b','MSFT')).json(),{kind:'available',issuer:'MSFT',checkedAt:Date.now(),items:[],sourceUrl:endpoint('MSFT')});
@@ -74,14 +74,14 @@ test('two enrolled sessions see verified issuers and the five newest supported f
   assert.equal(f.sqlite.prepare('SELECT count(*) AS n FROM records').get()?.n,0);
 });
 
-test('invalid issuer, malformed forms, unsafe accessions, false timestamps or unbounded bodies cannot become verified empty',async t=>{
+test('invalid issuer, malformed forms, unsafe accessions, malformed filed dates or unbounded bodies cannot become verified empty',async t=>{
   const f=setup(t);
   const data=filings('AAPL'),recent=data.filings.recent;
   const withRecent=(patch:Record<string,unknown>)=>({...data,filings:{recent:{...recent,...patch}}});
   const invalid=[
     {...data,cik:['320193']},{...data,cik:789019},{...data,tickers:['MSFT']},withRecent({form:[null]}),withRecent({form:['']}),
-    withRecent({form:['8-K','10-Q']}),withRecent({accessionNumber:['../../../bad']}),withRecent({acceptanceDateTime:['2026-02-30T12:00:00Z']}),
-    withRecent({acceptanceDateTime:['2026-11-27T13:00:00Z']}),withRecent({acceptanceDateTime:['2026-11-21T12:00:00+01:00']}),
+    withRecent({form:['8-K','10-Q']}),withRecent({accessionNumber:['../../../bad']}),withRecent({filingDate:['2026-02-30']}),withRecent({filingDate:undefined}),withRecent({filingDate:[]}),
+    withRecent({filingDate:['2026-11-28']}),withRecent({filingDate:['2026-11-21T12:00:00Z']}),
     filings('AAPL',[1,1])
   ];
   for(const make of [...invalid.map(data=>()=>Response.json(data)),()=>new Response('text'),()=>new Response('{}',{headers:{'content-type':'application/json','content-length':'2000001'}})]){
@@ -89,6 +89,27 @@ test('invalid issuer, malformed forms, unsafe accessions, false timestamps or un
     assert.deepEqual(await (await f.post()).json(),{kind:'unavailable',issuer:'AAPL',reason:'provider',sourceUrl:browse('AAPL')});
   }
   assert.equal(f.calls.length,invalid.length+2);
+});
+
+test('Apple shifted submissions clock cannot be presented as acceptance or determine a same-day sample',async t=>{
+  const f=setup(t);
+  const data=filings('AAPL',[20,19,18,17,16,15,14]),rows=data.filings.recent;
+  rows.filingDate=rows.form.map(()=>'2026-07-31');
+  rows.acceptanceDateTime=rows.form.map((_,i)=>i===0?'2026-07-31T14:01:02.000Z':'2026-07-31T23:59:59.000Z');
+  // The last row carries a later filed date and an earlier submissions clock.
+  rows.filingDate[6]='2026-08-03';rows.acceptanceDateTime[6]='2026-07-30T12:00:00Z';
+  const check=async()=>{
+    const result=await (await f.post()).json() as {items:{url:string;filedDate:string}[];checkedAt:number};
+    const expected=[14,20,19,18,17].map(n=>({form:'10-Q',filedDate:n===14?'2026-08-03':'2026-07-31',
+      url:'https://www.sec.gov/Archives/edgar/data/320193/'+accession('AAPL',n).replaceAll('-','')+'/'+accession('AAPL',n)+'-index.htm'}));
+    assert.deepEqual(result.items,expected);assert.equal(result.checkedAt,Date.now());
+  };
+  f.respond(async()=>Response.json(data));
+  await check();
+  rows.accessionNumber.reverse();rows.filingDate.reverse();
+  // The student projection does not even require the unreliable acceptance column.
+  f.respond(async()=>Response.json({...data,filings:{recent:{...rows,acceptanceDateTime:undefined}}}));
+  await check();assert.equal(f.calls.length,2);
 });
 
 test('admission is atomic with current enrollment; late release across revoke-and-restore is fenced',async t=>{
@@ -104,7 +125,7 @@ test('admission is atomic with current enrollment; late release across revoke-an
     return Response.json(filings('AAPL'));
   });
   const discarded=await f.post();
-  assert.equal(discarded.status,404);assert.doesNotMatch(await discarded.text(),/Archives|acceptedAt|fixture extra/);
+  assert.equal(discarded.status,404);assert.doesNotMatch(await discarded.text(),/Archives|filedDate|fixture extra/);
   assert.equal(f.calls.length,1);
   f.onNext('SELECT ?,?,? WHERE 1',()=>{f.cfg.STUDENT_SEC_FILINGS_PARTICIPANTS='["student-b"]';});
   assert.equal((await f.post()).status,404);assert.equal(f.calls.length,1);
