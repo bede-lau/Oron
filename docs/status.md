@@ -4,6 +4,8 @@ Updated 27 November 2026. Oron’s student roadmap has nine feature areas. Each 
 
 **Current production v254.** PR 52 passed hosted Site and scheduler checks and merged at `42efb58`. Its application tree matches the live Site. Post-release sign-in checks and unattended scheduler runs passed. Apple Watch work is deferred. Private self-reported wellbeing continues. [PR 52](https://github.com/bede-lau/Oron/pull/52)
 
+Reviewed revisions to an existing watch’s check frequency or end date passed signed web, privacy, quiet-hours and timed delivery fixtures. The exact provider receipt still settles after a pause or an interrupted status write. [changedetection.io scheduling](https://changedetection.io/docs/api_v1/)
+
 Private journal growth reflections passed signed and Chromium fixtures. Two independent fixture identities verified exact recent-entry evidence, privacy, old-editor support, export and report withdrawal. The exact local direct Tube path used real TfL and GOV.UK public responses for two lines. The published Saturday Bakerloo example arrived at 09:13 after departing Waterloo at 09:03. [Official TfL timetable](https://api.tfl.gov.uk/Line/bakerloo/Timetable/940GZZLUWLO/to/940GZZLUBST)
 
 v254 adds a reviewed one-time bill reminder inside the private student ledger. It separates the bill deadline from the reminder and the source entry date. Editing or forgetting the selected expense cancels future delivery. The only optional Telegram content is the generic message shown in review, backed by the existing signed delivery loop. Group members can mark themselves unavailable for a proposed time and change their own answer. Current unanimity still gates export. Both areas are exercised with fixture accounts and providers.
