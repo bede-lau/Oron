@@ -206,15 +206,16 @@ async function handle(request:Request){
    if(!studentEventEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar event creation is unavailable.');
    return json(result);
   }
-  if(path[0]==='student-workspace'&&(path[1]==='google-calendar'||path[1]==='gmail')){
+  if(path[0]==='student-workspace'&&(path[1]==='google-calendar'||path[1]==='gmail'||path[1]==='contacts')){
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
-   const mail=path[1]==='gmail',enabled=mail?studentGmailEnabled:studentGoogleEnabled;
-   const anchor=mail?'student-gmail':'student-google-calendar';
+   const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentContactsEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const mail=path[1]==='gmail',contacts=path[1]==='contacts';
+   const enabled=contacts?studentContactsEnabled:mail?studentGmailEnabled:studentGoogleEnabled;
+   const anchor=contacts?'student-contacts':mail?'student-gmail':'student-google-calendar';
    const access=await studentWorkspace(actor.userId);
    if(access.mode!=='student'||!enabled(actor.userId))throw new HttpError(404,'This student Google connection is unavailable.');
    const service=await import('@/lib/oron/student-google-calendar');
-   const g=mail?{...access.grant,readService:'gmail' as const}:access.grant;
+   const g={...access.grant,readService:contacts?'contacts' as const:mail?'gmail' as const:'calendar' as const};
    if(method==='GET'&&path.length===3&&path[2]==='callback'){
     try{await service.callbackStudentGoogle(g,new URL(request.url));}
     catch(cause){
@@ -231,13 +232,18 @@ async function handle(request:Request){
     const b=await jsonBody(request);
     const followup=mail&&['reviewFollowup','confirmFollowup','cancelFollowup','followupSource'].includes(b?.operation);
     if(mail&&!followup&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
-    if(followup)data=await (await import('@/lib/oron/student-gmail-followup')).gmailFollowup(g,b);
+    if(contacts){
+     const keys=b?.operation==='search'?['operation','version','name','includeEmail']:b?.operation==='start'?['operation']:['operation','version'];
+     if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','search'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your Contacts search and connection controls.');
+    }
+    if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,request.signal);
+    else if(followup)data=await (await import('@/lib/oron/student-gmail-followup')).gmailFollowup(g,b);
     else if(b?.operation==='start')data=await service.beginStudentGoogle(g);
     else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone,b.expectedDate);
     else if(b?.operation==='confirm'||b?.operation==='disconnect')data=await service.changeStudentGoogle(g,b.operation,b.version);
     else throw new HttpError(400,'Choose a Google connection action.');
    }else throw new HttpError(405,'Use the student Google controls.');
-   if(!enabled(actor.userId)||!await studentGrantCurrent(g))throw new HttpError(404,'This student Google connection is unavailable.');
+   if(!await studentGrantCurrent(g)||!enabled(actor.userId))throw new HttpError(404,'This student Google connection is unavailable.');
    return json(data);
   }
   if(path.join('/')==='student-workspace/calendar-capture'){

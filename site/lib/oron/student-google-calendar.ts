@@ -1,23 +1,24 @@
 import {HttpError} from './auth';
 import {db,keyGet,seal,unseal} from './store';
-import {studentGoogleEnabled,studentGmailEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
-import {authorizeCode,authorizeUrl,clientProject,hash,randomSecret,readPrimaryCalendar,renewTokens,studentGoogleConfiguration,type Credentials} from './student-google-provider';
+import {studentGoogleEnabled,studentGmailEnabled,studentContactsEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {authorizeCode,authorizeUrl,clientProject,hash,randomSecret,readPrimaryCalendar,renewTokens,studentGoogleConfiguration,type Credentials,type ReadService} from './student-google-provider';
 
 type Pending={state:string;nonce:string;verifier:string};
 type Phase='oauth'|'exchange'|'review'|'connected';
 type Envelope={phase:Phase;version:string;generation:string|null;config:string;until:number|null;subject?:string;refreshUntil?:number;sealed:string};
 type Snapshot={raw:string|null;entry:Envelope|null};
-type ReadGrant=StudentGrant&{readService?:'gmail'};
-const prefix=(g:ReadGrant)=>g.readService==='gmail'?'student-gmail:':'student-google-calendar:';
+type ReadGrant=StudentGrant&{readService?:ReadService};
+const readPermissions={calendar:{prefix:'student-google-calendar:',enabled:studentGoogleEnabled},gmail:{prefix:'student-gmail:',enabled:studentGmailEnabled},contacts:{prefix:'student-contacts:',enabled:studentContactsEnabled}};
+const prefix=(g:ReadGrant)=>readPermissions[g.readService??'calendar'].prefix;
 const changed=()=>new HttpError(409,'This Google connection changed. Reload the connection controls and try again.');
 const unavailable=()=>new HttpError(404,'This student Google connection is unavailable.');
 const ttl=10*60_000;
 async function ensure(g:ReadGrant){
- if(!(g.readService==='gmail'?studentGmailEnabled:studentGoogleEnabled)(g.actor)||!await studentGrantCurrent(g))throw unavailable();
+ if(!await studentGrantCurrent(g)||!readPermissions[g.readService??'calendar'].enabled(g.actor))throw unavailable();
 }
 async function configured(g:ReadGrant){
  await ensure(g);
- const config=studentGoogleConfiguration(g.readService==='gmail');
+ const config=studentGoogleConfiguration(g.readService);
  // Owner OAuth can also be configured in the Site settings. Project only the
  // public client ID, so owner access tokens and secrets never enter this flow.
  const stored=await db().prepare("SELECT json_extract(value,'$.googleClientId') AS id FROM keys WHERE key=?").bind('settings:'+g.owner).first<{id:string|null}>();
@@ -34,7 +35,7 @@ async function replace(g:ReadGrant,previous:Snapshot,next:Envelope|null){
   if(previous.raw===null)return;
   const erase=db().prepare('DELETE FROM keys WHERE key=? AND value=?'+guard.sql).bind(key,previous.raw,...guard.bindings);
   const draft=db().prepare('DELETE FROM keys WHERE key=? AND (SELECT value FROM keys WHERE key=?) IS NULL'+guard.sql).bind('student-google-event:'+g.scope,key,...guard.bindings);
-  const [r]=await db().batch(g.readService==='gmail'?[erase]:[erase,draft]);
+  const [r]=await db().batch((g.readService??'calendar')==='calendar'?[erase,draft]:[erase]);
   if(!r.meta.changes)throw changed();return;
  }
  const raw=JSON.stringify(next);
@@ -136,4 +137,4 @@ export async function withStudentReadToken<T>(g:ReadGrant,version:unknown,read:(
  return result;
 }
 export const studentGoogleDay=(g:ReadGrant,version:unknown,day:unknown,zone:unknown,expectedDate?:unknown)=>withStudentReadToken(g,version,access=>readPrimaryCalendar(access,day,zone,expectedDate));
-export const purgeStudentGoogleReviews=(now:number)=>db().prepare("DELETE FROM keys WHERE (key GLOB 'student-google-calendar:*' OR key GLOB 'student-gmail:*') AND json_extract(value,'$.until')<=?").bind(now).run();
+export const purgeStudentGoogleReviews=(now:number)=>db().prepare("DELETE FROM keys WHERE (key GLOB 'student-google-calendar:*' OR key GLOB 'student-gmail:*' OR key GLOB 'student-contacts:*') AND json_extract(value,'$.until')<=?").bind(now).run();
