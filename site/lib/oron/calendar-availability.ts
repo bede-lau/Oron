@@ -67,7 +67,7 @@ export function completePendingRequest(pending:PendingAvailability,answer:string
 /** One exact free interval offered to the owner, in UTC milliseconds. */
 export type OfferedSlot={start:number;end:number};
 export type AvailabilityIntent={kind:AvailabilityKind;durationMinutes:number;dayStart:string;dayEnd:string;scope:AvailabilityScope;calendars:string[];fixedStart?:string|null;timeZone?:string;checkedAt?:number;offered?:OfferedSlot[]};
-export type BusyInterval={start:number;end:number;calendarId:string;allDay:boolean};
+export type BusyInterval={start:number;end:number;calendarId:string;allDay:boolean;title?:string};
 export type AvailabilityRead=
   |{status:'complete';busy:BusyInterval[];calendars:string[];events:number}
   |{status:'unavailable';reason:string;calendars:string[]};
@@ -295,7 +295,7 @@ async function boundedJson(response:Response):Promise<Record<string,unknown>>{
 }
 const isSelfDeclined=(attendees:unknown)=>Array.isArray(attendees)&&attendees.some(item=>isRecord(item)&&item.self===true&&item.responseStatus==='declined');
 
-type ReadOptions={fetcher?:typeof fetch;token?:()=>Promise<string>;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void;now?:number};
+type ReadOptions={fetcher?:typeof fetch;token?:()=>Promise<string>;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void;now?:number;includeTitles?:boolean};
 /** Complete busy intervals for the window, or an honest `unavailable`. Never partial. */
 export async function readCalendarBusy(owner:string,calendarIds:string[],timeMin:number,timeMax:number,timeZone:string,options:ReadOptions={}):Promise<AvailabilityRead>{
   const calendars=[...new Set(calendarIds.filter(id=>typeof id==='string'&&id.length>0&&id.length<=200&&!/[\r\n\0]/.test(id)))];
@@ -316,7 +316,7 @@ export async function readCalendarBusy(owner:string,calendarIds:string[],timeMin
     for(let page=0;;page++){
       if(page>=MAX_PAGES)return {status:'unavailable',reason:`the ${calendarId==='primary'?'primary':'connected'} calendar has more events than one check can read`,calendars};
       const url=new URL('https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(calendarId)+'/events');
-      url.search=new URLSearchParams({timeMin:new Date(timeMin).toISOString(),timeMax:new Date(timeMax).toISOString(),singleEvents:'true',orderBy:'startTime',maxResults:'250',timeZone,fields:'nextPageToken,items(id,status,transparency,eventType,start,end,attendees(self,responseStatus))',...(pageToken?{pageToken}:{})}).toString();
+      url.search=new URLSearchParams({timeMin:new Date(timeMin).toISOString(),timeMax:new Date(timeMax).toISOString(),singleEvents:'true',orderBy:'startTime',maxResults:'250',timeZone,fields:`nextPageToken,items(id,status,transparency,eventType,start,end,attendees(self,responseStatus)${options.includeTitles?',summary':''})`,...(pageToken?{pageToken}:{})}).toString();
       let response:Response;
       try{response=await fetcher(url,{headers:{Authorization:'Bearer '+token},redirect:'manual',signal:deadline});}
       catch{return {status:'unavailable',reason:'Google Calendar did not respond in time',calendars};}
@@ -330,15 +330,16 @@ export async function readCalendarBusy(owner:string,calendarIds:string[],timeMin
         if(!isRecord(item))return {status:'unavailable',reason:'the calendar returned an invalid event',calendars};
         events++;
         if(item.status==='cancelled'||item.transparency==='transparent'||item.eventType==='workingLocation'||item.eventType==='birthday'||isSelfDeclined(item.attendees))continue;
+        const title=options.includeTitles&&typeof item.summary==='string'?item.summary.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,160):'';
         const start=isRecord(item.start)?item.start:{},end=isRecord(item.end)?item.end:{};
         if(typeof start.date==='string'&&typeof end.date==='string'){
           if(!validDate(start.date)||!validDate(end.date))return {status:'unavailable',reason:'an all-day event had an unreadable date',calendars};
-          busy.push({start:zonedTimeToUtc(start.date,'00:00',timeZone),end:zonedTimeToUtc(end.date,'00:00',timeZone),calendarId,allDay:true});
+          busy.push({start:zonedTimeToUtc(start.date,'00:00',timeZone),end:zonedTimeToUtc(end.date,'00:00',timeZone),calendarId,allDay:true,...(title?{title}:{})});
           continue;
         }
         const startMs=typeof start.dateTime==='string'?Date.parse(start.dateTime):NaN,endMs=typeof end.dateTime==='string'?Date.parse(end.dateTime):NaN;
         if(!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<startMs)return {status:'unavailable',reason:'an event had an unreadable time',calendars};
-        busy.push({start:startMs,end:endMs,calendarId,allDay:false});
+        busy.push({start:startMs,end:endMs,calendarId,allDay:false,...(title?{title}:{})});
       }
       if(result.nextPageToken===undefined||result.nextPageToken===null||result.nextPageToken==='')break;
       if(typeof result.nextPageToken!=='string'||result.nextPageToken.length>2000)return {status:'unavailable',reason:'the calendar returned an invalid continuation',calendars};
