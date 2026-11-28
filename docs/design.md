@@ -2,6 +2,18 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Selected Inbox message summary lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Display | The specific message is read with its own consent. A configured summary feature can return a sealed proof of the exact text and header. This stage makes zero model calls. |
+| Request | The student gives distinct consent to send that message text for a summary. Recheck both grants, selection and full message against the proof. Reject changed or expired evidence before sending. |
+| Generate | Send only plain text to the configured Responses model. Treat it as untrusted email content. Limit time, size and cost. Disable response storage and request no tools. |
+| Return or refuse | Revalidate the exact text and authorization. Return an ephemeral summary and source-check time only on success. Discard a result if the message or grant changed. |
+| Close or revoke | Abort a pending browser request and clear visible source and summary. Keep no durable message or summary record. |
+
+The existing read path owns all Gmail transport. Verify direct model mock and signed UI with independent student accounts, a changed body before and during generation, model errors and revocation. Production verification must cover both Google content consent and the configured model transport.
+
 ## Selected Inbox message content lifecycle
 
 | Stage | Behavior and verification |

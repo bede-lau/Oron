@@ -72,7 +72,7 @@ export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:
   </>}
   {message&&<><div aria-label="Selected message" className="grid gap-1"><p><strong>Subject:</strong> <bdi>{message.header.subject}</bdi></p><p><strong>From:</strong> <bdi>{message.header.from}</bdi></p><p><strong>Received:</strong> <time dateTime={message.header.received}>{new Date(message.header.received).toLocaleString()}</time></p></div>
    <div aria-label="Message body" className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{message.body}</div>
-   <p role="status">{summary?'Shown temporarily. This message was not saved.':'Shown temporarily. This message has not been sent to a model.'}</p>
+   <p role="status">Oron shows this message here temporarily.</p>
    {message.summaryProof&&<>
     <p>To summarize, Oron sends only this selected message’s plain text to OpenAI. The summary is shown temporarily and is not saved.</p>
     {busy&&<p role="status" aria-live="polite">Summarizing this selected message…</p>}
