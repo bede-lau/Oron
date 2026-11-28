@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Assisted student inbox replies
+
+The private Inbox editor binds a suggestion to an exact current header and connection. The suggestion handler owns consent, request limits and source checks. It sends only student-supplied text to the configured OpenAI model and returns plain text to the editor. The existing Inbox adapter owns metadata reads. The existing draft lifecycle owns all confirmation and encrypted storage.
+
 ## Calendar-aware private day brief
 
 The signed student day API composes the existing workspace brief with a deliberate read of the primary Google Calendar. The brief composer owns the selected date and source outcome. The Google adapter owns authorized reads, bounded provider responses and the check time. The browser merges verified events into the timeline and identifies their source. The local day endpoint and the Telegram scheduler use their existing routes.

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHmac} from 'node:crypto';
 import {readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -24,9 +25,10 @@ const certsUrl='https://www.googleapis.com/oauth2/v3/certs';
 const userInfo='https://openidconnect.googleapis.com/v1/userinfo';
 const collection='/calendar/v3/calendars/primary/events';
 const inbox='/gmail/v1/users/me/messages';
+const draftRelay='https://draft-runtime-fixture.invalid',relaySecret='synthetic-assist-relay-signing-secret-000';
 const fixtureName='Ali Fixture';
 
-async function setup(t,{study=false}={}){
+async function setup(t,{study=false,assist=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -42,6 +44,10 @@ async function setup(t,{study=false}={}){
   STUDENT_GOOGLE_EVENT_PARTICIPANTS:roster,STUDENT_GMAIL_PARTICIPANTS:roster,STUDENT_CONTACTS_PARTICIPANTS:roster,
   OWNER_GOOGLE_PROJECT_NUMBER:'991133'};
  if(study)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
+ if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
+ if(assist==='runtime')Object.assign(bindings,{ORON_AGENT_RUNTIME_URL:draftRelay,ORON_AGENT_RUNTIME_SECRET:relaySecret});
+ else if(assist)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
+ const modelRequests=[];
  for(const lane of Object.values(lanes))Object.assign(bindings,{
   [lane.env+'PROJECT_NUMBER']:lane.project,[lane.env+'CLIENT_ID']:client(lane),[lane.env+'CLIENT_SECRET']:secret(lane),
  });
@@ -50,6 +56,28 @@ async function setup(t,{study=false}={}){
   async outboundService(request){
    const url=new URL(request.url),auth=request.headers.get('authorization');
    const identity=tokens.get(auth);
+   if(assist&&(url.href==='https://api.openai.com/v1/responses'||url.href===draftRelay+'/v1/openai')){
+    assert.equal(request.method,'POST');
+    const raw=await request.text();
+    let input;
+    if(assist==='runtime'){
+     assert.equal(url.href,draftRelay+'/v1/openai');
+     assert.equal(auth,null);
+     const timestamp=request.headers.get('x-oron-timestamp'),nonce=request.headers.get('x-oron-nonce');
+     const signed=createHmac('sha256',relaySecret).update([timestamp,nonce,'POST','/v1/openai',raw].join('.')).digest('hex');
+     assert.equal(request.headers.get('x-oron-signature'),signed);
+     const envelope=JSON.parse(raw);
+     assert.equal(envelope.path,'/v1/responses');
+     assert.equal(envelope.method,'POST');
+     input=JSON.parse(envelope.body);
+    }else{
+     assert.equal(auth,'Bearer synthetic-openai-draft-credential');
+     input=JSON.parse(raw);
+    }
+    modelRequests.push(input);
+    if(blocked.has('draft-model'))return redirect({error:'fixture redirected model'});
+    return Response.json({id:'resp-fixture-draft',status:blocked.has('draft-incomplete')?'incomplete':'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Thanks for the invite. Wednesday works for me.'}]}]});
+   }
    if(url.href===certsUrl){
     calls.push('certs');
     assert.equal(auth,null);
@@ -179,8 +207,68 @@ async function setup(t,{study=false}={}){
   t.after(response.resolve);
   return {started:started.promise,release:response.resolve};
  }
- return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead};
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead,modelRequests};
 }
+
+test('compiled assisted Inbox drafting uses only consented text and saves only a reviewed edit',{timeout:45_000},async t=>{
+ const f=await setup(t,{assist:true}),path=lanes.gmail.path;
+ const aVersion=await f.connect(a,lanes.gmail),bVersion=await f.connect(b,lanes.gmail);
+ const read=(actor,version)=>f.request(actor,path,{operation:'read',version,mode:'recent'});
+ const selection=(await read(a,aVersion)).headers[0].draftSelection;
+ const other=(await read(b,bVersion)).headers[0].draftSelection;
+ const open=(actor,version,pick)=>f.request(actor,path,{operation:'openReplyDraft',version,selection:pick});
+ const request={operation:'suggestReplyDraft',version:aVersion,selection,instructions:'Confirm Wednesday and thank them.',context:'The invitation offers Wednesday or Thursday.',consent:'generate'};
+ const opened=await open(a,aVersion,selection);
+ assert.equal(opened.body,null);
+ const {consent:unused,...withoutConsent}=request;
+ assert.equal(unused,'generate');
+ await f.request(a,path,withoutConsent,400);
+ await f.request(b,path,{...request,version:bVersion},409);
+ assert.equal(f.modelRequests.length,0);
+ const response=await f.request(a,path,request);
+ assert.deepEqual(response,{body:'Thanks for the invite. Wednesday works for me.'});
+ assert.equal(opened.suggestionEnabled,true);
+ assert.equal(f.modelRequests.length,1);
+ const [sent]=f.modelRequests;
+ assert.equal(sent.model,'gpt-6.1-terra');
+ assert.equal(sent.store,false);
+ assert.ok(!sent.tools?.length);
+ const forwarded=JSON.stringify(sent);
+ assert.match(forwarded,/Confirm Wednesday and thank them/);
+ assert.match(forwarded,/The invitation offers Wednesday or Thursday/);
+ assert.doesNotMatch(forwarded,/Header student-a|example@example.invalid|fixture-header|fixture mail body excluded/);
+ assert.equal((await open(a,aVersion,selection)).body,null);
+ assert.equal((await open(b,bVersion,other)).body,null);
+ const beforeSave=await f.db.prepare("SELECT COUNT(*) AS total FROM records WHERE kind='student-gmail-reply-draft'").first();
+ assert.equal(beforeSave.total,0);
+
+ const body='Thank you. Wednesday afternoon works for me.';
+ const edited=await f.request(a,path,{operation:'reviewReplyDraft',version:aVersion,selection,body});
+ assert.deepEqual(await f.request(a,path,{operation:'confirmReplyDraft',version:aVersion,token:edited.token,confirmed:true}),{saved:true,body});
+ assert.equal((await open(a,aVersion,selection)).body,body);
+ assert.equal((await open(b,bVersion,other)).body,null);
+
+ f.blocked.add('draft-model');
+ await f.request(a,path,request,502);
+ f.blocked.delete('draft-model');
+ f.blocked.add('draft-incomplete');
+ await f.request(a,path,request,502);
+ assert.equal((await open(a,aVersion,selection)).body,body);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled assisted Inbox drafting can use the signed model runtime without a local key',{timeout:30_000},async t=>{
+ const f=await setup(t,{assist:'runtime'}),path=lanes.gmail.path;
+ const version=await f.connect(a,lanes.gmail);
+ const selection=(await f.request(a,path,{operation:'read',version,mode:'recent'})).headers[0].draftSelection;
+ assert.equal((await f.request(a,path,{operation:'openReplyDraft',version,selection})).suggestionEnabled,true);
+ const suggestion=await f.request(a,path,{operation:'suggestReplyDraft',version,selection,consent:'generate',instructions:'Confirm Wednesday without adding facts.'});
+ assert.match(suggestion.body,/Wednesday/);
+ assert.equal(f.modelRequests.length,1);
+ assert.equal(f.modelRequests[0].store,false);
+ assert.match(JSON.stringify(f.modelRequests[0].input),/Confirm Wednesday without adding facts/);
+ assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled explicit private brief includes current Calendar evidence and survives provider failure',{timeout:45_000},async t=>{
  const f=await setup(t,{study:true}),path=base+'/day',calendarPath=lanes.calendar.path;

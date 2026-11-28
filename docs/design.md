@@ -2,6 +2,18 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Assisted Inbox draft lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Request | The student enters instructions and can paste an excerpt. Explicit consent releases only this text to the configured model. The signed route requires a current purpose-bound Inbox selection. |
+| Generate | One call to the configured OpenAI Responses model has bounded inputs, output, time and cost. The provider request disables response storage and includes no Gmail metadata or tools. |
+| Suggest | A checked, plain-text reply appears alongside the student's current editor. A changed source or grant, cancellation and malformed outputs clear or suppress the result. |
+| Use or cancel | Accepting the suggestion puts it into the editable draft. Cancelling leaves the student's text intact. Neither action saves it. |
+| Review and save | The existing draft route handles exact review, correction, cancellation and encrypted storage. |
+
+The Inbox UI and API compose the new suggestion path. The Gmail adapter and exact save path keep their existing contracts. Signed route, Workerd and Chromium checks cover consent, independent students, a changed grant, output failure and retention of the previously saved draft.
+
 ## Calendar-aware day lifecycle
 
 | Stage | Behavior and verification |
