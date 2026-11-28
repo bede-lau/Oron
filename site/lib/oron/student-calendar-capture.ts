@@ -8,8 +8,10 @@ import {db,keyGet,seal,unseal,type Data} from './store';
 import {studentCaptureEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
 
 export type CaptureFields={title:string;start:string;end:string;timeZone:string;location:string;allDay:boolean};
-export type CapturePreview={fields:CaptureFields|null;question:string|null;source:{name:string;fingerprint:string};expires:number;token:string;canCorrect:boolean};
-type Ticket=Omit<CapturePreview,'token'|'canCorrect'>&{revision:string;eventId:string;stamp:number;readable:boolean};
+type CaptureSource={name:string;fingerprint:string;sheet?:string;row?:number};
+export type WorkbookInspection={kind:'workbook';source:CaptureSource;expires:number;token:string;rows:{sheet:string;row:number;title:string;start:string;end:string;token:string}[]};
+export type CapturePreview={draft?:Partial<CaptureFields>;fields:CaptureFields|null;question:string|null;source:CaptureSource;expires:number;token:string;canCorrect:boolean};
+type Ticket=Omit<CapturePreview,'token'|'canCorrect'>&{kind?:'inspection'|'row';selectionRevision?:string;revision:string;eventId:string;stamp:number;readable:boolean};
 const types=new Map([['image/jpeg','jpg'],['image/png','png'],['application/pdf','pdf'],['text/plain','txt'],['text/csv','csv']]);
 const currentKey=(g:StudentGrant)=>'student-calendar-capture-review:'+g.scope;
 const aad=(g:StudentGrant)=>JSON.stringify(['student-calendar-file',g.scope,g.generation]);
@@ -41,25 +43,31 @@ function fieldsOf(input:Data):CaptureFields{
  }catch{throw new HttpError(400,'Check the title, time zone and event dates. The end must follow the start within 31 days. All-day end dates are exclusive.');}
 }
 async function preview(g:StudentGrant,ticket:Ticket):Promise<CapturePreview>{
- const {fields,question,source,expires}=ticket;return {fields,question,source,expires,canCorrect:ticket.readable,token:await seal(JSON.stringify(ticket),aad(g))};
+ const {fields,question,source,expires,draft}=ticket;return {fields,question,source,expires,...(draft?{draft}:{}),canCorrect:ticket.readable,token:await seal(JSON.stringify(ticket),aad(g))};
 }
 async function current(g:StudentGrant,token:unknown){
  await permitted(g);
  let t:Ticket;
  try{if(typeof token!=='string'||token.length>15_000)throw stale();t=JSON.parse(await unseal(token,aad(g)));}catch{throw stale();}
- if(t.expires<=Date.now()||await keyGet(currentKey(g))!==t.revision)throw stale();
+ const active=await keyGet(currentKey(g));
+ if(t.expires<=Date.now()||active!==t.revision&&!(t.kind==='row'&&t.selectionRevision===active))throw stale();
  return t;
 }
 export async function extractStudentCalendar(g:StudentGrant,form:FormData){
  await permitted(g);
  const upload=form.get('file');
- if(form.get('consent')!=='extract' || !(upload instanceof File) || form.getAll('file').length!==1)throw new HttpError(400,'Choose one file and confirm extraction.');
+ if(!(upload instanceof File)||form.getAll('file').length!==1||form.getAll('consent').length!==1)throw new HttpError(400,'Choose one file and confirm extraction.');
  const mime=chatAttachmentMimeType(upload.name,upload.type);
- if(!mime||!types.has(mime))throw new HttpError(415,'Choose a PDF, PNG, JPEG, plain-text or CSV file.');
+ const xlsx=mime==='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+ if(form.get('consent')!==(xlsx?'inspect-workbook':'extract'))throw new HttpError(400,'Confirm the selected file and how it will be read.');
+ if(!mime||(!xlsx&&!types.has(mime)))throw new HttpError(415,'Choose a PDF, PNG, JPEG, plain-text, CSV or .xlsx file.');
+ if(xlsx&&!/\.xlsx$/i.test(upload.name))throw new HttpError(400,'Choose one .xlsx workbook.');
+ if(xlsx&&upload.size>1024*1024)throw new HttpError(413,'Choose one .xlsx workbook of up to 1 MiB.');
+ const previous=await keyGet(currentKey(g));
  const bytes=new Uint8Array(await upload.arrayBuffer());
  try{validateChatAttachments([upload]);validateChatAttachmentBytes(mime,bytes);}catch(e){throw new HttpError(400,e instanceof Error?e.message:'Invalid attachment.');}
+ if(mime.startsWith('text/')&&bytes[0]===0x50&&bytes[1]===0x4b&&[3,5,7].includes(bytes[2])&&bytes[3]===bytes[2]+1)throw new HttpError(415,'Select the original .xlsx file to inspect its rows.');
  if(mime.startsWith('text/')&&Array.from(new TextDecoder().decode(bytes)).length>24_000)throw new HttpError(413,'Use text or CSV with at most 24,000 characters.');
- const bytesHash=await crypto.subtle.digest('SHA-256',bytes),fingerprint=Array.from(new Uint8Array(bytesHash),v=>v.toString(16).padStart(2,'0')).join('');
  const now=Date.now(),expires=now+15*60_000,revision=crypto.randomUUID();
  const quota='student-calendar-limit:'+g.scope,slot=Math.floor(now/900_000),guard=studentMutationGuard(g);
  const claim=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql}
@@ -67,8 +75,24 @@ export async function extractStudentCalendar(g:StudentGrant,form:FormData){
    WHERE json_extract(value,'$.slot')<>? OR json_extract(value,'$.count')<8`)
   .bind(quota,JSON.stringify({slot,count:1}),now,...guard.bindings,slot,slot).run();
  if(!claim.meta.changes)throw new HttpError(429,'Extraction is unavailable or the eight-per-quarter-hour limit was reached.');
- await marker(g,await keyGet(currentKey(g)),revision);
+ await marker(g,previous,revision);
+ const bytesHash=await crypto.subtle.digest('SHA-256',bytes),fingerprint=Array.from(new Uint8Array(bytesHash),v=>v.toString(16).padStart(2,'0')).join('');
  await permitted(g);
+ if(xlsx){
+  const {workbookRows,eventRowFields}=await import('./calendar-workbook-rows');
+  const rows=await workbookRows(bytes),source={name:upload.name,fingerprint};
+  const base:Ticket={kind:'inspection',revision,eventId:crypto.randomUUID(),stamp:now,expires,source,fields:null,question:null,readable:false};
+  const result:WorkbookInspection={kind:'workbook',source,expires,token:await seal(JSON.stringify(base),aad(g)),rows:[]};
+  for(const row of rows){
+   const parsed=eventRowFields(row);let fields:CaptureFields|null=null;
+   if(parsed.fields){try{fields=fieldsOf(parsed.fields);}catch{/* The student must clarify an invalid interval. */}}
+   const ticket:Ticket={...base,kind:'row',selectionRevision:crypto.randomUUID(),eventId:crypto.randomUUID(),source:{...source,sheet:row.sheet,row:row.row},readable:true,
+    fields,question:fields?null:'Check the event dates, end time and time zone against this row. Use explicit offsets for ambiguous local times.',...(fields?{}:{draft:parsed.draft})};
+   result.rows.push({sheet:row.sheet,row:row.row,title:row.title,start:row.start,end:row.end,token:await seal(JSON.stringify(ticket),aad(g))});
+  }
+  await permitted(g);if(Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();
+  return result;
+ }
  const file={id:crypto.randomUUID(),name:'selected.'+types.get(mime),mimeType:mime,size:bytes.length,bytes,url:''};
  const {review}=await extractAttachmentEvent('Extract one event from this selected attachment for a calendar file.',[],[file],expires);
  await permitted(g);
@@ -85,12 +109,22 @@ export async function extractStudentCalendar(g:StudentGrant,form:FormData){
 export async function changeStudentCalendar(g:StudentGrant,input:Data){
  if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a calendar review action.');
  const t=await current(g,input.token);
+ if(t.kind==='row'){
+  if(input.operation!=='selectRow'||!t.selectionRevision||Object.keys(input).some(k=>k!=='operation'&&k!=='token'))throw stale();
+  if(await keyGet(currentKey(g))!==t.selectionRevision){
+   try{await marker(g,t.revision,t.selectionRevision);}catch(e){if(await keyGet(currentKey(g))!==t.selectionRevision)throw e;}
+  }
+  const selected:Ticket={...t,revision:t.selectionRevision,kind:undefined,selectionRevision:undefined};
+  const result=await preview(g,selected);await permitted(g);
+  if(Date.now()>=t.expires||await keyGet(currentKey(g))!==selected.revision)throw stale();
+  return result;
+ }
  if(input.operation==='discard'){await marker(g,t.revision,crypto.randomUUID());return {discarded:true};}
  if(!t.readable)throw new HttpError(409,'Select an attachment with readable event evidence before reviewing details.');
  if(input.operation==='correct'){
   const fields=fieldsOf(input.fields);
   const revision=crypto.randomUUID();
-  await marker(g,t.revision,revision);return preview(g,{...t,revision,fields,question:null});
+  await marker(g,t.revision,revision);return preview(g,{...t,revision,fields,question:null,draft:undefined});
  }
  if(input.operation!=='export'||input.approved!==true||!t.fields||t.question)throw new HttpError(409,'Review the exact event and approve the calendar file.');
  const fields=t.fields,dates=fields.allDay?['DTSTART;VALUE=DATE:'+fields.start.replaceAll('-',''),'DTEND;VALUE=DATE:'+fields.end.replaceAll('-','')]:

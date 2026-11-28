@@ -20,6 +20,8 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@zip.js/zip.js": "2.25.0",
+    "saxes": "6.0.0",
     "@base-ui/react": "^1.8.0",
     "@copilotkit/react-core": "1.79.0",
     "@daypicker/react": "^10.0.2",

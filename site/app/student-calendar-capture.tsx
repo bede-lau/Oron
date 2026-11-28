@@ -1,11 +1,12 @@
 "use client";
 
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
-import type {CaptureFields,CapturePreview} from '@/lib/oron/student-calendar-capture';
+import type {CaptureFields,CapturePreview,WorkbookInspection} from '@/lib/oron/student-calendar-capture';
 
 const endpoint='/api/student-workspace/calendar-capture';
+const workbookMime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const empty:CaptureFields={title:'',start:'',end:'',timeZone:'',location:'',allDay:false};
 function shown(value:string,fields:CaptureFields){
  return fields.allDay?value:new Intl.DateTimeFormat(undefined,{dateStyle:'long',timeStyle:'long',timeZone:fields.timeZone}).format(new Date(value));
@@ -21,48 +22,105 @@ async function send(body:object|FormData){
 }
 export default function StudentCalendarCapture(){
  const [file,setFile]=useState<File|null>(null),[review,setReview]=useState<CapturePreview|null>(null),[draft,setDraft]=useState<CaptureFields>(empty);
+ const [inspection,setInspection]=useState<WorkbookInspection|null>(null),[selection,setSelection]=useState('');
+ const [sourceTimes,setSourceTimes]=useState<{start:string;end:string}|null>(null);
+ const generation=useRef(0),locked=useRef(false),mounted=useRef(false),fileInput=useRef<HTMLInputElement>(null);
+ const rowInput=useRef<HTMLSelectElement>(null),eventHeading=useRef<HTMLHeadingElement>(null);
+ const focusAfter=useRef<{origin:Element|null;stage:'rows'|'event'}|null>(null);
+ const workbook=file&&(/\.xlsx$/i.test(file.name)||file.type===workbookMime);
+ const expires=review?.expires??inspection?.expires;
  const [editing,setEditing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
+ const stillCurrent=(current:number)=>mounted.current&&current===generation.current;
  useEffect(()=>{
-  if(!review)return;
-  const timer=setTimeout(()=>{setReview(null);setFile(null);setDraft(empty);setEditing(false);setNotice('Review expired. Select an attachment to start again.');},Math.max(0,review.expires-Date.now()));
+  const target=focusAfter.current;focusAfter.current=null;
+  if(target&&(document.activeElement===document.body||document.activeElement===target.origin)){
+   (target.stage==='rows'?rowInput.current:eventHeading.current)?.focus();
+  }
+ },[inspection,review]);
+ useEffect(()=>{
+  if(!expires)return;
+  const timer=setTimeout(()=>{chooseFile(null);setReview(null);setDraft(empty);setEditing(false);setNotice('Review expired. Select an attachment to start again.');},Math.max(0,expires-Date.now()));
   return ()=>clearTimeout(timer);
- },[review]);
+ },[expires]);
  async function run(work:()=>Promise<void>){
-  if(busy)return;
-  setBusy(true);setError('');setNotice('');
-  try{await work();}catch(e){setError(e instanceof Error?e.message:'Unable to complete the review.');}finally{setBusy(false);}
+  if(locked.current)return;
+  const current=generation.current;locked.current=true;setBusy(true);setError('');setNotice('');
+  try{await work();}catch(e){if(stillCurrent(current))setError(e instanceof Error?e.message:'Unable to complete the review.');}
+  finally{if(stillCurrent(current)){locked.current=false;setBusy(false);}}
+ }
+ function chooseFile(next:File|null){
+  if(!next&&fileInput.current)fileInput.current.value='';
+  focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setSelection('');setInspection(null);setSourceTimes(null);setError('');setNotice('');
  }
  function display(next:CapturePreview){
-  setReview(next);setDraft(next.fields??empty);setEditing(!next.fields&&next.canCorrect);
+  setReview(next);setDraft(next.fields??{...empty,...next.draft});setEditing(!next.fields&&next.canCorrect);
  }
  async function extract(){
   if(!file)return;
-  const body=new FormData();body.append('file',file);body.append('consent','extract');
-  display(await (await send(body)).json());
+  const origin=document.activeElement,current=generation.current,body=new FormData();body.append('file',file);body.append('consent',workbook?'inspect-workbook':'extract');
+  const result=await (await send(body)).json();
+  if(!stillCurrent(current))return;
+  if(workbook){focusAfter.current={origin,stage:'rows'};setInspection(result as WorkbookInspection);setSelection('');}
+  else display(result as CapturePreview);
+ }
+ async function selectRow(){
+  const item=selection===''?undefined:inspection?.rows[Number(selection)];
+  if(!item)return;
+  const origin=document.activeElement,current=generation.current;
+  let next:CapturePreview;
+  try{next=await (await send({operation:'selectRow',token:item.token})).json() as CapturePreview;}
+  catch(e){
+   if(stillCurrent(current)&&e instanceof CaptureRequestError&&[404,409].includes(e.status)){setInspection(null);setSelection('');}
+   if(!(e instanceof CaptureRequestError))throw new Error('Selection could not be confirmed. Review the same row again.');
+   throw e;
+  }
+  if(!stillCurrent(current))return;
+  focusAfter.current={origin,stage:'event'};setSourceTimes({start:item.start,end:item.end});setInspection(null);setSelection('');setFile(null);display(next);
+ }
+ async function correct(){
+  if(!review)return;
+  const current=generation.current,next=await (await send({operation:'correct',token:review.token,fields:draft})).json() as CapturePreview;
+  if(stillCurrent(current))display(next);
  }
  async function download(){
   if(!review)return;
-  const res=await send({operation:'export',token:review.token,approved:true});
+  const current=generation.current,res=await send({operation:'export',token:review.token,approved:true});
   if(!res.headers.get('Content-Type')?.startsWith('text/calendar'))throw new Error('The prepared calendar file is unavailable.');
-  const blob=URL.createObjectURL(await res.blob()),a=document.createElement('a');a.href=blob;a.download='oron-event.ics';a.click();
+  const bytes=await res.blob();if(!stillCurrent(current)||Date.now()>=review.expires)return;
+  const blob=URL.createObjectURL(bytes),a=document.createElement('a');a.href=blob;a.download='oron-event.ics';a.click();
   setTimeout(()=>URL.revokeObjectURL(blob),30_000);setNotice('Calendar file prepared. Open it in your calendar app to finish importing.');
  }
  async function discard(){
-  try{if(review)await send({operation:'discard',token:review.token});}
+  const current=generation.current,token=review?.token??inspection?.token;
+  try{if(token)await send({operation:'discard',token});}
   catch(e){if(!(e instanceof CaptureRequestError)||![404,409].includes(e.status))throw e;}
-  setReview(null);setFile(null);setDraft(empty);setEditing(false);
+  if(stillCurrent(current)){chooseFile(null);setReview(null);setDraft(empty);setEditing(false);}
  }
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="capture-heading">
   <h2 id="capture-heading" className="text-lg font-semibold">Make a calendar file</h2>
-  {!review?<><p>Choose one notice or invitation. Oron receives the file and its name. If you select Extract, OpenAI receives its contents under a generic filename to find one event. Corrections stay within Oron.</p>
-   <label>Event attachment<input type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf" onChange={e=>setFile(e.target.files?.[0]??null)}/></label>
-   <p>PDF, PNG, JPEG, text or CSV. Up to 4 MB, with a 24,000-character limit for text and CSV. Oron does not save the file or event details to its database or file storage. Your browser holds the review for up to 15 minutes. Oron records a random review ID and usage counter.</p>
-   <Button type="button" disabled={!file||busy} onClick={()=>void run(extract)}>Extract event for review</Button>
+  {!review?<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
+   {workbook?<><p>Inspecting sends this workbook and its filename to Oron. Oron reads visible event rows on its server to prepare your selection. OpenAI receives none of the workbook.</p>
+    <p>Use Title, Start and End headers in row 1, with optional TimeZone and Location. Use visible, unmerged cells. In Excel, format Start and End as Text before entering ISO values such as 2027-06-18 or 2027-06-18T14:00. Timed events need a UTC offset or a time zone such as Europe/London. For all-day events, End is the first day after the event.</p>
+    {!inspection?<Button type="button" disabled={busy} onClick={()=>void run(extract)}>Inspect workbook</Button>:<section aria-label="Workbook rows" className="space-y-2">
+     <h3>Select one event row</h3><p>{inspection.source.name} · fingerprint {inspection.source.fingerprint.slice(0,12)}</p>
+     {inspection.rows.length?<label>Worksheet and row<select ref={rowInput} value={selection} disabled={busy} onChange={e=>setSelection(e.target.value)}>
+      <option value="">Choose a row</option>{inspection.rows.map((r,index)=><option key={r.token} value={String(index)}>{r.sheet} · Row {r.row} · {r.title} · {r.start||'Start missing'} – {r.end||'End missing'}</option>)}
+     </select></label>:<p role="status">No visible event rows could be selected. Check the headers and the Text format for Start and End. You can also save the intended row as CSV and choose the separate OpenAI extraction option.</p>}
+     <Button type="button" disabled={busy||selection===''} onClick={()=>void run(selectRow)}>Review selected row</Button>
+     <Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>Discard workbook review</Button>
+    </section>}
+    <p>Up to 1 MiB, 8 sheets, 200 rows per sheet and 32 event rows. Oron processes the workbook in memory and keeps a random review ID and usage counter. Your browser holds the review for up to 15 minutes.</p>
+   </>:<><p>Choose one notice or invitation. For PDF, PNG, JPEG, text or CSV, selecting Extract sends its contents to OpenAI under a generic filename to find one event. Oron receives the original filename. Corrections stay within Oron. For an Excel workbook, select an .xlsx file to inspect its event rows within Oron.</p>
+    <p>PDF, PNG, JPEG, text or CSV. Up to 4 MB, with a 24,000-character limit for text and CSV. Oron does not save the file or event details to its database or file storage. Your browser holds the review for up to 15 minutes. Oron records a random review ID and usage counter.</p>
+    <Button type="button" disabled={!file||busy} onClick={()=>void run(extract)}>Extract event for review</Button>
+   </>}
   </>:<section aria-label="Review event file" className="space-y-3">
-   <h3>Review the event</h3><p>Source {review.source.name} · fingerprint {review.source.fingerprint.slice(0,12)}</p>
+   <h3 ref={eventHeading} tabIndex={-1}>Review the event</h3><p>Source {review.source.name} · fingerprint {review.source.fingerprint.slice(0,12)}{review.source.sheet&&<> · {review.source.sheet} · Row {review.source.row}</>}</p>
+   {sourceTimes&&<p>Source start {sourceTimes.start||'missing'} · Source end {sourceTimes.end||'missing'}</p>}
    <p>Review expires at {new Date(review.expires).toLocaleTimeString()}. Import the file yourself after downloading.</p>
    {review.question&&<p>{review.question}</p>}
-   {editing?<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void run(async()=>display(await (await send({operation:'correct',token:review.token,fields:draft})).json()));}}>
+   {editing?<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void run(correct);}}>
     <label>Event title<input required maxLength={200} value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>
     <label><input type="checkbox" checked={draft.allDay} onChange={e=>setDraft({...draft,allDay:e.target.checked,start:'',end:''})}/> All-day event</label>
     <label>{draft.allDay?'Start date':'Start with UTC offset'}<input required type={draft.allDay?'date':'text'} placeholder={draft.allDay?undefined:'2026-12-03T14:00:00+00:00'} value={draft.start} onChange={e=>setDraft({...draft,start:e.target.value})}/></label>
