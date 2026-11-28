@@ -5,6 +5,7 @@ import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
 
 const endpoint='/api/student-workspace/social-read';
+const recoveryMessage='I couldn’t confirm whether the read finished. Review the link again before trying again.';
 type Review={status:'review';token:string;url:string;platform:string;prompt:string;expires:number};
 type Result={status:'complete';reply:{summary:string;sections:{title:string;items:string[]}[];sources:{title:string;url:string}[]};limitations:string[]};
 function cancelToken(token:string){void fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'cancel',token}),keepalive:true}).catch(()=>{});}
@@ -28,8 +29,17 @@ export default function StudentSocialRead(){
  async function confirm(){
   if(!review||busy)return;const serial=++generation.current,c=new AbortController();controller.current=c;setBusy(true);setError('');
   try{const data=await request<Result>(endpoint,{method:'POST',signal:c.signal,body:JSON.stringify({operation:'confirm',token:review.token})});
-   if(serial===generation.current&&!c.signal.aborted){token.current=null;setResult({data,url:review.url});setReview(null);}
-  }catch(e){if(serial===generation.current&&!c.signal.aborted){cancelToken(review.token);token.current=null;setReview(null);setError(e instanceof Error?e.message:'Could not read this post. Review the link again.');}}
+   if(serial===generation.current&&!c.signal.aborted){
+    const candidate=data as Partial<Result>|null;
+    if(candidate?.status!=='complete'||!candidate.reply||typeof candidate.reply.summary!=='string'||!Array.isArray(candidate.reply.sections)||!Array.isArray(candidate.reply.sources)||!Array.isArray(candidate.limitations)){
+     token.current=null;setReview(null);setError(recoveryMessage);return;
+    }
+    token.current=null;setResult({data:candidate as Result,url:review.url});setReview(null);
+   }
+  }catch(e){if(serial===generation.current&&!c.signal.aborted){
+   token.current=null;setReview(null);
+   setError(e instanceof TypeError?recoveryMessage:e instanceof Error?e.message:recoveryMessage);
+  }}
   finally{if(serial===generation.current){controller.current=null;setBusy(false);}}
  }
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-social-title">
