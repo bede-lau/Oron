@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Official venue listing to a private reminder
+
+The student watch and study permissions gate this flow. A deliberate action reads the existing fixed-host venue calendar, and a sealed review pins an exact listing and the chosen London date and time. A confirmed review revalidates the official listing and saves through the existing one-off workspace reminder. A retry can recover a previously saved reminder after the venue source changes.
+
 ## Google Calendar day in private Telegram
 
 The linked student router accepts an explicit Google Calendar day command. A sealed approval pins the date, time zone, read-grant version, student scope and chat binding. The directly typed code claims one read. Reuse the existing primary Calendar reader to request the exact local-day interval. Return a bounded title and time projection to the current private chat after the final binding, date and grant check. The date review and its receipt carry no event content.

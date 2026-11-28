@@ -123,6 +123,97 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
  return {worker,db,sends,unexpected,api,link,save,result};
 }
 
+test('compiled official concert selection saves one exact private reminder and refuses a changed listing',{timeout:45_000},async t=>{
+ const path='/api/student-workspace/vortex-reminders';
+ const goalPath='/api/student-workspace/study-goals';
+ const now=Date.now(),start=now+3*86_400_000;
+ const date=new Date(now+2*86_400_000).toISOString().slice(0,10),time='12:00';
+ let reads=0,mode='listed';
+ const f=await openWorker(t,async url=>{
+  assert.equal(url,concertFeed);reads++;
+  if(mode==='redirect')return new Response(null,{status:302,headers:{Location:'https://unexpected.example.test/calendar'}});
+  const source=venue([101,102],now,mode==='moved'?start+3600_000:start);
+  if(mode!=='cancelled')return source;
+  return new Response((await source.text()).replace(/SUMMARY:Vortex concert 102\r\n/,'STATUS:CANCELLED\r\nSUMMARY:Vortex concert 102\r\n'),
+   {headers:{'content-type':'text/calendar; charset=UTF-8'}});
+ },[concertFeed]);
+ const eventList=await f.api(a,path,{operation:'list'});
+ assert.deepEqual(eventList.events.map(x=>x.title),['Vortex concert 101','Vortex concert 102']);
+ assert.ok(Number.isFinite(eventList.checkedAt));
+ assert.equal(reads,1);
+ const [first,second]=eventList.events;
+ assert.equal(first.url,'https://www.vortexjazz.co.uk/event/concert-101/');
+ assert.match(first.listedStart,/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+ assert.equal(first.duration,undefined);
+ const review=await f.api(a,path,{operation:'review',id:first.id,date,time});
+ assert.deepEqual(review.event,first);
+ assert.deepEqual([review.date,review.time],[date,time]);
+ assert.equal((await f.api(a,goalPath)).goals.length,0);
+ const beforeInvalid=reads;
+ await f.api(b,path,{operation:'confirm',token:review.token},409);
+ await f.api(a,goalPath,{operation:'confirm',token:review.token},409);
+ assert.equal(reads,beforeInvalid);
+ const same={operation:'confirm',token:review.token};
+ const saves=await Promise.all([f.api(a,path,same),f.api(a,path,same)]);
+ for(const saved of saves){
+  assert.equal(saved.saved,true);
+  assert.deepEqual(saved.event,first);
+ }
+ const checked=reads;
+ mode='redirect';
+ assert.equal((await f.api(a,path,same)).saved,true);
+ assert.equal(reads,checked);
+ assert.equal((await f.api(b,goalPath)).goals.length,0);
+ const goals=(await f.api(a,goalPath)).goals;
+ assert.equal(goals.length,1);
+ assert.deepEqual(goals[0].schedule,{type:'once',date,time});
+ assert.equal(goals[0].timeZone,'Europe/London');
+ assert.match(goals[0].title,/Vortex concert 101/);
+ assert.equal(goals[0].telegram?.enabled??false,false);
+ mode='listed';
+ const later=await f.api(b,path,{operation:'review',id:second.id,date,time});
+ mode='moved';
+ await f.api(b,path,{operation:'confirm',token:later.token},409);
+ mode='cancelled';
+ await f.api(b,path,{operation:'confirm',token:later.token},409);
+ assert.deepEqual((await f.api(b,path,{operation:'list'})).events.map(x=>x.title),['Vortex concert 101']);
+ assert.equal((await f.api(b,goalPath)).goals.length,0);
+ const own=await f.api(b,path,{operation:'review',id:first.id,date,time:'12:30'});
+ assert.equal((await f.api(b,path,{operation:'confirm',token:own.token})).saved,true);
+ const secondGoals=(await f.api(b,goalPath)).goals;
+ assert.equal(secondGoals.length,1);
+ assert.notEqual(secondGoals[0].id,goals[0].id);
+ assert.equal(secondGoals[0].schedule.time,'12:30');
+ assert.equal((await f.api(a,goalPath)).goals.length,1);
+ assert.deepEqual(f.sends,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled venue reminder lists current events directly from the official calendar',{
+ timeout:30_000,skip:process.env.ORON_VERIFY_VENUE_REMINDER_LIVE!=='1',
+},async t=>{
+ const path='/api/student-workspace/vortex-reminders';
+ const source=[];
+ const f=await openWorker(t,async address=>{
+  assert.equal(address,concertFeed);
+  const response=await fetch(address,{redirect:'manual',signal:AbortSignal.timeout(9_000)});
+  assert.equal(response.status,200);
+  source.push(await response.clone().text());
+  return response;
+ },[concertFeed]);
+ const listed=await f.api(a,path,{operation:'list'});
+ assert.equal(source.length,1);
+ assert.ok(listed.events.length>0&&listed.events.length<=50);
+ const first=listed.events[0],officialEvent=source[0].split('BEGIN:VEVENT').find(block=>block.includes('URL:'+first.url));
+ assert.ok(officialEvent);
+ const sourceTime=/DTSTART;TZID=UTC\+0:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})\d{2}/.exec(officialEvent);
+ assert.ok(sourceTime);
+ const [,year,month,day,hour,minute]=sourceTime;
+ assert.equal(first.listedStart,year+'-'+month+'-'+day+' '+hour+':'+minute);
+ assert.deepEqual((await f.api(a,'/api/student-workspace/study-goals')).goals,[]);
+ assert.deepEqual(f.sends,[]);
+});
+
 test('compiled topic discovery starts an exact reviewed watch only after explicit confirmation',{timeout:20_000},async t=>{
  const query='GOV.UK undergraduate student finance overview';
  const gov='https://www.gov.uk/student-finance';
