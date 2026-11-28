@@ -6,10 +6,11 @@ import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
 import StudentGoogleEvent from './student-google-event';
 import {GmailFollowup} from './student-gmail-followup';
+import {GmailReplyDraft} from './student-gmail-reply-draft';
 
 type Link={phase:'disconnected'|'pending'|'review'|'connected'|'stale';version?:string;account?:string};
 type Day={date:string;zone:string;events:{time:string;title:string}[];partial:boolean};
-type Inbox={headers:{subject:string;from:string;received:string;selection?:string}[];checked:number;skipped:number;more:boolean};
+type Inbox={headers:{subject:string;from:string;received:string;selection?:string;draftSelection?:string}[];checked:number;skipped:number;more:boolean};
 export default function StudentGoogleCalendar({canCreate=false,gmail=false}:{canCreate?:boolean;gmail?:boolean}){
  const url=gmail?'/api/student-workspace/gmail':'/api/student-workspace/google-calendar';
  const heading=gmail?'Student Gmail Inbox':'Student Google Calendar';
@@ -60,7 +61,7 @@ export default function StudentGoogleCalendar({canCreate=false,gmail=false}:{can
    <Button disabled={busy} onClick={()=>void run('read','tomorrow')}>Read tomorrow</Button></>}</>}
   {inbox&&<section aria-label="Inbox results" aria-live="polite"><p>Checked {inbox.checked} Inbox {inbox.checked===1?'header':'headers'}.{inbox.more?' Google has more messages beyond this page.':''}</p>
    {inbox.skipped>0&&<p>{inbox.skipped} {inbox.skipped===1?'message changed':'messages changed'} before the read finished.</p>}
-   {inbox.headers.length?<ul>{inbox.headers.map((item,i)=><li key={i}><bdi>{item.subject}</bdi> · <bdi>{item.from}</bdi> · <time dateTime={item.received}>{new Date(item.received).toLocaleString()}</time>{item.selection&&link?.version&&<GmailFollowup key={item.selection} selection={item.selection} version={link.version}/>}</li>)}</ul>:<p>No matching messages on this Inbox page.</p>}</section>}
+   {inbox.headers.length?<ul>{inbox.headers.map((item,i)=><li key={i}><bdi>{item.subject}</bdi> · <bdi>{item.from}</bdi> · <time dateTime={item.received}>{new Date(item.received).toLocaleString()}</time>{item.selection&&link?.version&&<GmailFollowup key={item.selection} selection={item.selection} version={link.version}/>}{item.draftSelection&&link?.version&&<GmailReplyDraft key={item.draftSelection} selection={item.draftSelection} version={link.version}/>}</li>)}</ul>:<p>No matching messages on this Inbox page.</p>}</section>}
   {day&&<section aria-label="Primary calendar events"><h3>{day.date} · {day.zone}</h3>
    {day.events.length?<ul>{day.events.map((item,i)=><li key={i}>{item.time} · {item.title}</li>)}</ul>:<p>No events returned for this day.</p>}
    {day.partial&&<p>Google has more results. This view covers the first 50 entries.</p>}</section>}

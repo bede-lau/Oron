@@ -23,7 +23,7 @@ async function gmailGet(url:URL,access:string,mayDisappear=false){
 
 export type MailHeader={subject:string;from:string;received:string};
 type HeaderPick={id:string;version:string;generation:string|null;digest:string;expires:number};
-const context=(g:StudentGrant)=>g.scope+':gmail-header-pick';
+const context=(g:StudentGrant,purpose:'study'|'draft'='study')=>g.scope+':gmail-header-pick'+(purpose==='draft'?':draft':'');
 const stale=()=>new HttpError(409,'The selected Inbox message or connection changed. Read the Inbox again.');
 async function message(access:string,id:string,exact:string|null):Promise<{header?:MailHeader;digest?:string;skipped?:boolean}>{
  const url=new URL(collection+'/'+id);
@@ -62,14 +62,15 @@ export async function studentInbox(grant:StudentGrant,version:unknown,mode:unkno
    if(typeof item?.id!=='string'||!/^[-a-zA-Z0-9_]{1,128}$/.test(item.id))throw unavailable();
    ids.add(item.id);
   }
-  const list=[...ids],headers:(MailHeader&{selection?:string})[]=[];let skipped=0;
+  const list=[...ids],headers:(MailHeader&{selection?:string;draftSelection?:string})[]=[];let skipped=0;
   for(let i=0;i<list.length;i+=3){
    await stillConnected();
    const batch=list.slice(i,i+3);
    for(const [j,result] of (await Promise.all(batch.map(id=>message(access,id,exact)))).entries()){
     if(result.header){
      const selection=studentStudyEnabled(grant.actor)?await seal(JSON.stringify({id:batch[j],version,generation:grant.generation,digest:result.digest,expires:Date.now()+600000}),context(grant)):undefined;
-     headers.push({...result.header,...(selection?{selection}:{})});
+     const draftSelection=await seal(JSON.stringify({id:batch[j],version,generation:grant.generation,digest:result.digest,expires:Date.now()+600000}),context(grant,'draft'));
+     headers.push({...result.header,...(selection?{selection}:{}),draftSelection});
     }
     if(result.skipped)skipped++;
    }
@@ -79,9 +80,9 @@ export async function studentInbox(grant:StudentGrant,version:unknown,mode:unkno
  });
 }
 
-export async function originalGmailHeader(g:StudentGrant,selection:unknown,version:unknown,stored=false){
+export async function originalGmailHeader(g:StudentGrant,selection:unknown,version:unknown,stored=false,purpose:'study'|'draft'='study'){
  let pick:HeaderPick;
- try{if(typeof selection!=='string'||selection.length>3000)throw stale();pick=JSON.parse(await unseal(selection,context(g)));}catch{throw stale();}
+ try{if(typeof selection!=='string'||selection.length>3000)throw stale();pick=JSON.parse(await unseal(selection,context(g,purpose)));}catch{throw stale();}
  if(pick.generation!==g.generation||(!stored&&(pick.version!==version||pick.expires<=Date.now())))throw stale();
  const header=await withStudentReadToken({...g,readService:'gmail'},pick.version,async access=>{
   const result=await message(access,pick.id,null);
@@ -89,5 +90,5 @@ export async function originalGmailHeader(g:StudentGrant,selection:unknown,versi
   return result.header;
  });
  if(!stored&&pick.expires<=Date.now())throw stale();
- return {header,version:pick.version,expires:pick.expires};
+ return {header,version:pick.version,expires:pick.expires,sourceKey:await hash(JSON.stringify([pick.id,pick.version,pick.generation,pick.digest]))};
 }

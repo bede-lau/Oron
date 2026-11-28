@@ -232,13 +232,15 @@ async function handle(request:Request){
    if(method==='GET')data=await service.studentGoogleStatus(g);
    else if(method==='POST'){
     const b=await jsonBody(request);
+    const replyDraft=mail&&['openReplyDraft','reviewReplyDraft','confirmReplyDraft','cancelReplyDraft'].includes(b?.operation);
     const followup=mail&&['reviewFollowup','confirmFollowup','cancelFollowup','followupSource'].includes(b?.operation);
-    if(mail&&!followup&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
+    if(mail&&!followup&&!replyDraft&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
     if(contacts){
      const keys=b?.operation==='search'?['operation','version','name','includeEmail']:b?.operation==='start'?['operation']:['operation','version'];
      if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','search'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your Contacts search and connection controls.');
     }
     if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,request.signal);
+    else if(replyDraft)data=await (await import('@/lib/oron/student-gmail-reply-drafts')).gmailReplyDraft(g,b);
     else if(followup)data=await (await import('@/lib/oron/student-gmail-followup')).gmailFollowup(g,b);
     else if(b?.operation==='start')data=await service.beginStudentGoogle(g);
     else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone,b.expectedDate);
