@@ -1,31 +1,35 @@
 import {HttpError} from './auth';
 import {exactReminderTime} from './commitment-conversation';
-import {validTimeZone} from './schedule-time';
+import {validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {literalPerson,type CommitmentFields} from './student-commitment-capture';
 import {studyGoalView,type StudentStudyGoal} from './student-study-goals';
 import {studentMutationGuard,type StudentGrant} from './student-workspace';
 import {db,get,keyGet,seal,unseal,type Data} from './store';
 
 type Action='edit'|'complete'|'dismiss'|'forget';
-export type CommitmentItem={id:string;version:string;gmailSource?:true;fields:CommitmentFields;status:'Unfinished'|'Completed'|'Dismissed'};
+export type CommitmentItem={id:string;version:string;gmailSource?:true;fields:CommitmentFields;deadlineAt:number;overdue:boolean;status:'Unfinished'|'Completed'|'Dismissed'};
 export type CommitmentChangeReview={id:string;version:string;review:string;token:string;action:Action;fields:CommitmentFields};
-type Draft={version:string;action:Action;fields:CommitmentFields;at:number;expires:number;generation:string|null};
+type Draft={version:string;action:Action;fields:CommitmentFields;at:number|null;expires:number;generation:string|null};
 const kind='student-study-goal',removed=kind+'-removed';
 const stale=()=>new HttpError(409,'This commitment or its review changed. Refresh your day and review it again.');
 
-export function commitmentItem(g:StudentStudyGoal):CommitmentItem|null{
+export function commitmentItem(g:StudentStudyGoal,now=Date.now()):CommitmentItem|null{
  if(!g.commitment||g.schedule.type!=='once')return null;
- return {id:g.id,version:g.version,...(g.hasGmailSource?{gmailSource:true as const}:{}),status:g.status==='active'?'Unfinished':g.lastCheckedAt!==null?'Completed':'Dismissed',
-  fields:{task:g.title,person:g.commitment.person??'',personState:g.commitment.person?'named':'none',date:g.schedule.date,time:g.schedule.time,timeZone:g.timeZone}};
+ const deadline=g.commitment.deadline??{date:g.schedule.date,time:g.schedule.time,timeZone:g.timeZone};
+ const deadlineAt=zonedTimeToUtc(deadline.date,deadline.time,deadline.timeZone);
+ return {id:g.id,version:g.version,...(g.hasGmailSource?{gmailSource:true as const}:{}),deadlineAt,overdue:g.status==='active'&&deadlineAt<now,status:g.status==='active'?'Unfinished':g.lastCheckedAt!==null?'Completed':'Dismissed',
+  fields:{task:g.title,person:g.commitment.person??'',personState:g.commitment.person?'named':'none',...deadline,...(g.commitment.followUp!==undefined?{followUp:g.commitment.followUp}:{})}};
 }
 function cleanEdit(value:unknown):CommitmentFields{
  if(!value||typeof value!=='object')throw new HttpError(400,'Review your commitment details.');
- const {task,person,personState,date,time,timeZone}=value as CommitmentFields;
+ const {task,person,personState,date,time,timeZone,followUp}=value as CommitmentFields;
  if(typeof task!=='string'||!task.trim()||task.trim().length>120||/[\u0000-\u001f\u007f]/u.test(task)||!(
   personState==='named'&&literalPerson(person)||personState==='none'&&person==='')||
   typeof date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(date)||typeof time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||!validTimeZone(timeZone))
   throw new HttpError(400,'Check the task, literal name or no person, and exact deadline.');
- return {task:task.trim(),person,personState,date,time,timeZone};
+ if(followUp!==undefined&&followUp!==null&&(!followUp||typeof followUp!=='object'||typeof followUp.date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(followUp.date)||typeof followUp.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(followUp.time)||!validTimeZone(followUp.timeZone)||Object.keys(followUp).some(k=>!['date','time','timeZone'].includes(k))))throw new HttpError(400,'Check the follow-up date, time and time zone.');
+ const cleanFollowUp=followUp==null?followUp:{date:followUp.date,time:followUp.time,timeZone:followUp.timeZone};
+ return {task:task.trim(),person,personState,date,time,timeZone,...(cleanFollowUp!==undefined?{followUp:cleanFollowUp}:{})};
 }
 export async function reviewCommitmentChange(g:StudentGrant,input:Data,now=Date.now()):Promise<CommitmentChangeReview>{
  const {id,version,action}=input;
@@ -34,12 +38,17 @@ export async function reviewCommitmentChange(g:StudentGrant,input:Data,now=Date.
  if(!row||row.version!==version)throw stale();
  const goal=await studyGoalView(g,row,now),item=commitmentItem(goal);
  if(!item||action!=='forget'&&item.status!=='Unfinished')throw stale();
- const fields=action==='edit'?cleanEdit(input.fields):item.fields;
- let at=goal.nextDueAt??0;
- if(action==='edit'&&(fields.date!==item.fields.date||fields.time!==item.fields.time||fields.timeZone!==item.fields.timeZone)){
-  const checked=exactReminderTime(fields.date,fields.time,fields.timeZone,now);
-  if(typeof checked==='string')throw new HttpError(400,checked);
-  at=checked;
+ const edited=action==='edit'?cleanEdit(input.fields):item.fields;
+ const fields=action==='edit'&&edited.followUp===undefined&&item.fields.followUp!==undefined?{...edited,followUp:item.fields.followUp}:edited;
+ let at=goal.nextDueAt;
+ if(action==='edit'){
+  const changedDeadline=fields.date!==item.fields.date||fields.time!==item.fields.time||fields.timeZone!==item.fields.timeZone;
+  if(changedDeadline){const checked=exactReminderTime(fields.date,fields.time,fields.timeZone,now);if(typeof checked==='string')throw new HttpError(400,checked);}
+  const next=fields.followUp===undefined?{date:fields.date,time:fields.time,timeZone:fields.timeZone}:fields.followUp;
+  const previous=item.fields.followUp===undefined?{date:item.fields.date,time:item.fields.time,timeZone:item.fields.timeZone}:item.fields.followUp;
+  if(JSON.stringify(next)!==JSON.stringify(previous)){
+   if(next===null)at=null;else {const checked=exactReminderTime(next.date,next.time,next.timeZone,now);if(typeof checked==='string')throw new HttpError(400,checked);at=checked;}
+  }
  }
  const review=crypto.randomUUID(),guard=studentMutationGuard(g);
  const draft:Draft={version,fields,at,action,generation:g.generation,expires:now+600_000};
@@ -65,8 +74,9 @@ export async function confirmCommitmentChange(g:StudentGrant,input:Data,now=Date
  let resultData:Data=receipt;
  if(action!=='forget'){
   const active=action==='edit';
-  const saved={title:fields.task,nextStep:fields.task,timeZone:fields.timeZone,tone:goal.tone,schedule:{type:'once',date:fields.date,time:fields.time},
-   commitment:{person:fields.personState==='named'?fields.person:null},status:active?'active':'stopped',lastCheckedAt:action==='complete'?now:null,nextDueAt:active?draft.at:null};
+  const chosen=fields.followUp??{date:fields.date,time:fields.time,timeZone:fields.timeZone};
+  const saved={title:fields.task,nextStep:fields.task,timeZone:chosen.timeZone,tone:goal.tone,schedule:{type:'once',date:chosen.date,time:chosen.time},
+   commitment:{person:fields.personState==='named'?fields.person:null,...(fields.followUp!==undefined?{deadline:{date:fields.date,time:fields.time,timeZone:fields.timeZone},followUp:fields.followUp}:{})},status:active?'active':'stopped',lastCheckedAt:action==='complete'?now:null,nextDueAt:active?draft.at:null};
   resultData={...receipt,...(typeof row.gmailOrigin==='string'?{gmailOrigin:row.gmailOrigin}:{}),version:crypto.randomUUID(),payload:await seal(JSON.stringify(saved),g.scope+':study-goal:'+id),telegram:null};
  }
  // Older browser reschedule reviews were encrypted without a queryable target ID.
@@ -89,7 +99,8 @@ export async function confirmCommitmentChange(g:StudentGrant,input:Data,now=Date
   legacy=raw;
  }
  const writeAt=Math.max(now,Date.now());
- if(draft.expires<=writeAt||(action==='edit'&&draft.at!==goal.nextDueAt&&draft.at<=writeAt)){
+ const deadlineChanged=fields.date!==current.fields.date||fields.time!==current.fields.time||fields.timeZone!==current.fields.timeZone;
+ if(draft.expires<=writeAt||(action==='edit'&&deadlineChanged&&zonedTimeToUtc(fields.date,fields.time,fields.timeZone)<=writeAt)||(action==='edit'&&draft.at!==null&&draft.at!==goal.nextDueAt&&draft.at<=writeAt)){
   if(await accepted())return {saved:true};
   throw stale();
  }

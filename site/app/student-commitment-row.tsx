@@ -10,7 +10,7 @@ import {request} from './oron-shared';
 const endpoint='/api/student-workspace/day';
 const post=<T,>(body:object)=>request<T>(endpoint,{method:'POST',body:JSON.stringify(body)});
 const actionLabel={edit:'Save corrections',complete:'Mark completed',dismiss:'Dismiss commitment',forget:'Forget commitment'};
-export default function StudentCommitmentRow({item,overdue,changed}:{item:CommitmentItem;overdue:boolean;changed:(id:string,notice:string)=>Promise<void>}){
+export default function StudentCommitmentRow({item,changed}:{item:CommitmentItem;changed:(id:string,notice:string)=>Promise<void>}){
  const [edit,setEdit]=useState(false),[fields,setFields]=useState(item.fields);
  const [review,setReview]=useState<CommitmentChangeReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const row=useRef<HTMLLIElement>(null);
@@ -40,7 +40,9 @@ export default function StudentCommitmentRow({item,overdue,changed}:{item:Commit
  }
  const displayed=review?.fields??item.fields;
  return <li ref={row} className="space-y-2">
-  <p>{displayed.task} · {displayed.person||'No person'} · {displayed.date} at {displayed.time} {displayed.timeZone} · {item.status}{overdue?' · Overdue':''}</p>
+  <p>{displayed.task} · {displayed.person||'No person'} · {item.status}</p>
+  <p>Deadline: {displayed.date} at {displayed.time} {displayed.timeZone}{item.overdue?' · Overdue':''}</p>
+  <p>{displayed.followUp===undefined?'Reminder at the deadline':displayed.followUp===null?'No follow-up reminder':'Follow-up reminder: '+displayed.followUp.date+' at '+displayed.followUp.time+' '+displayed.followUp.timeZone}</p>
   {item.gmailSource&&<GmailFollowupSource key={item.version} id={item.id} itemVersion={item.version}/>}
   {review?<section aria-label="Review commitment change">
    <h4 tabIndex={-1}>{actionLabel[review.action]}</h4>
