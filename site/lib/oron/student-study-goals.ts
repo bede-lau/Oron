@@ -100,7 +100,7 @@ export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  const proposal:Proposal={id:origin?.id??crypto.randomUUID(),...(origin?{gmailOrigin:origin.gmailSource}:{}),fields,commitment,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
  return {fields,nextDueAt,token:await seal(JSON.stringify(proposal),aad(grant,'review')),...(target?{telegram:!!channelVersion}:{})};
 }
-export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number){
+export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number,validateOrigin?:()=>Promise<void>){
  requireGoalAccess(grant);
  if(typeof token!=='string'||token.length>8000)throw new HttpError(400,'Review the goal before saving.');
  let proposal:Proposal;
@@ -137,6 +137,8 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  const pins=[...guard.bindings,...(originGuard?.bindings??[]),...(channelGuard?.bindings??[])];
  const gmailOrigin=existing?.gmailOrigin??proposal.gmailOrigin;
  const data=JSON.stringify({version,payload,telegram,appliedReview:proposal.id,...(gmailOrigin?{gmailOrigin}:{})});
+ if(validateOrigin)await validateOrigin();
+ requireGoalAccess(grant);
  if(originExpires!==undefined&&Math.max(now,Date.now())>=Math.min(originExpires,proposal.expires,revisedDue))throw new HttpError(409,'This follow-up review or due time passed. Review the details again.');
  if(recurringRevision&&proposal.target){
   // Revise the next due occurrence without replacing a concurrently completed receipt.

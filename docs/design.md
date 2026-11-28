@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Official venue reminder lifecycle
+
+Read current listings → select an exact event → choose a reminder time → review → confirm. The venue reader treats the published start as a calendar time that may mean doors. Moved, omitted and cancelled listings require a fresh choice before saving. After a saved response is lost, retry that review to recover its receipt. Travel planning opens TfL's official planner.
+
 ## Google Calendar day in private Telegram lifecycle
 
 Direct day request → expiring consent → one claimed read → private reply. An approved date expires when the local day changes. An unavailable or changed connection leaves the details withheld and the workspace brief still available. A partial result has its own coverage message.
