@@ -767,3 +767,38 @@ test('compiled agreed group plan creates one private event and fences a withdraw
  assert.equal(f.calls.filter(call=>call==='create').length,1);
  assert.deepEqual(f.unexpected,[]);
 });
+
+test('compiled shared task release leaves the agreed plan and membership intact',{timeout:30_000},async t=>{
+ const f=await setup(t,{groups:true});
+ const group=await f.request(a,'/api/group-coordination',{title:'Fixture study group'},201);
+ const path='/api/group-coordination/'+group.id;
+ let revision=group.revision;
+ async function act(actor,body){
+  const result=await f.request(actor,path,{revision,...body});
+  revision=result.revision;
+  return result;
+ }
+ await act(a,{operation:'invite',participant:b});
+ await act(b,{operation:'join'});
+ await act(b,{operation:'set-plan-notices',enabled:true});
+ const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000,end=start+3_600_000;
+ for(const actor of [a,b])await act(actor,{operation:'share-availability',start,end});
+ const {plan}=await act(a,{operation:'propose-plan',title:'Study together',start,end});
+ for(const actor of [a,b])await act(actor,{operation:'accept-plan',planId:plan.id});
+ await act(a,{operation:'add-task',title:'Bring study notes',participant:b});
+ const previous=await f.request(b,path);
+ const [{id:taskId}]=previous.tasks;
+ const accepted=await act(b,{operation:'accept-task',taskId});
+ await f.request(a,path,{revision,operation:'release-task',taskId},404);
+ const released=await act(b,{operation:'release-task',taskId});
+ assert.equal(released.access,'member');
+ assert.deepEqual(released.members,accepted.members);
+ assert.deepEqual(released.plan,accepted.plan);
+ assert.deepEqual(released.notices,accepted.notices);
+ assert.deepEqual(released.tasks,[{id:taskId,title:'Bring study notes',assignee:null,status:'open',ownership:{state:'unassigned'}}]);
+ const other=await f.request(a,path);
+ assert.deepEqual(other.tasks,released.tasks);
+ assert.equal(other.plan.agreed,true);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});

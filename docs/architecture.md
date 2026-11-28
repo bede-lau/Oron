@@ -12,6 +12,10 @@ The student watch and study permissions gate this flow. A deliberate action read
 
 The linked student router accepts an explicit Google Calendar day command. A sealed approval pins the date, time zone, read-grant version, student scope and chat binding. The directly typed code claims one read. Reuse the existing primary Calendar reader to request the exact local-day interval. Return a bounded title and time projection to the current private chat after the final binding, date and grant check. The date review and its receipt carry no event content.
 
+## Shared task ownership
+
+The group record owns task status, current assignment and pending invitations. Use the signed actor and current record revision for every change. Only the joined assignee can return their open task to unassigned. A concurrent completion and release cannot both win the same revision.
+
 ## Student public source discovery
 
 The signed watch workspace submits a public topic to a separate discovery action. The action resolves the active student grant, uses the shared durable search allowance and a short per-student lease, and passes the public query to the existing bounded web search. The display contract is a short list of cited public URLs with titles and page-watch eligibility. The browser owns the transient topic and leads. Current page validation, watch approval, storage, baseline, scheduling and delivery remain with the existing watch workflow.

@@ -19,12 +19,17 @@ export default function SharedTasks({tasks,joined,actor,owner,busy,change}:Props
   const op:GroupTaskOperation=task?{operation:'offer-task',taskId:task.id,participant}:{operation:'add-task',title:String(data.get('title')??''),participant};
   if(await change(op))form.reset();
  }
+ async function release(taskId:string,trigger:HTMLButtonElement){
+  if(await change({operation:'release-task',taskId}))window.requestAnimationFrame(()=>{
+   if(document.activeElement===document.body||document.activeElement===trigger)document.getElementById('shared-task-'+taskId)?.focus();
+  });
+ }
  return <section className="space-y-3" aria-label="Shared tasks">
   <h2 className="text-lg font-semibold">Shared tasks</h2>
   {!tasks.length?<p>No shared tasks yet.</p>:<ul className="divide-y divide-border">
    {tasks.map(task=>{
     const invite=task.ownership?.state==='offered'?task.ownership:null;
-    return <li key={task.id} aria-label={task.title} className="space-y-2 py-3">
+    return <li key={task.id} id={'shared-task-'+task.id} aria-label={task.title} tabIndex={-1} className="space-y-2 py-3">
      <p className="break-words font-medium">{task.title}</p><p className="text-sm text-muted-foreground">{taskStatus(task,actor)}</p>
      {task.status==='open'&&<div className="flex flex-wrap gap-2">
       {invite?.to===actor&&<>
@@ -32,6 +37,7 @@ export default function SharedTasks({tasks,joined,actor,owner,busy,change}:Props
        <Button variant="outline" disabled={busy} onClick={()=>void change({operation:'decline-task',taskId:task.id})}>Decline task</Button></>}
       {invite?.from===actor&&<Button variant="outline" disabled={busy} onClick={()=>void change({operation:'withdraw-task-offer',taskId:task.id})}>Withdraw task invitation</Button>}
       {(task.assignee===actor||owner&&!task.ownership)&&<Button variant="outline" disabled={busy} aria-label={'Mark '+task.title+' done'} onClick={()=>void change({operation:'complete-task',taskId:task.id})}>Mark done</Button>}
+      {task.assignee===actor&&<Button variant="outline" disabled={busy} onClick={event=>void release(task.id,event.currentTarget)}>Give up ownership</Button>}
       {!invite&&!task.assignee&&<form className="flex flex-wrap gap-2" onSubmit={e=>void submit(e,task)}>
        <label className="space-x-2">Proposed owner <select disabled={busy} className={inputClass} name="participant">{optionList}</select></label>
        <Button variant="outline" disabled={busy} type="submit">Propose ownership</Button></form>}

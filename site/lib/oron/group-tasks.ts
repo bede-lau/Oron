@@ -6,7 +6,7 @@ export type SharedTask={id:string;title:string;assignee:string|null;status:'open
 export type GroupTaskOperation=
  |{operation:'add-task';title:string;participant?:string}
  |{operation:'offer-task';taskId:string;participant:string}
- |{operation:'accept-task'|'decline-task'|'withdraw-task-offer'|'complete-task';taskId:string};
+ |{operation:'accept-task'|'decline-task'|'withdraw-task-offer'|'complete-task'|'release-task';taskId:string};
 
 const missing=()=>new HttpError(404,'Task not found or unavailable to you.');
 function propose(task:SharedTask,actor:string,participant:unknown,joined:string[]){
@@ -27,6 +27,10 @@ export function changeSharedTask(tasks:SharedTask[],actor:string,owner:string,jo
  const task=tasks.find(item=>item.id===body.taskId);
  if(!task||task.status!=='open')throw missing();
  const ownership=task.ownership;
+ if(body.operation==='release-task'){
+  if(task.assignee!==actor)throw missing();
+  task.assignee=null;task.ownership={state:'unassigned'};return;
+ }
  if(body.operation==='complete-task'){
   // Historical tasks predate invitations and retain the original board-owner controls.
   if(task.assignee!==actor&&(ownership!==undefined||actor!==owner))throw missing();
