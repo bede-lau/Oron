@@ -49,7 +49,7 @@ export default function StudentCalendarCapture(){
  async function run(work:()=>Promise<void>){
   if(locked.current)return;
   const current=generation.current;locked.current=true;setBusy(true);setError('');setNotice('');
-  try{await work();}catch(e){if(stillCurrent(current)){if(e instanceof CaptureRequestError&&[404,409].includes(e.status))chooseFile(null);setError(e instanceof Error?e.message:'Unable to complete the review.');}}
+  try{await work();}catch(e){if(stillCurrent(current)){if(e instanceof CaptureRequestError&&[401,403,404,409].includes(e.status)){chooseFile(null);if(e.status!==409)setPaste('');}setError(e instanceof Error?e.message:'Unable to complete the review.');}}
   finally{if(stillCurrent(current)){locked.current=false;setBusy(false);}}
  }
  function chooseFile(next:File|null){
@@ -101,7 +101,7 @@ export default function StudentCalendarCapture(){
  async function discard(){
   const current=generation.current,token=review?.token??inspection?.token;
   try{if(token)await send({operation:'discard',token});}
-  catch(e){if(!(e instanceof CaptureRequestError)||![404,409].includes(e.status))throw e;}
+  catch(e){if(!(e instanceof CaptureRequestError)||e.status!==409)throw e;}
   if(stillCurrent(current)){chooseFile(null);setReview(null);setDraft(empty);setEditing(false);}
  }
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="capture-heading">
