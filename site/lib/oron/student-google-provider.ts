@@ -12,15 +12,15 @@ const providerFailure=()=>new HttpError(502,'Google is temporarily unavailable. 
 const rejected=()=>new HttpError(409,'Google could not verify this connection. Connect again.');
 export const clientProject=(id:string)=>/^(\d+)(?:-|\.apps\.googleusercontent\.com$)/.exec(id)?.[1];
 type Configuration={client:string;secret:string;redirect:string;project:string;ownerProject:string;write?:boolean;scope:string};
-export type ReadService='gmail'|'contacts'|'calendar';
-const readServices={calendar:{prefix:'STUDENT_GOOGLE_',scope:calendarScope,path:callbackPath},gmail:{prefix:'STUDENT_GMAIL_',scope:gmailMetadataScope,path:'/api/student-workspace/gmail/callback'},contacts:{prefix:'STUDENT_CONTACTS_',scope:'https://www.googleapis.com/auth/contacts.readonly',path:'/api/student-workspace/contacts/callback'}} as const;
+export type ReadService='gmail'|'gmail-content'|'contacts'|'calendar';
+const readServices={calendar:{prefix:'STUDENT_GOOGLE_',scope:calendarScope,path:callbackPath},gmail:{prefix:'STUDENT_GMAIL_',scope:gmailMetadataScope,path:'/api/student-workspace/gmail/callback'},'gmail-content':{prefix:'STUDENT_GMAIL_CONTENT_',scope:'https://www.googleapis.com/auth/gmail.readonly',path:'/api/student-workspace/gmail-content/callback'},contacts:{prefix:'STUDENT_CONTACTS_',scope:'https://www.googleapis.com/auth/contacts.readonly',path:'/api/student-workspace/contacts/callback'}} as const;
 export function studentGoogleConfiguration(service:ReadService='calendar'):Configuration{
  const env=runtime() as ReturnType<typeof runtime>&Record<string,string|undefined>;
  const {prefix,scope,path}=readServices[service];
  const client=env[prefix+'CLIENT_ID']??'',project=env[prefix+'PROJECT_NUMBER']??'',secret=env[prefix+'CLIENT_SECRET'],ownerProject=env.OWNER_GOOGLE_PROJECT_NUMBER??'';
  let origin:URL;try{origin=new URL(env.SITE_ORIGIN??'');}catch{throw new HttpError(503,'Student Google connection is not configured.');}
  const safeOrigin=origin.origin===env.SITE_ORIGIN&&(origin.protocol==='https:'||(origin.protocol==='http:'&&origin.hostname==='localhost'));
- const peers=['STUDENT_GOOGLE_','STUDENT_GMAIL_','STUDENT_CONTACTS_','STUDENT_GOOGLE_WRITE_'].filter(peer=>peer!==prefix);
+ const peers=['STUDENT_GOOGLE_','STUDENT_GMAIL_','STUDENT_GMAIL_CONTENT_','STUDENT_CONTACTS_','STUDENT_GOOGLE_WRITE_'].filter(peer=>peer!==prefix);
  if(!safeOrigin||!/^\d{3,30}$/.test(project)||!/^\d{3,30}$/.test(ownerProject)||project===ownerProject||clientProject(client)!==project||
   !/^\d+-[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)||(env.GOOGLE_CLIENT_ID&&clientProject(env.GOOGLE_CLIENT_ID)!==ownerProject)||!secret||
   peers.some(key=>env[key+'PROJECT_NUMBER']===project||clientProject(env[key+'CLIENT_ID']??'')===project))
@@ -31,7 +31,7 @@ export function studentGoogleWriteConfiguration():Configuration{
  const read=studentGoogleConfiguration();
  const env=runtime() as ReturnType<typeof runtime>&Partial<Record<'STUDENT_GOOGLE_WRITE_PROJECT_NUMBER'|'STUDENT_GOOGLE_WRITE_CLIENT_ID'|'STUDENT_GOOGLE_WRITE_CLIENT_SECRET'|'STUDENT_GMAIL_PROJECT_NUMBER'|'STUDENT_GMAIL_CLIENT_ID'|'STUDENT_CONTACTS_PROJECT_NUMBER'|'STUDENT_CONTACTS_CLIENT_ID',string>>;
  const project=env.STUDENT_GOOGLE_WRITE_PROJECT_NUMBER??'',client=env.STUDENT_GOOGLE_WRITE_CLIENT_ID??'',secret=env.STUDENT_GOOGLE_WRITE_CLIENT_SECRET;
- if(!/^\d{3,30}$/.test(project)||project===read.project||project===read.ownerProject||project===env.STUDENT_CONTACTS_PROJECT_NUMBER||project===clientProject(env.STUDENT_CONTACTS_CLIENT_ID??'')||project===env.STUDENT_GMAIL_PROJECT_NUMBER||project===clientProject(env.STUDENT_GMAIL_CLIENT_ID??'')||clientProject(client)!==project||!/^\d+-[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)||!secret)throw new HttpError(503,'Set up a separate student calendar write client and project.');
+ if(!/^\d{3,30}$/.test(project)||project===read.project||project===read.ownerProject||project===env.STUDENT_CONTACTS_PROJECT_NUMBER||project===clientProject(env.STUDENT_CONTACTS_CLIENT_ID??'')||project===(runtime() as Record<string,string>).STUDENT_GMAIL_CONTENT_PROJECT_NUMBER||project===clientProject((runtime() as Record<string,string>).STUDENT_GMAIL_CONTENT_CLIENT_ID??'')||project===env.STUDENT_GMAIL_PROJECT_NUMBER||project===clientProject(env.STUDENT_GMAIL_CLIENT_ID??'')||clientProject(client)!==project||!/^\d+-[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)||!secret)throw new HttpError(503,'Set up a separate student calendar write client and project.');
  return {project,client,secret,ownerProject:read.ownerProject,scope:createScope,write:true,redirect:new URL('/api/student-workspace/google-event/callback',read.redirect).href};
 }
 export const randomSecret=()=>base64url.encode(crypto.getRandomValues(new Uint8Array(32)));

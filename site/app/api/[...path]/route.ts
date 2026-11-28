@@ -208,16 +208,16 @@ async function handle(request:Request){
    if(!studentEventEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar event creation is unavailable.');
    return json(result);
   }
-  if(path[0]==='student-workspace'&&(path[1]==='google-calendar'||path[1]==='gmail'||path[1]==='contacts')){
+  if(path[0]==='student-workspace'&&(path[1]==='google-calendar'||path[1]==='gmail'||path[1]==='gmail-content'||path[1]==='contacts')){
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentContactsEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
-   const mail=path[1]==='gmail',contacts=path[1]==='contacts';
-   const enabled=contacts?studentContactsEnabled:mail?studentGmailEnabled:studentGoogleEnabled;
-   const anchor=contacts?'student-contacts':mail?'student-gmail':'student-google-calendar';
+   const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const mail=path[1]==='gmail',content=path[1]==='gmail-content',contacts=path[1]==='contacts';
+   const enabled=contacts?studentContactsEnabled:content?studentGmailContentEnabled:mail?studentGmailEnabled:studentGoogleEnabled;
+   const anchor=contacts?'student-contacts':mail||content?'student-gmail':'student-google-calendar';
    const access=await studentWorkspace(actor.userId);
    if(access.mode!=='student'||!enabled(actor.userId))throw new HttpError(404,'This student Google connection is unavailable.');
    const service=await import('@/lib/oron/student-google-calendar');
-   const g={...access.grant,readService:contacts?'contacts' as const:mail?'gmail' as const:'calendar' as const};
+   const g={...access.grant,readService:contacts?'contacts' as const:content?'gmail-content' as const:mail?'gmail' as const:'calendar' as const};
    if(method==='GET'&&path.length===3&&path[2]==='callback'){
     try{await service.callbackStudentGoogle(g,new URL(request.url));}
     catch(cause){
@@ -236,11 +236,16 @@ async function handle(request:Request){
     const suggestion=mail&&b?.operation==='suggestReplyDraft';
     const followup=mail&&['reviewFollowup','confirmFollowup','cancelFollowup','followupSource'].includes(b?.operation);
     if(mail&&!followup&&!replyDraft&&!suggestion&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
+    if(content){
+     const keys=b?.operation==='readContent'?['operation','version','metadataVersion','selection','consent']:b?.operation==='start'?['operation']:['operation','version'];
+     if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','readContent'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your message content controls.');
+    }
     if(contacts){
      const keys=b?.operation==='search'?['operation','version','name','includeEmail']:b?.operation==='start'?['operation']:['operation','version'];
      if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','search'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your Contacts search and connection controls.');
     }
-    if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,request.signal);
+    if(content&&b.operation==='readContent')data=await (await import('@/lib/oron/student-gmail-content')).readStudentGmailContent(g,b.version,b.metadataVersion,b.selection,b.consent);
+    else if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,request.signal);
     else if(suggestion)data=await (await import('@/lib/oron/student-gmail-draft-suggestion')).suggestGmailReplyDraft(g,b,request.signal);
     else if(replyDraft)data=await (await import('@/lib/oron/student-gmail-reply-drafts')).gmailReplyDraft(g,b);
     else if(followup)data=await (await import('@/lib/oron/student-gmail-followup')).gmailFollowup(g,b);
