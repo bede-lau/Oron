@@ -11,24 +11,31 @@ import {GmailContent} from './student-gmail-content';
 
 type Link={phase:'disconnected'|'pending'|'review'|'connected'|'stale';version?:string;account?:string};
 type Day={date:string;zone:string;events:{time:string;title:string}[];partial:boolean};
-type Inbox={headers:{subject:string;from:string;received:string;selection?:string;draftSelection?:string;contentSelection?:string}[];checked:number;skipped:number;more:boolean};
-type SearchInbox={headers:{subject:string;from:string;received:string;resultKey:string;selection?:string;draftSelection?:string;contentSelection?:string}[];checked:number;skipped:number;checkedAt:number;cursor?:string};
+type InboxHeader={subject:string;from:string;received:string;selection?:string;draftSelection?:string;contentSelection?:string};
+type SearchHeader=InboxHeader&{resultKey:string};
+type Inbox={headers:InboxHeader[];checked:number;skipped:number;more:boolean};
+type SearchInbox={headers:SearchHeader[];checked:number;skipped:number;checkedAt:number;cursor?:string};
 export default function StudentGoogleCalendar({canCreate=false,gmail=false}:{canCreate?:boolean;gmail?:boolean}){
  const url=gmail?'/api/student-workspace/gmail':'/api/student-workspace/google-calendar';
  const heading=gmail?'Student Gmail Inbox':'Student Google Calendar';
- const [subject,setSubject]=useState(''),[query,setQuery]=useState(''),[inbox,setInbox]=useState<Inbox>(),[searchInbox,setSearchInbox]=useState<SearchInbox>(),[contentSelection,setContentSelection]=useState<Inbox['headers'][number]>();
+ const [subject,setSubject]=useState(''),[query,setQuery]=useState(''),[inbox,setInbox]=useState<Inbox>(),[searchInbox,setSearchInbox]=useState<SearchInbox>(),[contentSelection,setContentSelection]=useState<InboxHeader|SearchHeader>();
  const post=<T,>(data:object)=>request<T>(url,{method:'POST',body:JSON.stringify(data)});
  const [link,setLink]=useState<Link>(),[contentLink,setContentLink]=useState<Link>(),[contentReady,setContentReady]=useState(false),[day,setDay]=useState<Day>(),[zone,setZone]=useState('Europe/London');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[remove,setRemove]=useState(false);
  const [disconnectingContent,setDisconnectingContent]=useState(false);
  const serial=useRef(0),updates=useRef<BroadcastChannel|null>(null),contentUpdates=useRef<BroadcastChannel|null>(null),linkRef=useRef<Link|undefined>(undefined),contentLinkRef=useRef<Link|undefined>(undefined);
  useEffect(()=>{linkRef.current=link;contentLinkRef.current=contentLink;},[link,contentLink]);
- const sync=useCallback(async()=>{
+ const sync=useCallback(async(notice?:string)=>{
   const id=++serial.current;setBusy(false);
-  try{const status=await request<Link>(url);if(serial.current===id){const prior=linkRef.current;setLink(status);setError('');if(prior&&(prior.phase!==status.phase||prior.version!==status.version)){setDay(undefined);setInbox(undefined);setSearchInbox(undefined);setContentSelection(undefined);}}}
-  catch(e){if(serial.current===id){setLink(undefined);setError(e instanceof Error?e.message:'Could not check your connection.');}}
-  if(gmail){try{const status=await request<Link>('/api/student-workspace/gmail-content');if(serial.current===id){const prior=contentLinkRef.current;setContentLink(status);setContentReady(true);if(prior&&(prior.phase!==status.phase||prior.version!==status.version)){setSearchInbox(undefined);setContentSelection(undefined);setDisconnectingContent(false);}}}
-   catch{if(serial.current===id){setContentLink(undefined);setContentReady(false);}}
+  if(notice)setError(notice);
+  try{const status=await request<Link>(url);if(serial.current===id){const prior=linkRef.current;setLink(status);if(!notice)setError('');if(prior&&(prior.phase!==status.phase||prior.version!==status.version)){setDay(undefined);setInbox(undefined);setSearchInbox(undefined);setContentSelection(undefined);}}}
+  catch(e){if(serial.current===id){setLink(undefined);if(!notice)setError(e instanceof Error?e.message:'Could not check your connection.');}}
+  if(gmail){try{const status=await request<Link>('/api/student-workspace/gmail-content');if(serial.current===id){const prior=contentLinkRef.current;setContentLink(status);setContentReady(true);if(prior&&(prior.phase!==status.phase||prior.version!==status.version)){
+   setSearchInbox(undefined);setDisconnectingContent(false);
+   // Recent headers belong to the metadata connection; their reader manages content consent.
+   setContentSelection(current=>current&&'resultKey' in current?undefined:current);
+  }}}
+   catch{if(serial.current===id){setContentLink(undefined);setContentReady(false);setSearchInbox(undefined);setContentSelection(undefined);}}
   }
  },[url,gmail]);
  useEffect(()=>{
@@ -60,7 +67,7 @@ export default function StudentGoogleCalendar({canCreate=false,gmail=false}:{can
    }
    else if(operation==='read'){const value=await post<Day>({operation,version:link?.version,day:which,zone});if(id===serial.current)setDay(value);}
    else{const value=await post<Link>({operation,version:link?.version});if(id===serial.current){setLink(value);setRemove(false);setSubject('');setSearchInbox(undefined);if(gmail)window.dispatchEvent(new Event('oron-student-gmail-changed'));updates.current?.postMessage('changed');}}
-  }catch(e){if(id===serial.current){await sync();setError(e instanceof Error?e.message:'Could not complete this Google request.');}}
+  }catch(e){if(id===serial.current)await sync(e instanceof Error?e.message:'Could not complete this Google request.');}
   finally{if(id===serial.current)setBusy(false);}
  }
  return <Card className="space-y-3 p-4" id={gmail?'student-gmail':'student-google-calendar'} aria-label={heading} role="region">
