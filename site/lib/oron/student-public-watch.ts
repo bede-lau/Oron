@@ -285,18 +285,18 @@ export async function changeStudentWatch(g:StudentGrant,input:Data,now=Date.now(
 // Controls apply only to the current successful alert, never a copied or forwarded message.
 export async function studentWatchControlReply(g:StudentGrant,binding:StudentDeliveryBinding,message:Data,forwarded=false):Promise<string|null>{
  const text=typeof message.text==='string'?message.text.trim().toLowerCase().replace(/[.!]$/,''):'';
- const choices:Record<string,{operation:string;hours?:number}>={
-  'watch controls':{operation:'help'},'pause watch':{operation:'pause'},'resume watch':{operation:'resume'},'stop watch':{operation:'stop'},
-  'snooze watch for 24 hours':{operation:'snooze',hours:24},'snooze watch for 7 days':{operation:'snooze',hours:168},
- };
- const action=choices[text];
+ const choices=new Map<string,{operation:string;hours?:number}>([
+  ['watch controls',{operation:'help'}],['pause watch',{operation:'pause'}],['resume watch',{operation:'resume'}],['stop watch',{operation:'stop'}],
+  ['snooze watch for 24 hours',{operation:'snooze',hours:24}],['snooze watch for 7 days',{operation:'snooze',hours:168}],
+ ]);
+ const action=choices.get(text);
  if(!action)return null;
  const stale='This reply does not match a current watch alert. Open your workspace to manage your watches.';
  const parent=message.reply_to_message;
  const isForwarded=(m:Data)=>Boolean(m.forward_origin||m.forward_date||m.forward_from||m.forward_from_chat||m.forward_sender_name||m.is_automatic_forward||m.via_bot||m.sender_business_bot||m.external_reply);
  if(!parent||forwarded||isForwarded(message)||isForwarded(parent)||message.chat?.type!=='private'||String(message.chat.id)!==binding.chatId||
   message.from?.is_bot!==false||String(message.from.id)!==binding.userId||parent.chat?.type!=='private'||String(parent.chat.id)!==binding.chatId||
-  parent.from?.is_bot!==true||String(parent.from.id)!==binding.botId||!Number.isSafeInteger(parent.message_id)||parent.message_id<=0)return stale;
+  parent.from?.is_bot!==true||String(parent.from.id)!==binding.botId||!Number.isSafeInteger(parent.message_id)||parent.message_id<=0||!Number.isSafeInteger(message.message_id)||message.message_id<=parent.message_id)return stale;
  const guard=gate(g,binding);
  const receiptSql=" AND json_extract(data,'$.transport.status')='sent' AND json_extract(data,'$.transport.messageId')=?";
  const matches=(await db().prepare('SELECT id FROM records WHERE owner=? AND kind=?'+receiptSql+guard.sql+' LIMIT 2')
@@ -361,7 +361,9 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
    (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
   const verified=priceObservation&&pending.lastAt<now?'\nVerified again · '+studentFeedLabel(priceObservation):'';
   const controls='\nReply to this alert: pause watch, snooze watch for 24 hours, or snooze watch for 7 days. Reply watch controls for more options.';
-  const body=Array.from(text+verified).slice(0,4096-Array.from(controls).length).join('')+controls;
+  // Never truncate a citation or URL: use an explicit workspace handoff if the full alert will not fit.
+  const content=text+verified;
+  const body=(content.length+controls.length<=4096?content:'This watch alert is too long to display here. Open your workspace for the complete details.')+controls;
   const sent=await sendStudentCheckin(g,channel,body,async()=>{
    const fence=gate(g,channel);
    const permitted=await db().prepare("SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.status')='active' AND "+beforeEndSql+fence.sql+policy.guard.sql)
