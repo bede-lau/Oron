@@ -10,12 +10,12 @@ const a='student-a',b='student-b',endpoint='/api/student-workspace/watches',work
 test('separate signed topic worker holds baseline, isolates students and never replays unchanged matches',async t=>{
  const f=await studentTelegramFixture();t.after(f.close);const cfg=env as unknown as Record<string,unknown>,secret='fixture-scheduler-secret-'.repeat(2);
  Object.assign(cfg,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify([a,b]),SERVICE_TICKS_ENABLED:'true',SCHEDULER_SECRET:secret,OPENAI_API_KEY:'fixture-only'});
- let now=Date.parse('2027-07-01T10:00:00Z');t.mock.method(Date,'now',()=>now);let calls=0,items=['one'],fail=false;const old=globalThis.fetch;
+ let now=Date.parse('2027-07-01T10:00:00Z');t.mock.method(Date,'now',()=>now);let calls=0,items=['one'],fail=false,changed=false;const old=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   if(String(input).startsWith('https://api.telegram.org/'))return old(input,init);
   calls++;const request=JSON.parse(String(init?.body)) as {max_tool_calls:number;max_output_tokens:number};assert.ok(request.max_tool_calls>=2&&request.max_tool_calls<=6);assert.ok(request.max_output_tokens<=1600);
   if(fail)return Response.json({status:'incomplete',output:[]});
-  const urls=items.map(id=>'https://www.gov.uk/news/'+id),data=items.map((id,i)=>({sourceUrl:urls[i],title:'Student finance '+id,summary:'Student finance update',publishedAt:{value:'2027-07-01',evidenceText:'2027-07-01'},updatedAt:null,eventDate:null,location:null,price:null,availability:null,variant:null,unknowns:[],conflictingFacts:false}));
+  const urls=items.map(id=>'https://www.gov.uk/news/'+id),data=items.map((id,i)=>({sourceUrl:urls[i],title:'Student finance '+id,summary:'Student finance update',publishedAt:{value:'2027-07-01',evidenceText:'2027-07-01'},updatedAt:null,eventDate:null,location:null,price:null,availability:changed&&id==='two'?{value:{state:'available',value:'available'},evidenceText:'available'}:null,variant:null,unknowns:[],conflictingFacts:false}));
   return Response.json({status:'completed',output:[{type:'web_search_call',action:{sources:urls.map(url=>({url}))}},{type:'message',content:[{type:'output_text',text:JSON.stringify({items:data})}]}]});
  };t.after(()=>{globalThis.fetch=old;});
  const api=async<T>(actor:string,body?:object)=>{const r=await f.request(actor,endpoint,body?'POST':'GET',body);return {status:r.status,data:await r.json() as T};};
@@ -30,8 +30,11 @@ test('separate signed topic worker holds baseline, isolates students and never r
  assert.equal((await wake()).status,200);assert.equal((await wake()).status,200);assert.equal(calls,2);assert.equal(f.sends.length,0);
  items=['one','two'];now+=3_600_000;await wake();await wake();assert.equal(f.sends.length,2);assert.deepEqual(f.sends.map(x=>x.chatId).sort(),['101','202']);
  assert.equal((await api<{watches:StudentWatchView[]}>(b)).data.watches[0].query,'student finance');
- now+=3_600_000;await wake();await wake();assert.equal(f.sends.length,2);
+ items=['one'];now+=3_600_000;await wake();await wake();assert.equal(f.sends.length,2);
+ items=['one','two'];now+=3_600_000;await wake();await wake();assert.equal(f.sends.length,2);
+ changed=true;now+=3_600_000;await wake();await wake();assert.equal(f.sends.length,4);
  fail=true;now+=3_600_000;await wake();await wake();assert.match((await api<{watches:StudentWatchView[]}>(a)).data.watches[0].outcome,/previous baseline retained/);
+ fail=false;now+=15*60_000;await wake();await wake();assert.equal(f.sends.length,4);
  assert.doesNotMatch(JSON.stringify(f.sqlite.prepare('SELECT data FROM records').all()),/student finance/i);
  assert.equal(wb.source,'public-topic');
 });

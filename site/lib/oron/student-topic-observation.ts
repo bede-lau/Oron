@@ -21,6 +21,11 @@ export async function observeStudentTopic(scope:string,query:string,raw:string|n
   const previous:SearchWatchSnapshot|null=raw?JSON.parse(raw):null;
   if(previous&&previous.query!==query)throw Error('Topic baseline changed');
   const changes=previous?changedSearchWatchItems(previous.items,snapshot.items,query,baselineStart,now).changed:[];
-  return {baseline:JSON.stringify(snapshot),changes:changes.slice(0,8).map(item=>({kind:'Topic' as const,id:item.id,url:item.url,title:item.title,observed:now}))};
+  // Search rankings can omit a source temporarily. Keep a bounded, recency-ordered
+  // history so a returning unchanged item does not become a new match.
+  const seen=new Map((previous?.items??[]).map(item=>[item.id,item]));
+  for(const item of snapshot.items){seen.delete(item.id);seen.set(item.id,item);}
+  const baseline={...snapshot,items:[...seen.values()].slice(-200)};
+  return {baseline:JSON.stringify(baseline),changes:changes.slice(0,8).map(item=>({kind:'Topic' as const,id:item.id,url:item.url,title:item.title,observed:now}))};
  }finally{await releaseMonitorFetch(key,lease);}
 }
