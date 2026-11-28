@@ -237,14 +237,15 @@ async function handle(request:Request){
     const followup=mail&&['reviewFollowup','confirmFollowup','cancelFollowup','followupSource'].includes(b?.operation);
     if(mail&&!followup&&!replyDraft&&!suggestion&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
     if(content){
-     const keys=b?.operation==='summarizeContent'?['operation','version','metadataVersion','selection','summaryProof','consent']:b?.operation==='readContent'?['operation','version','metadataVersion','selection','consent']:b?.operation==='start'?['operation']:['operation','version'];
-     if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','readContent','summarizeContent'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your message content controls.');
+     const keys=b?.operation==='searchInbox'?['operation','version','metadataVersion','query','consent','cursor']:b?.operation==='summarizeContent'?['operation','version','metadataVersion','selection','summaryProof','consent']:b?.operation==='readContent'?['operation','version','metadataVersion','selection','consent']:b?.operation==='start'?['operation']:['operation','version'];
+     if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','readContent','summarizeContent','searchInbox'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your message content controls.');
     }
     if(contacts){
      const keys=b?.operation==='search'?['operation','version','name','includeEmail']:b?.operation==='start'?['operation']:['operation','version'];
      if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','search'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your Contacts search and connection controls.');
     }
-    if(content&&b.operation==='readContent')data=await (await import('@/lib/oron/student-gmail-summary')).readGmailContentForSummary(g,b.version,b.metadataVersion,b.selection,b.consent);
+    if(content&&b.operation==='searchInbox')data=await (await import('@/lib/oron/student-gmail-search')).searchStudentGmail(g,b.version,b.metadataVersion,b.query,b.consent,b.cursor,request.signal);
+    else if(content&&b.operation==='readContent')data=await (await import('@/lib/oron/student-gmail-summary')).readGmailContentForSummary(g,b.version,b.metadataVersion,b.selection,b.consent);
     else if(content&&b.operation==='summarizeContent')data=await (await import('@/lib/oron/student-gmail-summary')).summarizeGmailContent(g,b,request.signal);
     else if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,request.signal);
     else if(suggestion)data=await (await import('@/lib/oron/student-gmail-draft-suggestion')).suggestGmailReplyDraft(g,b,request.signal);
