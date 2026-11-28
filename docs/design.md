@@ -2,6 +2,15 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Telegram watch alert and reply
+
+Successful alert → a directly typed native reply → verify the current receipt → one watch state transition. A pause clears queued alert delivery. Snooze and resume reuse the existing fresh-baseline rules. Stop keeps the watch record and ends its schedule. Forwarded replies and messages from another chat, bot, or student cannot select a watch.
+
+| Component | Contract | Evidence |
+| --- | --- | --- |
+| Telegram ingress | Existing webhook identity and update receipt. Route explicit watch commands to the watch boundary. | Signed tests exercise watch and goal routing, replay and cross-chat refusal. |
+| Watch state and scheduler | Existing mutations with a receipt and current binding check for Telegram. | Signed timer fixture checks that pausing one watch leaves the other student's next alert eligible. |
+
 ## Journal next-step reminder lifecycle
 
 Select a saved next step → review an editable title and exact time → approve → one private reminder. Changes to consent or the source entry invalidate the pending review. A successful save creates a separate workspace copy that the student can dismiss. A retry returns the exact save result.

@@ -2,6 +2,8 @@
 
 Updated 28 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
+**Control a watch from its private Telegram alert.** A verified alert reply can pause, snooze, resume or stop the exact watch. The compiled fixture followed two signed students through unattended topic alerts. One paused their watch, and only the other received the next change. An older alert, another student's receipt, and a forwarded reply could not change either watch. Publication and a real Telegram receipt remain open.
+
 **Set a private reminder for a journal next step.** The student selects a saved step, chooses a reminder time and reviews the editable title. Signed compiled fixtures verified one workspace copy after retry, stale consent rejection, separation from the second student, and that Telegram cannot show, dismiss or deliver the reminder. Production student acceptance remains open.
 
 **Set a private reminder from a venue listing.** A student can read the official Vortex Jazz Club calendar, select an upcoming event and approve a separate reminder date and time in London. The event time may be doors. The compiled fixture verified private records for two students, one record per approved review, retry recovery, and refusal after a listing moved or was cancelled. A separate compiled run matched an actual listing’s event URL and start time to the venue feed. Published student acceptance remains open.
