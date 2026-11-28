@@ -15,7 +15,7 @@ function topic(input:Data){
  if(q.length<3||q.length>200||/[\u0000-\u001f\u007f]/.test(q)||/(?:https?:\/\/|www\.|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b|\b(?:api[-_ ]?key|password|secret|access[-_ ]?token|private[-_ ]?key)\s*[:=]\s*["\x27]?[a-z0-9_+\/.=-]{4,}|\b(?:authorization\s*:\s*)?bearer\s+[a-z0-9_+\/.=-]{8,}|\b(?:sk|pk|ghp|github_pat)-[a-z0-9_-]{8,}|\bghp_[a-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i.test(q))throw new HttpError(400,'Use a short public topic without links, email addresses or credentials.');
  return q;
 }
-function safeLead(raw:string){
+export function safeStudentWatchLead(raw:string){
  try{
   const url=new URL(canonicalPublicSearchUrl(raw)),host=url.hostname.toLowerCase().replace(/\.$/,'');
   if(host.startsWith('[')||/^\d+(?:\.\d+){3}$/.test(host)||!host.includes('.')||['localhost','local','internal','test','example','invalid','onion'].some(s=>host===s||host.endsWith('.'+s)))return null;
@@ -40,7 +40,7 @@ export async function findStudentWatchSources(g:StudentGrant,input:Data,signal?:
   await allowed(g);
   const results:{title:string;url:string;watchable:boolean}[]=[],seen=new Set<string>();
   for(const citation of research.citations){
-   const url=safeLead(citation.url);if(!url||seen.has(url))continue;seen.add(url);
+   const url=safeStudentWatchLead(citation.url);if(!url||seen.has(url))continue;seen.add(url);
    let watchable=false;try{publicWatchUrl(url);watchable=true;}catch{}
    const raw=citation.title.trim(),title=!raw||/[\u0000-\u001f\u007f]/.test(raw)||/\b(?:ignore (?:all |previous |prior )?instructions|system prompt|developer message|reveal (?:the )?(?:secret|password))\b/i.test(raw)?new URL(url).hostname:raw.slice(0,160);
    results.push({title,url,watchable});if(results.length===8)break;

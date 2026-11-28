@@ -15,10 +15,12 @@ import {observeStudentTube,type TubeObservation} from './student-tube-status';
 import {exactTubeLine,tubeApiUrl} from './tube-lines';
 
 export const studentBlogHome='https://terrytao.wordpress.com/';
-export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'retail-price'|'sec-filings'|'vortex-concerts';
+export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic';
 type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number};
-export type StudentFeedChange=StudentNewsChange|Publication|TubeObservation|StudentFilingNotice|ConcertListing;
+type TopicChange={kind:'Topic';id:string;url:string;title:string;observed:number};
+export type StudentFeedChange=TopicChange|StudentNewsChange|Publication|TubeObservation|StudentFilingNotice|ConcertListing;
 export const studentFeedCoverage:Record<StudentFeedSource,string>={
+ 'public-topic':'Public indexed search results can be incomplete or delayed; the first qualifying search is a silent baseline.',
  'vortex-concerts':vortexCoverage,
  'sec-filings':secWatchCoverage,
  'slc-news':slcCoverage,
@@ -27,7 +29,7 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'Terence Tao’s blog','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'public-topic':'Public topic search','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'Terence Tao’s blog','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
  if(typeof input!=='string'||input.length>200)return null;
@@ -47,6 +49,7 @@ export function studentFeedUrl(source:unknown,input:unknown):string|null {
  const id=studentChannelId(input);return id?youtubeChannelUrl(id):null;
 }
 export function studentFeedLabel(item:StudentFeedChange) {
+ if(item.kind==='Topic')return 'Public search result · '+(/https?:\/\/|www\.|(?:^|\s)@[\w]+/i.test(item.title)?'Source':item.title);
  if(item.kind==='Listed'){
   const title=/https?:\/\/|www\.|(?:^|\s)@[\w]+|\b[a-z\d-]+\.[a-z]{2,}\b/i.test(item.title)?'Venue listing':item.title;
   return title+' · Calendar start '+item.listedStart+' (London)';

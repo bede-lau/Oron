@@ -98,6 +98,14 @@ async function handle(request:Request){
    if(path[1]==='fixture-submit')return await browser.fixtureSubmit(owner,request);
    return json(await browser.deviceRequest(owner,request,path[2]||''));
   }
+  if(path.join('/')==='scheduler/student-topic-watches'&&method==='POST'){
+   const {verifySchedulerRequest}=await import('@/lib/oron/scheduler-ingress');
+   await verifySchedulerRequest(request.headers,'/api/scheduler/student-topic-watches');
+   const owner=await serviceOwner();
+   if((await request.text()).length)throw new HttpError(400,'This scheduler request must be empty.');
+   const result=await (await import('@/lib/oron/student-public-watch')).tickStudentTopicWatches(owner);
+   return json({ok:true,...result});
+  }
   if(path[0]==='scheduler'&&path[1]==='tick'&&method==='POST'){
    // Separate scheduler service ingress (B2a): HMAC-authenticated, replay/skew fenced, overlapping ticks collapse to one.
    const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
@@ -312,7 +320,7 @@ async function handle(request:Request){
    if(access.mode!=='student'||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
    const watch=await import('@/lib/oron/student-public-watch');
    let data;
-   if(method==='GET')data={watches:await watch.studentWatches(access.grant)};
+   if(method==='GET')data={watches:await watch.studentWatches(access.grant),...(watch.studentTopicWatchesEnabled()?{topicWatches:true}:{})};
    else if(method==='POST'){
     const input=await jsonBody(request);
     if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a watch action.');
