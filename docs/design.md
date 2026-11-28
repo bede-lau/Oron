@@ -2,6 +2,14 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Student Google provider verification
+
+| Component | Stable boundary | Compiled evidence |
+| --- | --- | --- |
+| OAuth exchange and signing keys | Verify current student state, PKCE, exact client, nonce, signature and granted scope. Refuse redirects on the provider boundary. | Synthetic token exchange and key redirects stay disconnected, and a second student cannot consume the first student's consent state. |
+| Calendar, Inbox and Contacts | Request the least data in the already reviewed project and return only the approved projection. A redirected read is unavailable. | Two signed students read their own scoped results. Redirect cases leave the existing read grant in place, and inaccessible credentials and private source content are excluded from output. |
+| Exact calendar write | Reviewed → ready → checking → verified through an independent read. Persist the exact ID before the single write and reconcile uncertain responses. | A simulated accepted POST returned a redirect. A redirected read kept the event in checking. Exact readback verified it after recovery. The fixture observed one POST and no redirected provider request. |
+
 ## Public reader and delivery verification
 
 | Component | Contract | Verification |
