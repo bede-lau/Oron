@@ -22,11 +22,14 @@ test('private draft boundaries, exact revisions and connection changes',async t=
  assert.equal((await review(' \n ')).status,400);assert.equal((await review('bad\u0000')).status,400);assert.equal((await review('x'.repeat(4001))).status,400);
  assert.equal((await op(a,{operation:'reviewReplyDraft',version:av,selection:one.draftSelection,body,recipient:'other'})).status,400);
  const first=await review(body);assert.equal(first.status,200);assert.equal(first.data.header.subject,one.subject);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='student-gmail-reply-draft'").get()!.n,0);
+ assert.doesNotMatch(JSON.stringify(f.sqlite.prepare('SELECT * FROM keys').all()),/First line|Second line/);
  const confirm=(token:string)=>op(a,{operation:'confirmReplyDraft',version:av,token,confirmed:true});
  const saves=await Promise.all([confirm(first.data.token),confirm(first.data.token)]);assert.ok(saves.every(r=>r.status===200&&r.data.body===body));
  assert.equal((await op(a,{operation:'openReplyDraft',version:av,selection:(await pick(a,av)).draftSelection})).data.body,body);
  assert.equal((await op(b,{operation:'openReplyDraft',version:bv,selection:other.draftSelection})).data.body,null);
  const next=await review('revised'),later=await review('latest');assert.equal((await confirm(next.data.token)).status,409);
+ assert.equal((await op(a,{operation:'cancelReplyDraft',version:av,token:later.data.token})).data.cancelled,true);
  assert.equal((await op(a,{operation:'cancelReplyDraft',version:av,token:later.data.token})).data.cancelled,true);
  assert.equal((await op(a,{operation:'openReplyDraft',version:av,selection:one.draftSelection})).data.body,body);
  assert.doesNotMatch(JSON.stringify(f.sqlite.prepare('SELECT * FROM records').all()),/First line|Second line|Review <b>|example.test/);
