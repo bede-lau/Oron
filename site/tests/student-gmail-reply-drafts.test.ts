@@ -2,16 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {googleFixture,mailApi} from './student-google-calendar-fixture.ts';
 
+type Header={subject:string;draftSelection:string;selection?:string};
+type Reply={url:string;version:string;headers:Header[];header:Header;token:string;body:string|null;cancelled:boolean};
+
 test('private draft boundaries, exact revisions and connection changes',async t=>{
  const f=googleFixture();f.enableMail();t.after(f.close);
- const op=async(actor:string,body:object)=>{const r=await f.request(actor,mailApi,'POST',body);return {status:r.status,data:await r.json() as any};};
+ const op=async(actor:string,body:object)=>{const r=await f.request(actor,mailApi,'POST',body);return {status:r.status,data:await r.json() as Reply};};
  const connect=async(actor:string,sub:string)=>{
   const start=await op(actor,{operation:'start'}),url=new URL(start.data.url);
   assert.equal(url.searchParams.get('scope'),'openid https://www.googleapis.com/auth/gmail.metadata');
   assert.equal((await f.request(actor,await f.approvalPath(url,sub))).status,303);
-  const review=await (await f.request(actor,mailApi)).json() as any;
+  const review=await (await f.request(actor,mailApi)).json() as {version:string};
   assert.equal((await op(actor,{operation:'confirm',version:review.version})).status,200);
-  return ((await (await f.request(actor,mailApi)).json()) as any).version as string;
+  return ((await (await f.request(actor,mailApi)).json()) as {version:string}).version as string;
  };
  const a='student-a',b='student-b',av=await connect(a,'fixture-a-111111'),bv=await connect(b,'fixture-b-222222');
  const pick=async(actor:string,version:string)=>{const r=await op(actor,{operation:'read',mode:'subject',subject:'Review <b>notes</b>',version});return r.data.headers[0];};
@@ -33,8 +36,8 @@ test('private draft boundaries, exact revisions and connection changes',async t=
  assert.equal((await op(a,{operation:'cancelReplyDraft',version:av,token:later.data.token})).data.cancelled,true);
  assert.equal((await op(a,{operation:'openReplyDraft',version:av,selection:one.draftSelection})).data.body,body);
  assert.doesNotMatch(JSON.stringify(f.sqlite.prepare('SELECT * FROM records').all()),/First line|Second line|Review <b>|example.test/);
- const original=globalThis.fetch;globalThis.fetch=async(target,init)=>{const response=await original(target,init);if(!String(target).includes('/gmail/v1/users/me/messages/m0?'))return response;const mail=await response.json() as any;mail.payload.headers[0].value='Changed subject';return Response.json(mail);};
- const changed=await op(a,{operation:'read',mode:'recent',version:av});const changedPick=changed.data.headers.find((h:any)=>h.subject==='Changed subject');assert.ok(changedPick);assert.equal((await op(a,{operation:'openReplyDraft',version:av,selection:changedPick.draftSelection})).data.body,null);globalThis.fetch=original;
+ const original=globalThis.fetch;globalThis.fetch=async(target,init)=>{const response=await original(target,init);if(!String(target).includes('/gmail/v1/users/me/messages/m0?'))return response;const mail=await response.json() as {payload:{headers:{value:string}[]}};mail.payload.headers[0].value='Changed subject';return Response.json(mail);};
+ const changed=await op(a,{operation:'read',mode:'recent',version:av});const changedPick=changed.data.headers.find((h:Header)=>h.subject==='Changed subject');assert.ok(changedPick);assert.equal((await op(a,{operation:'openReplyDraft',version:av,selection:changedPick.draftSelection})).data.body,null);globalThis.fetch=original;
  const long='漢'.repeat(3999)+'\n',longReview=await review(long);assert.equal(longReview.status,200);assert.equal((await confirm(longReview.data.token)).data.body,long);
  const longEdit=await review('漢'.repeat(3998)+'\n!');assert.equal(longEdit.status,200);assert.equal((await confirm(longEdit.data.token)).data.body,'漢'.repeat(3998)+'\n!');
  assert.equal((await op(a,{operation:'disconnect',version:av})).status,200);assert.equal((await confirm(first.data.token)).status,409);
