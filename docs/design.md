@@ -79,3 +79,42 @@ Cancel marks the job, aborts the in-flight model request and driver call through
 A fixture run is fixture evidence. It is never counted as a real cloud VM run or a signed-in result; a missing provider, model or account credential is reported with its prerequisites.
 
 This table is updated in the same branch as the code. A row is **verified** only with the name of the test or run that observed it.
+
+## Cloud computer: owner sign-in hand-off (intended; branch `codex/oron-cloud-temu-handoff`)
+
+Status: design checkpoint. Nothing in this section is implemented or verified until the matrix below says so.
+
+Off by default (`COMPUTER_HANDOFF=on` in the executor service and a provider that offers the capability). Unsupported providers and jobs without the flag keep today's behaviour: a sign-in or verification page ends the job `blocked` and the sandbox is destroyed.
+
+### Contract (extension only; existing contracts unchanged)
+
+- `SandboxDriver.handoff?: HumanHandoff` (optional capability, provider-owned):
+  - `open(scope, signal)`: stops nothing itself; the orchestrator has already stopped model, screenshots and control. Widens the sandbox network to `scope.hosts` (store, its public assets, the sign-in hosts needed only during the window), starts the provider's private stream and returns an `exposure` for the owner.
+  - `close(signal)`: stops the stream, restores the tested read-only network rules and re-verifies the browser gate. A failure here fails the hand-off.
+  - `project(signal)`: a strict structured projection read inside the sandbox from the current product page: address, title, selected variant, payable price and currency, stock, delivery, and (only when visible without personal information) basket total and minimum. Never a screenshot, cookie, storage value, account name or address.
+- `SandboxProvider.verifyDestroyed?(externalId, signal)`: provider evidence that the sandbox no longer exists, recorded on the lease as `destroyVerified`.
+- `HandoffPolicy` (per provider id, in configuration): store hosts, asset hosts, sign-in hosts, window lengths.
+
+### Lifecycle
+
+```
+model run -> blocker login|challenge, job flagged for hand-off, driver has the capability
+  -> job `awaiting_owner`, lease.control = 'human', no model call / screenshot / action from here on, ever
+  -> owner: handoff/open   (single use)  -> exposure returned to that authenticated owner only; window timer starts
+  -> owner: handoff/resume               -> close(): stream off, read-only rules restored and verified -> project()
+  -> job holds the projection; Shopping reads it through its ordinary evidence rules (unverified until then)
+  -> owner: handoff/checkout (optional, single use) -> a second window in the same sandbox for the owner alone
+  -> owner: handoff/release, or window / job deadline -> teardown in finally -> verifyDestroyed
+```
+
+- The job deadline stays hard: runtime + hand-off allowance; the provider TTL covers it plus the grace. Expiry, cancel, a failed `open`/`close`/`project`, or a second `open` all end in teardown.
+- Owner fencing: every hand-off call is checked against the job's owner; another owner sees "not found".
+- Repeated marks are idempotent where safe (`resume` twice returns the same projection) and refused otherwise (a second `open`).
+- After the owner has had the sandbox, control never returns to the model in that job, so no authenticated page can be captured or sent to OpenAI.
+- The exposure (stream address and its secrets) is returned once in the response to the owner; it is not stored on the job, not logged and never sent to a model.
+- No second VM: the hand-off uses the job's single lease.
+
+### E2B specifics (from the locked SDK 2.5.0; not run live)
+
+- The desktop stream is noVNC on the sandbox's web address with a password. With `allowPublicTraffic: false` that address needs E2B's traffic access token as a request header, which a browser tab cannot send. The executor service therefore relays that one stream to the owner under a short-lived single-use ticket and adds the token server-side. Public ingress stays off.
+- `Sandbox.updateNetwork` replaces egress rules on a running sandbox, used to widen for sign-in and to restore read-only rules.
