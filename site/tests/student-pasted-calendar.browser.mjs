@@ -13,7 +13,7 @@ try{playwright=require('playwright');}catch{playwright=require(join(process.env.
 
 test('two signed students paste notices, review only current literal sources, and make no calendar writes before approval',{timeout:60_000},async t=>{
  const f=calendarCaptureFixture();t.after(f.close);
- const entry='/pasted-calendar-browser.js',calls=[],errors=[];let holdNextA=false,heldA=null;
+ const entry='/pasted-calendar-browser.js',calls=[],errors=[];let holdNextA=false,heldA=null,expireNextB=false;
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'pasted-calendar-browser',resolveId(id){if(id===entry)return '\0pasted-calendar-browser';},
   load(id){if(id==='\0pasted-calendar-browser')return "import React from 'react';import {createRoot} from 'react-dom/client';import Capture from '/app/student-calendar-capture.tsx';createRoot(document.querySelector('main')).render(React.createElement(Capture));";}
@@ -27,7 +27,8 @@ test('two signed students paste notices, review only current literal sources, an
   await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
   await page.route('**/api/student-workspace/calendar-capture',async r=>{
    const req=r.request(),headers=req.headers(),form=headers['content-type']?.startsWith('multipart/form-data'),body=form?await new Response(req.postDataBuffer(),{headers}).formData():req.postDataJSON(),operation=form?body.get('consent'):body.operation;
-   const response=await f.post(actor,body),text=await response.text();calls.push({actor,operation,text});
+   const identity=expireNextB&&actor==='student-b'?null:actor;if(identity===null)expireNextB=false;
+   const response=await f.post(identity,body),text=await response.text();calls.push({actor,identity,operation,status:response.status,text});
    if(holdNextA&&actor==='student-a'&&operation==='extract'){
     holdNextA=false;const held=heldA;heldA=null;held.ready();await held.release;
    }
@@ -82,6 +83,14 @@ test('two signed students paste notices, review only current literal sources, an
  const event=new ICAL.Event(events[0]);
  assert.equal(event.summary,'French club');
  assert.equal(event.startDate.toJSDate().toISOString(),'2027-01-19T14:00:00.000Z');
- assert.deepEqual(calls.map(c=>[c.actor,c.operation]),[['student-a','extract'],['student-a','extract'],['student-b','extract'],['student-a','discard'],['student-b','export']]);
+ // Model an expired B session on the next operation. B's old source and textarea draft must clear; A remains independent.
+ expireNextB=true;await review(b).getByRole('button',{name:'Discard review'}).click();
+ await paste(b).waitFor();assert.equal(await review(b).count(),0);assert.equal(await paste(b).inputValue(),'');
+ assert.equal(await b.getByText(noticeB,{exact:true}).count(),0);assert.equal(await paste(a).inputValue(),current);
+ assert.deepEqual(calls.map(c=>[c.actor,c.identity,c.operation,c.status]),[
+  ['student-a','student-a','extract',200],['student-a','student-a','extract',200],['student-b','student-b','extract',200],
+  ['student-a','student-a','discard',200],['student-b','student-b','export',200],['student-b',null,'discard',401]
+ ]);
+ assert.deepEqual(calls.map(c=>[c.actor,c.operation]),[['student-a','extract'],['student-a','extract'],['student-b','extract'],['student-a','discard'],['student-b','export'],['student-b','discard']]);
  assert.deepEqual(errors,[]);
 });
