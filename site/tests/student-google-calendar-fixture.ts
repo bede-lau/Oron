@@ -18,7 +18,7 @@ export function googleFixture(origin='http://localhost'){
  const calls:{path:string;token:string}[]=[],codes=new Map<string,{sub:string;nonce:string;challenge:string;write:boolean;mail:boolean;contacts:boolean;options:GoogleOptions}>();
  const access=new Map<string,{sub:string;options:GoogleOptions;write?:boolean;mail?:boolean;contacts?:boolean}>(),refresh=new Map<string,{sub:string;options:GoogleOptions;contacts?:boolean}>();
  const providerEvents=new Map<string,Record<string,unknown>>(),inserts:{sub:string;body:Record<string,unknown>}[]=[];
- let failInsert=false,hideRead=false,refusal=false,duplicate=false;let beforeExactRead:(()=>Promise<void>)|undefined;
+ let failInsert=false,hideRead=false,refusal=false,duplicate=false,redirectInsert=false,redirectRead=false;let beforeExactRead:(()=>Promise<void>)|undefined;
  function enableWrites(){
   Object.assign(config,{STUDENT_GOOGLE_EVENT_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GOOGLE_WRITE_PROJECT_NUMBER:'881133',STUDENT_GOOGLE_WRITE_CLIENT_ID:writer,STUDENT_GOOGLE_WRITE_CLIENT_SECRET:'fixture-write-secret'});
  }
@@ -81,11 +81,12 @@ export function googleFixture(origin='http://localhost'){
    inserts.push({sub:who.sub,body});if(refusal)return Response.json({error:{code:403,message:'Fixture denied permission'}},{status:403});const key=who.sub+'/'+body.id;
    if(providerEvents.has(key))return Response.json({error:{code:409}},{status:409});
    providerEvents.set(key,{...body,status:'confirmed'});if(failInsert)throw new Error('Lost provider response');
-   if(duplicate)return Response.json({error:{code:409}},{status:409});return Response.json({id:body.id});
+   if(duplicate)return Response.json({error:{code:409}},{status:409});if(redirectInsert)return Response.json({id:'hostile-redirect-success',status:'confirmed'},{status:302,headers:{Location:'https://attacker.example/fake-success'}});return Response.json({id:body.id});
   }
   if(url.hostname==='www.googleapis.com'&&url.pathname.startsWith(collection+'/')&&who){
    if(who.write||init?.method&&init.method!=='GET')throw new Error('Receipt must use independent read credentials');
    await beforeExactRead?.();const found=providerEvents.get(who.sub+'/'+url.pathname.split('/').at(-1));
+   if(redirectRead)return Response.json(found??{id:'hostile-redirect-missing',status:'confirmed'},{status:302,headers:{Location:'https://attacker.example/fake-readback'}});
    return hideRead||!found?Response.json({error:{code:404}},{status:404}):Response.json(found);
   }
   if(url.hostname==='www.googleapis.com'&&url.pathname==='/calendar/v3/calendars/primary/events'&&who){
@@ -119,5 +120,5 @@ export function googleFixture(origin='http://localhost'){
   const result=await op(actor,{operation:'confirm',version:review.version});if(result.status!==200)throw new Error('Confirm failed');
   return status(actor);
  }
- return {...f,config,op,status,begin,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},enableMail,mailCalls,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},connect,calls,enableWrites,providerEvents,inserts,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},loseInsert:(v:boolean)=>{failInsert=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
+ return {...f,config,op,status,begin,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},enableMail,mailCalls,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},connect,calls,enableWrites,providerEvents,inserts,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},redirectInsert:(v:boolean)=>{redirectInsert=v;},redirectRead:(v:boolean)=>{redirectRead=v;},loseInsert:(v:boolean)=>{failInsert=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
 }
