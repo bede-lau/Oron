@@ -515,47 +515,62 @@ async function tickStudentWatchLane(owner:string,now:number,topic:boolean){
 export const tickStudentWatches=(owner:string,now=Date.now())=>tickStudentWatchLane(owner,now,false);
 export const tickStudentTopicWatches=(owner:string,now=Date.now())=>tickStudentWatchLane(owner,now,true);
 
+export const studentTopicWatchIntent=(text:string)=>/^(?:please\s+)?(?:watch|monitor)\s+public\s+topic:/i.test(text.trim());
+
 /** A one-turn watch proposal remains bound to the reviewed source and this individual chat. */
 export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBinding,updateId:number,text:string,forwarded=false):Promise<string|null>{
  const input=text.trim();
  const through=/\s+through (\d{4}-\d{2}-\d{2}) (UTC|[A-Za-z][A-Za-z0-9_+./-]*)$/i.exec(input);
  const message=through?input.slice(0,through.index):input;
+ const topicPrefix=studentTopicWatchIntent(message);
+ const topic=/^(?:please )?(?:watch|monitor) public topic:\s*(.+?)\s+every\s+(?:(1|one|6|six|24|twenty-four)\s+hours?|(day|one day))(?:(?:\s+and\s+)(?:alert|notify) me here)?$/i.exec(message);
  const tube=/^(?:please )?(?:watch|monitor) (?:TfL )?([a-z &-]{2,30}) line status(?: every ((?:5|15|60) minutes?|1 hour))?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  const deal=/^(?:please )?(?:watch|monitor) (https:\/\/swishbasketball\.co\.uk\/\S+) UK (?:shoe )?size (\d{1,2}(?:\.5)?) at or below £(\d{1,5}(?:\.\d{1,2})?)(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  const decision=/^(confirm|cancel) watch ([a-z0-9]{8})[.!]?$/i.exec(input);
  if(!decision&&/^(?:confirm|cancel) watch\b/i.test(input))return 'Send just the exact confirm or cancel code, or review a new watch to change its end date.';
  const capture=/^(?:please )?(?:watch|monitor) (Terence Tao['’]s blog|Student Loans Company news|YouTube channel \S+|UC[A-Za-z0-9_-]{22}|https?:\/\/\S+)(?: for new (?:public )?uploads)?(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
- if(!decision&&!capture&&!tube&&!deal&&!/^(?:please )?(?:watch|monitor) (?:Student Loans Company news|YouTube channel|https?:\/\/)/i.test(message))return null;
+ if(!decision&&!capture&&!tube&&!deal&&!topicPrefix&&!/^(?:please )?(?:watch|monitor) (?:Student Loans Company news|YouTube channel|https?:\/\/)/i.test(message))return null;
  if(!studentWatchEnabled(g.actor))return 'Public page watches are not enabled in your student workspace.';
  if(!Number.isSafeInteger(updateId))return null;
+ if(topicPrefix&&forwarded)return 'Type your public topic request directly in this chat.';
+ if(topicPrefix&&!topic)return 'Use “watch public topic: student finance every 6 hours” and add “and alert me here” if you want Telegram alerts.';
  const key='student-public-watch-review:'+g.scope;
  const guard=gate(g,binding),at=Date.now();
  if(decision){
   if(forwarded)return 'Type the watch confirmation or cancellation code directly in this chat.';
   const raw=await keyGet(key);
   if(!raw)return 'That watch review is unavailable. Send the page again.';
-  const stored=JSON.parse(raw) as {code:string;token:string;binding:string;expires:number;update:number};
-  if(stored.code!==decision[2].toLowerCase()||stored.binding!==binding.version||stored.expires<=at||stored.update>=updateId)return 'That watch review is unavailable. Send the page again.';
+  const stored=JSON.parse(raw) as {code:string;token:string;binding:string;expires:number;update:number;claim?:string};
+  if(stored.claim||stored.code!==decision[2].toLowerCase()||stored.binding!==binding.version||stored.expires<=at||stored.update>=updateId)return 'That watch review is unavailable. Send the page again.';
   if(decision[1].toLowerCase()==='cancel'){
    const res=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),at,key,raw,...guard.bindings).run();
    return res.meta.changes?'Watch review cancelled.':'That watch review changed.';
   }
+  let fence=raw,topicReview=false;
+  try{const proposal=JSON.parse(await unseal(stored.token,aad(g)+':review')) as Proposal;topicReview=proposal.source==='public-topic';}catch{return 'That watch review is unavailable. Send the page again.';}
+  if(topicReview){
+   fence=JSON.stringify({...stored,claim:crypto.randomUUID()});
+   const claimed=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(fence,at,key,raw,...guard.bindings).run();
+   if(!claimed.meta.changes)return 'That watch review changed.';
+  }
   try{
-   const watch=await confirmStudentWatch(g,stored.token,binding,at,{sql:' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[key,raw]});
-   return watch.status==='active'?'Watching '+watch.url+'. The first successful read sets the baseline.':'That watch is '+watch.status+'.';
+   const watch=await confirmStudentWatch(g,stored.token,binding,at,{sql:' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[key,fence]});
+   if(topicReview)await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),Date.now(),key,fence,...guard.bindings).run();
+   return watch.status==='active'?(watch.source==='public-topic'?'Watching public topic “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful search sets the baseline.':'Watching '+watch.url+'. The first successful read sets the baseline.'):'That watch is '+watch.status+'.';
   }catch(error){
+   if(topicReview)await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),Date.now(),key,fence,...guard.bindings).run();
    if(error instanceof HttpError&&error.status===409)return error.message;
    throw error;
   }
  }
  if(!deal&&/^(?:please )?(?:watch|monitor) https:\/\/swishbasketball\.co\.uk\//i.test(message))return 'Include the selected variant URL, UK size and GBP target, for example “watch [SwiSh variant URL] UK size 9 at or below £55 every 6 hours and alert me here”.';
- if(!capture&&!tube&&!deal)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
+ if(!capture&&!tube&&!deal&&!topic)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
  let review:StudentWatchReview;
- const target=deal?deal[1]:tube?tube[1]:capture![1].replace(/^YouTube channel\s+/i,'');
- const source=deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:studentFeedUrl('wordpress-posts',target)||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts'}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
+ const target=topic?topic[1]:deal?deal[1]:tube?tube[1]:capture![1].replace(/^YouTube channel\s+/i,'');
+ const source=topic?{source:'public-topic',query:topic[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:studentFeedUrl('wordpress-posts',target)||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts'}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
   /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)?{source:'youtube-uploads',url:target}:{url:target};
- const hours=deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
- try{review=await reviewStudentWatch(g,{...source,hours,...(through?{endDate:through[1],endZone:through[2]}:{}),telegram:deal?!!deal[5]:!!(tube??capture)![3]},binding,at);}
+ const hours=topic?(topic[3]?24:/^(?:one|1)$/i.test(topic[2])?1:/^(?:six|6)$/i.test(topic[2])?6:24):deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
+ try{review=await reviewStudentWatch(g,{...source,hours,...(through?{endDate:through[1],endZone:through[2]}:{}),telegram:topic?/\band (?:alert|notify) me here$/i.test(message):deal?!!deal[5]:!!(tube??capture)![3]},binding,at);}
  catch(e){if(e instanceof HttpError)return e.message;throw e;}
  const code=crypto.randomUUID().slice(0,8);
  const stored=JSON.stringify({code,token:review.token,binding:binding.version,expires:at+600_000,update:updateId});
@@ -563,5 +578,5 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE COALESCE(json_extract(keys.value,'$.update'),-1)<? OR json_extract(keys.value,'$.binding') IS NOT ?`)
   .bind(key,stored,at,...guard.bindings,updateId,binding.version).run();
  if(!res.meta.changes)return 'A newer watch review is waiting.';
- return 'Review '+review.url+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+(review.end?' Watch through '+review.end.date+' in '+review.end.zone+'. Checks and alerts stop at '+new Date(review.end.at).toISOString()+'.':'')+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
+ return 'Review '+(review.source==='public-topic'?'public topic “'+review.query+'”':review.url)+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+(review.end?' Watch through '+review.end.date+' in '+review.end.zone+'. Checks and alerts stop at '+new Date(review.end.at).toISOString()+'.':'')+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
 }

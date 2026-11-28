@@ -16,6 +16,8 @@ Type a public topic → submit → cited search leads → choose a supported pag
 
 Public topic → exact review of cadence and destination → confirmed due watch → claimed search → silent baseline or cited change. Partial and empty results preserve the last baseline. A cited change can enter the existing quiet-hours and delivery receipt lifecycle. Pause, stop, revocation and expiry guard both the search result and its alert. The dedicated wake-up returns aggregate counts and can retry after an interrupted claim expires.
 
+The private Telegram command proposes the same exact topic and optional cutoff. The student can confirm or cancel using the current review code. The scope and linked chat are checked again on confirmation. The help reply includes the command for enrolled students with topic watches available.
+
 | Component | Boundary | Verification |
 | --- | --- | --- |
 | Student topic review | Exact public query, normal watch scope and verified private Telegram opt-in. | Signed Chromium verifies review prior to save, watch creation, isolation and clearing consent for the next watch. |

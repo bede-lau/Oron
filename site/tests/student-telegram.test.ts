@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
 const {studentWorkspace}=await import('../lib/oron/student-workspace.ts');
 const {studentDeliveryBinding,sendStudentCheckin}=await import('../lib/oron/student-telegram.ts');
@@ -114,4 +115,29 @@ test('in-flight student messages stay bound to the original link across a differ
  const stillLinked=await f.channel(a);
  assert.equal(stillLinked.data.status,'linked');
  assert.equal(stillLinked.data.account,'@fixture202');
+});
+
+test('private Telegram help shows the recurring public topic example only when both student watch gates are active',async t=>{
+ const f=await studentTelegramFixture();t.after(f.close);
+ const cfg=env as unknown as Record<string,unknown>;
+ cfg.STUDENT_PUBLIC_WATCH_PARTICIPANTS=JSON.stringify([a]);
+ cfg.STUDENT_TOPIC_WATCHES_ENABLED='true';
+ cfg.STUDENT_SOCIAL_READ_PARTICIPANTS=JSON.stringify([a]);
+ await f.link(a,101);
+ await f.hook(f.update(101,'help'));
+ assert.match(f.sends.at(-1)!.text,/watch public topic: free pop-ups in London every 6 hours and alert me here/);
+ assert.match(f.sends.at(-1)!.text,/paste a public Instagram, Facebook, X or YouTube post to review a one-time read/);
+ await f.hook(f.update(101,'watch public topic: https://www.instagram.com/p/AbCd1234/ free pop-ups in London every 6 hours and alert me here'));
+ assert.match(f.sends.at(-1)!.text,/Choose a short public topic without links/);
+ assert.doesNotMatch(f.sends.at(-1)!.text,/Review this Instagram post|instagram\.com/);
+
+ cfg.STUDENT_TOPIC_WATCHES_ENABLED='false';
+ await f.hook(f.update(101,'help'));
+ assert.doesNotMatch(f.sends.at(-1)!.text,/watch public topic:/);
+ assert.match(f.sends.at(-1)!.text,/paste a public Instagram, Facebook, X or YouTube post to review a one-time read/);
+
+ cfg.STUDENT_TOPIC_WATCHES_ENABLED='true';cfg.STUDENT_PUBLIC_WATCH_PARTICIPANTS='[]';
+ await f.hook(f.update(101,'help'));
+ assert.doesNotMatch(f.sends.at(-1)!.text,/watch public topic:/);
+ assert.match(f.sends.at(-1)!.text,/paste a public Instagram, Facebook, X or YouTube post to review a one-time read/);
 });

@@ -12,6 +12,8 @@ The signed watch workspace submits a public topic to a separate discovery action
 
 The reviewed topic, baseline and cited matches are encrypted within the student's watch record. The due time, lane marker and revision let the Site claim the next eligible watch in one bounded request. The existing Railway scheduler can run a second timer on a distinct signed route with a 30-second deadline. The search adapter uses the shared provider quota, caps its request at 18 seconds, and passes observations through the existing search qualification and private student watch delivery rules. Both ends opt in independently. The ordinary scheduler selects page and feed records in its own request.
 
+Private Telegram can create the same review from a directly typed public-topic command. The Telegram identity and binding guard fence the review to the current student, chat and update sequence. Confirmation enters the existing due-watch flow and uses the student's explicit delivery choice.
+
 ## Manual budget period
 
 The private ledger exposes the same reviewed entry list. A selected calendar month filters that list by the date the student entered. The browser derives totals by currency through the existing integer-minor-unit helpers, and the limit and set-aside fields are local to the active comparison. Entry review, storage and delivery keep using the existing actor-scoped route.

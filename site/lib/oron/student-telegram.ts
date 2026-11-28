@@ -1,7 +1,7 @@
 import {HttpError} from './auth';
 import {db,keyGet,type Data} from './store';
 import {studentBotTransport,TelegramDeliveryError} from './telegram';
-import {studentDeliveryActors,studentGrantCurrent,studentMutationGuard,studentSocialReadEnabled,studentTelegramEnabled,studentWorkspace,type StudentGrant} from './student-workspace';
+import {studentDeliveryActors,studentGrantCurrent,studentMutationGuard,studentSocialReadEnabled,studentTelegramEnabled,studentWatchEnabled,studentWorkspace,type StudentGrant} from './student-workspace';
 
 export {studentDeliveryActors};
 export type StudentDeliveryBinding={chatId:string;userId:string;version:string;botId:string};
@@ -165,17 +165,17 @@ export async function studentTelegramUpdate(update:Data){
   const {studentGoalChat}=await import('./student-goal-chat');
   const {studentGoalDeliveryReply}=await import('./student-study-delivery');
   const {studentDayChat,studentChatHelp}=await import('./student-reminder-brief');
-  const {studentWatchChat}=await import('./student-public-watch');
+  const {studentWatchChat,studentTopicWatchesEnabled,studentTopicWatchIntent}=await import('./student-public-watch');
   const {studentMemoryChat}=await import('./student-memory-chat');
   const voiceReply=voice||/^(?:voice reminder|cancel (?:voice )?reminder)[.!]?$/i.test(m.text.trim())?
    await (await import('./student-voice-reminder')).studentVoiceReminder(access.grant,binding,update.update_id,m,witnesses.get(binding)!.downloadVoice):null;
-  const social=voice?null:await (await import('./student-social-read')).studentSocialChat(access.grant,binding,update.update_id,m);
+  const social=voice||studentTopicWatchIntent(m.text)?null:await (await import('./student-social-read')).studentSocialChat(access.grant,binding,update.update_id,m);
   const reply=social?social.text:voice?voiceReply:voiceReply??await studentGoalDeliveryReply(access.grant,binding,update.update_id,m)
    ??await studentMemoryChat(access.grant,binding,m.text)
    ??await studentWatchChat(access.grant,binding,update.update_id,m.text,forwarded)
    ??await studentDayChat(access.grant,binding,update.update_id,m.text)
    ??await studentGoalChat(access.grant,binding,update.update_id,m.text)
-   ??(studentSocialReadEnabled(access.grant.actor)?studentChatHelp+' You can also paste a public Instagram, Facebook, X or YouTube post to review a one-time read.':studentChatHelp);
+   ??(studentChatHelp+(studentWatchEnabled(access.grant.actor)&&studentTopicWatchesEnabled()?' You can also start a recurring public search with “watch public topic: free pop-ups in London every 6 hours and alert me here”.':'')+(studentSocialReadEnabled(access.grant.actor)?' You can also paste a public Instagram, Facebook, X or YouTube post to review a one-time read.':''));
   const text=typeof reply==='string'?reply:reply?.text;
   const beforeSend=social?.beforeSend??(typeof reply==='object'&&reply?reply.beforeSend:undefined);
   if(text){const sent=await sendStudentCheckin(access.grant,binding,text,beforeSend,!!social);outcome='sent:'+sent.messageId;}

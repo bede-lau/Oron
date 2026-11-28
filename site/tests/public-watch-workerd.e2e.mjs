@@ -203,7 +203,7 @@ test('compiled student topic discovery uses real OpenAI and verifies a GOV.UK ba
  assert.deepEqual(f.sends,[]);
 });
 
-test('unattended Railway topic wakes deliver one cited change to each opted-in student',{timeout:30_000},async t=>{
+test('private Telegram topic reviews lead to one unattended cited alert per opted-in student',{timeout:30_000},async t=>{
  const topic='free pop-ups in London';
  const date=new Date(Date.now()+5*86_400_000).toISOString().slice(0,10);
  let items=['alpha'],modelCalls=0;
@@ -227,15 +227,50 @@ test('unattended Railway topic wakes deliver one cited change to each opted-in s
  },true);
  await f.link(a,101);
  await f.link(b,202);
- const before=f.sends.length;
+ async function message(chatId,id,text,extras={}){
+  const count=f.sends.length;
+  const response=await f.worker.dispatchFetch(webhook,{method:'POST',headers:{'content-type':'application/json',
+   'x-telegram-bot-api-secret-token':telegramSecret},body:JSON.stringify({update_id:id,message:{
+    date:Math.floor(Date.now()/1000),message_id:id,from:{id:chatId,is_bot:false},chat:{id:chatId,type:'private'},text,...extras,
+   }})});
+  assert.equal(response.status,200,await response.text());
+  const reply=f.sends.slice(count);
+  assert.ok(reply.length<=1);
+  if(reply.length)assert.equal(reply[0].chatId,String(chatId));
+  return reply[0]?.text??'';
+ }
+ const command='watch public topic: '+topic+' every 1 hour and alert me here';
+ const cutoff=new Date(Date.now()+6*86_400_000).toISOString().slice(0,10);
+ const first=await message(101,48001,command+' through '+cutoff+' Europe/London');
+ const codeA=/confirm watch ([a-f0-9]{8})/i.exec(first)?.[1];
+ assert.ok(codeA,'Student A should get a topic review with its confirmation code');
+ assert.ok(first.includes(topic)&&first.includes(cutoff));
+ assert.match(first,/every 1 hour/i);
+ assert.match(first,/private chat/i);
+ assert.deepEqual((await f.api(a,watchPath)).watches,[]);
+ const copied=await message(202,48002,'confirm watch '+codeA);
+ assert.match(copied,/review.*unavailable/i);
+ const forwarded=await message(202,48003,command,{forward_origin:{type:'hidden_user',date:Math.floor(Date.now()/1000),sender_user_name:'Fixture sender'}});
+ assert.doesNotMatch(forwarded,/confirm watch [a-f0-9]{8}/i);
+ assert.deepEqual((await f.api(b,watchPath)).watches,[]);
+ const second=await message(202,48004,command);
+ const codeB=/confirm watch ([a-f0-9]{8})/i.exec(second)?.[1];
+ assert.ok(codeB,'Student B should get a separate topic review');
+ assert.notEqual(codeA,codeB);
+ assert.deepEqual((await f.api(b,watchPath)).watches,[]);
+ const confirmed=await message(101,48005,'confirm watch '+codeA);
+ assert.ok(confirmed.includes(topic));
+ assert.equal(await message(101,48005,'confirm watch '+codeA),'');
+ await message(202,48006,'confirm watch '+codeB);
  const ids=[];
  for(const actor of [a,b]){
-  const review=await f.api(actor,watchPath,{operation:'review',source:'public-topic',query:topic,hours:1,telegram:true});
-  assert.equal(review.query,topic);
-  assert.deepEqual((await f.api(actor,watchPath)).watches,[]);
-  const watch=await f.api(actor,watchPath,{operation:'confirm',token:review.token});
-  ids.push(watch.id);
+  const watches=(await f.api(actor,watchPath)).watches;
+  assert.equal(watches.length,1);
+  assert.equal(watches[0].query,topic);
+  assert.equal(watches[0].telegram,true);
+  ids.push(watches[0].id);
  }
+ const before=f.sends.length;
  assert.equal(modelCalls,0);
  assert.notEqual(ids[0],ids[1]);
  const directory=await mkdtemp(join(tmpdir(),'oron-topic-timers-'));
