@@ -48,7 +48,7 @@ function parse(message:string,pending?:string):Request|Result|null {
 }
 
 async function json(url:string,fetcher:typeof fetch,body?:string):Promise<unknown>{
-  const response=await fetcher(url,{method:body?'POST':'GET',...(body?{body}:{}),headers:{Accept:'application/json','User-Agent':'Oron product lookup (+https://github.com/bede-lau/Oron)',...(body?{'Content-Type':'application/json'}:{})},redirect:'error',signal:AbortSignal.timeout(8500)});
+  const response=await fetcher(url,{method:body?'POST':'GET',...(body?{body}:{}),headers:{Accept:'application/json','User-Agent':'Oron product lookup (+https://github.com/bede-lau/Oron)',...(body?{'Content-Type':'application/json'}:{})},redirect:'manual',signal:AbortSignal.timeout(8500)});
   if(!response.ok||!/^application\/json(?:;|$)/i.test(response.headers.get('content-type')||'')){await response.body?.cancel();throw new Error('Store catalogue unavailable.');}
   return JSON.parse(await readBounded(response,1_200_000));
 }

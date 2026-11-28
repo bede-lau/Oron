@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Public reader transport
+
+Each public adapter owns its fixed origin, request shape, limits and evidence validation. Workerd fetch uses manual redirect mode and stops at any redirect. Trading, booking and checkout remain separate actions. For scheduled watches, the existing scheduler owns the approved cadence, freshness, baseline, alert eligibility, and delivery receipt.
+
 ## Student Tube line status
 
 The signed student workspace adds a separate, default-off line status action behind `STUDENT_TUBE_STATUS_PARTICIPANTS`. The page and API compose the new card and route. The feature accepts an exact ID from the existing eleven-line registry and calls the established TfL validation and quota policy. No scheduler, timetable or model integration is required. The provider receives a public line ID. Oron retains content-free shared lease and quota metadata. The status result is transient in the requesting browser.

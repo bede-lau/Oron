@@ -60,7 +60,7 @@ export async function readSwissFare(connection:Data,fingerprint:string,owner:str
       if(!await reserveMonitorRead('publisher',now,owner))return {reason:busy};
       const body=JSON.stringify(connection);
       if(body.length>180000)return {reason:'This connection is too large for the fare service.'};
-      const response=await fetch(endpoint,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(6500)});
+      const response=await fetch(endpoint,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body,redirect:'manual',signal:AbortSignal.timeout(6500)});
       if(response.status===429||response.status===503){wait=cooldown(response.headers.get('retry-after'),now);await response.body?.cancel();return {reason:busy};}
       if(!response.ok||!/^application\/json(?:;|$)/i.test(response.headers.get('content-type')||'')){await response.body?.cancel();return {reason:'The fare service could not price this connection.'};}
       const data=JSON.parse(await readBounded(response,10000)),prices=parse(data);

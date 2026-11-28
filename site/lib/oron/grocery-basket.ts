@@ -30,7 +30,7 @@ const query=`query OronGrocery($ids:[ID!]!) @inContext(country:GB){
  localization{country{isoCode}} nodes(ids:$ids){...on Product{id handle title onlineStoreUrl requiresSellingPlan
  variants(first:12){pageInfo{hasNextPage} nodes{id sku title selectedOptions{name value} availableForSale currentlyNotInStock quantityRule{minimum maximum increment} price{amount currencyCode}}}}}}`;
 async function read(path:string,body?:unknown){
- const r=await fetch(origin+path,{method:body?'POST':'GET',...(body?{body:JSON.stringify(body)}:{}),headers:{Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(6000)});
+ const r=await fetch(origin+path,{method:body?'POST':'GET',...(body?{body:JSON.stringify(body)}:{}),headers:{Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},credentials:'omit',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(6000)});
  if(!r.ok||!/^application\/json\b/i.test(r.headers.get('content-type')??'')){await r.body?.cancel();throw Error('Invalid catalogue response');}
  return object(JSON.parse(await readBounded(r,180_000)));
 }

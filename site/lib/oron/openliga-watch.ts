@@ -34,7 +34,8 @@ export function sportsWatchRequest(query: string, now = new Date()) {
 }
 
 async function read<T>(path: string, fetcher: typeof fetch): Promise<T> {
-  const response = await fetcher(origin+path,{headers:{Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(10_000)});
+  const response = await fetcher(origin+path,{headers:{Accept:'application/json'},redirect:'manual',signal:AbortSignal.timeout(10_000)});
+  if(response.status>=300&&response.status<400){await response.body?.cancel();throw new Error('OpenLigaDB returned a redirect.');}
   if(!response.ok || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type')||'')) {
     await response.body?.cancel();
     throw new Error('OpenLigaDB could not verify this team or fixture (HTTP '+response.status+').');

@@ -2,6 +2,14 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Public reader and delivery verification
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Public publisher, football and finance readers | Fixed source and manual redirect mode. Reject unsuccessful or mismatched data before creating evidence. | Focused redirect and ordinary read fixtures cover WordPress, YouTube, Vortex, OpenLiga, ECB and SEC. A separate opt-in test reads public publishers from compiled Workerd. |
+| Public retail and travel readers | Exact product, region, stay or journey checks survive the mode change. Read requests yield validated results or unavailable. A merchant link is opened only through the existing handoff. | Redirect fixtures exercise legacy SwiSh, grocery, HotelDruid and Swiss fare. Independent reads matched the real grocery product and SwiSh variant. |
+| Scheduled watch and Telegram transport | Silent baseline → source unavailable with prior baseline → verified new observations → private delivery receipt or existing retry state. | Compiled Worker test starts the actual signed scheduler service. Fixture due times advance while the real timer runs. Both independent students get one distinct simulated receipt after recovery and zero on the unchanged reread. |
+
 ## On-demand Tube status lifecycle
 
 Unselected → exact line selected → deliberately requested → current status or unavailable. Changing the line retires an older browser result. The workspace checks the signed grant and enrollment around the bounded provider read and rejects access lost during the request.
