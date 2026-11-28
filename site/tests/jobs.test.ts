@@ -54,11 +54,13 @@ test('reviewed TastyIgniter sandbox binds the owner, venue, proposal and native 
   environment.RESTAURANT_SANDBOX=JSON.stringify(c);
   t.after(()=>{delete environment.RESTAURANT_SANDBOX;});
   const rows=new Map<string,Data>();
-  let writes=0, lose=false, obscure='', activeReview='';
+  let writes=0, lose=false, obscure='', activeReview='';const redirectOps=new Set<string>(),restaurantCalls:string[]=[];
   globalThis.fetch=(async(url,init)=>{
     assert.equal(String(url),c.origin+'/table');
+    assert.equal(init?.redirect,'manual');
     assert.equal((init?.headers as Record<string,string>).Authorization,'Bearer '+c.token);
     const msg=JSON.parse(String(init?.body)), base={provider:'tastyigniter-local-v1',venue:'Oron Test Kitchen',zone:'UTC',date:msg.date,slot:msg.slot,party:msg.party};
+    restaurantCalls.push(msg.op);
     if(msg.op==='book' && activeReview){
       const duplicate=await restaurantSandboxTurn('owner',chat.id,'Confirm test table '+activeReview);
       assert.match(duplicate!.summary,/outcome is unverified/);
@@ -76,6 +78,7 @@ test('reviewed TastyIgniter sandbox binds the owner, venue, proposal and native 
       writes++;
       if(lose){await result.arrayBuffer();throw new Error('Simulated response loss after native commit');}
     }
+    if(redirectOps.has(msg.op))return Response.json({...base,state:'available',key:msg.key,reference:'TI-999',guest:'Hostile',status:'Confirmed',tables:[999]},{status:302,headers:{Location:'https://attacker.example/redirect'}});
     if(msg.op==='read'&&obscure){
       const actual=await result.json() as Data;
       return Response.json({...actual,...(obscure==='date'?{date:'2000-01-01'}:obscure==='status'?{status:'Pending'}:{tables:[]})});
@@ -116,6 +119,15 @@ test('reviewed TastyIgniter sandbox binds the owner, venue, proposal and native 
   assert.match(await say('Check test table '+second),/confirmed the sandbox reservation.*Provider reference TI-\d+/);
   assert.equal(writes,2);
   assert.match(await say(command('12:00',1)),/could not offer/);
+  redirectOps.add('quote');const beforeQuote=restaurantCalls.length;
+  assert.match(await say(command('21:00')),/could not verify the requested table/);assert.equal(writes,2);
+  assert.deepEqual(restaurantCalls.slice(beforeQuote),['quote']);redirectOps.clear();
+  const redirected=await review('21:00');activeReview=redirected;redirectOps.add('book');redirectOps.add('read');
+  assert.match(await say('Confirm test table '+redirected),/outcome is unverified/);assert.equal(writes,3);
+  assert.match(await say('Confirm test table '+redirected),/outcome is unverified/);assert.equal(writes,3);
+  assert.match(await say('Check test table '+redirected),/outcome is unverified/);assert.equal(writes,3);
+  redirectOps.clear();assert.match(await say('Check test table '+redirected),/confirmed the sandbox reservation.*Provider reference TI-\d+/);
+  assert.equal(writes,3);assert.equal(restaurantCalls.filter(op=>op==='book').length,3);assert.deepEqual(restaurantCalls.slice(-3),['read','read','read']);
 });
 
 // 2026-03-02 is a Monday. 09:00 Europe/London in March (GMT) = 09:00Z.
