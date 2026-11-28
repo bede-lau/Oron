@@ -5,7 +5,7 @@ import {mkdtemp,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHmac} from 'node:crypto';
-import {readConfig,signTick,tickHeaders,sendTick,createService,startHealthServer,TICK_PATH,LIMITS} from '../index.mjs';
+import {readConfig,signTick,tickHeaders,sendTick,sendStudentTopicWatchWake,createService,startHealthServer,TICK_PATH,STUDENT_TOPIC_WATCH_PATH,LIMITS} from '../index.mjs';
 
 const SECRET='s'.repeat(40);
 
@@ -214,4 +214,55 @@ test('the new sender can keep using the old Site protocol during rollout and nev
  assert.equal((await sendTick(compatible)).status,200);
  assert.equal(legacy.seen.length,2);
  assert.deepEqual(readConfig({...env,ORON_AUTOMATION_ID:SECRET}).problems,['ORON_AUTOMATION_ID has an invalid identifier format']);
+});
+
+test('student topic wake is opt-in and signs an empty POST for its own exact Site path',async()=>{
+ const defaults=readConfig({ENABLED:'true',ORON_SITE_URL:'https://site.example',ORON_SCHEDULER_SECRET:SECRET});assert.equal(defaults.studentTopicWatchWorker,false);
+ const dir=await mkdtemp(join(tmpdir(),'oron-sched-student-path-'));
+ const config=readConfig({ENABLED:'true',ORON_SITE_URL:'https://site.example',ORON_SCHEDULER_SECRET:SECRET,ORON_SITE_ACCESS_TOKEN:'private-site-token',ORON_AUTOMATION_ID:'student-watches',ORON_STUDENT_TOPIC_WATCH_WORKER:'true',ORON_STATE_FILE:join(dir,'state.json')});
+ assert.deepEqual(config.problems,[]);assert.equal(config.studentTopicWatchWorker,true);
+ let captured;const logs=[];const service=createService(config,{log:line=>logs.push(line),fetchImpl:async(url,init)=>{captured={url,init};return Response.json({ok:true,checked:2,changes:1,sent:1,failed:0,private:'must-not-log'});}});
+ await service.start();await service.stop();const result=await service.studentTopicWatchOnce();
+ assert.equal(result.accepted,true);assert.deepEqual(result.counts,{checked:2,changes:1,sent:1,failed:0});
+ assert.equal(captured.url,'https://site.example'+STUDENT_TOPIC_WATCH_PATH);assert.equal(captured.init.method,'POST');assert.equal(captured.init.body,'');assert.equal(captured.init.redirect,'error');
+ assert.equal(captured.init.headers['OAI-Sites-Authorization'],'Bearer private-site-token');
+ const headers=captured.init.headers,caller=headers['x-oron-scheduler-caller'];
+ const expected=createHmac('sha256',SECRET).update(`v2.${headers['x-oron-timestamp']}.${headers['x-oron-nonce']}.${STUDENT_TOPIC_WATCH_PATH}.${caller}`).digest('hex');
+ assert.equal(headers.authorization,'Oron-HMAC-v2 '+expected);assert.deepEqual(JSON.parse(caller),{automationId:'student-watches'});
+ assert.ok(logs.every(line=>!line.includes(SECRET)&&!line.includes('private-site-token')&&!line.includes('must-not-log')));
+});
+
+test('a held student topic wake does not block the ordinary tick and shutdown drains both lanes',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'oron-sched-student-drain-'));
+ const config={...readConfig({ENABLED:'true',ORON_SITE_URL:'https://fixture.example',ORON_SCHEDULER_SECRET:SECRET,ORON_STUDENT_TOPIC_WATCH_WORKER:'true'}),interval:60_000,stateFile:join(dir,'state.json')};
+ let releaseTopic,releaseTick,topicStartedResolve,tickStartedResolve;
+ const topicStarted=new Promise(resolve=>{topicStartedResolve=resolve;}),tickStarted=new Promise(resolve=>{tickStartedResolve=resolve;});
+ const topicWait=new Promise(resolve=>{releaseTopic=()=>resolve(Response.json({ok:true,checked:1,changes:0,sent:0,failed:0}));});
+ const tickWait=new Promise(resolve=>{releaseTick=()=>resolve(Response.json({ok:true,duplicate:false}));});
+ const service=createService(config,{log:()=>{},fetchImpl:async(url)=>{
+  if(url.endsWith(TICK_PATH)){tickStartedResolve();return await tickWait;}
+  if(url.endsWith(STUDENT_TOPIC_WATCH_PATH)){topicStartedResolve();return await topicWait;}
+  throw new Error('unexpected URL');
+ }});
+ await service.start();const tick=service.tickOnce(),topic=service.studentTopicWatchOnce();
+ await Promise.all([tickStarted,topicStarted]);let stopped=false;const shutdown=service.stop().then(()=>{stopped=true;});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(stopped,false);
+ try{releaseTick();const tickResult=await tick;assert.equal(tickResult.accepted,true);assert.equal(stopped,false);}
+ finally{releaseTopic();}
+ const topicResult=await topic;await shutdown;assert.equal(topicResult.accepted,true);assert.equal(stopped,true);
+});
+
+test('student topic wake timeout is independent and the ordinary tick still completes',async t=>{
+ const original=LIMITS.studentTopicWatchTimeoutMs;LIMITS.studentTopicWatchTimeoutMs=80;t.after(()=>{LIMITS.studentTopicWatchTimeoutMs=original;});
+ const dir=await mkdtemp(join(tmpdir(),'oron-sched-student-timeout-'));
+ const config={...readConfig({ENABLED:'true',ORON_SITE_URL:'https://fixture.example',ORON_SCHEDULER_SECRET:SECRET,ORON_STUDENT_TOPIC_WATCH_WORKER:'true'}),interval:60_000,stateFile:join(dir,'state.json')};
+ const service=createService(config,{log:()=>{},fetchImpl:async(url,init)=>{
+  if(url.endsWith(TICK_PATH))return Response.json({ok:true});
+  if(url.endsWith(STUDENT_TOPIC_WATCH_PATH))return await new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')),{once:true}));
+  throw new Error('unexpected URL');
+ }});
+ await service.start();const topic=service.studentTopicWatchOnce();
+ const tick=await service.tickOnce();assert.equal(tick.accepted,true);
+ const topicResult=await topic;assert.equal(topicResult.error,'timeout');assert.equal(topicResult.failure.category,'deadline');
+ assert.equal(service.health().lastStatus,'ok');assert.equal(service.health().studentTopicWatchLastStatus,'failed:timeout');await service.stop();
 });

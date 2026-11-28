@@ -9,18 +9,19 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {dirname} from 'node:path';
 
 export const TICK_PATH='/api/scheduler/tick';
-export const LIMITS={minIntervalMs:15_000,maxIntervalMs:3_600_000,requestTimeoutMs:120_000,maxBodyChars:4_000,backoffMaxMs:600_000};
+export const STUDENT_TOPIC_WATCH_PATH='/api/scheduler/student-topic-watches';
+export const LIMITS={minIntervalMs:15_000,maxIntervalMs:3_600_000,requestTimeoutMs:120_000,studentTopicWatchTimeoutMs:30_000,maxBodyChars:4_000,backoffMaxMs:600_000};
 
 export function signTick(secret,{timestamp,nonce,path=TICK_PATH,caller}){
  const prefix=timestamp+'.'+nonce+'.'+path;
  return createHmac('sha256',secret).update(caller?'v2.'+prefix+'.'+caller:prefix).digest('hex');
 }
-export function tickHeaders(secret,now=Date.now(),identity){
+export function tickHeaders(secret,now=Date.now(),identity,path=TICK_PATH){
  const timestamp=String(Math.floor(now/1000)),nonce=randomBytes(16).toString('hex');
  const caller=identity?JSON.stringify(identity):undefined;
  return {'content-type':'application/json','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,
   ...(caller?{'x-oron-scheduler-caller':caller}:{}),
-  authorization:(caller?'Oron-HMAC-v2 ':'Oron-HMAC ')+signTick(secret,{timestamp,nonce,caller})};
+  authorization:(caller?'Oron-HMAC-v2 ':'Oron-HMAC ')+signTick(secret,{timestamp,nonce,path,caller})};
 }
 function configuredCaller(env,problems){
  if(env.ORON_SCHEDULER_PROTOCOL==='legacy')return undefined;
@@ -44,12 +45,13 @@ export function readConfig(env=process.env){
  const secret=String(env.ORON_SCHEDULER_SECRET||'');
  const siteAccessToken=String(env.ORON_SITE_ACCESS_TOKEN||'');
  const interval=Math.min(LIMITS.maxIntervalMs,Math.max(LIMITS.minIntervalMs,Number(env.ORON_TICK_INTERVAL_MS)||60_000));
+ const studentTopicWatchWorker=env.ORON_STUDENT_TOPIC_WATCH_WORKER==='true';
  const problems=[];
  if(!enabled)problems.push('ENABLED is not true');
  if(!/^https:\/\//.test(siteUrl)&&!(env.ORON_ALLOW_HTTP_FIXTURE==='true'&&/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(siteUrl)))problems.push('ORON_SITE_URL must be https (loopback http only with ORON_ALLOW_HTTP_FIXTURE=true for owned fixtures)');
  try{const target=new URL(siteUrl);if(target.username||target.password||target.search||target.hash||target.pathname!=='/')problems.push('ORON_SITE_URL must be an origin without credentials, path, query or fragment');}catch{problems.push('ORON_SITE_URL is invalid');}
  if(secret.length<32)problems.push('ORON_SCHEDULER_SECRET must be at least 32 characters');
- return {enabled,siteUrl,secret,siteAccessToken,caller:configuredCaller(env,problems),interval,stateFile:String(env.ORON_STATE_FILE||'./state/scheduler-state.json'),port:Number(env.PORT)||8787,problems};
+ return {enabled,siteUrl,secret,siteAccessToken,caller:configuredCaller(env,problems),interval,studentTopicWatchWorker,stateFile:String(env.ORON_STATE_FILE||'./state/scheduler-state.json'),port:Number(env.PORT)||8787,problems};
 }
 
 export async function loadState(file){try{const parsed=JSON.parse(await readFile(file,'utf8'));return {ticks:Number(parsed.ticks)||0,lastTickAt:Number(parsed.lastTickAt)||null,lastStatus:String(parsed.lastStatus||'never'),failures:Number(parsed.failures)||0,startedRuns:Number(parsed.startedRuns)||0};}catch{return {ticks:0,lastTickAt:null,lastStatus:'never',failures:0,startedRuns:0};}}
@@ -99,9 +101,31 @@ export async function sendTick(config,fetchImpl=globalThis.fetch,now=Date.now())
  finally{clearTimeout(timer);}
 }
 
+/** One separately authenticated, empty student-topic wake. Its response is reduced to aggregate counts only. */
+export async function sendStudentTopicWatchWake(config,fetchImpl=globalThis.fetch,now=Date.now()){
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),LIMITS.studentTopicWatchTimeoutMs);
+ let httpStatus=0,phase='request';
+ try{
+  const response=await fetchImpl(config.siteUrl+STUDENT_TOPIC_WATCH_PATH,{method:'POST',headers:{...tickHeaders(config.secret,now,config.caller,STUDENT_TOPIC_WATCH_PATH),...(config.siteAccessToken?{'OAI-Sites-Authorization':`Bearer ${config.siteAccessToken}`}:{})},body:'',redirect:'error',signal:controller.signal});
+  httpStatus=response.status;
+  if(!response.ok)return {ok:false,accepted:false,status:httpStatus,at:now};
+  phase='body';let text='';let size=0;const reader=response.body?.getReader(),decoder=new TextDecoder();
+  try{while(reader){const part=await reader.read();if(part.done){text+=decoder.decode();break;}size+=part.value.byteLength;if(size>LIMITS.maxBodyChars){phase='body_limit';throw new Error('oversized');}text+=decoder.decode(part.value,{stream:true});}}finally{await reader?.cancel().catch(()=>{});}
+  let body;try{body=JSON.parse(text);}catch{return {ok:false,accepted:false,status:httpStatus,at:now,error:'invalid_response'};}
+  const counts=['checked','changes','sent','failed'];
+  if(!body||body.ok!==true||counts.some(key=>!Number.isSafeInteger(body[key])||body[key]<0))return {ok:false,accepted:false,status:httpStatus,at:now,error:'invalid_response'};
+  return {ok:true,accepted:true,status:httpStatus,at:now,counts:Object.fromEntries(counts.map(key=>[key,body[key]]))};
+ }catch(error){
+  const timedOut=controller.signal.aborted;
+  const category=timedOut?'deadline':phase==='body_limit'?'size_limit':failureCategories.get(error?.cause?.code??error?.code)??'unknown';
+  return {ok:false,accepted:false,status:httpStatus,at:now,error:timedOut?'timeout':'unreachable',failure:{phase,category}};
+ }finally{clearTimeout(timer);}
+}
+
 export function createService(config,{fetchImpl=globalThis.fetch,log=console.log,now=Date.now}={}){
- let state=null;let timer=null;let stopped=false;let backoff=0;
- let activeTick = null;
+ let state=null;let timer=null;let topicTimer=null;let stopped=false;let backoff=0;
+ let activeTick = null,activeTopicWatch=null;
+ const topicState={runs:0,lastAt:null,lastStatus:'never',failures:0};
  async function runTick(){
   const started=performance.now();
   const result=await sendTick(config,fetchImpl,now());
@@ -122,12 +146,25 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
   if (!activeTick) activeTick = runTick().finally(() => { activeTick = null; });
   return activeTick;
  }
+ async function runTopicWatchWake(){
+  const started=performance.now(),result=await sendStudentTopicWatchWake(config,fetchImpl,now()),durationMs=Math.round(performance.now()-started);
+  topicState.runs++;topicState.lastAt=result.at;topicState.lastStatus=result.accepted?'ok':`failed:${result.status||result.error||'unknown'}`;topicState.failures=result.accepted?0:topicState.failures+1;
+  log(JSON.stringify({event:'student_topic_watch_wake',status:topicState.lastStatus,runs:topicState.runs,durationMs,httpStatus:result.status||null,...(result.counts?{counts:result.counts}:{}),...(result.failure?{failurePhase:result.failure.phase,failureCategory:result.failure.category}:{})}));
+  return result;
+ }
+ function studentTopicWatchOnce(){
+  if(!config.studentTopicWatchWorker)return Promise.resolve({ok:false,accepted:false,status:0,error:'disabled'});
+  if(!activeTopicWatch)activeTopicWatch=runTopicWatchWake().finally(()=>{activeTopicWatch=null;});
+  return activeTopicWatch;
+ }
  function schedule(){if(stopped)return;timer=setTimeout(async()=>{try{await tickOnce();}catch(error){state.failures+=1;log(JSON.stringify({event:'tick_error'}));}schedule();},backoff||config.interval);timer.unref?.();}
+ function scheduleStudentTopicWatch(){if(stopped||!config.studentTopicWatchWorker)return;topicTimer=setTimeout(async()=>{try{await studentTopicWatchOnce();}catch{log(JSON.stringify({event:'student_topic_watch_wake_error'}));}scheduleStudentTopicWatch();},config.interval);topicTimer.unref?.();}
  return {
-  async start(){state=await loadState(config.stateFile);state.startedRuns+=1;await saveState(config.stateFile,state);schedule();return state;},
-  async stop(){stopped=true;if(timer)clearTimeout(timer);await activeTick;},
+  async start(){state=await loadState(config.stateFile);state.startedRuns+=1;await saveState(config.stateFile,state);schedule();scheduleStudentTopicWatch();return state;},
+  async stop(){stopped=true;if(timer)clearTimeout(timer);if(topicTimer)clearTimeout(topicTimer);await Promise.all([activeTick,activeTopicWatch]);},
   tickOnce,
-  health(){return {ok:true,enabled:config.enabled,interval:config.interval,ticks:state?.ticks??0,lastTickAt:state?.lastTickAt??null,lastStatus:state?.lastStatus??'never',failures:state?.failures??0,startedRuns:state?.startedRuns??0,nextDelayMs:backoff||config.interval};},
+  studentTopicWatchOnce,
+  health(){return {ok:true,enabled:config.enabled,interval:config.interval,ticks:state?.ticks??0,lastTickAt:state?.lastTickAt??null,lastStatus:state?.lastStatus??'never',failures:state?.failures??0,startedRuns:state?.startedRuns??0,nextDelayMs:backoff||config.interval,studentTopicWatchWorker:!!config.studentTopicWatchWorker,studentTopicWatchRuns:topicState.runs,studentTopicWatchLastAt:topicState.lastAt,studentTopicWatchLastStatus:topicState.lastStatus,studentTopicWatchFailures:topicState.failures};},
  };
 }
 
