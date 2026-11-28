@@ -294,16 +294,22 @@ test('compiled recurring topic timer sets a silent baseline with real structured
 },async t=>{
  const key=process.env.OPENAI_API_KEY;
  assert.ok(key,'An existing OpenAI credential is required for this opt-in probe');
- const query='GOV.UK Student Loans Company student finance news';
+ const query='GOV.UK Student Loans Company historical release titled Full-time undergraduate student finance applications now open for 2026 to 2027 (23 March 2026)';
+ const expected='https://www.gov.uk/government/news/full-time-undergraduate-student-finance-applications-now-open-for-2026-to-2027';
  let calls=0;
- const f=await openWorker(t,()=>{throw new Error('Only the real public search provider should be contacted.');},[],body=>{
+ let providerStatus='unavailable',consultedExact=false;
+ const f=await openWorker(t,()=>{throw new Error('Only the real public search provider should be contacted.');},[],async body=>{
   calls++;
   assert.equal(body.input,query);
   assert.equal(body.store,false);
-  return fetch('https://api.openai.com/v1/responses',{
+  const response=await fetch('https://api.openai.com/v1/responses',{
    method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
    body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(19_000),
   });
+  const data=await response.clone().json();
+  providerStatus=String(data.status??response.status);
+  consultedExact=(data.output??[]).some(item=>(item.action?.sources??[]).some(source=>source.url?.split(/[?#]/,1)[0]===expected));
+  return response;
  },true);
  const review=await f.api(a,watchPath,{operation:'review',source:'public-topic',query,hours:24,telegram:false});
  await f.api(a,watchPath,{operation:'confirm',token:review.token});
@@ -320,7 +326,8 @@ test('compiled recurring topic timer sets a silent baseline with real structured
  }finally{await service.stop();}
  assert.equal(service.health().studentTopicWatchLastStatus,'ok');
  const watch=await f.result(a);
- assert.equal(watch.outcome,'Baseline saved');
+ assert.equal(watch.outcome,'Baseline saved',JSON.stringify({outcome:watch.outcome,reason:watch.failureReason,providerStatus,consultedExact}));
+ assert.equal(consultedExact,true,'The real provider should consult the independently known GOV.UK release');
  assert.ok(watch.verifiedAt);
  assert.equal(calls,1);
  assert.deepEqual(f.sends,[]);
