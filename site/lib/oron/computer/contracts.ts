@@ -1,0 +1,100 @@
+// Stable contracts for the cloud computer executor. See docs/architecture.md.
+// Adapters depend on this file; nothing here depends on an adapter, a provider SDK or the OpenAI wire format.
+
+export type Point = { x: number; y: number };
+/** The only inputs a driver can be asked for. There is deliberately no typing, key press, drag, shell, file, clipboard,
+ *  address-bar or remote-desktop action: the executor is read-only and navigates only by verified links. */
+export type ScopedAction =
+  | { type: 'click'; x: number; y: number }
+  | { type: 'move'; x: number; y: number }
+  | { type: 'scroll'; x: number; y: number; dx: number; dy: number }
+  | { type: 'wait'; ms: number };
+
+/** What is under a screen point, from live DOM hit testing inside the sandbox browser. */
+export type HitTarget = { kind: 'link'; href: string } | { kind: 'control' } | { kind: 'other' };
+/** Live page inspection. A driver without a guard cannot be used: the orchestrator fails closed. */
+export interface PageGuard {
+  /** The address the browser shows now. Throws when it cannot be read. */
+  location(signal: AbortSignal): Promise<string>;
+  hitTest(point: Point, signal: AbortSignal): Promise<HitTarget>;
+}
+
+/** What the orchestrator asks a provider for. It never carries a key, a cookie or owner data. */
+export type SandboxSpec = { leaseId: string; ttlMs: number; screen: { width: number; height: number }; startUrl: string };
+
+export interface SandboxDriver {
+  readonly externalId: string;
+  screenshot(signal: AbortSignal): Promise<Uint8Array>;
+  act(action: ScopedAction, signal: AbortSignal): Promise<void>;
+  /** Required in practice: without it no action is ever sent. Optional in the type so that absence is a checked state. */
+  readonly guard?: PageGuard;
+}
+
+export type ListedSandbox = { externalId: string; leaseId: string | null; startedAt: number | null };
+
+export interface SandboxProvider {
+  readonly id: string;
+  create(spec: SandboxSpec, signal: AbortSignal): Promise<SandboxDriver>;
+  /** Idempotent: succeeds when the sandbox is already gone. */
+  destroy(externalId: string, signal: AbortSignal): Promise<void>;
+  /** Sandboxes carrying Oron's metadata, for reconciliation after a crash. */
+  list(signal: AbortSignal): Promise<ListedSandbox[]>;
+}
+
+/** Thrown by create() when a sandbox may exist although creation failed, so the orchestrator can destroy it. */
+export class SandboxCreateError extends Error {
+  readonly externalId: string | null;
+  constructor(message: string, externalId: string | null = null, options?: ErrorOptions) { super(message, options); this.name = 'SandboxCreateError'; this.externalId = externalId; }
+}
+
+export type JobStatus = 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timed_out';
+export const TERMINAL: readonly JobStatus[] = ['done', 'blocked', 'failed', 'cancelled', 'timed_out'];
+export type Blocker = 'login' | 'challenge' | 'payment' | 'off_scope' | 'safety_check' | 'policy' | null;
+export type Lead = { title: string; price: string; url: string; allowed: boolean; observed: boolean };
+export type JobInput = { instruction: string; startUrl: string; allowedHosts: string[]; kind: 'general' | 'shopping_discovery' };
+export type JobResult = { summary: string; blocker: Blocker; leads: Lead[]; observations: string[] };
+export type JobUsage = { outerTurns: number; computerTurns: number; actions: number; screenshotBytes: number; toolErrors: number };
+export type ComputerJob = {
+  id: string; owner: string; key: string; provider: string; input: JobInput; status: JobStatus;
+  createdAt: number; startedAt: number | null; finishedAt: number | null; cancelRequested: boolean;
+  result: JobResult | null; error: string | null; usage: JobUsage; leaseId: string | null;
+};
+/** `control` is reserved for a future reviewed human sign-in hand-off; today only `model` is ever set. */
+export type LeaseStatus = 'creating' | 'active' | 'released' | 'failed' | 'cleanup_failed';
+export type ComputerLease = {
+  id: string; jobId: string; owner: string; provider: string; externalId: string | null; status: LeaseStatus; control: 'model' | 'human';
+  createdAt: number; expiresAt: number; releasedAt: number | null; cleanupError: string | null; cleanupAttempts: number;
+};
+
+export interface JobStore {
+  getJob(id: string): Promise<ComputerJob | null>;
+  putJob(job: ComputerJob): Promise<void>;
+  findJobByKey(owner: string, key: string): Promise<ComputerJob | null>;
+  listJobs(owner: string, limit: number): Promise<ComputerJob[]>;
+  /** Jobs that are queued or running, optionally for one owner. */
+  activeJobs(owner?: string): Promise<ComputerJob[]>;
+  /** Atomic: false when a lease with this id already exists. */
+  insertLease(lease: ComputerLease): Promise<boolean>;
+  getLease(id: string): Promise<ComputerLease | null>;
+  putLease(lease: ComputerLease): Promise<void>;
+  /** Leases that are not `released`. */
+  openLeases(): Promise<ComputerLease[]>;
+}
+
+export type Limits = {
+  maxConcurrentPerOwner: number; maxConcurrent: number; runtimeMs: number; providerTtlGraceMs: number; teardownMs: number;
+  outerTurns: number; computerTurns: number; actions: number; actionsPerBatch: number; requestBytes: number; responseBytes: number;
+  screenshotBytes: number; screenshotBytesTotal: number; instructionChars: number; toolErrors: number; modelTimeoutMs: number;
+};
+export const DEFAULT_LIMITS: Limits = {
+  maxConcurrentPerOwner: 1, maxConcurrent: 2, runtimeMs: 5 * 60_000, providerTtlGraceMs: 2 * 60_000, teardownMs: 20_000,
+  outerTurns: 8, computerTurns: 40, actions: 120, actionsPerBatch: 8, requestBytes: 3_500_000, responseBytes: 400_000,
+  screenshotBytes: 2_000_000, screenshotBytesTotal: 40_000_000, instructionChars: 1_000, toolErrors: 3, modelTimeoutMs: 60_000,
+};
+export const SCREEN = { width: 1024, height: 768 } as const;
+
+export class ComputerError extends Error {
+  readonly status: number; readonly code: string;
+  constructor(status: number, message: string, code = 'computer_error') { super(message); this.name = 'ComputerError'; this.status = status; this.code = code; }
+}
+export const leaseIdFor = (jobId: string) => `lease_${jobId}`;

@@ -24,6 +24,8 @@ import {browserApi} from '@/lib/oron/browser-api';
 import {BrowserFormError} from '@/lib/oron/browser-forms';
 import {shoppingApi} from '@/lib/oron/shopping-api';
 import {ShoppingError} from '@/lib/oron/shopping-store';
+import {computerApi} from '@/lib/oron/computer/site-api';
+import {ComputerError} from '@/lib/oron/computer/contracts';
 import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
@@ -548,6 +550,16 @@ async function handle(request:Request){
   }
   if(path[0]==='journal')return await journalRoute(request,owner,path.slice(1));
   if(path[0]==='browser')return json(await browserApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin).ownerRequest(owner,request,path[1]||''));
+  if(path[0]==='computer'){
+   // Leads from the cloud computer become offers only through ordinary Shopping link verification.
+   const shopping=shoppingApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin),shop=shopping.store;
+   return json(await computerApi(runtime(),{verifyLeads:async(person,input)=>{
+    const store=shopping.testShop.host.replace(/:\d+$/,'')===input.site?shopping.testShop.name:input.site;
+    const session=await shop.start(person,{message:`${input.query} from ${store}`,assume:true}),results:{url:string;ok:boolean;note:string}[]=[];
+    for(const url of input.urls){try{await shop.addLink(person,{id:session.id,url});results.push({url,ok:true,note:'Sent to Shopping to read the product page'});}catch(error){results.push({url,ok:false,note:error instanceof ShoppingError?error.message:'Shopping could not read this page'});}}
+    return {sessionId:session.id,results};
+   }}).ownerRequest(owner,request,path[1]||''));
+  }
   if(path[0]==='shopping')return json(await shoppingApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin).ownerRequest(owner,request,path[1]||''));
   if(path[0]==='compositions'){
    if(path[1]==='vault'&&path[2]){
@@ -1025,7 +1037,7 @@ async function handle(request:Request){
   throw new HttpError(404,'That page was not found.');
  }catch(error){
   if(error instanceof RecordNotSavedError)return json({error:error.message,code:error.code},409);
-  if(error instanceof HttpError||error instanceof FormError||error instanceof BrowserFormError||error instanceof ShoppingError||error instanceof ActionError||error instanceof ActionProviderError||error instanceof MemoryProposalConflict)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
+  if(error instanceof HttpError||error instanceof FormError||error instanceof BrowserFormError||error instanceof ShoppingError||error instanceof ComputerError||error instanceof ActionError||error instanceof ActionProviderError||error instanceof MemoryProposalConflict)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
   if(error instanceof TypeError||error instanceof RangeError)return json({error:error.message},400);
   // Only the scheduler tick maps a D1 overload to 503 + Retry-After: its caller honours the window. Other routes keep their normal failure shape.
   if(new URL(request.url).pathname==='/api/scheduler/tick'&&(await import('@/lib/oron/service')).isOverloadError(error)){const {OVERLOAD_RETRY_MS}=await import('@/lib/oron/service');console.error('Oron request failed','Error','database_overload');const response=json({error:'The database is busy. Try again shortly.',category:'database_overload',retryAfterMs:OVERLOAD_RETRY_MS},503);response.headers.set('Retry-After',String(Math.ceil(OVERLOAD_RETRY_MS/1000)));return response;}

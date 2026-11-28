@@ -8,6 +8,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { ShopSessionView } from "@/lib/oron/shopping-store";
 import { PageIllustration } from "./oron-ui";
 import { request, formatTime, Spinner } from "./oron-shared";
+import ComputerPanel from "./oron-computer-panel";
 
 type Offer = ShopSessionView["offers"][number];
 type Listing = { id: string; query: string; status: string; merchants: string[]; summary: string; checkout: string | null; updatedAt: number };
@@ -190,6 +191,7 @@ export default function Shopping({ onError, onNotice }: { onError: (e: string) =
         </form>
         <details className="shopping-steps"><summary>What Oron did</summary><ol>{view.steps.map((step, index) => <li key={index}>{formatTime(step.at)}: {step.text}</li>)}</ol></details>
       </div>}
+      <ComputerPanel onError={onError} onNotice={onNotice} onSession={open} />
     </section>
   );
 }

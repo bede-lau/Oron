@@ -1,0 +1,113 @@
+# Architecture: stable contracts
+
+Updated 27 November 2026. This file holds contracts that change rarely. Lifecycles, limits and the verification matrix are in [design.md](design.md). Reasons are in [decisions.md](decisions.md). Durable working rules are in [AGENTS.md](../AGENTS.md).
+
+Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
+
+## Cloud computer executor
+
+Status: intended on `codex/oron-cloud-computer-executor`. This section is updated to implemented and verified as the branch progresses.
+
+### Purpose
+
+Oron's own OpenAI API executor carries out bounded, real, multi-step work on a disposable cloud desktop: it leases one sandbox VM, lets a Responses model look at screenshots and request mouse and keyboard actions, returns honest observations, and destroys the VM. The first eligible work is read-only shopping discovery ending in hand-off links. Codex, the Browser Companion, a local browser and the model are not the executor.
+
+### Layers and dependency direction
+
+```
+entry point (owner API, chat routing)
+        |
+   orchestrator ---------------> job store (contract)
+        |        \
+        |         +------------> task policy
+        v
+  Responses loop  -------------> OpenAI Responses API (fetch)
+        |
+        v
+ sandbox provider factory -----> sandbox driver   (contracts; adapters plug in)
+```
+
+Each box is one module. Arrows are the only allowed dependencies. Adapters depend on the contracts; nothing stable depends on an adapter.
+
+| Module | Owns | Must not |
+|---|---|---|
+| Provider factory and driver (`contracts`, `registry`, `adapters/*`) | Creating, addressing, listing and destroying a sandbox; translating a scoped action into provider input; screenshots | Decide whether an action is allowed; talk to a model |
+| Task policy | Validating a job, its allowed hosts and limits; checking each requested action; classifying stop conditions | Call a provider or a model |
+| Responses loop | The OpenAI request and response shapes: outer function tools, inner `computer` tool, `previous_response_id`, screenshots as `computer_call_output` | Create or destroy resources; persist jobs |
+| Orchestrator | Dispatch, the single lease per job, TTL, caps, cancellation, teardown, reconciliation, the job record | Know any provider SDK or any OpenAI wire detail |
+| Entry point | Owner authentication, input parsing, feature gate, replies | Run actions |
+
+### Provider contract
+
+A **provider factory** has a stable `id` and three operations: `create(spec)` returns a driver for one new sandbox, `destroy(externalId)` is idempotent and succeeds when the sandbox is already gone, and `list()` returns the sandboxes carrying Oron's metadata so that reconciliation can find leftovers. `spec` carries only the lease ID, the provider TTL, the screen size and the start address. It never carries a key, a cookie or owner data.
+
+A **driver** exposes only `screenshot` and `act` with four actions: plain left `click`, `move`, `scroll` and `wait`, plus a required **page guard** (`location`, `hitTest`). There is no typing, key press, drag, address bar, shell, file, clipboard, stream or remote-desktop operation in the contract, so an adapter cannot be asked for one. A driver without a working guard gets no actions and no screenshots.
+
+Adapters register themselves with the registry at a composition root (the Site for in-process fixtures, the executor service for cloud providers). Adding an adapter is a new file plus one registration line. The fixture test suite adds a second adapter this way with no edit to contracts, policy, loop or orchestrator.
+
+### Tool contract (model-visible)
+
+The outer Responses conversation is given exactly three custom function tools with `strict: true` schemas and `additionalProperties: false`:
+
+| Tool | Arguments | What code does |
+|---|---|---|
+| `create_sandbox_vm` | `job_id` | Orchestrator creates the job's single lease on the job's configured provider. Arguments cannot name a provider, image, size, region or TTL. A second call returns the existing lease or an error, never a second VM. |
+| `run_computer_task` | `job_id`, `lease_id`, `instruction` | Policy checks scope; the loop runs a bounded inner conversation with the built-in `{type:"computer"}` tool against that lease's driver and returns a text observation. |
+| `destroy_sandbox_vm` | `job_id`, `lease_id` | Orchestrator tears the lease down. Teardown also runs in `finally` whether or not the model calls this. |
+
+Every call is checked against the job's owner, job ID and lease ID held in code. A mismatched, unknown or malformed call is refused with a tool error and counted.
+
+The inner conversation has only the built-in `computer` tool. Its `computer_call.actions` are executed in order after the policy check; the reply is a `computer_call_output` holding a `computer_screenshot`. Pending safety checks are never acknowledged automatically: the run stops and reports them.
+
+### Authority outside the model
+
+Input dispatch, provider choice, lease creation, TTL, limits and teardown are code. At most one new lease per job. The model sees a lease ID, never a provider handle, stream address or credential.
+
+### Credentials and configuration
+
+| Setting | Lives in | Notes |
+|---|---|---|
+| `COMPUTER_EXECUTOR` (`off` by default) | Site | Feature gate. Off leaves chat and shopping unchanged. |
+| `OPENAI_COMPUTER_MODEL` | Wherever the loop runs | Distinct, explicit, required. No default and no fallback to the chat models. |
+| `COMPUTER_EXECUTOR_URL`, `COMPUTER_EXECUTOR_SECRET` | Site and executor service | Signed requests between the Site and the Node executor service. |
+| `E2B_API_KEY` | Executor service only | Never in the Site, a prompt, a VM or a log. |
+
+### Node execution service boundary
+
+The official E2B Desktop SDK (`@e2b/desktop`) needs a current Node runtime and a job can run for minutes, which a Site request cannot hold. The cloud adapter therefore runs in a small Node service (`computer-executor/`) that imports the same stable modules. The Site sends a signed job, polls its state and stores the result. The fixture provider can run in-process for tests and local development.
+
+### Safety contract
+
+- The job has one exact HTTPS origin and port, fixed in code. Navigation happens only by the code-owned start address and by clicks.
+- A click is hit-tested against the live DOM first and is sent only for a plain link on that origin with no credential, session or redirect parameter and no sign-in, account, basket, checkout or payment path. Buttons, forms and inputs are never clicked.
+- The live address is inspected before and after every action and before every screenshot. A redirect off the origin, or a failed inspection, stops the job.
+- The first real provider adds a gate before requests: the VM browser loads a rule set that blocks every request except reads on the job origin and passive assets from `COMPUTER_ASSET_HOSTS`, and the VM network allows the same hosts only. Public ingress to the sandbox is switched off explicitly (`allowPublicTraffic: false`), so the browser's debugging port is never reachable from outside. The browser starts on a blank page; readiness is checked by asking the loaded rule engine for its verdicts (no request is sent anywhere), and only then is the store opened.
+- Request and response sizes to the model and provider are capped.
+- Page and screenshot content is untrusted and cannot change the task or grant permission.
+- Sign-in, verification and payment pages end the task with a blocked observation. Nothing is typed into them.
+- Real shopping is read-only discovery. Results are leads. A hand-off link is shown only after the existing shopping reader has read that product page; basket, review and payment keep the existing owner-reviewed boundary.
+
+### Cloud executor and Browser Companion
+
+| | Cloud computer executor | Browser Companion (existing, unchanged) |
+|---|---|---|
+| Where | Disposable provider VM, no owner account | The owner's own browser and sessions |
+| What the model sees | Screenshots of the VM | Nothing; structured page captures go to Oron code |
+| Who acts | Model requests scoped mouse and keyboard actions, code applies them | Fixed, owner-approved steps per store profile |
+| Sign-in | Stops and reports | The owner is already signed in; Oron never signs in |
+
+The two paths share no driver, permission or credential.
+
+### Extension point: human sign-in hand-off (intended, not built)
+
+A lease has a `control` state: `model` (default) or `human`. The contract reserves `human` for a future reviewed hand-off in which the owner authenticates inside the sandbox. While `control` is `human` the orchestrator must refuse `screenshot` and every action, the loop must send nothing to the model, and nothing typed or displayed is stored or logged. Returning to `model` requires an explicit owner action and a fresh policy check. Today nothing can set `human`; a blocked sign-in ends the job. Building the hand-off needs its own entry in decisions.md, and it adds a state and an adapter capability without changing the existing ones.
+
+### Related stable contracts
+
+- Shopping evidence, ranking and the purchase boundary: [shopping-agent/README.md](shopping-agent/README.md).
+
+### Retention and deployment limits
+
+- The inner loop continues with `previous_response_id`, so requests are sent with `store: true`. OpenAI therefore retains the task instruction, the model's actions and the screenshots of the public store pages as stored response state under its own retention policy. Oron keeps no screenshots: they are held in memory for one turn and never written to a store or log. This is one reason nothing private may enter the VM.
+- The executor service keeps jobs and leases in memory and is single-instance: run one process. Jobs are lost on restart; sandboxes are not, so the service reconciles against the provider on start and every minute, and the provider TTL is the backstop. Stored jobs are capped (200) and finished jobs are dropped after 24 hours; a job whose sandbox is not confirmed removed is kept until it is. A request key names one task; reuse for a different task is refused.
+

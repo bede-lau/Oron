@@ -14,6 +14,7 @@ export type OronEnv = Cloudflare.Env & {
   STUDENT_APPOINTMENT_PARTICIPANTS?:string;STUDENT_APPOINTMENT_SANDBOX?:string;APPOINTMENT_SANDBOX?:string;
   STUDENT_CONTACTS_PARTICIPANTS?:string;STUDENT_CONTACTS_PROJECT_NUMBER?:string;STUDENT_CONTACTS_CLIENT_ID?:string;STUDENT_CONTACTS_CLIENT_SECRET?:string;
   GOOGLE_CLIENT_ID?:string;GOOGLE_CLIENT_SECRET?:string;
+  COMPUTER_EXECUTOR?:string;COMPUTER_EXECUTOR_URL?:string;COMPUTER_EXECUTOR_SECRET?:string;
 };
 export const runtime=()=>env as OronEnv;
 // Opt-in per-isolate query-family diagnostic (D1_QUERY_DIAGNOSTIC='on'): a cached pass-through proxy; otherwise the binding itself.
