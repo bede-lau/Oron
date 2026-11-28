@@ -29,7 +29,7 @@ const inbox='/gmail/v1/users/me/messages';
 const draftRelay='https://draft-runtime-fixture.invalid',relaySecret='synthetic-assist-relay-signing-secret-000';
 const fixtureName='Ali Fixture';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -45,6 +45,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false}={}
   STUDENT_GOOGLE_EVENT_PARTICIPANTS:roster,STUDENT_GMAIL_PARTICIPANTS:roster,STUDENT_CONTACTS_PARTICIPANTS:roster,
   OWNER_GOOGLE_PROJECT_NUMBER:'991133'};
  if(study)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
+ if(groups)bindings.GROUP_COORDINATION_PREVIEW='true';
  if(content)bindings.STUDENT_GMAIL_CONTENT_PARTICIPANTS=roster;
  if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
  if(summary)bindings.STUDENT_GMAIL_SUMMARY_MODEL='gpt-6.1-terra';
@@ -605,4 +606,61 @@ test('compiled Google consent, private reads and independently verified calendar
  assert.deepEqual(f.unexpected,[]);
  const persisted=JSON.stringify((await f.db.prepare('SELECT value FROM keys').all()).results);
  assert.doesNotMatch(persisted,/fixture-access-|fixture-refresh-|Reviewed seminar|fixture mail body excluded/);
+});
+
+test('compiled agreed group plan creates one private event and fences a withdrawn vote',{timeout:45_000},async t=>{
+ const f=await setup(t,{groups:true});
+ const endpoint='/api/group-coordination';
+ const group=await f.request(a,endpoint,{title:'Fixture study group'},201);
+ let revision=group.revision;
+ async function groupAction(actor,body){
+  const result=await f.request(actor,endpoint+'/'+group.id,{revision,...body});
+  revision=result.revision;
+  return result;
+ }
+ await groupAction(a,{operation:'invite',participant:b});
+ await groupAction(b,{operation:'join'});
+ const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000;
+ const end=start+3_600_000;
+ for(const actor of [a,b])await groupAction(actor,{operation:'share-availability',start,end});
+ const title='Group biology review';
+ const proposed=await groupAction(a,{operation:'propose-plan',title,start,end});
+ const planId=proposed.plan.id;
+ for(const actor of [a,b])await groupAction(actor,{operation:'accept-plan',planId});
+
+ const readA=await f.connect(a,lanes.calendar);
+ const readB=await f.connect(b,lanes.calendar);
+ const event=lanes.event.path;
+ const input=readVersion=>({operation:'review-group-plan',groupId:group.id,groupRevision:revision,planId,readVersion,version:null});
+ async function authorize(actor,review){
+  const authorization=await f.request(actor,event,{operation:'authorize',version:review.version});
+  await f.request(actor,f.callback(actor,lanes.event,authorization.url),undefined,303);
+  const ready=await f.request(actor,event);
+  assert.equal(ready.phase,'ready');
+  return ready;
+ }
+ await f.request(b,event,input(readA),409);
+ const reviewA=await f.request(a,event,input(readA));
+ const reviewB=await f.request(b,event,input(readB));
+ assert.equal(reviewA.source,'group-plan');
+ assert.equal(reviewA.fields.title,title);
+ const readyA=await authorize(a,reviewA);
+ const readyB=await authorize(b,reviewB);
+ assert.equal(f.events.size,0);
+ f.blocked.add('readback');
+ const pending=await f.request(a,event,{operation:'create',version:readyA.version});
+ assert.equal(pending.phase,'checking');
+
+ await groupAction(b,{operation:'withdraw-plan-vote',planId});
+ await f.request(b,event,{operation:'create',version:readyB.version},409);
+ f.blocked.delete('readback');
+ const verified=await f.request(a,event,{operation:'check',version:pending.version});
+ assert.equal(verified.phase,'verified');
+ const saved=f.events.get(verified.eventId);
+ assert.equal(saved.summary,title);
+ assert.equal(Date.parse(saved.start.dateTime),start);
+ assert.equal(Date.parse(saved.end.dateTime),end);
+ assert.equal(f.events.size,1);
+ assert.equal(f.calls.filter(call=>call==='create').length,1);
+ assert.deepEqual(f.unexpected,[]);
 });

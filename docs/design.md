@@ -99,6 +99,7 @@ Capture → clarify → exact review → unfinished commitment → corrected, co
 | OAuth exchange and signing keys | Verify current student state, PKCE, exact client, nonce, signature and granted scope. Refuse redirects on the provider boundary. | Synthetic token exchange and key redirects stay disconnected, and a second student cannot consume the first student's consent state. |
 | Calendar, Inbox and Contacts | Request the least data in the already reviewed project and return only the approved projection. A redirected read is unavailable. | Two signed students read their own scoped results. Redirect cases leave the existing read grant in place, and inaccessible credentials and private source content are excluded from output. |
 | Exact calendar write | Reviewed → ready → checking → verified through an independent read. Persist the exact ID before the single write and reconcile uncertain responses. | A simulated accepted POST returned a redirect. A redirected read kept the event in checking. Exact readback verified it after recovery. The fixture observed one POST and no redirected provider request. |
+| Agreed group plan | Group agreement → private Calendar review → separate Google consent → explicit create → verified receipt. A plan change before dispatch blocks the write. | The signed compiled test checks two students against the same group, an exact private event, a withdrawn vote before the second student's write, and readback of the first student's event after that withdrawal. |
 
 ## Public reader and delivery verification
 
