@@ -2,7 +2,7 @@ import type {CalendarAction} from './action-types';
 import {isCalendarEventColorId} from './calendar-colors';
 import {localDateTime,zonedTimeToUtc,validTimeZone} from './schedule-time';
 import {NO_LOCATION_PHRASE,isNoLocationWord,namesLiteralVenue,ownerLocation} from './calendar-location';
-import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseKind,parseScope,readIntent,shortDate,type AvailabilityIntent,type AvailabilityKind,type OfferedSlot} from './calendar-availability';
+import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseKind,parseScope,readIntent,shortDate,withoutCalendarDates,type AvailabilityIntent,type AvailabilityKind,type OfferedSlot} from './calendar-availability';
 
 /**
  * Deterministic handoff from a recent, successful availability answer to one
@@ -253,14 +253,15 @@ function selectSlot(text:string,options:BookingSlot[],kind:AvailabilityKind,dura
  const evening=kind==='dinner'||/\b(?:evening|tonight|night)\b/i.test(outside);
  const scope=parseScope(outside,today);
  if(scope&&'invalid' in scope){const at=outside.toLowerCase().indexOf(scope.invalid);return {clarify:'invalidDate',token:at>=0?outside.slice(at,at+scope.invalid.length):scope.invalid};}
- const parsedClock=parseClock(outside,evening);
+ const clockText=withoutCalendarDates(outside);
+ const parsedClock=parseClock(clockText,evening);
  // "9 to 10:30am" settles the bare start's am/pm, and "from 22:15 to 22:20" (24-hour, no am/pm, no "at") is a
  // stated range too: whenever no single clock was found or it is ambiguous, a parsed range supplies the start.
- const clock=parsedClock===null||(typeof parsedClock==='object'&&'ambiguous' in parsedClock)?parseRange(outside,evening)?.start??parsedClock:parsedClock;
+ const clock=parsedClock===null||(typeof parsedClock==='object'&&'ambiguous' in parsedClock)?parseRange(clockText,evening)?.start??parsedClock:parsedClock;
  if(clock&&typeof clock==='object')return 'invalid' in clock?{clarify:'invalidClock',token:clock.invalid}:{clarify:'meridiem',token:clock.ambiguous};
  const calendarId=options[0]?.calendarId||'primary';
  const dated=scope?options.filter(slot=>sameDay(slot,scope.startDate,scope.endDate)):options;
- const rangeEnd=typeof clock==='string'?parseRangeEnd(outside,clock,evening):null;
+ const rangeEnd=typeof clock==='string'?parseRangeEnd(clockText,clock,evening):null;
  // A stated range ("10am to 6pm") fixes the exact end; otherwise the kind's default length applies.
  const ranged=(slot:BookingSlot):BookingSlot=>{if(!rangeEnd)return slot;const end=zonedTimeToUtc(localDate(slot),rangeEnd,slot.timeZone);return end>slot.start?{...slot,end,from:'explicit',durationMinutes:minutes(end-slot.start)}:slot;};
  const explicit=(date:string,time:string):Selection=>{const start=zonedTimeToUtc(date,time,timeZone);const slot=ranged({start,end:start+durationMinutes*60_000,timeZone,calendarId,kind,from:'explicit',durationMinutes});return start<now?{past:slot}:{slot};};

@@ -76,3 +76,13 @@ Site v265 deployed with the signed client and live environment, then the first o
 Added a regression requiring manual redirects, rejection of a 307 and a single outbound call. Next verify the real Cloudflare runtime against Railway, then publish the repaired Site.
 
 Real workerd confirmed the rejected redirect mode and returned HTTP 200 from Railway with the repaired signer and exact GitHub API evidence. The direct-path recovery deployment succeeded at environment revision 15. Seventeen focused Site tests passed. The corrected source is being built, type-checked and tested before reactivation.
+
+## 28 November rollout follow-up
+
+Railway deployment `4cc862fc-5a1a-41c7-a108-ebb49fa067c2` remains online. In v266, real web and Telegram turns reached Railway, Gmail/Drive/Calendar reads passed, Notion imported a previously shared page, and Calendar produced a blue Meet draft with the 24-hour workaround. Chromium exit was verified on success, failure and a disconnected request. E2B separately confirmed the previous disposable desktop VM was absent. GitHub merged the v266 source in PR #64. Forms and dining used their existing provider boundaries; the Luma public page did not disclose registration fields and the dining probe checked policy only.
+
+The v266 Calendar smoke misclassified the day number in “Saturday 28 November” as a clock, then rejected a valid 12-hour range. Reused the date patterns for clock input isolation. Still need wire-up, regression tests and publishing access. The current context can read generic v269 metadata, but Sites lists no versions for this project and returns NOT_FOUND for write credentials.
+
+Booking now resolves its calendar scope from the original request and parses clocks and ranges from the same message with date spans masked. Real invalid dates still fail independently. Regression evidence pending.
+
+Added regression coverage for the production prompt, single-digit and numeric dates, genuine invalid clocks, date-only clarification and casual weekday clock input. Running the focused tests before broader qualification.

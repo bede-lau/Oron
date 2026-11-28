@@ -84,6 +84,17 @@ const MAX_OFFERED=3;
 const WEEKDAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
 const MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december'];
 const MONTH_TOKEN='(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const ISO_DATE=/\b(\d{4}-\d{2}-\d{2})\b/;
+const DAY_MONTH=new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_TOKEN})(?:\\s+(\\d{4}))?\\b`);
+const MONTH_DAY=new RegExp(`\\b(${MONTH_TOKEN})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b`);
+const SLASH_DATE=/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/;
+const DATE_MENTION=new RegExp([ISO_DATE,DAY_MONTH,MONTH_DAY,SLASH_DATE].map(pattern=>pattern.source).join('|'),'gi');
+
+// Calendar dates are selected separately and must not double as clock tokens.
+export function withoutCalendarDates(text:string):string{
+  return text.replace(DATE_MENTION,match=>' '.repeat(match.length));
+}
+
 export const KIND_DEFAULTS:Record<AvailabilityKind,{dayStart:string;dayEnd:string;durationMinutes:number;window:string}>={
   dinner:{dayStart:'18:00',dayEnd:'22:00',durationMinutes:90,window:'6–10 pm'},
   lunch:{dayStart:'12:00',dayEnd:'14:00',durationMinutes:60,window:'12–2 pm'},
@@ -119,9 +130,9 @@ function weekOf(date:string){const offset=(weekdayIndex(date)+6)%7;const monday=
 type ScopeParse=AvailabilityScope|{invalid:string}|null;
 export function parseScope(text:string,today:string):ScopeParse{
   const lower=text.toLowerCase();
-  const iso=/\b(\d{4}-\d{2}-\d{2})\b/.exec(lower);
+  const iso=ISO_DATE.exec(lower);
   if(iso)return validDate(iso[1])?{label:'on '+shortDate(iso[1]),startDate:iso[1],endDate:iso[1]}:{invalid:iso[1]};
-  const dayMonth=new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_TOKEN})(?:\\s+(\\d{4}))?\\b`).exec(lower)||(()=>{const m=new RegExp(`\\b(${MONTH_TOKEN})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b`).exec(lower);return m?[m[0],m[2],m[1],m[3]] as unknown as RegExpExecArray:null;})();
+  const dayMonth=DAY_MONTH.exec(lower)||(()=>{const m=MONTH_DAY.exec(lower);return m?[m[0],m[2],m[1],m[3]]:null;})();
   if(dayMonth){
     const day=Number(dayMonth[1]),month=MONTHS.findIndex(name=>name.startsWith(dayMonth[2].slice(0,3)));
     const year=dayMonth[3]?Number(dayMonth[3]):Number(today.slice(0,4));
@@ -130,7 +141,7 @@ export function parseScope(text:string,today:string):ScopeParse{
     if(!dayMonth[3]&&date<today){date=`${year+1}${date.slice(4)}`;if(!validDate(date))return {invalid:dayMonth[0].trim()};}
     return {label:'on '+shortDate(date),startDate:date,endDate:date};
   }
-  const slash=/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/.exec(lower);
+  const slash=SLASH_DATE.exec(lower);
   if(slash){
     const year=slash[3]?Number(slash[3].length===2?'20'+slash[3]:slash[3]):Number(today.slice(0,4));
     let date=`${year}-${slash[2].padStart(2,'0')}-${slash[1].padStart(2,'0')}`;
