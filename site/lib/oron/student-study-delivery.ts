@@ -5,6 +5,8 @@ import {JOB_LIMITS,nextOccurrence,type GoalRunSourcePath,type GoalRunCredentialE
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
 import {studentDeliveryActors,studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin,type StudentDeliveryBinding} from './student-telegram';
 import {billMessage,billTimes} from './student-bill-reminders';
+import {agendaKind} from './student-daily-agenda';
+import {deliverDailyAgenda} from './student-daily-agenda-delivery';
 import {studentBillKind} from './spending-ledger';
 import {studentLedgerEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {changeStudyGoal,studyGoalView,type StudentNotification} from './student-study-goals';
@@ -17,14 +19,14 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
  const report={sent:0,failed:0,uncertain:0,deferred:0,missed:0};
  const scopes=new Map(await Promise.all(studentDeliveryActors().filter(actor=>actor!==owner).map(async actor=>[await studentWorkspaceScope(owner,actor),actor] as const)));
  if(!scopes.size)return report;
- const candidates=(await db().prepare(`SELECT id,owner,kind FROM records WHERE kind IN (?,?) AND json_valid(data)=1 AND owner IN (${[...scopes].map(()=>'?').join(',')})
+ const candidates=(await db().prepare(`SELECT id,owner,kind FROM records WHERE (kind IN (?,?) OR kind=?) AND json_valid(data)=1 AND owner IN (${[...scopes].map(()=>'?').join(',')})
   AND json_extract(data,'$.telegram.enabled')=1 AND json_type(data,'$.telegram.readyAt') IN ('integer','real')
   AND (json_extract(data,'$.telegram.readyAt')<=? OR (
    json_extract(data,'$.telegram.quietDueAt')=json_extract(data,'$.telegram.dueAt')
    AND json_extract(data,'$.telegram.dueAt')<=?
    AND (SELECT json_extract(value,'$.version') FROM keys WHERE key='student-delivery-preferences:'||records.owner) IS NOT json_extract(data,'$.telegram.checkedPolicyVersion')))
   ORDER BY json_extract(data,'$.telegram.readyAt'),id LIMIT ?`)
-  .bind(KIND,studentBillKind,...scopes.keys(),now,now,STUDENT_DELIVERY_LIMITS.candidates).all<{id:string;owner:string;kind:string}>()).results;
+  .bind(KIND,studentBillKind,schedulerCredential&&sourcePath==='/api/scheduler/tick'?agendaKind:'',...scopes.keys(),now,now,STUDENT_DELIVERY_LIMITS.candidates).all<{id:string;owner:string;kind:string}>()).results;
  let sends=0;
  for(const candidate of candidates){
   if(sends>=STUDENT_DELIVERY_LIMITS.perTick)break;
@@ -35,11 +37,17 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   const access=await studentWorkspace(scopes.get(candidate.owner)!);
   const binding=access.mode==='student'&&access.grant.scope===candidate.owner?await studentDeliveryBinding(access.grant):null;
   const pins=[row.id,candidate.owner,candidate.kind,row.version,schedule.dueAt,schedule.readyAt];
-  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion||bill&&(!studentLedgerEnabled(access.grant.actor)||row.generation!==access.grant.generation)){
+  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion||(bill&&!studentLedgerEnabled(access.grant.actor)||(bill||candidate.kind===agendaKind)&&row.generation!==access.grant.generation)){
    await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.enabled',json('false'),'$.telegram.dueAt',NULL,'$.telegram.readyAt',NULL)"+sameGoal).bind(...pins).run();
    continue;
   }
   const grant=access.grant;
+  if(candidate.kind===agendaKind&&schedulerCredential){
+   const result=await deliverDailyAgenda(grant,binding,now,schedulerCredential);
+   if(result.attempted)sends++;
+   if(result.status&&result.status!=='empty')report[result.status]++;
+   continue;
+  }
   let goal;
   try{
    if(bill){
