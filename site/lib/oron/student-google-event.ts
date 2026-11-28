@@ -122,7 +122,8 @@ async function reconcile(g:StudentGrant,s:Snapshot,d:EventData,refused=false){
  const response=await withStudentReadToken(g,s.entry!.readVersion,async access=>{
   try{
    const url=new URL(eventsUrl+'/'+d.id);url.searchParams.set('fields','id,eventType,status,summary,location,start,end,visibility,reminders,extendedProperties/private,attendees,recurrence,attachments,conferenceData');
-   const res=await fetch(url,{headers:{Authorization:'Bearer '+access},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+   const res=await fetch(url,{headers:{Authorization:'Bearer '+access},cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});
+   if(res.status>=300&&res.status<400)return 'unavailable';
    if(res.status===404||res.status===410)return 'absent';
    if(!res.ok)return 'unavailable';
    return verifies(d,await res.json())?'matched':'different';
@@ -151,8 +152,9 @@ export async function resolveEvent(g:StudentGrant,operation:unknown,version:unkn
  await assertCurrent(g,sent);if(d.config!==await projectWitness())throw changed();
  let refused=false;
  try{
-  const res=await fetch(eventsUrl+'?fields=id,status',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(eventPayload(clean)),redirect:'error',signal:AbortSignal.timeout(10000)});
-  if([400,401,403,404,422,429].includes(res.status)){
+  const res=await fetch(eventsUrl+'?fields=id,status',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(eventPayload(clean)),redirect:'manual',signal:AbortSignal.timeout(10000)});
+  if(res.status>=300&&res.status<400){await res.body?.cancel();}
+  else if([400,401,403,404,422,429].includes(res.status)){
    const error=z.object({error:z.object({code:z.number()})}).safeParse(await res.json());refused=error.success&&error.data.error.code===res.status;
   }else await res.body?.cancel();
  }catch{/* The provider may have committed despite a lost response. */}

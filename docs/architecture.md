@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Student Google transport
+
+The signed student API composes separate Calendar read, Calendar write, Gmail and Contacts projects and grants. The OAuth exchange, identity lookup, data fetch, event submission and reconciliation use their exact approved endpoints. Manual redirect mode keeps authorization and provider payloads within those targets. The pinned JOSE client checks the signing keys on its fixed endpoint. Provider-specific scopes, result projections and active student grants govern reads. The event orchestration commits its exact provider ID and consumes the write authority before dispatch. A separate read binding verifies the recorded event.
+
 ## Public reader transport
 
 Each public adapter owns its fixed origin, request shape, limits and evidence validation. Workerd fetch uses manual redirect mode and stops at any redirect. Trading, booking and checkout remain separate actions. For scheduled watches, the existing scheduler owns the approved cadence, freshness, baseline, alert eligibility, and delivery receipt.

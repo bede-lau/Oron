@@ -13,7 +13,8 @@ const safeText=(s:string)=>s.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u
 
 async function gmailGet(url:URL,access:string,mayDisappear=false){
  let r:Response;
- try{r=await fetch(url,{headers:{Authorization:'Bearer '+access},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});}catch{throw unavailable();}
+ try{r=await fetch(url,{headers:{Authorization:'Bearer '+access},cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(8000)});}catch{throw unavailable();}
+ if(r.status>=300&&r.status<400){await r.body?.cancel();throw unavailable();}
  if(r.status===404&&mayDisappear)return null;
  if(r.status===401||r.status===403)throw new HttpError(409,'Google could not authorize this Inbox read. Check your Google permissions or reconnect.');
  if(!r.ok)throw unavailable();

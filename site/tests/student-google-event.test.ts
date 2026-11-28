@@ -52,6 +52,17 @@ test('lost insert response and mismatched readback never authorize a duplicate p
  f.providerEvents.set(key,original);
  assert.equal((await f.op(a,{operation:'check',version:waiting.version})).data.phase,'verified');assert.equal(f.inserts.length,1);
 });
+test('write and readback redirects stay checking until an explicit exact GET proves the event',async t=>{
+ const f=await fixture(t),ready=await f.ready();f.redirectInsert(true);f.redirectRead(true);
+ const redirected=await f.op(a,{operation:'create',version:ready.version});assert.equal(redirected.status,200);assert.equal(redirected.data.phase,'checking');
+ assert.equal(f.inserts.length,1);assert.equal(f.providerEvents.size,1);
+ assert.equal(f.calls.some(call=>call.path.startsWith('attacker.example/')),false);
+ assert.equal((await f.op(a,{operation:'create',version:ready.version})).status,409);assert.equal(f.inserts.length,1);
+ f.redirectInsert(false);f.redirectRead(false);
+ const waiting=await f.state();const reconciled=await f.op(a,{operation:'check',version:waiting.version});
+ assert.equal(reconciled.status,200);assert.equal(reconciled.data.phase,'verified');assert.equal(reconciled.data.eventId,f.inserts[0].body.id);
+ assert.equal(f.inserts.length,1);assert.equal(f.calls.some(call=>call.path.startsWith('attacker.example/')),false);
+});
 test('edited or cancelled review, mismatching Google subject and incorrect write scope cannot dispatch',async t=>{
  const f=await fixture(t);let p=await f.review();assert.equal((await f.request(a,await f.auth(p.data.version,'other-sub'))).status,409);
  p=await f.review();assert.equal((await f.request(a,await f.auth(p.data.version,sub,{scope:'openid https://www.googleapis.com/auth/calendar'}))).status,409);

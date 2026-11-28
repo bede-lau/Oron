@@ -25,8 +25,9 @@ async function people(access:string,query:string,emails:boolean,signal:AbortSign
  const fields='resourceName,names(displayName,metadata/source/type)'+(emails?',emailAddresses(value,metadata/source/type)':'');
  url.search=new URLSearchParams({query,readMask:emails?'names,emailAddresses':'names',fields:'results/person('+fields+')',sources:'READ_SOURCE_TYPE_CONTACT',pageSize:String(limit)}).toString();
  let response:Response;
- try{response=await fetch(url,{method:'GET',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+access,Accept:'application/json'},signal:AbortSignal.any([signal,AbortSignal.timeout(10000)])});}
+ try{response=await fetch(url,{method:'GET',credentials:'omit',cache:'no-store',redirect:'manual',headers:{Authorization:'Bearer '+access,Accept:'application/json'},signal:AbortSignal.any([signal,AbortSignal.timeout(10000)])});}
  catch{throw signal.aborted?cancelled():unavailable();}
+ if(response.status>=300&&response.status<400){await response.body?.cancel();throw unavailable();}
  if(!response.ok){
   await response.body?.cancel();
   if(response.status===401||response.status===403)throw new HttpError(409,'Google did not authorize this Contacts request. Check the connection.');
