@@ -30,8 +30,12 @@ test('signed web review is independently enrolled, exact, private, one-use and m
  const review=await f.review();assert.equal(review.data.url,url);assert.equal(review.data.prompt,'What is shown and said in');
  assert.deepEqual(f.calls,[]);
  const stored=JSON.stringify(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-web-social-read:*'").all());
- assert.doesNotMatch(stored,/instagram|shown and said|tracking/);
+ assert.doesNotMatch(stored,/instagram|shown and said|tracking|sealed/);
+ assert.doesNotMatch(stored,new RegExp(review.data.token.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+ const marker=JSON.parse(String(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-web-social-read:*'").get()?.value));
+ assert.deepEqual(Object.keys(marker).sort(),['expires','id','phase']);
  assert.equal((await f.op(b,{operation:'confirm',token:review.data.token})).status,409);
+ assert.equal((await f.op(a,{operation:'confirm',token:review.data.token.slice(0,-2)+'AA'})).status,409);
  const [first,second]=await Promise.all([f.op(a,{operation:'confirm',token:review.data.token}),f.op(a,{operation:'confirm',token:review.data.token})]);
  assert.deepEqual([first.status,second.status].sort(),[200,409]);const result=(first.status===200?first:second).data;
  assert.deepEqual(result.reply.sections.map(s=>s.title),['What’s shown','What’s said','Post text','What I could verify']);

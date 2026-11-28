@@ -4,7 +4,8 @@ import {db,keyGet,seal,unseal} from './store';
 import {studentGrantCurrent,studentMutationGuard,studentWebSocialReadEnabled,type StudentGrant} from './student-workspace';
 
 type Link=NonNullable<ReturnType<typeof socialLinkTurn>>;
-type Marker={token:string;phase:'review'|'running'|'cancelled'|'complete';expires:number;sealed?:string};
+type Marker={id:string;phase:'review'|'running'|'cancelled'|'complete';expires:number};
+type Token={id:string;expires:number;link:Link};
 const supported=new Set(['Instagram','Facebook','X','YouTube']);
 const conflict=()=>new HttpError(409,'This social read changed. Review the link again.');
 const unavailable=()=>new HttpError(404,'Student social reading is unavailable.');
@@ -22,23 +23,26 @@ export async function studentWebSocialRead(g:StudentGrant,input:unknown,signal?:
   if(typeof body.message!=='string'||body.message.length>1200)throw new HttpError(400,'Enter one supported public post link.');
   const link=socialLinkTurn(body.message);
   if(!link||!supported.has(link.platform))throw new HttpError(400,'Enter one supported public post link.');
-  const marker:Marker={token:crypto.randomUUID(),phase:'review',expires:now+600_000,sealed:await seal(JSON.stringify(link),aad(g))};
+  const marker:Marker={id:crypto.randomUUID(),phase:'review',expires:now+600_000};
+  const token=await seal(JSON.stringify({id:marker.id,expires:marker.expires,link}),aad(g));
   const raw=JSON.stringify(marker);
   const saved=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1'+guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(key,raw,now,...guard.bindings).run();
   if(!saved.meta.changes||!await current(raw,marker.expires))throw conflict();
-  return {status:'review' as const,token:marker.token,url:link.url,platform:link.platform,prompt:link.prompt,expires:marker.expires};
+  return {status:'review' as const,token,url:link.url,platform:link.platform,prompt:link.prompt,expires:marker.expires};
  }
- if((body.operation!=='confirm'&&body.operation!=='cancel')||typeof body.token!=='string'||!/^[-a-f0-9]{36}$/.test(body.token))throw new HttpError(400,'Choose a social read action.');
+ if((body.operation!=='confirm'&&body.operation!=='cancel')||typeof body.token!=='string'||body.token.length>4096||body.token.length<30)throw new HttpError(400,'Choose a social read action.');
+ let token:Token;
+ try{token=JSON.parse(await unseal(body.token,aad(g))) as Token;}catch{throw conflict();}
  const raw=await keyGet(key);if(!raw)throw conflict();
  const marker=JSON.parse(raw) as Marker;
- if(marker.token!==body.token||marker.expires<=now||(body.operation==='confirm'?marker.phase!=='review':!['review','running'].includes(marker.phase)))throw conflict();
- const next:Marker={token:marker.token,phase:body.operation==='confirm'?'running':'cancelled',expires:marker.expires};
+ if(!token||marker.id!==token.id||marker.expires!==token.expires||marker.expires<=now||(body.operation==='confirm'?marker.phase!=='review':!['review','running'].includes(marker.phase)))throw conflict();
+ const next:Marker={id:marker.id,phase:body.operation==='confirm'?'running':'cancelled',expires:marker.expires};
  const nextRaw=JSON.stringify(next);
  const saved=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(nextRaw,now,key,raw,...guard.bindings).run();
  if(!saved.meta.changes)throw conflict();
  if(body.operation==='cancel')return {status:'cancelled' as const};
- if(!marker.sealed)throw conflict();
- const link=JSON.parse(await unseal(marker.sealed,aad(g))) as Link;
+ const link=token.link;
+ if(!link||typeof link.url!=='string'||typeof link.platform!=='string'||typeof link.prompt!=='string')throw conflict();
  const checked=socialLinkTurn(link.url);
  if(!checked||checked.url!==link.url||checked.platform!==link.platform||!supported.has(link.platform))throw conflict();
  const permitted=()=>current(nextRaw,marker.expires);
