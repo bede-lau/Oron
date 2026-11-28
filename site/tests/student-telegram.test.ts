@@ -125,6 +125,7 @@ test('private Telegram help shows the recurring public topic example only when b
  cfg.STUDENT_SOCIAL_READ_PARTICIPANTS=JSON.stringify([a]);
  await f.link(a,101);
  await f.hook(f.update(101,'help'));
+ assert.match(f.sends.at(-1)!.text,/reply “watch controls”/);
  assert.match(f.sends.at(-1)!.text,/watch public topic: free pop-ups in London every 6 hours and alert me here/);
  assert.match(f.sends.at(-1)!.text,/paste a public Instagram, Facebook, X or YouTube post to review a one-time read/);
  await f.hook(f.update(101,'watch public topic: https://www.instagram.com/p/AbCd1234/ free pop-ups in London every 6 hours and alert me here'));
@@ -133,13 +134,86 @@ test('private Telegram help shows the recurring public topic example only when b
 
  cfg.STUDENT_TOPIC_WATCHES_ENABLED='false';
  await f.hook(f.update(101,'help'));
+ assert.match(f.sends.at(-1)!.text,/reply “watch controls”/,'watch controls remain available when public topic search is off');
  assert.doesNotMatch(f.sends.at(-1)!.text,/watch public topic:/);
  assert.match(f.sends.at(-1)!.text,/paste a public Instagram, Facebook, X or YouTube post to review a one-time read/);
 
  cfg.STUDENT_TOPIC_WATCHES_ENABLED='true';cfg.STUDENT_PUBLIC_WATCH_PARTICIPANTS='[]';
  await f.hook(f.update(101,'help'));
  assert.doesNotMatch(f.sends.at(-1)!.text,/watch public topic:/);
+ assert.doesNotMatch(f.sends.at(-1)!.text,/watch controls/);
  assert.match(f.sends.at(-1)!.text,/paste a public Instagram, Facebook, X or YouTube post to review a one-time read/);
+});
+
+test('signed Telegram watch alert replies control only the current private watch and never become goal requests',async t=>{
+ const f=await studentTelegramFixture();t.after(f.close);
+ let now=Date.parse('2026-11-25T10:00:00Z'),pageText='Initial student finance guidance';
+ t.mock.method(Date,'now',()=>now);
+ const cfg=env as unknown as Record<string,unknown>;
+ cfg.STUDENT_PUBLIC_WATCH_PARTICIPANTS=JSON.stringify([a,b]);
+ cfg.STUDENT_SOCIAL_READ_PARTICIPANTS='[]';
+ const previousFetch=globalThis.fetch;
+ globalThis.fetch=(async(input,init)=>{
+  const url=new URL(input instanceof Request?input.url:String(input));
+  if(url.origin==='https://api.telegram.org')return previousFetch(input,init);
+  assert.equal(init?.redirect,'manual');
+  if(url.href==='https://www.gov.uk/robots.txt')return new Response('User-agent: *\nDisallow: /unavailable-robot',{headers:{'Content-Type':'text/plain'}});
+  if(url.href==='https://www.gov.uk/student-finance')return new Response('<main>'+pageText+'</main>',{headers:{'Content-Type':'text/html'}});
+  throw new Error('Unexpected public source '+url.href);
+ }) as typeof fetch;
+ try{
+  await f.link(a,101);await f.link(b,202);
+  await f.hook(f.update(101,'constructor'));assert.match(f.sends.at(-1)!.text,/I can show your private brief/);
+  await f.hook(f.update(101,'__proto__'));assert.match(f.sends.at(-1)!.text,/I can show your private brief/);
+  await f.hook(f.update(101,'watch https://www.gov.uk/student-finance every 1 hour and alert me here'));
+  const proposal=f.sends.at(-1)!.text;
+  assert.match(proposal,/Reply “confirm watch [a-z0-9]{8}”/,'the ordinary watch creation route still offers its existing review');
+  const code=/confirm watch ([a-z0-9]{8})/.exec(proposal)?.[1];assert.ok(code);
+  await f.hook(f.update(101,'confirm watch '+code));
+  assert.match(f.sends.at(-1)!.text,/Watching https:\/\/www\.gov\.uk\/student-finance/);
+  const {tickStudentWatches}=await import('../lib/oron/student-public-watch.ts');
+  await tickStudentWatches(owner,now);pageText='Updated scholarship application guidance';now+=3_600_000;
+  const tick=await tickStudentWatches(owner,now);assert.equal(tick.sent,1);
+  const alert=f.sends.at(-1)!;assert.equal(alert.chatId,'101');
+  assert.match(alert.text,/Reply to this alert: pause watch/);
+  const alertMessageId=f.sends.length+100;
+  const watches=async(actor:string)=>{
+   const response=await f.request(actor,'/api/student-workspace/watches');assert.equal(response.status,200);
+   return (await response.json() as {watches:{id:string;status:string;version:string}[]}).watches;
+  };
+  const original=(await watches(a))[0];assert.equal(original.status,'active');assert.deepEqual(await watches(b),[]);
+  const sendReply=async(chatId:number,text:string,options:{parentChat?:number;parentId?:number;parentBot?:number;messageId?:number;forwarded?:boolean}={})=>{
+   const update=f.update(chatId,text);
+   const message=update.message as unknown as Record<string,unknown>;
+   message.message_id=options.messageId??update.update_id;
+   if(options.parentId!==undefined||options.parentChat!==undefined){
+    message.reply_to_message={message_id:options.parentId??alertMessageId,date:Math.floor(now/1000),from:{id:options.parentBot??123456,is_bot:true,username:'StudentFixtureBot'},chat:{id:options.parentChat??101,type:'private'},text:alert.text};
+   }
+   if(options.forwarded)message.forward_from={id:909,is_bot:false};
+   return f.hook(update);
+  };
+  const refusal='This reply does not match a current watch alert. Open your workspace to manage your watches';
+  await sendReply(101,'watch controls',{parentId:alertMessageId});assert.match(f.sends.at(-1)!.text,/pause watch, resume watch, stop watch, snooze watch for 24 hours, or snooze watch for 7 days/);
+  await sendReply(101,'pause watch');assert.equal(f.sends.at(-1)!.text,refusal,'missing parent is safely refused');
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key GLOB 'student-goal-chat:*'").get()!.n,0,'watch control is not reclassified as goal setup');
+  await sendReply(101,'pause watch',{parentId:alertMessageId,forwarded:true});assert.equal(f.sends.at(-1)!.text,refusal,'forwarded control is refused');
+  await sendReply(101,'pause watch',{parentId:alertMessageId,parentBot:777});assert.equal(f.sends.at(-1)!.text,refusal,'a forged bot message is refused');
+  await sendReply(202,'pause watch',{parentId:alertMessageId,parentChat:101});assert.equal(f.sends.at(-1)!.text,refusal,'another student cannot control the alert');
+  await sendReply(101,'pause watch',{parentId:alertMessageId,messageId:alertMessageId-1});assert.equal(f.sends.at(-1)!.text,refusal,'an older message id is not a reply');
+  await sendReply(101,'pause watch',{parentId:alertMessageId,messageId:alertMessageId});assert.equal(f.sends.at(-1)!.text,refusal,'an equal message id is not a reply');
+  await sendReply(101,'pause watch',{parentId:alertMessageId});assert.match(f.sends.at(-1)!.text,/Watch paused/);
+  assert.equal((await watches(a))[0].status,'paused');assert.deepEqual(await watches(b),[]);
+  await sendReply(101,'resume watch',{parentId:alertMessageId});assert.match(f.sends.at(-1)!.text,/Watch resumed/);
+  assert.equal((await watches(a))[0].status,'active');
+  await sendReply(101,'snooze watch for 24 hours',{parentId:alertMessageId});assert.match(f.sends.at(-1)!.text,/Watch snoozed for 24 hours/);
+  assert.equal((await watches(a))[0].status,'snoozed');
+  await sendReply(101,'resume watch',{parentId:alertMessageId});assert.match(f.sends.at(-1)!.text,/Watch resumed/);
+  await sendReply(101,'stop watch',{parentId:alertMessageId});assert.match(f.sends.at(-1)!.text,/Watch stopped/);
+  assert.equal((await watches(a))[0].status,'stopped');
+  const before=f.sends.length;
+  await sendReply(101,'watch controls',{parentId:999});assert.equal(f.sends.at(-1)!.text,refusal,'a stale bot message is refused');
+  assert.ok(f.sends.length>before);
+ }finally{globalThis.fetch=previousFetch;}
 });
 
 test('private Telegram Calendar help is capability-gated and bare tomorrow remains a local brief',async t=>{

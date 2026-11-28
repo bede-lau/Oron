@@ -66,8 +66,8 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
     if(name==='getMe')return Response.json({ok:true,result:{id:123456,is_bot:true,username:'PublicFixtureBot'}});
     if(name==='getWebhookInfo')return Response.json({ok:true,result:{url:webhook}});
     if(name==='sendMessage'){
-     const {chat_id,text}=await request.json();sends.push({chatId:String(chat_id),text});
-     return Response.json({ok:true,result:{chat:{type:'private',id:Number(chat_id)},message_id:100+sends.length}});
+     const {chat_id,text}=await request.json(),messageId=101+sends.length;sends.push({chatId:String(chat_id),text,messageId});
+     return Response.json({ok:true,result:{chat:{type:'private',id:Number(chat_id)},message_id:messageId}});
     }
     throw new Error('Unexpected fixture Telegram method');
    }
@@ -410,6 +410,47 @@ test('private Telegram topic reviews lead to one unattended cited alert per opte
   const rows=(await f.api(actor,watchPath)).watches;
   assert.deepEqual(rows.map(row=>row.id),[ids[index]]);
  }
+ const alertA=alerts.find(item=>item.chatId==='101');
+ const replyTo=(chatId,messageId)=>({reply_to_message:{message_id:messageId,from:{id:123456,is_bot:true},chat:{id:chatId,type:'private'}}});
+ const parent=replyTo(101,alertA.messageId);
+ assert.match(alertA.text,/pause watch/i);
+ await message(202,48007,'pause watch',replyTo(202,alertA.messageId));
+ await message(101,48008,'pause watch',{...parent,forward_date:Math.floor(Date.now()/1000)});
+ assert.equal((await f.result(a)).status,'active');
+ assert.equal((await f.result(b)).status,'active');
+ assert.match(await message(101,48009,'pause watch',parent),/paused/i);
+ assert.equal(await message(101,48009,'pause watch',parent),'');
+ assert.equal((await f.result(a)).status,'paused');
+ assert.equal((await f.result(a)).nextAt,null);
+
+ const beforeFollowup=f.sends.length,watchesBefore=modelCalls;
+ items=['alpha','beta','gamma'];
+ await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE id=? AND kind=?").bind(Date.now(),ids[1],watchKind).run();
+ await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:search' OR key GLOB 'monitor-rate-owner:search:*'").run();
+ const followup=createService({...config,stateFile:join(directory,'followup.json')},{log(){},fetchImpl:(url,request)=>f.worker.dispatchFetch(url,request)});
+ try{
+  await followup.start();
+  const deadline=Date.now()+9500;
+  while(followup.health().studentTopicWatchRuns<2&&Date.now()<deadline)await delay(50);
+ }finally{await followup.stop();}
+ assert.ok(followup.health().studentTopicWatchRuns>=2);
+ assert.equal(followup.health().studentTopicWatchFailures,0);
+ assert.equal(modelCalls,watchesBefore+1);
+ const extra=f.sends.slice(beforeFollowup);
+ assert.deepEqual(extra.map(item=>item.chatId),['202']);
+ assert.match(extra[0].text,/Market pop-up gamma/i);
+ assert.equal((await f.result(a)).status,'paused');
+ assert.equal((await f.result(b)).status,'active');
+ assert.match(await message(101,48010,'resume watch',parent),/fresh baseline/i);
+ assert.equal((await f.result(a)).outcome,'Awaiting new baseline');
+ assert.match(await message(101,48011,'snooze watch for 24 hours',parent),/24 hours/i);
+ assert.equal((await f.result(a)).status,'snoozed');
+ const olderB=alerts.find(item=>item.chatId==='202');
+ await message(202,48012,'stop watch',replyTo(202,olderB.messageId));
+ assert.equal((await f.result(b)).status,'active');
+ assert.match(await message(202,48013,'stop watch',replyTo(202,extra[0].messageId)),/stopped/i);
+ assert.equal((await f.result(b)).status,'stopped');
+ assert.equal((await f.result(b)).nextAt,null);
  const rows=await f.db.prepare('SELECT data FROM records WHERE kind=?').bind(watchKind).all();
  assert.doesNotMatch(JSON.stringify(rows.results),/free pop-ups in London|Market pop-up beta/);
  assert.deepEqual(f.unexpected,[]);

@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Private Telegram watch controls
+
+The Telegram update router supplies a verified private binding and native reply metadata. The watch module resolves a single current successful receipt in that student's scope, checks the exact saved Telegram connection, and applies pause, resume, snooze or stop through the ordinary watch mutation. The write verifies the same receipt, student, connection and watch version. The scheduler still reads the same watch state.
+
 ## Private follow-up for a journal next step
 
 The journal and study permissions gate this handoff. The sealed review pins the source entry revision, current consent and student grant. The workspace write checks those witnesses atomically. The resulting reminder contains the reviewed title and schedule. The workspace-only property excludes it from Telegram projections and delivery.

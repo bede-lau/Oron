@@ -165,18 +165,19 @@ export async function studentTelegramUpdate(update:Data){
   const {studentGoalChat}=await import('./student-goal-chat');
   const {studentGoalDeliveryReply}=await import('./student-study-delivery');
   const {studentDayChat,studentChatHelp}=await import('./student-reminder-brief');
-  const {studentWatchChat,studentTopicWatchesEnabled,studentTopicWatchIntent}=await import('./student-public-watch');
+  const {studentWatchChat,studentWatchControlReply,studentTopicWatchesEnabled,studentTopicWatchIntent}=await import('./student-public-watch');
   const {studentMemoryChat}=await import('./student-memory-chat');
   const voiceReply=voice||/^(?:voice reminder|cancel (?:voice )?reminder)[.!]?$/i.test(m.text.trim())?
    await (await import('./student-voice-reminder')).studentVoiceReminder(access.grant,binding,update.update_id,m,witnesses.get(binding)!.downloadVoice):null;
   const social=voice||studentTopicWatchIntent(m.text)?null:await (await import('./student-social-read')).studentSocialChat(access.grant,binding,update.update_id,m);
+  const watchControl=voice||social?null:await studentWatchControlReply(access.grant,binding,m,forwarded);
   const reply=social?social.text:voice?voiceReply:voiceReply??await studentGoalDeliveryReply(access.grant,binding,update.update_id,m)
-   ??await studentMemoryChat(access.grant,binding,m.text)
+   ??watchControl??await studentMemoryChat(access.grant,binding,m.text)
    ??await studentWatchChat(access.grant,binding,update.update_id,m.text,forwarded)
    ??await (await import('./student-telegram-calendar')).studentTelegramCalendarChat(access.grant,binding,update.update_id,m.text,forwarded)
    ??await studentDayChat(access.grant,binding,update.update_id,m.text)
    ??await studentGoalChat(access.grant,binding,update.update_id,m.text)
-   ??(studentChatHelp+(studentWatchEnabled(access.grant.actor)&&studentTopicWatchesEnabled()?' You can also start a recurring public search with “watch public topic: free pop-ups in London every 6 hours and alert me here”.':'')+(studentGoogleEnabled(access.grant.actor)?' You can request a private Google Calendar read with “my Google Calendar tomorrow”; review it before confirming.':'')+(studentSocialReadEnabled(access.grant.actor)?' You can also paste a public Instagram, Facebook, X or YouTube post to review a one-time read.':''));
+   ??(studentChatHelp+(studentWatchEnabled(access.grant.actor)?' To manage a watch from its alert, reply “watch controls”.':'')+(studentWatchEnabled(access.grant.actor)&&studentTopicWatchesEnabled()?' You can also start a recurring public search with “watch public topic: free pop-ups in London every 6 hours and alert me here”.':'')+(studentGoogleEnabled(access.grant.actor)?' You can request a private Google Calendar read with “my Google Calendar tomorrow”; review it before confirming.':'')+(studentSocialReadEnabled(access.grant.actor)?' You can also paste a public Instagram, Facebook, X or YouTube post to review a one-time read.':''));
   const text=typeof reply==='string'?reply:reply?.text;
   const beforeSend=social?.beforeSend??(typeof reply==='object'&&reply?reply.beforeSend:undefined);
   const disablePreview=!!social||!!(reply&&typeof reply==='object'&&'disablePreview' in reply&&reply.disablePreview);
