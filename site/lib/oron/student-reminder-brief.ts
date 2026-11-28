@@ -3,7 +3,7 @@ import {studentGoogleEnabled} from './student-workspace';
 import {HttpError} from './auth';
 import {exactCommitmentZone,extractStudentCommitment,literalPerson,startsStudentCommitment,type CommitmentFields} from './student-commitment-capture';
 import {studentCalendarDay} from './student-calendar-import';
-import {commitmentFromTurn,type CommitmentProposal} from './commitment-conversation';
+import {exactReminderTime,commitmentFromTurn,type CommitmentProposal} from './commitment-conversation';
 import {nextOccurrence} from './jobs';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {changeStudyGoal,confirmStudyGoal,reviewStudyGoal,studentStudyGoals,type ReminderTarget} from './student-study-goals';
@@ -42,7 +42,7 @@ export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',
  const lines=items.slice(0,10).map(i=>i.time+' · '+i.kind+' · '+i.title+(i.file?' ('+i.file+')':''));
  if(items.length>10)lines.push((items.length-10)+' more in your workspace.');
  const reminders=goals.filter(g=>g.status==='active'&&g.schedule.type==='once'&&g.nextDueAt!==null).map(g=>({id:g.id,version:g.version,title:g.title,at:g.nextDueAt!,telegram:g.telegram?.enabled===true,...(g.commitment?{commitment:g.commitment,overdue:g.nextDueAt!<now}:{})})).sort((a,b)=>a.at-b.at);
- return {date,timeZone:zone,items,reminders,...(telegram?{}:{commitments:goals.flatMap(g=>{const item=commitmentItem(g);return item?[item]:[];})}),calendarVersion:calendar.version,message:[(day==='today'?'Today':'Tomorrow')+' · '+date+' · '+zone,...(lines.length?lines:[calendar.hasImport?'No imported events, private reminders or study goals for this day.':'You have no private reminders or study goals scheduled for this day.']),studentGoogleEnabled(grant.actor)?'This brief uses your workspace records. You can include primary Google Calendar events in Your day on the web.':calendar.hasImport?'Calendar events come from your selected files. Live Google Calendar is not connected.':'Your student calendar is not connected.'].join('\n')};
+ return {date,timeZone:zone,items,reminders,...(telegram?{}:{commitments:goals.flatMap(g=>{const item=commitmentItem(g,now);return item?[item]:[];})}),calendarVersion:calendar.version,message:[(day==='today'?'Today':'Tomorrow')+' · '+date+' · '+zone,...(lines.length?lines:[calendar.hasImport?'No imported events, private reminders or study goals for this day.':'You have no private reminders or study goals scheduled for this day.']),studentGoogleEnabled(grant.actor)?'This brief uses your workspace records. You can include primary Google Calendar events in Your day on the web.':calendar.hasImport?'Calendar events come from your selected files. Live Google Calendar is not connected.':'Your student calendar is not connected.'].join('\n')};
 }
 
 export async function studentDayTurn(grant:StudentGrant,text:string,options:Options={},now=Date.now()):Promise<StudentDayResult|null>{
@@ -55,7 +55,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
  const dismiss=/^dismiss (?:my |the )?reminder\s*[: ]\s*(.+?)\s*[.!]?$/i.exec(message);
  if(dismiss){
   const name=dismiss[1].replace(/^["“]|["”]$/g,'').toLowerCase();
-  const matched=(await studentStudyGoals(grant,now)).filter(g=>g.schedule.type==='once'&&g.status==='active'&&g.title.toLowerCase()===name&&(!options.binding||!g.commitment));
+  const matched=(await studentStudyGoals(grant,now)).filter(g=>g.schedule.type==='once'&&g.status==='active'&&g.nextDueAt!==null&&g.title.toLowerCase()===name&&(!options.binding||!g.commitment));
   if(matched.length!==1)return {message:matched.length?'Two reminders have that title. Choose the exact one in your workspace.':'I couldn’t find an active reminder with that exact title.'};
   const goal=matched[0],guard=options.binding?studentDeliveryGuard(grant,options.binding):undefined;
   await changeStudyGoal(grant,{id:goal.id,version:goal.version,operation:'dismiss'},now,guard?{...guard,updateId:options.updateId!,markReply:false}:undefined);
@@ -99,8 +99,11 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   if(!validTimeZone(zone))throw new HttpError(400,'Choose a valid deadline time zone.');
   const fields=edit?options.commitmentFields!:extractStudentCommitment(message,zone,now);
   const {task,person,personState,date,time,timeZone}=fields;
+  const rawFollowUp=fields.followUp;
+  if(rawFollowUp!==undefined&&rawFollowUp!==null&&(!rawFollowUp||typeof rawFollowUp!=='object'||typeof rawFollowUp.date!=='string'||typeof rawFollowUp.time!=='string'||typeof rawFollowUp.timeZone!=='string'||Object.keys(rawFollowUp).some(k=>!['date','time','timeZone'].includes(k))))throw new HttpError(400,'Check the follow-up date, time and time zone.');
+  const followUp=rawFollowUp==null?rawFollowUp:{date:rawFollowUp.date,time:rawFollowUp.time,timeZone:rawFollowUp.timeZone};
   if(typeof task!=='string'||task.length>600||typeof person!=='string'||person.length>100||typeof date!=='string'||date.length>10||typeof time!=='string'||time.length>5||(timeZone!==''&&!validTimeZone(timeZone))||!['named','none','unresolved'].includes(personState))throw new HttpError(400,'Check the task, person, deadline and time zone.');
-  const cleanFields:CommitmentFields={task:task.trim(),person:person.trim(),personState,date,time,timeZone};
+  const cleanFields:CommitmentFields={task:task.trim(),person:person.trim(),personState,date,time,timeZone,...(followUp!==undefined?{followUp}:{})};
   const draft:CommitmentProposal={id:pending?.draft.id??crypto.randomUUID(),title:cleanFields.task,person:personState==='named'?cleanFields.person:null,deadline:null,reminder:null,timeZone,expiresAt:now+10*60_000};
   let review:Awaited<ReturnType<typeof reviewStudyGoal>>|undefined;
   let feedback='Check the task, person and deadline. You can change any of them before saving.';
@@ -110,13 +113,17 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
    else if(!exactCommitmentZone(timeZone))feedback='Choose an exact deadline time zone such as Europe/London or UTC, then check the deadline date.';
    else if(!/^\d{4}-\d\d-\d\d$/.test(date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time))feedback='Choose an exact deadline date and time.';
    else{
-    try{review=await reviewStudyGoal(grant,{title:cleanFields.task,nextStep:cleanFields.task,schedule:{type:'once',date,time},timeZone,tone:'gentle'},now,undefined,{person:draft.person});}
+    try{
+     const due=exactReminderTime(date,time,timeZone,now);if(typeof due==='string')throw new HttpError(400,due);
+     if(followUp!==undefined&&followUp!==null&&(!followUp||typeof followUp!=='object'||!exactCommitmentZone(followUp.timeZone)))throw new HttpError(400,'Choose an exact follow-up date, time and time zone.');
+     const chosen=followUp??{date,time,timeZone};
+     review=await reviewStudyGoal(grant,{title:cleanFields.task,nextStep:cleanFields.task,schedule:{type:'once',date:chosen.date,time:chosen.time},timeZone:chosen.timeZone,tone:'gentle'},now,undefined,{person:draft.person,...(followUp!==undefined?{deadline:{date,time,timeZone},followUp}:{})});}
     catch(error){if(!(error instanceof HttpError)||error.status!==400)throw error;feedback=error.message;}
    }
   }
   if(review){
-   draft.deadline=date;draft.reminder={date,time,at:review.nextDueAt};
-   feedback='Review your private commitment\nTask: '+draft.title+'\nPerson: '+(draft.person??'No person')+'\nDue: '+date+' at '+time+' '+timeZone+'\nSaving adds this to your workspace.';
+   draft.deadline=date;const chosen=followUp??{date,time,timeZone};draft.reminder=followUp===null?null:{date:chosen.date,time:chosen.time,at:review.nextDueAt};
+   feedback='Review your private commitment\nTask: '+draft.title+'\nPerson: '+(draft.person??'No person')+'\nDue: '+date+' at '+time+' '+timeZone+'\n'+(followUp===null?'No follow-up':followUp?'Follow-up: '+followUp.date+' at '+followUp.time+' '+followUp.timeZone:'Follow-up at the deadline')+'\nSaving adds this to your workspace.';
   }
   const captureText=edit?pending?.captureText:message;
   const version=await save({draft,captureText,commitmentFields:cleanFields,notify:false,token:review?.token});
@@ -127,11 +134,11 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   if(!options.binding&&!options.version)throw new HttpError(409,'Open the current reminder review first.');
   if(command==='cancel'){await save(null);return {stage:'cancelled',message:'Reminder review cancelled.'};}
   if(pending.commitmentFields&&!pending.token)return {stage:'pending',version:envelope!.version,captureText:pending.captureText,commitmentFields:pending.commitmentFields,message:'Review the task, person and deadline before saving.'};
-  if(!pending.token||!pending.draft.reminder)return {stage:'pending',version:envelope!.version,message:'What time should I use for this reminder?'};
+  if(!pending.token||(!pending.commitmentFields&&!pending.draft.reminder))return {stage:'pending',version:envelope!.version,message:'What time should I use for this reminder?'};
   const goal=await confirmStudyGoal(grant,pending.token,now,{sql:guard.sql+' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[...guard.bindings,key,raw!]});
   await save(null,goal.commitment?envelope!.version:undefined,goal.commitment?goal.id:undefined);
-  if(goal.commitment)return {stage:'saved',message:'Saved “'+goal.title+'” in your private workspace. Person: '+(goal.commitment.person??'No person')+'. Due '+pending.draft.reminder.date+' at '+pending.draft.reminder.time+' '+goal.timeZone+'.'};
-  return {stage:'saved',message:(pending.target?'Rescheduled “':'Saved “')+goal.title+'” for '+pending.draft.reminder.date+' at '+pending.draft.reminder.time+' '+goal.timeZone+'.'};
+  if(goal.commitment){const due=goal.commitment.deadline??pending.commitmentFields??{date:pending.draft.reminder!.date,time:pending.draft.reminder!.time,timeZone:goal.timeZone};return {stage:'saved',message:(pending.target?'Rescheduled follow-up for “':'Saved “')+goal.title+'” in your private workspace. Person: '+(goal.commitment.person??'No person')+'. Due '+due.date+' at '+due.time+' '+due.timeZone+'.'};}
+  return {stage:'saved',message:(pending.target?'Rescheduled “':'Saved “')+goal.title+'” for '+(pending.commitmentFields?.date??pending.draft.reminder!.date)+' at '+(pending.commitmentFields?.time??pending.draft.reminder!.time)+' '+(pending.commitmentFields?.timeZone??goal.timeZone)+'.'};
  }
  if(pending?.commitmentFields&&!begins&&!move)return {stage:'pending',version:envelope!.version,captureText:pending.captureText,commitmentFields:pending.commitmentFields,message:'Use the commitment fields to make a correction, then review them.'};
  if(rename&&!pending)return {message:'There is no current reminder to correct.'};
@@ -143,7 +150,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
  let request=message, target=begins?undefined:pending?.target, originalZone:string|undefined,retainedPerson=begins?undefined:pending?.retainedPerson;
  if(move&&!rename){
   const name=(move[1]??move[2]??move[3]).trim().toLowerCase(),when=move[4];
-  const matches=(await studentStudyGoals(grant,now)).filter(g=>g.schedule.type==='once'&&g.status==='active'&&g.title.toLowerCase()===name&&(!options.binding||!g.commitment));
+  const matches=(await studentStudyGoals(grant,now)).filter(g=>g.schedule.type==='once'&&g.status==='active'&&g.nextDueAt!==null&&g.title.toLowerCase()===name&&(!options.binding||!g.commitment));
   const original=options.target?matches.find(g=>g.id===options.target?.id&&g.version===options.target.version):matches.length===1?matches[0]:undefined;
   if(!original)return {message:matches.length>1?'Two reminders share that title. Use Reschedule on the exact reminder in your workspace.':'The selected reminder changed or there is no active reminder with that exact title.'};
   if(original.schedule.type!=='once'||!original.nextDueAt||original.nextDueAt<=now)return {message:'That reminder is no longer upcoming. Set a new one-time reminder.'};
@@ -154,7 +161,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   const revised=correction[1],date=pending.draft.reminder?.date??pending.draft.pendingReminderDate;
   const when=/^(?:today|tomorrow|\d{4}-\d\d-\d\d)\b/i.test(revised)?revised:(date?date+' at '+revised.replace(/^at\s+/i,''):null);
   if(when)request='Remind me to '+pending.draft.title+' '+when;
- }else if(timeOnly&&pending?.draft.reminder)request='Remind me to '+pending.draft.title+' '+pending.draft.reminder.date+' at '+message.replace(/^at\s+/i,'');
+ }else if(timeOnly&&pending?.draft.reminder)request='Remind me to '+pending.draft.title+' '+pending.draft.reminder!.date+' at '+message.replace(/^at\s+/i,'');
  const zone=originalZone??(!begins?pending?.draft.timeZone:undefined)??options.timeZone??pending?.draft.timeZone??'Europe/London';
  if(!validTimeZone(zone))throw new HttpError(400,'Choose a valid reminder time zone.');
  const turn=rename&&pending?{kind:'reply' as const,summary:'',draft:{...pending.draft,title:rename[1].trim(),person:null}}:commitmentFromTurn(request,pending?.draft,{timeZone:zone,telegramReady:!!options.binding,now});

@@ -1,6 +1,7 @@
 import {addLocalDays,localDateTime,validTimeZone} from './schedule-time';
 
-export type CommitmentFields={task:string;person:string;personState:'named'|'none'|'unresolved';date:string;time:string;timeZone:string};
+export type CommitmentTime={date:string;time:string;timeZone:string};
+export type CommitmentFields={task:string;person:string;personState:'named'|'none'|'unresolved';date:string;time:string;timeZone:string;followUp?:CommitmentTime|null};
 const spokenLead=(text:string)=>text.trim().replace(/^(?:um|uh|okay|ok),?\s+/iu,'');
 export const startsStudentCommitment=(text:string)=>/^(?:capture (?:a |my )?commitment\s*[:–-]|i (?:promised|told)\s)/iu.test(spokenLead(text));
 const literal=/^\p{L}[\p{L}\p{M}’'-]*(?:[ -]\p{L}[\p{L}\p{M}’'-]*){0,4}$/u;
@@ -15,6 +16,9 @@ export function extractStudentCommitment(text:string,timeZone:string,now:number)
  if(!validTimeZone(timeZone))throw Error('Choose a valid time zone.');
  let task=spokenLead(text).replace(/^capture (?:a |my )?commitment\s*[:–-]\s*/iu,'').replace(/[.!?]+$/u,'').trim();
  let person='',personState:CommitmentFields['personState']='none';
+ let followUp:CommitmentTime|null=null;
+ const tail=/[,;]\s*remind me (?:on )?(\d{4}-\d{2}-\d{2}) at ((?:[01]\d|2[0-3]):[0-5]\d) (UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z0-9_+.-]+)+)$/iu.exec(task);
+ if(tail&&exactCommitmentZone(tail[3])){followUp={date:tail[1],time:tail[2],timeZone:tail[3]};task=task.slice(0,tail.index).trim();}
  // Keep ordinary phrases such as “by hand” in the task. Take the first plausible
  // deadline so a later alternative cannot silently replace what the student said.
  const due=/^([\s\S]+?)\s+(?:by|due(?: on)?|before)\s+((?:today|tomorrow|tonight|(?:this|next)\s+(?:day|week|month|year|term|semester|weekend|morning|afternoon|evening|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:the )?end of (?:the )?(?:day|week|month|year|term|semester)|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|\d+)(?=\b)[^\n]*)$/iu.exec(task);
@@ -63,5 +67,5 @@ export function extractStudentCommitment(text:string,timeZone:string,now:number)
    if(parsed)time=String(Number(parsed[1])%12+(parsed[3].toLowerCase()==='pm'?12:0)).padStart(2,'0')+':'+(parsed[2]??'00');
   }
  }
- return {task,person,personState,date,time,timeZone};
+ return {task,person,personState,date,time,timeZone,followUp};
 }
