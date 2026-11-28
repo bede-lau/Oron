@@ -130,3 +130,5 @@ Open, in order:
 4. Run tsc and eslint (last run not read), site-api test for the hand-off marks and `handoff-read`.
 5. Operator launch: `computer-executor/` script reading a private env file, loopback only, no-charge boundary, independent E2B teardown check. Suggested model `gpt-6.1-terra` (unverified; setting only).
 6. Docs: architecture contract, design matrix (intended / implemented / verified), decisions entry, README, AGENTS hand-off rule. Then full checks, push, PR.
+7. Panel (review of 55f08da): no `window.open` after an awaited call. The authorised response puts a short-lived "Open private window" link in component state only (no storage, cleared on use or expiry, `rel="noopener noreferrer"`). Real Chromium test: spinner, failure, fixture no-charge checkout reached in the window, release, confirmed fixture VM deletion.
+8. Finding: SDK 2.5.0 `updateNetwork` replaces egress rules only and has no ingress field, so `allowPublicTraffic: false` from creation cannot be restated there; state this in docs and assert the update body carries egress only.
