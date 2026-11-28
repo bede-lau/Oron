@@ -47,6 +47,8 @@ type Gate={sql:string;bindings:(string|null)[]};
 export type StudentWatchReview=Settings&{token:string;coverage:string;chatSuffix:string|null};
 function readFailureReason(error:unknown){
  const message=error instanceof Error?error.message:'';
+ if(message==='No qualifying public search results')return 'No matching public results were found; the previous baseline was retained.';
+ if(message==='Partial public search')return 'The public search was incomplete; the previous baseline was retained.';
  const status=/^The public page could not be read \(HTTP ([1-5]\d{2})\)\.$/.exec(message);
  if(status)return 'The source returned HTTP '+status[1]+'.';
  if(message==='This site does not allow this page to be monitored.')return 'The publisher disallows monitoring this page.';
@@ -99,7 +101,7 @@ async function configOf(g:StudentGrant,row:RecordItem):Promise<SavedSettings>{
  return cfg;
 }
 const unavailable='Source unavailable; previous baseline retained';
-const verifiedOutcomes=new Set(['Baseline saved','No change','Tube line status changed','Price crossed your target','New channel uploads','New blog posts','New SEC filings in the feed','New Vortex listings','Verified news changed','Visible text changed']);
+const verifiedOutcomes=new Set(['Baseline saved','No change','Tube line status changed','Price crossed your target','New channel uploads','New blog posts','New SEC filings in the feed','New Vortex listings','New cited topic matches','Verified news changed','Visible text changed']);
 function readHistory(row:RecordItem):ReadHistory{
  return {failureReason:row.failureReason??null,verifiedAt:row.verifiedAt??(verifiedOutcomes.has(row.outcome)?row.checkedAt:null),
   failureAt:row.failureAt??(row.outcome===unavailable?row.checkedAt:null),
@@ -421,7 +423,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
  if(cfg.source==='public-topic'&&(!studentTopicWatchesEnabled()||!await studentGrantCurrent(g)||!studentTopicWatchesEnabled()))return;
  const different=news!==null?news.length>0:!!row.baseline&&row.baseline!==observed;
  const next={...reading,pending:suppressPending?null:original.pending,...(suppressPending&&original.pending?{alert:'Price condition no longer met'}:{}),version:crypto.randomUUID(),baseline:observed,checkingSince:null,verifiedAt:now,consecutiveFailures:0,nextAt:deliveryRecheck?row.nextAt:now+cfg.hours*3_600_000,checkedAt:now,
-  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='vortex-concerts'?'New Vortex listings':cfg.source==='sec-filings'?'New SEC filings in the feed':cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':news?'Verified news changed':'Visible text changed'):'No change',...(latest?.length?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
+  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='public-topic'?'New cited topic matches':cfg.source==='vortex-concerts'?'New Vortex listings':cfg.source==='sec-filings'?'New SEC filings in the feed':cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':news?'Verified news changed':'Visible text changed'):'No change',...(latest?.length?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
  if(cfg.channel&&listings&&(different||original.pending)){
   const prior=await newsOf(g,row.id,original.pending?.news);
   const eligible=pendingConcerts([...(news??[]),...prior],listings).filter(item=>concertStillUpcoming(item,Math.max(now,Date.now())));

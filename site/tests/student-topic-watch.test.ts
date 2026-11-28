@@ -29,11 +29,13 @@ test('separate signed topic worker holds baseline, isolates students and never r
  assert.equal((await wake('/api/scheduler/tick')).status,200);assert.equal(calls,0);
  assert.equal((await wake()).status,200);assert.equal((await wake()).status,200);assert.equal(calls,2);assert.equal(f.sends.length,0);
  items=['one','two'];now+=3_600_000;await wake();await wake();assert.equal(f.sends.length,2);assert.deepEqual(f.sends.map(x=>x.chatId).sort(),['101','202']);
- assert.equal((await api<{watches:StudentWatchView[]}>(b)).data.watches[0].query,'student finance');
+ const matched=(await api<{watches:StudentWatchView[]}>(b)).data.watches[0];assert.equal(matched.query,'student finance');assert.equal(matched.outcome,'New cited topic matches');
  items=['one'];now+=3_600_000;await wake();await wake();assert.equal(f.sends.length,2);
  items=['one','two'];now+=3_600_000;await wake();await wake();assert.equal(f.sends.length,2);
  changed=true;now+=3_600_000;await wake();await wake();assert.equal(f.sends.length,4);
- fail=true;now+=3_600_000;await wake();await wake();assert.match((await api<{watches:StudentWatchView[]}>(a)).data.watches[0].outcome,/previous baseline retained/);
+ items=[];now+=3_600_000;await wake();await wake();assert.match((await api<{watches:StudentWatchView[]}>(a)).data.watches[0].failureReason??'',/No matching public results/);
+ fail=true;now+=15*60_000;await wake();await wake();const incomplete=(await api<{watches:StudentWatchView[]}>(a)).data.watches[0];assert.match(incomplete.outcome,/previous baseline retained/);assert.match(incomplete.failureReason??'',/search was incomplete/);
+ items=['one','two'];
  fail=false;now+=15*60_000;await wake();await wake();assert.equal(f.sends.length,4);
  assert.doesNotMatch(JSON.stringify(f.sqlite.prepare('SELECT data FROM records').all()),/student finance/i);
  assert.equal(wb.source,'public-topic');
