@@ -43,7 +43,7 @@ const hasEnded=(row:RecordItem,at:number)=>row.endAt!=null&&row.endAt<=at;
 type Settings={query?:string;phrase?:string;end?:WatchEnd;url:string;hours:number;channel:string|null;source?:StudentFeedSource;terms?:PriceTerms};
 type SavedSettings=Settings&{secBinding?:string};
 type Proposal=SavedSettings&{id:string;generation:string|null;expires:number;via:string|null};
-type Gate={sql:string;bindings:(string|null)[]};
+type Gate={sql:string;bindings:(string|number|null)[]};
 export type StudentWatchReview=Settings&{token:string;coverage:string;chatSuffix:string|null};
 function readFailureReason(error:unknown){
  const message=error instanceof Error?error.message:'';
@@ -260,7 +260,7 @@ export async function confirmWatchSchedule(g:StudentGrant,input:Data,now=Date.no
  if(current?.generation===g.generation&&current.lastScheduleReview===p.receipt)return view(g,current);
  throw changed();
 }
-export async function changeStudentWatch(g:StudentGrant,input:Data,now=Date.now()){
+export async function changeStudentWatch(g:StudentGrant,input:Data,now=Date.now(),channel?:StudentDeliveryBinding,receipt?:Gate){
  await access(g);
  if(typeof input.id!=='string'||typeof input.version!=='string')throw changed();
  const row=await get(g.scope,KIND,input.id);
@@ -280,7 +280,40 @@ export async function changeStudentWatch(g:StudentGrant,input:Data,now=Date.now(
  else if(input.operation==='resume'&&['paused','snoozed'].includes(row.status)){next.status='active';next.baseline=null;next.outcome='Awaiting new baseline';next.nextAt=now;}
  else throw changed();
  if(next.pending){next.pending=null;next.alert='Pending alert cancelled';}
- if(!await edit(g,row,next,now))throw changed();return view(g,{...row,...next});
+ if(!await edit(g,row,next,now,channel,receipt))throw changed();return view(g,{...row,...next});
+}
+// Controls apply only to the current successful alert, never a copied or forwarded message.
+export async function studentWatchControlReply(g:StudentGrant,binding:StudentDeliveryBinding,message:Data,forwarded=false):Promise<string|null>{
+ const text=typeof message.text==='string'?message.text.trim().toLowerCase().replace(/[.!]$/,''):'';
+ const choices:Record<string,{operation:string;hours?:number}>={
+  'watch controls':{operation:'help'},'pause watch':{operation:'pause'},'resume watch':{operation:'resume'},'stop watch':{operation:'stop'},
+  'snooze watch for 24 hours':{operation:'snooze',hours:24},'snooze watch for 7 days':{operation:'snooze',hours:168},
+ };
+ const action=choices[text];
+ if(!action)return null;
+ const stale='This reply does not match a current watch alert. Open your workspace to manage your watches.';
+ const parent=message.reply_to_message;
+ const isForwarded=(m:Data)=>Boolean(m.forward_origin||m.forward_date||m.forward_from||m.forward_from_chat||m.forward_sender_name||m.is_automatic_forward||m.via_bot||m.sender_business_bot||m.external_reply);
+ if(!parent||forwarded||isForwarded(message)||isForwarded(parent)||message.chat?.type!=='private'||String(message.chat.id)!==binding.chatId||
+  message.from?.is_bot!==false||String(message.from.id)!==binding.userId||parent.chat?.type!=='private'||String(parent.chat.id)!==binding.chatId||
+  parent.from?.is_bot!==true||String(parent.from.id)!==binding.botId||!Number.isSafeInteger(parent.message_id)||parent.message_id<=0)return stale;
+ const guard=gate(g,binding);
+ const receiptSql=" AND json_extract(data,'$.transport.status')='sent' AND json_extract(data,'$.transport.messageId')=?";
+ const matches=(await db().prepare('SELECT id FROM records WHERE owner=? AND kind=?'+receiptSql+guard.sql+' LIMIT 2')
+  .bind(g.scope,KIND,parent.message_id,...guard.bindings).all<{id:string}>()).results;
+ if(matches.length!==1)return stale;
+ const row=await get(g.scope,KIND,matches[0].id);
+ if(!row||row.generation!==g.generation||row.transport?.status!=='sent'||row.transport.messageId!==parent.message_id||typeof row.transport.id!=='string')return stale;
+ const cfg=await configOf(g,row).catch(()=>null);
+ if(!cfg||cfg.channel!==binding.version)return stale;
+ if(action.operation==='help')return 'Reply to this alert with pause watch, resume watch, stop watch, snooze watch for 24 hours, or snooze watch for 7 days.';
+ const receipt:Gate={sql:receiptSql+" AND json_extract(data,'$.transport.id')=?",bindings:[parent.message_id,row.transport.id]};
+ try{await changeStudentWatch(g,{id:row.id,version:row.version,...action},Date.now(),binding,receipt);}
+ catch{return stale;}
+ if(action.operation==='pause')return 'Watch paused. Reply “resume watch” to this alert when you are ready; a fresh baseline will be saved.';
+ if(action.operation==='resume')return 'Watch resumed. The next check saves a fresh baseline before alerts resume.';
+ if(action.operation==='stop')return 'Watch stopped. You can review your watches in the workspace.';
+ return 'Watch snoozed for '+(action.hours===24?'24 hours':'7 days')+'. The next check saves a fresh baseline.';
 }
 async function digest(text:string){
  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
@@ -327,7 +360,9 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
   const text=cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='vortex-concerts'?(pending.count===1?'new listing':'new listings'):cfg.source==='sec-filings'?(pending.count===1?'filing new in the feed':'filings new in the feed'):cfg.source==='wordpress-posts'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
    (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
   const verified=priceObservation&&pending.lastAt<now?'\nVerified again · '+studentFeedLabel(priceObservation):'';
-  const sent=await sendStudentCheckin(g,channel,text+verified,async()=>{
+  const controls='\nReply to this alert: pause watch, snooze watch for 24 hours, or snooze watch for 7 days. Reply watch controls for more options.';
+  const body=Array.from(text+verified).slice(0,4096-Array.from(controls).length).join('')+controls;
+  const sent=await sendStudentCheckin(g,channel,body,async()=>{
    const fence=gate(g,channel);
    const permitted=await db().prepare("SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.status')='active' AND "+beforeEndSql+fence.sql+policy.guard.sql)
     .bind(g.scope,KIND,row.id,sending.version,Date.now(),...fence.bindings,...policy.guard.bindings).first();
