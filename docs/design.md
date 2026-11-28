@@ -11,6 +11,10 @@ Direct day request → expiring consent → one claimed read → private reply. 
 | Request and consent | Explicit Google intent, exact day and current private chat. Only the linked student can claim the current code. | Signed tests exercise replay, forwarded and cross-student confirmation, expiry and cancellation. |
 | Read and reply | Exact read-only Google version and local date. Project titles and times with output bounds and recheck before sending. | Synthetic Google and Telegram fixtures verify two independent students, partial output, an in-flight disconnect and no event content persistence. |
 
+## Shared task ownership lifecycle
+
+Unassigned → offered → accepted → completed. An offer can be declined or withdrawn. A joined assignee may also return their open task to unassigned while remaining in the group. The group revision resolves a race between release and completion. The plan and notice lifecycle use their existing rules.
+
 ## Student public source discovery lifecycle
 
 Type a public topic → submit → cited search leads → choose a supported page → existing review → explicit watch save. Search runs with an expiring per-student claim and a shared allowance. Access is checked before the provider call and before disclosing results. An unavailable search or a rejected lead leaves the student able to paste a known supported address. Search can open a public result link. Only the existing page policy can offer it as a watch source.
