@@ -291,7 +291,7 @@ export async function studentWatchControlReply(g:StudentGrant,binding:StudentDel
  ]);
  const action=choices.get(text);
  if(!action)return null;
- const stale='This reply does not match a current watch alert. Open your workspace to manage your watches.';
+ const stale='This reply does not match a current watch alert. Open your workspace to manage your watches';
  const parent=message.reply_to_message;
  const isForwarded=(m:Data)=>Boolean(m.forward_origin||m.forward_date||m.forward_from||m.forward_from_chat||m.forward_sender_name||m.is_automatic_forward||m.via_bot||m.sender_business_bot||m.external_reply);
  if(!parent||forwarded||isForwarded(message)||isForwarded(parent)||message.chat?.type!=='private'||String(message.chat.id)!==binding.chatId||
@@ -306,14 +306,14 @@ export async function studentWatchControlReply(g:StudentGrant,binding:StudentDel
  if(!row||row.generation!==g.generation||row.transport?.status!=='sent'||row.transport.messageId!==parent.message_id||typeof row.transport.id!=='string')return stale;
  const cfg=await configOf(g,row).catch(()=>null);
  if(!cfg||cfg.channel!==binding.version)return stale;
- if(action.operation==='help')return 'Reply to this alert with pause watch, resume watch, stop watch, snooze watch for 24 hours, or snooze watch for 7 days.';
+ if(action.operation==='help')return 'Reply to this alert with pause watch, resume watch, stop watch, snooze watch for 24 hours, or snooze watch for 7 days';
  const receipt:Gate={sql:receiptSql+" AND json_extract(data,'$.transport.id')=?",bindings:[parent.message_id,row.transport.id]};
  try{await changeStudentWatch(g,{id:row.id,version:row.version,...action},Date.now(),binding,receipt);}
  catch{return stale;}
- if(action.operation==='pause')return 'Watch paused. Reply “resume watch” to this alert when you are ready; a fresh baseline will be saved.';
- if(action.operation==='resume')return 'Watch resumed. The next check saves a fresh baseline before alerts resume.';
- if(action.operation==='stop')return 'Watch stopped. You can review your watches in the workspace.';
- return 'Watch snoozed for '+(action.hours===24?'24 hours':'7 days')+'. The next check saves a fresh baseline.';
+ if(action.operation==='pause')return 'Watch paused. Reply “resume watch” to this alert when you are ready. A fresh baseline will be saved';
+ if(action.operation==='resume')return 'Watch resumed. The next check saves a fresh baseline before alerts resume';
+ if(action.operation==='stop')return 'Watch stopped. You can review your watches in the workspace';
+ return 'Watch snoozed for '+(action.hours===24?'24 hours':'7 days')+'. The next check saves a fresh baseline';
 }
 async function digest(text:string){
  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
@@ -360,10 +360,10 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
   const text=cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='vortex-concerts'?(pending.count===1?'new listing':'new listings'):cfg.source==='sec-filings'?(pending.count===1?'filing new in the feed':'filings new in the feed'):cfg.source==='wordpress-posts'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
    (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
   const verified=priceObservation&&pending.lastAt<now?'\nVerified again · '+studentFeedLabel(priceObservation):'';
-  const controls='\nReply to this alert: pause watch, snooze watch for 24 hours, or snooze watch for 7 days. Reply watch controls for more options.';
+  const controls='\nReply to this alert: pause watch, snooze watch for 24 hours, or snooze watch for 7 days. Reply watch controls for more options';
   // Never truncate a citation or URL: use an explicit workspace handoff if the full alert will not fit.
   const content=text+verified;
-  const body=(content.length+controls.length<=4096?content:'This watch alert is too long to display here. Open your workspace for the complete details.')+controls;
+  const body=(content.length+controls.length<=4096?content:'This watch alert is too long to display here. Open your workspace for the complete details')+controls;
   const sent=await sendStudentCheckin(g,channel,body,async()=>{
    const fence=gate(g,channel);
    const permitted=await db().prepare("SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.status')='active' AND "+beforeEndSql+fence.sql+policy.guard.sql)
