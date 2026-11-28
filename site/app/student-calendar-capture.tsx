@@ -69,7 +69,7 @@ export default function StudentCalendarCapture(){
   const result=await (await send(body)).json();
   if(!stillCurrent(current))return;
   if(workbook){focusAfter.current={origin,stage:'rows'};setInspection(result as WorkbookInspection);setSelection('');}
-  else {setPastedSource(text);display(result as CapturePreview);}
+  else {focusAfter.current={origin,stage:'event'};setPastedSource(text);display(result as CapturePreview);}
  }
  async function selectRow(){
   const item=selection===''?undefined:inspection?.rows[Number(selection)];
@@ -107,7 +107,7 @@ export default function StudentCalendarCapture(){
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="capture-heading">
   <h2 id="capture-heading" className="text-lg font-semibold">Make a calendar file</h2>
   {deadlineMode&&file?<StudentAssessmentDeadlines file={file} onBack={()=>setDeadlineMode(false)} onComplete={()=>chooseFile(null)}/>:!review?<><fieldset><legend>Event source</legend><label><input type="radio" name="calendar-source" checked={mode==='file'} onChange={()=>switchMode('file')}/> Choose file</label> <label><input type="radio" name="calendar-source" checked={mode==='paste'} onChange={()=>switchMode('paste')}/> Paste notice</label></fieldset>
-  {mode==='paste'?<><label>Class notice or chat excerpt<textarea value={paste} maxLength={24000} onChange={e=>changePaste(e.target.value)}/></label><p>Extracting sends this pasted text to OpenAI to find one event. Review the proposed details against the text before downloading. Oron does not save the text or event details.</p><p>Up to 24,000 characters. Your browser holds the review for up to 15 minutes.</p><Button type="button" disabled={!paste.trim()||busy} onClick={()=>void run(extract)}>Extract event for review</Button></>:<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
+  {mode==='paste'?<><label>Class notice or chat excerpt<textarea className="block min-h-32 w-full min-w-0 rounded-md border border-input bg-background p-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" value={paste} maxLength={24000} onChange={e=>changePaste(e.target.value)}/></label><p>Extracting sends this pasted text to OpenAI to find one event. Review the proposed details against the text before downloading. Oron does not save the text or event details.</p><p>Up to 24,000 characters. Your browser holds the review for up to 15 minutes.</p><Button type="button" disabled={!paste.trim()||busy} onClick={()=>void run(extract)}>Extract event for review</Button></>:<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
    {workbook?<><p>Inspecting sends this workbook and its filename to Oron. Oron reads visible event rows on its server to prepare your selection. OpenAI receives none of the workbook.</p>
     <p>Use Title, Start and End headers in row 1, with optional TimeZone and Location. Use visible, unmerged cells. In Excel, format Start and End as Text before entering ISO values such as 2027-06-18 or 2027-06-18T14:00. Timed events need a UTC offset or a time zone such as Europe/London. For all-day events, End is the first day after the event.</p>
      {!inspection?<div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void run(extract)}>Inspect workbook</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDeadlineMode(true)}>Make private assessment reminders</Button></div>:<section aria-label="Workbook rows" className="space-y-2">
@@ -125,7 +125,7 @@ export default function StudentCalendarCapture(){
    </>}</>}
   </>:<section aria-label="Review event file" className="space-y-3">
    <h3 ref={eventHeading} tabIndex={-1}>Review the event</h3><p>Source {review.source.name} · fingerprint {review.source.fingerprint.slice(0,12)}{review.source.sheet&&<> · {review.source.sheet} · Row {review.source.row}</>}</p>
-   {pastedSource!==null&&<section aria-label="Pasted notice"><h4 className="font-semibold">Pasted notice</h4><pre className="whitespace-pre-wrap break-words">{pastedSource}</pre><Button type="button" variant="outline" onClick={()=>{chooseFile(null);}}>Edit pasted notice</Button></section>}
+   {pastedSource!==null&&<section aria-label="Pasted notice"><h4 className="font-semibold">Pasted notice</h4><pre className="whitespace-pre-wrap break-words">{pastedSource}</pre><Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>Edit pasted notice</Button></section>}
    {sourceTimes&&<p>Source start {sourceTimes.start||'missing'} · Source end {sourceTimes.end||'missing'}</p>}
    <p>Review expires at {new Date(review.expires).toLocaleTimeString()}. Import the file yourself after downloading.</p>
    {review.question&&<p>{review.question}</p>}
