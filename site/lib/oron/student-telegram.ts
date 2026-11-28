@@ -179,7 +179,8 @@ export async function studentTelegramUpdate(update:Data){
    ??(studentChatHelp+(studentWatchEnabled(access.grant.actor)&&studentTopicWatchesEnabled()?' You can also start a recurring public search with “watch public topic: free pop-ups in London every 6 hours and alert me here”.':'')+(studentGoogleEnabled(access.grant.actor)?' You can request a private Google Calendar read with “my Google Calendar tomorrow”; review it before confirming.':'')+(studentSocialReadEnabled(access.grant.actor)?' You can also paste a public Instagram, Facebook, X or YouTube post to review a one-time read.':''));
   const text=typeof reply==='string'?reply:reply?.text;
   const beforeSend=social?.beforeSend??(typeof reply==='object'&&reply?reply.beforeSend:undefined);
-  if(text){const sent=await sendStudentCheckin(access.grant,binding,text,beforeSend,!!social);outcome='sent:'+sent.messageId;}
+  const disablePreview=!!social||!!(reply&&typeof reply==='object'&&'disablePreview' in reply&&reply.disablePreview);
+  if(text){const sent=await sendStudentCheckin(access.grant,binding,text,beforeSend,disablePreview);outcome='sent:'+sent.messageId;}
   else outcome='ignored';
  }catch(error){outcome=error instanceof TelegramDeliveryError && error.uncertain?'uncertain':'failed';}
  await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(outcome,Date.now(),receipt,claim).run();

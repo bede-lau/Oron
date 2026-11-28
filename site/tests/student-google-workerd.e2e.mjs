@@ -71,7 +71,8 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     if(method==='getMe')return Response.json({ok:true,result:{id:123456,is_bot:true,username:'CalendarFixtureBot'}});
     if(method==='getWebhookInfo')return Response.json({ok:true,result:{url:telegramWebhook}});
     if(method==='sendMessage'){
-     const {chat_id,text}=await request.json();
+     const {chat_id,text,link_preview_options}=await request.json();
+     if(text.includes('Seminar student-'))assert.deepEqual(link_preview_options,{is_disabled:true});
      telegramSends.push({chatId:String(chat_id),text});
      return Response.json({ok:true,result:{message_id:100+telegramSends.length,chat:{id:Number(chat_id),type:'private'}}});
     }
@@ -154,7 +155,8 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
      dayReads.push({actor:identity.actor,start:q.get('timeMin'),end:q.get('timeMax')});
      const item={summary:'Seminar '+identity.actor,start:{dateTime:q.get('timeMin')},end:{dateTime:q.get('timeMax')},
       status:'confirmed',description:'fixture detail excluded'};
-     return blocked.has('calendar')?redirect({items:[item]}):Response.json({items:[item],...(blocked.has('partial-agenda')?{nextPageToken:'fixture-more'}:{})});
+     const items=blocked.has('unsafe-agenda-title')?[item,{...item,summary:'Untrusted\u202etitle'}]:[item];
+     return blocked.has('calendar')?redirect({items}):Response.json({items,...(blocked.has('partial-agenda')?{nextPageToken:'fixture-more'}:{})});
     }
     if(url.pathname.startsWith(collection+'/')){
      calls.push('readback');
@@ -309,8 +311,11 @@ test('compiled private Telegram calendar consent binds one exact day and suppres
  assert.doesNotMatch(await f.sendTelegram(101,48004,confirmation,{forward_date:Math.floor(Date.now()/1000)}),/Seminar student-a/);
  assert.deepEqual(f.dayReads,[]);
  f.blocked.add('partial-agenda');
+ f.blocked.add('unsafe-agenda-title');
  const result=await f.sendTelegram(101,48005,confirmation);
- assert.match(result,/Seminar student-a/);
+ assert.match(result,/00:00 · Seminar student-a/);
+ assert.match(result,/00:00 · Private event/);
+ assert.doesNotMatch(result,/Untrusted|\u202e/);
  assert.match(result,/partial|additional events|more events|only part/i);
  assert.doesNotMatch(result,/Seminar student-b|fixture detail excluded/);
  assert.equal(f.dayReads.length,1);
@@ -324,6 +329,7 @@ test('compiled private Telegram calendar consent binds one exact day and suppres
  assert.equal(dayText(to),new Date(Date.parse(approvedDate+'T00:00:00Z')+86_400_000).toISOString().slice(0,10));
  assert.deepEqual([from.hour,from.minute,to.hour,to.minute],['00','00','00','00']);
  f.blocked.delete('partial-agenda');
+ f.blocked.delete('unsafe-agenda-title');
  await f.sendTelegram(101,48006,confirmation);
  assert.equal(f.dayReads.length,1);
  const next=await f.sendTelegram(101,48007,command);
