@@ -6,6 +6,7 @@ import {exactTubeLine,tubeApiUrl,tubeLines,tubeStatusPage,type TubeLine} from '.
 const severity=['Special Service','Closed','Suspended','Part Suspended','Planned Closure','Part Closure','Severe Delays','Reduced Service','Bus Service','Minor Delays','Good Service','Part Closed','Exit Only','No Step Free Access','Change of frequency','Diverted','Not Running','Issues Reported','No Issues','Information','Service Closed'];
 export type TubeObservation={kind:'Observed';id:string;url:string;title:string;observed:number;published?:undefined};
 type Snapshot={codes:number[];observed:number};
+export const tubeStatusLabel=(snapshot:Snapshot)=>snapshot.codes.map(code=>severity[code]).join(', ');
 const invalid=()=>new Error('TfL could not verify a fresh current state for that Tube line.');
 function periodTime(value:unknown){
  if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(value))throw invalid();
@@ -48,11 +49,10 @@ export async function observeStudentTube(scope:string,url:string,raw:string|null
  }finally{await releaseMonitorFetch('provider:tfl',lease);}
  const previous:Snapshot|null=raw?JSON.parse(raw):null;
  if(previous&&current.observed<previous.observed)throw invalid();
- const label=(snapshot:Snapshot)=>snapshot.codes.map(code=>severity[code]).join(', ');
  const name=tubeLines[line]+' line';
- const latest:TubeObservation={kind:'Observed',id:line,url:tubeStatusPage,title:name+' · '+label(current),observed:current.observed};
+ const latest:TubeObservation={kind:'Observed',id:line,url:tubeStatusPage,title:name+' · '+tubeStatusLabel(current),observed:current.observed};
  const different=previous&&previous.codes.join(',')!==current.codes.join(',');
  if(different&&previous.observed===current.observed)throw invalid();
- const changes=different?[{...latest,id:line+'-'+current.observed,title:name+' · '+label(previous)+' → '+label(current)}]:[];
+ const changes=different?[{...latest,id:line+'-'+current.observed,title:name+' · '+tubeStatusLabel(previous)+' → '+tubeStatusLabel(current)}]:[];
  return {baseline:JSON.stringify(current),changes,latest:[latest]};
 }
