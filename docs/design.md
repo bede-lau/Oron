@@ -2,6 +2,18 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Provider-side Inbox search lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Ready | Offer Google search with a matching content grant. The recent-header and exact-subject tools retain their narrower scope. |
+| Search | Send the exact typed query to Gmail on submit. Fixed Inbox filtering and a bounded list limit apply across queries. |
+| Verify and show | Recheck candidate headers under the metadata grant. Hide archived, spam or trash results and show check time and omissions. Gmail supplied the matches. |
+| Load more | Accept a short-lived cursor bound to the student, query and both grants. Recheck results on the next page and avoid duplicate display. The mailbox can change while paging. |
+| Change or disconnect | Ignore earlier requests or cursors after a changed query, selection or grant. |
+
+The feature sends no message text to a model and stores no search query or results. A result can enter the existing manual draft or body selection flow. Use signed fixture and compiled checks for exact query, two accounts, paging, redirects, stale grants and expired or transferred cursors.
+
 ## Selected Inbox message summary lifecycle
 
 | Stage | Behavior and verification |
