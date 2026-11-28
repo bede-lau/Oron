@@ -367,6 +367,22 @@ async function handle(request:Request){
    if(!studentGroceryEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student grocery baskets are unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/shoe-comparison'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentShoeComparisonEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentShoeComparisonEnabled(actor))throw new HttpError(404,'Student shoe comparison is unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use the shoe comparison controls.');
+   const {studentShoeComparison}=await import('@/lib/oron/student-shoe-comparison');
+   try{
+    const outcome=await studentShoeComparison(access.grant,await jsonBody(request),request.signal);
+    if(!studentShoeComparisonEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student shoe comparison is unavailable.');
+    return json(outcome);
+   }catch(error){
+    if(!studentShoeComparisonEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student shoe comparison is unavailable.');
+    throw error;
+   }
+  }
   if(path.join('/')==='student-workspace/social-read'){
    const actor=(await authenticatedRequest(request)).userId;
    const {studentWorkspace,studentGrantCurrent,studentWebSocialReadEnabled}=await import('@/lib/oron/student-workspace');
