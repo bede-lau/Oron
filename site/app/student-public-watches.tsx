@@ -271,7 +271,7 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
    {(row.url||row.source==='public-topic')&&<p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p>}
    {row.end&&<p>Watch through {row.end.date} in {row.end.zone}. Cutoff <time dateTime={new Date(row.end.at).toISOString()}>{new Date(row.end.at).toISOString()}</time>.</p>}
    <p>{row.outcome}</p>
-   {row.verifiedAt!=null&&<p>Last verified read {watchTime(row.verifiedAt)}</p>}
+   {row.verifiedAt!=null&&<p>{row.source==='public-topic'?'Last search with cited matches':'Last verified read'} {watchTime(row.verifiedAt)}</p>}
    {row.failureAt!=null&&<p>Last failed read {watchTime(row.failureAt)}{row.failureReason?' · '+row.failureReason:''}{row.consecutiveFailures>0?' · consecutive failed checks: '+row.consecutiveFailures:''}</p>}
    {row.nextAt!=null&&(row.status==='snoozed'?<p>Snooze ends {watchTime(row.nextAt)}. The next successful check sets a fresh baseline. Changes during the snooze are skipped.</p>:row.checkingSince!=null?<p>Check started {watchTime(row.checkingSince)}. Retry eligible {watchTime(row.nextAt)} if interrupted.</p>:<p>Next source check due {watchTime(row.nextAt)}</p>)}
    {row.source==='vortex-concerts'&&row.status!=='revoked'&&row.verifiedAt!=null&&!row.news?.length&&<p>No new matching listing recorded since the baseline.</p>}
