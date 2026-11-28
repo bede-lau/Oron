@@ -48,10 +48,14 @@ async function plaid<T>(path: string, data: Record<string, unknown>): Promise<T>
   const { PLAID_SANDBOX_CLIENT_ID: client, PLAID_SANDBOX_SECRET: secret } = environment();
   if (!client || !secret) throw new HttpError(503, 'The test bank needs Plaid Sandbox credentials in server settings.');
   const response = await fetch('https://sandbox.plaid.com' + path, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
     headers: { 'Content-Type': 'application/json', 'PLAID-CLIENT-ID': client, 'PLAID-SECRET': secret, 'Plaid-Version': '2020-09-14' },
     body: JSON.stringify(data),
   }).catch(() => { throw new HttpError(502, 'Plaid Sandbox did not return a response.'); });
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel();
+    throw new HttpError(502, 'Plaid Sandbox returned an unexpected redirect.');
+  }
   let payload: unknown;
   try { payload = JSON.parse(await readBounded(response, 1024 * 1024)); }
   catch { throw new HttpError(502, 'Plaid Sandbox returned an unreadable response.'); }

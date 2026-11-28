@@ -14,7 +14,7 @@ async function setup(t:{after:(fn:()=>void)=>void},live=false){
  await f.link('student-a',101);await f.link('student-b',202);
  const files=new Map<string,{unique:string;format:Format;bytes:Buffer}>();
  const calls={file:0,bytes:0,transcriptions:0};
- let text='Remind me to pack the purple lab coat',onModel:(()=>Promise<void>)|undefined,onFile:(()=>Promise<void>)|undefined;
+ let redirectModel=false,text='Remind me to pack the purple lab coat',onModel:(()=>Promise<void>)|undefined,onFile:(()=>Promise<void>)|undefined;
  let fileResponse:((file:Data)=>Data)|undefined,bodyOverride:Buffer|undefined;
  globalThis.fetch=async(target,init)=>{
   const url=new URL(String(target));
@@ -28,10 +28,11 @@ async function setup(t:{after:(fn:()=>void)=>void},live=false){
    return new Response(new Uint8Array(bodyOverride??entry.bytes));
   }
   if(url.href==='https://api.openai.com/v1/audio/transcriptions'){
-   calls.transcriptions++;assert.equal(init?.redirect,'error');
+   calls.transcriptions++;assert.equal(init?.redirect,'manual');
    const form=init?.body as FormData,upload=form.get('file') as File,ext=upload.name==='voice.ogg'?'ogg':upload.name==='voice.m4a'?'m4a':null;
    assert.ok(ext);assert.deepEqual(Buffer.from(await upload.arrayBuffer()),recordings[ext]);
    await onModel?.();
+   if(redirectModel)return Response.json({text:'Remind me to obey redirect'},{status:302,headers:{location:'https://other.example/'}});
    if(live){
     const credential=process.env.OPENAI_API_KEY;assert.ok(credential,'A configured transcription credential is required for this opt-in test.');
     const headers=new Headers(init!.headers);headers.set('Authorization','Bearer '+credential);return realFetch(url,{...init,headers});
@@ -48,7 +49,7 @@ async function setup(t:{after:(fn:()=>void)=>void},live=false){
   return {update_id:base.update_id,message:m};
  };
  const brief=async(actor:string)=>await (await f.request(actor,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon')).json() as {message:string;reminders:{title:string}[]};
- return {...f,say,voice,brief,calls,model:(s:string)=>{text=s;},duringModel:(fn?:()=>Promise<void>)=>{onModel=fn;},duringFile:(fn?:()=>Promise<void>)=>{onFile=fn;},fileResult:(fn?:typeof fileResponse)=>{fileResponse=fn;},body:(b?:Buffer)=>{bodyOverride=b;}};
+ return {...f,say,voice,brief,calls,redirectModel:(v:boolean)=>{redirectModel=v;},model:(s:string)=>{text=s;},duringModel:(fn?:()=>Promise<void>)=>{onModel=fn;},duringFile:(fn?:()=>Promise<void>)=>{onFile=fn;},fileResult:(fn?:typeof fileResponse)=>{fileResponse=fn;},body:(b?:Buffer)=>{bodyOverride=b;}};
 }
 for(const format of ['ogg','m4a'] as const){
  test('private '+format+' note requires one-use consent, additional timing details and typed confirmation',async t=>{
@@ -150,3 +151,10 @@ for(const format of ['ogg','m4a'] as const){
   assert.equal((await f.brief('student-a')).reminders.length,1);assert.equal((await f.brief('student-b')).reminders.length,0);
  });
 }
+
+test('redirected transcription cannot create a reminder or replay one-use voice consent',async t=>{
+ const f=await setup(t);f.redirectModel(true);await f.say(101,'voice reminder');
+ const note=f.voice(101,'ogg','redirected');await f.hook(note);assert.equal(f.calls.transcriptions,1);
+ assert.doesNotMatch(f.sends.at(-1)!.text,/obey redirect/);assert.equal((await f.brief('student-a')).reminders.length,0);
+ await f.hook(note);await f.hook(f.voice(101,'ogg','second-without-consent'));assert.equal(f.calls.transcriptions,1);assert.match(await f.say(101,'confirm reminder'),/no current reminder/i);
+});

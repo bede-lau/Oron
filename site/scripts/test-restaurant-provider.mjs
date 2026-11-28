@@ -69,7 +69,8 @@ try {
   const origin='http://127.0.0.1:'+server.address().port;
   await run(process.execPath,['--experimental-loader','./tests/node-loader.mjs','--test','--test-name-pattern=reviewed TastyIgniter sandbox','tests/jobs.test.ts'],{
     inherit:true, env:{ORON_RESTAURANT_FIXTURE:JSON.stringify({origin,token})}});
-  assert.equal(writes.length,2); assert.equal(new Set(writes.map(w=>w.key)).size,2);
+  assert.deepEqual(writes.map(w=>w.slot),['18:00','20:00','21:00']);
+  assert.equal(new Set(writes.map(w=>w.key)).size,writes.length);
   // Independently verify provider DB rows, native confirmed status and table assignment without our bridge.
   const tables=(await sql('SHOW TABLES')).trim().split('\n');
   const table=suffix=>{const match=tables.filter(t=>t===suffix||t.endsWith('_'+suffix));assert.equal(match.length,1,suffix);return match[0];};
