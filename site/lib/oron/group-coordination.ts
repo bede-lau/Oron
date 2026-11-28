@@ -291,7 +291,7 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     const current = visiblePlan(group, groupOverlap(group.members, now),actor);
     if (!current?.agreed || current.id !== body.planId) throw new HttpError(409, 'Every joined member must accept this current plan before exporting.');
     return {calendar: calendarFile(current, now)};
-  } else if (['add-task','offer-task','accept-task','decline-task','withdraw-task-offer','complete-task'].includes(op)) {
+  } else if (['add-task','offer-task','accept-task','decline-task','withdraw-task-offer','complete-task','release-task'].includes(op)) {
     changeSharedTask(group.tasks,actor,row.owner,group.members.filter(member=>member.state==='joined').map(member=>member.actor),body);
   } else {
     throw new HttpError(400,'Choose a supported group action.');
