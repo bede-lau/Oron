@@ -1,5 +1,6 @@
 import {HttpError} from './auth';
 import {originalGmailHeader} from './student-gmail';
+import {gmailDraftSuggestionEnabled} from './student-gmail-draft-suggestion';
 import {studentReadBinding} from './student-google-calendar';
 import {db,seal,unseal,type Data} from './store';
 import {studentGmailEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
@@ -39,7 +40,7 @@ export async function gmailReplyDraft(g:StudentGrant,input:Data){
   if(review&&(typeof input.body!=='string'||input.body.length>4000||!input.body.trim()||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(input.body)))throw new HttpError(400,'Enter a reply of up to 4,000 characters.');
   const source=await originalGmailHeader(g,input.selection,input.version,false,'draft');
   const key=rowKey(g,source.sourceKey),raw=await snapshot(g,key);
-  if(!review){const state=await decode(g,raw);await visible(key,raw,g,input.version);return {body:state.active?.body??null};}
+  if(!review){const state=await decode(g,raw);await visible(key,raw,g,input.version);return {body:state.active?.body??null,...(gmailDraftSuggestionEnabled()?{suggestionEnabled:true}: {})};}
   const id=crypto.randomUUID(),ticket:Ticket={key,id,version:source.version,generation:g.generation,body:input.body as string,selection:input.selection as string,expires:source.expires,base:raw?JSON.parse(raw).revision:null};
   const token=await seal(JSON.stringify(ticket),context(g)+':approval'),check=await guard(g,input.version),now=Date.now();
   const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT json_extract(data,\'$.revision\') FROM records WHERE owner=? AND kind=? AND id=?) IS ? AND ?>?'+check.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(marker(g),id,now,g.scope,kind,key,ticket.base,source.expires,now,...check.bindings).run();
