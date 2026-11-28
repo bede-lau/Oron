@@ -134,7 +134,7 @@ test('transcription uploads retain the accepted container extension, bytes and m
  const audio=new Uint8Array([19,31,47]);
  for(const [mime,extension] of cases){
   globalThis.fetch=async(url,init)=>{
-   assert.equal(String(url),'https://api.openai.com/v1/audio/transcriptions');
+   assert.equal(String(url),'https://api.openai.com/v1/audio/transcriptions');assert.equal(init?.redirect,'manual');
    const file=(init?.body as FormData).get('file') as File;
    assert.equal(file.name,'voice.'+extension);
    assert.equal(file.type,mime.split(';')[0].toLowerCase());
@@ -144,6 +144,15 @@ test('transcription uploads retain the accepted container extension, bytes and m
   const result=await openaiTranscriptionAdapter().transcribe(audio,mime,new AbortController().signal);
   assert.equal(result.text,'Synthetic transcript');
  }
+});
+
+test('direct transcription rejects a redirect without parsing or forwarding the response',async t=>{
+ const {openaiTranscriptionAdapter}=await import('../lib/oron/voice-input.ts');let calls=0;
+ t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+  calls++;assert.equal(String(input),'https://api.openai.com/v1/audio/transcriptions');assert.equal(init?.redirect,'manual');
+  return Response.json({text:'synthetic false transcript'},{status:302,headers:{location:'https://other.example/'}});
+ });
+ await assert.rejects(openaiTranscriptionAdapter().transcribe(new Uint8Array([19,31,47]),'audio/ogg',new AbortController().signal));assert.equal(calls,1);
 });
 
 for(const extension of ['m4a','ogg']){
