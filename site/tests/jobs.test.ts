@@ -1922,9 +1922,10 @@ test('Swiss fare chat prices the chosen connection, preserves published scope, a
   t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
     const url=new URL(String(input));assert.equal(url.origin,'https://transport.opendata.ch');
     if(url.pathname==='/v1/connections')return Response.json({connections:options});
-    assert.equal(url.pathname,'/v1/fare');assert.equal(init?.method,'POST');assert.equal(init?.redirect,'error');
+    assert.equal(url.pathname,'/v1/fare');assert.equal(init?.method,'POST');assert.equal(init?.redirect,'manual');
     posted.push(JSON.parse(String(init?.body)));
     if(mode==='quota')return new Response('busy',{status:503,headers:{'retry-after':'120'}});
+    if(mode==='redirect')return new Response('{"currency":"CHF","product":"Streckenbillett","fares":{"2nd":{"full":1,"halfFare":0.5},"1st":{"full":2,"halfFare":1}},"hostile":"https://evil.example/quote"}',{status:302,headers:{location:'https://evil.example/quote','content-type':'application/json'}});
     return Response.json({currency:mode==='wrong'?'EUR':'CHF',product:'Streckenbillett',fares:{'2nd':{full:42,halfFare:21},'1st':{full:72,halfFare:36}}});
   });
   const show='Find a Swiss train from Bern to Basel SBB on '+day+' after 12:00';
@@ -1949,6 +1950,9 @@ test('Swiss fare chat prices the chosen connection, preserves published scope, a
   assert.equal(isSwissRailTurn('Fare for option 2'),false);assert.equal(isSwissRailTurn('Fare for Swiss train option 2'),true);
   options=[first];now=Date.parse(day+'T12:04:20+01:00');const departed=await talk(quoted+'12:04');
   assert.match(departed.summary,/reached its scheduled departure/);assert.equal(posted.length,3);
+  options=[service('50','redirected')];now=Date.parse(day+'T12:49:00+01:00');mode='redirect';
+  const redirected=await talk(quoted+'12:50');assert.match(redirected.summary,/fare service could not price/);
+  assert.doesNotMatch(JSON.stringify(redirected),/hostile|CHF 1\.00|evil\.example/);assert.equal(posted.length,4);
 });
 
 test('Swiss public fare and SBB handoff match an independent read of this same dated connection', {skip:process.env.ORON_SWISS_FARE_LIVE!=='true'},async t=>{

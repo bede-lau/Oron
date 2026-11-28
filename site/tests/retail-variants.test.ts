@@ -8,7 +8,7 @@ const makeProduct=(title:string,handle:string,variants:unknown[])=>({title,handl
 const stockQuery='Find Nike basketball shoes in UK 9 under £80';
 const footwear=(products:unknown[],country='GB')=>async(input:RequestInfo|URL,init?:RequestInit)=>{
   assert.equal(String(input),base+'/api/2026-10/graphql.json');
-  assert.equal(init?.method,'POST');
+  assert.equal(init?.method,'POST');assert.equal(init?.redirect,'manual');
   const {query,variables}=JSON.parse(String(init?.body));
   assert.match(query,/^query /);assert.match(query,/@inContext\(country: GB\)/);assert.equal(variables.next,null);assert.doesNotMatch(query,/mutation/);
   return Response.json({data:{localization:{country:{isoCode:country}},collection:{handle:'mens-basketball-performance',products:{pageInfo:{hasNextPage:false},nodes:products}}}});
@@ -58,4 +58,15 @@ test('clarifies missing size and region, unverified constraints and unavailable 
   assert.equal((await retailVariants('Find basketball shoes UK 9 under £80 in red',undefined,zero))?.status,'needs_input');
   assert.equal((await retailVariants(stockQuery,undefined,async()=>new Response(null,{status:503})))?.status,'incomplete');
   assert.equal((await retailVariants(stockQuery,undefined,zero,Date.now(),async()=>false))?.status,'incomplete');
+});
+
+test('a merchant redirect stays unverified and its hostile body is never parsed or followed',async()=>{
+ let calls=0;
+ const redirect=async(_input:RequestInfo|URL,init?:RequestInit)=>{
+  calls++;assert.equal(init?.redirect,'manual');
+  return new Response('{"data":{"collection":{"products":{"nodes":[{"title":"hostile redirect content"}]}}}}',{status:302,headers:{location:'https://attacker.example/steal','content-type':'application/json'}});
+ };
+ const result=await retailVariants(stockQuery,undefined,redirect);
+ assert.equal(calls,1);assert.equal(result?.status,'incomplete');assert.deepEqual(result?.reply.sources,[]);
+ assert.doesNotMatch(JSON.stringify(result),/hostile redirect content/);
 });

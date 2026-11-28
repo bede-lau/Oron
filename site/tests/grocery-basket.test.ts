@@ -25,6 +25,25 @@ test('changed price forces a new review, expired approval and cancelled basket h
  assert.deepEqual((await f.ask('Prepare basket link')).sources,[]);assert.equal(f.requests.length,before);
  await f.ask('Grocery basket: 500g jumbo oats');await f.ask('Cancel basket');assert.deepEqual((await f.ask('Prepare basket link')).sources,[]);
 });
+
+test('a redirected public basket capability is rejected before its body can produce a handoff',async t=>{
+ const f=await groceryFixture();t.after(f.close);
+ await f.ask('Grocery basket: 500g jumbo oats');
+ const provider=globalThis.fetch;let redirects=0;
+ globalThis.fetch=async(input,init)=>{
+  if(String(input)==='https://hodmedods.co.uk/.well-known/ucp'){
+   redirects++;assert.equal(init?.redirect,'manual');
+   return new Response('{"ucp":{"capabilities":{"dev.ucp.shopping.permalink":[{"config":{"endpoint":"https://evil.example/buy"}}]}}}',{status:302,headers:{location:'https://evil.example/.well-known/ucp','content-type':'application/json'}});
+  }
+  return provider(input,init);
+ };
+ try{
+  const result=await f.ask('Prepare basket link');
+  assert.equal(redirects,1);assert.match(result.summary,/could not verify.*basket handoff/i);assert.deepEqual(result.sources,[]);
+  assert.doesNotMatch(JSON.stringify(result),/evil\.example|dev\.ucp|Open reviewed/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind IN ('action','job')").get()!.n,0);
+ }finally{globalThis.fetch=provider;}
+});
 test('unsupported quantities, merchants, varieties or delivery constraints produce no shopping action',async t=>{
  const f=await groceryFixture();t.after(f.close);
  for(const text of ['grocery basket: 500g peas','grocery basket: 500g red lentils','grocery basket: 7 x 500g jumbo oats','grocery basket: 500g jumbo oats from Tesco','grocery basket: 500g jumbo oats delivered tomorrow']){

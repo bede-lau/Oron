@@ -13,7 +13,7 @@ const quote='<div id="step_insert_data"><div class="avail_line">There is still a
 const unavailable='<p>There is not availability anymore in the requested period for type 2 p..</p>'+echo;
 const service=(response:string,search=form)=>async(input:RequestInfo|URL,init?:RequestInit)=>{
   assert.equal(String(input),'https://www.hoteldruid.com/demo/dati/availability_tpl.php');
-  assert.equal(init?.redirect,'error');
+  assert.equal(init?.redirect,'manual');
   if(init?.method==='GET')return new Response(search,{headers:{'content-type':'text/html'}});
   assert.equal(init?.method,'POST');
   assert.deepEqual(Object.fromEntries(new URLSearchParams(String(init?.body))),fields);
@@ -36,6 +36,28 @@ test('fail closed on wrong dates or occupancy, unsupported currency, ambiguous f
   }
   const changed=await hotelAvailability(ask,false,service(quote,form.replace('availability_tpl.php#','checkout.php#')),now);
   assert.equal(changed?.status,'incomplete');
+});
+
+test('HotelDruid form and availability POST redirects are rejected before parsing redirected HTML',async()=>{
+ const getCalls:string[]=[];
+ const getRedirect=async(_input:RequestInfo|URL,init?:RequestInit)=>{
+  getCalls.push(String(init?.method));assert.equal(init?.redirect,'manual');
+  return new Response('<p>hostile redirected quote €1</p>',{status:302,headers:{location:'https://evil.example/quote','content-type':'text/html'}});
+ };
+ const missing=await hotelAvailability(ask,false,getRedirect,now);
+ assert.ok(missing);
+ assert.equal(missing.status,'incomplete');assert.deepEqual(getCalls,['GET']);assert.doesNotMatch(JSON.stringify(missing),/hostile|€1/);
+
+ const postCalls:string[]=[];
+ const postRedirect=async(_input:RequestInfo|URL,init?:RequestInit)=>{
+  postCalls.push(String(init?.method));assert.equal(init?.redirect,'manual');
+  if(init?.method==='GET')return new Response(form,{headers:{'content-type':'text/html'}});
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(String(init?.body))),fields);
+  return new Response('<div id="step_insert_data">hostile redirected quote €1</div>',{status:302,headers:{location:'https://evil.example/quote','content-type':'text/html'}});
+ };
+ const uncertain=await hotelAvailability(ask,false,postRedirect,now);
+ assert.ok(uncertain);
+ assert.equal(uncertain.status,'incomplete');assert.deepEqual(postCalls,['GET','POST']);assert.doesNotMatch(JSON.stringify(uncertain),/hostile|€1|evidence_ready/);
 });
 
 test('real property request and date clarification never contact or substitute the demonstration',async()=>{
