@@ -31,13 +31,21 @@ export default function ComputerPanel({ onError, onNotice, onSession }: { onErro
     setBusy(label); onError("");
     try { await work(); } catch (error) { onError(error instanceof Error ? error.message : "Cloud computer request failed"); } finally { setBusy(""); void refresh(); }
   }
-  // The private window address is used once, straight away, and never kept in state.
+  // The private window address lives in this component's state only: never in storage, a URL of this app or a log.
+  // It is opened by the owner's own click on a link (a tab opened after an awaited call is blocked), then forgotten.
+  const [windows, setWindows] = useState<Record<string, { url: string; expiresAt: number }>>({});
+  const forget = (id: string) => setWindows((all) => { const rest = { ...all }; delete rest[id]; return rest; });
+  useEffect(() => {
+    const soonest = Math.min(...Object.values(windows).map((item) => item.expiresAt));
+    if (!Number.isFinite(soonest)) return;
+    const timer = window.setTimeout(() => setWindows((all) => Object.fromEntries(Object.entries(all).filter(([, item]) => item.expiresAt > Date.now()))), Math.max(0, soonest - Date.now()) + 50);
+    return () => window.clearTimeout(timer);
+  }, [windows]);
   const openWindow = (job: JobView, mark: "open" | "checkout") => void run(`${mark}:${job.id}`, async () => {
-    const result = await post<{ exposure: { url: string } }>(`handoff-${mark}`, { id: job.id });
-    if (!window.open(result.exposure.url, "_blank", "noopener,noreferrer")) onError("Your browser blocked the private window. Allow pop-ups for Oron and the cloud computer will need to be started again");
-    else onNotice(mark === "open" ? "Sign in yourself in the private window, open the product page, then come back here" : "The checkout window is open. Paying is yours alone");
+    const result = await post<{ exposure: { url: string; expiresAt: number } }>(`handoff-${mark}`, { id: job.id });
+    setWindows((all) => ({ ...all, [job.id]: result.exposure }));
   });
-  const mark = (job: JobView, name: "resume" | "release", notice: string) => void run(`${name}:${job.id}`, async () => { await post(`handoff-${name}`, { id: job.id }); onNotice(notice); });
+  const mark = (job: JobView, name: "resume" | "release", notice: string) => void run(`${name}:${job.id}`, async () => { forget(job.id); await post(`handoff-${name}`, { id: job.id }); onNotice(notice); });
   const readInShopping = (job: JobView) => void run(`read:${job.id}`, async () => {
     const result = await post<{ sessionId: string; ok: boolean; note: string }>("handoff-read", { id: job.id });
     onNotice(result.note || "Sent to Shopping"); onSession(result.sessionId);
@@ -80,9 +88,10 @@ export default function ComputerPanel({ onError, onNotice, onSession }: { onErro
             {job.status === "awaiting_owner" && job.handoff && <div data-testid="computer-handoff" data-phase={job.handoff.phase}>
               <p>{job.handoff.note} Oron takes no screenshots and sends nothing to a model from here on.</p>
               {job.handoff.windowExpiresAt && <p className="muted">This step ends at {formatTime(job.handoff.windowExpiresAt)}; the cloud computer is removed by {formatTime(job.handoff.deadline)} at the latest.</p>}
-              {job.handoff.phase === "waiting" && <Button variant="outline" size="sm" className="secondary-button" data-testid="handoff-open" disabled={!!busy} onClick={() => openWindow(job, "open")}>Open the private sign-in window (once)</Button>}
+              {job.handoff.phase === "waiting" && <Button variant="outline" size="sm" className="secondary-button" data-testid="handoff-open" disabled={!!busy} onClick={() => openWindow(job, "open")}>{busy === `open:${job.id}` ? <Spinner /> : null} Get the private sign-in window (once)</Button>}
               {job.handoff.phase === "sign_in" && <Button variant="outline" size="sm" className="secondary-button" data-testid="handoff-resume" disabled={!!busy} onClick={() => mark(job, "resume", "Window closed. Reading the product page")}>I am on the product page, close the window and read it</Button>}
-              {job.handoff.phase === "resumed" && projection && !job.handoff.checkoutUsed && <Button variant="outline" size="sm" className="secondary-button" data-testid="handoff-checkout" disabled={!!busy} onClick={() => openWindow(job, "checkout")}>Open the window again to check out myself (once)</Button>}
+              {job.handoff.phase === "resumed" && projection && !job.handoff.checkoutUsed && <Button variant="outline" size="sm" className="secondary-button" data-testid="handoff-checkout" disabled={!!busy} onClick={() => openWindow(job, "checkout")}>{busy === `checkout:${job.id}` ? <Spinner /> : null} Get the window again to check out myself (once)</Button>}
+              {windows[job.id] && (job.handoff.phase === "sign_in" || job.handoff.phase === "checkout") && <p><a data-testid="handoff-link" href={windows[job.id].url} target="_blank" rel="noopener noreferrer" onClick={() => window.setTimeout(() => forget(job.id), 0)}>Open private window <ExternalLink size={12} aria-hidden /></a> <span className="muted">This link works once and only for you. {job.handoff.phase === "sign_in" ? "Sign in yourself, open the product page, then come back here." : "Paying is yours alone."}</span></p>}
               {" "}<Button variant="ghost" size="sm" data-testid="handoff-release" disabled={!!busy} onClick={() => mark(job, "release", "Released. The cloud computer is being removed")}>Finish and remove the cloud computer</Button>
             </div>}
             {projection && <div data-testid="computer-projection">
