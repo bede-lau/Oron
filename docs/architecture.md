@@ -98,9 +98,9 @@ The official E2B Desktop SDK (`@e2b/desktop`) needs a current Node runtime and a
 
 The two paths share no driver, permission or credential.
 
-### Extension point: human sign-in hand-off (intended, not built)
+### Owner sign-in hand-off (optional capability, off by default)
 
-A lease has a `control` state: `model` (default) or `human`. The contract reserves `human` for a future reviewed hand-off in which the owner authenticates inside the sandbox. While `control` is `human` the orchestrator must refuse `screenshot` and every action, the loop must send nothing to the model, and nothing typed or displayed is stored or logged. Returning to `model` requires an explicit owner action and a fresh policy check. Today nothing can set `human`; a blocked sign-in ends the job. Building the hand-off needs its own entry in decisions.md, and it adds a state and an adapter capability without changing the existing ones.
+A driver may offer `handoff` (`HumanHandoff`: `open`, `close`, `project`) and a provider may offer `verifyDestroyed`. Both are optional: a provider without them is unchanged and a job that meets a sign-in page there stops as before. The orchestrator withdraws the driver from the model before the owner is offered a window, and control never returns to the model in that job. The owner's marks, their order and the acceptance of the provider's reading live in `handoff.ts`; the provider owns how a window is exposed and how the page is read. Nothing typed or shown in a window reaches a model, a log or a store, and the exposure is returned once to the signed-in owner and kept nowhere. Lifecycle, limits and what is verified are in [design.md](design.md).
 
 ### Related stable contracts
 

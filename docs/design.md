@@ -73,62 +73,78 @@ Cancel marks the job, aborts the in-flight model request and driver call through
 | Node executor service (signed requests, bounded single-instance store) | yes | yes | offline tests; starts and refuses without configuration |
 | E2B Desktop adapter (no public ingress, outbound limited to the job's hosts) | yes | yes | against an SDK stand-in only; the locked SDK exports the calls used |
 | VM browser gate and page inspector | yes | yes | real local Chromium with a local HTTPS shop: readiness with no request sent, writes and other sites blocked, asset host honoured, hit test |
-| Human sign-in hand-off with capture and control paused | yes, future | reserved state only | no |
+| Human sign-in hand-off with capture and control paused | yes | yes, off by default | fixtures and stand-ins only; see the hand-off matrix below |
 | Live cloud VM run (real E2B sandbox, real computer-use model, real store) | yes, only with an already provisioned credential | adapter present | **no**: no E2B credential or computer model setting exists in the development environment |
 
 A fixture run is fixture evidence. It is never counted as a real cloud VM run or a signed-in result; a missing provider, model or account credential is reported with its prerequisites.
 
 This table is updated in the same branch as the code. A row is **verified** only with the name of the test or run that observed it.
 
-## Cloud computer: owner sign-in hand-off (intended; branch `codex/oron-cloud-temu-handoff`)
+## Cloud computer: owner sign-in hand-off (branch `codex/oron-cloud-temu-handoff`)
 
-Status: design checkpoint. Nothing in this section is implemented or verified until the matrix below says so.
+Status: implemented and verified with fixtures and stand-ins only. **No real E2B sandbox, stream, computer-use model, Temu page or signed-in account has been used**: no E2B credential exists in the development environment.
 
-Off by default (`COMPUTER_HANDOFF=on` in the executor service and a provider that offers the capability). Unsupported providers and jobs without the flag keep today's behaviour: a sign-in or verification page ends the job `blocked` and the sandbox is destroyed.
+Off by default. It needs all of: `COMPUTER_HANDOFF=on` in the Site (adds the request to shopping searches), `COMPUTER_HANDOFF=on` with a relay address and sign-in hosts in the executor service, and a provider whose driver offers the capability for that start host. Otherwise a sign-in or verification page ends the job `blocked` and the sandbox is destroyed, exactly as before.
 
-### Contract (extension only; existing contracts unchanged)
+### Contract (extension only)
 
-- `SandboxDriver.handoff?: HumanHandoff` (optional capability, provider-owned):
-  - `open(scope, signal)`: stops nothing itself; the orchestrator has already stopped model, screenshots and control. Widens the sandbox network to `scope.hosts` (store, its public assets, the sign-in hosts needed only during the window), starts the provider's private stream and returns an `exposure` for the owner.
-  - `close(signal)`: stops the stream, restores the tested read-only network rules and re-verifies the browser gate. A failure here fails the hand-off.
-  - `project(signal)`: a strict structured projection read inside the sandbox from the current product page: address, title, selected variant, payable price and currency, stock, delivery, and (only when visible without personal information) basket total and minimum. Never a screenshot, cookie, storage value, account name or address.
-- `SandboxProvider.verifyDestroyed?(externalId, signal)`: provider evidence that the sandbox no longer exists, recorded on the lease as `destroyVerified`.
-- `HandoffPolicy` (per provider id, in configuration): store hosts, asset hosts, sign-in hosts, window lengths.
+- `SandboxDriver.handoff?: HumanHandoff` (optional, provider-owned):
+  - `open(window, ttlMs)`: switches the sandbox to the window's rules, starts the provider's private stream and returns an `exposure` for the owner. The orchestrator has already withdrawn the driver from the model.
+  - `close()`: ends the stream, restores the read-only rules and proves them again. A failure fails the hand-off and the sandbox is destroyed.
+  - `project()`: a structured reading of the current product page, taken inside the sandbox: address, title, selected options, payable price, crossed-out price, stock, delivery, and basket total and minimum when shown. Never a screenshot, cookie, storage value or page text.
+- `SandboxProvider.verifyDestroyed?(externalId)`: provider evidence that the sandbox no longer exists, recorded on the lease as `destroyVerified` and shown as `cleanup.verified`.
+- `JobStatus` gains `awaiting_owner`; `JobInput.handoff`, `ComputerJob.handoff` and `JobResult.projection` are optional additions.
+- `site/lib/oron/computer/handoff.ts` owns the owner's marks, their order, expiry and the reading's acceptance rules.
 
 ### Lifecycle
 
 ```
-model run -> blocker login|challenge, job flagged for hand-off, driver has the capability
-  -> job `awaiting_owner`, lease.control = 'human', no model call / screenshot / action from here on, ever
-  -> owner: handoff/open   (single use)  -> exposure returned to that authenticated owner only; window timer starts
-  -> owner: handoff/resume               -> close(): stream off, read-only rules restored and verified -> project()
-  -> job holds the projection; Shopping reads it through its ordinary evidence rules (unverified until then)
-  -> owner: handoff/checkout (optional, single use) -> a second window in the same sandbox for the owner alone
-  -> owner: handoff/release, or window / job deadline -> teardown in finally -> verifyDestroyed
+model run -> stop at sign-in or verification, job asked for a hand-off, driver offers it
+  -> job `awaiting_owner`, lease.control = 'human'; no model call, screenshot or action from here on in this job
+  -> owner: handoff-open (once)      -> exposure returned in that one response only; sign-in window timer starts
+  -> owner: handoff-resume           -> close(): stream off, read-only rules restored and proven -> project()
+  -> reading on the job as an unverified reading
+  -> owner: handoff-read             -> Shopping's own reader judges it (the same path as "Read this shop page")
+  -> owner: handoff-checkout (once)  -> a second window in the same sandbox, for the owner alone
+  -> owner: handoff-release, or any window or the total deadline -> teardown in finally -> verifyDestroyed
 ```
 
-- The job deadline stays hard: runtime + hand-off allowance; the provider TTL covers it plus the grace. Expiry, cancel, a failed `open`/`close`/`project`, or a second `open` all end in teardown.
-- Owner fencing: every hand-off call is checked against the job's owner; another owner sees "not found".
-- Repeated marks are idempotent where safe (`resume` twice returns the same projection) and refused otherwise (a second `open`).
-- After the owner has had the sandbox, control never returns to the model in that job, so no authenticated page can be captured or sent to OpenAI.
-- The exposure (stream address and its secrets) is returned once in the response to the owner; it is not stored on the job, not logged and never sent to a model.
-- No second VM: the hand-off uses the job's single lease.
+Limits (defaults): 5 minutes to open the window, 10 minutes signed-in window, 10 minutes checkout window, 25 minutes in total; the provider TTL is extended by that total only for a job that asked. Cancel, a failed open, a failed restore, a failed reading and every expiry destroy the sandbox. Marks from another owner answer "not found"; marks out of order are refused and change nothing; a repeated resume returns the same reading.
 
-### E2B specifics (from the locked SDK 2.5.0; not run live)
+### Reading rules
 
-- The desktop stream is noVNC on the sandbox's web address with a password. With `allowPublicTraffic: false` that address needs E2B's traffic access token as a request header, which a browser tab cannot send. The executor service therefore relays that one stream to the owner under a short-lived single-use ticket and adds the token server-side. Public ingress stays off.
-- `Sandbox.updateNetwork` replaces egress rules on a running sandbox, used to widen for sign-in and to restore read-only rules.
+- Accepted only on the job's own origin, on a page that is not a sign-in, basket, checkout or payment address.
+- The price must be one amount in a strict money format. The provider reads it from the store profile's own price slot (the same profiles the Browser Companion uses), outside instalment, delivery, related-item and offer sections, ignoring hidden and crossed-out amounts. More than one remaining amount, or a disagreement with single-offer structured data, yields no price and the reading is rejected. A host with no profile is read from single-offer structured data only.
+- Text containing an email address, a long digit run, a greeting, a recipient or a postcode is dropped. Unknown fields never pass through.
+- The reading is labelled unverified in the panel until Shopping has read it.
 
-### Checkpoint (work in progress, review of e183b92)
+### E2B specifics (locked SDK 2.5.0; stand-in tests only)
 
-Done and committed: contracts, `handoff.ts`, orchestrator hold, fixture capability, service marks, E2B capability, `stream-relay.ts`, Site API marks, Shopping read, panel controls. Tests: `computer-handoff.test.ts` (7), `computer-e2b-handoff.test.ts` (3).
+- Public ingress stays off (`allowPublicTraffic: false` at creation). `updateNetwork` on a running sandbox replaces outbound rules only and has no ingress field, so it cannot change that.
+- The desktop stream is noVNC on the sandbox's web port. With ingress private it answers only requests carrying the sandbox's traffic access token as a header, which a browser tab cannot send. `computer-executor/stream-relay.ts` relays it: a single-use ticket becomes an `HttpOnly`, `SameSite=Strict` cookie; the relay serves its own page, which receives the stream password in the page body (never in an address, redirect or history); only noVNC's script files and its one socket are relayed; the socket needs the relay's own `Origin`; upstream redirects are refused; the token is added server-side. Nothing is logged.
+- **Unverified assumptions about real E2B**: that the sandbox object exposes `trafficAccessToken` when ingress is private, that the header name is `e2b-traffic-access-token`, that the template serves noVNC's `/core/rfb.js` and `/websockify`, and that `updateNetwork` takes effect for an already running browser. If any is false the capability is not offered or `open` fails, and the sandbox is destroyed.
+- Window rules: the browser gate switches between three rule sets (read-only, sign-in, checkout) and the VM network is widened to the same hosts, in that order, and narrowed in the reverse order.
 
-Open, in order:
-1. `vm-files.ts` PROJECT: replace the first non-struck `[class*=price]` pick with the merchant's own slots (`browser-companion/shopping.mjs` MERCHANTS temu profile) or the selected offer's price; exclude instalment, related, delivery and upsell sections; return no price when more than one payable amount remains. Real Chromium fixture in `computer-vm-gate.e2e.mjs` (lower finance price earlier in DOM, selected variant), plus `gatemode` switching.
-2. `stream-relay.ts`: no stream password in the 303 `location`, any address or history (serve a fixed entry page that hands the password to noVNC without a URL); allow only the fixed noVNC paths; require the relay's own `Origin` on the WebSocket; refuse upstream redirects; tests.
-3. `e2b-provider.ts`: keep public ingress off across `updateNetwork` (check what the locked SDK update accepts; assert in the stand-in).
-4. Run tsc and eslint (last run not read), site-api test for the hand-off marks and `handoff-read`.
-5. Operator launch: `computer-executor/` script reading a private env file, loopback only, no-charge boundary, independent E2B teardown check. Suggested model `gpt-6.1-terra` (unverified; setting only).
-6. Docs: architecture contract, design matrix (intended / implemented / verified), decisions entry, README, AGENTS hand-off rule. Then full checks, push, PR.
-7. Panel (review of 55f08da): no `window.open` after an awaited call. The authorised response puts a short-lived "Open private window" link in component state only (no storage, cleared on use or expiry, `rel="noopener noreferrer"`). Real Chromium test: spinner, failure, fixture no-charge checkout reached in the window, release, confirmed fixture VM deletion.
-8. Finding: SDK 2.5.0 `updateNetwork` replaces egress rules only and has no ingress field, so `allowPublicTraffic: false` from creation cannot be restated there; state this in docs and assert the update body carries egress only.
+### Verification matrix (hand-off)
+
+| Behaviour | Implemented | Verified |
+|---|---|---|
+| Owner marks, fencing, order, repeats, expiry, cancel, failures, one sandbox per job | yes | offline, fixture provider (`site/tests/computer-handoff.test.ts`) |
+| No screenshot, action or model request after the stop; signed-in price never in a model request | yes | offline, fixture event log and recorded model requests |
+| Reading acceptance rules | yes | offline |
+| Deletion evidence, visible when the provider still lists the sandbox | yes | offline, fixture; E2B against an SDK stand-in |
+| E2B capability: order of gate, network, stream and relay calls; fail closed without configuration or token | yes | SDK stand-in only (`site/tests/computer-e2b-handoff.test.ts`) |
+| Stream relay access rules | yes | local stand-in upstream; not against a real E2B stream or a real noVNC |
+| Gate rule sets and switching; projection with the Temu profile | yes | real local Chromium with a local HTTPS stand-in shop (`site/tests/computer-handoff-gate.e2e.mjs`); not Temu |
+| Panel: failure, spinner, click-through link, single use, reading, Shopping check, checkout window, release, confirmed removal | yes | real Chromium, local app and D1, fixture executor and a loopback stand-in window (`site/tests/computer-handoff-panel.e2e.mjs`) |
+| Real E2B sandbox, real stream, real model, real Temu sign-in, price and checkout window | adapter and relay present | **no**: needs the owner's E2B key and a run on the owner's machine |
+
+### Local acceptance (owner's machine)
+
+1. `cd computer-executor && npm ci`. Copy `local.env.example` to `~/.oron/executor.env`, `chmod 600` it and fill it in. The file stays on that machine.
+2. `npm run check:local` (shows which settings are present, never their values), then `npm run start:local`. The service and the relay listen on 127.0.0.1 only.
+3. In `site/.dev.vars`: `COMPUTER_EXECUTOR=on`, `COMPUTER_HANDOFF=on`, `COMPUTER_EXECUTOR_URL=http://127.0.0.1:8787`, the same `COMPUTER_EXECUTOR_SECRET`, `SITE_ORIGIN=http://127.0.0.1:5173`; then `npm run dev`.
+4. Ask in chat for a cloud computer search on Temu, then use the Shopping panel: get the window, sign in yourself, open the item, resume, check in Shopping, optionally the checkout window, release.
+5. `npm run verify:teardown` asks E2B directly which tagged sandboxes remain (exit 0 when none; `-- --kill` removes leftovers).
+
+Boundary: Oron never signs in, solves a verification, pays or orders. E2B bills sandbox time and OpenAI bills model calls on the owner's accounts. An order is placed only if the owner places it in the checkout window.

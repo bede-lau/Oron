@@ -12,6 +12,18 @@ Run (Node 22.19+): `npm ci` (dependencies are locked in `package-lock.json`), th
 | `COMPUTER_ALLOWED_HOSTS` | Comma-separated hosts a job may start on. |
 | `COMPUTER_ASSET_HOSTS` | Optional JSON map of start host to extra asset hosts the VM may reach. |
 
-Status: the E2B adapter has only been exercised against an SDK stand-in. It has not been run against a real E2B sandbox.
+Owner sign-in hand-off (off unless `COMPUTER_HANDOFF=on`; see `docs/design.md`):
+
+| Variable | Purpose |
+|---|---|
+| `COMPUTER_HANDOFF` | `on` to offer it. The Site needs `COMPUTER_HANDOFF=on` too. |
+| `COMPUTER_HANDOFF_URL` | Where the owner's browser reaches the private window relay: loopback, or a private https address. |
+| `HANDOFF_HOST`, `HANDOFF_PORT` | Where the relay listens (default 127.0.0.1:8788). |
+| `COMPUTER_HANDOFF_SIGNIN_HOSTS` | JSON map of start host to extra hosts reachable only in the owner's windows. A host without an entry gets no hand-off. |
+| `COMPUTER_HANDOFF_CHECKOUT_HOSTS` | Optional JSON map of extra hosts reachable only in the checkout window. |
+
+Local acceptance on your own machine: copy `local.env.example` outside the repository, then `npm run check:local`, `npm run start:local` and afterwards `npm run verify:teardown`.
+
+Status: the E2B adapter has only been exercised against an SDK stand-in. It has not been run against a real E2B sandbox, and neither have the hand-off, the stream relay or `verify-teardown.mjs`.
 
 Single instance: jobs and leases are kept in memory (at most 200 jobs, finished ones dropped after 24 hours). Run exactly one process. After a restart the service reconciles leftover sandboxes with the provider; the provider TTL is the backstop.

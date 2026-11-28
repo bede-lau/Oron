@@ -111,3 +111,13 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 - **Leases.** One new lease per job, deterministic lease ID, provider TTL, teardown in `finally` with its own timeout, visible cleanup failures, reconciliation after a crash.
 - **Shopping scope.** Read-only discovery and hand-off links verified by the existing shopping reader. The owner-reviewed basket and payment boundary is unchanged.
 - **Default.** Off. With the gate off, chat and shopping behave as before.
+
+## 2026-11-28: Owner sign-in hand-off for the cloud computer
+
+- **Decision.** Add an optional, provider-owned hand-off so the owner can sign in inside the same sandbox, after which Oron takes one structured reading of the product page. Off by default; unsupported providers fail closed.
+- **Contract change (recorded here first).** `SandboxDriver.handoff?`, `SandboxProvider.verifyDestroyed?`, `JobStatus` `awaiting_owner`, and optional `handoff` and `projection` fields. All additions; no existing member changed.
+- **One way only.** After the stop no screenshot, action or model call happens in that job. A signed-in desktop is never captured.
+- **Reading, not serialising.** Only short product fields leave the sandbox, under strict rules, and they stay unverified until Shopping's reader has judged them. No cookie, storage or account text is read.
+- **Private stream by relay.** E2B's stream needs a header token when ingress is private, so the executor service relays it for the owner rather than opening public ingress. Rejected: public ingress with a password link, a general proxy, copying the owner's cookies into the sandbox.
+- **Evidence.** Deletion is confirmed with the provider where it can say so. Verified with fixtures and stand-ins only; the real E2B and Temu run needs the owner's key and machine.
+
