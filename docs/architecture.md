@@ -44,6 +44,8 @@ Fixed bank, transcription and sandbox booking adapters verify the configured hos
 
 The signed student API composes separate Calendar read, Calendar write, Gmail and Contacts projects and grants. The OAuth exchange, identity lookup, data fetch, event submission and reconciliation use their exact approved endpoints. Manual redirect mode keeps authorization and provider payloads within those targets. The pinned JOSE client checks the signing keys on its fixed endpoint. Provider-specific scopes, result projections and active student grants govern reads. The event orchestration commits its exact provider ID and consumes the write authority before dispatch. A separate read binding verifies the recorded event.
 
+The group board hands the personal Calendar lane a group ID, plan ID and board revision. The server loads the time and title from the current agreed plan and checks joined membership again at dispatch. The board still offers calendar-file export. The private copy has no guests or reminders. Its approved content and write authority are scoped to the student and their selected Google account. Once a write can have reached Google, the readback uses only the student's event receipt so a later group change cannot prevent verification.
+
 ## Public reader transport
 
 Each public adapter owns its fixed origin, request shape, limits and evidence validation. Workerd fetch uses manual redirect mode and stops at any redirect. Trading, booking and checkout remain separate actions. For scheduled watches, the existing scheduler owns the approved cadence, freshness, baseline, alert eligibility, and delivery receipt.

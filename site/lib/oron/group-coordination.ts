@@ -4,6 +4,7 @@ import {studentDeliveryBinding} from './student-telegram';
 import {studentGroupNoticeActors,studentWorkspace} from './student-workspace';
 import {calendarTimestamp,calendarText,calendarLines} from './calendar-file';
 import { HttpError } from './auth';
+import {hash} from './student-google-provider';
 import { db, put, runtime, type Data } from './store';
 
 const KIND = 'coordination-group';
@@ -303,4 +304,24 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
   const result=recipients.length?(await db().batch([write,...recipients.map(r=>queueGroupNotice(row.id,group.revision,r.actor,r.channel,r.notice,now))]))[0]:await write.run();
   if (!result.meta.changes) throw stale();
   return op==='leave'||op==='decline' ? {id:row.id,revision:group.revision,access:op==='leave'?'left':'declined'} : await readGroup(actor,id,now);
+}
+
+
+/** Exact, server-derived source for a personal calendar review. */
+export async function agreedGroupCalendarSource(actor:string,id:unknown,revision:unknown,planId:unknown,now=Date.now()) {
+  if (!groupPreviewEnabled() || typeof id!=='string' || typeof revision!=='string' || typeof planId!=='string') throw unavailable();
+  const {row,group}=await loadGroup(id);
+  if (membership(group,actor,now)!=='joined') throw unavailable();
+  const plan=visiblePlan(group,groupOverlap(group.members,now),actor);
+  if (group.revision!==revision || !plan?.agreed || plan.id!==planId || plan.start<=now) throw stale();
+  return {id:row.id,revision,planId,raw:row.data,title:plan.title,start:plan.start,end:plan.end};
+}
+export function groupCalendarGuard(source:{id:string;raw:string}) {
+  if (!groupPreviewEnabled()) throw unavailable();
+  return {sql:" AND EXISTS (SELECT 1 FROM records WHERE id=? AND kind='coordination-group' AND data=?)",bindings:[source.id,source.raw]};
+}
+export async function assertGroupCalendarSource(actor:string,source:{id:string;revision:string;planId:string;digest:string}) {
+  const current=await agreedGroupCalendarSource(actor,source.id,source.revision,source.planId);
+  if(await hash(current.raw)!==source.digest)throw stale();
+  return current;
 }

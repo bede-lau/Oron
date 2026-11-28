@@ -1,12 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import SharedTasks from './shared-tasks';
 import type {GroupTaskOperation} from '@/lib/oron/group-tasks';
 import type { GroupView, MeetingFormat } from "@/lib/oron/group-coordination";
 
 const api = "/api/group-coordination";
+const calendarApi = "/api/student-workspace/google-calendar";
+const eventApi = "/api/student-workspace/google-event";
+const calendarReviewPage = "/#student-google-calendar";
+const existingCalendarReview = "You already have an event review in progress. Continue it in your private Google Calendar workspace before starting another.";
 const inputClass = "min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm";
 type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availability" }
   | { operation: "set-meeting-format"; format: MeetingFormat | null }
@@ -94,6 +99,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [calendarBusy, setCalendarBusy] = useState(false);
   const pending = useRef(false);
   const path = `${api}/${encodeURIComponent(initial.id)}`;
   const requestVersion=useRef(0);
@@ -207,6 +213,64 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     if(await change(operation))form.reset();
   }
 
+  async function reviewInMyCalendar() {
+    if (!view || view.access === "invited" || !view.plan?.agreed || calendarBusy) return;
+    const groupId = view.id;
+    const groupRevision = view.revision;
+    const plan = view.plan;
+    setCalendarBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const [calendarResponse, eventResponse] = await Promise.all([
+        fetch(calendarApi, { cache: "no-store" }),
+        fetch(eventApi, { cache: "no-store" }),
+      ]);
+      if (!calendarResponse.ok || !eventResponse.ok) {
+        if (calendarResponse.status === 404 || eventResponse.status === 404) {
+          throw new Error("Google Calendar event review isn’t available for this student account. You can still download the calendar file above.");
+        }
+        throw new Error("Connect your own Google Calendar in your student workspace before reviewing a personal copy.");
+      }
+      const calendar = await calendarResponse.json() as { phase?: string; version?: string };
+      const current = await eventResponse.json() as { phase?: string; version?: string };
+      if (calendar.phase !== "connected" || !calendar.version) {
+        throw new Error("Connect and confirm your own Google Calendar in your student workspace first.");
+      }
+      if (["review", "oauth", "exchange", "ready", "checking"].includes(current.phase ?? "")) {
+        setMessage(existingCalendarReview);
+        return;
+      }
+      const response = await fetch(eventApi, {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          operation: "review-group-plan",
+          groupId,
+          groupRevision,
+          planId: plan.id,
+          readVersion: calendar.version,
+          version: current.version ?? null,
+        }),
+      });
+      const result = await response.json().catch(() => null) as { error?: string; phase?: string } | null;
+      if (!response.ok) {
+        if (response.status === 409) {
+          await run();
+          throw new Error("This group plan changed or your event review changed. Refresh the group and review the current version.");
+        }
+        throw new Error(result?.error || "Could not prepare your personal calendar review.");
+      }
+      // Load the signed workspace afresh after the server stores the new review.
+      window.location.assign(new URL(calendarReviewPage, window.location.href));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not open your personal calendar review.");
+    } finally {
+      setCalendarBusy(false);
+    }
+  }
+
   return <div className="space-y-6">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="min-w-0 break-words text-2xl font-semibold">{view?.title || "Study group"}</h1>
@@ -307,6 +371,11 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
             {view.plan.myResponse==="unavailable"&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change({operation:"withdraw-plan-vote",planId:view.plan!.id})}>Clear my response</Button>}
             {view.plan.proposer === actor && <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"withdraw-plan",planId:view.plan!.id})}>Withdraw proposal</Button>}
             {view.plan.agreed && <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"export-plan",planId:view.plan!.id})}>Download for my calendar</Button>}
+            {view.plan.agreed && <div className="basis-full space-y-1">
+              <Button type="button" disabled={busy || calendarBusy} onClick={() => void reviewInMyCalendar()}>{calendarBusy ? "Preparing private review…" : "Review a private copy in Google Calendar"}</Button>
+              <p className="text-sm">This opens your own private event review. It adds no guests or alerts, and nothing is authorized or created until you confirm in your calendar workspace. You can still download the calendar file above.</p>
+              {message === existingCalendarReview && <p><Link className="underline" href={calendarReviewPage}>Open my Google Calendar workspace</Link></p>}
+            </div>}
           </div>
         </div> : view.overlap.length ? <form className="space-y-2" onSubmit={event => void proposePlan(event)}>
           <p className="text-sm">Choose a time within the group’s shared availability. Each member can respond to the proposed time.</p>

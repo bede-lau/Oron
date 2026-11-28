@@ -5,9 +5,11 @@ import {studentEventEnabled,studentGrantCurrent,studentMutationGuard,type Studen
 import {studentReadBinding,withStudentReadToken} from './student-google-calendar';
 import {authorizeCode,authorizeUrl,hash,randomSecret,studentGoogleWriteConfiguration} from './student-google-provider';
 import {localDateTime,validTimeZone} from './schedule-time';
+import {agreedGroupCalendarSource,assertGroupCalendarSource,groupCalendarGuard} from './group-coordination';
 
 type Fields={title:string;location:string;start:string;end:string;zone:string};
-type EventData={fields:Fields;id:string;marker:string;start:string;end:string;proof?:{state:string;nonce:string;verifier:string};access?:string;config?:string;verifiedAt?:number};
+type GroupSource={id:string;revision:string;planId:string;digest:string};
+type EventData={source?:GroupSource;fields:Fields;id:string;marker:string;start:string;end:string;proof?:{state:string;nonce:string;verifier:string};access?:string;config?:string;verifiedAt?:number};
 type Phase='review'|'oauth'|'exchange'|'ready'|'checking'|'verified'|'rejected';
 type Record={phase:Phase;version:string;readVersion:string;generation:string|null;expires:number;sealed:string};
 type Snapshot={raw:string|null;entry:Record|null};
@@ -26,10 +28,12 @@ async function readData(g:StudentGrant,s:Snapshot){
 }
 async function transition(g:StudentGrant,s:Snapshot,readVersion:string,phase:Phase,data:EventData,expires:number){
  const identity=await studentReadBinding(g,readVersion);await enabled(g);const guard=studentMutationGuard(g),key=eventKey(g);
+ const sourceCurrent=data.source && phase!=='verified' && phase!=='rejected' && s.entry?.phase!=='checking' ? await assertGroupCalendarSource(g.actor,data.source) : null;
+ const sourceGuard=sourceCurrent?groupCalendarGuard(sourceCurrent):{sql:'',bindings:[]};
  const now=Date.now(),entry:Record={phase,readVersion,expires,generation:g.generation,version:crypto.randomUUID(),sealed:await seal(JSON.stringify(data),key)};
  const raw=JSON.stringify(entry);
- const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND ?>?'+guard.sql+identity.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
-  .bind(key,raw,now,key,s.raw,phase==='review'?expires:s.entry?.expires??0,Date.now(),...guard.bindings,...identity.bindings).run();
+ const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND ?>?'+guard.sql+identity.sql+sourceGuard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+  .bind(key,raw,now,key,s.raw,phase==='review'?expires:s.entry?.expires??0,Date.now(),...guard.bindings,...identity.bindings,...sourceGuard.bindings).run();
  if(!result.meta.changes)throw changed();return {raw,entry};
 }
 async function assertCurrent(g:StudentGrant,s:Snapshot){
@@ -64,7 +68,7 @@ function reviewed(input:unknown):EventData{
 }
 const projectWitness=async()=>{const c=studentGoogleWriteConfiguration();return hash(JSON.stringify([c.client,c.secret,c.redirect]));};
 function view(s:Snapshot,d:EventData){
- return {phase:s.entry!.phase,version:s.entry!.version,fields:d.fields,expires:s.entry!.expires,...(s.entry!.phase==='verified'?{eventId:d.id,verifiedAt:d.verifiedAt}:{})};
+ return {phase:s.entry!.phase,version:s.entry!.version,fields:d.fields,expires:s.entry!.expires,...(d.source?{source:'group-plan' as const}:{}),...(s.entry!.phase==='verified'?{eventId:d.id,verifiedAt:d.verifiedAt}:{})};
 }
 export async function eventStatus(g:StudentGrant){
  const s=await load(g);if(!s.entry)return {phase:'empty' as const};
@@ -77,9 +81,23 @@ export async function reviewEvent(g:StudentGrant,readVersion:unknown,version:unk
  const d=reviewed(input);const next=await transition(g,s,readVersion,'review',d,Date.now()+10*minute);
  return view(next,d);
 }
+export async function reviewGroupPlan(g:StudentGrant,readVersion:unknown,version:unknown,id:unknown,revision:unknown,planId:unknown){
+ const s=await load(g);
+ if(typeof readVersion!=='string'||version!==(s.entry?.version??null)||s.entry?.phase==='checking')throw changed();
+ const plan=await agreedGroupCalendarSource(g.actor,id,revision,planId);
+ const start=new Date(plan.start).toISOString(),end=new Date(plan.end).toISOString();
+ // Stable, opaque provider identity makes re-review of the same plan safe across discarded receipts.
+ const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['group-plan',g.scope,plan.id,plan.planId]))));
+ const stable=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+ const source={id:plan.id,revision:plan.revision,planId:plan.planId,digest:await hash(plan.raw)};
+ const d:EventData={source,fields:{title:plan.title,location:'',start:start.slice(0,19),end:end.slice(0,19),zone:'UTC'},start,end,id:stable,marker:stable};
+ const next=await transition(g,s,readVersion,'review',d,Date.now()+10*minute);
+ return view(next,d);
+}
 export async function beginEventConsent(g:StudentGrant,version:unknown){
  const s=await load(g);if(!s.entry||s.entry.version!==version||!['review','oauth'].includes(s.entry.phase))throw changed();
- const d=await readData(g,s),proof={nonce:randomSecret(),state:randomSecret(),verifier:randomSecret()},c=studentGoogleWriteConfiguration();
+ const d=await readData(g,s);if(d.source)await assertGroupCalendarSource(g.actor,d.source);
+ const proof={nonce:randomSecret(),state:randomSecret(),verifier:randomSecret()},c=studentGoogleWriteConfiguration();
  const next={...d,proof,config:await projectWitness()};
  await transition(g,s,s.entry.readVersion,'oauth',next,s.entry.expires);
  return {url:await authorizeUrl(c,proof.state,proof.nonce,proof.verifier)};
@@ -149,7 +167,9 @@ export async function resolveEvent(g:StudentGrant,operation:unknown,version:unkn
  // Commit the provider ID and burn write authority before the first network write.
  // A retry, replica, or process restart can only GET the same event.
  const sent=await transition(g,s,s.entry.readVersion,'checking',clean,Date.now()+7*day);
- await assertCurrent(g,sent);if(d.config!==await projectWitness())throw changed();
+ await assertCurrent(g,sent);
+ try{if(d.config!==await projectWitness())throw changed();if(clean.source)await assertGroupCalendarSource(g.actor,clean.source);}
+ catch(e){await transition(g,sent,s.entry.readVersion,'rejected',clean,Date.now()+7*day);throw e;}
  let refused=false;
  try{
   const res=await fetch(eventsUrl+'?fields=id,status',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(eventPayload(clean)),redirect:'manual',signal:AbortSignal.timeout(10000)});
