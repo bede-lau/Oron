@@ -556,6 +556,16 @@ async function handle(request:Request){
    if(!await studentGrantCurrent(access.grant)||!studentTelegramEnabled(actor.userId))throw new HttpError(404,'Student notification preferences unavailable.');
    return json(data);
   }
+  if(path.join('/')==='student-workspace/journal/growth-reminder'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentStudyEnabled(actor.userId))throw new HttpError(404,'Student reminders are unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Choose a private reminder action.');
+   const result=await (await import('@/lib/oron/student-growth-reminder')).studentGrowthReminder(access.grant,await jsonBody(request));
+   if(!studentStudyEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student reminders are unavailable.');
+   return json(result);
+  }
   if(path[0]==='student-workspace'){
    if(path[1]!=='journal' && !(['study-goals','telegram'].includes(path[1]) && path.length===2))throw new HttpError(404,'Student workspace operation not found.');
    const actor=await authenticatedRequest(request);

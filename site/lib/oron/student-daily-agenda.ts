@@ -52,7 +52,7 @@ export async function agendaCounts(g:StudentGrant,binding:StudentDeliveryBinding
   if(typeof data.version!=='string')throw new HttpError(503,'The eligible agenda items could not be checked.');
   revisions.push([item.id,data.version]);
   const goal=await studyGoalView(g,{...data,id:item.id},now);
-  if(goal.status!=='active'||goal.commitment||goal.nextDueAt===null)continue;
+  if(goal.status!=='active'||goal.commitment||goal.workspaceOnly||goal.nextDueAt===null)continue;
   const at=nextOccurrence(goal.schedule,goal.timeZone,Math.max(start-1,goal.nextDueAt-1));
   const includes=(n:number|null)=>n!==null&&n>=start&&n<end;
   if(!includes(at)&&!(goal.deferredFrom!==undefined&&includes(goal.nextDueAt)))continue;

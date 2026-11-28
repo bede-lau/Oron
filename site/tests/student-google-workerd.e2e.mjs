@@ -802,3 +802,52 @@ test('compiled shared task release leaves the agreed plan and membership intact'
  assert.deepEqual(f.calls,[]);
  assert.deepEqual(f.unexpected,[]);
 });
+
+test('compiled journal next step becomes one private workspace reminder and stays out of Telegram',{timeout:35_000},async t=>{
+ const f=await setup(t,{telegram:true});
+ const journal='/api/student-workspace/journal',path=journal+'/growth-reminder';
+ const prefs=journal+'/preferences',goalPath='/api/student-workspace/study-goals';
+ const setPreference=(actor,enabled)=>f.request(actor,prefs,{enabled,overview:false});
+ const readDay=actor=>f.request(actor,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon');
+ const step='Pack a sketchbook for the morning';
+ async function seed(actor){
+  await setPreference(actor,true);
+  const {today}=await f.request(actor,journal);
+  return f.request(actor,journal,{date:today,mood:2, note:'Journal fixture reflection kept separate '+actor,
+   prompt:'Prompt stays in journal',growthGoal:'Goal stays in journal',nextStep:step,requestId:crypto.randomUUID()},201);
+ }
+ const first=await seed(a),second=await seed(b);
+ await f.linkTelegram(a,101);
+ const date=(await readDay(a)).date,time='12:00',timeZone='Europe/London';
+ const review=(actor,entry,title)=>f.request(actor,path,{operation:'review',id:entry.id,revision:entry.revision,title,date,time,timeZone});
+ const edited='Pack my sketchbook';
+ const preview=await review(a,first,edited);
+ assert.equal(preview.title,edited);
+ assert.deepEqual([preview.date,preview.time,preview.timeZone],[date,time,timeZone]);
+ assert.doesNotMatch(JSON.stringify(preview),/Journal fixture reflection|Goal stays|Prompt stays|mood/);
+ assert.deepEqual((await f.request(a,goalPath)).goals,[]);
+ const approved={operation:'confirm',token:preview.token};
+ await f.request(b,path,approved,409);
+ await f.request(a,goalPath,approved,409);
+ const replies=await Promise.all([f.request(a,path,approved),f.request(a,path,approved)]);
+ assert.deepEqual(replies,[{saved:true},{saved:true}]);
+ const ownDay=await readDay(a);
+ assert.equal(ownDay.items.length,1);
+ assert.equal(ownDay.items[0].title,edited);
+ assert.equal(ownDay.items[0].time,time);
+ const [reminder]=ownDay.reminders;
+ assert.equal(reminder.workspaceOnly,true);
+ await f.request(a,goalPath,{operation:'enableTelegram',id:reminder.id,version:reminder.version},400);
+ assert.deepEqual((await readDay(b)).items,[]);
+ assert.doesNotMatch(await f.sendTelegram(101,49001,'tomorrow'),/sketchbook/i);
+ assert.doesNotMatch(await f.sendTelegram(101,49002,'dismiss reminder: '+edited),/Dismissed|sketchbook/i);
+ assert.equal((await readDay(a)).items.length,1);
+ const stale=await review(b,second,step);
+ await setPreference(b,false);
+ await setPreference(b,true);
+ await f.request(b,path,{operation:'confirm',token:stale.token},409);
+ assert.deepEqual((await f.request(b,goalPath)).goals,[]);
+ assert.equal((await f.request(a,goalPath)).goals.length,1);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
