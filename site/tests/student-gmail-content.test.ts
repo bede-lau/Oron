@@ -47,3 +47,15 @@ test('provider redirect and revocation during read discard content',async t=>{
  f.atContentRead(async()=>{assert.equal((await f.post(contentApi,{operation:'disconnect',version})).status,200);});
  const response=await f.post(contentApi,body);assert.equal(response.status,409);assert.doesNotMatch(await response.text(),/Private message/);
 });
+test('only bounded inline plain text from the exact current header is returned',async t=>{
+ const f=await setup(t),review=await f.review(contentApi,sub);assert.equal((await f.post(contentApi,{operation:'confirm',version:review})).status,200);
+ const version=(await f.status(contentApi)).version,request={operation:'readContent',version,metadataVersion:f.metadataVersion,selection:f.selection,consent:'read'};
+ const mail=(payload:object,overrides:object={})=>Response.json({id:'m0',labelIds:['INBOX'],internalDate:String(Date.UTC(2026,10,25,8,0)),payload:{headers:[{name:'Subject',value:'Review <b>notes</b>'},{name:'From',value:sub+'@example.test'}],...payload},...overrides});
+ const data=(text:string)=>Buffer.from(text).toString('base64url');
+ f.atContentRead(async()=>mail({mimeType:'multipart/mixed',parts:[{mimeType:'text/plain',headers:[{name:'Content-Disposition',value:'attachment'}],body:{data:data('hidden attachment')}},{mimeType:'text/html',body:{data:data('<p>hidden HTML</p>')}},{mimeType:'text/plain',body:{data:data('safe plain')}}]}));
+ const result=await f.post(contentApi,request);assert.equal(result.status,200);assert.equal((await result.json() as {body:string}).body,'safe plain');
+ f.atContentRead(async()=>mail({mimeType:'text/html',body:{data:data('<p>HTML only</p>')}}));assert.equal((await f.post(contentApi,request)).status,422);
+ f.atContentRead(async()=>mail({mimeType:'text/plain',body:{data:data('private')}},{labelIds:['TRASH']}));assert.equal((await f.post(contentApi,request)).status,409);
+ f.atContentRead(async()=>mail({mimeType:'text/plain',body:{data:data('private')}},{internalDate:'1'}));assert.equal((await f.post(contentApi,request)).status,409);
+ f.atContentRead(async()=>new Response('null',{headers:{'Content-Type':'application/json'}}));assert.equal((await f.post(contentApi,request)).status,502);
+});
