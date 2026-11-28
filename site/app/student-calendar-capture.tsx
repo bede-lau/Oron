@@ -22,6 +22,7 @@ async function send(body:object|FormData){
  return res;
 }
 export default function StudentCalendarCapture(){
+ const [mode,setMode]=useState<'file'|'paste'>('file'),[paste,setPaste]=useState(''),[pastedSource,setPastedSource]=useState<string|null>(null);
  const [file,setFile]=useState<File|null>(null),[review,setReview]=useState<CapturePreview|null>(null),[draft,setDraft]=useState<CaptureFields>(empty);
  const [inspection,setInspection]=useState<WorkbookInspection|null>(null),[selection,setSelection]=useState('');
  const [deadlineMode,setDeadlineMode]=useState(false);
@@ -42,29 +43,33 @@ export default function StudentCalendarCapture(){
  },[inspection,review]);
  useEffect(()=>{
   if(!expires)return;
-  const timer=setTimeout(()=>{chooseFile(null);setReview(null);setDraft(empty);setEditing(false);setNotice('Review expired. Select an attachment to start again.');},Math.max(0,expires-Date.now()));
+  const timer=setTimeout(()=>{chooseFile(null);setReview(null);setDraft(empty);setEditing(false);setNotice('Review expired. Choose a source to start again.');},Math.max(0,expires-Date.now()));
   return ()=>clearTimeout(timer);
  },[expires]);
  async function run(work:()=>Promise<void>){
   if(locked.current)return;
   const current=generation.current;locked.current=true;setBusy(true);setError('');setNotice('');
-  try{await work();}catch(e){if(stillCurrent(current))setError(e instanceof Error?e.message:'Unable to complete the review.');}
+  try{await work();}catch(e){if(stillCurrent(current)){if(e instanceof CaptureRequestError&&[401,403,404,409].includes(e.status)){chooseFile(null);if(e.status!==409)setPaste('');}setError(e instanceof Error?e.message:'Unable to complete the review.');}}
   finally{if(stillCurrent(current)){locked.current=false;setBusy(false);}}
  }
  function chooseFile(next:File|null){
   if(!next&&fileInput.current)fileInput.current.value='';
-  focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setSelection('');setInspection(null);setSourceTimes(null);setDeadlineMode(false);setError('');setNotice('');
+  focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setSelection('');setInspection(null);setReview(null);setDraft(empty);setEditing(false);setPastedSource(null);setSourceTimes(null);setDeadlineMode(false);setError('');setNotice('');
  }
+ function switchMode(next:'file'|'paste'){chooseFile(null);setPaste('');setMode(next);}
+ function changePaste(value:string){chooseFile(null);setPaste(value);}
  function display(next:CapturePreview){
   setReview(next);setDraft(next.fields??{...empty,...next.draft});setEditing(!next.fields&&next.canCorrect);
  }
  async function extract(){
-  if(!file)return;
-  const origin=document.activeElement,current=generation.current,body=new FormData();body.append('file',file);body.append('consent',workbook?'inspect-workbook':'extract');
+  const text=mode==='paste'?paste:null;
+  const selected=mode==='paste'?(text?.trim()?new File([text],'pasted-notice.txt',{type:'text/plain'}):null):file;
+  if(!selected)return;
+  const origin=document.activeElement,current=generation.current,body=new FormData();body.append('file',selected);body.append('consent',workbook?'inspect-workbook':'extract');
   const result=await (await send(body)).json();
   if(!stillCurrent(current))return;
   if(workbook){focusAfter.current={origin,stage:'rows'};setInspection(result as WorkbookInspection);setSelection('');}
-  else display(result as CapturePreview);
+  else {focusAfter.current={origin,stage:'event'};setPastedSource(text);display(result as CapturePreview);}
  }
  async function selectRow(){
   const item=selection===''?undefined:inspection?.rows[Number(selection)];
@@ -96,12 +101,13 @@ export default function StudentCalendarCapture(){
  async function discard(){
   const current=generation.current,token=review?.token??inspection?.token;
   try{if(token)await send({operation:'discard',token});}
-  catch(e){if(!(e instanceof CaptureRequestError)||![404,409].includes(e.status))throw e;}
+  catch(e){if(!(e instanceof CaptureRequestError)||e.status!==409)throw e;}
   if(stillCurrent(current)){chooseFile(null);setReview(null);setDraft(empty);setEditing(false);}
  }
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="capture-heading">
   <h2 id="capture-heading" className="text-lg font-semibold">Make a calendar file</h2>
-  {deadlineMode&&file?<StudentAssessmentDeadlines file={file} onBack={()=>setDeadlineMode(false)} onComplete={()=>chooseFile(null)}/>:!review?<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
+  {deadlineMode&&file?<StudentAssessmentDeadlines file={file} onBack={()=>setDeadlineMode(false)} onComplete={()=>chooseFile(null)}/>:!review?<><fieldset><legend>Event source</legend><label><input type="radio" name="calendar-source" checked={mode==='file'} onChange={()=>switchMode('file')}/> Choose file</label> <label><input type="radio" name="calendar-source" checked={mode==='paste'} onChange={()=>switchMode('paste')}/> Paste notice</label></fieldset>
+  {mode==='paste'?<><label>Class notice or chat excerpt<textarea className="block min-h-32 w-full min-w-0 rounded-md border border-input bg-background p-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" value={paste} maxLength={24000} onChange={e=>changePaste(e.target.value)}/></label><p>Extracting sends this pasted text to OpenAI to find one event. Review the proposed details against the text before downloading. Oron does not save the text or event details.</p><p>Up to 24,000 characters. Your browser holds the review for up to 15 minutes.</p><Button type="button" disabled={!paste.trim()||busy} onClick={()=>void run(extract)}>Extract event for review</Button></>:<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
    {workbook?<><p>Inspecting sends this workbook and its filename to Oron. Oron reads visible event rows on its server to prepare your selection. OpenAI receives none of the workbook.</p>
     <p>Use Title, Start and End headers in row 1, with optional TimeZone and Location. Use visible, unmerged cells. In Excel, format Start and End as Text before entering ISO values such as 2027-06-18 or 2027-06-18T14:00. Timed events need a UTC offset or a time zone such as Europe/London. For all-day events, End is the first day after the event.</p>
      {!inspection?<div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void run(extract)}>Inspect workbook</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDeadlineMode(true)}>Make private assessment reminders</Button></div>:<section aria-label="Workbook rows" className="space-y-2">
@@ -116,9 +122,10 @@ export default function StudentCalendarCapture(){
    </>:<><p>Choose one notice or invitation. For PDF, PNG, JPEG, text or CSV, selecting Extract sends its contents to OpenAI under a generic filename to find one event. Oron receives the original filename. Corrections stay within Oron. For an Excel workbook, select an .xlsx file to inspect its event rows within Oron.</p>
     <p>PDF, PNG, JPEG, text or CSV. Up to 4 MB, with a 24,000-character limit for text and CSV. Oron does not save the file or event details to its database or file storage. Your browser holds the review for up to 15 minutes. Oron records a random review ID and usage counter.</p>
     <Button type="button" disabled={!file||busy} onClick={()=>void run(extract)}>Extract event for review</Button>
-   </>}
+   </>}</>}
   </>:<section aria-label="Review event file" className="space-y-3">
    <h3 ref={eventHeading} tabIndex={-1}>Review the event</h3><p>Source {review.source.name} · fingerprint {review.source.fingerprint.slice(0,12)}{review.source.sheet&&<> · {review.source.sheet} · Row {review.source.row}</>}</p>
+   {pastedSource!==null&&<section aria-label="Pasted notice"><h4 className="font-semibold">Pasted notice</h4><pre className="whitespace-pre-wrap break-words">{pastedSource}</pre><Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>Edit pasted notice</Button></section>}
    {sourceTimes&&<p>Source start {sourceTimes.start||'missing'} · Source end {sourceTimes.end||'missing'}</p>}
    <p>Review expires at {new Date(review.expires).toLocaleTimeString()}. Import the file yourself after downloading.</p>
    {review.question&&<p>{review.question}</p>}
