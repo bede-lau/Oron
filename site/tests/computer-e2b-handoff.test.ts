@@ -27,7 +27,7 @@ function fake(options: { gateAfter?: string; token?: string | null; projectPages
           if (command.includes('cdp.py project')) { log.push(`project@${mode}`); return { exitCode: 0, stdout: JSON.stringify({ url: 'https://shop.example/p/1', title: 'Towel', priceText: '£8.99' }), stderr: '' }; }
           return { exitCode: 0, stdout: '', stderr: '' };
         } },
-        stream: { async start(o) { log.push(`stream.start:auth=${o.requireAuth}`); }, async stop() { log.push('stream.stop'); }, getUrl: o => `https://6080-sbx_1.e2b.app/vnc.html?autoconnect=true&password=${o.authKey}`, getAuthKey: () => 'vnc-password-value' },
+        stream: { async start(o) { log.push(`stream.start:auth=${o.requireAuth}`); }, async stop() { log.push('stream.stop'); }, getUrl: o => `https://6080-sbx_1.e2b.app/vnc.html?autoconnect=true${o.authKey ? `&password=${o.authKey}` : ''}`, getAuthKey: () => 'vnc-password-value' },
         async updateNetwork(network) { log.push(`network:${network.allowOut.join(',')}|deny=${network.denyOut.join(',')}`); },
       };
       return desktop;
@@ -36,12 +36,12 @@ function fake(options: { gateAfter?: string; token?: string | null; projectPages
     async getInfo(id) { if (alive.has(id)) return {}; const error = new Error('gone'); error.name = 'SandboxNotFoundError'; throw error; },
     list() { let done = false; return { get hasNext() { return !done; }, async nextItems() { done = true; return [...alive].map(sandboxId => ({ sandboxId, metadata: { oron: 'oron-computer', oron_lease: 'lease_cj_1' }, startedAt: new Date(0) })); } }; },
   } };
-  const issued: { upstream: string; headers: Record<string, string>; ttlMs: number }[] = []; let revoked = 0;
+  const issued: { upstream: string; headers: Record<string, string>; secret: string; ttlMs: number }[] = []; let revoked = 0;
   const relay = { issue(target: (typeof issued)[number]) { issued.push(target); log.push('relay.issue'); return { url: `http://127.0.0.1:1/w/ticket${issued.length}`, revoke() { revoked++; log.push('relay.revoke'); } }; } };
   return { sdk, log, files, created, alive, relay, issued, revoked: () => revoked };
 }
 const spec = { leaseId: 'lease_cj_1', ttlMs: 420_000, screen: { width: 1024, height: 768 }, startUrl: START, handoff: true };
-const config = (f: ReturnType<typeof fake>) => ({ sdk: f.sdk, apiKey: 'e2b-key', assetHosts: { 'shop.example': ['cdn.shop.example'] }, handoff: { relay: f.relay, signInHosts: { 'shop.example': ['login.shop.example'] }, checkoutHosts: { 'shop.example': ['pay.example'] } } });
+const config = (f: ReturnType<typeof fake>) => ({ sdk: f.sdk, apiKey: 'e2b-key', assetHosts: { 'shop.example': ['cdn.shop.example'] }, handoff: { relay: f.relay, signInHosts: { 'shop.example': ['login.shop.example'] }, checkoutHosts: { 'shop.example': ['pay.example'] }, profiles: { 'shop.example': { slots: { price: ['.curPrice'] } } } } });
 
 test('e2b hand-off (SDK stand-in): window rules, then network, then an auth-required stream; read-only restored and verified before any read', async () => {
   const f = fake(), provider = e2bProvider(config(f)), driver = await provider.create(spec, live());
@@ -49,12 +49,14 @@ test('e2b hand-off (SDK stand-in): window rules, then network, then an auth-requ
   assert.deepEqual((f.created[0].network as Record<string, unknown>).allowOut, ['shop.example', 'cdn.shop.example'], 'sign-in hosts are not reachable until a window opens');
   assert.equal(f.files.get('/home/user/oron/gate/manifest.json'), gateManifest(true));
   assert.equal(f.files.get('/home/user/oron/gate/sign_in.json'), windowRules('https://shop.example', ['cdn.shop.example'], ['login.shop.example']));
+  assert.equal(f.files.get('/home/user/oron/profile.json'), JSON.stringify({ slots: { price: ['.curPrice'] } }));
   assert.ok(driver.handoff); f.log.length = 0;
 
   const exposure = await driver.handoff.open('sign_in', 60_000, live());
   assert.deepEqual(f.log, ['gatemode:sign_in', 'network:shop.example,cdn.shop.example,login.shop.example|deny=0.0.0.0/0', 'stream.start:auth=true', 'relay.issue']);
   // The owner gets the relay address only: neither the stream password nor the traffic token is in it.
   assert.equal(exposure.url, 'http://127.0.0.1:1/w/ticket1'); assert.ok(!/vnc-password|traffic-token|e2b\.app/.test(JSON.stringify(exposure)));
+  assert.deepEqual([f.issued[0].upstream, f.issued[0].secret], ['https://6080-sbx_1.e2b.app', 'vnc-password-value'], 'the stream password travels apart from any address');
   assert.deepEqual(f.issued[0].headers, { 'e2b-traffic-access-token': 'traffic-token-value' }); assert.equal(f.issued[0].ttlMs, 60_000);
 
   f.log.length = 0; await driver.handoff.close(live());
@@ -86,47 +88,66 @@ test('e2b hand-off fails closed: no capability without config, token or request;
   assert.equal(await driver.handoff?.project(live()), null); assert.ok(!elsewhere.log.some(entry => entry.startsWith('project@')));
 });
 
-test('stream relay: single-use ticket, cookie-bound session, token added upstream only, cut on revoke and expiry', async () => {
+test('stream relay: single-use ticket, cookie session, password only in the page body, fixed paths, own-origin socket, no upstream redirect', async () => {
   const seen: { url: string; token: string; cookie: string }[] = []; let sockets = 0;
-  const upstream = createServer((req, res) => { seen.push({ url: req.url ?? '', token: String(req.headers['e2b-traffic-access-token'] ?? ''), cookie: String(req.headers.cookie ?? '') }); res.writeHead(200, { 'set-cookie': 'up=1' }).end('stream page'); });
+  const upstream = createServer((req, res) => {
+    seen.push({ url: req.url ?? '', token: String(req.headers['e2b-traffic-access-token'] ?? ''), cookie: String(req.headers.cookie ?? '') });
+    if (req.url === '/core/away.js') { res.writeHead(302, { location: 'https://elsewhere.example/x.js' }).end(); return; }
+    res.writeHead(200, { 'content-type': 'text/javascript', 'set-cookie': 'up=1' }).end('export default 1;');
+  });
   upstream.on('upgrade', (req, socket) => { sockets++; seen.push({ url: req.url ?? '', token: String(req.headers['e2b-traffic-access-token'] ?? ''), cookie: String(req.headers.cookie ?? '') }); socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'); socket.on('data', chunk => socket.write(chunk)); socket.on('error', () => undefined); });
   await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
-  const upPort = (upstream.address() as { port: number }).port;
+  const upPort = (upstream.address() as { port: number }).port, ORIGIN = 'http://127.0.0.1:9';
   assert.throws(() => createStreamRelay({ publicUrl: 'http://relay.example' }), /https/);
-  let clock = Date.now(); const relay = createStreamRelay({ publicUrl: 'http://127.0.0.1:0', now: () => clock });
+  let clock = Date.now(); const relay = createStreamRelay({ publicUrl: ORIGIN, now: () => clock });
   await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));
   const port = (relay.server.address() as { port: number }).port, at = (path: string) => `http://127.0.0.1:${port}${path}`;
   try {
-    assert.throws(() => relay.issue({ upstream: 'http://stream.example/vnc.html', headers: {}, ttlMs: 1000 }), /https/);
-    const grant = relay.issue({ upstream: `http://127.0.0.1:${upPort}/vnc.html?password=vnc-secret`, headers: { 'e2b-traffic-access-token': 'tok' }, ttlMs: 60_000 });
+    assert.throws(() => relay.issue({ upstream: 'http://stream.example', headers: {}, secret: 's', ttlMs: 1000 }), /https/);
+    assert.throws(() => relay.issue({ upstream: `http://127.0.0.1:${upPort}/vnc.html?password=x`, headers: {}, secret: 's', ttlMs: 1000 }), /origin only/);
+    const grant = relay.issue({ upstream: `http://127.0.0.1:${upPort}`, headers: { 'e2b-traffic-access-token': 'tok' }, secret: 'vnc-secret', ttlMs: 60_000 });
+    assert.ok(!/vnc-secret|tok/.test(grant.url));
     const ticket = new URL(grant.url).pathname;
-    assert.equal((await fetch(at('/vnc.html'))).status, 404, 'no session, no stream');
+    assert.equal((await fetch(at('/'))).status, 404, 'no session, no window');
     assert.equal((await fetch(at('/w/' + 'x'.repeat(43)))).status, 404);
     const first = await fetch(at(ticket), { redirect: 'manual' });
-    assert.equal(first.status, 303); assert.equal(first.headers.get('location'), '/vnc.html?password=vnc-secret');
+    // The redirect carries no credential: the address bar and history only ever hold the ticket (already dead) and "/".
+    assert.equal(first.status, 303); assert.equal(first.headers.get('location'), '/');
     const cookie = String(first.headers.get('set-cookie')); assert.match(cookie, /^oron_window=[\w-]{43}; HttpOnly; SameSite=Strict/);
-    assert.ok(!cookie.includes('tok')); const session = cookie.split(';')[0];
+    assert.ok(!/tok|vnc-secret/.test(cookie)); const session = cookie.split(';')[0];
     assert.equal((await fetch(at(ticket), { redirect: 'manual' })).status, 404, 'the ticket works once');
-    const page = await fetch(at('/vnc.html?x=1'), { headers: { cookie: session, authorization: 'Bearer owner' } });
-    assert.equal(await page.text(), 'stream page'); assert.equal(page.headers.get('set-cookie'), null); assert.equal(page.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(seen.at(-1), { url: '/vnc.html?x=1', token: 'tok', cookie: '' }, 'the token is added upstream and the owner cookie is not passed on');
-    assert.equal((await fetch(at('/vnc.html'), { method: 'POST', headers: { cookie: session } })).status, 404);
-    assert.equal((await fetch(at('/vnc.html'), { headers: { cookie: 'oron_window=' + 'y'.repeat(43) } })).status, 404);
-    // The stream socket: refused without the session, tunnelled with it, cut when the grant is revoked.
-    const ws = (headers: string) => new Promise<{ data: string; closed: Promise<void>; write(text: string): void }>((resolve, reject) => {
+    const entry = await fetch(at('/'), { headers: { cookie: session } }), html = await entry.text();
+    assert.ok(html.includes('"vnc-secret"') && !html.includes('tok') && !html.includes(String(upPort)), 'the password is in the page body only; the token and the sandbox address are not');
+    assert.equal(entry.headers.get('cache-control'), 'no-store'); assert.match(String(entry.headers.get('content-security-policy')), /default-src 'none'.*frame-ancestors 'none'/);
+    const script = await fetch(at('/core/rfb.js'), { headers: { cookie: session, authorization: 'Bearer owner' } });
+    assert.equal(await script.text(), 'export default 1;'); assert.equal(script.headers.get('set-cookie'), null);
+    assert.deepEqual(seen.at(-1), { url: '/core/rfb.js', token: 'tok', cookie: '' }, 'the token is added upstream and the owner cookie is not passed on');
+    // Only the stream client's files: no other path, no query, no write, no upstream redirect.
+    for (const path of ['/vnc.html', '/vnc.html?password=vnc-secret', '/core/rfb.js?x=1', '/core/../secret.js', '/?password=x', '/app/ui.js']) assert.equal((await fetch(at(path), { headers: { cookie: session } })).status, 404, path);
+    assert.equal((await fetch(at('/core/rfb.js'), { method: 'POST', headers: { cookie: session } })).status, 404);
+    const away = await fetch(at('/core/away.js'), { headers: { cookie: session }, redirect: 'manual' });
+    assert.equal(away.status, 502); assert.equal(away.headers.get('location'), null);
+    assert.equal((await fetch(at('/'), { headers: { cookie: 'oron_window=' + 'y'.repeat(43) } })).status, 404);
+    assert.ok(!seen.some(item => /vnc-secret|password/.test(item.url)), 'no credential in any upstream request address');
+    // The stream socket: needs the session, the relay's own page as Origin and the one path; cut when the grant is revoked.
+    const ws = (headers: string, path = '/websockify') => new Promise<{ data: string; closed: Promise<void>; write(text: string): void }>((resolve, reject) => {
       const socket = connect(port, '127.0.0.1'); let data = ''; let done: () => void; const closed = new Promise<void>(r => { done = r; });
-      socket.on('connect', () => socket.write(`GET /websockify HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${headers}\r\n`));
+      socket.on('connect', () => socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${headers}\r\n`));
       socket.on('data', chunk => { data += chunk; if (data.includes('\r\n\r\n')) resolve({ get data() { return data; }, closed, write: text => socket.write(text) }); });
       socket.on('close', () => { done(); if (!data) reject(new Error('closed')); }); socket.on('error', () => undefined);
     });
-    await assert.rejects(ws(''));
-    const open = await ws(`Cookie: ${session}\r\n`);
-    assert.match(open.data, /101 Switching Protocols/); assert.equal(seen.at(-1)?.token, 'tok'); assert.equal(sockets, 1);
+    await assert.rejects(ws(`Origin: ${ORIGIN}\r\n`));
+    await assert.rejects(ws(`Cookie: ${session}\r\n`), 'no Origin');
+    await assert.rejects(ws(`Cookie: ${session}\r\nOrigin: https://evil.example\r\n`), 'another site');
+    await assert.rejects(ws(`Cookie: ${session}\r\nOrigin: ${ORIGIN}\r\n`, '/other'));
+    assert.equal(sockets, 0);
+    const open = await ws(`Cookie: ${session}\r\nOrigin: ${ORIGIN}\r\n`);
+    assert.match(open.data, /101 Switching Protocols/); assert.deepEqual(seen.at(-1), { url: '/websockify', token: 'tok', cookie: '' }); assert.equal(sockets, 1);
     open.write('ping'); await new Promise(resolve => setTimeout(resolve, 50)); assert.ok(open.data.endsWith('ping'));
     grant.revoke(); await open.closed;
-    assert.equal((await fetch(at('/vnc.html'), { headers: { cookie: session } })).status, 404, 'revoked');
+    assert.equal((await fetch(at('/'), { headers: { cookie: session } })).status, 404, 'revoked');
     // Expiry ends an unused ticket and a live session alike.
-    const short = relay.issue({ upstream: `http://127.0.0.1:${upPort}/vnc.html`, headers: {}, ttlMs: 1_000 });
+    const short = relay.issue({ upstream: `http://127.0.0.1:${upPort}`, headers: {}, secret: 's', ttlMs: 1_000 });
     clock += 2_000; assert.equal((await fetch(at(new URL(short.url).pathname), { redirect: 'manual' })).status, 404); assert.equal(relay.active(), 0);
   } finally { relay.server.closeAllConnections(); relay.server.close(); upstream.closeAllConnections(); upstream.close(); }
 });
