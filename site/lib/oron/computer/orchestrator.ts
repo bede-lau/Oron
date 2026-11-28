@@ -280,10 +280,10 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   /** Owner marks for a hand-off. Each is fenced to the job's owner; with the feature off they all refuse. */
   const off = (): never => { throw new ComputerError(409, 'Owner sign-in hand-off is switched off here.', 'handoff_unsupported'); };
   const handoffApi = {
-    open: (owner: string, jobId: string) => handoff ? handoff.open(owner, jobId) : off(),
-    resume: (owner: string, jobId: string) => handoff ? handoff.resume(owner, jobId) : off(),
-    checkout: (owner: string, jobId: string) => handoff ? handoff.checkout(owner, jobId) : off(),
-    release: (owner: string, jobId: string) => handoff ? handoff.release(owner, jobId) : off(),
+    open: async (owner: string, jobId: string) => handoff ? handoff.open(owner, jobId) : off(),
+    resume: async (owner: string, jobId: string) => handoff ? handoff.resume(owner, jobId) : off(),
+    checkout: async (owner: string, jobId: string) => handoff ? handoff.checkout(owner, jobId) : off(),
+    release: async (owner: string, jobId: string) => handoff ? handoff.release(owner, jobId) : off(),
   };
   return { submit, run, cancel, get, leaseFor, reconcile, handoff: handoffApi, list: (owner: string) => store.listJobs(owner, 20) };
 }
