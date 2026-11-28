@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
 import {Log,LogLevel,Miniflare} from 'miniflare';
-import {createService,readConfig} from '../../scheduler-service/index.mjs';
+import {createService,readConfig,STUDENT_TOPIC_WATCH_PATH,TICK_PATH} from '../../scheduler-service/index.mjs';
 
 // Run from site/ after npm run build. The bot and its recipients exist only in this fixture.
 const origin='https://public-watch-fixture.chatgpt.site';
@@ -39,7 +39,7 @@ function venue(ids,observed,start){
  return new Response(['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Vortex Jazz Club - ECPv4.1.3//NONSGML v1.0//EN',
   'X-WR-CALNAME:Vortex Jazz Club',...events,'END:VCALENDAR'].join('\r\n'),{headers:{'content-type':'text/calendar; charset=UTF-8'}});
 }
-async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFeed],openAI){
+async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFeed],openAI,topicWatches=false){
  const compiled=join(process.cwd(),'dist','server');
  const config=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[config.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==config.main&&/\.m?js$/.test(n))]
@@ -51,7 +51,8 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,41).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_PUBLIC_WATCH_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
-   SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',...(openAI?{OPENAI_API_KEY:'synthetic-search-provider-key'}:{})},
+   SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',...(openAI?{OPENAI_API_KEY:'synthetic-search-provider-key'}:{}),
+   ...(topicWatches?{STUDENT_TOPIC_WATCHES_ENABLED:'true'}:{})},
   async outboundService(request){
    const url=new URL(request.url);
    if(openAI&&url.href==='https://api.openai.com/v1/responses'){
@@ -199,6 +200,136 @@ test('compiled student topic discovery uses real OpenAI and verifies a GOV.UK ba
  assert.equal(check.watch.outcome,'Baseline saved');
  assert.deepEqual(calls,['/robots.txt','/student-finance']);
  assert.deepEqual(await f.api(b,watchPath),{watches:[]});
+ assert.deepEqual(f.sends,[]);
+});
+
+test('unattended Railway topic wakes deliver one cited change to each opted-in student',{timeout:30_000},async t=>{
+ const topic='free pop-ups in London';
+ const date=new Date(Date.now()+5*86_400_000).toISOString().slice(0,10);
+ let items=['alpha'],modelCalls=0;
+ const canonical=id=>'https://www.gov.uk/news/market-pop-up-'+id;
+ const f=await openWorker(t,()=>{throw new Error('The scheduler may only use citation evidence for this search.');},[],body=>{
+  modelCalls++;
+  assert.equal(body.input,topic);
+  assert.equal(body.store,false);
+  assert.ok(body.max_tool_calls<=6&&body.max_output_tokens<=1600);
+  const matches=items.map(id=>({
+   sourceUrl:canonical(id),title:'Market pop-up '+id,summary:'Free admission to a London pop-up.',
+   publishedAt:null,updatedAt:null,eventDate:{value:date,evidenceText:'Event date '+date},
+   location:{value:'London',evidenceText:'London'},
+   price:{value:{amount:0,currency:'unknown',unit:'one_time'},evidenceText:'Free admission'},
+   availability:null,variant:null,unknowns:[],conflictingFacts:false,
+  }));
+  return Response.json({status:'completed',output:[
+   {type:'web_search_call',action:{sources:items.map(id=>({url:canonical(id)}))}},
+   {type:'message',content:[{type:'output_text',text:JSON.stringify({items:matches})}]},
+  ]});
+ },true);
+ await f.link(a,101);
+ await f.link(b,202);
+ const before=f.sends.length;
+ const ids=[];
+ for(const actor of [a,b]){
+  const review=await f.api(actor,watchPath,{operation:'review',source:'public-topic',query:topic,hours:1,telegram:true});
+  assert.equal(review.query,topic);
+  assert.deepEqual((await f.api(actor,watchPath)).watches,[]);
+  const watch=await f.api(actor,watchPath,{operation:'confirm',token:review.token});
+  ids.push(watch.id);
+ }
+ assert.equal(modelCalls,0);
+ assert.notEqual(ids[0],ids[1]);
+ const directory=await mkdtemp(join(tmpdir(),'oron-topic-timers-'));
+ const config=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_STUDENT_TOPIC_WATCH_WORKER:'true',ORON_STATE_FILE:join(directory,'state.json'),ORON_AUTOMATION_ID:'fixture-topic-timers'});
+ assert.deepEqual(config.problems,[]);
+ // Compress an hour of fixture due times and the real service's timer interval. Never invoke either sender manually.
+ config.interval=250;
+ const wakes=[];
+ let fault,regularTicks=0;
+ const service=createService(config,{log(){},async fetchImpl(url,request){
+  try{
+   const path=new URL(url).pathname;
+   const response=await f.worker.dispatchFetch(url,request);
+   assert.equal(response.status,200);
+   if(path===TICK_PATH){regularTicks++;return response;}
+   assert.equal(path,STUDENT_TOPIC_WATCH_PATH);
+   const payload=await response.clone().json();
+   wakes.push({checked:payload.checked,changes:payload.changes,sent:f.sends.length-before});
+   if(wakes.length===2||wakes.length===4){
+    if(wakes.length===2)items=['alpha','beta'];
+    for(const id of ids)await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE id=? AND kind=?")
+     .bind(Date.now(),id,watchKind).run();
+    await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:search' OR key GLOB 'monitor-rate-owner:search:*'").run();
+   }
+   return response;
+  }catch(error){fault=error;throw error;}
+ }});
+ try{
+  await service.start();
+  const deadline=Date.now()+14_000;
+  while((service.health().studentTopicWatchRuns<6||regularTicks===0)&&!fault&&Date.now()<deadline)await delay(70);
+ }finally{await service.stop();}
+ if(fault)throw fault;
+ assert.ok(regularTicks>0);
+ assert.equal(service.health().failures,0);
+ assert.equal(service.health().studentTopicWatchFailures,0);
+ assert.deepEqual(wakes.slice(0,6).map(w=>w.checked),[1,1,1,1,1,1]);
+ assert.deepEqual(wakes.slice(0,6).map(w=>w.changes),[0,0,1,1,0,0]);
+ assert.deepEqual(wakes.slice(0,6).map(w=>w.sent),[0,0,1,2,2,2]);
+ assert.equal(modelCalls,6);
+ const alerts=f.sends.slice(before);
+ assert.deepEqual(alerts.map(item=>item.chatId).sort(),['101','202']);
+ for(const alert of alerts){assert.match(alert.text,/Market pop-up beta/);assert.ok(alert.text.includes(canonical('beta')));assert.doesNotMatch(alert.text,/pop-up alpha/);}
+ for(const [index,actor] of [a,b].entries()){
+  const rows=(await f.api(actor,watchPath)).watches;
+  assert.deepEqual(rows.map(row=>row.id),[ids[index]]);
+ }
+ const rows=await f.db.prepare('SELECT data FROM records WHERE kind=?').bind(watchKind).all();
+ assert.doesNotMatch(JSON.stringify(rows.results),/free pop-ups in London|Market pop-up beta/);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled recurring topic timer sets a silent baseline with real structured search',{
+ timeout:45_000,skip:process.env.ORON_VERIFY_STUDENT_TOPIC_WORKER_LIVE!=='1',
+},async t=>{
+ const key=process.env.OPENAI_API_KEY;
+ assert.ok(key,'An existing OpenAI credential is required for this opt-in probe');
+ const query='GOV.UK Student Loans Company historical release titled Full-time undergraduate student finance applications now open for 2026 to 2027 (23 March 2026)';
+ const expected='https://www.gov.uk/government/news/full-time-undergraduate-student-finance-applications-now-open-for-2026-to-2027';
+ let calls=0;
+ let providerStatus='unavailable',consultedExact=false;
+ const f=await openWorker(t,()=>{throw new Error('Only the real public search provider should be contacted.');},[],async body=>{
+  calls++;
+  assert.equal(body.input,query);
+  assert.equal(body.store,false);
+  const response=await fetch('https://api.openai.com/v1/responses',{
+   method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
+   body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(19_000),
+  });
+  const data=await response.clone().json();
+  providerStatus=String(data.status??response.status);
+  consultedExact=(data.output??[]).some(item=>(item.action?.sources??[]).some(source=>source.url?.split(/[?#]/,1)[0]===expected));
+  return response;
+ },true);
+ const review=await f.api(a,watchPath,{operation:'review',source:'public-topic',query,hours:24,telegram:false});
+ await f.api(a,watchPath,{operation:'confirm',token:review.token});
+ const directory=await mkdtemp(join(tmpdir(),'oron-topic-live-timer-'));
+ const config=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_STUDENT_TOPIC_WATCH_WORKER:'true',ORON_STATE_FILE:join(directory,'state.json')});
+ assert.deepEqual(config.problems,[]);
+ config.interval=250;
+ const service=createService(config,{log(){},fetchImpl:(url,request)=>f.worker.dispatchFetch(url,request)});
+ try{
+  await service.start();
+  const deadline=Date.now()+28_000;
+  while(!service.health().studentTopicWatchRuns&&Date.now()<deadline)await delay(75);
+ }finally{await service.stop();}
+ assert.equal(service.health().studentTopicWatchLastStatus,'ok');
+ const watch=await f.result(a);
+ assert.equal(watch.outcome,'Baseline saved',JSON.stringify({outcome:watch.outcome,reason:watch.failureReason,providerStatus,consultedExact}));
+ assert.equal(consultedExact,true,'The real provider should consult the independently known GOV.UK release');
+ assert.ok(watch.verifiedAt);
+ assert.equal(calls,1);
  assert.deepEqual(f.sends,[]);
 });
 

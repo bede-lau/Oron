@@ -12,6 +12,16 @@ Type a public topic → submit → cited search leads → choose a supported pag
 | Source leads | Project cited, provider-listed safe links. Clean recognized tracking parameters and use exact page eligibility. | Compiled Worker fixture checks tracking deduplication, unsupported link handling, private and unlisted references, and no automatic target fetch. |
 | Watch handoff | The source choice fills the existing review form. Approval and saving remain separate user actions. | Signed Chromium and compiled Worker checks exercise the handoff and independent student access. |
 
+## Recurring topic watch lifecycle
+
+Public topic → exact review of cadence and destination → confirmed due watch → claimed search → silent baseline or cited change. Partial and empty results preserve the last baseline. A cited change can enter the existing quiet-hours and delivery receipt lifecycle. Pause, stop, revocation and expiry guard both the search result and its alert. The dedicated wake-up returns aggregate counts and can retry after an interrupted claim expires.
+
+| Component | Boundary | Verification |
+| --- | --- | --- |
+| Student topic review | Exact public query, normal watch scope and verified private Telegram opt-in. | Signed Chromium verifies review prior to save, watch creation, isolation and clearing consent for the next watch. |
+| Railway topic timer | Separate signed path, timeout, overlap guard and backoff. | Service tests hold the topic request and verify ordinary ticks and shutdown. |
+| Topic observation and delivery | Search evidence qualifies exact requested terms. An incomplete or empty observation keeps the prior baseline. A revision-fenced receipt binds private delivery. | Two signed students establish silent baselines. A later cited change reaches each simulated chat once and repeated reads stay silent. |
+
 ## Manual budget period lifecycle
 
 All entries → chosen calendar month → screen-only comparison in one currency. A month is available without entries, so the user can compare their own limit and planned set-aside. A reviewed entry saved into that month updates its totals. Changing month or currency starts a fresh comparison. The two-student browser case exercises an upcoming month, exact reviewed entries, mixed currencies and isolation.

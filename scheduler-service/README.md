@@ -12,6 +12,8 @@ Private Sites additionally require `ORON_SITE_ACCESS_TOKEN`, obtained through th
 
 Optional: `ORON_TICK_INTERVAL_MS` (15 s to 1 h, default 60 s), `ORON_STATE_FILE` (restart counter and last status, default `./state/scheduler-state.json`), `PORT` for `GET /healthz` (default 8787).
 
+Optional separate lane: set `ORON_STUDENT_TOPIC_WATCH_WORKER=true` to enable a second repeating Site wake for student topic watches. It uses the same configured interval, scheduler secret, caller identity and private-Site access token, but signs the exact `POST /api/scheduler/student-topic-watches` path with an empty body and has its own 30-second timeout, overlap guard and health counters. This lane never delays or shares backoff with the ordinary `/api/scheduler/tick`; it honors bounded `Retry-After` on 429/503 and otherwise applies its own capped exponential retry delay after a failure. The Site owns the distributed claim so multiple Railway replicas do not run the same job concurrently. It is off by default. The Site responds with aggregate counts only; the sender logs those counts and status, never response text or credentials. The worker stops and drains independently with the ordinary scheduler.
+
 Authentication: each tick carries `x-oron-timestamp`, `x-oron-nonce` and `Authorization: Oron-HMAC <hex sha256(secret, "ts.nonce./api/scheduler/tick")>`. The Site verifies with a constant-time compare, rejects skew over five minutes and replays of a nonce, and claims the tick lock with one conditional write, so concurrent or duplicate ticks run the service once.
 
 ### Check-in attribution and rollout

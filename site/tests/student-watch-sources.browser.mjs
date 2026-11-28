@@ -12,7 +12,7 @@ let playwright;
 try{playwright=require('playwright');}
 catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
-test('signed students search public topics, choose an exact page and explicitly review and save it', {timeout:60_000},async t=>{
+test('signed students choose and explicitly review exact pages and recurring public topics', {timeout:60_000},async t=>{
  const f=await studentTelegramFixture();t.after(f.close);
  Object.assign(env,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify(['student-a','student-b']),OPENAI_API_KEY:'fixture-openai-key'});
  await f.link('student-a',101);
@@ -104,5 +104,33 @@ test('signed students search public topics, choose an exact page and explicitly 
  const bResults=b.getByRole('region',{name:'Public source search results'});await bResults.getByRole('link',{name:'Scottish listings'}).waitFor();
  assert.equal(await bResults.getByRole('link',{name:'Free pop-up market'}).count(),0);assert.equal(await b.getByRole('article',{name:watchableUrl}).count(),0);
  assert.equal(await saved('student-b').then(rows=>rows.length),0);assert.deepEqual(searchRequests.map(item=>item.actor),['student-a','student-a','student-b']);
+ const topic='free pop-ups in London';
+ assert.equal(await a.getByRole('option',{name:'Public topic',exact:true}).count(),0);
+ env.STUDENT_TOPIC_WATCHES_ENABLED='true';
+ await a.getByRole('button',{name:'Refresh watch status'}).click();
+ await a.getByRole('option',{name:'Public topic',exact:true}).waitFor({state:'attached',timeout:3000});
+ await results.getByRole('button',{name:'Watch this topic'}).click();
+ assert.equal(await a.getByLabel('Watch source').inputValue(),'public-topic');
+ assert.equal(await a.getByLabel('Public topic to monitor').inputValue(),'free pop-ups this weekend');
+ await a.getByLabel('Public topic to monitor').fill(topic);
+ await a.getByLabel('Check frequency').selectOption('6');
+ const delivery=a.getByRole('checkbox',{name:/Alert my verified private Telegram/});
+ await delivery.waitFor();assert.equal(await delivery.isChecked(),false);await delivery.check();
+ await a.getByRole('button',{name:'Review topic watch'}).click();
+ const topicReview=a.getByRole('region',{name:'Review topic watch'});
+ await topicReview.getByText(topic,{exact:true}).waitFor();
+ await topicReview.getByText(/Every 6 hours · Your verified private chat ending in 101/).waitFor();
+ assert.equal((await saved('student-a')).length,1);
+ await topicReview.getByRole('button',{name:'Confirm watch'}).click();
+ const topicCard=a.getByRole('article',{name:topic,exact:true});
+ await topicCard.getByText(/Private Telegram alerts/).waitFor();
+ assert.equal(await delivery.isChecked(),false,'The next topic starts without Telegram consent');
+ assert.equal(await topicCard.getByRole('button',{name:'Check source now'}).count(),0);
+ assert.equal((await saved('student-a')).find(row=>row.source==='public-topic').query,topic);
+ await b.getByRole('button',{name:'Refresh watch status'}).click();
+ await b.getByRole('option',{name:'Public topic',exact:true}).waitFor({state:'attached'});
+ assert.equal(await b.getByRole('article',{name:topic,exact:true}).count(),0);
+ assert.deepEqual(await saved('student-b'),[]);
+ assert.equal(searchRequests.length,3,'Topic review and save do not search');
  assert.deepEqual(errors,[]);
 });
