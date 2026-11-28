@@ -112,3 +112,9 @@ The VM navigation call now waits for the expected origin and a ready document, a
 After adding navigation readiness, the local gate fixture had to let its HTTP server answer concurrently with the guest process. Its navigation call is now asynchronous. Site types and the full backend suite on the source changes passed (3,190 tests, 17 skips); live model and final browser evidence are pending.
 
 The real Terra/E2B loop completed with a screenshot-grounded transcription, confirmed against the captured image. The test page's current copy has no heading, and Terra correctly reported that and transcribed the visible text. E2B returned not found and no tagged VMs remained. The intermediate model policy refusal also cleaned up. Added a Railway Dockerfile for the separate executor; deployment should use a minimal archive containing only this package and its shared computer modules.
+
+The isolated Railway executor deployed and rejected unsigned requests. The hosted canary found two gaps: the initial IANA page model turn stopped at a policy check, and cancellation during VM allocation returned a terminal result before the newly allocated VM was absent. The canary independently removed its tagged VM. Allocation now waits on its own bounded provider request limit and passes known sandbox IDs to the orchestrator on cancellation, so cancellation reporting can await teardown. The existing late-allocation kill remains a backstop when the provider responds after the independent bound.
+
+Kept the job registered as active until final teardown settles and corrected the model's page context to refer to the requested page, including general non-shopping jobs.
+
+Added an E2B fixture that cancels between server allocation and receipt of the sandbox ID. It requires no Chrome launch and independently verified teardown of the returned ID.

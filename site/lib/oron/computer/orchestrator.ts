@@ -125,7 +125,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       const outcome = await runComputerLoop({
         client: deps.client, instructions: COMPUTER_INSTRUCTIONS, maxTurns: Math.max(0, limits.computerTurns - usage.computerTurns), signal, reportSchema: REPORT_SCHEMA,
         // The owner's task is the authority; the model's instruction can only narrow it.
-        task: `Task from the owner: ${input.instruction}\nStep requested now: ${instruction}\nThe browser is open on the search results.`,
+        task: `Task from the owner: ${input.instruction}\nStep requested now: ${instruction}\nThe browser is open on the requested public page. Take a screenshot to see what is there.`,
         async execute(raw) {
           const checked = checkActions(raw, limits, usage.actions);
           if (!checked.ok) return refuse(checked.reason, 'policy');
@@ -207,9 +207,10 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       else if (code === 'out_of_scope' && blocker) { status = 'blocked'; error = null; observations.push((cause as Error).message); }
       else { status = 'failed'; error = cause instanceof ComputerError ? cause.message : 'The task stopped on an unexpected error.'; emit('job_error', jobId, undefined, message(cause)); }
     } finally {
-      clearTimeout(deadline); running.delete(jobId);
+      clearTimeout(deadline);
       // Teardown always runs, on its own clock, whatever the model did and however the job ended.
       const lease = await teardown(leaseId).catch(() => null);
+      running.delete(jobId);
       const finalReport = report as Report | null;
       const result: JobResult = { summary: finalReport?.summary ?? '', blocker, leads: status === 'done' || status === 'blocked' ? finalReport?.leads ?? [] : [], observations: observations.slice(-8) };
       await save({ status, error, result, finishedAt: now() }).catch(() => undefined);

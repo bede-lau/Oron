@@ -214,3 +214,20 @@ test('e2b adapter does not declare cleanup when the provider still finds the VM'
   assert.equal(fake.alive.has(driver.externalId), true);
   assert.deepEqual(fake.calls.slice(-4), ['kill sbx_1', 'getInfo sbx_1', 'getInfo sbx_1', 'getInfo sbx_1']);
 });
+
+test('cancellation during allocation retains the returned sandbox ID for verified teardown', async () => {
+  const fake = fakeSdk();
+  const originalCreate = fake.sdk.Sandbox.create;
+  const controller = new AbortController();
+  fake.sdk.Sandbox.create = async options => {
+    const desktop = await originalCreate(options);
+    controller.abort();
+    return desktop;
+  };
+  const provider = e2bProvider({ sdk: fake.sdk, apiKey: 'fixture' });
+  await assert.rejects(provider.create(spec, controller.signal), (error: { name: string; externalId: string }) =>
+    error.name === 'SandboxCreateError' && error.externalId === 'sbx_1');
+  assert.equal(fake.launch.length, 0, 'cancellation stops before launching Chrome');
+  await provider.destroy('sbx_1', live());
+  assert.equal(fake.alive.size, 0);
+});

@@ -101,21 +101,25 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
       const start = new URL(spec.startUrl), host = start.hostname;
       if (start.protocol !== 'https:') throw new SandboxCreateError('The E2B adapter only opens https sites.');
       const assets = checkAssetHosts(options.assetHosts?.[host] ?? []);
+      signal.throwIfAborted();
       let desktop: Desktop;
       try {
         desktop = await raceAbort(sdk.Sandbox.create({
-          apiKey, timeoutMs: spec.ttlMs, resolution: [spec.screen.width, spec.screen.height],
+          apiKey, requestTimeoutMs: 12_000, timeoutMs: spec.ttlMs, resolution: [spec.screen.width, spec.screen.height],
           metadata: { oron: tag, oron_lease: spec.leaseId },
           lifecycle: { onTimeout: 'kill', autoResume: false },
           // Network edge: only the task's host and its configured asset hosts are reachable from the VM.
           // No public ingress: the sandbox's ports (including the browser's debugging port) are never reachable from outside.
           network: { allowOut: [host, ...assets], denyOut: ['0.0.0.0/0'], allowPublicTraffic: false },
-        }), signal, destroyLate);
+        }), AbortSignal.timeout(15_000), destroyLate);
       } catch (error) {
         if (signal.aborted) throw signal.reason;
         throw new SandboxCreateError('The E2B sandbox could not be created.', null, { cause: error });
       }
       try {
+        // If the job was cancelled during allocation, the returned id must still be
+        // recorded and destroyed before the orchestrator reports terminal status.
+        signal.throwIfAborted();
         const run = (command: string, extra: { background?: boolean; timeoutMs?: number } = {}) => raceAbort(desktop.commands.run(command, { timeoutMs: 15_000, ...extra, envs: { DISPLAY: desktop.display ?? ':0' } }), signal);
         await raceAbort(desktop.files.write(`${DIR}/cdp.py`, CDP_SCRIPT), signal);
         await raceAbort(desktop.files.write(`${DIR}/launch.py`, CHROME_LAUNCH_SCRIPT), signal);
@@ -133,9 +137,9 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
         const opened = await run(`python3 ${DIR}/cdp.py navigate ${DIR}/start-url.txt`) as CommandResult;
         if (opened.exitCode !== 0) throw new Error('The start page could not be opened.');
       } catch (error) {
-        if (signal.aborted) { destroyLate(desktop); throw signal.reason; }
-        // The sandbox exists: hand its id back so the orchestrator destroys it.
-        throw new SandboxCreateError('The E2B sandbox started but its browser guard could not be verified.', desktop.sandboxId, { cause: error });
+        // The sandbox exists: hand its id back so teardown is awaited on an independent clock.
+        const reason = signal.aborted ? 'The task ended during E2B setup.' : 'The E2B sandbox started but its browser guard could not be verified.';
+        throw new SandboxCreateError(reason, desktop.sandboxId, { cause: error });
       }
       return {
         externalId: desktop.sandboxId,
