@@ -2,6 +2,14 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Private provider verification
+
+| Entry point | Lifecycle | Verification |
+| --- | --- | --- |
+| Plaid Sandbox | Start → pending → one exchange → connected or exchange unknown. Explicit disconnect preserves its state until confirmed. | The compiled fixture sends token, recency and removal redirects containing misleading Plaid error codes. It preserves the unresolved or connected state at each boundary and observes one exchange attempt before a separate reviewed fixture reset. |
+| Isolated student appointment and owner restaurant sandbox | Exact review → one attempted write → independent provider readback. A redirected or unusable response keeps the write unverified. | Compiled signed appointments verify one provider write after a redirected submission and readback, and block another student. Restaurant contract fixtures verify the same outcome through ordinary owner chat. |
+| Direct Telegram voice | One-use consent → attached note → transcription review or unusable note → typed approval. | The compiled Worker refuses a redirected Ogg response and exact replay, then accepts a separately consented M4A and requires typed confirmation. The other fixture student cannot approve. |
+
 ## Student Google provider verification
 
 | Component | Stable boundary | Compiled evidence |

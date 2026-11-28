@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import {readFile,readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import test from 'node:test';
+import {Log,LogLevel,Miniflare} from 'miniflare';
+
+// Run from site/ after build. All authorities, provider data and recipients are synthetic.
+const origin='https://private-providers-fixture.chatgpt.site';
+const webhook=origin+'/api/telegram/webhook';
+const owner='fixture-owner',a='student-a',b='student-b',roster=JSON.stringify([a,b]);
+const bank='/api/bank-sandbox';
+const appointments='/api/student-workspace/appointments';
+const telegram='/api/student-workspace/telegram';
+const telegramSecret='private-provider-fixture-webhook';
+const bot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
+const voiceCredential='fake-transcription-fixture-only';
+const bridge={mode:'isolated-loopback-v1',origin:'http://127.0.0.1:18391',instance:'fixture-appointment-isolated-01',
+ authorization:'Bearer synthetic-fixture-token-01',merchant:'Campus test appointments',terms:'Free test appointment.',
+ providerId:2,serviceId:1,bindings:[{actor:a,generation:null,customerId:31},{actor:b,generation:null,customerId:32}]};
+const redirect=body=>Response.json(body,{status:302,headers:{Location:'https://fixture-redirect.invalid/'}});
+
+async function openWorker(t,handle){
+ const compiled=join(process.cwd(),'dist','server');
+ const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
+ const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
+  .map(n=>({type:'ESModule',path:join(compiled,n)}));
+ const unexpected=[];
+ const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:cfg.compatibility_flags,compatibilityDate:cfg.compatibility_date,
+  d1Databases:['DB'],log:new Log(LogLevel.WARN),
+  bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,28).toString('base64'),
+   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify(bridge),
+   STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,
+   TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
+   OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
+  async outboundService(req){
+   const url=new URL(req.url);
+   const response=await handle(req,url);
+   if(response)return response;
+   unexpected.push({host:url.host,hasCredential:req.headers.has('authorization')||req.headers.has('plaid-secret')});
+   throw new Error('Unexpected fixture outbound destination');
+  },
+ });
+ t.after(()=>worker.dispose());
+ const db=await worker.getD1Database('DB');
+ await db.exec('CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);');
+ await db.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);');
+ await db.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL);');
+ await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('owner',owner,Date.now()).run();
+ await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('settings:'+owner,JSON.stringify({telegramTransport:'webhook',telegramWebhookUrl:webhook,telegramChatId:'901',telegramUserId:'901'}),Date.now()).run();
+ async function api(actor,path,input,status=200){
+  const res=await worker.dispatchFetch(origin+path,{method:input?'POST':'GET',
+   headers:{origin,'content-type':'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
+   ...(input?{body:JSON.stringify(input)}:{})});
+  const body=await res.json();
+  assert.equal(res.status,status,JSON.stringify({status:res.status,error:body.error}));
+  return body;
+ }
+ let seq=0;
+ function update(chat,body){
+  const id=41000+ ++seq;
+  return {update_id:id,message:{date:Math.floor(Date.now()/1000),message_id:id,from:{id:chat,is_bot:false},chat:{id:chat,type:'private'},...body}};
+ }
+ async function hook(payload){
+  const res=await worker.dispatchFetch(webhook,{method:'POST',headers:{'content-type':'application/json','X-Telegram-Bot-Api-Secret-Token':telegramSecret},
+   body:JSON.stringify(payload)});
+  assert.equal(res.status,200,await res.text());
+ }
+ async function link(actor,chat){
+  const status=await api(actor,telegram);
+  const started=await api(actor,telegram,{operation:'start',version:status.version,consent:true});
+  await hook(update(chat,{text:'/start '+new URL(started.url).searchParams.get('start')}));
+  const review=await api(actor,telegram);
+  assert.equal(review.status,'review');
+  assert.equal((await api(actor,telegram,{operation:'confirm',version:review.version})).status,'linked');
+ }
+ return {api,db,update,hook,link,unexpected};
+}
+
+test('compiled Plaid Sandbox preserves an uncertain exchange and refuses forged provider outcomes on redirects',{timeout:35_000},async t=>{
+ let mode='exchange';
+ const calls=[];
+ const f=await openWorker(t,async(req,url)=>{
+  if(url.origin!=='https://sandbox.plaid.com')return;
+  calls.push(url.pathname);
+  assert.equal(req.method,'POST');
+  assert.equal(req.headers.get('plaid-client-id'),'synthetic-id');
+  assert.equal(req.headers.get('plaid-secret'),'synthetic-secret');
+  const data=await req.json();
+  switch(url.pathname){
+   case '/link/token/create':
+    assert.deepEqual(data.country_codes,['GB']);
+    return Response.json({hosted_link_url:'https://secure.plaid.com/hl/fixture',link_token:'link-sandbox-fixture',expiration:new Date(Date.now()+600_000).toISOString()});
+   case '/link/token/get':
+    assert.equal(data.link_token,'link-sandbox-fixture');
+    return Response.json({link_sessions:[{link_session_id:'fixture-session',results:{item_add_results:[{public_token:'public-sandbox-fixture'}]}}]});
+   case '/item/public_token/exchange':
+    assert.equal(data.public_token,'public-sandbox-fixture');
+    return mode==='exchange'?redirect({error_code:'INVALID_PUBLIC_TOKEN'}):Response.json({access_token:'access-sandbox-fixture'});
+   case '/item/get':
+    assert.equal(data.access_token,'access-sandbox-fixture');
+    return mode==='read'?redirect({error_code:'ITEM_LOGIN_REQUIRED'}):Response.json({status:{transactions:{last_successful_update:new Date().toISOString()}}});
+   case '/transactions/get':
+    return Response.json({accounts:[{name:'Fixture account',account_id:'private-fixture-id',balances:{current:7,iso_currency_code:'GBP'}}],transactions:[],total_transactions:0});
+   case '/item/remove':
+    assert.equal(data.access_token,'access-sandbox-fixture');
+    return mode==='remove'?redirect({error_code:'ITEM_NOT_FOUND'}):Response.json({request_id:'fixture-remove'});
+   default: return undefined;
+  }
+ });
+ const status=()=>f.api(owner,bank),action=(op,input={},expected=200)=>f.api(owner,bank+'/'+op,input,expected);
+ assert.equal((await action('start')).stage,'pending');
+ await action('finish',{},502);
+ const unresolved=await status();
+ assert.equal(unresolved.stage,'exchange_unknown');
+ const count=calls.length;
+ assert.equal((await action('finish')).stage,'exchange_unknown');
+ assert.equal(calls.length,count);
+ assert.equal((await action('abandon',{abandonId:unresolved.abandonId})).stage,'disconnected');
+ mode='normal';
+ await action('start');
+ assert.equal((await action('finish')).stage,'connected');
+ const overview=await action('overview');
+ assert.equal(overview.accounts[0].balance,7);
+ assert.doesNotMatch(JSON.stringify(overview),/access-sandbox|private-fixture-id/);
+ mode='read';
+ await action('overview',{reviewRecurring:true},502);
+ assert.equal((await status()).stage,'connected');
+ mode='remove';
+ await action('disconnect',{},502);
+ assert.equal((await status()).stage,'disconnecting');
+ mode='normal';
+ assert.equal((await action('disconnect')).stage,'disconnected');
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled isolated appointment bridge verifies one attempted booking after redirect and refuses cross-student checks',{timeout:35_000},async t=>{
+ const posts=[];
+ let mode='handshake';
+ const response=(body,status=200)=>Response.json(body,{status,headers:{'x-oron-isolated-instance':bridge.instance}});
+ const f=await openWorker(t,async(req,url)=>{
+  if(url.origin!==bridge.origin)return;
+  if(url.pathname==='/.well-known/oron-appointment-sandbox'){
+   assert.equal(req.headers.has('authorization'),false);
+   return mode==='handshake'?redirect({instance:bridge.instance}):new Response(null,{status:204,headers:{'x-oron-isolated-instance':bridge.instance}});
+  }
+  assert.equal(req.headers.get('authorization'),bridge.authorization);
+  const path=url.pathname.slice('/index.php/api/v1/'.length);
+  if(path==='services/1')return response({id:1,name:'Study skills session',price:0,duration:30,attendantsNumber:1});
+  if(path==='providers/2')return response({id:2,firstName:'Fixture',lastName:'Tutor',timezone:'UTC',services:[1]});
+  if(path==='customers/31')return response({id:31,firstName:'Fixture',lastName:'Student A'});
+  if(path==='availabilities')return response(['10:00','10:15','10:30']);
+  if(path==='appointments'&&req.method==='POST'){
+   const item={...await req.json(),id:101};posts.push(item);
+   return redirect(item);
+  }
+  if(path==='appointments'){
+   assert.equal(url.searchParams.get('customerId'),'31');
+   return response(posts);
+  }
+  if(path==='appointments/101')return mode==='readback'?redirect(posts[0]):response(posts[0]);
+  return undefined;
+ });
+ const date=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
+ const req=(actor,input,status)=>f.api(actor,appointments,input,status);
+ assert.equal((await req(a,{operation:'slots',date})).kind,'unavailable');
+ mode='readback';
+ assert.equal((await req(a,{operation:'slots',date})).kind,'available');
+ const review=await req(a,{operation:'review',date,time:'10:00'});
+ const ids={id:review.id,revision:review.revision};
+ await req(b,{operation:'approve',...ids},409);
+ assert.equal((await req(a,{operation:'approve',...ids})).state,'unknown');
+ assert.equal((await req(a,{operation:'approve',...ids})).state,'unknown');
+ assert.equal((await req(a,{operation:'check',...ids})).state,'unknown');
+ mode='normal';
+ const receipt=await req(a,{operation:'check',...ids});
+ assert.equal(receipt.state,'confirmed');
+ assert.equal(receipt.receipt,101);
+ assert.equal(posts.length,1);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled direct voice transport requires consent and typed approval after redirect recovery',{timeout:35_000},async t=>{
+ const files={ogg:await readFile(new URL('./fixtures/student-capture/reminder.ogg',import.meta.url)),
+  m4a:await readFile(new URL('./fixtures/student-capture/reminder.m4a',import.meta.url))};
+ const messages=[],calls=[];
+ let rejected=true;
+ const f=await openWorker(t,async(req,url)=>{
+  if(url.origin==='https://api.telegram.org'){
+   const method=url.pathname.split('/').at(-1);
+   if(url.pathname.startsWith('/file/bot'+bot+'/voice/')){
+    const extension=method.split('.').at(-1);assert.ok(files[extension]);
+    return new Response(files[extension]);
+   }
+   assert.ok(url.pathname.startsWith('/bot'+bot+'/'));
+   if(method==='getMe')return Response.json({ok:true,result:{id:123456,is_bot:true,username:'PrivateFixtureBot'}});
+   if(method==='getWebhookInfo')return Response.json({ok:true,result:{url:webhook}});
+   if(method==='getFile'){
+    const {file_id:id}=await req.json();assert.ok(files[id]);
+    return Response.json({ok:true,result:{file_id:id,file_unique_id:'unique_'+id,file_size:files[id].length,file_path:'voice/'+id+'.'+id}});
+   }
+   if(method==='sendMessage'){
+    const {chat_id,text}=await req.json();messages.push({chat:String(chat_id),text});
+    return Response.json({ok:true,result:{chat:{type:'private',id:Number(chat_id)},message_id:100+messages.length}});
+   }
+  }
+  if(url.href==='https://api.openai.com/v1/audio/transcriptions'){
+   assert.equal(req.headers.get('authorization'),'Bearer '+voiceCredential);
+   const form=await req.formData(),file=form.get('file'),ext=file.name.split('.').at(-1);
+   assert.deepEqual(Buffer.from(await file.arrayBuffer()),files[ext]);calls.push(ext);
+   const transcript={text:'Remind me to pack the index card'};
+   return rejected?redirect(transcript):Response.json(transcript);
+  }
+  return undefined;
+ });
+ const voice=id=>f.update(101,{voice:{file_id:id,file_unique_id:'unique_'+id,file_size:files[id].length,duration:4,mime_type:id==='ogg'?'audio/ogg':'audio/x-m4a'}});
+ const say=async(chat,text)=>{await f.hook(f.update(chat,{text}));return messages.at(-1).text;};
+ const brief=actor=>f.api(actor,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon');
+ await f.link(a,101);await f.link(b,202);
+ await f.hook(voice('ogg'));assert.deepEqual(calls,[]);
+ assert.match(await say(101,'voice reminder'),/one voice note.*OpenAI/);
+ const refused=voice('ogg');
+ await f.hook(refused);
+ assert.match(messages.at(-1).text,/couldn’t use that voice note/);
+ assert.doesNotMatch(messages.at(-1).text,/index card/);
+ await f.hook(refused);
+ assert.deepEqual(calls,['ogg']);
+ assert.equal((await brief(a)).reminders.length,0);
+ rejected=false;
+ await say(101,'voice reminder');await f.hook(voice('m4a'));
+ assert.match(messages.at(-1).text,/When should I remind you.*index card/);
+ assert.equal((await brief(a)).reminders.length,0);
+ assert.match(await say(202,'confirm reminder'),/no current reminder/i);
+ assert.match(await say(101,'tomorrow at 15:30'),/index card[\s\S]*15:30/);
+ assert.match(await say(101,'confirm reminder'),/Saved.*index card/);
+ assert.equal((await brief(a)).reminders.length,1);
+ assert.equal((await brief(b)).reminders.length,0);
+ assert.deepEqual(calls,['ogg','m4a']);
+ assert.deepEqual(f.unexpected,[]);
+});
