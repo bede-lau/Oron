@@ -102,3 +102,61 @@ test('unlink while an accepted request is being verified suppresses stale receip
  assert.equal(f.inserts.length,1);assert.equal(f.providerEvents.size,1);assert.equal((await f.state()).phase,'empty');
  assert.equal((await f.op(a,{operation:'create',version:ready.version})).status,409);assert.equal(f.inserts.length,1);
 });
+
+test('group plan review derives exact fields, fences changes, and reconciles an uncertain write',async t=>{
+ const f=await fixture(t);f.config.GROUP_COORDINATION_PREVIEW='true';
+ const id=crypto.randomUUID(),planId=crypto.randomUUID(),start=Math.ceil((Date.now()+86_400_000)/1000)*1000;
+ const group={title:'Group',revision:crypto.randomUUID(),members:[a,b].map(actor=>({actor,state:'joined',availability:[{start:start-1000,end:start+3_600_000}]})),tasks:[],plan:{id:planId,title:'Group study',start,end:start+3_600_000,proposer:a,acceptedBy:[a,b]}};
+ f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,a,'coordination-group',JSON.stringify(group),Date.now(),Date.now());
+ const body={operation:'review-group-plan',groupId:id,groupRevision:group.revision,planId,readVersion:f.read.version,version:null};
+ assert.equal((await f.op(a,{...body,fields})).status,400);
+ assert.equal((await f.op(b,body)).status,409);
+ let p=await f.op(a,body);assert.equal(p.status,200);assert.equal((p.data as any).source,'group-plan');
+ assert.equal(p.data.fields.title,'Group study');assert.equal(p.data.fields.zone,'UTC');assert.equal(p.data.fields.location,'');
+ assert.equal((await f.op(a,{operation:'authorize',version:p.data.version})).status,200);
+ group.revision=crypto.randomUUID();group.plan.acceptedBy=[a];
+ f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(group),id);
+ assert.equal((await f.op(a,{operation:'authorize',version:(await f.state()).version})).status,409);assert.equal(f.inserts.length,0);
+ group.plan.acceptedBy=[a,b];group.revision=crypto.randomUUID();f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(group),id);
+ p=await f.op(a,{...body,groupRevision:group.revision,version:(await f.state()).version});assert.equal(p.status,200);
+ assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);const ready=await f.state();
+ f.loseInsert(true);f.atExactRead(async()=>{group.revision=crypto.randomUUID();group.plan.acceptedBy=[a];f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(group),id);});
+ const result=await f.op(a,{operation:'create',version:ready.version});assert.equal(result.status,200);assert.equal(result.data.phase,'verified');assert.equal(f.inserts.length,1);
+ assert.equal(f.inserts[0].body.summary,'Group study');assert.equal(f.inserts[0].body.attendees,undefined);
+ assert.equal((await f.op(a,{operation:'create',version:ready.version})).status,409);assert.equal(f.inserts.length,1);
+});
+
+test('group membership, atomic claim and stable identity fence repeated writes',async t=>{
+ const f=await fixture(t);f.config.GROUP_COORDINATION_PREVIEW='true';await f.connect(b,'100000000000000102');
+ const id=crypto.randomUUID(),planId=crypto.randomUUID(),start=Math.ceil((Date.now()+86_400_000)/1000)*1000;
+ const group={title:'Private group',revision:crypto.randomUUID(),members:[{actor:a,state:'joined',availability:[{start:start-1000,end:start+3_600_000}]},{actor:'student-c',state:'joined',availability:[{start:start-1000,end:start+3_600_000}]}],tasks:[],plan:{id:planId,title:'Seminar',start,end:start+3_600_000,proposer:a,acceptedBy:[a,'student-c']}};
+ const save=()=>f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(group),id);
+ f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,a,'coordination-group',JSON.stringify(group),Date.now(),Date.now());
+ const request={operation:'review-group-plan',groupId:id,groupRevision:group.revision,planId,readVersion:f.read.version,version:null};
+ assert.equal((await f.op(b,request)).status,404);
+ let p=await f.op(a,request);assert.equal(p.status,200);assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);
+ let ready=await f.state();
+ f.onNext('INSERT INTO keys(key,value,updated_at) SELECT',()=>{group.revision=crypto.randomUUID();group.plan.acceptedBy=[a];save();});
+ assert.equal((await f.op(a,{operation:'create',version:ready.version})).status,409);assert.equal(f.inserts.length,0);
+ group.revision=crypto.randomUUID();group.plan.acceptedBy=[a,'student-c'];save();
+ p=await f.op(a,{...request,groupRevision:group.revision,version:ready.version});assert.equal(p.status,200);
+ assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);ready=await f.state();
+ const first=await f.op(a,{operation:'create',version:ready.version});assert.equal(first.data.phase,'verified');
+ p=await f.op(a,{...request,groupRevision:group.revision,version:first.data.version});assert.equal(p.status,200);
+ assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);ready=await f.state();
+ const again=await f.op(a,{operation:'create',version:ready.version});assert.equal(again.data.phase,'verified');
+ assert.equal(f.providerEvents.size,1);assert.equal(f.inserts[0].body.id,f.inserts[1].body.id);
+});
+
+test('source change after claim but before POST leaves a recoverable rejection',async t=>{
+ const f=await fixture(t);f.config.GROUP_COORDINATION_PREVIEW='true';
+ const id=crypto.randomUUID(),planId=crypto.randomUUID(),start=Math.ceil((Date.now()+86_400_000)/1000)*1000;
+ const group={title:'Group',revision:crypto.randomUUID(),members:[a,b].map(actor=>({actor,state:'joined',availability:[{start:start-1000,end:start+3_600_000}]})),tasks:[],plan:{id:planId,title:'Study',start,end:start+3_600_000,proposer:a,acceptedBy:[a,b]}};
+ f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,a,'coordination-group',JSON.stringify(group),Date.now(),Date.now());
+ const body={operation:'review-group-plan',groupId:id,groupRevision:group.revision,planId,readVersion:f.read.version,version:null};
+ const p=await f.op(a,body);assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);const ready=await f.state();
+ f.onNext('INSERT INTO keys(key,value,updated_at) SELECT',()=>f.onNext('SELECT id,owner,data FROM records',()=>{group.revision=crypto.randomUUID();group.plan.acceptedBy=[a];f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(group),id);}));
+ assert.equal((await f.op(a,{operation:'create',version:ready.version})).status,409);assert.equal(f.inserts.length,0);
+ const rejected=await f.state();assert.equal(rejected.phase,'rejected');
+ assert.equal((await f.review(rejected.version)).status,200);
+});
