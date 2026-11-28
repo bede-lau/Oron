@@ -35,6 +35,8 @@ test('private draft boundaries, exact revisions and connection changes',async t=
  assert.doesNotMatch(JSON.stringify(f.sqlite.prepare('SELECT * FROM records').all()),/First line|Second line|Review <b>|example.test/);
  const original=globalThis.fetch;globalThis.fetch=async(target,init)=>{const response=await original(target,init);if(!String(target).includes('/gmail/v1/users/me/messages/m0?'))return response;const mail=await response.json() as any;mail.payload.headers[0].value='Changed subject';return Response.json(mail);};
  const changed=await op(a,{operation:'read',mode:'recent',version:av});const changedPick=changed.data.headers.find((h:any)=>h.subject==='Changed subject');assert.ok(changedPick);assert.equal((await op(a,{operation:'openReplyDraft',version:av,selection:changedPick.draftSelection})).data.body,null);globalThis.fetch=original;
+ const long='漢'.repeat(3999)+'\n',longReview=await review(long);assert.equal(longReview.status,200);assert.equal((await confirm(longReview.data.token)).data.body,long);
+ const longEdit=await review('漢'.repeat(3998)+'\n!');assert.equal(longEdit.status,200);assert.equal((await confirm(longEdit.data.token)).data.body,'漢'.repeat(3998)+'\n!');
  assert.equal((await op(a,{operation:'disconnect',version:av})).status,200);assert.equal((await confirm(first.data.token)).status,409);
  const reconnected=await connect(a,'fixture-a-111111');assert.equal((await op(a,{operation:'openReplyDraft',version:reconnected,selection:one.draftSelection})).status,409);
  assert.equal(f.inserts.length,0);

@@ -25,8 +25,9 @@ async function visible(key:string,raw:string|null,g:StudentGrant,version:unknown
  if(!result)throw changed();
 }
 async function acknowledge(g:StudentGrant,ticket:Ticket){
- const raw=await snapshot(g,ticket.key),state=await decode(g,raw);
- await visible(ticket.key,raw,g,ticket.version);
+ const check=await guard(g,ticket.version);
+ const row=await db().prepare('SELECT data FROM records WHERE owner=? AND kind=? AND id=?'+check.sql).bind(g.scope,kind,ticket.key,...check.bindings).first<{data:string}>();
+ const state=await decode(g,row?.data??null);
  return state.active?.id===ticket.id?{saved:true,body:state.active.body}:null;
 }
 export async function gmailReplyDraft(g:StudentGrant,input:Data){
@@ -39,9 +40,9 @@ export async function gmailReplyDraft(g:StudentGrant,input:Data){
   const source=await originalGmailHeader(g,input.selection,input.version,false,'draft');
   const key=rowKey(g,source.sourceKey),raw=await snapshot(g,key);
   if(!review){const state=await decode(g,raw);await visible(key,raw,g,input.version);return {body:state.active?.body??null};}
-  const id=crypto.randomUUID(),ticket:Ticket={key,id,version:source.version,generation:g.generation,body:input.body as string,selection:input.selection as string,expires:source.expires,base:raw};
+  const id=crypto.randomUUID(),ticket:Ticket={key,id,version:source.version,generation:g.generation,body:input.body as string,selection:input.selection as string,expires:source.expires,base:raw?JSON.parse(raw).revision:null};
   const token=await seal(JSON.stringify(ticket),context(g)+':approval'),check=await guard(g,input.version),now=Date.now();
-  const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT data FROM records WHERE owner=? AND kind=? AND id=?) IS ? AND ?>?'+check.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(marker(g),id,now,g.scope,kind,key,raw,source.expires,now,...check.bindings).run();
+  const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT json_extract(data,\'$.revision\') FROM records WHERE owner=? AND kind=? AND id=?) IS ? AND ?>?'+check.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(marker(g),id,now,g.scope,kind,key,ticket.base,source.expires,now,...check.bindings).run();
   if(!result.meta.changes)throw changed();
   return {header:source.header,body:ticket.body,token};
  }
@@ -54,7 +55,7 @@ export async function gmailReplyDraft(g:StudentGrant,input:Data){
  const prior=await acknowledge(g,ticket);if(prior)return prior;
  if(cancel){
   const check=await guard(g,input.version);
-  const result=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value IN (?,?) AND (SELECT data FROM records WHERE owner=? AND kind=? AND id=?) IS ?'+check.sql).bind('cancelled:'+ticket.id,Date.now(),marker(g),ticket.id,'cancelled:'+ticket.id,g.scope,kind,ticket.key,ticket.base,...check.bindings).run();
+  const result=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value IN (?,?) AND (SELECT json_extract(data,\'$.revision\') FROM records WHERE owner=? AND kind=? AND id=?) IS ?'+check.sql).bind('cancelled:'+ticket.id,Date.now(),marker(g),ticket.id,'cancelled:'+ticket.id,g.scope,kind,ticket.key,ticket.base,...check.bindings).run();
   if(result.meta.changes)return {cancelled:true};
   return await acknowledge(g,ticket)??Promise.reject(changed());
  }
@@ -62,8 +63,8 @@ export async function gmailReplyDraft(g:StudentGrant,input:Data){
   if(ticket.expires<=Date.now())throw changed();
   const source=await originalGmailHeader(g,ticket.selection,input.version,false,'draft');
   if(rowKey(g,source.sourceKey)!==ticket.key||ticket.expires<=Date.now())throw changed();
-  const encrypted=JSON.stringify({sealed:await seal(JSON.stringify({active:{id:ticket.id,body:ticket.body}}),context(g))}),check=await guard(g,input.version),now=Date.now();
-  const result=await db().prepare('INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE (SELECT data FROM records WHERE owner=? AND kind=? AND id=?) IS ? AND (SELECT value FROM keys WHERE key=?)=? AND ?>? AND (? IS NOT NULL OR (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?)'+check.sql+' ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind').bind(ticket.key,g.scope,kind,encrypted,now,now,g.scope,kind,ticket.key,ticket.base,marker(g),ticket.id,ticket.expires,now,ticket.base,g.scope,kind,limit,...check.bindings).run();
+  const encrypted=JSON.stringify({revision:ticket.id,sealed:await seal(JSON.stringify({active:{id:ticket.id,body:ticket.body}}),context(g))}),check=await guard(g,input.version),now=Date.now();
+  const result=await db().prepare('INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE (SELECT json_extract(data,\'$.revision\') FROM records WHERE owner=? AND kind=? AND id=?) IS ? AND (SELECT value FROM keys WHERE key=?)=? AND ?>? AND (? IS NOT NULL OR (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?)'+check.sql+' ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind').bind(ticket.key,g.scope,kind,encrypted,now,now,g.scope,kind,ticket.key,ticket.base,marker(g),ticket.id,ticket.expires,now,ticket.base,g.scope,kind,limit,...check.bindings).run();
   if(result.meta.changes)return {saved:true,body:ticket.body};
  }catch(error){const ack=await acknowledge(g,ticket);if(ack)return ack;throw error;}
  return await acknowledge(g,ticket)??Promise.reject(changed());
