@@ -9,6 +9,7 @@ import { createProviderRegistry } from '../lib/oron/computer/registry.ts';
 import { createResponsesClient } from '../lib/oron/computer/responses-loop.ts';
 import { createService } from '../lib/oron/computer/service.ts';
 import { ownerRef, sign } from '../lib/oron/computer/wire.ts';
+import { computerApi, discoveryInstruction } from '../lib/oron/computer/site-api.ts';
 import { ORIGIN, PRODUCTS, START, computerCall, happyScript, scriptedOpenAI } from './computer-harness.mjs';
 
 /* Offline: a scripted OpenAI-shaped endpoint and the fixture provider. "Signed in" is a fixture flag: no account, credential,
@@ -195,6 +196,7 @@ test('service: hand-off marks are signed, owner-fenced, and the exposure appears
   const call = async (path: string, owner: string, data: Record<string, unknown>, signed = true) => {
     const body = JSON.stringify({ owner: await ownerRef(secret, owner), ...data }), timestamp = String(Date.now());
     const response = await handle(new Request(`http://executor${path}`, { method: 'POST', body, headers: { 'x-oron-timestamp': timestamp, 'x-oron-signature': signed ? await sign(secret, timestamp, 'POST', path, body) : 'bad' } }) as never);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return { status: response.status, data: await response.json() as Record<string, any> };
   };
   const started = await call('/jobs', 'alice', { input: { instruction: 'Find a cheap cotton bath towel', startUrl: START, kind: 'shopping_discovery', handoff: true } });
@@ -215,4 +217,38 @@ test('service: hand-off marks are signed, owner-fenced, and the exposure appears
   const final = await call('/handoff/release', 'alice', { id });
   assert.equal(final.data.job.status, 'done'); assert.deepEqual(final.data.job.cleanup, { status: 'released', error: null, verified: true }); assert.equal(final.data.job.result.projection.priceText, '£8.99');
   assert.deepEqual(w.fixture.alive(), []);
+});
+
+test('Site entry point: the flag is added only when switched on, marks are owner-fenced, and the reading reaches Shopping only through its reader', async () => {
+  const secret = 't'.repeat(40), base = { COMPUTER_EXECUTOR: 'on', COMPUTER_EXECUTOR_URL: 'https://executor.internal', COMPUTER_EXECUTOR_SECRET: secret };
+  const site = (w: ReturnType<typeof world>, env: Record<string, string>) => {
+    const handle = createService({ orchestrator: w.orchestrator, secret }), read: { owner: string; query: string; site: string; projection: unknown }[] = [];
+    const api = computerApi(env, { fetcher: ((url: string, init: RequestInit) => handle(new Request(url, init) as never)) as typeof fetch, readProjection: async (owner, input) => { read.push({ owner, ...input }); return { sessionId: 'shop_9', ok: true, note: 'Read' }; } });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const call = (action: string, body: unknown, owner = 'owner-1') => api.ownerRequest(owner, new Request(`https://oron.test/api/computer/${action}`, { method: 'POST', body: JSON.stringify(body) }), action) as Promise<any>;
+    return { call, read };
+  };
+  const task = { instruction: discoveryInstruction('cotton bath towel'), startUrl: START, kind: 'shopping_discovery' };
+  // Off at the Site: the job carries no flag and ends at the sign-in page as before, with its sandbox removed.
+  const off = world(), plain = site(off, base), first = await plain.call('start', task);
+  for (let i = 0; i < 400 && !['blocked', 'done', 'failed'].includes((await off.store.getJob(first.job.id))?.status ?? ''); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal((await off.store.getJob(first.job.id))?.input.handoff, undefined); assert.equal((await off.store.getJob(first.job.id))?.status, 'blocked'); assert.deepEqual(off.fixture.alive(), []);
+  await assert.rejects(plain.call('handoff-open', { id: first.job.id }), /already been released/);
+
+  const w = world(), on = site(w, { ...base, COMPUTER_HANDOFF: 'on' }), { job } = await on.call('start', task);
+  for (let i = 0; i < 400 && !(await w.store.getJob(job.id))?.handoff?.windowExpiresAt; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal((await w.store.getJob(job.id))?.input.handoff, true);
+  await assert.rejects(on.call('handoff-read', { id: job.id }), /no product reading/);
+  await assert.rejects(on.call('handoff-open', { id: job.id }, 'owner-2'), /not found/i);
+  const opened = await on.call('handoff-open', { id: job.id });
+  assert.match(opened.exposure.url, /private-window/); assert.ok(!JSON.stringify(opened.job).includes('private-window'));
+  w.fixture.human('fx_1', 'sign_in');
+  const resumed = await on.call('handoff-resume', { id: job.id });
+  assert.equal(resumed.job.status, 'awaiting_owner'); assert.equal(resumed.job.result.projection.priceText, '£8.99');
+  await assert.rejects(on.call('handoff-read', { id: job.id }, 'owner-2'), /not found/i);
+  assert.deepEqual(await on.call('handoff-read', { id: job.id }), { sessionId: 'shop_9', ok: true, note: 'Read' });
+  assert.deepEqual(on.read, [{ owner: 'owner-1', query: 'cotton bath towel', site: 'shop.example', projection: SIGNED_IN }]);
+  await on.call('handoff-release', { id: job.id });
+  for (let i = 0; i < 400 && (await w.store.getJob(job.id))?.status === 'awaiting_owner'; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(w.fixture.alive(), []); assert.equal(w.fixture.created.length, 1);
 });

@@ -10,7 +10,7 @@ import { parseEnv } from 'node:util';
 const file = resolve(process.env.ORON_EXECUTOR_ENV ?? join(homedir(), '.oron/executor.env'));
 const env = { ...(existsSync(file) ? parseEnv(readFileSync(file, 'utf8')) : {}), ...process.env };
 if (!env.E2B_API_KEY) { console.error('E2B_API_KEY is not set in the env file or the environment.'); process.exit(1); }
-const { Sandbox } = await import('@e2b/desktop'), tag = env.COMPUTER_TAG ?? 'oron-computer', apiKey = env.E2B_API_KEY;
+const { Sandbox } = await import('@e2b/desktop'), tag = 'oron-computer', apiKey = env.E2B_API_KEY;
 const listed = async () => { const found = [], pages = Sandbox.list({ apiKey, query: { metadata: { oron: tag } } }); while (pages.hasNext) found.push(...await pages.nextItems()); return found.filter(item => item.metadata?.oron === tag); };
 let left = await listed();
 if (left.length && process.argv.includes('--kill')) { for (const item of left) await Sandbox.kill(item.sandboxId, { apiKey }); left = await listed(); }
