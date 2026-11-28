@@ -1,14 +1,17 @@
 // Composition root of the executor service. Run with Node 22.19 or newer: `node server.ts`.
 // Environment (never logged): COMPUTER_EXECUTOR_SECRET, OPENAI_API_KEY, OPENAI_COMPUTER_MODEL, COMPUTER_ALLOWED_HOSTS,
+// Owner sign-in hand-off (off unless COMPUTER_HANDOFF=on): COMPUTER_HANDOFF_URL (where the owner's browser reaches the relay: loopback or private https),
+// COMPUTER_HANDOFF_SIGNIN_HOSTS and optional COMPUTER_HANDOFF_CHECKOUT_HOSTS (JSON like COMPUTER_ASSET_HOSTS), HANDOFF_PORT, HANDOFF_HOST.
 // COMPUTER_PROVIDER (e2b), E2B_API_KEY, optional COMPUTER_ASSET_HOSTS (JSON: {"host": ["asset-host"]}; applied to both the VM network policy and the browser gate), PORT, HOST.
 import { createServer } from 'node:http';
-import { DEFAULT_LIMITS } from '../site/lib/oron/computer/contracts.ts';
+import { DEFAULT_HANDOFF, DEFAULT_LIMITS } from '../site/lib/oron/computer/contracts.ts';
 import { memoryJobStore } from '../site/lib/oron/computer/memory-store.ts';
 import { createOrchestrator } from '../site/lib/oron/computer/orchestrator.ts';
 import { createProviderRegistry } from '../site/lib/oron/computer/registry.ts';
 import { createResponsesClient } from '../site/lib/oron/computer/responses-loop.ts';
 import { createService } from '../site/lib/oron/computer/service.ts';
 import { e2bProvider, type DesktopSdk } from './e2b-provider.ts';
+import { createStreamRelay } from './stream-relay.ts';
 
 const env = process.env, missing = ['COMPUTER_EXECUTOR_SECRET', 'OPENAI_API_KEY', 'OPENAI_COMPUTER_MODEL', 'COMPUTER_ALLOWED_HOSTS', 'E2B_API_KEY'].filter(name => !env[name]);
 if (missing.length) { console.error(`Not starting: missing ${missing.join(', ')}.`); process.exit(1); }
@@ -17,13 +20,19 @@ const hosts = String(env.COMPUTER_ALLOWED_HOSTS).split(',').map(item => item.tri
 let assetHosts: Record<string, string[]> = {};
 try { assetHosts = env.COMPUTER_ASSET_HOSTS ? JSON.parse(env.COMPUTER_ASSET_HOSTS) : {}; } catch { console.error('Not starting: COMPUTER_ASSET_HOSTS is not JSON.'); process.exit(1); }
 
+const hostMap = (name: string): Record<string, string[]> => { try { return env[name] ? JSON.parse(String(env[name])) : {}; } catch { console.error(`Not starting: ${name} is not JSON.`); process.exit(1); } };
+// Hand-off is all or nothing: on, with a relay address and sign-in hosts, or absent.
+const handoffOn = env.COMPUTER_HANDOFF === 'on';
+if (handoffOn && (!env.COMPUTER_HANDOFF_URL || !env.COMPUTER_HANDOFF_SIGNIN_HOSTS)) { console.error('Not starting: COMPUTER_HANDOFF=on needs COMPUTER_HANDOFF_URL and COMPUTER_HANDOFF_SIGNIN_HOSTS.'); process.exit(1); }
+const relay = handoffOn ? createStreamRelay({ publicUrl: String(env.COMPUTER_HANDOFF_URL) }) : null;
 // New providers are registered here and nowhere else.
-const registry = createProviderRegistry([e2bProvider({ sdk: await import('@e2b/desktop') as unknown as DesktopSdk, apiKey: String(env.E2B_API_KEY), assetHosts })]);
+const registry = createProviderRegistry([e2bProvider({ sdk: await import('@e2b/desktop') as unknown as DesktopSdk, apiKey: String(env.E2B_API_KEY), assetHosts, ...(relay ? { handoff: { relay, signInHosts: hostMap('COMPUTER_HANDOFF_SIGNIN_HOSTS'), checkoutHosts: hostMap('COMPUTER_HANDOFF_CHECKOUT_HOSTS') } } : {}) })]);
 const limits = DEFAULT_LIMITS;
 const orchestrator = createOrchestrator({
   store: memoryJobStore(), registry, provider: 'e2b', policy: { limits, hosts },
   client: createResponsesClient({ apiKey: String(env.OPENAI_API_KEY), model: String(env.OPENAI_COMPUTER_MODEL), timeoutMs: limits.modelTimeoutMs, requestBytes: limits.requestBytes, responseBytes: limits.responseBytes }),
   // Events carry ids, states and short provider messages only: no screenshots, page text, instructions or keys.
+  ...(relay ? { handoff: DEFAULT_HANDOFF } : {}),
   onEvent: event => console.log(JSON.stringify({ at: new Date().toISOString(), ...event })),
 });
 const handle = createService({ orchestrator, secret: String(env.COMPUTER_EXECUTOR_SECRET) });
@@ -40,3 +49,4 @@ createServer(async (req, res) => {
   const response = await handle(new Request(`http://executor${req.url ?? '/'}`, { method, headers, ...(method === 'POST' ? { body: Buffer.concat(chunks) } : {}) }));
   res.writeHead(response.status, Object.fromEntries(response.headers)); res.end(await response.text());
 }).listen(Number(env.PORT ?? 8787), env.HOST ?? '127.0.0.1', () => console.log(JSON.stringify({ type: 'listening', provider: 'e2b' })));
+relay?.server.listen(Number(env.HANDOFF_PORT ?? 8788), env.HANDOFF_HOST ?? '127.0.0.1', () => console.log(JSON.stringify({ type: 'handoff_relay_listening' })));

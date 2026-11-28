@@ -2,8 +2,8 @@
 // The SDK is injected so the adapter can be exercised offline against a stand-in. A stand-in run is not a real VM run.
 // Commands in this file are fixed strings run by this adapter to set the sandbox up and inspect its page.
 // Nothing from a model, a web page or an owner is ever interpolated into a command except validated integers.
-import { SandboxCreateError, type HitTarget, type ListedSandbox, type PageGuard, type SandboxDriver, type SandboxProvider, type SandboxSpec, type ScopedAction } from '../site/lib/oron/computer/contracts.ts';
-import { CDP_SCRIPT, GATE_WORKER, checkAssetHosts, gateManifest, gateRules } from './vm-files.ts';
+import { SandboxCreateError, type HandoffWindow, type HitTarget, type HumanHandoff, type ListedSandbox, type PageGuard, type SandboxDriver, type SandboxProvider, type SandboxSpec, type ScopedAction } from '../site/lib/oron/computer/contracts.ts';
+import { CDP_SCRIPT, GATE_WORKER, checkAssetHosts, gateManifest, gateRules, windowRules } from './vm-files.ts';
 
 type CommandResult = { exitCode: number; stdout: string; stderr: string };
 export type Desktop = {
@@ -16,11 +16,20 @@ export type Desktop = {
   files: { write(path: string, data: string): Promise<unknown> };
   commands: { run(command: string, options?: { background?: boolean; timeoutMs?: number; envs?: Record<string, string> }): Promise<unknown> };
   display?: string;
+  /** Only used by the owner hand-off. */
+  stream?: { start(options: { requireAuth: boolean }): Promise<void>; stop(): Promise<void>; getUrl(options: { authKey?: string }): string; getAuthKey(): string };
+  updateNetwork?(network: { allowOut: string[]; denyOut: string[] }): Promise<void>;
+  trafficAccessToken?: string;
 };
+/** Carries the owner's browser to the sandbox's private stream. Implemented by the service; the adapter never serves anything itself. */
+export interface StreamRelay { issue(target: { upstream: string; headers: Record<string, string>; ttlMs: number }): { url: string; revoke(): void } }
+/** Extra hosts reachable only while the owner has a window, per start host. Without an entry for a host, that host gets no hand-off. */
+export type E2bHandoff = { relay: StreamRelay; signInHosts: Record<string, string[]>; checkoutHosts?: Record<string, string[]> };
 export type DesktopSdk = {
   Sandbox: {
     create(options: Record<string, unknown>): Promise<Desktop>;
     kill(sandboxId: string, options: { apiKey: string }): Promise<boolean>;
+    getInfo?(sandboxId: string, options: { apiKey: string }): Promise<unknown>;
     list(options: Record<string, unknown>): { hasNext: boolean; nextItems(): Promise<{ sandboxId: string; metadata: Record<string, string>; startedAt: Date }[]> };
   };
 };
@@ -30,6 +39,8 @@ export type E2bOptions = {
   assetHosts?: Record<string, string[]>;
   /** Metadata tag separating this deployment's sandboxes from anything else on the account. */
   tag?: string;
+  /** Owner sign-in hand-off. Absent means this adapter offers none. */
+  handoff?: E2bHandoff;
 };
 const DIR = '/home/user/oron';
 const raceAbort = <T>(work: Promise<T>, signal: AbortSignal, onLate?: (value: T) => void): Promise<T> => new Promise((resolve, reject) => {
@@ -80,6 +91,9 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
       const start = new URL(spec.startUrl), host = start.hostname;
       if (start.protocol !== 'https:') throw new SandboxCreateError('The E2B adapter only opens https sites.');
       const assets = checkAssetHosts(options.assetHosts?.[host] ?? []);
+      // A hand-off is prepared only for a job that asked, on a host with configured sign-in hosts.
+      const extra = spec.handoff && options.handoff?.signInHosts[host] ? { sign_in: checkAssetHosts(options.handoff.signInHosts[host]), checkout: checkAssetHosts([...options.handoff.signInHosts[host], ...(options.handoff.checkoutHosts?.[host] ?? [])]) } : null;
+      const readOnly = { allowOut: [host, ...assets], denyOut: ['0.0.0.0/0'] };
       let desktop: Desktop;
       try {
         desktop = await raceAbort(sdk.Sandbox.create({
@@ -87,7 +101,7 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
           metadata: { oron: tag, oron_lease: spec.leaseId },
           // Network edge: only the task's host and its configured asset hosts are reachable from the VM.
           // No public ingress: the sandbox's ports (including the browser's debugging port) are never reachable from outside.
-          network: { allowOut: [host, ...assets], denyOut: ['0.0.0.0/0'], allowPublicTraffic: false },
+          network: { ...readOnly, allowPublicTraffic: false },
         }), signal, late => { void late.kill().catch(() => undefined); });
       } catch (error) {
         if (signal.aborted) throw signal.reason;
@@ -96,7 +110,8 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
       try {
         const run = (command: string, extra: { background?: boolean; timeoutMs?: number } = {}) => raceAbort(desktop.commands.run(command, { timeoutMs: 15_000, ...extra, envs: { DISPLAY: desktop.display ?? ':0' } }), signal);
         await raceAbort(desktop.files.write(`${DIR}/cdp.py`, CDP_SCRIPT), signal);
-        await raceAbort(desktop.files.write(`${DIR}/gate/manifest.json`, gateManifest()), signal);
+        await raceAbort(desktop.files.write(`${DIR}/gate/manifest.json`, gateManifest(!!extra)), signal);
+        if (extra) for (const name of ['sign_in', 'checkout'] as const) await raceAbort(desktop.files.write(`${DIR}/gate/${name}.json`, windowRules(start.origin, assets, extra[name])), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/rules.json`, gateRules(start.origin, assets)), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/gate.js`, GATE_WORKER), signal);
         await raceAbort(desktop.files.write(`${DIR}/start-url.txt`, start.href), signal);
@@ -114,8 +129,42 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
         // The sandbox exists: hand its id back so the orchestrator destroys it.
         throw new SandboxCreateError('The E2B sandbox started but its browser guard could not be verified.', desktop.sandboxId, { cause: error });
       }
+      const relay = options.handoff?.relay;
+      let revoke: (() => void) | null = null;
+      const step = async (command: string, inner: AbortSignal, timeoutMs = 15_000) => { const result = await raceAbort(desktop.commands.run(command, { timeoutMs, envs: { DISPLAY: desktop.display ?? ':0' } }), inner) as CommandResult; if (result.exitCode !== 0) throw new Error('A hand-off step failed in the sandbox.'); return result.stdout.slice(0, 20_000); };
+      const sets = (text: string) => { const value = (JSON.parse(text) as { sets?: unknown }).sets; return Array.isArray(value) ? value.join(',') : ''; };
+      // Offered only when everything it needs is present; otherwise the job stops at sign-in as before.
+      const handoff: HumanHandoff | undefined = extra && relay && desktop.stream && desktop.updateNetwork && desktop.trafficAccessToken ? {
+        async open(window: HandoffWindow, ttlMs: number, inner: AbortSignal) {
+          const stream = desktop.stream as NonNullable<Desktop['stream']>;
+          // Browser rules first, then the VM's network edge, then the stream: the person never sees a wider network than the window's.
+          if (sets(await step(`python3 ${DIR}/cdp.py gatemode ${window}`, inner, 40_000)) !== window) throw new Error('The window rules could not be switched on.');
+          await raceAbort((desktop.updateNetwork as NonNullable<Desktop['updateNetwork']>)({ allowOut: [host, ...assets, ...extra[window]], denyOut: ['0.0.0.0/0'] }), inner);
+          await raceAbort(stream.start({ requireAuth: true }), inner);
+          // Public ingress stays off: the stream answers only with the sandbox's traffic token, which the relay adds and the owner's browser never sees.
+          revoke?.();
+          const issued = relay.issue({ upstream: stream.getUrl({ authKey: stream.getAuthKey() }), headers: { 'e2b-traffic-access-token': desktop.trafficAccessToken as string }, ttlMs });
+          revoke = issued.revoke;
+          return { url: issued.url, expiresAt: Date.now() + ttlMs };
+        },
+        async close(inner: AbortSignal) {
+          revoke?.(); revoke = null;
+          await raceAbort((desktop.stream as NonNullable<Desktop['stream']>).stop(), inner);
+          await raceAbort((desktop.updateNetwork as NonNullable<Desktop['updateNetwork']>)(readOnly), inner);
+          await step(`python3 ${DIR}/cdp.py gatemode gate`, inner, 40_000);
+          // The same proof as at start: the loaded extension must answer exactly as the read-only gate does.
+          if (!gateVerified(JSON.parse(await step(`python3 ${DIR}/cdp.py gatecheck ${start.origin}`, inner, 40_000)))) throw new Error('The read-only gate could not be verified after the hand-off.');
+        },
+        async project(inner: AbortSignal) {
+          const pages = JSON.parse(await step(`python3 ${DIR}/cdp.py location`, inner)).pages;
+          // One page, on the store's own origin; anything else is not read.
+          if (!Array.isArray(pages) || pages.length !== 1 || typeof pages[0] !== 'string' || new URL(pages[0]).origin !== start.origin) return null;
+          return JSON.parse(await step(`python3 ${DIR}/cdp.py project`, inner));
+        },
+      } : undefined;
       return {
         externalId: desktop.sandboxId,
+        ...(handoff ? { handoff } : {}),
         guard: guardFor(desktop, spec.screen),
         screenshot: inner => raceAbort(desktop.screenshot(), inner),
         async act(action: ScopedAction, inner: AbortSignal) {
@@ -129,6 +178,13 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
       };
     },
     async destroy(externalId, signal) { await raceAbort(kill(externalId), signal); },
+    /** Provider evidence, independent of the kill call: the sandbox is absent from this deployment's tagged list and, where the SDK offers it, a direct lookup says not found. */
+    async verifyDestroyed(externalId, signal) {
+      if ((await this.list(signal)).some(item => item.externalId === externalId)) return false;
+      if (!sdk.Sandbox.getInfo) return true;
+      try { await raceAbort(sdk.Sandbox.getInfo(externalId, { apiKey }), signal); return false; }
+      catch (error) { if (signal.aborted) throw signal.reason; if (/NotFound/.test((error as Error)?.name ?? '')) return true; throw error; }
+    },
     async list(signal): Promise<ListedSandbox[]> {
       const found: ListedSandbox[] = [], pages = sdk.Sandbox.list({ apiKey, query: { metadata: { oron: tag } } });
       for (let page = 0; pages.hasNext && page < 10; page++) for (const item of await raceAbort(pages.nextItems(), signal)) {

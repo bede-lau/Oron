@@ -1,19 +1,28 @@
 // Files this adapter writes into a sandbox: the browser request gate (a declarativeNetRequest extension) and the
 // page inspector (a DevTools-protocol client bound to loopback inside the VM). No key or owner data is in either.
 
-export const gateManifest = () => JSON.stringify({
+/** `handoff` adds the two rule sets a private owner window uses. They are disabled until the adapter switches to them. */
+export const gateManifest = (handoff = false) => JSON.stringify({
   manifest_version: 3, name: 'Oron request gate', version: '1.0',
   // The feedback permission lets the adapter ask which rule a hypothetical request would match, without sending one.
   permissions: ['declarativeNetRequest', 'declarativeNetRequestFeedback'], host_permissions: ['<all_urls>'],
   background: { service_worker: 'gate.js' },
-  declarative_net_request: { rule_resources: [{ id: 'gate', enabled: true, path: 'rules.json' }] },
+  declarative_net_request: { rule_resources: [{ id: 'gate', enabled: true, path: 'rules.json' }, ...(handoff ? [{ id: 'sign_in', enabled: false, path: 'sign_in.json' }, { id: 'checkout', enabled: false, path: 'checkout.json' }] : [])] },
 });
 /** Answers the readiness probe from the loaded extension itself. No request is made. */
 export const GATE_WORKER = `self.oronGate = async (origin) => {
   const sets = await chrome.declarativeNetRequest.getEnabledRulesets();
   const ask = async (url, method, type) => { const r = await chrome.declarativeNetRequest.testMatchOutcome({ url, method, type }); return r.matchedRules.map(rule => rule.ruleId); };
   return { sets, read: await ask(origin + '/', 'get', 'main_frame'), write: await ask(origin + '/x', 'post', 'xmlhttprequest'), form: await ask(origin + '/x', 'post', 'main_frame'), offsite: await ask('https://gate-probe.invalid/', 'get', 'main_frame'), offsiteData: await ask('https://gate-probe.invalid/x', 'get', 'xmlhttprequest'), asset: await ask('https://gate-probe.invalid/x.png', 'get', 'image') };
-};`;
+};
+// Exactly one rule set is ever in force. A regular extension call keeps the worker available for the next switch.
+self.oronGateMode = async (mode) => {
+  const all = ['gate', 'sign_in', 'checkout'];
+  if (!all.includes(mode)) throw new Error('mode');
+  await chrome.declarativeNetRequest.updateEnabledRulesets({ disableRulesetIds: all.filter(id => id !== mode), enableRulesetIds: [mode] });
+  return { sets: await chrome.declarativeNetRequest.getEnabledRulesets() };
+};
+setInterval(() => { chrome.runtime.getPlatformInfo(() => undefined); }, 20000);`;
 
 const ALL = ['main_frame', 'sub_frame', 'stylesheet', 'script', 'image', 'font', 'object', 'xmlhttprequest', 'ping', 'csp_report', 'media', 'websocket', 'webtransport', 'webbundle', 'other'];
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -35,7 +44,18 @@ export function gateRules(origin: string, assetHosts: string[] = []): string {
   ]);
 }
 
-/** Usage: cdp.py location | hit X Y W H | gatecheck ORIGIN | navigate FILE. Prints one JSON line. Standard library only. */
+/** Rules while the owner has a private window: the store, its asset hosts and the listed extra hosts (sign-in or payment
+ *  providers) over https, any method. Everything else stays blocked. Never in force while Oron reads or acts. */
+export function windowRules(origin: string, assetHosts: string[], extraHosts: string[]): string {
+  const exact = new URL(origin);
+  if (exact.origin !== origin || exact.protocol !== 'https:') throw new Error('The gate needs an exact https origin.');
+  return JSON.stringify([
+    { id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: '*', resourceTypes: ALL } },
+    { id: 2, priority: 2, action: { type: 'allow' }, condition: { urlFilter: '|https://', requestDomains: [exact.hostname, ...checkAssetHosts(assetHosts), ...checkAssetHosts(extraHosts)], resourceTypes: ALL } },
+  ]);
+}
+
+/** Usage: cdp.py location | hit X Y W H | gatecheck ORIGIN | gatemode NAME | project | navigate FILE. Prints one JSON line. Standard library only. */
 export const CDP_SCRIPT = String.raw`import base64, json, os, socket, struct, sys, time, urllib.request
 
 def targets(kind='page'):
@@ -119,6 +139,47 @@ HIT = '''(() => {
   if (a.hasAttribute('download') || a.hasAttribute('ping') || (a.target && a.target !== '_self') || a.querySelector('button,input,select,textarea') || !/^https?:$/.test(a.protocol)) return {kind: 'control'};
   return {kind: 'link', href: a.href};
 })()'''
+PROJECT = '''(() => {
+  // Short text fields from a product page only. No cookie, storage, form value or page-wide text leaves this function.
+  const t = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const money = /(?:£|\\$|€)\\s?\\d{1,6}(?:[.,]\\d{2})?/;
+  const whole = /^(?:£|\\$|€)\\s?\\d{1,6}(?:[.,]\\d{2})?$/;
+  const visible = e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 0 && r.height > 0 && c.visibility !== 'hidden' && c.display !== 'none'; };
+  const struck = e => { for (let n = e; n && n !== document.body; n = n.parentElement) { if (/line-through/.test(getComputedStyle(n).textDecorationLine) || /^(DEL|S|STRIKE)$/.test(n.tagName)) return true; } return false; };
+  let ld = null;
+  const walk = v => { if (!v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(walk); return; } const k = v['@type']; if (!ld && (k === 'Product' || (Array.isArray(k) && k.includes('Product')))) ld = v; if (v['@graph']) walk(v['@graph']); };
+  for (const n of document.querySelectorAll('script[type="application/ld+json"]')) { try { walk(JSON.parse(n.textContent)); } catch (e) {} }
+  const h1 = document.querySelector('h1');
+  const og = document.querySelector('meta[property="og:title"]');
+  const title = t(h1 && h1.innerText) || t(ld && ld.name) || t(og && og.content);
+  const priced = [...document.querySelectorAll('[itemprop=price],[data-testid*=price i],[aria-label*=price i],[class*=price i]')].filter(visible).map(e => ({ e, text: t(e.innerText).replace(/\\s+/g, '') })).filter(x => whole.test(x.text));
+  const offer = ld && (Array.isArray(ld.offers) ? ld.offers[0] : ld.offers);
+  const symbol = { GBP: '£', USD: '$', EUR: '€' };
+  const live = priced.find(x => !struck(x.e)), was = priced.find(x => struck(x.e));
+  const priceText = live ? live.text : (offer && offer.price && symbol[offer.priceCurrency] ? symbol[offer.priceCurrency] + Number(offer.price).toFixed(2) : '');
+  const variant = [];
+  for (const e of document.querySelectorAll('[aria-checked=true],[aria-selected=true][role=option],[aria-selected=true][role=radio]')) { if (variant.length < 6 && visible(e)) { const group = e.closest('[role=radiogroup],[role=listbox],fieldset'); const name = t(group && (group.getAttribute('aria-label') || (group.querySelector('legend') || {}).innerText)) || 'Option'; const value = t(e.getAttribute('aria-label') || e.innerText); if (value) variant.push({ name: name.slice(0, 40), value: value.slice(0, 80) }); } }
+  for (const e of document.querySelectorAll('select')) { if (variant.length < 6 && visible(e) && e.selectedOptions[0] && e.selectedIndex > 0) variant.push({ name: t(e.getAttribute('aria-label') || e.name || 'Option').slice(0, 40), value: t(e.selectedOptions[0].text).slice(0, 80) }); }
+  const body = t((document.querySelector('main') || document.body).innerText).slice(0, 20000);
+  const pick = (re, group) => { const m = body.match(re); return m ? t(m[group || 0]) : ''; };
+  return {
+    url: location.origin + location.pathname, title: title.slice(0, 300), variant, priceText, listPriceText: was ? was.text : '',
+    stockText: pick(/\\b(?:in stock|out of stock|sold out|only \\d+ left|\\d+ left in stock)\\b/i),
+    deliveryText: pick(/\\b(?:free (?:delivery|shipping)|(?:standard )?(?:delivery|shipping):? ?(?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i),
+    basketTotalText: pick(/\\b(?:basket|cart|order) total:? ?((?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i, 1).replace(/\\s+/g, ''),
+    minimumText: pick(/\\bminimum (?:order|spend|purchase)[^£$€]{0,30}((?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i, 1).replace(/\\s+/g, ''),
+  };
+})()'''
+def gate_worker(seconds=30):
+    deadline = time.time() + seconds
+    while True:
+        try:
+            workers = [t for t in targets('service_worker') if t.get('url', '').startswith('chrome-extension://') and t.get('url', '').endswith('/gate.js')]
+            if len(workers) == 1: return workers[0]
+        except Exception:
+            pass
+        if time.time() > deadline: raise RuntimeError('timeout')
+        time.sleep(1)
 def main():
     mode = sys.argv[1]
     if mode == 'location':
@@ -140,6 +201,13 @@ def main():
                 pass
             if time.time() > deadline: raise RuntimeError('timeout')
             time.sleep(1)
+    elif mode == 'gatemode':
+        # Switches which single rule set is in force. The name is one of three fixed words.
+        name = sys.argv[2]
+        if name not in ('gate', 'sign_in', 'checkout'): raise RuntimeError('mode')
+        print(json.dumps(evaluate('self.oronGateMode(%s)' % json.dumps(name), True, gate_worker())))
+    elif mode == 'project':
+        print(json.dumps(evaluate(PROJECT)))
     elif mode == 'navigate':
         with open(sys.argv[2]) as f: url = f.read().strip()
         if not url.startswith('https://'): raise RuntimeError('url')
