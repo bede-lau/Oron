@@ -10,6 +10,8 @@ import type { GroupView, MeetingFormat } from "@/lib/oron/group-coordination";
 const api = "/api/group-coordination";
 const calendarApi = "/api/student-workspace/google-calendar";
 const eventApi = "/api/student-workspace/google-event";
+const calendarReviewPage = "/#student-google-calendar";
+const existingCalendarReview = "You already have an event review in progress. Continue it in your private Google Calendar workspace before starting another.";
 const inputClass = "min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm";
 type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availability" }
   | { operation: "set-meeting-format"; format: MeetingFormat | null }
@@ -236,7 +238,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
         throw new Error("Connect and confirm your own Google Calendar in your student workspace first.");
       }
       if (["review", "oauth", "exchange", "ready", "checking"].includes(current.phase ?? "")) {
-        setMessage("You already have an event review in progress. Continue it in your private Google Calendar workspace before starting another.");
+        setMessage(existingCalendarReview);
         return;
       }
       const response = await fetch(eventApi, {
@@ -260,7 +262,8 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
         }
         throw new Error(result?.error || "Could not prepare your personal calendar review.");
       }
-      window.location.assign("/#student-google-calendar");
+      // Load the signed workspace afresh after the server stores the new review.
+      window.location.assign(new URL(calendarReviewPage, window.location.href));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not open your personal calendar review.");
     } finally {
@@ -371,7 +374,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
             {view.plan.agreed && <div className="basis-full space-y-1">
               <Button type="button" disabled={busy || calendarBusy} onClick={() => void reviewInMyCalendar()}>{calendarBusy ? "Preparing private review…" : "Review a private copy in Google Calendar"}</Button>
               <p className="text-sm">This opens your own private event review. It adds no guests or alerts, and nothing is authorized or created until you confirm in your calendar workspace. You can still download the calendar file above.</p>
-              {message && <p><Link className="underline" href="/#student-google-calendar">Open my Google Calendar workspace</Link></p>}
+              {message === existingCalendarReview && <p><Link className="underline" href={calendarReviewPage}>Open my Google Calendar workspace</Link></p>}
             </div>}
           </div>
         </div> : view.overlap.length ? <form className="space-y-2" onSubmit={event => void proposePlan(event)}>

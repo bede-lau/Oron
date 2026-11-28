@@ -58,10 +58,12 @@ test('an unanimously agreed group plan opens an exact private review and preserv
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
  const context=await browser.newContext(),page=await context.newPage();await context.addCookies([{name:'fixture',value:'student-a',url:origin,sameSite:'Lax',httpOnly:true}]);
  await page.goto(origin+'/group/'+group.id);const button=page.getByRole('button',{name:'Review a private copy in Google Calendar'});await button.waitFor();
+ assert.equal(await page.getByRole('link',{name:'Open my Google Calendar workspace'}).count(),0);
  await button.click();await page.getByRole('status').filter({hasText:'already have an event review in progress'}).waitFor();
  assert.equal(calls.filter(x=>x.operation==='review-group-plan').length,0,'the manual review is never overwritten');
  await page.getByRole('link',{name:'Open my Google Calendar workspace'}).click();
  const event=page.getByRole('region',{name:'Create a Google Calendar event'});await event.getByText(manual.title,{exact:true}).waitFor();
+ assert.equal(await event.getByRole('button',{name:'Edit details'}).count(),1);
  await event.getByRole('button',{name:'Cancel event review'}).click();await event.getByRole('button',{name:'New calendar event'}).waitFor();
  await page.goto(origin+'/group/'+group.id);await page.getByRole('button',{name:'Review a private copy in Google Calendar'}).click();
  await page.waitForURL('**/#student-google-calendar');
@@ -69,6 +71,8 @@ test('an unanimously agreed group plan opens an exact private review and preserv
  await review.getByText('Physics problem session',{exact:true}).waitFor();
  await review.getByText(day+' '+ '16:15:00 to '+day+' 17:15:00 · UTC',{exact:true}).waitFor();
  await review.getByText(/Private visibility · No guests or alerts/).waitFor();
+ await review.getByText('Private copy of an agreed group plan',{exact:true}).waitFor();
+ assert.equal(await review.getByRole('button',{name:'Edit details'}).count(),0,'only the group board can change plan details');
  assert.equal(await review.getByRole('button',{name:'Authorize this event with Google'}).count(),1,'authorization remains a separate explicit action');
  assert.equal(f.inserts.length,0,'reviewing a group plan does not create an event');
  assert.equal(calls.filter(x=>x.operation==='review-group-plan').length,1);

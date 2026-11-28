@@ -8,7 +8,7 @@ async function fixture(t:{after:(fn:()=>void)=>void}){
  const g=googleFixture();t.after(g.close);g.enableWrites();
  const read=await g.connect(a,sub);
  async function op(actor:string,body:object){
-  const r=await g.request(actor,eventApi,'POST',body);return {status:r.status,data:await r.json() as {version:string;phase:string;eventId?:string;url:string;fields:typeof fields}};
+  const r=await g.request(actor,eventApi,'POST',body);return {status:r.status,data:await r.json() as {version:string;phase:string;eventId?:string;url:string;fields:typeof fields;source?:'group-plan'}};
  }
  const state=async(actor=a)=>await (await g.request(actor,eventApi)).json() as {version:string;phase:string;fields:typeof fields};
  const review=async(v:string|null=null,input:object=fields)=>op(a,{operation:'review',version:v,readVersion:read.version,fields:input});
@@ -111,7 +111,7 @@ test('group plan review derives exact fields, fences changes, and reconciles an 
  const body={operation:'review-group-plan',groupId:id,groupRevision:group.revision,planId,readVersion:f.read.version,version:null};
  assert.equal((await f.op(a,{...body,fields})).status,400);
  assert.equal((await f.op(b,body)).status,409);
- let p=await f.op(a,body);assert.equal(p.status,200);assert.equal((p.data as any).source,'group-plan');
+ let p=await f.op(a,body);assert.equal(p.status,200);assert.equal(p.data.source,'group-plan');
  assert.equal(p.data.fields.title,'Group study');assert.equal(p.data.fields.zone,'UTC');assert.equal(p.data.fields.location,'');
  assert.equal((await f.op(a,{operation:'authorize',version:p.data.version})).status,200);
  group.revision=crypto.randomUUID();group.plan.acceptedBy=[a];
