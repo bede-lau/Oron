@@ -32,6 +32,10 @@ const articleId=(id:string)=>'student-watch-'+id;
 const post=<T,>(input:object)=>request<T>(path,{method:'POST',body:JSON.stringify(input)});
 type ManualRequest={id:string;version:string;requestId:string};
 type ManualResult={kind:'checked'|'unavailable'|'checking'|'interrupted'|'cooldown';watch:StudentWatchView;retryAt:number|null};
+type TopicSourceResult={title:string;url:string;watchable:boolean};
+type TopicSourceResponse={results:TopicSourceResult[];checkedAt:string;partial:boolean};
+const sourceSearchPath='/api/student-workspace/watch-sources';
+function publicSearchUrl(value:string){try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url.href:null;}catch{return null;}}
 function ManualSourceCheck({row,disabled,onUpdate}:{row:StudentWatchView;disabled:boolean;onUpdate:(before:string,row:StudentWatchView)=>void}){
  const [waiting,setWaiting]=useState<ManualRequest|null>(null),[running,setRunning]=useState(false),[feedback,setFeedback]=useState('');
  const active=useRef(false);
@@ -117,6 +121,9 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
  const [source,setSource]=useState<Source>('page');
  const [phrase,setPhrase]=useState('');
  const [linkedChannel,setLinkedChannel]=useState(false);
+ const [topic,setTopic]=useState(''),[sourceResults,setSourceResults]=useState<TopicSourceResponse|null>(null);
+ const [sourceSearchBusy,setSourceSearchBusy]=useState(false),[sourceSearchError,setSourceSearchError]=useState(''),[sourceSearchNotice,setSourceSearchNotice]=useState('');
+ const sourceSearchSequence=useRef(0),sourceSearchController=useRef<AbortController|null>(null),publicPageUrlInput=useRef<HTMLInputElement|null>(null);
  const canNotify=telegram&&(!verifiesChannel(source)||linkedChannel);
  useEffect(()=>{
   if(!verifiesChannel(source)||(source==='sec-filings'&&!secFilings)||!telegram)return;
@@ -140,6 +147,37 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
   setBusy(true);setError('');setNotice(null);try{await fn();}catch(e){setError(e instanceof Error?e.message:'Could not update your watch.');}finally{setBusy(false);}
  }
  const refresh=async()=>setRows((await request<{watches:StudentWatchView[]}>(path)).watches);
+ const editTopic=(value:string)=>{
+  sourceSearchSequence.current++;sourceSearchController.current?.abort();sourceSearchController.current=null;
+  setTopic(value);setSourceResults(null);setSourceSearchError('');setSourceSearchNotice('');setSourceSearchBusy(false);
+ };
+ const searchPublicSources=async()=>{
+  const query=topic.trim();if(!query)return;
+  sourceSearchController.current?.abort();const controller=new AbortController();sourceSearchController.current=controller;
+  const sequence=++sourceSearchSequence.current;let timedOut=false;
+  const timeout=window.setTimeout(()=>{timedOut=true;controller.abort();},30_000);
+  setSourceSearchBusy(true);setSourceResults(null);setSourceSearchError('');setSourceSearchNotice('');
+  try{
+   const response=await fetch(sourceSearchPath,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query,consent:'search-public'}),signal:controller.signal});
+   const value=await response.json().catch(()=>null) as TopicSourceResponse|null;
+   if(!response.ok)throw new Error((value as unknown as {error?:string}|null)?.error||'Public source search is unavailable. Try again.');
+   if(!value||!Array.isArray(value.results)||!value.results.every(item=>item&&typeof item.title==='string'&&typeof item.url==='string'&&typeof item.watchable==='boolean')||typeof value.checkedAt!=='string'||typeof value.partial!=='boolean')throw new Error('Public source search returned incomplete results. Try again.');
+   if(sequence===sourceSearchSequence.current&&!controller.signal.aborted)setSourceResults(value);
+  }catch(reason){
+   if(sequence===sourceSearchSequence.current&&(timedOut||!controller.signal.aborted))setSourceSearchError(timedOut?'Public source search timed out. Try again.':reason instanceof Error?reason.message:'Public source search is unavailable. Try again.');
+  }finally{
+   window.clearTimeout(timeout);
+   if(sequence===sourceSearchSequence.current){setSourceSearchBusy(false);sourceSearchController.current=null;}
+  }
+ };
+ const handleUsePublicSearchResult=(result:TopicSourceResult)=>{
+  if(review){setSourceSearchNotice('Finish or close your current watch review before selecting another page.');return;}
+  if(!result.watchable||!publicSearchUrl(result.url))return;
+  if(source==='tfl-line')setHours(1);
+  setSource('page');setUrl(result.url);setPhrase('');setNotify(false);setSourceSearchNotice('Page URL filled. Review the watch details before confirming.');
+  window.requestAnimationFrame(()=>publicPageUrlInput.current?.focus());
+ };
+ useEffect(()=>()=>{sourceSearchSequence.current++;sourceSearchController.current?.abort();},[]);
  const change=(row:StudentWatchView,operation:string,hours?:number)=>act(async()=>{
   const origin=document.activeElement;
   const updated=await post<StudentWatchView>({operation,id:row.id,version:row.version,hours});
@@ -151,6 +189,29 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-watches-title">
   <h2 id="student-watches-title" className="text-lg font-semibold">Public page watches</h2>
   <p>Choose a source and how often Oron should check it.</p>
+  <section aria-label="Find public sources" className="grid gap-2 rounded-md border p-3">
+   <h3 className="font-medium">Find public sources</h3>
+   <p>Your topic goes to the public search provider. Check dates, location and entry details on the linked page before you add a watch.</p>
+   <form className="grid gap-2" onSubmit={event=>{event.preventDefault();void searchPublicSources();}}>
+    <label>Topic to search <input type="search" autoComplete="off" maxLength={200} value={topic} onChange={event=>editTopic(event.target.value)}/></label>
+    <Button type="submit" disabled={sourceSearchBusy||!topic.trim()}>{sourceSearchBusy?'Searching public sources…':'Search public sources'}</Button>
+   </form>
+    {sourceSearchBusy&&<p role="status">Searching public sources…</p>}
+   {sourceSearchError&&<p role="alert">{sourceSearchError}</p>}
+   {sourceSearchNotice&&<p role="status">{sourceSearchNotice}</p>}
+    {review&&<p>Finish or close the current watch review before selecting a search result.</p>}
+   {sourceResults&&<section aria-label="Public source search results" aria-live="polite">
+    <p>Checked <time dateTime={sourceResults.checkedAt}>{Number.isFinite(Date.parse(sourceResults.checkedAt))?new Date(sourceResults.checkedAt).toLocaleString():sourceResults.checkedAt}</time>. Search results are leads; check event details on the source page.</p>
+    {sourceResults.partial&&<p>Search was partial. Some matching sources may be missing.</p>}
+    {sourceResults.results.length===0?<p>No public sources were found for this topic. Try a broader topic.</p>:<ul className="space-y-2">{sourceResults.results.map((result,index)=>{
+     const href=publicSearchUrl(result.url);
+     return <li key={result.url+'-'+index} className="flex flex-wrap items-center gap-2">
+      {href?<a href={href} target="_blank" rel="noopener noreferrer" className="underline">{result.title}</a>:<span>{result.title}</span>}
+      {result.watchable&&href?<Button type="button" variant="outline" disabled={busy||!!review} onClick={()=>handleUsePublicSearchResult(result)}>Use this page</Button>:<span className="text-sm">Open-only result</span>}
+     </li>;
+    })}</ul>}
+   </section>}
+  </section>
   {error&&<p role="alert">{error}</p>}
   <p role="status" className="sr-only">{notice?.message}</p>
   {review?<section aria-label={reviewNames[review.source??'page']}>
@@ -179,7 +240,7 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
    </>}
    {source==='tfl-line'&&<label>Tube line<select aria-label="Tube line" required value={url} onChange={e=>setUrl(e.target.value)}><option value="">Choose a line</option>{Object.entries(tubeLines).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
    {source==='youtube-uploads'&&<label>YouTube channel URL or ID<input required value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://www.youtube.com/channel/UC…"/></label>}
-   {source==='page'&&<><label>Public page URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
+   {source==='page'&&<><label>Public page URL<input ref={publicPageUrlInput} required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
     <p>Use a public HTTPS link without a query string at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com.</p></>}
    <label>Check frequency<select aria-label="Check frequency" value={hours} onChange={e=>setHours(Number(e.target.value))}>{(source==='tfl-line'?[5/60,0.25,1]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
    <label>Watch through (optional)<input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)}/></label>

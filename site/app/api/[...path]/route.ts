@@ -295,6 +295,16 @@ async function handle(request:Request){
    if(config!==runtime().STUDENT_APPOINTMENT_SANDBOX||legacy!==runtime().APPOINTMENT_SANDBOX)throw new HttpError(409,'Test appointment settings changed. Refresh your appointments.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/watch-sources'){
+   const user=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use public source search.');
+   const data=await (await import('@/lib/oron/student-watch-sources')).findStudentWatchSources(access.grant,await jsonBody(request),request.signal);
+   if(!studentWatchEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student public watches unavailable.');
+   return json(data);
+  }
   if(path.join('/')==='student-workspace/watches'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
