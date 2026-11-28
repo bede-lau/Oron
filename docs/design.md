@@ -1,6 +1,16 @@
 # Design: lifecycles, limits and verification
 
-Updated 27 November 2026. Stable contracts are in [architecture.md](architecture.md); reasons in [decisions.md](decisions.md). Status words: **intended**, **implemented**, **verified**.
+Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
+
+## On-demand Tube status lifecycle
+
+Unselected → exact line selected → deliberately requested → current status or unavailable. Changing the line retires an older browser result. The workspace checks the signed grant and enrollment around the bounded provider read and rejects access lost during the request.
+
+| Component | Stable behavior | Extension and verification |
+| --- | --- | --- |
+| Student card and page | The student deliberately checks one selected line. Pending, current, expired and unavailable are distinct. | Two signed Chromium sessions verified no request on mount or selection, timestamp and link, replacement of a late result, expiry and lost access. |
+| Signed API | Current enrollment, exact line ID and same-origin POST protect the read. | Signed route fixtures verified all eleven lines, invalid IDs, revocation, quota and provider faults. Compiled Workerd recorded zero watches or alerts from on-demand reads. |
+| TfL provider | Exact official URL and response identity, at most five-minute-old evidence, shared 30-second lease and per-scope and global rate checks. | The fixed status and timetable readers reject redirects. Compiled Workerd tested real TfL status, a signed scheduled-watch baseline and the two live timetable sources. |
 
 ## Cloud computer executor
 

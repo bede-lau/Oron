@@ -1,8 +1,14 @@
 # Architecture: stable contracts
 
-Updated 27 November 2026. This file holds contracts that change rarely. Lifecycles, limits and the verification matrix are in [design.md](design.md). Reasons are in [decisions.md](decisions.md). Durable working rules are in [AGENTS.md](../AGENTS.md).
+Updated 28 November 2026. This file holds contracts that change rarely. Lifecycles, limits and the verification matrix are in [design.md](design.md). Reasons are in [decisions.md](decisions.md). Durable working rules are in [AGENTS.md](../AGENTS.md).
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
+
+## Student Tube line status
+
+The signed student workspace adds a separate, default-off line status action behind `STUDENT_TUBE_STATUS_PARTICIPANTS`. The page and API compose the new card and route. The feature accepts an exact ID from the existing eleven-line registry and calls the established TfL validation and quota policy. No scheduler, timetable or model integration is required. The provider receives a public line ID. Oron retains content-free shared lease and quota metadata. The status result is transient in the requesting browser.
+
+The shared transport boundary accepts the fixed TfL URL, checks freshness, source shape and exact line, and rejects unsafe or unusable responses. The scheduled-watch caller retains ownership of baseline and alert state. The new interactive caller has no notification permission.
 
 ## Cloud computer executor
 
