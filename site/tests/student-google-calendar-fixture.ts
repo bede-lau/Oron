@@ -28,8 +28,9 @@ export function googleFixture(origin='http://localhost'){
  let peopleResponse:((url:URL,sub:string)=>Response|Promise<Response>)|undefined;
  const mailCalls:string[]=[];let onInbox:(()=>Promise<void>)|undefined;
  function enableMail(){Object.assign(config,{STUDENT_GMAIL_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GMAIL_PROJECT_NUMBER:'661144',STUDENT_GMAIL_CLIENT_ID:mailClient,STUDENT_GMAIL_CLIENT_SECRET:'fixture-mail-secret'});}
- const contentCalls:string[]=[];
+ const contentCalls:string[]=[],searchCalls:string[]=[];
  let onContentRead:((url:URL,sub:string)=>Response|void|Promise<Response|void>)|undefined;
+ let onInboxSearch:((url:URL,sub:string)=>Response|void|Promise<Response|void>)|undefined;
  function enableContent(){Object.assign(config,{STUDENT_GMAIL_CONTENT_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GMAIL_CONTENT_PROJECT_NUMBER:'662244',STUDENT_GMAIL_CONTENT_CLIENT_ID:contentClient,STUDENT_GMAIL_CONTENT_CLIENT_SECRET:'fixture-content-secret'});}
  let onEvents:(()=>Promise<void>)|undefined,onRefresh:(()=>Promise<void>)|undefined;
  globalThis.fetch=async (input,init)=>{
@@ -67,6 +68,15 @@ export function googleFixture(origin='http://localhost'){
    if(!(who?.mail||who?.content)||init?.method&&init.method!=='GET')throw new Error('Unexpected Inbox credential or method');
    const base='/gmail/v1/users/me/messages',q=url.searchParams;
    if(who.content){
+    if(url.pathname===base){
+     if(!q.get('q')||q.get('labelIds')!=='INBOX'||q.get('includeSpamTrash')!=='false'||Number(q.get('maxResults'))<1||Number(q.get('maxResults'))>25)throw new Error('Unexpected Inbox search request');
+     searchCalls.push(url.href);
+     const override=await onInboxSearch?.(url,who.sub);if(override)return override;
+     const page=q.get('pageToken');
+     if(page==='second-search-page')return Response.json({messages:[{id:'m21'},{id:'m20'}]});
+     if(page!==null)throw new Error('Unexpected search cursor reached Gmail');
+     return Response.json({messages:[{id:'m20'},{id:'m10'}],nextPageToken:'second-search-page'});
+    }
     if(!/^\/gmail\/v1\/users\/me\/messages\/m[0-9]+$/.test(url.pathname)||q.get('format')!=='full')throw new Error('Unexpected selected-body request');
     contentCalls.push(url.href);
     const overridden=await onContentRead?.(url,who.sub);if(overridden)return overridden;
@@ -134,5 +144,5 @@ export function googleFixture(origin='http://localhost'){
   const result=await op(actor,{operation:'confirm',version:review.version});if(result.status!==200)throw new Error('Confirm failed');
   return status(actor);
  }
- return {...f,config,op,status,begin,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},enableMail,mailCalls,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},enableContent,contentCalls,atContentRead:(fn:typeof onContentRead)=>{onContentRead=fn;},connect,calls,enableWrites,providerEvents,inserts,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},redirectInsert:(v:boolean)=>{redirectInsert=v;},redirectRead:(v:boolean)=>{redirectRead=v;},loseInsert:(v:boolean)=>{failInsert=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
+ return {...f,config,op,status,begin,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},enableMail,mailCalls,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},enableContent,contentCalls,atContentRead:(fn:typeof onContentRead)=>{onContentRead=fn;},searchCalls,atInboxSearch:(fn:typeof onInboxSearch)=>{onInboxSearch=fn;},connect,calls,enableWrites,providerEvents,inserts,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},redirectInsert:(v:boolean)=>{redirectInsert=v;},redirectRead:(v:boolean)=>{redirectRead=v;},loseInsert:(v:boolean)=>{failInsert=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
 }

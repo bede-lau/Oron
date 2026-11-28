@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Provider-side Inbox search
+
+The signed search route accepts a typed query and optional sealed page cursor. It uses the current Gmail content grant to list Inbox IDs and the independently scoped metadata grant to verify displayed headers. The browser owns selection and navigation. The existing exact-subject action still matches the recent header page, and the selected-message reader and drafts keep their own explicit actions.
+
 ## Selected Inbox message summary
 
 The reader can issue a short-lived proof of the displayed message when a summary model is configured. The summary handler owns explicit model consent, revalidation and bounded generation. It calls the existing exact selected-message reader before and after sending text, and uses the existing OpenAI transport. The browser keeps the summary with that message until the selection or connection changes.

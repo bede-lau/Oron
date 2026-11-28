@@ -55,6 +55,18 @@ export async function parseGmailHeader(mail:Record<string,unknown>,id:string,exa
  return {header:{subject:safeText(subject).slice(0,500)||'(No subject)',from:safeText(sender).slice(0,320)||'(Sender unavailable)',received:when.toISOString()},digest:await hash(JSON.stringify([id,subject,sender,mail.internalDate]))};
 }
 
+// Projects a provider search candidate through the same metadata verifier and pick contexts.
+export async function projectGmailSearchHeader(grant:StudentGrant,version:unknown,access:string,id:string){
+ const result=await message(access,id,null);
+ if(!result.header)return {skipped:true as const};
+ const pick=JSON.stringify({id,version,generation:grant.generation,digest:result.digest,expires:Date.now()+600000});
+ const selection=studentStudyEnabled(grant.actor)?await seal(pick,context(grant)):undefined;
+ const draftSelection=await seal(pick,context(grant,'draft'));
+ const contentSelection=studentGmailContentEnabled(grant.actor)?await seal(pick,context(grant,'content')):undefined;
+ const resultKey=await hash(JSON.stringify([grant.scope,grant.generation,id]));
+ return {header:{...result.header,resultKey,...(selection?{selection}:{}),draftSelection,...(contentSelection?{contentSelection}:{})}};
+}
+
 export async function studentInbox(grant:StudentGrant,version:unknown,mode:unknown,subject:unknown){
  if(mode!=='recent'&&mode!=='subject'||mode==='subject'&&(typeof subject!=='string'||!subject.trim()||subject.length>500)||mode==='recent'&&subject!==undefined)
   throw new HttpError(400,'Choose Inbox headers or enter an exact subject of up to 500 characters.');

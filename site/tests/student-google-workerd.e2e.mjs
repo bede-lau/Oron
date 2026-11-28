@@ -150,12 +150,29 @@ async function setup(t,{study=false,assist=false,content=false,summary=false}={}
      assert.equal(url.searchParams.get('labelIds'),'INBOX');
      return blocked.has('gmail')?redirect({messages:[]}):Response.json({messages:[{id:'fixture-header'}]});
     }
+    if(['/older-result','/second-result','/archived-result'].some(path=>url.pathname===inbox+path)){
+     assert.equal(url.searchParams.get('format'),'metadata');
+     const id=url.pathname.split('/').at(-1);
+     return Response.json({id,labelIds:id==='archived-result'?[]:['INBOX'],internalDate:received,payload:{headers:[{name:'Subject',value:(id==='older-result'?'Older seminar ':id==='second-result'?'Second seminar ':'Archived seminar ')+identity.actor},{name:'From',value:'example@example.invalid'}]}});
+    }
     assert.equal(url.pathname,inbox+'/fixture-header');
     assert.equal(url.searchParams.get('format'),'metadata');
     return Response.json({id:'fixture-header',labelIds:archivedInbox.has(identity.actor)?[]:['INBOX'],internalDate:received,
      payload:{headers:[{name:'Subject',value:(changedInbox.has(identity.actor)?'Updated header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],body:{data:'fixture mail body excluded'}}});
    }
    if(url.origin==='https://gmail.googleapis.com'&&identity?.lane===lanes.gmailContent&&request.method==='GET'){
+    if(url.pathname===inbox){
+     calls.push('inbox-search');
+     assert.equal(url.searchParams.get('q'),'Older fixture query in:anywhere');
+     assert.equal(url.searchParams.get('labelIds'),'INBOX');
+     assert.equal(url.searchParams.get('includeSpamTrash'),'false');
+     assert.ok(Number(url.searchParams.get('maxResults'))>0&&Number(url.searchParams.get('maxResults'))<=25);
+     if(blocked.has('inbox-search'))return redirect({messages:[]});
+     const page=url.searchParams.get('pageToken');
+     if(page==='fixture+search/next=')return Response.json({messages:[{id:'second-result'},{id:'older-result'}]});
+     assert.equal(page,null);
+     return Response.json({messages:[{id:'archived-result'},{id:'older-result'}],nextPageToken:'fixture+search/next='});
+    }
     assert.equal(url.pathname,inbox+'/fixture-header');
     assert.equal(url.searchParams.get('format'),'full');
     calls.push('gmail-content');
@@ -231,6 +248,52 @@ async function setup(t,{study=false,assist=false,content=false,summary=false}={}
  }
  return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead,modelRequests};
 }
+
+test('compiled provider Inbox search finds older headers and binds the next page to both grants',{timeout:45_000},async t=>{
+ const f=await setup(t,{content:true}),metadata=lanes.gmail.path,path=lanes.gmailContent.path;
+ const metadataVersion=await f.connect(a,lanes.gmail),otherMeta=await f.connect(b,lanes.gmail);
+ const version=await f.connect(a,lanes.gmailContent),otherVersion=await f.connect(b,lanes.gmailContent);
+ const recent=await f.request(a,metadata,{operation:'read',version:metadataVersion,mode:'recent'});
+ assert.deepEqual(recent.headers.map(h=>h.subject),['Header '+a]);
+ const searches=()=>f.calls.filter(call=>call==='inbox-search').length;
+ assert.equal(searches(),0);
+ const input={operation:'searchInbox',version,metadataVersion,query:'Older fixture query in:anywhere',consent:'search'};
+ await f.request(a,path,{...input,consent:'read'},400);
+ const first=await f.request(a,path,input);
+ assert.deepEqual(first.headers.map(h=>h.subject),['Older seminar '+a]);
+ assert.ok(first.headers[0].resultKey);
+ assert.ok(first.headers[0].draftSelection);
+ assert.ok(first.headers[0].contentSelection);
+ assert.equal(first.skipped,1);
+ assert.ok(Number.isFinite(first.checkedAt));
+ assert.equal(typeof first.cursor,'string');
+ assert.equal(first.cursor.includes('fixture+search/next='),false);
+ assert.doesNotMatch(JSON.stringify(first),/Archived seminar|private body|student-b/);
+
+ const next={...input,cursor:first.cursor};
+ await f.request(a,path,{...next,query:'Modified fixture query'},409);
+ await f.request(b,path,{...next,version:otherVersion,metadataVersion:otherMeta},409);
+ await f.request(a,path,{...next,cursor:'fixture+search/next='},409);
+ assert.equal(searches(),1);
+ const second=await f.request(a,path,next);
+ assert.ok(second.headers.some(h=>h.subject==='Second seminar '+a));
+ const repeated=second.headers.find(h=>h.subject==='Older seminar '+a);
+ if(repeated)assert.equal(repeated.resultKey,first.headers[0].resultKey);
+ assert.equal(second.cursor??null,null);
+ assert.equal(searches(),2);
+ f.blocked.add('inbox-search');
+ await f.request(a,path,input,502);
+ f.blocked.delete('inbox-search');
+ await f.request(a,path,{operation:'disconnect',version});
+ await f.request(a,path,next,409);
+ assert.equal(searches(),3);
+ assert.equal(f.calls.includes('gmail-content'),false);
+ assert.deepEqual(f.modelRequests,[]);
+ const records=await f.db.prepare('SELECT data FROM records').all();
+ const keys=await f.db.prepare('SELECT value FROM keys').all();
+ assert.doesNotMatch(JSON.stringify([records.results,keys.results]),/Older fixture query|Older seminar|fixture\+search\/next=/);
+ assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled Gmail summary requires the exact displayed source and separate model consent',{timeout:45_000},async t=>{
  const f=await setup(t,{content:true,summary:true}),metadata=lanes.gmail.path,bodyPath=lanes.gmailContent.path;
