@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Private follow-up for a journal next step
+
+The journal and study permissions gate this handoff. The sealed review pins the source entry revision, current consent and student grant. The workspace write checks those witnesses atomically. The resulting reminder contains the reviewed title and schedule. The workspace-only property excludes it from Telegram projections and delivery.
+
 ## Official venue listing to a private reminder
 
 The student watch and study permissions gate this flow. A deliberate action reads the existing fixed-host venue calendar, and a sealed review pins an exact listing and the chosen London date and time. A confirmed review revalidates the official listing and saves through the existing one-off workspace reminder. A retry can recover a previously saved reminder after the venue source changes.
