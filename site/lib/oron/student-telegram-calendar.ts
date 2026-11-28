@@ -34,7 +34,7 @@ export async function studentTelegramCalendarChat(g:StudentGrant,b:StudentDelive
   try{if(!raw)throw Error();stored=JSON.parse(raw);review=JSON.parse(await unseal(stored.sealed,aad(g)));}catch{return {text:unavailable};}
   if(stored.state!=='review'||review.code!==decision[2].toLowerCase()||updateId<=review.update||!await current(g,b,review,raw!))return {text:unavailable};
   const identity=await studentReadBinding(g,review.readVersion);
-  const claimed=JSON.stringify({...stored,state:'claimed'});
+  const claimed=JSON.stringify({...stored,update:updateId,state:'claimed'});
   const res=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND ?>?'+guard.sql+identity.sql).bind(claimed,Date.now(),storage,raw,review.expires,Date.now(),...guard.bindings,...identity.bindings).run();
   if(!res.meta.changes)return {text:unavailable};
   if(decision[1].toLowerCase()==='cancel')return {text:'Calendar day review cancelled.'};
@@ -43,8 +43,8 @@ export async function studentTelegramCalendarChat(g:StudentGrant,b:StudentDelive
    const result=await studentGoogleDay(g,review.readVersion,review.day,review.zone,review.date);
    if(!await current(g,b,review,claimed))return {text:unavailable};
    const lines=result.events.slice(0,10).map(event=>event.time+' · '+safeTitle(event.title));
-   const note=result.partial?'Google returned a partial list.':result.events.length>10?'Showing the first 10 events.':'';
-   return {text:[(review.day==='today'?'Today':'Tomorrow')+' · '+review.date+' · '+review.zone,...(lines.length?lines:['No Google Calendar events found.']),note].filter(Boolean).join('\n'),beforeSend:()=>current(g,b,review,claimed)};
+   const empty=result.partial?'Google returned a partial list with no events in this page.':'No Google Calendar events found.';
+   return {text:[(review.day==='today'?'Today':'Tomorrow')+' · '+review.date+' · '+review.zone,...(lines.length?lines:[empty]),...(result.partial&&lines.length?['Google returned a partial list.']:[]),...(result.events.length>10?['Showing the first 10 events.']:[])].join('\n'),beforeSend:()=>current(g,b,review,claimed)};
   }catch{return {text:'Google Calendar could not be read. Request the day again.'};}
  }
  const day=request![1].toLowerCase() as Review['day'];let zone=request![2];

@@ -31,6 +31,7 @@ test('direct consent gates one private Google day read and its final send witnes
  assert.match((await say(f.second,3,'confirm calendar day '+code))!.text,/unavailable/);
  assert.match((await say(f.first,3,'confirm calendar day '+code,true))!.text,/directly/);
  const answer=await say(f.first,4,'confirm calendar day '+code);assert.ok(answer);assert.match(answer.text,/Seminar/);assert.match(answer.text,/partial list/);assert.doesNotMatch(answer.text,/Cancelled|private detail/);assert.equal(await answer.beforeSend?.(),true);
+ const delayed=await say(f.first,3,'my Google Calendar today in UTC');assert.match(delayed!.text,/unavailable/);assert.equal(await answer.beforeSend?.(),true);
  assert.match((await say(f.first,5,'confirm calendar day '+code))!.text,/unavailable/);
  assert.equal(f.calls.filter(c=>c.path.endsWith('/events')).length,before+1);
  assert.doesNotMatch(JSON.stringify(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-telegram-calendar-day:*'").all()),/Seminar|100000000000000101/);
@@ -55,4 +56,13 @@ test('untrusted calendar titles are withheld and a day rollover suppresses the a
  const p=await say(1,'my Google Calendar today in UTC');assert.ok(p);const code=/confirm calendar day ([a-f0-9]{8})/.exec(p.text)?.[1];assert.ok(code);
  const answer=await say(2,'confirm calendar day '+code);assert.ok(answer);assert.match(answer.text,/Private event/);assert.doesNotMatch(answer.text,/@alice|password/);
  now+=120_000;assert.equal(await answer.beforeSend?.(),false);
+});
+
+
+test('an empty partial Google page does not claim the day is empty',async t=>{
+ const f=await setup(t),old=globalThis.fetch;let many=false;globalThis.fetch=async(input,init)=>{const response=await old(input,init);if(String(input).includes('/calendar/v3/calendars/primary/events')){if(!many)return Response.json({items:[],nextPageToken:'next'});const value=await response.json() as {items:Record<string,unknown>[]};return Response.json({items:Array.from({length:11},(_,i)=>({...value.items[0],summary:'Event '+i})),nextPageToken:'next'});}return response;};t.after(()=>{globalThis.fetch=old;});
+ const say=(id:number,text:string)=>studentTelegramCalendarChat(f.first.grant,f.first.binding,id,text);
+ const review=await say(1,'my Google Calendar tomorrow in UTC');assert.ok(review);const code=/confirm calendar day ([a-f0-9]{8})/.exec(review.text)?.[1];assert.ok(code);
+ const answer=await say(2,'confirm calendar day '+code);assert.ok(answer);assert.match(answer.text,/partial list with no events in this page/);assert.doesNotMatch(answer.text,/No Google Calendar events found/);
+ many=true;const second=await say(3,'my Google Calendar tomorrow in UTC');assert.ok(second);const next=/confirm calendar day ([a-f0-9]{8})/.exec(second.text)?.[1];assert.ok(next);const capped=await say(4,'confirm calendar day '+next);assert.ok(capped);assert.match(capped.text,/Google returned a partial list/);assert.match(capped.text,/Showing the first 10 events/);assert.doesNotMatch(capped.text,/Event 10/);
 });
