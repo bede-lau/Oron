@@ -12,6 +12,8 @@ import { createResponsesClient } from '../site/lib/oron/computer/responses-loop.
 import { createService } from '../site/lib/oron/computer/service.ts';
 import { e2bProvider, type DesktopSdk } from './e2b-provider.ts';
 import { createStreamRelay } from './stream-relay.ts';
+// The same store profiles the Browser Companion reads with: one source for where a store shows its price.
+import { MERCHANTS } from '../site/browser-companion/shopping.mjs';
 
 const env = process.env, missing = ['COMPUTER_EXECUTOR_SECRET', 'OPENAI_API_KEY', 'OPENAI_COMPUTER_MODEL', 'COMPUTER_ALLOWED_HOSTS', 'E2B_API_KEY'].filter(name => !env[name]);
 if (missing.length) { console.error(`Not starting: missing ${missing.join(', ')}.`); process.exit(1); }
@@ -26,7 +28,7 @@ const handoffOn = env.COMPUTER_HANDOFF === 'on';
 if (handoffOn && (!env.COMPUTER_HANDOFF_URL || !env.COMPUTER_HANDOFF_SIGNIN_HOSTS)) { console.error('Not starting: COMPUTER_HANDOFF=on needs COMPUTER_HANDOFF_URL and COMPUTER_HANDOFF_SIGNIN_HOSTS.'); process.exit(1); }
 const relay = handoffOn ? createStreamRelay({ publicUrl: String(env.COMPUTER_HANDOFF_URL) }) : null;
 // New providers are registered here and nowhere else.
-const registry = createProviderRegistry([e2bProvider({ sdk: await import('@e2b/desktop') as unknown as DesktopSdk, apiKey: String(env.E2B_API_KEY), assetHosts, ...(relay ? { handoff: { relay, signInHosts: hostMap('COMPUTER_HANDOFF_SIGNIN_HOSTS'), checkoutHosts: hostMap('COMPUTER_HANDOFF_CHECKOUT_HOSTS') } } : {}) })]);
+const registry = createProviderRegistry([e2bProvider({ sdk: await import('@e2b/desktop') as unknown as DesktopSdk, apiKey: String(env.E2B_API_KEY), assetHosts, ...(relay ? { handoff: { relay, signInHosts: hostMap('COMPUTER_HANDOFF_SIGNIN_HOSTS'), checkoutHosts: hostMap('COMPUTER_HANDOFF_CHECKOUT_HOSTS'), profiles: Object.fromEntries((MERCHANTS as { hosts: string[]; slots: Record<string, string[]> }[]).flatMap(merchant => merchant.hosts.map(host => [host, { slots: merchant.slots }]))) } } : {}) })]);
 const limits = DEFAULT_LIMITS;
 const orchestrator = createOrchestrator({
   store: memoryJobStore(), registry, provider: 'e2b', policy: { limits, hosts },

@@ -22,9 +22,11 @@ export type Desktop = {
   trafficAccessToken?: string;
 };
 /** Carries the owner's browser to the sandbox's private stream. Implemented by the service; the adapter never serves anything itself. */
-export interface StreamRelay { issue(target: { upstream: string; headers: Record<string, string>; ttlMs: number }): { url: string; revoke(): void } }
+export interface StreamRelay { issue(target: { upstream: string; headers: Record<string, string>; secret: string; ttlMs: number }): { url: string; revoke(): void } }
+/** Where a store keeps the fields of its product page: CSS selectors only. */
+export type PageProfile = { slots: Record<string, string[]> };
 /** Extra hosts reachable only while the owner has a window, per start host. Without an entry for a host, that host gets no hand-off. */
-export type E2bHandoff = { relay: StreamRelay; signInHosts: Record<string, string[]>; checkoutHosts?: Record<string, string[]> };
+export type E2bHandoff = { relay: StreamRelay; signInHosts: Record<string, string[]>; checkoutHosts?: Record<string, string[]>; /** Per start host. A host without one is read from single-offer structured data only. */ profiles?: Record<string, PageProfile> };
 export type DesktopSdk = {
   Sandbox: {
     create(options: Record<string, unknown>): Promise<Desktop>;
@@ -111,6 +113,7 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
         const run = (command: string, extra: { background?: boolean; timeoutMs?: number } = {}) => raceAbort(desktop.commands.run(command, { timeoutMs: 15_000, ...extra, envs: { DISPLAY: desktop.display ?? ':0' } }), signal);
         await raceAbort(desktop.files.write(`${DIR}/cdp.py`, CDP_SCRIPT), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/manifest.json`, gateManifest(!!extra)), signal);
+        if (extra) await raceAbort(desktop.files.write(`${DIR}/profile.json`, JSON.stringify(options.handoff?.profiles?.[host] ?? {})), signal);
         if (extra) for (const name of ['sign_in', 'checkout'] as const) await raceAbort(desktop.files.write(`${DIR}/gate/${name}.json`, windowRules(start.origin, assets, extra[name])), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/rules.json`, gateRules(start.origin, assets)), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/gate.js`, GATE_WORKER), signal);
@@ -141,9 +144,10 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
           if (sets(await step(`python3 ${DIR}/cdp.py gatemode ${window}`, inner, 40_000)) !== window) throw new Error('The window rules could not be switched on.');
           await raceAbort((desktop.updateNetwork as NonNullable<Desktop['updateNetwork']>)({ allowOut: [host, ...assets, ...extra[window]], denyOut: ['0.0.0.0/0'] }), inner);
           await raceAbort(stream.start({ requireAuth: true }), inner);
+          // `updateNetwork` replaces outbound rules only (SDK 2.5.0 has no ingress field there), so the private ingress set at creation is untouched.
           // Public ingress stays off: the stream answers only with the sandbox's traffic token, which the relay adds and the owner's browser never sees.
           revoke?.();
-          const issued = relay.issue({ upstream: stream.getUrl({ authKey: stream.getAuthKey() }), headers: { 'e2b-traffic-access-token': desktop.trafficAccessToken as string }, ttlMs });
+          const issued = relay.issue({ upstream: new URL(stream.getUrl({})).origin, secret: stream.getAuthKey(), headers: { 'e2b-traffic-access-token': desktop.trafficAccessToken as string }, ttlMs });
           revoke = issued.revoke;
           return { url: issued.url, expiresAt: Date.now() + ttlMs };
         },
@@ -159,7 +163,7 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
           const pages = JSON.parse(await step(`python3 ${DIR}/cdp.py location`, inner)).pages;
           // One page, on the store's own origin; anything else is not read.
           if (!Array.isArray(pages) || pages.length !== 1 || typeof pages[0] !== 'string' || new URL(pages[0]).origin !== start.origin) return null;
-          return JSON.parse(await step(`python3 ${DIR}/cdp.py project`, inner));
+          return JSON.parse(await step(`python3 ${DIR}/cdp.py project ${DIR}/profile.json`, inner));
         },
       } : undefined;
       return {

@@ -55,7 +55,7 @@ export function windowRules(origin: string, assetHosts: string[], extraHosts: st
   ]);
 }
 
-/** Usage: cdp.py location | hit X Y W H | gatecheck ORIGIN | gatemode NAME | project | navigate FILE. Prints one JSON line. Standard library only. */
+/** Usage: cdp.py location | hit X Y W H | gatecheck ORIGIN | gatemode NAME | project [PROFILE.json] | navigate FILE. Prints one JSON line. Standard library only. */
 export const CDP_SCRIPT = String.raw`import base64, json, os, socket, struct, sys, time, urllib.request
 
 def targets(kind='page'):
@@ -139,37 +139,49 @@ HIT = '''(() => {
   if (a.hasAttribute('download') || a.hasAttribute('ping') || (a.target && a.target !== '_self') || a.querySelector('button,input,select,textarea') || !/^https?:$/.test(a.protocol)) return {kind: 'control'};
   return {kind: 'link', href: a.href};
 })()'''
-PROJECT = '''(() => {
+PROJECT = '''((profile) => {
   // Short text fields from a product page only. No cookie, storage, form value or page-wide text leaves this function.
+  // The price is the store profile's own price slot, outside instalment, delivery and other-item sections, and only when exactly one amount remains.
   const t = s => (s || '').replace(/\\s+/g, ' ').trim();
-  const money = /(?:£|\\$|€)\\s?\\d{1,6}(?:[.,]\\d{2})?/;
   const whole = /^(?:£|\\$|€)\\s?\\d{1,6}(?:[.,]\\d{2})?$/;
   const visible = e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 0 && r.height > 0 && c.visibility !== 'hidden' && c.display !== 'none'; };
   const struck = e => { for (let n = e; n && n !== document.body; n = n.parentElement) { if (/line-through/.test(getComputedStyle(n).textDecorationLine) || /^(DEL|S|STRIKE)$/.test(n.tagName)) return true; } return false; };
-  let ld = null;
-  const walk = v => { if (!v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(walk); return; } const k = v['@type']; if (!ld && (k === 'Product' || (Array.isArray(k) && k.includes('Product')))) ld = v; if (v['@graph']) walk(v['@graph']); };
+  const all = sels => { const out = []; for (const s of sels || []) { try { out.push(...document.querySelectorAll(s)); } catch (e) {} } return out; };
+  const slots = (profile && profile.slots) || {};
+  const OTHER = ['[class*=recommend i]', '[class*=related i]', '[class*=similar i]', '[class*=upsell i]', '[class*=bundle i]', '[class*=coupon i]', '[class*=carousel i]', '[class*=installment i]', '[class*=instalment i]', '[class*=klarna i]', '[class*=finance i]', 'aside'];
+  const apart = [...all(slots.instalment), ...all(slots.delivery), ...all(OTHER)];
+  const own = e => visible(e) && !apart.some(x => x.contains(e));
+  const amounts = (sels, wantStruck) => [...new Set(all(sels).filter(e => own(e) && struck(e) === wantStruck).map(e => t(e.innerText).replace(/\\s+/g, '')).filter(x => whole.test(x)))];
+  let products = [];
+  const walk = v => { if (!v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(walk); return; } const k = v['@type']; if (k === 'Product' || (Array.isArray(k) && k.includes('Product'))) products.push(v); if (v['@graph']) walk(v['@graph']); };
   for (const n of document.querySelectorAll('script[type="application/ld+json"]')) { try { walk(JSON.parse(n.textContent)); } catch (e) {} }
-  const h1 = document.querySelector('h1');
-  const og = document.querySelector('meta[property="og:title"]');
-  const title = t(h1 && h1.innerText) || t(ld && ld.name) || t(og && og.content);
-  const priced = [...document.querySelectorAll('[itemprop=price],[data-testid*=price i],[aria-label*=price i],[class*=price i]')].filter(visible).map(e => ({ e, text: t(e.innerText).replace(/\\s+/g, '') })).filter(x => whole.test(x.text));
-  const offer = ld && (Array.isArray(ld.offers) ? ld.offers[0] : ld.offers);
+  const ld = products.length === 1 ? products[0] : null;
+  const offers = ld ? (Array.isArray(ld.offers) ? ld.offers : ld.offers ? [ld.offers] : []) : [];
   const symbol = { GBP: '£', USD: '$', EUR: '€' };
-  const live = priced.find(x => !struck(x.e)), was = priced.find(x => struck(x.e));
-  const priceText = live ? live.text : (offer && offer.price && symbol[offer.priceCurrency] ? symbol[offer.priceCurrency] + Number(offer.price).toFixed(2) : '');
+  // Structured data counts only as one product with one offer; several offers are several options, and which is selected is not known from it.
+  const declared = offers.length === 1 && offers[0].price && symbol[offers[0].priceCurrency] && isFinite(Number(offers[0].price)) ? symbol[offers[0].priceCurrency] + Number(offers[0].price).toFixed(2) : '';
+  const shown = amounts(slots.price, false);
+  const number = x => Number(x.replace(/[^\\d.,]/g, '').replace(',', '.'));
+  let priceText = '', ambiguous = false;
+  if (slots.price) { if (shown.length === 1 && (!declared || number(declared) === number(shown[0]))) priceText = shown[0]; else ambiguous = shown.length > 1 || (shown.length === 1 && !!declared); }
+  else priceText = declared;
+  const was = amounts(slots.listPrice, true).concat(amounts(slots.listPrice, false));
+  const h1 = all(slots.title).find(own) || document.querySelector('h1');
+  const title = t(h1 && h1.innerText) || t(ld && ld.name);
   const variant = [];
-  for (const e of document.querySelectorAll('[aria-checked=true],[aria-selected=true][role=option],[aria-selected=true][role=radio]')) { if (variant.length < 6 && visible(e)) { const group = e.closest('[role=radiogroup],[role=listbox],fieldset'); const name = t(group && (group.getAttribute('aria-label') || (group.querySelector('legend') || {}).innerText)) || 'Option'; const value = t(e.getAttribute('aria-label') || e.innerText); if (value) variant.push({ name: name.slice(0, 40), value: value.slice(0, 80) }); } }
-  for (const e of document.querySelectorAll('select')) { if (variant.length < 6 && visible(e) && e.selectedOptions[0] && e.selectedIndex > 0) variant.push({ name: t(e.getAttribute('aria-label') || e.name || 'Option').slice(0, 40), value: t(e.selectedOptions[0].text).slice(0, 80) }); }
+  for (const e of document.querySelectorAll('[aria-checked=true],[aria-selected=true][role=option],[aria-selected=true][role=radio]')) { if (variant.length < 6 && own(e)) { const group = e.closest('[role=radiogroup],[role=listbox],fieldset'); const name = t(group && (group.getAttribute('aria-label') || (group.querySelector('legend') || {}).innerText)) || 'Option'; const value = t(e.getAttribute('aria-label') || e.innerText); if (value) variant.push({ name: name.slice(0, 40), value: value.slice(0, 80) }); } }
+  for (const e of document.querySelectorAll('select')) { if (variant.length < 6 && own(e) && e.selectedOptions[0] && e.selectedIndex > 0) variant.push({ name: t(e.getAttribute('aria-label') || e.name || 'Option').slice(0, 40), value: t(e.selectedOptions[0].text).slice(0, 80) }); }
+  const text = sels => all(sels).filter(visible).map(e => t(e.innerText).slice(0, 400)).join(' | ').slice(0, 2000);
   const body = t((document.querySelector('main') || document.body).innerText).slice(0, 20000);
-  const pick = (re, group) => { const m = body.match(re); return m ? t(m[group || 0]) : ''; };
+  const pick = (source, re, group) => { const m = source.match(re); return m ? t(m[group || 0]) : ''; };
   return {
-    url: location.origin + location.pathname, title: title.slice(0, 300), variant, priceText, listPriceText: was ? was.text : '',
-    stockText: pick(/\\b(?:in stock|out of stock|sold out|only \\d+ left|\\d+ left in stock)\\b/i),
-    deliveryText: pick(/\\b(?:free (?:delivery|shipping)|(?:standard )?(?:delivery|shipping):? ?(?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i),
-    basketTotalText: pick(/\\b(?:basket|cart|order) total:? ?((?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i, 1).replace(/\\s+/g, ''),
-    minimumText: pick(/\\bminimum (?:order|spend|purchase)[^£$€]{0,30}((?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i, 1).replace(/\\s+/g, ''),
+    url: location.origin + location.pathname, title: title.slice(0, 300), variant, priceText, ambiguous, listPriceText: was.length === 1 ? was[0] : '',
+    stockText: pick(slots.availability ? text(slots.availability) : body, /\\b(?:in stock|out of stock|sold out|only \\d+ left|\\d+ left in stock)\\b/i),
+    deliveryText: pick(slots.delivery ? text(slots.delivery) : body, /\\b(?:free (?:delivery|shipping)|(?:standard )?(?:delivery|shipping):? ?(?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i),
+    basketTotalText: pick(body, /\\b(?:basket|cart|order) total:? ?((?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i, 1).replace(/\\s+/g, ''),
+    minimumText: pick(body, /\\bminimum (?:order|spend|purchase)[^£$€]{0,30}((?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i, 1).replace(/\\s+/g, ''),
   };
-})()'''
+})'''
 def gate_worker(seconds=30):
     deadline = time.time() + seconds
     while True:
@@ -207,7 +219,11 @@ def main():
         if name not in ('gate', 'sign_in', 'checkout'): raise RuntimeError('mode')
         print(json.dumps(evaluate('self.oronGateMode(%s)' % json.dumps(name), True, gate_worker())))
     elif mode == 'project':
-        print(json.dumps(evaluate(PROJECT)))
+        # The store profile (selectors only) comes from a file the adapter wrote; none means structured data only.
+        profile = {}
+        if len(sys.argv) > 2 and os.path.exists(sys.argv[2]):
+            with open(sys.argv[2]) as f: profile = json.load(f)
+        print(json.dumps(evaluate('(%s)(%s)' % (PROJECT, json.dumps(profile)))))
     elif mode == 'navigate':
         with open(sys.argv[2]) as f: url = f.read().strip()
         if not url.startswith('https://'): raise RuntimeError('url')
