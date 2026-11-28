@@ -20,7 +20,7 @@ test('filters hostile results, bounds provider request, and keeps quota scoped t
  const op=(actor:string|null,body:object)=>f.request(actor,'/api/student-workspace/watch-sources','POST',body);
  const good={query:'student finance news',consent:'search-public'};
  assert.equal((await op(null,good)).status,401);assert.equal((await op('private-owner',good)).status,404);
- for(const body of [{...good,context:'secret'},{...good,consent:'no'}, {...good,query:'email me at student@example.com'}, {...good,query:'https://example.com'}, {...good,query:'my password abc'}])assert.equal((await op('student-a',body)).status,400);
+ for(const body of [{...good,context:'secret'},{...good,consent:'no'}, {...good,query:'email me at student@example.com'}, {...good,query:'https://example.com'}, {...good,query:'password=fixture-password'}])assert.equal((await op('student-a',body)).status,400);
  assert.equal(calls,0);
  const a=await op('student-a',good);assert.equal(a.status,200);const found=await a.json() as {results:{title:string;url:string;watchable:boolean}[];checkedAt:string;partial:boolean};
  assert.deepEqual(found.results,[{title:'Lead 0',url:'https://www.gov.uk/student-finance',watchable:true},{title:'news.bbc.co.uk',url:'https://news.bbc.co.uk/news',watchable:false}]);
@@ -62,4 +62,15 @@ test('unsafe citation paths produce an honest partial result and unavailable con
  const result=await op(),data=await result.json() as {results:unknown[];partial:boolean};assert.equal(result.status,200);assert.deepEqual(data.results,[]);assert.equal(data.partial,true);
  Object.assign(env,{OPENAI_API_KEY:'',ORON_AGENT_RUNTIME_URL:'https://relay.example/',ORON_AGENT_RUNTIME_SECRET:'short'});
  assert.equal((await op()).status,503);assert.equal(calls,1);
+});
+
+
+test('ordinary public names and credential discussion work while concrete credentials are rejected',async t=>{
+ const f=studentFixture();t.after(f.close);Object.assign(env,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:'["student-a","student-b"]',OPENAI_API_KEY:'fixture-only'});
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});const sent:string[]=[];
+ globalThis.fetch=async(_url,init)=>{sent.push((JSON.parse(String(init?.body)) as {input:string}).input);return Response.json({output:[]});};
+ const op=(actor:string,query:string)=>f.request(actor,'/api/student-workspace/watch-sources','POST',{query,consent:'search-public'});
+ for(const [actor,query] of [['student-a','Secret Cinema pop-ups in London'],['student-b','public discussion of API keys']] as const)assert.equal((await op(actor,query)).status,200);
+ for(const query of ['password=fixture-password','Authorization: Bearer fixture-token-123','api_key: fixture-value','sk-fixture123456789','https://example.com','person@example.com'])assert.equal((await op('student-a',query)).status,400);
+ assert.deepEqual(sent,['Secret Cinema pop-ups in London','public discussion of API keys']);
 });

@@ -12,7 +12,7 @@ async function allowed(g:StudentGrant){if(!studentWatchEnabled(g.actor)||!await 
 function topic(input:Data){
  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['query','consent'].includes(k))||input.consent!=='search-public'||typeof input.query!=='string')throw new HttpError(400,'Enter a public topic and choose to search public sources.');
  const q=input.query.trim();
- if(q.length<3||q.length>200||/[\u0000-\u001f\u007f]/.test(q)||/(?:https?:\/\/|www\.|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b|\b(?:api[-_ ]?key|password|secret|access[-_ ]?token|bearer|private key)\b|\bsk-[a-z0-9_-]{8,})/i.test(q))throw new HttpError(400,'Use a short public topic without links, email addresses or credentials.');
+ if(q.length<3||q.length>200||/[\u0000-\u001f\u007f]/.test(q)||/(?:https?:\/\/|www\.|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b|\b(?:api[-_ ]?key|password|secret|access[-_ ]?token|private[-_ ]?key)\s*[:=]\s*["\x27]?[a-z0-9_+\/.=-]{4,}|\b(?:authorization\s*:\s*)?bearer\s+[a-z0-9_+\/.=-]{8,}|\b(?:sk|pk|ghp|github_pat)-[a-z0-9_-]{8,}|\bghp_[a-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i.test(q))throw new HttpError(400,'Use a short public topic without links, email addresses or credentials.');
  return q;
 }
 function safeLead(raw:string){
