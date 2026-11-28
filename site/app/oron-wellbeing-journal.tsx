@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import type { JournalEntry, JournalView } from "@/lib/oron/wellbeing-journal";
 import { request } from "./oron-shared";
+import StudentGrowthReminder from "./student-growth-reminder";
 
 type RatedDays = NonNullable<JournalView["overview"]>["evidence"];
 
@@ -32,7 +33,7 @@ function RatedEntries({days,entries,label}:{days:RatedDays;entries:ReadonlyMap<s
   </details>;
 }
 
-export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/api/journal"|"/api/student-workspace/journal"}={}) {
+export default function WellbeingJournal({apiPath="/api/journal",growthReminders=false}:{apiPath?:"/api/journal"|"/api/student-workspace/journal";growthReminders?:boolean}={}) {
   const [view, setView] = useState<JournalView | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -41,6 +42,8 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
   const readVersion = useRef(0);
   const [refresh, setRefresh] = useState(0);
   const [entry, setEntry] = useState<JournalEntry | null>(null);
+  const [growthReminderEntry,setGrowthReminderEntry]=useState<JournalEntry|null>(null);
+  const growthReminderTrigger=useRef<HTMLButtonElement|null>(null);
   const [date, setDate] = useState("");
   const [mood, setMood] = useState("");
   const [note, setNote] = useState("");
@@ -81,6 +84,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
   }
 
   function storePreferences(enabled: boolean, overview: boolean) {
+    if (!enabled) setGrowthReminderEntry(null);
     void change(
       () => request(apiPath+"/preferences",{ method:"POST",body:JSON.stringify({enabled,overview}) }),
       enabled ? (overview ? "Weekly overview enabled." : "Journal preferences saved.") : "Journal paused. Your saved entries are still here.",
@@ -90,6 +94,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
 
   function saveEntry(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setGrowthReminderEntry(null);
     if (!entry) createRequest.current ??= crypto.randomUUID();
     const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,prompt,growthGoal,nextStep,...(entry ? {revision:entry.revision} : {requestId:createRequest.current})});
     const target = entry ? `${apiPath}/${encodeURIComponent(entry.id)}` : apiPath;
@@ -98,6 +103,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
 
   function removeEntry(item: JournalEntry) {
     if (!window.confirm("Remove this journal entry?")) return;
+    setGrowthReminderEntry(current=>current?.id===item.id?null:current);
     void change(() => request(`${apiPath}/${encodeURIComponent(item.id)}`,{method:"DELETE",body:JSON.stringify({revision:item.revision})}),"Entry removed.",entry?.id===item.id);
   }
 
@@ -113,6 +119,7 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
   }
 
   const focusEntry = (item: JournalEntry) => {
+    setGrowthReminderEntry(current=>current?.id===item.id?null:current);
     setEntry(item); setDate(item.date); setMood(item.mood === null ? "" : String(item.mood)); setNote(item.note); setPrompt(item.prompt ?? ""); setGrowthGoal(item.growthGoal ?? ""); setNextStep(item.nextStep ?? "");
     document.getElementById("oron-journal-note")?.focus();
   };
@@ -121,6 +128,11 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
   const ratedDays = view?.overview?.evidence ?? [];
   const growth = view?.overview?.growth ?? [];
   const pastGoals = [...new Set(view?.entries.flatMap(item=>item.growthGoal ? [item.growthGoal] : []))];
+  const reminderSaved=()=>{
+    setGrowthReminderEntry(null);setNotice("Private reminder saved.");
+    window.dispatchEvent(new Event('oron-student-goal-changed'));
+  };
+  const reminderStale=(message:string)=>{setGrowthReminderEntry(null);setError(message);};
 
   return <Card render={<section />} className="settings-card" aria-labelledby="oron-wellbeing-title">
     <div className="settings-title">
@@ -221,6 +233,11 @@ export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/ap
           {item.growthGoal && item.nextStep && <p>My next small step · <bdi>{item.nextStep}</bdi></p>}
           {item.prompt && <p><strong>{item.prompt}</strong></p>}
           {item.note && <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{item.note}</p>}
+          {growthReminders && apiPath==="/api/student-workspace/journal" && view.preferences.enabled && item.nextStep && entry?.id!==item.id && <>
+            {growthReminderEntry?.id===item.id ?
+              <StudentGrowthReminder key={item.id+item.revision} entry={item} onSaved={reminderSaved} onStale={reminderStale} onCancel={()=>{setGrowthReminderEntry(null);requestAnimationFrame(()=>growthReminderTrigger.current?.focus());}}/> :
+              <Button ref={growthReminderTrigger} type="button" variant="ghost" disabled={busy} onClick={()=>setGrowthReminderEntry(item)} aria-label={`Set a private reminder from entry dated ${item.date}`}>Set a private reminder</Button>}
+          </>}
           {view.preferences.enabled && <Button type="button" variant="ghost" disabled={busy} onClick={()=>focusEntry(item)}>Edit <span className="sr-only">entry from {item.date}</span></Button>}
           <Button type="button" variant="ghost" disabled={busy} onClick={()=>removeEntry(item)}>Remove <span className="sr-only">entry from {item.date}</span></Button>
         </li>)}</ul>

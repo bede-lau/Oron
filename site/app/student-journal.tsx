@@ -38,6 +38,6 @@ export default function StudentJournal({socialRead=false,appointments=false,cont
   {secFilings&&<StudentSecFilings/>}
   <StudentMemoryPanel/>
   {spendingLedger&&<SpendingLedgerPanel endpoint="/api/student-workspace/spending-ledger" telegram={telegram}/>}
-  <WellbeingJournal apiPath="/api/student-workspace/journal"/>
+  <WellbeingJournal apiPath="/api/student-workspace/journal" growthReminders={studyGoals}/>
  </main>;
 }
