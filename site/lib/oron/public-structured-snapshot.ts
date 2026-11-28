@@ -22,4 +22,3 @@ export function structuredSnapshot(result:StructuredWebSearchResult,query:string
   const researched:WebResearch={content:result.items.map(item=>item.summary).join('\n\n'),urls:[...new Set([...result.consultedURLs,...sourceUrls])],searchSourceUrls:result.consultedURLs,citations,retrievedAt:new Date(result.checkedAt).toISOString(),receipt:result.receipt,receipts:[result.receipt],evidenceMode:'citation_linked_provider_summary',...(result.status!=='completed'?{partialReason:result.limitation||'Structured search did not complete.'}:{})};
   return buildSearchWatchSnapshot(researched,query,claims);
 }
-
