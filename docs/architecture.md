@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Student public source discovery
+
+The signed watch workspace submits a public topic to a separate discovery action. The action resolves the active student grant, uses the shared durable search allowance and a short per-student lease, and passes the public query to the existing bounded web search. The display contract is a short list of cited public URLs with titles and page-watch eligibility. The browser owns the transient topic and leads. Current page validation, watch approval, storage, baseline, scheduling and delivery remain with the existing watch workflow.
+
 ## Manual budget period
 
 The private ledger exposes the same reviewed entry list. A selected calendar month filters that list by the date the student entered. The browser derives totals by currency through the existing integer-minor-unit helpers, and the limit and set-aside fields are local to the active comparison. Entry review, storage and delivery keep using the existing actor-scoped route.

@@ -2,6 +2,16 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Student public source discovery lifecycle
+
+Type a public topic → submit → cited search leads → choose a supported page → existing review → explicit watch save. Search runs with an expiring per-student claim and a shared allowance. Access is checked before the provider call and before disclosing results. An unavailable search or a rejected lead leaves the student able to paste a known supported address. Search can open a public result link. Only the existing page policy can offer it as a watch source.
+
+| Component | Boundary | Verification |
+| --- | --- | --- |
+| Signed search action | Current student grant, explicit public input, quotas and short-lived lease. The existing web search adapter owns provider requests. | Signed route tests exercise scope, consent, rate, loss of access and provider failure. |
+| Source leads | Project cited, provider-listed safe links. Clean recognized tracking parameters and use exact page eligibility. | Compiled Worker fixture checks tracking deduplication, unsupported link handling, private and unlisted references, and no automatic target fetch. |
+| Watch handoff | The source choice fills the existing review form. Approval and saving remain separate user actions. | Signed Chromium and compiled Worker checks exercise the handoff and independent student access. |
+
 ## Manual budget period lifecycle
 
 All entries → chosen calendar month → screen-only comparison in one currency. A month is available without entries, so the user can compare their own limit and planned set-aside. A reviewed entry saved into that month updates its totals. Changing month or currency starts a fresh comparison. The two-student browser case exercises an upcoming month, exact reviewed entries, mixed currencies and isolation.

@@ -16,6 +16,7 @@ const bot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
 const telegramSecret='public-reader-fixture-telegram-webhook';
 const schedulerSecret='public-reader-fixture-signed-scheduler';
 const watchPath='/api/student-workspace/watches';
+const discoveryPath='/api/student-workspace/watch-sources';
 const telegramPath='/api/student-workspace/telegram';
 const watchKind='student-public-page-watch';
 const wordpressBase='https://public-api.wordpress.com/rest/v1.1/sites/';
@@ -38,7 +39,7 @@ function venue(ids,observed,start){
  return new Response(['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Vortex Jazz Club - ECPv4.1.3//NONSGML v1.0//EN',
   'X-WR-CALNAME:Vortex Jazz Club',...events,'END:VCALENDAR'].join('\r\n'),{headers:{'content-type':'text/calendar; charset=UTF-8'}});
 }
-async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFeed]){
+async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFeed],openAI){
  const compiled=join(process.cwd(),'dist','server');
  const config=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[config.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==config.main&&/\.m?js$/.test(n))]
@@ -50,9 +51,14 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,41).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_PUBLIC_WATCH_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
-   SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true'},
+   SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',...(openAI?{OPENAI_API_KEY:'synthetic-search-provider-key'}:{})},
   async outboundService(request){
    const url=new URL(request.url);
+   if(openAI&&url.href==='https://api.openai.com/v1/responses'){
+    assert.equal(request.method,'POST');
+    assert.equal(request.headers.get('authorization'),'Bearer synthetic-search-provider-key');
+    return openAI(await request.json());
+   }
    if(url.origin==='https://api.telegram.org'){
     const name=url.pathname.split('/').at(-1);
     assert.ok(url.pathname.startsWith('/bot'+bot+'/'));
@@ -85,6 +91,7 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
   const res=await worker.dispatchFetch(origin+path,{method:input?'POST':'GET',
    headers:{origin,'content-type':'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.test'},
    ...(input?{body:JSON.stringify(input)}:{})});
+  if(path===discoveryPath)assert.match(res.headers.get('cache-control')??'',/no-store/i);
   const body=await res.json();
   assert.equal(res.status,status,JSON.stringify(body));
   return body;
@@ -114,6 +121,86 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
  async function result(actor){return (await api(actor,watchPath)).watches[0];}
  return {worker,db,sends,unexpected,api,link,save,result};
 }
+
+test('compiled topic discovery starts an exact reviewed watch only after explicit confirmation',{timeout:20_000},async t=>{
+ const query='GOV.UK undergraduate student finance overview';
+ const gov='https://www.gov.uk/student-finance';
+ const tracked=gov+'?utm_source=fixture';
+ const news='https://www.bbc.co.uk/news/education';
+ const local='https://127.0.0.1/private';
+ const fake='https://www.gov.uk/unlisted-fixture';
+ const requests=[];
+ const f=await openWorker(t,()=>{throw new Error('Discovery and setup should not fetch any candidate URL.');},[],body=>{
+  requests.push(body);
+  assert.equal(body.store,false);
+  assert.ok(body.max_tool_calls<=6&&body.max_output_tokens<=1600);
+  assert.equal(body.tools[0].type,'web_search');
+  assert.match(JSON.stringify(body.input),/GOV\.UK undergraduate student finance overview/);
+  assert.doesNotMatch(JSON.stringify(body.input),/student-a|fixture-owner/);
+  const annotations=[
+   [tracked,'Student finance for undergraduates'],[gov,'Repeat overview'],
+   [news,'Public education news'],[local,'Private address'],[fake,'Unlisted source'],
+  ].map(([url,title])=>({type:'url_citation',url,title}));
+  return Response.json({status:'completed',output:[
+   {type:'web_search_call',action:{sources:[gov,tracked,news,local].map(url=>({url}))}},
+   {type:'message',content:[{type:'output_text',text:'Provider-only candidate summary',annotations}]},
+  ]});
+ });
+ const found=await f.api(a,discoveryPath,{query,consent:'search-public'});
+ assert.deepEqual(found.results.map(({url,watchable})=>[url,watchable]),[[gov,true],[news,false]]);
+ assert.ok(Number.isFinite(Date.parse(found.checkedAt)));
+ assert.equal(typeof found.partial,'boolean');
+ assert.equal(requests.length,1);
+ assert.doesNotMatch(JSON.stringify(found),/Provider-only candidate summary|Unlisted source|Private address|utm_source/);
+ assert.deepEqual((await f.api(b,watchPath)).watches,[]);
+ assert.deepEqual((await f.api(a,watchPath)).watches,[]);
+ const review=await f.api(a,watchPath,{operation:'review',url:found.results[0].url,hours:6,telegram:false});
+ assert.equal(review.url,gov);
+ assert.deepEqual((await f.api(a,watchPath)).watches,[]);
+ await f.api(b,watchPath,{operation:'confirm',token:review.token},409);
+ const saved=await f.api(a,watchPath,{operation:'confirm',token:review.token});
+ assert.equal(saved.url,gov);
+ assert.equal(saved.outcome,'Awaiting first check');
+ assert.deepEqual((await f.api(b,watchPath)).watches,[]);
+ assert.equal(f.sends.length,0);
+ assert.deepEqual(f.unexpected,[]);
+ const rows=await f.db.prepare('SELECT kind,data FROM records').all();
+ assert.equal(rows.results.length,1);
+ assert.equal(rows.results[0].kind,watchKind);
+ assert.doesNotMatch(JSON.stringify(rows.results),/undergraduate student finance overview|Public education news/);
+});
+
+test('compiled student topic discovery uses real OpenAI and verifies a GOV.UK baseline',{
+ timeout:45_000,skip:process.env.ORON_VERIFY_STUDENT_TOPIC_LIVE!=='1',
+},async t=>{
+ const key=process.env.OPENAI_API_KEY;
+ assert.ok(key,'An existing OpenAI credential is required for this opt-in probe');
+ const govt='https://www.gov.uk/student-finance',robots='https://www.gov.uk/robots.txt';
+ const query='Find the official GOV.UK undergraduate Student Finance overview for England titled Student finance for undergraduates. Return the overview link, not the separate application instructions page.';
+ const calls=[];
+ const f=await openWorker(t,address=>{
+  calls.push(new URL(address).pathname);
+  return fetch(address,{redirect:'manual',signal:AbortSignal.timeout(12_000)});
+ },[govt,robots],body=>{
+  assert.equal(body.store,false);
+  assert.match(JSON.stringify(body.input),/Student finance for undergraduates/);
+  return fetch('https://api.openai.com/v1/responses',{
+   method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
+   body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(27_000),
+  });
+ });
+ const found=await f.api(a,discoveryPath,{query,consent:'search-public'});
+ const source=found.results.find(item=>item.url===govt&&item.watchable);
+ assert.ok(source,'The search must cite the exact canonical GOV.UK undergraduate overview');
+ assert.deepEqual(calls,[]);
+ const review=await f.api(a,watchPath,{operation:'review',url:source.url,hours:6,telegram:false});
+ const watch=await f.api(a,watchPath,{operation:'confirm',token:review.token});
+ const check=await f.api(a,watchPath,{operation:'checkNow',id:watch.id,version:watch.version,requestId:crypto.randomUUID()});
+ assert.equal(check.watch.outcome,'Baseline saved');
+ assert.deepEqual(calls,['/robots.txt','/student-finance']);
+ assert.deepEqual(await f.api(b,watchPath),{watches:[]});
+ assert.deepEqual(f.sends,[]);
+});
 
 test('compiled Worker retrieves two reviewed public sources, preserves their baseline on a redirect and sends one notice per fixture recipient on unattended recovery',{timeout:135_000},async t=>{
  let phase=0,arrival=0;
