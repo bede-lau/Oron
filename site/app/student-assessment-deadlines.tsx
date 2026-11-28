@@ -11,13 +11,18 @@ type Inspection={kind:'deadlines';source:Source;expires:number;token:string;rows
 type Draft={title:string;date:string;time:string};
 type ReviewRow={sheet:string;row:number;title:string;date:string;time:string;timeZone:string;dueAt:number};
 type Review={kind:'deadlineReview';expires:number;token:string;rows:ReviewRow[]};
+type Confirmation={status?:unknown;ids?:unknown[]};
 class RequestError extends Error {constructor(readonly status:number,message:string){super(message);}}
 
-async function post(body:object|FormData,signal?:AbortSignal){
+function responseError(value:unknown){
+ if(typeof value!=='object'||value===null||!('error'in value))return undefined;
+ return typeof value.error==='string'?value.error:undefined;
+}
+async function post<T=unknown>(body:object|FormData,signal?:AbortSignal):Promise<T>{
  const form=body instanceof FormData,response=await fetch(endpoint,{method:'POST',cache:'no-store',signal,headers:form?undefined:{'Content-Type':'application/json'},body:form?body:JSON.stringify(body)});
- const data=await response.json().catch(()=>null);
- if(!response.ok)throw new RequestError(response.status,data?.error||'Could not complete the deadline review.');
- return data;
+ const data:unknown=await response.json().catch(()=>null);
+ if(!response.ok)throw new RequestError(response.status,responseError(data)||'Could not complete the deadline review.');
+ return data as T;
 }
 const rowKey=(row:Pick<Row,'sheet'|'row'>)=>row.sheet+'\u0000'+row.row;
 function sourceDue(value:string):Pick<Draft,'date'|'time'>{
@@ -46,7 +51,7 @@ export default function StudentAssessmentDeadlines({file,onBack,onComplete}:{fil
   const current=++generation.current,requestController=new AbortController();controller.current?.abort();controller.current=requestController;setBusy(true);setError('');setNotice('');setUncertain(false);
   try{
    const body=new FormData();body.set('file',file);body.set('consent','inspect-deadlines');
-   const next=await post(body,requestController.signal) as Inspection;
+   const next=await post<Inspection>(body,requestController.signal);
    if(current!==generation.current||requestController.signal.aborted)return;
    if(next?.kind!=='deadlines'||!Array.isArray(next.rows)||!next.source?.name||!next.token)throw new Error('The workbook returned an incomplete deadline list. Inspect it again.');
    setInspection(next);setSource(next.source);
@@ -75,7 +80,7 @@ export default function StudentAssessmentDeadlines({file,onBack,onComplete}:{fil
   setBusy(true);setError('');setNotice('');setUncertain(false);
   try{
    const rows=chosen.map(row=>({token:row.token,title:drafts[rowKey(row)].title.trim(),date:drafts[rowKey(row)].date,time:drafts[rowKey(row)].time,timeZone}));
-   const next=await post({operation:'reviewDeadlines',token:inspection.token,rows}) as Review;
+   const next=await post<Review>({operation:'reviewDeadlines',token:inspection.token,rows});
    if(next?.kind!=='deadlineReview'||!Array.isArray(next.rows)||next.rows.length!==rows.length||!next.token)throw new Error('The full reminder batch could not be reviewed. Inspect the workbook again.');
    setReview(next);setReviewSource(Object.fromEntries(chosen.map(row=>[rowKey(row),{title:row.title,due:row.due}])));setInspection(null);
   }catch(e){handleError(e,'Could not review the selected deadlines.');}
@@ -90,8 +95,8 @@ export default function StudentAssessmentDeadlines({file,onBack,onComplete}:{fil
   if(!review||busy)return;
   setBusy(true);setError('');setNotice('');
   try{
-   const result=await post({operation:'confirmDeadlines',token:review.token});
-   if(result?.status!=='saved'||!Array.isArray(result.ids)||result.ids.length!==review.rows.length)throw new Error('The save confirmation was incomplete. Retry this exact approval to check the receipt.');
+   const result=await post<Confirmation>({operation:'confirmDeadlines',token:review.token});
+   if(result?.status!=='saved'||!Array.isArray(result.ids)||result.ids.length!==review.rows.length||!result.ids.every(id=>typeof id==='string'&&id.length>0))throw new Error('The save confirmation was incomplete. Retry this exact approval to check the receipt.');
    setSavedCount(result.ids.length);setReview(null);setReviewSource({});setInspection(null);setSource(null);setSelection([]);setDrafts({});setUncertain(false);
   }catch(e){
    if(e instanceof RequestError&&[401,403,404,409].includes(e.status)){handleError(e,'The deadline review is no longer available.');return;}
