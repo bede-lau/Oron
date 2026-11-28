@@ -24,7 +24,7 @@ async function setup(t:TestContext){
     if(address.startsWith('https://api.telegram.org/'))return original(target,init);
     assert.ok(address===provider+tickers.AAPL+'.json'||address===provider+tickers.MSFT+'.json','unexpected public read');
     const issuer:Ticker=address.includes(tickers.AAPL)?'AAPL':'MSFT';
-    assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'error');
+    assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');
     assert.deepEqual(Object.fromEntries(new Headers(init?.headers)),{accept:'application/json','user-agent':'Oron filing reader '+String(cfg.SEC_CONTACT_EMAIL)});
     reads.push(issuer);
     return upstream?upstream():Response.json({cik:Number(tickers[issuer]),tickers:[issuer],filings:{recent:{
@@ -84,6 +84,8 @@ test('signed scheduler silently baselines, detects same-day accessions, retains 
   const before=(await f.list(a))[0];assert.equal(before.news?.[0].id,index('AAPL',2));assert.equal((await f.list(b))[0].news?.[0].id,index('MSFT',10));
   f.advance();f.upstream(()=>new Response(null,{status:503}));await f.tick();
   assert.equal((await f.list(a))[0].verifiedAt,before.verifiedAt);
+  f.advance(15*60_000);f.upstream(()=>new Response(null,{status:302,headers:{location:'https://other.example/'}}));await f.tick();
+  const redirected=(await f.list(a))[0];assert.equal(redirected.verifiedAt,before.verifiedAt);assert.equal(redirected.news?.[0].id,before.news?.[0].id);assert.equal(f.sends.length,1);
   f.advance(15*60_000);f.upstream();f.rows.AAPL=[1];await f.tick();
   f.advance();f.rows.AAPL=[1,2];await f.tick();await f.tick();assert.equal(f.sends.length,1);
   f.rows.AAPL=[3,2,1];f.advance();await f.tick();assert.equal(f.sends.length,2);
