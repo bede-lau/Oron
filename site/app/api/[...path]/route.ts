@@ -347,6 +347,22 @@ async function handle(request:Request){
    const {studentSecFilings}=await import('@/lib/oron/student-sec-filings');
    return json(await studentSecFilings(access.grant,await jsonBody(request)));
   }
+  if(path.join('/')==='student-workspace/tube-status'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentTubeStatusEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentTubeStatusEnabled(actor))throw new HttpError(404,'Student Tube status is unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Choose a Tube line to check.');
+   const {studentTubeStatusNow}=await import('@/lib/oron/student-tube-status-now');
+   try{
+    const result=await studentTubeStatusNow(access.grant,await jsonBody(request),request.signal);
+    if(!studentTubeStatusEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student Tube status is unavailable.');
+    return json(result);
+   }catch(error){
+    if(!studentTubeStatusEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student Tube status is unavailable.');
+    throw error;
+   }
+  }
   if(path.join('/')==='student-workspace/tube-timetable'){
    const actor=(await authenticatedRequest(request)).userId;
    const {studentWorkspace,studentGrantCurrent,studentTubeEnabled}=await import('@/lib/oron/student-workspace');

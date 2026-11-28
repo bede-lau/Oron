@@ -22,7 +22,7 @@ export function tubeFixture(){
     return Response.json(providerTimetable(line,start,end));
   };
   globalThis.fetch=async(input,init)=>{
-    if(init?.method!=='GET'||init.credentials!=='omit'||init.redirect!=='error'||!init.signal)throw Error('Unexpected provider request');
+    if(init?.method!=='GET'||init.credentials!=='omit'||init.redirect!=='manual'||!init.signal)throw Error('Unexpected provider request');
     const url=new URL(String(input));calls.push(url.toString());
     return provider(url);
   };
