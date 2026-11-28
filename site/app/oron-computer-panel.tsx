@@ -6,10 +6,10 @@ import { useCallback, useEffect, useState } from "react";
 import type { JobView } from "@/lib/oron/computer/wire";
 import { request, formatTime, Spinner } from "./oron-shared";
 
-const STATUS: Record<JobView["status"], string> = { queued: "Waiting to start", running: "Looking", done: "Finished", blocked: "Stopped at a boundary", failed: "Failed", cancelled: "Cancelled", timed_out: "Ran out of time" };
+const STATUS: Record<JobView["status"], string> = { queued: "Waiting to start", running: "Looking", awaiting_owner: "Waiting for you", done: "Finished", blocked: "Stopped at a boundary", failed: "Failed", cancelled: "Cancelled", timed_out: "Ran out of time" };
 const BLOCKER: Record<string, string> = { login: "The site asked for a sign-in", challenge: "The site asked for a verification", payment: "It reached a basket or payment step", off_scope: "The browser left the site", safety_check: "The model raised a safety check", policy: "An action outside the read-only rules was refused" };
 const CLEANUP: Record<string, string> = { released: "Cloud computer removed", cleanup_failed: "Cloud computer not confirmed removed, it will be retried", creating: "Cloud computer starting", active: "Cloud computer running", failed: "Cloud computer did not start", none: "No cloud computer was used" };
-const active = (job: JobView) => job.status === "queued" || job.status === "running";
+const active = (job: JobView) => job.status === "queued" || job.status === "running" || job.status === "awaiting_owner";
 const post = <T,>(action: string, body: unknown) => request<T>(`/api/computer/${action}`, { method: "POST", body: JSON.stringify(body) });
 
 /** Cloud computer searches: status, what was seen, cancel, and sending opened product pages to ordinary Shopping checks. Hidden when the feature is off. */
@@ -31,6 +31,17 @@ export default function ComputerPanel({ onError, onNotice, onSession }: { onErro
     setBusy(label); onError("");
     try { await work(); } catch (error) { onError(error instanceof Error ? error.message : "Cloud computer request failed"); } finally { setBusy(""); void refresh(); }
   }
+  // The private window address is used once, straight away, and never kept in state.
+  const openWindow = (job: JobView, mark: "open" | "checkout") => void run(`${mark}:${job.id}`, async () => {
+    const result = await post<{ exposure: { url: string } }>(`handoff-${mark}`, { id: job.id });
+    if (!window.open(result.exposure.url, "_blank", "noopener,noreferrer")) onError("Your browser blocked the private window. Allow pop-ups for Oron and the cloud computer will need to be started again");
+    else onNotice(mark === "open" ? "Sign in yourself in the private window, open the product page, then come back here" : "The checkout window is open. Paying is yours alone");
+  });
+  const mark = (job: JobView, name: "resume" | "release", notice: string) => void run(`${name}:${job.id}`, async () => { await post(`handoff-${name}`, { id: job.id }); onNotice(notice); });
+  const readInShopping = (job: JobView) => void run(`read:${job.id}`, async () => {
+    const result = await post<{ sessionId: string; ok: boolean; note: string }>("handoff-read", { id: job.id });
+    onNotice(result.note || "Sent to Shopping"); onSession(result.sessionId);
+  });
   const cancel = (job: JobView) => void run(`cancel:${job.id}`, async () => { await post("cancel", { id: job.id }); onNotice("Cancelled. The cloud computer is being removed"); });
   const verify = (job: JobView) => void run(`verify:${job.id}`, async () => {
     const result = await post<{ sessionId: string; results: { ok: boolean }[] }>("verify", { id: job.id });
@@ -44,7 +55,7 @@ export default function ComputerPanel({ onError, onNotice, onSession }: { onErro
       <h3><Monitor size={16} aria-hidden /> Cloud computer searches</h3>
       <ul>
         {jobs.map((job) => {
-          const leads = job.result?.leads ?? [], sendable = leads.filter((lead) => lead.allowed && lead.observed);
+          const leads = job.result?.leads ?? [], sendable = leads.filter((lead) => lead.allowed && lead.observed), projection = job.result?.projection ?? null;
           return <li key={job.id} data-testid="computer-job" data-status={job.status}>
             <div className="shopping-computer-head">
               <strong>{job.site}</strong> <Badge variant="outline">{STATUS[job.status]}</Badge> {active(job) && <Spinner />}
@@ -66,7 +77,20 @@ export default function ComputerPanel({ onError, onNotice, onSession }: { onErro
               </ol>
               {sendable.length > 0 && job.kind === "shopping_discovery" && !active(job) && <Button variant="outline" size="sm" className="secondary-button" data-testid="computer-verify" disabled={!!busy} onClick={() => verify(job)}>{busy === `verify:${job.id}` ? <Spinner /> : null} Check {sendable.length === 1 ? "this page" : `these ${Math.min(sendable.length, 4)} pages`} in Shopping</Button>}
             </>}
-            {!active(job) && <p className="muted" data-testid="computer-cleanup">{CLEANUP[job.cleanup.status] ?? job.cleanup.status}</p>}
+            {job.status === "awaiting_owner" && job.handoff && <div data-testid="computer-handoff" data-phase={job.handoff.phase}>
+              <p>{job.handoff.note} Oron takes no screenshots and sends nothing to a model from here on.</p>
+              {job.handoff.windowExpiresAt && <p className="muted">This step ends at {formatTime(job.handoff.windowExpiresAt)}; the cloud computer is removed by {formatTime(job.handoff.deadline)} at the latest.</p>}
+              {job.handoff.phase === "waiting" && <Button variant="outline" size="sm" className="secondary-button" data-testid="handoff-open" disabled={!!busy} onClick={() => openWindow(job, "open")}>Open the private sign-in window (once)</Button>}
+              {job.handoff.phase === "sign_in" && <Button variant="outline" size="sm" className="secondary-button" data-testid="handoff-resume" disabled={!!busy} onClick={() => mark(job, "resume", "Window closed. Reading the product page")}>I am on the product page, close the window and read it</Button>}
+              {job.handoff.phase === "resumed" && projection && !job.handoff.checkoutUsed && <Button variant="outline" size="sm" className="secondary-button" data-testid="handoff-checkout" disabled={!!busy} onClick={() => openWindow(job, "checkout")}>Open the window again to check out myself (once)</Button>}
+              {" "}<Button variant="ghost" size="sm" data-testid="handoff-release" disabled={!!busy} onClick={() => mark(job, "release", "Released. The cloud computer is being removed")}>Finish and remove the cloud computer</Button>
+            </div>}
+            {projection && <div data-testid="computer-projection">
+              <p><Badge variant="outline">Unverified reading</Badge> {projection.title}: {projection.priceText}{projection.variant.length > 0 && ` (${projection.variant.map((item) => `${item.name}: ${item.value}`).join(", ")})`}{projection.stockText && `, ${projection.stockText}`}{projection.deliveryText && `, ${projection.deliveryText}`}{projection.minimumText && `, minimum ${projection.minimumText}`}{projection.basketTotalText && `, basket total ${projection.basketTotalText}`}</p>
+              <p className="muted">Read from the page you opened after signing in. Shopping has not checked it yet. <a href={projection.url} target="_blank" rel="noreferrer noopener">Open page <ExternalLink size={12} aria-hidden /></a></p>
+              {job.kind === "shopping_discovery" && <Button variant="outline" size="sm" className="secondary-button" data-testid="handoff-read" disabled={!!busy} onClick={() => readInShopping(job)}>Check this reading in Shopping</Button>}
+            </div>}
+            {!active(job) && <p className="muted" data-testid="computer-cleanup">{CLEANUP[job.cleanup.status] ?? job.cleanup.status}{job.cleanup.verified === true ? ", confirmed by the provider" : job.cleanup.verified === false ? ", the provider still lists it" : ""}</p>}
           </li>;
         })}
       </ul>

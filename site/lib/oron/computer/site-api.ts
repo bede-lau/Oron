@@ -1,9 +1,9 @@
 // Site side of the cloud computer executor: the owner-authenticated entry point. It holds no provider or model key;
 // it signs requests to the executor service. With the feature off every operation reports that and nothing is sent.
-import { ComputerError } from './contracts.ts';
+import { ComputerError, type Projection } from './contracts.ts';
 import { ownerRef, sign, type JobView } from './wire.ts';
 
-export type ComputerEnv = { COMPUTER_EXECUTOR?: string; COMPUTER_EXECUTOR_URL?: string; COMPUTER_EXECUTOR_SECRET?: string };
+export type ComputerEnv = { COMPUTER_EXECUTOR?: string; COMPUTER_EXECUTOR_URL?: string; COMPUTER_EXECUTOR_SECRET?: string; /** `on` asks for an owner sign-in hand-off on shopping searches. The executor service must have it on too. */ COMPUTER_HANDOFF?: string };
 export type ComputerConfig = { url: string; secret: string };
 /** Null unless the gate is `on` and the service address and secret are set. A service address must be https, or loopback http for local development. */
 export function computerConfig(env: ComputerEnv): ComputerConfig | null {
@@ -26,7 +26,9 @@ export const discoveryQuery = (instruction: string) => instruction.endsWith(SUFF
 
 /** How verified leads enter ordinary Shopping. Supplied by the composition root so this module does not know Shopping. */
 export type LeadVerifier = (owner: string, input: { query: string; site: string; urls: string[] }) => Promise<{ sessionId: string; results: { url: string; ok: boolean; note: string }[] }>;
-export type ComputerDeps = { fetcher?: typeof fetch; now?: () => number; timeoutMs?: number; verifyLeads?: LeadVerifier };
+/** How a hand-off reading enters ordinary Shopping: as a page the owner opened, judged by Shopping's own reader. */
+export type ProjectionReader = (owner: string, input: { query: string; site: string; projection: Projection }) => Promise<{ sessionId: string; ok: boolean; note: string }>;
+export type ComputerDeps = { fetcher?: typeof fetch; now?: () => number; timeoutMs?: number; verifyLeads?: LeadVerifier; readProjection?: ProjectionReader };
 export function computerApi(env: ComputerEnv, deps: ComputerDeps = {}) {
   const config = computerConfig(env), fetcher = deps.fetcher ?? fetch, now = deps.now ?? Date.now;
   async function call(method: 'GET' | 'POST', path: string, owner: string, data?: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -47,7 +49,7 @@ export function computerApi(env: ComputerEnv, deps: ComputerDeps = {}) {
     }
     return parsed;
   }
-  const start = async (owner: string, input: { instruction: string; startUrl: string; kind: 'general' | 'shopping_discovery'; key?: string }) => (await call('POST', '/jobs', owner, { input })).job as JobView;
+  const start = async (owner: string, input: { instruction: string; startUrl: string; kind: 'general' | 'shopping_discovery'; key?: string; handoff?: true }) => (await call('POST', '/jobs', owner, { input: { ...input, ...(env.COMPUTER_HANDOFF === 'on' && input.kind === 'shopping_discovery' ? { handoff: true as const } : {}) } })).job as JobView;
   const get = async (owner: string, id: string) => (await call('GET', `/job?id=${encodeURIComponent(id)}`, owner)).job as JobView;
 
   async function ownerRequest(owner: string, request: Request, action: string) {
@@ -59,8 +61,18 @@ export function computerApi(env: ComputerEnv, deps: ComputerDeps = {}) {
     let input: Record<string, unknown>;
     try { const parsed = JSON.parse((await request.text()).slice(0, 8_000)); if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(); input = parsed; } catch { throw new ComputerError(400, 'Send a JSON object.', 'invalid_input'); }
     // Only these fields cross to the service; the service validates them again.
-    if (action === 'start') return { job: await start(owner, { instruction: String(input.instruction ?? ''), startUrl: String(input.startUrl ?? ''), kind: input.kind === 'shopping_discovery' ? 'shopping_discovery' : 'general', ...(typeof input.key === 'string' ? { key: input.key } : {}) }) };
+    if (action === 'start') return { job: await start(owner, { instruction: String(input.instruction ?? ''), startUrl: String(input.startUrl ?? ''), kind: input.kind === 'shopping_discovery' ? 'shopping_discovery' : 'general', ...(typeof input.key === 'string' ? { key: input.key } : {}), ...(input.handoff === true ? { handoff: true as const } : {}) }) };
     if (action === 'cancel') return call('POST', '/cancel', owner, { id: String(input.id ?? '') });
+    // Owner hand-off marks. The private window address comes back in this one response to the signed-in owner and is kept nowhere.
+    const mark = /^handoff-(open|resume|checkout|release)$/.exec(action)?.[1];
+    if (mark) return call('POST', `/handoff/${mark}`, owner, { id: String(input.id ?? '') });
+    if (action === 'handoff-read') {
+      // What the provider read after the hand-off is a claim until Shopping's own reader has judged it.
+      const job = await get(owner, String(input.id ?? '')), projection = job.result?.projection;
+      if (job.kind !== 'shopping_discovery' || !projection || !['done', 'awaiting_owner'].includes(job.status)) throw new ComputerError(409, 'There is no product reading from a hand-off to check.', 'not_ready');
+      if (!deps.readProjection) throw new ComputerError(503, 'Shopping is not available here.', 'unavailable');
+      return deps.readProjection(owner, { query: discoveryQuery(job.instruction), site: job.site, projection });
+    }
     if (action === 'verify') {
       // Leads are claims until Shopping reads the product page itself. Only leads the cloud computer actually opened,
       // on the task's own site, are sent; Shopping then applies its ordinary evidence rules.

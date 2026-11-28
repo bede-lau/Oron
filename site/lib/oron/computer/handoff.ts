@@ -46,7 +46,8 @@ export function createHandoff(deps: HandoffDeps) {
   const save = async (session: Session, patch: Partial<HandoffState>) => {
     session.state = { ...session.state, ...patch };
     const latest = await store.getJob(session.job.id);
-    if (latest) await store.putJob({ ...latest, handoff: { ...session.state } });
+    // The reading is shown to the owner while the sandbox is still held, so they can decide about the checkout window.
+    if (latest) await store.putJob({ ...latest, handoff: { ...session.state }, ...(session.projection ? { result: { summary: '', blocker: null, leads: [], observations: [], ...latest.result, projection: session.projection } } : {}) });
     deps.emit?.('handoff_' + session.state.phase, session.job.id);
   };
   /** Each step of a window has its own clock; the hand-off's hard deadline always wins. */
