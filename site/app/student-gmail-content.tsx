@@ -5,15 +5,16 @@ import {Button} from '@/components/ui/button';
 import {request} from './oron-shared';
 
 type Link={phase:'disconnected'|'pending'|'review'|'connected'|'stale';version?:string;account?:string};
-type Message={header:{subject:string;from:string;received:string};body:string;checkedAt:number};
+type Message={header:{subject:string;from:string;received:string};body:string;checkedAt:number;summaryProof?:string};
+type Summary={summary:string;checkedAt:number};
 const url='/api/student-workspace/gmail-content';
 
 export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:{selection:string;metadataVersion:string;selectedHeader:{subject:string;from:string;received:string};onClose:()=>void}){
  const [link,setLink]=useState<Link>(),[message,setMessage]=useState<Message>(),[consent,setConsent]=useState(false);
- const [busy,setBusy]=useState(false),[error,setError]=useState(''),[disconnecting,setDisconnecting]=useState(false);
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[disconnecting,setDisconnecting]=useState(false),[summaryConsent,setSummaryConsent]=useState(false),[summary,setSummary]=useState<Summary>();
  const serial=useRef(0),activeSelection=useRef(selection),abort=useRef<AbortController|null>(null),updates=useRef<BroadcastChannel|null>(null);
  const invalidate=useCallback(()=>{serial.current++;abort.current?.abort();abort.current=null;},[]);
- const clear=useCallback(()=>{invalidate();setMessage(undefined);setConsent(false);setBusy(false);setError('');setDisconnecting(false);},[invalidate]);
+ const clear=useCallback(()=>{invalidate();setMessage(undefined);setConsent(false);setSummaryConsent(false);setSummary(undefined);setBusy(false);setError('');setDisconnecting(false);},[invalidate]);
  const sync=useCallback(async()=>{
   const id=++serial.current;
   try{const value=await request<Link>(url);if(id===serial.current){setLink(value);setError('');}}
@@ -33,9 +34,9 @@ export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:
   document.addEventListener('visibilitychange',visibility);window.addEventListener('hashchange',hash);window.addEventListener('pageshow',pageRestore);
   return()=>{mounted=false;invalidate();updates.current=null;channel?.close();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('hashchange',hash);window.removeEventListener('pageshow',pageRestore);};
  },[selection,metadataVersion,clear,invalidate,sync]);
- async function run(operation:'start'|'confirm'|'disconnect'|'readContent'){
+ async function run(operation:'start'|'confirm'|'disconnect'|'readContent'|'summarizeContent'){
   const id=++serial.current;setBusy(true);setError('');
-  const controller=operation==='readContent'?new AbortController():null;abort.current=controller;
+  const controller=operation==='readContent'||operation==='summarizeContent'?new AbortController():null;abort.current=controller;
   const post=<T,>(data:object)=>request<T>(url,{method:'POST',body:JSON.stringify(data),...(controller?{signal:controller.signal}:{})});
   try{
    if(operation==='start'){
@@ -44,7 +45,11 @@ export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:
    }else if(operation==='readContent'){
     if(!consent||!link?.version)return;
     const value=await post<Message>({operation,version:link.version,metadataVersion,selection,consent:'read'});
-    if(id===serial.current&&activeSelection.current===selection&&document.visibilityState!=='hidden')setMessage(value);
+    if(id===serial.current&&activeSelection.current===selection&&document.visibilityState!=='hidden'){setMessage(value);setSummary(undefined);setSummaryConsent(false);}
+   }else if(operation==='summarizeContent'){
+    if(!summaryConsent||!message?.summaryProof||!link?.version)return;
+    const value=await post<Summary>({operation,version:link.version,metadataVersion,selection,summaryProof:message.summaryProof,consent:'summarize'});
+    if(id===serial.current&&activeSelection.current===selection&&document.visibilityState!=='hidden'&&link?.phase==='connected')setSummary(value);
    }else{
     const value=await post<Link>({operation,version:link?.version});
     if(id===serial.current){setLink(value);setMessage(undefined);setConsent(false);setDisconnecting(false);updates.current?.postMessage('changed');window.dispatchEvent(new Event('oron-student-gmail-content-changed'));}
@@ -67,11 +72,20 @@ export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:
   </>}
   {message&&<><div aria-label="Selected message" className="grid gap-1"><p><strong>Subject:</strong> <bdi>{message.header.subject}</bdi></p><p><strong>From:</strong> <bdi>{message.header.from}</bdi></p><p><strong>Received:</strong> <time dateTime={message.header.received}>{new Date(message.header.received).toLocaleString()}</time></p></div>
    <div aria-label="Message body" className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{message.body}</div>
-   <p role="status">Shown temporarily. This message was not saved or sent to a model.</p>
-   <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={onClose}>Close message</Button><Button type="button" variant="outline" onClick={()=>{clear();setDisconnecting(true);}}>Disconnect message access</Button></div>
+   <p role="status">{summary?'Shown temporarily. This message was not saved.':'Shown temporarily. This message has not been sent to a model.'}</p>
+   {message.summaryProof&&<>
+    <p>To summarize, Oron sends only this selected message’s plain text to OpenAI. The summary is shown temporarily and is not saved.</p>
+    {busy&&<p role="status" aria-live="polite">Summarizing this selected message…</p>}
+    {!summary&&<>
+     <label className="flex items-start gap-2"><input type="checkbox" checked={summaryConsent} disabled={busy} onChange={e=>setSummaryConsent(e.target.checked)}/><span>I consent to sending this selected message’s text to OpenAI for a summary now.</span></label>
+     <Button type="button" disabled={busy||!summaryConsent} onClick={()=>void run('summarizeContent')}>{busy?'Summarizing…':'Summarize this message'}</Button>
+    </>}
+    {summary&&<div aria-label="Selected message summary" className="grid gap-1"><p><strong>Summary:</strong> {summary.summary}</p><p role="status">Source checked <time dateTime={new Date(summary.checkedAt).toISOString()}>{new Date(summary.checkedAt).toLocaleString()}</time></p></div>}
+   </>}
+   <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={()=>{clear();onClose();}}>Close message</Button><Button type="button" variant="outline" onClick={()=>{clear();setDisconnecting(true);}}>Disconnect message access</Button></div>
    {disconnecting&&<div><p>Disconnect this workspace’s message access?</p><Button type="button" disabled={busy} onClick={()=>void run('disconnect')}>Confirm disconnect</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDisconnecting(false)}>Keep access</Button></div>}
   </>}
-  {!message&&<Button type="button" variant="outline" onClick={onClose}>Close message selection</Button>}
+  {!message&&<Button type="button" variant="outline" onClick={()=>{clear();onClose();}}>Close message selection</Button>}
   {error&&<p role="alert">{error}</p>}
  </section>;
 }
