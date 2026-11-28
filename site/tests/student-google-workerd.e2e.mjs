@@ -28,8 +28,11 @@ const collection='/calendar/v3/calendars/primary/events';
 const inbox='/gmail/v1/users/me/messages';
 const draftRelay='https://draft-runtime-fixture.invalid',relaySecret='synthetic-assist-relay-signing-secret-000';
 const fixtureName='Ali Fixture';
+const telegramBot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
+const telegramSecret='synthetic-calendar-telegram-webhook';
+const telegramWebhook=origin+'/api/telegram/webhook';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -37,15 +40,17 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const {publicKey,privateKey}=await generateKeyPair('RS256');
  const jwk={...await exportJWK(publicKey),kid:'compiled-fixture-key',alg:'RS256',use:'sig'};
  const roster=JSON.stringify([a,b]),flows=new Map(),tokens=new Map(),events=new Map(),calls=[],unexpected=[];
- const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set();
+ const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set(),telegramSends=[],dayReads=[];
  const received=String(Date.now());
  let calendarGate;
  const bindings={SITE_OWNER_PRIVATE:'true',SITE_ORIGIN:origin,TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,15).toString('base64'),
   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_GOOGLE_CALENDAR_PARTICIPANTS:roster,
   STUDENT_GOOGLE_EVENT_PARTICIPANTS:roster,STUDENT_GMAIL_PARTICIPANTS:roster,STUDENT_CONTACTS_PARTICIPANTS:roster,
   OWNER_GOOGLE_PROJECT_NUMBER:'991133'};
- if(study)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
+ if(study||telegram)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
  if(groups)bindings.GROUP_COORDINATION_PREVIEW='true';
+ if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
+  TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
  if(content)bindings.STUDENT_GMAIL_CONTENT_PARTICIPANTS=roster;
  if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
  if(summary)bindings.STUDENT_GMAIL_SUMMARY_MODEL='gpt-6.1-terra';
@@ -60,6 +65,19 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   async outboundService(request){
    const url=new URL(request.url),auth=request.headers.get('authorization');
    const identity=tokens.get(auth);
+   if(telegram&&url.origin==='https://api.telegram.org'){
+    assert.ok(url.pathname.startsWith('/bot'+telegramBot+'/'));
+    const method=url.pathname.split('/').at(-1);
+    if(method==='getMe')return Response.json({ok:true,result:{id:123456,is_bot:true,username:'CalendarFixtureBot'}});
+    if(method==='getWebhookInfo')return Response.json({ok:true,result:{url:telegramWebhook}});
+    if(method==='sendMessage'){
+     const {chat_id,text,link_preview_options}=await request.json();
+     if(text.includes('Seminar student-'))assert.deepEqual(link_preview_options,{is_disabled:true});
+     telegramSends.push({chatId:String(chat_id),text});
+     return Response.json({ok:true,result:{message_id:100+telegramSends.length,chat:{id:Number(chat_id),type:'private'}}});
+    }
+    throw Error('Unknown Telegram fixture method');
+   }
    if((assist||summary)&&(url.href==='https://api.openai.com/v1/responses'||url.href===draftRelay+'/v1/openai')){
     assert.equal(request.method,'POST');
     const raw=await request.text();
@@ -134,9 +152,11 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
      const {searchParams:q}=url;
      assert.equal(q.get('maxResults'),'50');
      assert.doesNotMatch(q.get('fields'),/attendees|description/);
+     dayReads.push({actor:identity.actor,start:q.get('timeMin'),end:q.get('timeMax')});
      const item={summary:'Seminar '+identity.actor,start:{dateTime:q.get('timeMin')},end:{dateTime:q.get('timeMax')},
       status:'confirmed',description:'fixture detail excluded'};
-     return blocked.has('calendar')?redirect({items:[item]}):Response.json({items:[item],...(blocked.has('partial-agenda')?{nextPageToken:'fixture-more'}:{})});
+     const items=blocked.has('unsafe-agenda-title')?[item,{...item,summary:'Untrusted\u202etitle'}]:[item];
+     return blocked.has('calendar')?redirect({items}):Response.json({items,...(blocked.has('partial-agenda')?{nextPageToken:'fixture-more'}:{})});
     }
     if(url.pathname.startsWith(collection+'/')){
      calls.push('readback');
@@ -204,7 +224,10 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const db=await worker.getD1Database('DB');
  await db.exec('CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);');
  await db.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);');
+ if(telegram)await db.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL);');
  await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('owner','fixture-owner',Date.now()).run();
+ if(telegram)await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('settings:fixture-owner',
+  JSON.stringify({telegramTransport:'webhook',telegramWebhookUrl:telegramWebhook,telegramChatId:'901',telegramUserId:'901'}),Date.now()).run();
  async function request(actor,path,body,expected=200){
   const res=await worker.dispatchFetch(origin+path,{method:body?'POST':'GET',redirect:'manual',
    headers:{origin,'content-type':'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
@@ -247,8 +270,88 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   t.after(response.resolve);
   return {started:started.promise,release:response.resolve};
  }
- return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead,modelRequests};
+ async function sendTelegram(chat,id,text,extras={}){
+  const before=telegramSends.length;
+  const response=await worker.dispatchFetch(telegramWebhook,{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':telegramSecret},
+   body:JSON.stringify({update_id:id,message:{date:Math.floor(Date.now()/1000),message_id:id,from:{id:chat,is_bot:false},
+    chat:{id:chat,type:'private'},text,...extras}})});
+  assert.equal(response.status,200,await response.text());
+  return telegramSends.slice(before).filter(item=>item.chatId===String(chat)).map(item=>item.text).join('\n');
+ }
+ async function linkTelegram(actor,chat){
+  const path=base+'/telegram';
+  const {version}=await request(actor,path);
+  const proposal=await request(actor,path,{operation:'start',version,consent:true});
+  const token=new URL(proposal.url).searchParams.get('start');
+  await sendTelegram(chat,41000+chat,'/start '+token);
+  const review=await request(actor,path);
+  assert.equal(review.status,'review');
+  assert.equal((await request(actor,path,{operation:'confirm',version:review.version})).status,'linked');
+ }
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads};
 }
+
+test('compiled private Telegram calendar consent binds one exact day and suppresses revoked-event delivery',{timeout:45_000},async t=>{
+ const f=await setup(t,{telegram:true});
+ const version=await f.connect(a,lanes.calendar);
+ await f.connect(b,lanes.calendar);
+ await f.linkTelegram(a,101);
+ await f.linkTelegram(b,202);
+ await f.sendTelegram(101,48001,'tomorrow');
+ assert.deepEqual(f.dayReads,[]);
+ const command='my Google Calendar tomorrow in Europe/London';
+ const review=await f.sendTelegram(101,48002,command);
+ const code=/confirm calendar day ([a-f0-9]{8})/i.exec(review)?.[1];
+ assert.ok(code,'The explicit Calendar command should return an expiring code before any read');
+ const approvedDate=/\b(\d{4}-\d{2}-\d{2})\b/.exec(review)?.[1];
+ assert.ok(approvedDate&&review.includes('Europe/London'));
+ assert.doesNotMatch(review,/Seminar student-a/);
+ const confirmation='confirm calendar day '+code;
+ assert.doesNotMatch(await f.sendTelegram(202,48003,confirmation),/Seminar student-a/);
+ assert.doesNotMatch(await f.sendTelegram(101,48004,confirmation,{forward_date:Math.floor(Date.now()/1000)}),/Seminar student-a/);
+ assert.deepEqual(f.dayReads,[]);
+ f.blocked.add('partial-agenda');
+ f.blocked.add('unsafe-agenda-title');
+ const result=await f.sendTelegram(101,48005,confirmation);
+ assert.match(result,/00:00 · Seminar student-a/);
+ assert.match(result,/00:00 · Private event/);
+ assert.doesNotMatch(result,/Untrusted|\u202e/);
+ assert.match(result,/partial|additional events|more events|only part/i);
+ assert.doesNotMatch(result,/Seminar student-b|fixture detail excluded/);
+ assert.equal(f.dayReads.length,1);
+ assert.equal(f.dayReads[0].actor,a);
+ const localParts=utc=>Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',
+  month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(utc))
+  .filter(part=>part.type!=='literal').map(part=>[part.type,part.value]));
+ const dayText=({year,month,day})=>year+'-'+month+'-'+day;
+ const {start,end}=f.dayReads[0],from=localParts(start),to=localParts(end);
+ assert.equal(dayText(from),approvedDate);
+ assert.equal(dayText(to),new Date(Date.parse(approvedDate+'T00:00:00Z')+86_400_000).toISOString().slice(0,10));
+ assert.deepEqual([from.hour,from.minute,to.hour,to.minute],['00','00','00','00']);
+ f.blocked.delete('partial-agenda');
+ f.blocked.delete('unsafe-agenda-title');
+ await f.sendTelegram(101,48006,confirmation);
+ assert.equal(f.dayReads.length,1);
+ const next=await f.sendTelegram(101,48007,command);
+ const nextCode=/confirm calendar day ([a-f0-9]{8})/i.exec(next)?.[1];
+ assert.ok(nextCode&&nextCode!==code);
+ const pending=f.holdCalendarRead();
+ const delivery=f.sendTelegram(101,48008,'confirm calendar day '+nextCode);
+ await pending.started;
+ try{await f.request(a,lanes.calendar.path,{operation:'disconnect',version});}finally{pending.release();}
+ assert.doesNotMatch(await delivery,/Seminar student-a/);
+ const second=await f.sendTelegram(202,48009,command);
+ const otherCode=/confirm calendar day ([a-f0-9]{8})/i.exec(second)?.[1];
+ assert.ok(otherCode&&otherCode!==nextCode);
+ const other=await f.sendTelegram(202,48010,'confirm calendar day '+otherCode);
+ assert.match(other,/Seminar student-b/);
+ assert.doesNotMatch(other,/Seminar student-a|fixture detail excluded/);
+ assert.deepEqual(f.dayReads.map(item=>item.actor),[a,a,b]);
+ const [keys,records,updates]=await Promise.all([f.db.prepare('SELECT value FROM keys').all(),f.db.prepare('SELECT data FROM records').all(),
+  f.db.prepare('SELECT payload,reply FROM telegram_updates').all()]);
+ assert.doesNotMatch(JSON.stringify([keys.results,records.results,updates.results]),/Seminar student-|fixture detail excluded/);
+ assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled provider Inbox search finds older headers and binds the next page to both grants',{timeout:45_000},async t=>{
  const f=await setup(t,{content:true}),metadata=lanes.gmail.path,path=lanes.gmailContent.path;

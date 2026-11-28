@@ -141,3 +141,32 @@ test('private Telegram help shows the recurring public topic example only when b
  assert.doesNotMatch(f.sends.at(-1)!.text,/watch public topic:/);
  assert.match(f.sends.at(-1)!.text,/paste a public Instagram, Facebook, X or YouTube post to review a one-time read/);
 });
+
+test('private Telegram Calendar help is capability-gated and bare tomorrow remains a local brief',async t=>{
+ const f=await studentTelegramFixture();t.after(f.close);
+ const cfg=env as unknown as Record<string,unknown>;
+ cfg.STUDENT_PUBLIC_WATCH_PARTICIPANTS='[]';cfg.STUDENT_TOPIC_WATCHES_ENABLED='false';cfg.STUDENT_SOCIAL_READ_PARTICIPANTS='[]';
+ cfg.STUDENT_GOOGLE_CALENDAR_PARTICIPANTS=JSON.stringify([a]);
+ await f.link(a,101);
+ await f.hook(f.update(101,'help'));
+ assert.match(f.sends.at(-1)!.text,/my Google Calendar tomorrow/);
+
+ const transport=globalThis.fetch,googleRequests:string[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(input instanceof Request?input.url:String(input));
+  if(['www.googleapis.com','oauth2.googleapis.com','openidconnect.googleapis.com'].includes(url.hostname))googleRequests.push(url.origin+url.pathname);
+  return transport(input,init);
+ };
+ try{
+  await f.hook(f.update(101,'my Google Calendar tomorrow'));
+  assert.match(f.sends.at(-1)!.text,/Connect your private Google Calendar in your student workspace first/);
+  await f.hook(f.update(101,'tomorrow'));
+  assert.match(f.sends.at(-1)!.text,/^Tomorrow · /);
+  assert.doesNotMatch(f.sends.at(-1)!.text,/Review Google Calendar/);
+  assert.deepEqual(googleRequests,[],'a generic local day request must not read Google Calendar');
+ }finally{globalThis.fetch=transport;}
+
+ cfg.STUDENT_GOOGLE_CALENDAR_PARTICIPANTS='[]';
+ await f.hook(f.update(101,'help'));
+ assert.doesNotMatch(f.sends.at(-1)!.text,/my Google Calendar tomorrow/);
+});
