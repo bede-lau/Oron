@@ -58,7 +58,8 @@ async function submissionRows(id:SecFeedId,email:string|undefined,dateColumn:'fi
     const ticket=await admitSecRead(guard);
     if(ticket!==Math.floor(Date.now()/1000)||(guard&&!guard.stillEnrolled()))throw new Error('The SEC filing admission expired.');
   }
-  const response=await (fetcher??fetch)(feedUrl,{credentials:'omit',headers:{Accept:'application/json','User-Agent':'Oron filing reader '+email},redirect:'error',signal:AbortSignal.timeout(10_000)});
+  const response=await (fetcher??fetch)(feedUrl,{credentials:'omit',headers:{Accept:'application/json','User-Agent':'Oron filing reader '+email},redirect:'manual',signal:AbortSignal.timeout(10_000)});
+  if(response.status>=300&&response.status<400){await response.body?.cancel();throw new Error('The official SEC submissions feed returned a redirect.');}
   if(!response.ok || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type')||'')) {
     await response.body?.cancel();
     if(!fetcher&&!response.ok)await deferSecReads(response);

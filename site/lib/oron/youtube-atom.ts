@@ -43,8 +43,9 @@ function verifyNamespaces(node:XmlNode, prefixes:Set<string>, depth=0) {
 export async function readYouTubeAtom(feedId:YouTubeFeedId, fetcher:typeof fetch):Promise<PublisherFeedSnapshot> {
   const feedUrl=youtubeChannelUrl(feedId), channel=feedId.slice(8);
   const response=await fetcher('https://www.youtube.com/feeds/videos.xml?channel_id='+channel,{
-    headers:{Accept:'application/atom+xml, application/xml, text/xml'},redirect:'error',credentials:'omit',signal:AbortSignal.timeout(15_000),
+    headers:{Accept:'application/atom+xml, application/xml, text/xml'},redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(15_000),
   });
+  if(response.status>=300&&response.status<400){await response.body?.cancel();throw new Error('YouTube feed returned a redirect.');}
   if(!response.ok || !/^(?:application\/(?:atom\+xml|xml)|text\/xml)(?:\s*;|$)/i.test(response.headers.get('Content-Type')||'')) {
     await response.body?.cancel();
     throw new Error('YouTube could not verify the channel feed (HTTP '+response.status+').');

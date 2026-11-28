@@ -80,7 +80,8 @@ function parseEvent(block:string,now:number):PublisherFeedItem|null{
   return {id,title,url,summary,publishedAt:created,updatedAt:updated,eventDate:start.slice(0,10),location:address,publisher:venue};
 }
 export async function readVortex(fetcher=fetch,now=Date.now()):Promise<PublisherFeedSnapshot>{
-  const res=await fetcher(vortexFeed,{headers:{Accept:'text/calendar'},redirect:'error',signal:AbortSignal.timeout(10_000)});
+  const res=await fetcher(vortexFeed,{headers:{Accept:'text/calendar'},redirect:'manual',signal:AbortSignal.timeout(10_000)});
+  if(res.status>=300&&res.status<400){await res.body?.cancel();throw new Error('Vortex calendar returned a redirect.');}
   if(!res.ok||!/^text\/calendar(?:;|$)/i.test(res.headers.get('content-type')||'')){await res.body?.cancel();throw new Error('The official Vortex event calendar is unavailable.');}
   const source=(await readBounded(res,600_000)).replace(/\r\n/g,'\n').replace(/\n[ \t]/g,'').trim();
   if(!source.startsWith('BEGIN:VCALENDAR\n')||!source.endsWith('\nEND:VCALENDAR')||!/^X-WR-CALNAME:Vortex Jazz Club$/m.test(source)||!/^PRODID:-\/\/Vortex Jazz Club - ECPv4\./m.test(source))throw new Error('The Vortex calendar format could not be verified.');

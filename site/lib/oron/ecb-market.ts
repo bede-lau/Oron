@@ -72,7 +72,8 @@ function publicationWindow(now:number) {
 
 export async function readFxRate(currency:QuoteCurrency, fetcher=fetch, now=Date.now()) {
   const path='https://data-api.ecb.europa.eu/service/data/EXR/D.'+currency+'.EUR.SP00.A?lastNObservations=1&format=csvdata';
-  const response=await fetcher(path,{headers:{Accept:'text/csv'},redirect:'error',signal:AbortSignal.timeout(10_000)});
+  const response=await fetcher(path,{headers:{Accept:'text/csv'},redirect:'manual',signal:AbortSignal.timeout(10_000)});
+  if(response.status>=300&&response.status<400){await response.body?.cancel();throw new Error('ECB returned a redirect.');}
   if (!response.ok || !/^(?:text\/csv|application\/vnd\.sdmx\.data\+csv|application\/csv)(?:;|$)/i.test(response.headers.get('content-type')||'')) {
     await response.body?.cancel();
     throw new Error('The ECB reference series is unavailable. Try a later check.');

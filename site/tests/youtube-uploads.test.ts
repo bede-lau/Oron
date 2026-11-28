@@ -34,7 +34,7 @@ test('unkeyed reads validate every Atom identity and both official URL forms',as
  const short=atomEntry('abcdefgh002','A short',old,updated,channel,true);
  const read=(xml:string)=>readYouTubeUploads(id,undefined,async(input,init)=>{
    assert.equal(String(input),'https://www.youtube.com/feeds/videos.xml?channel_id='+channel);
-   assert.equal(init?.redirect,'error');assert.equal(init?.credentials,'omit');
+   assert.equal(init?.redirect,'manual');assert.equal(init?.credentials,'omit');
    assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);
    return atomResponse(xml);
  });

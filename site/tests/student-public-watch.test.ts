@@ -282,12 +282,13 @@ test('enrolled students independently review the pinned WordPress publisher and 
  assert.equal((await f.save(b,pending.data.token)).status,409);await f.save(a,pending.data.token);
  await f.hook(f.update(202,"watch Terence Tao's blog every 1 hour and alert me here",50001));
  const code=/confirm watch ([a-f0-9]{8})/.exec(f.sends.at(-1)!.text)![1];await f.hook(f.update(202,'confirm watch '+code,50002));
- const before=f.sends.length,base=globalThis.fetch;let siteId=817149,canonical=origin,error=false;
+ const before=f.sends.length,base=globalThis.fetch;let siteId=817149,canonical=origin,error=false,redirect=false;
  const make=(ID:number,title:string,ageMs:number)=>({site_ID:817149,ID,title,URL:home+'post-'+ID,date:new Date(Date.now()-ageMs).toISOString(),type:'post',password:'',status:'publish'});
  const initial=make(1,'Earlier lecture',60_000);let posts=[initial];const reads:string[]=[];
  globalThis.fetch=async(input,init)=>{
   const address=new URL(String(input));if(address.hostname!=='public-api.wordpress.com')return base(input,init);
-  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'error');assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);reads.push(address.pathname);
+  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);reads.push(address.pathname);
+  if(redirect)return new Response(null,{status:302,headers:{location:'https://other.example/'}});
   if(address.pathname==='/rest/v1.1/sites/terrytao.wordpress.com')return Response.json({ID:siteId,name:"What's new",URL:canonical});
   assert.equal(address.pathname,'/rest/v1.1/sites/817149/posts/');assert.equal(address.searchParams.get('number'),'20');
   return error?new Response(null,{status:503}):Response.json({posts});
@@ -303,7 +304,8 @@ test('enrolled students independently review the pinned WordPress publisher and 
  assert.equal((await f.list(a))[0].news![0].id,'817149/2');siteId=817149;canonical='https://renamed.wordpress.com';
  f.advance();await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal(f.sends.length,delivered);
  canonical=origin;error=true;f.advance();await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);
- error=false;f.allow([a]);f.advance();posts=[{...posts[1],title:'Edited again'},make(5,'Recovery lecture',90*60_000)];await f.signed();
+ error=false;redirect=true;f.advance();await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal((await f.list(a))[0].news![0].id,'817149/2');assert.equal(f.sends.length,delivered);
+ redirect=false;f.allow([a]);f.advance();posts=[{...posts[1],title:'Edited again'},make(5,'Recovery lecture',90*60_000)];await f.signed();
  assert.equal(f.sends.length,delivered+1);assert.equal(f.sends.at(-1)!.chatId,'101');assert.match(f.sends.at(-1)!.text,/Recovery lecture/);assert.equal((await f.api(b)).status,404);
  assert.deepEqual(new Set(reads),new Set(['/rest/v1.1/sites/terrytao.wordpress.com','/rest/v1.1/sites/817149/posts/']));
 });
@@ -409,13 +411,14 @@ test('two signed student accounts use exact YouTube channel reviews, isolated qu
  assert.equal((await f.save(a,(await open(a,home(atomChannel))).data.token)).status,409);
  const before=f.sends.length,original='2026-11-20T13:04:05Z',base=globalThis.fetch;
  const entries=new Map([[atomChannel,[atomEntry('abcdefgh001','A historical upload',original)]],[otherAtomChannel,[atomEntry('xyzdefgh001','B historical upload',original,original,otherAtomChannel)]]]);
- let error:'off-channel'|'unavailable'|null=null;
+ let error:'off-channel'|'unavailable'|'redirect'|null=null;
  globalThis.fetch=async(input,init)=>{
   const target=new URL(String(input));if(target.hostname!=='www.youtube.com')return base(input,init);
   const channel=target.searchParams.get('channel_id')||'';
   assert.ok(entries.has(channel));assert.equal(target.href,'https://www.youtube.com/feeds/videos.xml?channel_id='+channel);
-  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'error');
+  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');
   assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);
+  if(channel===atomChannel&&error==='redirect')return new Response(null,{status:302,headers:{location:'https://other.example/'}});
   if(channel===atomChannel&&error==='unavailable')return new Response(null,{status:503});
   if(channel===atomChannel&&error==='off-channel')return atomResponse(atomFeed(entries.get(otherAtomChannel)!,otherAtomChannel));
   return atomResponse(atomFeed(entries.get(channel)!,channel));
@@ -428,6 +431,7 @@ test('two signed student accounts use exact YouTube channel reviews, isolated qu
  assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/B new lecture/);
  assert.match(f.sends.at(-1)!.text,/Uploaded 2026-11-25 10:55 UTC/);assert.match(f.sends.at(-1)!.text,/watch\?v=xyzdefgh002/);
  error='off-channel';f.advance(16*60_000);await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal(f.sends.length,before+1);
+ error='redirect';f.advance(16*60_000);await f.signed();assert.match((await f.list(a))[0].outcome,/previous baseline retained/);assert.equal(f.sends.length,before+1);
  error=null;f.advance(16*60_000);await f.signed();
  const row=(await f.list(a))[0];assert.equal(row.pending?.count,1);assert.deepEqual(row.news?.map(x=>[x.kind,x.title,x.kind==='Uploaded'?x.published:null]),[['Uploaded','A new lecture',Date.parse(published)]]);
  assert.equal((await f.list(b))[0].news?.[0].title,'B new lecture');

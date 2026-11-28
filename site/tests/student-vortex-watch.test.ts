@@ -18,7 +18,7 @@ async function setup(t:TestContext){
  const reads:string[]=[],previous=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   if(String(input).startsWith('https://api.telegram.org/'))return previous(input,init);
-  assert.equal(String(input),vortexFeed);assert.equal(init?.redirect,'error');assert.deepEqual(Object.fromEntries(new Headers(init?.headers)),{accept:'text/calendar'});
+  assert.equal(String(input),vortexFeed);assert.equal(init?.redirect,'manual');assert.deepEqual(Object.fromEntries(new Headers(init?.headers)),{accept:'text/calendar'});
   reads.push(String(input));if(!healthy)return new Response(null,{status:503});
   return venueResponse(rows.map(([id,title,start,extra])=>venueEvent(id,title,Date.parse(start??'2026-07-04T19:30:00Z'),now-hour,now,extra)));
  };

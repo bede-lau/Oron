@@ -17,7 +17,7 @@ test('venue and artist commands preserve qualifiers and decline unsupported webs
 });
 
 test('source profile verifies exact address, canonical origin, independent links, dates and freshness',async()=>{
-  const result=await readVortex(async(input,init)=>{assert.equal(input,vortexFeed);assert.equal(init?.redirect,'error');return venueResponse([row.replace('Alice Smith','Alice\r\n  Smith')]);},now);
+  const result=await readVortex(async(input,init)=>{assert.equal(input,vortexFeed);assert.equal(init?.redirect,'manual');return venueResponse([row.replace('Alice Smith','Alice\r\n  Smith')]);},now);
   assert.equal(result.items[0].title,'Alice Smith Quartet');assert.equal(result.items[0].url,'https://www.vortexjazz.co.uk/event/event-123/');
   assert.match(result.items[0].summary,/2026-11-27 12:00.*11 Gillett Square/);
   assert.equal(vortexMatches(result.items[0],'Al'),false);assert.equal(vortexMatches(result.items[0],'Alice Smith'),true);
