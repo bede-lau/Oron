@@ -4,7 +4,7 @@ import {addLocalDays,localDateTime,zonedTimeToUtc} from './schedule-time';
 import {HttpError} from './auth';
 import {nextOccurrence,type GoalRunSourcePath} from './jobs';
 import {db,get,list,seal,unseal,type Data,type RecordItem} from './store';
-import {studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentCaptureEnabled,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
 
 const KIND='student-study-goal';
 const LIMIT=100;
@@ -12,7 +12,8 @@ type Fields=ReturnType<typeof validateScheduledGoalFields>;
 export type ReminderTarget={id:string;version:string};
 type PrivateCommitment={person:string|null};
 type Proposal={id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
-type Saved=Fields&{commitment?:PrivateCommitment;deferredFrom?:number;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'|'completed';completedAt?:number};
+type DeadlineSource={name:string;fingerprint:string;sheet:string;row:number};
+type Saved=Fields&{deadlineSource?:DeadlineSource;commitment?:PrivateCommitment;deferredFrom?:number;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'|'completed';completedAt?:number};
 export type StudentCheckinReceipt={status:'sent'|'failed'|'uncertain'|'missed';at:number;scheduledFor:number;sourcePath:GoalRunSourcePath;messageId?:number};
 export type StudentNotification={enabled:boolean;bindingVersion?:string;dueAt:number|null;readyAt:number|null;attempts:number;quietDueAt?:number|null;checkedPolicyVersion?:string|null;latest?:StudentCheckinReceipt & {attemptId:string;bindingVersion:string;goalVersion:string;replyUpdateId?:number;replyOperation?:string;coachingMessageId?:number}};
 export type StudentStudyGoal=Saved&{hasGmailSource?:true;id:string;version:string;due:boolean;deferOccurrence?:number;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
@@ -44,8 +45,8 @@ export async function studyGoalView(grant:StudentGrant,row:RecordItem,now:number
  const notification=row.telegram as StudentNotification|undefined;
  const latest=notification?.latest;
  const receipt=latest?{status:latest.status,at:latest.at,scheduledFor:latest.scheduledFor,sourcePath:latest.sourcePath,...(latest.messageId?{messageId:latest.messageId}:{})}:undefined;
- const {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,deferredFrom,commitment,completedAt}=stored;
- return {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,...(status==='completed'&&completedAt!==undefined?{completedAt}:{}),...(deferredFrom!==undefined?{deferredFrom}:{}),
+ const {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,deferredFrom,commitment,completedAt,deadlineSource}=stored;
+ return {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,...(deadlineSource?{deadlineSource}:{}),...(status==='completed'&&completedAt!==undefined?{completedAt}:{}),...(deferredFrom!==undefined?{deferredFrom}:{}),
   ...(commitment?{commitment:{person:commitment.person},...(typeof row.gmailOrigin==='string'?{hasGmailSource:true as const}:{})}:{}),id:row.id,version:String(row.version),deferOccurrence:deferrableOccurrence(stored,now),due:stored.nextDueAt!==null&&stored.nextDueAt<=now,
   ...(notification?{telegram:{enabled:notification.enabled,nextAt:notification.readyAt,latest:receipt}}:{})};
 }
@@ -128,7 +129,7 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  const revisedDue=proposal.nextDueAt;
  if(recurringRevision&&revisedDue<=now)throw new HttpError(409,'The next check-in passed. Review your revised time again.');
  if(telegram&&recurringRevision){telegram.dueAt=revisedDue;telegram.readyAt=revisedDue;}
- const saved:Saved={...proposal.fields,...(proposal.commitment?{commitment:proposal.commitment}:{}),nextDueAt:revisedDue,lastCheckedAt:recurringRevision?revision?.lastCheckedAt??null:null,status:'active'};
+ const saved:Saved={...proposal.fields,...(revision?.deadlineSource?{deadlineSource:revision.deadlineSource}:{}),...(proposal.commitment?{commitment:proposal.commitment}:{}),nextDueAt:revisedDue,lastCheckedAt:recurringRevision?revision?.lastCheckedAt??null:null,status:'active'};
  const version=crypto.randomUUID(),payload=await seal(JSON.stringify(saved),aad(grant,id)),guard=mutationGuard(grant);
  const fence=guard.sql+(originGuard?.sql??'')+(channelGuard?.sql??'');
  const pins=[...guard.bindings,...(originGuard?.bindings??[]),...(channelGuard?.bindings??[])];
@@ -149,6 +150,36 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  const row=await get(grant.scope,KIND,id);
  if(!row||row.appliedReview!==proposal.id)throw new HttpError(409,'Access or the reminder changed, or your workspace reached its 100-goal limit.');
  return studyGoalView(grant,row,now);
+}
+// Persist an explicitly reviewed private batch in one conditional statement.
+export async function savePrivateDeadlineBatch(grant:StudentGrant,reviewId:string,revision:string,markerKey:string,expires:number,rows:{id:string;fields:Fields;nextDueAt:number;source:DeadlineSource}[]){
+ requireGoalAccess(grant);
+ const receipt='student-deadline-receipt:'+grant.scope,now=Date.now(),guard=mutationGuard(grant);
+ const old=await get(grant.scope,'student-deadline-receipt',receipt);
+ if(old?.reviewId===reviewId){
+  const existing=await Promise.all(rows.map(r=>get(grant.scope,KIND,r.id)));
+  if(existing.every(r=>r?.appliedReview===reviewId))return rows.map(r=>r.id);
+  throw new HttpError(409,'This deadline batch changed. Review it again.');
+ }
+ if(expires<=now||rows.some(r=>r.nextDueAt<=now))throw new HttpError(409,'A deadline or review has passed. Review it again.');
+ const records=await Promise.all(rows.map(async row=>({id:row.id,kind:KIND,data:JSON.stringify({version:crypto.randomUUID(),appliedReview:reviewId,payload:await seal(JSON.stringify({...row.fields,deadlineSource:row.source,nextDueAt:row.nextDueAt,lastCheckedAt:null,status:'active'}),aad(grant,row.id))})})));
+ records.push({id:receipt,kind:'student-deadline-receipt',data:JSON.stringify({reviewId,count:rows.length})});
+ const encoded=JSON.stringify(records),at=Date.now();
+ if(!studentCaptureEnabled(grant.actor)||!studentStudyEnabled(grant.actor))throw new HttpError(404,'Student deadline capture unavailable.');
+ const result=await db().prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
+  SELECT json_extract(value,'$.id'),?,json_extract(value,'$.kind'),json_extract(value,'$.data'),?,? FROM json_each(?)
+  WHERE (SELECT value FROM keys WHERE key=?)=? AND ?<? AND ?<?
+  AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?) + ? <= ?
+  AND NOT EXISTS(SELECT 1 FROM records WHERE id=? AND (owner<>? OR kind<>'student-deadline-receipt'))
+  AND NOT EXISTS(SELECT 1 FROM records WHERE id<>? AND id IN (SELECT json_extract(value,'$.id') FROM json_each(?)))${guard.sql}
+  ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind='student-deadline-receipt' AND excluded.kind='student-deadline-receipt'`)
+  .bind(grant.scope,at,at,encoded,markerKey,revision,at,expires,at,Math.min(...rows.map(r=>r.nextDueAt)),grant.scope,KIND,rows.length,LIMIT,receipt,grant.scope,receipt,encoded,...guard.bindings).run();
+ if(result.meta.changes!==records.length){
+  const saved=await get(grant.scope,'student-deadline-receipt',receipt);
+  if(saved?.reviewId===reviewId&&(await Promise.all(rows.map(r=>get(grant.scope,KIND,r.id)))).every(r=>r?.appliedReview===reviewId))return rows.map(r=>r.id);
+  throw new HttpError(409,'The review changed or your workspace reached its 100-goal limit.');
+ }
+ return rows.map(r=>r.id);
 }
 type AchievementClaim={id:string;version:string;receipt:string;expires:number;generation:string|null};
 const changedAchievement=()=>new HttpError(409,'This achievement review changed or expired. Refresh your goals and review it again.');
@@ -261,6 +292,7 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
   next={title,nextStep,schedule,timeZone,tone,status:schedule.type==='once'?'stopped':'active',lastCheckedAt:input.operation==='check'?now:goal.lastCheckedAt,nextDueAt:nextOccurrence(schedule,timeZone,now)};
  }else throw new HttpError(400,'Choose a study goal action.');
  if(goal.commitment)next.commitment=goal.commitment;
+ if(goal.deadlineSource)next.deadlineSource=goal.deadlineSource;
  const version=crypto.randomUUID(),payload=await seal(JSON.stringify(next),aad(grant,row.id));
  // Stop also revokes delivery; logging a check-in advances only a still-unclaimed
  // notification for that check-in. Keep the latest provider receipt in either case.

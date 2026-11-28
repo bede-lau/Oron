@@ -4,6 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import type {CaptureFields,CapturePreview,WorkbookInspection} from '@/lib/oron/student-calendar-capture';
+import StudentAssessmentDeadlines from './student-assessment-deadlines';
 
 const endpoint='/api/student-workspace/calendar-capture';
 const workbookMime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -23,6 +24,7 @@ async function send(body:object|FormData){
 export default function StudentCalendarCapture(){
  const [file,setFile]=useState<File|null>(null),[review,setReview]=useState<CapturePreview|null>(null),[draft,setDraft]=useState<CaptureFields>(empty);
  const [inspection,setInspection]=useState<WorkbookInspection|null>(null),[selection,setSelection]=useState('');
+ const [deadlineMode,setDeadlineMode]=useState(false);
  const [sourceTimes,setSourceTimes]=useState<{start:string;end:string}|null>(null);
  const generation=useRef(0),locked=useRef(false),mounted=useRef(false),fileInput=useRef<HTMLInputElement>(null);
  const rowInput=useRef<HTMLSelectElement>(null),eventHeading=useRef<HTMLHeadingElement>(null);
@@ -51,7 +53,7 @@ export default function StudentCalendarCapture(){
  }
  function chooseFile(next:File|null){
   if(!next&&fileInput.current)fileInput.current.value='';
-  focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setSelection('');setInspection(null);setSourceTimes(null);setError('');setNotice('');
+  focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setSelection('');setInspection(null);setSourceTimes(null);setDeadlineMode(false);setError('');setNotice('');
  }
  function display(next:CapturePreview){
   setReview(next);setDraft(next.fields??{...empty,...next.draft});setEditing(!next.fields&&next.canCorrect);
@@ -99,10 +101,10 @@ export default function StudentCalendarCapture(){
  }
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="capture-heading">
   <h2 id="capture-heading" className="text-lg font-semibold">Make a calendar file</h2>
-  {!review?<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
+  {deadlineMode&&file?<StudentAssessmentDeadlines file={file} onBack={()=>setDeadlineMode(false)} onComplete={()=>chooseFile(null)}/>:!review?<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
    {workbook?<><p>Inspecting sends this workbook and its filename to Oron. Oron reads visible event rows on its server to prepare your selection. OpenAI receives none of the workbook.</p>
     <p>Use Title, Start and End headers in row 1, with optional TimeZone and Location. Use visible, unmerged cells. In Excel, format Start and End as Text before entering ISO values such as 2027-06-18 or 2027-06-18T14:00. Timed events need a UTC offset or a time zone such as Europe/London. For all-day events, End is the first day after the event.</p>
-    {!inspection?<Button type="button" disabled={busy} onClick={()=>void run(extract)}>Inspect workbook</Button>:<section aria-label="Workbook rows" className="space-y-2">
+     {!inspection?<div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void run(extract)}>Inspect workbook</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDeadlineMode(true)}>Make private assessment reminders</Button></div>:<section aria-label="Workbook rows" className="space-y-2">
      <h3>Select one event row</h3><p>{inspection.source.name} · fingerprint {inspection.source.fingerprint.slice(0,12)}</p>
      {inspection.rows.length?<label>Worksheet and row<select ref={rowInput} value={selection} disabled={busy} onChange={e=>setSelection(e.target.value)}>
       <option value="">Choose a row</option>{inspection.rows.map((r,index)=><option key={r.token} value={String(index)}>{r.sheet} · Row {r.row} · {r.title} · {r.start||'Start missing'} – {r.end||'End missing'}</option>)}

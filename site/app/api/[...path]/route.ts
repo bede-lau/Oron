@@ -256,11 +256,16 @@ async function handle(request:Request){
    if(method!=='POST')throw new HttpError(405,'Open the student calendar file controls.');
    const capture=await import('@/lib/oron/student-calendar-capture');
    const content=request.headers.get('content-type')??'';
-   const result=content.includes('multipart/form-data')?await capture.extractStudentCalendar(access.grant,await multipartBody(request)):
-    await capture.changeStudentCalendar(access.grant,await jsonBody(request));
-   if(!studentCaptureEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student calendar capture unavailable.');
-   if('file' in result)return new Response(result.file,{headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Type':'text/calendar; charset=utf-8','Content-Disposition':'attachment; filename="oron-event.ics"'}});
-   return json(result);
+   try{
+    const result=content.includes('multipart/form-data')?await capture.extractStudentCalendar(access.grant,await multipartBody(request)):
+     await capture.changeStudentCalendar(access.grant,await jsonBody(request));
+    if(!studentCaptureEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student calendar capture unavailable.');
+    if('file' in result)return new Response(result.file,{headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Type':'text/calendar; charset=utf-8','Content-Disposition':'attachment; filename="oron-event.ics"'}});
+    return json(result);
+   }catch(error){
+    if(!studentCaptureEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student calendar capture unavailable.');
+    throw error;
+   }
   }
   if(path.join('/')==='student-workspace/appointments'){
    const user=await authenticatedRequest(request);
