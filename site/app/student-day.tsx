@@ -1,6 +1,6 @@
 "use client";
 
-import {useCallback,useEffect,useRef,useState,useSyncExternalStore} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react';
 import {Button} from '@/components/ui/button';
 import StudentAgendaCalendar from './student-agenda-calendar';
 import StudentDailyAgenda from './student-daily-agenda';
@@ -11,29 +11,43 @@ import StudentCalendarImport from './student-calendar-import';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
 import type {StudentDayResult} from '@/lib/oron/student-reminder-brief';
+import type {CalendarDayBrief} from '@/lib/oron/student-calendar-day-brief';
 
 const endpoint='/api/student-workspace/day';
 const defaultZone='Europe/London';
 const browserZone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||defaultZone;
 const serverZone=()=>defaultZone;
 const subscribeToZone=()=>()=>{};
+type LoadedBrief=StudentDayResult&{selection:string;receivedAt:number;googleCalendar?:CalendarDayBrief['googleCalendar']};
 
 export default function StudentDay({telegram,googleCalendar=false}:{telegram:boolean;googleCalendar?:boolean}){
  const [day,setDay]=useState<'today'|'tomorrow'>('today'),[zoneOverride,setZone]=useState<string|null>(null);
  const deviceZone=useSyncExternalStore(subscribeToZone,browserZone,serverZone);
  const zone=zoneOverride??deviceZone;
- const [loadedBrief,setBrief]=useState<(StudentDayResult&{selection:string})|null>(null),[text,setText]=useState(''),[feedback,setFeedback]=useState('');
- const brief=loadedBrief?.selection===day&&loadedBrief.timeZone===zone?loadedBrief:null;
+ const selectionRef=useRef('');
+ useLayoutEffect(()=>{selectionRef.current=day+'|'+zone;},[day,zone]);
+ const [loadedBrief,setBrief]=useState<LoadedBrief|null>(null),[text,setText]=useState(''),[feedback,setFeedback]=useState('');
+ const brief=loadedBrief?.selection===day+'|'+zone&&loadedBrief.timeZone===zone?loadedBrief:null;
  const [version,setVersion]=useState<string>(),[stage,setStage]=useState<StudentDayResult['stage']>();
  const [fields,setFields]=useState<CommitmentFields>(),[captureText,setCaptureText]=useState('');
  const [target,setTarget]=useState<{id:string;version:string}>();
  const [notify,setNotify]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const readVersion=useRef(0);
+ const readVersion=useRef(0),briefGeneration=useRef(0);
  const read=useCallback((signal?:AbortSignal)=>{
+  briefGeneration.current++;
   const selected=++readVersion.current;
   return request<StudentDayResult>(endpoint+'?'+new URLSearchParams({day,zone}),{signal})
-   .then(value=>{if(!signal?.aborted&&selected===readVersion.current){setBrief({...value,selection:day});setError('');}})
+   .then(value=>{if(!signal?.aborted&&selected===readVersion.current){setBrief({...value,selection:day+'|'+zone,receivedAt:Date.now()});setError('');}})
    .catch(reason=>{if(!signal?.aborted&&selected===readVersion.current){setBrief(null);setError(reason instanceof Error?reason.message:'Could not read your day.');}});
+ },[day,zone]);
+ const resetCalendar=useCallback(()=>{
+  briefGeneration.current++;readVersion.current++;
+  setBrief(current=>current&&current.selection===day+'|'+zone?{...current,googleCalendar:undefined}:current);
+  return briefGeneration.current;
+ },[day,zone]);
+ const includeCalendar=useCallback((value:CalendarDayBrief,generation:number)=>{
+  if(generation!==briefGeneration.current||selectionRef.current!==day+'|'+zone||value.timeZone!==zone)return;
+  setBrief({...value,selection:day+'|'+zone,receivedAt:Date.now()});setError('');
  },[day,zone]);
  useEffect(()=>{
   let controller=new AbortController();
@@ -69,10 +83,27 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
  const active=new Map(activeCommitments.map(c=>[c.id,c])),ordinaryReminders=(brief?.reminders??[]).filter(r=>!active.has(r.id));
  return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-day-heading">
   <h2 id="student-day-heading" tabIndex={-1} className="text-lg font-semibold">Your day</h2>
-  <div className="flex gap-2">{(['today','tomorrow'] as const).map(d=><Button key={d} type="button" variant={day===d?'default':'outline'} aria-pressed={day===d} onClick={()=>setDay(d)}>{d==='today'?'Today':'Tomorrow'}</Button>)}</div>
-  <label>Brief time zone<input value={zone} onChange={e=>setZone(e.target.value)} maxLength={90}/></label>
-  {brief&&<div aria-live="polite" className="whitespace-pre-line">{brief.message}</div>}
-  {googleCalendar&&brief?.date&&<StudentAgendaCalendar key={[day,brief.date,zone].join('|')} day={day} date={brief.date} zone={zone} refreshBrief={read}/>}
+  <div className="flex gap-2">{(['today','tomorrow'] as const).map(d=><Button key={d} type="button" variant={day===d?'default':'outline'} aria-pressed={day===d} onClick={()=>{selectionRef.current=d+'|'+zone;setDay(d);}}>{d==='today'?'Today':'Tomorrow'}</Button>)}</div>
+  <label>Brief time zone<input value={zone} onChange={e=>{selectionRef.current=day+'|'+e.target.value;setZone(e.target.value||'');}} maxLength={90}/></label>
+  {brief&&!brief.googleCalendar&&<div aria-live="polite" className="whitespace-pre-line">{brief.message}</div>}
+  {brief?.googleCalendar&&<section aria-label="Daily timeline" className="space-y-2">
+   <h3 className="font-medium">Daily timeline</h3>
+   <p className="text-sm">Workspace brief loaded <time dateTime={new Date(brief.receivedAt).toISOString()}>{new Date(brief.receivedAt).toLocaleTimeString(undefined,{timeZone:zone,timeStyle:'short'})}</time></p>
+   {brief.googleCalendar.state==='checked'&&<p className="text-sm">Google Calendar checked <time dateTime={new Date(brief.googleCalendar.checkedAt).toISOString()}>{new Date(brief.googleCalendar.checkedAt).toLocaleTimeString(undefined,{timeZone:zone,timeStyle:'short'})}</time></p>}
+   {brief.googleCalendar.state==='unavailable'&&<p role="status">Google Calendar is unavailable. Your workspace items are still shown.</p>}
+   {brief.googleCalendar.state==='disconnected'&&<p role="status">Google Calendar is disconnected. Your workspace items are still shown.</p>}
+   {brief.googleCalendar.state==='not-enabled'&&<p role="status">Google Calendar is not enabled for this workspace.</p>}
+   {(()=>{
+    const local=(brief.items??[]).map(item=>({key:'local:'+item.id,time:item.time,title:item.title,source:item.kind,at:item.at}));
+    const remote=brief.googleCalendar?.state==='checked'?brief.googleCalendar.events.map((event,index)=>({key:'google:'+index,time:event.time,title:event.title,source:'Google Calendar',at:0})):[];
+    const rank=(time:string)=>/^all day/i.test(time)?-1:(/^([01]?\d|2[0-3]):([0-5]\d)/.exec(time)?.slice(1).reduce((minutes,part,index)=>minutes+(Number(part)*(index===0?60:1)),0)??1440);
+    const entries=[...local,...remote].sort((a,b)=>rank(a.time)-rank(b.time)||a.title.localeCompare(b.title));
+    return entries.length?<ol className="space-y-1">{entries.map(entry=><li key={entry.key} className="flex flex-wrap gap-x-2"><time>{entry.time}</time><span>{entry.title}</span><span className="text-sm">{entry.source==='Google Calendar'?'Google Calendar':'Your workspace · '+entry.source}</span></li>)}</ol>:<p>No reminders, imported events, or calendar events for this day.</p>;
+   })()}
+   {brief.googleCalendar.state==='checked'&&brief.googleCalendar.partial&&<p>Google has more events. This read covers the first 50 entries.</p>}
+   {brief.googleCalendar.state==='checked'&&!brief.googleCalendar.events.length&&<p>No Google Calendar events returned for this day.</p>}
+  </section>}
+  {googleCalendar&&brief?.date&&<StudentAgendaCalendar key={[day,brief.date,zone].join('|')} day={day} date={brief.date} zone={zone} refreshBrief={read} onBrief={includeCalendar} onReset={resetCalendar} sourceState={brief.googleCalendar?.state}/>}
   {telegram&&<StudentDailyAgenda timeZone={zone}/>}
   <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
   <form className="grid gap-2" onSubmit={e=>{e.preventDefault();if(fields)void send('review commitment',fields);else void send(text);}}>
