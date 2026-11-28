@@ -313,6 +313,16 @@ async function handle(request:Request){
    if(!studentWatchEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student public watches unavailable.');
    return json(data);
   }
+  if(path.join('/')==='student-workspace/vortex-reminders'){
+   const user=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentWatchEnabled(user.userId)||!studentStudyEnabled(user.userId))throw new HttpError(404,'Student event reminders are unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Choose an event reminder action.');
+   const result=await (await import('@/lib/oron/student-vortex-reminder')).vortexReminders(access.grant,await jsonBody(request));
+   if(!studentWatchEnabled(user.userId)||!studentStudyEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student event reminders are unavailable.');
+   return json(result);
+  }
   if(path.join('/')==='student-workspace/watches'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
