@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Student Inbox reply drafts
+
+The Inbox page mounts a private reply editor for one deliberately selected header. A dedicated handler at the existing signed student Gmail endpoint owns draft review and storage. It uses the current Gmail read binding, the purpose-bound header verifier and the student workspace write guard. Draft text is held in the student workspace with the existing encryption. Gmail's existing metadata adapter owns all external requests. This handler adds no Gmail write, send, background job or model call.
+
 ## Student commitment timing
 
 An encrypted private commitment binds the reviewed deadline to the task and person. Its optional follow-up is a separate occurrence, reusing the one-time reminder queue only when the student chose a time. The unchanged record type projects previous combined times for older data. The existing student scope, generation and exact revision guard every save and lifecycle action. Follow-ups stay in the private workspace. The deadline drives the commitment's overdue state.

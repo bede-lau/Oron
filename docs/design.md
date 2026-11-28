@@ -2,6 +2,18 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Student Inbox reply lifecycle
+
+| Stage | Visible behavior | Server contract |
+|---|---|---|
+| Open | Show the blank reply editor or the last saved text for this Inbox item. | Validate the signed student, exact current Gmail connection and the selected live header. The editor starts with the selected student's own stored state. |
+| Review | Freeze the exact plain text. Display the sender and subject as source evidence. | Seal the text and selection in a short-lived browser approval. Store only the current review revision in D1. A later review in the same workspace supersedes it. |
+| Edit or cancel review | Return to the editor with the text, or close the editor and keep the last saved text. | Retire the pending review under its exact revision. If the same revision already saved, return that verified result. |
+| Save or retry | Show the saved text after confirmation. A lost confirmation response can be retried. | Recheck source and consent, then atomically match the review and prior revision. Store the text only now as an encrypted private record. The 200-source limit applies to saved drafts, and students can edit their existing drafts. |
+| Copy | Copy text to the local clipboard after the student requests it. | Copying uses the browser clipboard. |
+
+The signed route is the composition point for this draft handler. The Gmail verifier exposes a purpose-bound selection and a stable encrypted-storage key input. Existing Inbox reads and optional study follow-ups keep their separate authorization and review flows. Test the route and saved record in Workerd with two Gmail-only accounts, a changed or archived source, cross-account selection and simultaneous confirmation. Test the editor in Chromium with cancellation, stale responses and a lost acknowledgement.
+
 ## Commitment deadline and follow-up
 
 Capture → clarify → exact review → unfinished commitment → corrected, completed, dismissed or forgotten. Each time has its own date, clock and named zone. An explicit no-follow-up choice places the commitment in the unfinished list while leaving the reminder queue empty. Older records and omission from an older review client preserve combined timing where it already exists. Editing the deadline keeps an independent follow-up. Moving the reminder keeps the deadline. The saved projection reports each time and uses the deadline to label an overdue commitment.

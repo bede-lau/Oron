@@ -34,7 +34,8 @@ async function setup(t){
  const {publicKey,privateKey}=await generateKeyPair('RS256');
  const jwk={...await exportJWK(publicKey),kid:'compiled-fixture-key',alg:'RS256',use:'sig'};
  const roster=JSON.stringify([a,b]),flows=new Map(),tokens=new Map(),events=new Map(),calls=[],unexpected=[];
- const blocked=new Set();
+ const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set();
+ const received=String(Date.now());
  const bindings={SITE_OWNER_PRIVATE:'true',SITE_ORIGIN:origin,TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,15).toString('base64'),
   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_GOOGLE_CALENDAR_PARTICIPANTS:roster,
   STUDENT_GOOGLE_EVENT_PARTICIPANTS:roster,STUDENT_GMAIL_PARTICIPANTS:roster,STUDENT_CONTACTS_PARTICIPANTS:roster,
@@ -113,8 +114,8 @@ async function setup(t){
     }
     assert.equal(url.pathname,inbox+'/fixture-header');
     assert.equal(url.searchParams.get('format'),'metadata');
-    return Response.json({id:'fixture-header',labelIds:['INBOX'],internalDate:String(Date.now()),
-     payload:{headers:[{name:'Subject',value:'Header '+identity.actor},{name:'From',value:'example@example.invalid'}],body:{data:'fixture mail body excluded'}}});
+    return Response.json({id:'fixture-header',labelIds:archivedInbox.has(identity.actor)?[]:['INBOX'],internalDate:received,
+     payload:{headers:[{name:'Subject',value:(changedInbox.has(identity.actor)?'Updated header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],body:{data:'fixture mail body excluded'}}});
    }
    if(url.origin==='https://people.googleapis.com'&&url.pathname==='/v1/people:searchContacts'&&identity?.lane===lanes.contacts&&request.method==='GET'){
     calls.push('contacts');
@@ -169,8 +170,61 @@ async function setup(t){
   assert.equal(ready.phase,'connected');
   return ready.version;
  }
- return {request,start,connect,callback,blocked,calls,unexpected,db,events};
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox};
 }
+
+test('compiled student reply drafts save and reopen privately without any mailbox write',{timeout:45_000},async t=>{
+ const f=await setup(t),path=lanes.gmail.path;
+ const versionA=await f.connect(a,lanes.gmail),versionB=await f.connect(b,lanes.gmail);
+ const action=(actor,operation,fields={},expected=200)=>f.request(actor,path,{operation,version:actor===a?versionA:versionB,...fields},expected);
+ const pick=async actor=>(await action(actor,'read',{mode:'recent'})).headers[0].draftSelection;
+ const apply=(actor,token,expected)=>action(actor,'confirmReplyDraft',{token,confirmed:true},expected);
+ const review=(actor,selection,body,expected)=>action(actor,'reviewReplyDraft',{selection,body},expected);
+ const open=(actor,selection,expected)=>action(actor,'openReplyDraft',{selection},expected);
+ const original='Thanks for checking.\n\n  I can bring the revised notes.';
+ const second='Could we use the original time? <fixture-tag>';
+ const savedRows=()=>f.db.prepare("SELECT data FROM records WHERE kind='student-gmail-reply-draft'").all();
+ const selectionA=await pick(a),selectionB=await pick(b);
+ assert.equal(typeof selectionA,'string');
+ assert.equal(typeof selectionB,'string');
+ assert.notEqual(selectionA,selectionB);
+ assert.deepEqual(await open(a,selectionA),{body:null});
+ await open(b,selectionA,409);
+ const superseded=await review(a,selectionA,'First pass');
+ assert.equal(superseded.header.subject,'Header '+a);
+ const pending=await review(a,selectionA,original);
+ assert.equal(pending.body,original);
+ assert.equal((await savedRows()).results.length,0);
+ await apply(a,superseded.token,409);
+ await apply(b,pending.token,409);
+ const written=await Promise.all([apply(a,pending.token),apply(a,pending.token)]);
+ assert.deepEqual(written,[{saved:true,body:original},{saved:true,body:original}]);
+ assert.deepEqual(await open(a,await pick(a)),{body:original});
+ assert.deepEqual(await open(b,selectionB),{body:null});
+
+ const edit=await review(a,selectionA,second);
+ assert.equal(edit.body,second);
+ assert.deepEqual(await action(a,'cancelReplyDraft',{token:edit.token}),{cancelled:true});
+ assert.deepEqual(await action(a,'cancelReplyDraft',{token:edit.token}),{cancelled:true});
+ await apply(a,edit.token,409);
+ assert.deepEqual(await open(a,await pick(a)),{body:original});
+ const changed=await review(a,selectionA,second);
+ f.changedInbox.add(a);
+ await apply(a,changed.token,409);
+ assert.deepEqual(await open(a,await pick(a)),{body:null});
+ f.changedInbox.delete(a);
+ const archived=await review(a,selectionA,second);
+ f.archivedInbox.add(a);
+ await apply(a,archived.token,409);
+ f.archivedInbox.delete(a);
+ assert.deepEqual(await open(a,await pick(a)),{body:original});
+
+ const records=await savedRows();
+ assert.equal(records.results.length,1);
+ assert.doesNotMatch(JSON.stringify(records.results),/bring the revised notes|fixture-tag|example@example\.invalid/);
+ assert.deepEqual(f.unexpected,[]);
+ assert.ok(f.calls.includes('gmail'));
+});
 
 test('compiled Google consent, private reads and independently verified calendar mutation',{timeout:45_000},async t=>{
  const f=await setup(t);
