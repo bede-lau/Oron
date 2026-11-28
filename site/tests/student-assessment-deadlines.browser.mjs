@@ -102,5 +102,6 @@ test('two signed students review and atomically save private workbook reminders,
  const goalsA=await (await f.request('student-a','/api/student-workspace/study-goals')).json();assert.equal(goalsA.goals.length,2);
  assert.deepEqual(goalsA.goals.map(g=>g.deadlineSource.row),selected.map(row=>row.row));
  const goalsB=await (await f.request('student-b','/api/student-workspace/study-goals')).json();assert.equal(goalsB.goals.length,0);
+ assert.equal(await b.getByText(/current-assessment\.xlsx|Saved all 2 private deadline reminders/).count(),0);
  assert.deepEqual(errors,[]);assert.equal(f.inputs.length,0,'The workbook flow makes no OpenAI/provider request');
 });
