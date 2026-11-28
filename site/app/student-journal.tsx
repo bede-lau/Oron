@@ -22,7 +22,7 @@ export default function StudentJournal({socialRead=false,appointments=false,cont
   <h1 className="text-2xl font-semibold">Your student workspace</h1>
   {telegram&&<StudentTelegram/>}
   {socialRead&&<StudentSocialRead/>}
-  {watches&&<StudentWatches telegram={telegram} secFilings={secFilings}/>}
+  {watches&&<StudentWatches telegram={telegram} secFilings={secFilings} studyGoals={studyGoals}/>}
   {studyGoals&&<StudentDay telegram={telegram} googleCalendar={googleCalendar}/>}
   {contacts&&<StudentContacts/>}
   {gmail&&<StudentGoogleCalendar gmail/>}

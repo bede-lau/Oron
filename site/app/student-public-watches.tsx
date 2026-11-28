@@ -6,6 +6,7 @@ import {Card} from '@/components/ui/card';
 import type {StudentWatchReview,StudentWatchView,WatchScheduleReview} from '@/lib/oron/student-public-watch';
 import {request} from './oron-shared';
 import {exactTubeLine,tubeLines,watchInterval} from '@/lib/oron/tube-lines';
+import StudentVortexReminder from './student-vortex-reminder';
 
 const path='/api/student-workspace/watches';
 type Source=NonNullable<StudentWatchReview['source']>|'page';
@@ -116,7 +117,7 @@ function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:Student
   {error&&<p role="alert">{error}</p>}
  </form>;
 }
-export default function StudentWatches({telegram=false,secFilings=false}:{telegram?:boolean;secFilings?:boolean}){
+export default function StudentWatches({telegram=false,secFilings=false,studyGoals=false}:{telegram?:boolean;secFilings?:boolean;studyGoals?:boolean}){
  const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
  const [endDate,setEndDate]=useState(''),[endZone,setEndZone]=useState('Europe/London');
  const [size,setSize]=useState(''),[target,setTarget]=useState('');
@@ -202,6 +203,7 @@ export default function StudentWatches({telegram=false,secFilings=false}:{telegr
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-watches-title">
   <h2 id="student-watches-title" className="text-lg font-semibold">Public page watches</h2>
   <p>Choose a source and how often Oron should check it.</p>
+  <StudentVortexReminder enabled={studyGoals}/>
   <section aria-label="Find public sources" className="grid gap-2 rounded-md border p-3">
    <h3 className="font-medium">Find public sources</h3>
    <p>Your topic goes to the public search provider. Check dates, location and entry details on the linked page before you add a watch.</p>
