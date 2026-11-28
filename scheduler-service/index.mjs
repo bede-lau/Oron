@@ -108,7 +108,7 @@ export async function sendStudentTopicWatchWake(config,fetchImpl=globalThis.fetc
  try{
   const response=await fetchImpl(config.siteUrl+STUDENT_TOPIC_WATCH_PATH,{method:'POST',headers:{...tickHeaders(config.secret,now,config.caller,STUDENT_TOPIC_WATCH_PATH),...(config.siteAccessToken?{'OAI-Sites-Authorization':`Bearer ${config.siteAccessToken}`}:{})},body:'',redirect:'error',signal:controller.signal});
   httpStatus=response.status;
-  if(!response.ok)return {ok:false,accepted:false,status:httpStatus,at:now};
+  if(!response.ok){const retryAfterMs=headerRetryDelay(response,now);await response.body?.cancel().catch(()=>{});return {ok:false,accepted:false,status:httpStatus,at:now,...(retryAfterMs>0?{retryAfterMs}:{})};}
   phase='body';let text='';let size=0;const reader=response.body?.getReader(),decoder=new TextDecoder();
   try{while(reader){const part=await reader.read();if(part.done){text+=decoder.decode();break;}size+=part.value.byteLength;if(size>LIMITS.maxBodyChars){phase='body_limit';throw new Error('oversized');}text+=decoder.decode(part.value,{stream:true});}}finally{await reader?.cancel().catch(()=>{});}
   let body;try{body=JSON.parse(text);}catch{return {ok:false,accepted:false,status:httpStatus,at:now,error:'invalid_response'};}
@@ -123,7 +123,7 @@ export async function sendStudentTopicWatchWake(config,fetchImpl=globalThis.fetc
 }
 
 export function createService(config,{fetchImpl=globalThis.fetch,log=console.log,now=Date.now}={}){
- let state=null;let timer=null;let topicTimer=null;let stopped=false;let backoff=0;
+ let state=null;let timer=null;let topicTimer=null;let stopped=false;let backoff=0,topicBackoff=0;
  let activeTick = null,activeTopicWatch=null;
  const topicState={runs:0,lastAt:null,lastStatus:'never',failures:0};
  async function runTick(){
@@ -149,6 +149,7 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
  async function runTopicWatchWake(){
   const started=performance.now(),result=await sendStudentTopicWatchWake(config,fetchImpl,now()),durationMs=Math.round(performance.now()-started);
   topicState.runs++;topicState.lastAt=result.at;topicState.lastStatus=result.accepted?'ok':`failed:${result.status||result.error||'unknown'}`;topicState.failures=result.accepted?0:topicState.failures+1;
+  topicBackoff=result.accepted?0:result.retryAfterMs?Math.max(config.interval,result.retryAfterMs):Math.min(LIMITS.backoffMaxMs,(topicBackoff||config.interval)*2);
   log(JSON.stringify({event:'student_topic_watch_wake',status:topicState.lastStatus,runs:topicState.runs,durationMs,httpStatus:result.status||null,...(result.counts?{counts:result.counts}:{}),...(result.failure?{failurePhase:result.failure.phase,failureCategory:result.failure.category}:{})}));
   return result;
  }
@@ -158,13 +159,13 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
   return activeTopicWatch;
  }
  function schedule(){if(stopped)return;timer=setTimeout(async()=>{try{await tickOnce();}catch(error){state.failures+=1;log(JSON.stringify({event:'tick_error'}));}schedule();},backoff||config.interval);timer.unref?.();}
- function scheduleStudentTopicWatch(){if(stopped||!config.studentTopicWatchWorker)return;topicTimer=setTimeout(async()=>{try{await studentTopicWatchOnce();}catch{log(JSON.stringify({event:'student_topic_watch_wake_error'}));}scheduleStudentTopicWatch();},config.interval);topicTimer.unref?.();}
+ function scheduleStudentTopicWatch(){if(stopped||!config.studentTopicWatchWorker)return;topicTimer=setTimeout(async()=>{try{await studentTopicWatchOnce();}catch{log(JSON.stringify({event:'student_topic_watch_wake_error'}));}scheduleStudentTopicWatch();},topicBackoff||config.interval);topicTimer.unref?.();}
  return {
   async start(){state=await loadState(config.stateFile);state.startedRuns+=1;await saveState(config.stateFile,state);schedule();scheduleStudentTopicWatch();return state;},
   async stop(){stopped=true;if(timer)clearTimeout(timer);if(topicTimer)clearTimeout(topicTimer);await Promise.all([activeTick,activeTopicWatch]);},
   tickOnce,
   studentTopicWatchOnce,
-  health(){return {ok:true,enabled:config.enabled,interval:config.interval,ticks:state?.ticks??0,lastTickAt:state?.lastTickAt??null,lastStatus:state?.lastStatus??'never',failures:state?.failures??0,startedRuns:state?.startedRuns??0,nextDelayMs:backoff||config.interval,studentTopicWatchWorker:!!config.studentTopicWatchWorker,studentTopicWatchRuns:topicState.runs,studentTopicWatchLastAt:topicState.lastAt,studentTopicWatchLastStatus:topicState.lastStatus,studentTopicWatchFailures:topicState.failures};},
+  health(){return {ok:true,enabled:config.enabled,interval:config.interval,ticks:state?.ticks??0,lastTickAt:state?.lastTickAt??null,lastStatus:state?.lastStatus??'never',failures:state?.failures??0,startedRuns:state?.startedRuns??0,nextDelayMs:backoff||config.interval,studentTopicWatchWorker:!!config.studentTopicWatchWorker,studentTopicWatchRuns:topicState.runs,studentTopicWatchLastAt:topicState.lastAt,studentTopicWatchLastStatus:topicState.lastStatus,studentTopicWatchFailures:topicState.failures,studentTopicWatchNextDelayMs:topicBackoff||config.interval};},
  };
 }
 

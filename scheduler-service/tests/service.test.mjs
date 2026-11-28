@@ -266,3 +266,28 @@ test('student topic wake timeout is independent and the ordinary tick still comp
  const topicResult=await topic;assert.equal(topicResult.error,'timeout');assert.equal(topicResult.failure.category,'deadline');
  assert.equal(service.health().lastStatus,'ok');assert.equal(service.health().studentTopicWatchLastStatus,'failed:timeout');await service.stop();
 });
+
+test('student topic Retry-After cancels the response body and changes only its independent delay',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'oron-sched-student-retry-'));
+ const config={...readConfig({ENABLED:'true',ORON_SITE_URL:'https://fixture.example',ORON_SCHEDULER_SECRET:SECRET,ORON_STUDENT_TOPIC_WATCH_WORKER:'true'}),interval:30_000,stateFile:join(dir,'state.json')};
+ let cancelled=false;const service=createService(config,{log:()=>{},fetchImpl:async(url)=>{
+  if(url.endsWith(TICK_PATH))return Response.json({ok:true});
+  if(url.endsWith(STUDENT_TOPIC_WATCH_PATH))return new Response(new ReadableStream({cancel(){cancelled=true;}}),{status:503,headers:{'retry-after':'120'}});
+  throw new Error('unexpected URL');
+ }});
+ await service.start();await service.tickOnce();await service.studentTopicWatchOnce();
+ const health=service.health();assert.equal(cancelled,true);assert.equal(health.studentTopicWatchNextDelayMs,120_000);assert.equal(health.nextDelayMs,config.interval);
+ assert.equal(health.lastStatus,'ok');assert.equal(health.studentTopicWatchLastStatus,'failed:503');await service.stop();
+});
+
+test('student topic transport failures use a separate bounded exponential backoff',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'oron-sched-student-backoff-'));
+ const config={...readConfig({ENABLED:'true',ORON_SITE_URL:'https://fixture.example',ORON_SCHEDULER_SECRET:SECRET,ORON_STUDENT_TOPIC_WATCH_WORKER:'true'}),interval:30_000,stateFile:join(dir,'state.json')};
+ const service=createService(config,{log:()=>{},fetchImpl:async url=>{if(url.endsWith(TICK_PATH))return Response.json({ok:true});throw new TypeError('fixture network failure');}});
+ await service.start();await service.tickOnce();await service.studentTopicWatchOnce();
+ assert.equal(service.health().studentTopicWatchNextDelayMs,60_000);assert.equal(service.health().nextDelayMs,config.interval);
+ await service.studentTopicWatchOnce();assert.equal(service.health().studentTopicWatchNextDelayMs,120_000);assert.equal(service.health().nextDelayMs,config.interval);
+ for(let attempt=0;attempt<8;attempt++)await service.studentTopicWatchOnce();
+ assert.equal(service.health().studentTopicWatchNextDelayMs,LIMITS.backoffMaxMs);assert.equal(service.health().nextDelayMs,config.interval);
+ await service.stop();
+});
