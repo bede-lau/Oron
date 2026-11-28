@@ -367,6 +367,22 @@ async function handle(request:Request){
    if(!studentGroceryEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student grocery baskets are unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/social-read'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentWebSocialReadEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentWebSocialReadEnabled(actor))throw new HttpError(404,'Student social reading is unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use the social read controls.');
+   const {studentWebSocialRead}=await import('@/lib/oron/student-web-social-read');
+   try{
+    const outcome=await studentWebSocialRead(access.grant,await jsonBody(request),request.signal);
+    if(!studentWebSocialReadEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student social reading is unavailable.');
+    return json(outcome);
+   }catch(error){
+    if(!studentWebSocialReadEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student social reading is unavailable.');
+    throw error;
+   }
+  }
   if(path.join('/')==='student-workspace/memory'){
    const actor=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
