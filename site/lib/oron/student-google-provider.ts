@@ -44,7 +44,8 @@ export async function authorizeUrl(c:Configuration,state:string,nonce:string,ver
 }
 async function providerJson(url:string|URL,init:RequestInit){
  let response:Response;
- try{response=await fetch(url,{...init,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});}catch{throw providerFailure();}
+ try{response=await fetch(url,{...init,cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});}catch{throw providerFailure();}
+ if(response.status>=300&&response.status<400){await response.body?.cancel();throw providerFailure();}
  if(!response.ok){
   if(response.status===401||response.status===403)throw rejected();
   if(response.status===400&&String(url)==='https://oauth2.googleapis.com/token')throw rejected();
