@@ -86,3 +86,29 @@ The v266 Calendar smoke misclassified the day number in â€œSaturday 28 Novemberâ
 Booking now resolves its calendar scope from the original request and parses clocks and ranges from the same message with date spans masked. Real invalid dates still fail independently. Regression evidence pending.
 
 Added regression coverage for the production prompt, single-digit and numeric dates, genuine invalid clocks, date-only clarification and casual weekday clock input. Running the focused tests before broader qualification.
+
+The exact Calendar regression and focused suite passed (43 tests, two live inference skips). The live public-form Playwright check on HTTPBin filled synthetic values, blocked submission, and passed its owned-fixture and negative-control scenarios. PR #59 merged separately while testing. Its E2B provider previously accepted kill without checking provider state; it now requires an exact getInfo not-found result, including for a late allocation on cancellation, and explicitly configures an automatic kill TTL. Tests and real-provider verification are next.
+
+Added SDK regressions asserting exact-ID verification after kill and visible failure when the provider still sees the VM. Next run the focused computer suites and verify the adapter against a real E2B sandbox.
+
+The real E2B provider created a desktop and closed it with verified absence (503 ms), but Chrome 156 never loaded the extension from the old command-line flag. A second diagnostic confirmed the gate timeout and zero tagged VMs afterward. Added a guest launcher using Chrome's documented local DevTools pipe installation. The network gate still must prove GET allowance and reject POST and cross-origin requests before the task can navigate.
+
+The E2B provider now writes and starts the guest launcher from fixed source. The extension install pipe remains inside the VM and task input supplies no path or command. The prior provider smoke remains a negative result until rerun.
+
+Updated the E2B adapter contract test for the blank Chrome startup and local extension installation. Requalification of the actual sandbox follows.
+
+The repaired launcher passed a real E2B run: the gate verified, the disposable browser opened the exact approved public page, and teardown confirmed the VM gone in 271 ms. No tagged VMs remained. The real TastyIgniter fixture independently verified two sandbox bookings in MySQL. Removed the separate two-minute VM lifetime extension from the executor limits. Orchestrator wiring and real model-loop verification follow.
+
+The cloud orchestrator now starts teardown when the actual browser work settles, before requesting any further model response. Its lease timeout is the remaining job budget. The destroy tool and job-final cleanup still reconcile or confirm the same lease. Regressions and the live model loop are next.
+
+The orchestrator acceptance test now asserts that the VM is already gone when the outer model receives its final observation. It still exercises the explicit idempotent destroy tool. Cleanup-failure coverage retains repeated failure and reconciliation.
+
+The local Chromium gate fixture reported a host-dependent viewport aspect ratio and therefore correctly failed closed on clicks. The fixture now explicitly matches the emulated screen dimensions, allowing it to check the actual gate and hit-test behavior without relaxing the guard. Live OpenAI/E2B verification is running separately.
+
+The local Chromium request gate passed with exact viewport dimensions. Fixed the cleanup regression's TypeScript fixture callback. The first real Terra loop allocated and successfully destroyed its VM, but its initial browser address check ran before navigation settled. The live observation did not pass; fixing readiness next.
+
+The VM navigation call now waits for the expected origin and a ready document, and stops on a DevTools transport error. The fixture and exact live Terra run will be repeated.
+
+After adding navigation readiness, the local gate fixture had to let its HTTP server answer concurrently with the guest process. Its navigation call is now asynchronous. Site types and the full backend suite on the source changes passed (3,190 tests, 17 skips); live model and final browser evidence are pending.
+
+The real Terra/E2B loop completed with a screenshot-grounded transcription, confirmed against the captured image. The test page's current copy has no heading, and Terra correctly reported that and transcribed the visible text. E2B returned not found and no tagged VMs remained. The intermediate model policy refusal also cleaned up. Added a Railway Dockerfile for the separate executor; deployment should use a minimal archive containing only this package and its shared computer modules.

@@ -82,11 +82,13 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     async function createLease() {
       const existing = await store.getLease(leaseId);
       if (existing) return existing.status === 'active' ? { output: JSON.stringify({ lease_id: leaseId, status: 'active', note: 'This job already has its one cloud computer.' }) } : toolError('This job has already used its one cloud computer.');
-      const lease: ComputerLease = { id: leaseId, jobId, owner: (job as ComputerJob).owner, provider: provider.id, externalId: null, status: 'creating', control: 'model', createdAt: now(), expiresAt: now() + limits.runtimeMs + limits.providerTtlGraceMs, releasedAt: null, cleanupError: null, cleanupAttempts: 0 };
+      const createdAt = now();
+      const expiresAt = ((job as ComputerJob).startedAt ?? createdAt) + limits.runtimeMs;
+      const lease: ComputerLease = { id: leaseId, jobId, owner: (job as ComputerJob).owner, provider: provider.id, externalId: null, status: 'creating', control: 'model', createdAt, expiresAt, releasedAt: null, cleanupError: null, cleanupAttempts: 0 };
       if (!await store.insertLease(lease)) return toolError('This job has already used its one cloud computer.');
       await save({ leaseId });
       try {
-        const driver = await provider.create({ leaseId, ttlMs: limits.runtimeMs + limits.providerTtlGraceMs, screen: { ...SCREEN }, startUrl: (job as ComputerJob).input.startUrl }, signal);
+        const driver = await provider.create({ leaseId, ttlMs: Math.max(1, expiresAt - now()), screen: { ...SCREEN }, startUrl: (job as ComputerJob).input.startUrl }, signal);
         await store.putLease({ ...lease, externalId: driver.externalId, status: 'active' });
         if (signal.aborted) { await teardown(leaseId); throw signal.reason; }
         drivers.set(leaseId, driver); emit('lease_active', jobId, leaseId);
@@ -152,7 +154,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           return image;
         },
       });
-      usage.computerTurns += outcome.turns; await save({});
+      usage.computerTurns += outcome.turns;
       if (outcome.reason === 'final') {
         report = readReport(outcome.text, input);
         if (!report) return toolError('The computer task ended without a readable report.');
@@ -171,7 +173,15 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
     async function handle(call: OuterCall) {
       if (call.name === 'create_sandbox_vm') return scoped(call.args, ['job_id']) ? createLease() : toolError('create_sandbox_vm was called with the wrong job or arguments.');
-      if (call.name === 'run_computer_task') return scoped(call.args, ['job_id', 'lease_id', 'instruction']) ? computerTask((call.args as { instruction: string }).instruction) : toolError('run_computer_task was called with the wrong job, lease or arguments.');
+      if (call.name === 'run_computer_task') {
+        if (!scoped(call.args, ['job_id', 'lease_id', 'instruction'])) return toolError('run_computer_task was called with the wrong job, lease or arguments.');
+        try {
+          return await computerTask((call.args as { instruction: string }).instruction);
+        } finally {
+          // The browser work has ended. Release now, before asking the model for a final response.
+          await teardown(leaseId);
+        }
+      }
       if (call.name === 'destroy_sandbox_vm') {
         if (!scoped(call.args, ['job_id', 'lease_id'])) return toolError('destroy_sandbox_vm was called with the wrong job, lease or arguments.');
         const lease = await teardown(leaseId); consecutiveErrors = 0;
