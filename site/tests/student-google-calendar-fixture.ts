@@ -7,6 +7,8 @@ export const contactsApi='/api/student-workspace/contacts';
 const contactsClient='550011-contacts.apps.googleusercontent.com',contactsScope='openid https://www.googleapis.com/auth/contacts.readonly';
 export const mailApi='/api/student-workspace/gmail';
 const mailClient='661144-mail.apps.googleusercontent.com',mailScope='openid https://www.googleapis.com/auth/gmail.metadata';
+export const contentApi='/api/student-workspace/gmail-content';
+const contentClient='662244-content.apps.googleusercontent.com',contentScope='openid https://www.googleapis.com/auth/gmail.readonly';
 const writer='881133-once.apps.googleusercontent.com',writeScope='openid https://www.googleapis.com/auth/calendar.events.owned';
 const client='771122-oron.apps.googleusercontent.com',scope='openid https://www.googleapis.com/auth/calendar.events.owned.readonly';
 const {privateKey,publicKey}=await generateKeyPair('RS256'),jwk=await exportJWK(publicKey);
@@ -15,8 +17,8 @@ export type GoogleOptions={scope?:string;refreshScope?:string;nonce?:string;audi
 export function googleFixture(origin='http://localhost'){
  const f=studentFixture(origin),config=env as unknown as Record<string,unknown>,previous=globalThis.fetch;
  Object.assign(config,{STUDENT_GOOGLE_CALENDAR_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GOOGLE_CLIENT_ID:client,STUDENT_GOOGLE_PROJECT_NUMBER:'771122',OWNER_GOOGLE_PROJECT_NUMBER:'991133',STUDENT_GOOGLE_CLIENT_SECRET:'fixture-student-secret',SITE_ORIGIN:origin});
- const calls:{path:string;token:string}[]=[],codes=new Map<string,{sub:string;nonce:string;challenge:string;write:boolean;mail:boolean;contacts:boolean;options:GoogleOptions}>();
- const access=new Map<string,{sub:string;options:GoogleOptions;write?:boolean;mail?:boolean;contacts?:boolean}>(),refresh=new Map<string,{sub:string;options:GoogleOptions;contacts?:boolean}>();
+ const calls:{path:string;token:string}[]=[],codes=new Map<string,{sub:string;nonce:string;challenge:string;write:boolean;mail:boolean;contacts:boolean;content:boolean;options:GoogleOptions}>();
+ const access=new Map<string,{sub:string;options:GoogleOptions;write?:boolean;mail?:boolean;contacts?:boolean;content?:boolean}>(),refresh=new Map<string,{sub:string;options:GoogleOptions;contacts?:boolean;content?:boolean}>();
  const providerEvents=new Map<string,Record<string,unknown>>(),inserts:{sub:string;body:Record<string,unknown>}[]=[];
  let failInsert=false,hideRead=false,refusal=false,duplicate=false,redirectInsert=false,redirectRead=false;let beforeExactRead:(()=>Promise<void>)|undefined;
  function enableWrites(){
@@ -26,6 +28,9 @@ export function googleFixture(origin='http://localhost'){
  let peopleResponse:((url:URL,sub:string)=>Response|Promise<Response>)|undefined;
  const mailCalls:string[]=[];let onInbox:(()=>Promise<void>)|undefined;
  function enableMail(){Object.assign(config,{STUDENT_GMAIL_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GMAIL_PROJECT_NUMBER:'661144',STUDENT_GMAIL_CLIENT_ID:mailClient,STUDENT_GMAIL_CLIENT_SECRET:'fixture-mail-secret'});}
+ const contentCalls:string[]=[];
+ let onContentRead:((url:URL,sub:string)=>Response|void|Promise<Response|void>)|undefined;
+ function enableContent(){Object.assign(config,{STUDENT_GMAIL_CONTENT_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GMAIL_CONTENT_PROJECT_NUMBER:'662244',STUDENT_GMAIL_CONTENT_CLIENT_ID:contentClient,STUDENT_GMAIL_CONTENT_CLIENT_SECRET:'fixture-content-secret'});}
  let onEvents:(()=>Promise<void>)|undefined,onRefresh:(()=>Promise<void>)|undefined;
  globalThis.fetch=async (input,init)=>{
   const url=new URL(input instanceof Request?input.url:input.toString());
@@ -34,23 +39,23 @@ export function googleFixture(origin='http://localhost'){
   if(url.hostname==='www.googleapis.com'&&url.pathname==='/oauth2/v3/certs')return Response.json({keys:[{...jwk,kid:'test-key',alg:'RS256',use:'sig'}]});
   if(url.href==='https://oauth2.googleapis.com/token'){
    const body=new URLSearchParams(String(init?.body));
-   const write=body.get('client_id')===writer,mail=body.get('client_id')===mailClient,contacts=body.get('client_id')===contactsClient;
-   if((!write&&!mail&&!contacts&&body.get('client_id')!==client)||body.get('client_secret')!==(contacts?'fixture-contacts-secret':mail?'fixture-mail-secret':write?'fixture-write-secret':'fixture-student-secret'))return Response.json({error:'invalid_client'},{status:400});
+   const write=body.get('client_id')===writer,mail=body.get('client_id')===mailClient,contacts=body.get('client_id')===contactsClient,content=body.get('client_id')===contentClient;
+   if((!write&&!mail&&!contacts&&!content&&body.get('client_id')!==client)||body.get('client_secret')!==(content?'fixture-content-secret':contacts?'fixture-contacts-secret':mail?'fixture-mail-secret':write?'fixture-write-secret':'fixture-student-secret'))return Response.json({error:'invalid_client'},{status:400});
    if(body.get('grant_type')==='refresh_token'){
-    const flow=refresh.get(body.get('refresh_token')??'');if(!flow||!!flow.contacts!==contacts)return Response.json({error:'invalid_grant'},{status:400});
+    const flow=refresh.get(body.get('refresh_token')??'');if(!flow||!!flow.contacts!==contacts||!!flow.content!==content)return Response.json({error:'invalid_grant'},{status:400});
     await onRefresh?.();
     const key='renewed-'+crypto.randomUUID();access.set(key,{...flow,sub:flow.options.refreshSub??flow.sub});
     return Response.json({token_type:'Bearer',access_token:key,expires_in:3600,...(flow.options.refreshScope?{scope:flow.options.refreshScope}:{})});
    }
-   const c=codes.get(body.get('code')??'');if(!c||c.write!==write||c.mail!==mail||c.contacts!==contacts)return Response.json({error:'invalid_grant'},{status:400});
+   const c=codes.get(body.get('code')??'');if(!c||c.write!==write||c.mail!==mail||c.contacts!==contacts||c.content!==content)return Response.json({error:'invalid_grant'},{status:400});
    const verifier=body.get('code_verifier')??'';
    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier));
-   if(Buffer.from(digest).toString('base64url')!==c.challenge||body.get('redirect_uri')!==origin+(contacts?contactsApi:mail?mailApi:write?eventApi:api)+'/callback')return Response.json({error:'invalid_grant'},{status:400});
+   if(Buffer.from(digest).toString('base64url')!==c.challenge||body.get('redirect_uri')!==origin+(content?contentApi:contacts?contactsApi:mail?mailApi:write?eventApi:api)+'/callback')return Response.json({error:'invalid_grant'},{status:400});
    const now=Math.floor(Date.now()/1000),o=c.options;
-   const id=await new SignJWT({nonce:o.nonce??c.nonce}).setProtectedHeader({alg:'RS256',kid:'test-key'}).setIssuer(o.issuer??'https://accounts.google.com').setAudience(o.audience??(contacts?contactsClient:mail?mailClient:write?writer:client)).setSubject(c.sub).setIssuedAt(now).setExpirationTime(now+(o.expired?-60:300)).sign(o.badSignature?badKeys.privateKey:privateKey);
+   const id=await new SignJWT({nonce:o.nonce??c.nonce}).setProtectedHeader({alg:'RS256',kid:'test-key'}).setIssuer(o.issuer??'https://accounts.google.com').setAudience(o.audience??(content?contentClient:contacts?contactsClient:mail?mailClient:write?writer:client)).setSubject(c.sub).setIssuedAt(now).setExpirationTime(now+(o.expired?-60:300)).sign(o.badSignature?badKeys.privateKey:privateKey);
    const a='fixture-access-'+crypto.randomUUID(),r='fixture-refresh-'+crypto.randomUUID();
    access.set(a,c);refresh.set(r,c);
-   return Response.json({token_type:'Bearer',access_token:a,...(write?{}:{refresh_token:r}),id_token:id,scope:o.scope??(contacts?contactsScope:mail?mailScope:write?writeScope:scope),expires_in:o.short?1:3600});
+   return Response.json({token_type:'Bearer',access_token:a,...(write?{}:{refresh_token:r}),id_token:id,scope:o.scope??(content?contentScope:contacts?contactsScope:mail?mailScope:write?writeScope:scope),expires_in:o.short?1:3600});
   }
   const who=access.get(token);
   if(url.href==='https://openidconnect.googleapis.com/v1/userinfo'&&who)return Response.json({sub:who.options.accessSub??who.sub});
@@ -59,8 +64,17 @@ export function googleFixture(origin='http://localhost'){
    return peopleResponse(url,who.sub);
   }
   if(url.hostname==='gmail.googleapis.com'){
-   if(!who?.mail||init?.method&&init.method!=='GET')throw new Error('Unexpected Inbox credential or method');
+   if(!(who?.mail||who?.content)||init?.method&&init.method!=='GET')throw new Error('Unexpected Inbox credential or method');
    const base='/gmail/v1/users/me/messages',q=url.searchParams;
+   if(who.content){
+    if(!/^\/gmail\/v1\/users\/me\/messages\/m[0-9]+$/.test(url.pathname)||q.get('format')!=='full')throw new Error('Unexpected selected-body request');
+    contentCalls.push(url.href);
+    const overridden=await onContentRead?.(url,who.sub);if(overridden)return overridden;
+    const id=url.pathname.split('/').at(-1)!,n=Number(id.slice(1));
+    const subject=n===0?'Review <b>notes</b>':n===1?'Re: Review <b>notes</b>':'Seminar '+n;
+    const text='Private message for '+who.sub+'\nKeep <b>this literal</b>.';
+    return Response.json({id,labelIds:['INBOX'],internalDate:String(Date.UTC(2026,10,25,8,n)),payload:{mimeType:'text/plain',filename:'',headers:[{name:'Subject',value:subject},{name:'From',value:who.sub+'@example.test'}],body:{size:Buffer.byteLength(text),data:Buffer.from(text).toString('base64url')}}});
+   }
    mailCalls.push(url.href);
    if(url.pathname===base){
     if(q.get('labelIds')!=='INBOX'||q.get('maxResults')!=='12'||q.get('fields')!=='messages(id),nextPageToken'||q.get('includeSpamTrash')!=='false'||q.size!==4)throw new Error('Unexpected Inbox list query');
@@ -110,8 +124,8 @@ export function googleFixture(origin='http://localhost'){
  }
  function approvalPath(auth:URL,sub:string,options:GoogleOptions={}){
   const q=auth.searchParams,code=crypto.randomUUID();
-  const write=q.get('client_id')===writer,mail=q.get('client_id')===mailClient,contacts=q.get('client_id')===contactsClient;codes.set(code,{sub,options,write,mail,contacts,nonce:q.get('nonce')!,challenge:q.get('code_challenge')!});
-  return (contacts?contactsApi:mail?mailApi:write?eventApi:api)+'/callback?'+new URLSearchParams({state:q.get('state')!,code});
+  const write=q.get('client_id')===writer,mail=q.get('client_id')===mailClient,contacts=q.get('client_id')===contactsClient,content=q.get('client_id')===contentClient;codes.set(code,{sub,options,write,mail,contacts,content,nonce:q.get('nonce')!,challenge:q.get('code_challenge')!});
+  return (content?contentApi:contacts?contactsApi:mail?mailApi:write?eventApi:api)+'/callback?'+new URLSearchParams({state:q.get('state')!,code});
  }
  async function connect(actor:string,sub:string,options:GoogleOptions={}){
   const flow=await begin(actor,sub,options);
@@ -120,5 +134,5 @@ export function googleFixture(origin='http://localhost'){
   const result=await op(actor,{operation:'confirm',version:review.version});if(result.status!==200)throw new Error('Confirm failed');
   return status(actor);
  }
- return {...f,config,op,status,begin,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},enableMail,mailCalls,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},connect,calls,enableWrites,providerEvents,inserts,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},redirectInsert:(v:boolean)=>{redirectInsert=v;},redirectRead:(v:boolean)=>{redirectRead=v;},loseInsert:(v:boolean)=>{failInsert=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
+ return {...f,config,op,status,begin,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},enableMail,mailCalls,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},enableContent,contentCalls,atContentRead:(fn:typeof onContentRead)=>{onContentRead=fn;},connect,calls,enableWrites,providerEvents,inserts,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},redirectInsert:(v:boolean)=>{redirectInsert=v;},redirectRead:(v:boolean)=>{redirectRead=v;},loseInsert:(v:boolean)=>{failInsert=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
 }

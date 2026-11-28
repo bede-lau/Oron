@@ -2,6 +2,18 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Selected Inbox message content lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Header read | Return bounded metadata and an opaque content selection for enrolled students. No body request is made. |
+| Separate consent | Explain the mailbox-wide read permission. Approve the current Google identity explicitly. The existing metadata grant stays separate. |
+| Read selected message | Verify exact selection, header and the two current grants. Request one message from the matching Gmail account. |
+| Display or refuse | Decode valid inline plain text under the reader's bounds. Render it literally, identify the selected message and check time, or report an unavailable or unsupported source. |
+| Close or revoke | Remove the shown body and ignore a delayed result. The app keeps no body record, attachment or model transcript. |
+
+Gmail supplies a structured MIME tree. The selected reader can enforce limits and admit inline text from that tree. PostalMime and MailParser target raw RFC822 and were considered for a future broader parser. [PostalMime](https://github.com/postalsys/postal-mime) · [MailParser](https://github.com/nodemailer/mailparser)
+
 ## Assisted Inbox draft lifecycle
 
 | Stage | Behavior and verification |

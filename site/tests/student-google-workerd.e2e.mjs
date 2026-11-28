@@ -13,6 +13,7 @@ const a='student-a',b='student-b';
 const lanes={
  calendar:{path:base+'/google-calendar',env:'STUDENT_GOOGLE_',project:'771122',scope:'calendar.events.owned.readonly'},
  gmail:{path:base+'/gmail',env:'STUDENT_GMAIL_',project:'661144',scope:'gmail.metadata'},
+ gmailContent:{path:base+'/gmail-content',env:'STUDENT_GMAIL_CONTENT_',project:'662244',scope:'gmail.readonly'},
  contacts:{path:base+'/contacts',env:'STUDENT_CONTACTS_',project:'550011',scope:'contacts.readonly'},
  event:{path:base+'/google-event',env:'STUDENT_GOOGLE_WRITE_',project:'881133',scope:'calendar.events.owned'},
 };
@@ -28,7 +29,7 @@ const inbox='/gmail/v1/users/me/messages';
 const draftRelay='https://draft-runtime-fixture.invalid',relaySecret='synthetic-assist-relay-signing-secret-000';
 const fixtureName='Ali Fixture';
 
-async function setup(t,{study=false,assist=false}={}){
+async function setup(t,{study=false,assist=false,content=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -44,11 +45,12 @@ async function setup(t,{study=false,assist=false}={}){
   STUDENT_GOOGLE_EVENT_PARTICIPANTS:roster,STUDENT_GMAIL_PARTICIPANTS:roster,STUDENT_CONTACTS_PARTICIPANTS:roster,
   OWNER_GOOGLE_PROJECT_NUMBER:'991133'};
  if(study)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
+ if(content)bindings.STUDENT_GMAIL_CONTENT_PARTICIPANTS=roster;
  if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
  if(assist==='runtime')Object.assign(bindings,{ORON_AGENT_RUNTIME_URL:draftRelay,ORON_AGENT_RUNTIME_SECRET:relaySecret});
  else if(assist)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
  const modelRequests=[];
- for(const lane of Object.values(lanes))Object.assign(bindings,{
+ for(const lane of Object.values(lanes).filter(lane=>content||lane!==lanes.gmailContent))Object.assign(bindings,{
   [lane.env+'PROJECT_NUMBER']:lane.project,[lane.env+'CLIENT_ID']:client(lane),[lane.env+'CLIENT_SECRET']:secret(lane),
  });
  const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:cfg.compatibility_flags,compatibilityDate:cfg.compatibility_date,
@@ -148,6 +150,21 @@ async function setup(t,{study=false,assist=false}={}){
     return Response.json({id:'fixture-header',labelIds:archivedInbox.has(identity.actor)?[]:['INBOX'],internalDate:received,
      payload:{headers:[{name:'Subject',value:(changedInbox.has(identity.actor)?'Updated header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],body:{data:'fixture mail body excluded'}}});
    }
+   if(url.origin==='https://gmail.googleapis.com'&&identity?.lane===lanes.gmailContent&&request.method==='GET'){
+    assert.equal(url.pathname,inbox+'/fixture-header');
+    assert.equal(url.searchParams.get('format'),'full');
+    calls.push('gmail-content');
+    if(blocked.has('gmail-content'))return redirect({id:'fixture-header'});
+    const body='Private message for '+identity.actor+'\nKeep <b>this literal</b>.';
+    return Response.json({id:'fixture-header',labelIds:['INBOX'],internalDate:received,payload:{
+     mimeType:'multipart/mixed',
+     headers:[{name:'Subject',value:(blocked.has('gmail-content-new-header')?'Different header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],parts:[
+      {mimeType:'text/html',filename:'',body:{data:Buffer.from('<img src="https://fixture-pixel.invalid/">').toString('base64url')}},
+      {mimeType:'text/plain',headers:[{name:'Content-Disposition',value:'attachment'}],body:{data:Buffer.from('fixture-attached-inline-data').toString('base64url')}},
+      ...(blocked.has('gmail-content-html-only')?[]:[{mimeType:'text/plain',filename:'',body:{size:Buffer.byteLength(body),data:Buffer.from(body).toString('base64url')}}]),
+      {mimeType:'text/plain',filename:'notes.txt',headers:[{name:'Content-Disposition',value:'attachment; filename="notes.txt"'}],body:{attachmentId:'fixture-attachment',size:123}},
+     ]}});
+   }
    if(url.origin==='https://people.googleapis.com'&&url.pathname==='/v1/people:searchContacts'&&identity?.lane===lanes.contacts&&request.method==='GET'){
     calls.push('contacts');
     assert.equal(url.searchParams.get('sources'),'READ_SOURCE_TYPE_CONTACT');
@@ -209,6 +226,50 @@ async function setup(t,{study=false,assist=false}={}){
  }
  return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead,modelRequests};
 }
+
+test('compiled Gmail content consent reads only the exact selected message for each student',{timeout:45_000},async t=>{
+ const f=await setup(t,{content:true}),metadata=lanes.gmail.path,bodyPath=lanes.gmailContent.path;
+ const metadataA=await f.connect(a,lanes.gmail),metadataB=await f.connect(b,lanes.gmail);
+ const bodyA=await f.connect(a,lanes.gmailContent),bodyB=await f.connect(b,lanes.gmailContent);
+ const pick=async(actor,version)=>(await f.request(actor,metadata,{operation:'read',version,mode:'recent'})).headers[0];
+ const chosenA=await pick(a,metadataA),chosenB=await pick(b,metadataB);
+ assert.equal(typeof chosenA.contentSelection,'string');
+ assert.notEqual(chosenA.contentSelection,chosenB.contentSelection);
+ const contentReads=()=>f.calls.filter(x=>x==='gmail-content').length;
+ assert.equal(contentReads(),0);
+ const input={operation:'readContent',version:bodyA,metadataVersion:metadataA,selection:chosenA.contentSelection,consent:'read'};
+ const {consent,...unreviewed}=input;
+ assert.equal(consent,'read');
+ await f.request(a,bodyPath,unreviewed,400);
+ await f.request(b,bodyPath,{...input,version:bodyB,metadataVersion:metadataB},409);
+ assert.equal(contentReads(),0);
+ const left=await f.request(a,bodyPath,input);
+ assert.equal(left.header.subject,'Header '+a);
+ assert.equal(left.body,'Private message for '+a+'\nKeep <b>this literal</b>.');
+ assert.ok(Number.isFinite(left.checkedAt));
+ assert.doesNotMatch(JSON.stringify(left),/fixture-pixel|notes\.txt|fixture-attachment|fixture-attached-inline-data|Private message for student-b/);
+ const right=await f.request(b,bodyPath,{...input,version:bodyB,metadataVersion:metadataB,selection:chosenB.contentSelection});
+ assert.match(right.body,/Private message for student-b/);
+
+ f.blocked.add('gmail-content');
+ await f.request(a,bodyPath,input,502);
+ f.blocked.delete('gmail-content');
+ f.blocked.add('gmail-content-new-header');
+ await f.request(a,bodyPath,input,409);
+ f.blocked.delete('gmail-content-new-header');
+ f.blocked.add('gmail-content-html-only');
+ await f.request(a,bodyPath,input,422);
+ f.blocked.delete('gmail-content-html-only');
+ await f.request(a,bodyPath,{operation:'disconnect',version:bodyA});
+ const before=contentReads();
+ await f.request(a,bodyPath,input,409);
+ assert.equal(contentReads(),before);
+ assert.equal((await pick(a,metadataA)).subject,'Header '+a,'the separate metadata grant remains usable');
+ const records=await f.db.prepare('SELECT data FROM records').all();
+ const keys=await f.db.prepare('SELECT value FROM keys').all();
+ assert.doesNotMatch(JSON.stringify({records:records.results,keys:keys.results}),/Private message for|this literal|fixture-attachment/);
+ assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled assisted Inbox drafting uses only consented text and saves only a reviewed edit',{timeout:45_000},async t=>{
  const f=await setup(t,{assist:true}),path=lanes.gmail.path;
