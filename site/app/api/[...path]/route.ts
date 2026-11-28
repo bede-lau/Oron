@@ -401,6 +401,19 @@ async function handle(request:Request){
    if(!await studentGrantCurrent(access.grant)||!studentStudyEnabled(actor.userId))throw new HttpError(404,'Student calendar unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/daily-agenda'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentTelegramEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentTelegramEnabled(actor.userId))throw new HttpError(404,'Student daily agenda unavailable.');
+   const api=await import('@/lib/oron/student-daily-agenda');
+   let data;
+   if(method==='GET')data=await api.dailyAgendaView(access.grant);
+   else if(method==='POST')data=await api.dailyAgendaAction(access.grant,await jsonBody(request));
+   else throw new HttpError(405,'Use the daily agenda controls.');
+   if(!studentTelegramEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student daily agenda unavailable.');
+   return json(data);
+  }
   if(path.join('/')==='student-workspace/day'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
