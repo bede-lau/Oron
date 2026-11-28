@@ -98,3 +98,39 @@ test('competing confirmations create one canonical row and revocation inside the
  assert.equal((await f.recall(one)).status,404);
  assert.equal(f.sqlite.prepare("SELECT json_extract(data,'$.version') AS v FROM records WHERE id=?").get(memory.id)?.v,memory.version);
 });
+
+test('signed recap uses only selected current observations and refuses stale, cross-user and malformed selections',async t=>{
+ const f=await harness(t);
+ const a=await f.review(one,'Course','Bring the violet notebook.');await f.confirm(one,a.data.nonce);
+ const b=await f.review(one,'Plans','Ask Maya tomorrow.');await f.confirm(one,b.data.nonce);
+ const other=await f.review(two,'Private','Another student only.');await f.confirm(two,other.data.nonce);
+ const memories=(await f.recall(one)).data.memories, first=memories.find(m=>m.title==='Course')!, second=memories.find(m=>m.title==='Plans')!;
+ const pin=(m:StudentMemory)=>({id:m.id,version:m.version});
+ const recap=(actor:string,sources:unknown)=>f.op<{draft:string;sources:unknown[]}>(actor,{operation:'recap',sources});
+ const before=JSON.stringify(f.sqlite.prepare('SELECT * FROM records ORDER BY id').all());
+ const result=await recap(one,[pin(second),pin(first)]);
+ assert.equal(result.status,200);assert.equal(result.data.draft,'Plans\nAsk Maya tomorrow.\n\nCourse\nBring the violet notebook.');
+ assert.deepEqual(result.data.sources,[second,first].map(({id,version,title,updatedAt,source})=>({id,version,title,updatedAt,source})));
+ assert.equal(JSON.stringify(f.sqlite.prepare('SELECT * FROM records ORDER BY id').all()),before);
+ assert.equal((await recap(two,[pin(first)])).status,409);
+ assert.equal((await recap('private-owner',[pin(first)])).status,404);
+ for(const sources of [[],[pin(first),pin(first)],Array(11).fill(pin(first)),[{...pin(first),text:'injected'}]])assert.equal((await recap(one,sources)).status,400);
+ const edit=await f.op<Review>(one,{operation:'review',...pin(first),title:first.title,text:'Updated observation.'});await f.confirm(one,edit.data.nonce);
+ assert.equal((await recap(one,[pin(second),pin(first)])).status,409);
+ const current=(await f.recall(one)).data.memories.find(m=>m.id===first.id)!;
+ const forget=await f.op<Review>(one,{operation:'reviewForget',...pin(current)});await f.confirm(one,forget.data.nonce);
+ assert.equal((await recap(one,[pin(second),pin(current)])).status,409);
+ assert.equal(f.sends.length,0);
+});
+
+test('recap final revision and access fence rejects midflight changes without a partial draft',async t=>{
+ const f=await harness(t);
+ const a=await f.review(one,'First','Original first observation.');await f.confirm(one,a.data.nonce);
+ const b=await f.review(one,'Second','Original second observation.');await f.confirm(one,b.data.nonce);
+ const items=(await f.recall(one)).data.memories, sources=items.map(({id,version})=>({id,version}));
+ f.onNext('SELECT 1 AS current WHERE 1=1',()=>{f.sqlite.prepare("UPDATE records SET kind='student-text-memory-forgotten',data='{}' WHERE id=?").run(items[0].id);});
+ const changed=await f.op<{draft?:string}>(one,{operation:'recap',sources});assert.equal(changed.status,409);assert.equal(changed.data.draft,undefined);
+ const remaining=items[1],scope=f.sqlite.prepare('SELECT owner FROM records WHERE id=?').get(remaining.id)?.owner;
+ f.onNext('SELECT 1 AS current WHERE 1=1',()=>{f.sqlite.prepare('INSERT INTO keys(key,value,updated_at) VALUES(?,?,?)').run('student-workspace-access:'+scope,'revoked:'+crypto.randomUUID(),Date.now());});
+ const revoked=await f.op<{draft?:string}>(one,{operation:'recap',sources:[{id:remaining.id,version:remaining.version}]});assert.equal(revoked.status,409);assert.equal(revoked.data.draft,undefined);
+});
