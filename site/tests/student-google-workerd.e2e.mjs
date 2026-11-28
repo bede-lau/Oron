@@ -29,7 +29,7 @@ const inbox='/gmail/v1/users/me/messages';
 const draftRelay='https://draft-runtime-fixture.invalid',relaySecret='synthetic-assist-relay-signing-secret-000';
 const fixtureName='Ali Fixture';
 
-async function setup(t,{study=false,assist=false,content=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -47,8 +47,9 @@ async function setup(t,{study=false,assist=false,content=false}={}){
  if(study)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
  if(content)bindings.STUDENT_GMAIL_CONTENT_PARTICIPANTS=roster;
  if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
+ if(summary)bindings.STUDENT_GMAIL_SUMMARY_MODEL='gpt-6.1-terra';
  if(assist==='runtime')Object.assign(bindings,{ORON_AGENT_RUNTIME_URL:draftRelay,ORON_AGENT_RUNTIME_SECRET:relaySecret});
- else if(assist)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
+ else if(assist||summary)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
  const modelRequests=[];
  for(const lane of Object.values(lanes).filter(lane=>content||lane!==lanes.gmailContent))Object.assign(bindings,{
   [lane.env+'PROJECT_NUMBER']:lane.project,[lane.env+'CLIENT_ID']:client(lane),[lane.env+'CLIENT_SECRET']:secret(lane),
@@ -58,7 +59,7 @@ async function setup(t,{study=false,assist=false,content=false}={}){
   async outboundService(request){
    const url=new URL(request.url),auth=request.headers.get('authorization');
    const identity=tokens.get(auth);
-   if(assist&&(url.href==='https://api.openai.com/v1/responses'||url.href===draftRelay+'/v1/openai')){
+   if((assist||summary)&&(url.href==='https://api.openai.com/v1/responses'||url.href===draftRelay+'/v1/openai')){
     assert.equal(request.method,'POST');
     const raw=await request.text();
     let input;
@@ -77,6 +78,10 @@ async function setup(t,{study=false,assist=false,content=false}={}){
      input=JSON.parse(raw);
     }
     modelRequests.push(input);
+    if(summary){
+     if(blocked.has('summary-change-after-model'))blocked.add('gmail-content-changed-body');
+     return Response.json({id:'resp-fixture-summary',status:'completed',output:[{type:'reasoning',id:'reasoning-fixture',summary:[]},{type:'message',role:'assistant',content:[{type:'output_text',text:'The message says to keep the marked text literal.'}]}]});
+    }
     if(blocked.has('draft-model'))return redirect({error:'fixture redirected model'});
     return Response.json({id:'resp-fixture-draft',status:blocked.has('draft-incomplete')?'incomplete':'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Thanks for the invite. Wednesday works for me.'}]}]});
    }
@@ -155,7 +160,7 @@ async function setup(t,{study=false,assist=false,content=false}={}){
     assert.equal(url.searchParams.get('format'),'full');
     calls.push('gmail-content');
     if(blocked.has('gmail-content'))return redirect({id:'fixture-header'});
-    const body='Private message for '+identity.actor+'\nKeep <b>this literal</b>.';
+    const body='Private message for '+identity.actor+'\n'+(blocked.has('gmail-content-changed-body')?'The body changed.':'Keep <b>this literal</b>.');
     return Response.json({id:'fixture-header',labelIds:['INBOX'],internalDate:received,payload:{
      mimeType:'multipart/mixed',
      headers:[{name:'Subject',value:(blocked.has('gmail-content-new-header')?'Different header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],parts:[
@@ -227,6 +232,50 @@ async function setup(t,{study=false,assist=false,content=false}={}){
  return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead,modelRequests};
 }
 
+test('compiled Gmail summary requires the exact displayed source and separate model consent',{timeout:45_000},async t=>{
+ const f=await setup(t,{content:true,summary:true}),metadata=lanes.gmail.path,bodyPath=lanes.gmailContent.path;
+ const metaA=await f.connect(a,lanes.gmail),metaB=await f.connect(b,lanes.gmail);
+ const bodyA=await f.connect(a,lanes.gmailContent),bodyB=await f.connect(b,lanes.gmailContent);
+ const selection=(await f.request(a,metadata,{operation:'read',mode:'recent',version:metaA})).headers[0].contentSelection;
+ const read={operation:'readContent',version:bodyA,metadataVersion:metaA,selection,consent:'read'};
+ const shown=await f.request(a,bodyPath,read);
+ assert.match(shown.body,/Keep <b>this literal<\/b>/);
+ assert.equal(f.modelRequests.length,0);
+ const input={operation:'summarizeContent',version:bodyA,metadataVersion:metaA,selection,summaryProof:shown.summaryProof,consent:'summarize'};
+ await f.request(a,bodyPath,{...input,consent:'read'},400);
+ assert.equal(typeof shown.summaryProof,'string');
+ await f.request(b,bodyPath,{...input,version:bodyB,metadataVersion:metaB},409);
+ f.blocked.add('gmail-content-changed-body');
+ await f.request(a,bodyPath,input,409);
+ f.blocked.delete('gmail-content-changed-body');
+ assert.equal(f.modelRequests.length,0,'none of the unconsented, cross-student or stale cases reach the model');
+
+ const result=await f.request(a,bodyPath,input);
+ assert.equal(result.summary,'The message says to keep the marked text literal.');
+ assert.ok(Number.isFinite(result.checkedAt));
+ assert.equal(f.modelRequests.length,1);
+ const [sent]=f.modelRequests;
+ assert.equal(sent.model,'gpt-6.1-terra');
+ assert.equal(sent.store,false);
+ assert.ok(!sent.tools?.length);
+ const outbound=JSON.stringify(sent);
+ assert.match(outbound,/Keep <b>this literal<\/b>/);
+ assert.doesNotMatch(outbound,/Header student-a|example@example.invalid|fixture-attachment|fixture-pixel|student-b/);
+
+ f.blocked.add('summary-change-after-model');
+ await f.request(a,bodyPath,input,409);
+ assert.equal(f.modelRequests.length,2);
+ f.blocked.delete('summary-change-after-model');
+ f.blocked.delete('gmail-content-changed-body');
+ await f.request(a,bodyPath,{operation:'disconnect',version:bodyA});
+ await f.request(a,bodyPath,input,409);
+ assert.equal(f.modelRequests.length,2);
+ const keys=await f.db.prepare('SELECT value FROM keys').all();
+ const rows=await f.db.prepare('SELECT data FROM records').all();
+ assert.doesNotMatch(JSON.stringify([keys.results,rows.results]),/Keep <b>this literal|marked text literal/);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled Gmail content consent reads only the exact selected message for each student',{timeout:45_000},async t=>{
  const f=await setup(t,{content:true}),metadata=lanes.gmail.path,bodyPath=lanes.gmailContent.path;
  const metadataA=await f.connect(a,lanes.gmail),metadataB=await f.connect(b,lanes.gmail);
@@ -247,6 +296,7 @@ test('compiled Gmail content consent reads only the exact selected message for e
  assert.equal(left.header.subject,'Header '+a);
  assert.equal(left.body,'Private message for '+a+'\nKeep <b>this literal</b>.');
  assert.ok(Number.isFinite(left.checkedAt));
+ assert.equal(left.summaryProof,undefined);
  assert.doesNotMatch(JSON.stringify(left),/fixture-pixel|notes\.txt|fixture-attachment|fixture-attached-inline-data|Private message for student-b/);
  const right=await f.request(b,bodyPath,{...input,version:bodyB,metadataVersion:metadataB,selection:chosenB.contentSelection});
  assert.match(right.body,/Private message for student-b/);

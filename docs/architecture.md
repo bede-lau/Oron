@@ -4,6 +4,12 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Selected Inbox message summary
+
+The reader can issue a short-lived proof of the displayed message when a summary model is configured. The summary handler owns explicit model consent, revalidation and bounded generation. It calls the existing exact selected-message reader before and after sending text, and uses the existing OpenAI transport. The browser keeps the summary with that message until the selection or connection changes.
+
+Live verification requires the selected-message Gmail connection and `STUDENT_GMAIL_SUMMARY_MODEL` with the existing direct OpenAI configuration or signed runtime. The user-facing consent must describe the selected-text transfer. The request disables Responses storage. Keep the production Google OAuth and Limited Use disclosures in scope when enabling the feature.
+
 ## Selected Inbox message content
 
 The signed Inbox keeps the existing metadata grant and adds a separate optional content grant for the same Google identity. A purpose-bound selection carries the exact header to the content handler. The grant adapter owns consent and current-account checks. The content reader owns bounded decoding of Gmail's structured MIME response. The browser renders the resulting text literally and clears it when the selected source or permission changes.

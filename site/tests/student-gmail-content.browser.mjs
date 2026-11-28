@@ -11,7 +11,7 @@ const require=createRequire(import.meta.url);
 let playwright;
 try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
-test('signed students consent to and read only an explicitly selected Gmail message',{timeout:60_000},async t=>{
+test('signed students explicitly consent to read and summarize only a selected Gmail message',{timeout:60_000},async t=>{
  const entry='/student-gmail-content-fixture.js';
  const built=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'student-gmail-content-browser',resolveId(id){if(id===entry)return '\0student-gmail-content-browser';},
@@ -35,6 +35,18 @@ test('signed students consent to and read only an explicitly selected Gmail mess
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  origin='http://localhost:'+server.address().port;f=googleFixture(origin);f.enableMail();f.enableContent();t.after(f.close);
+ Object.assign(f.config,{STUDENT_GMAIL_SUMMARY_MODEL:'gpt-6.1-terra',OPENAI_API_KEY:'fixture-summary-key'});
+ const modelRequests=[];let delayedModel;
+ const fixtureFetch=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(input instanceof Request?input.url:input.toString());
+  if(url.href==='https://api.openai.com/v1/responses'){
+   const payload=JSON.parse(String(init?.body));modelRequests.push(payload);
+   if(delayedModel){delayedModel.started();return delayedModel.response;}
+   return Response.json({id:'fixture-summary',status:'completed',output:[{type:'message',content:[{type:'output_text',text:'The sender asks you to keep the review notes unchanged.'}]}]});
+  }
+  return fixtureFetch(input,init);
+ };
  async function connectMail(actor,sub){
   const start=await f.request(actor,mailApi,'POST',{operation:'start'});assert.equal(start.status,200);
   const auth=new URL((await start.json()).url),callback=await f.request(actor,f.approvalPath(auth,sub));assert.equal(callback.status,303);
@@ -103,6 +115,7 @@ test('signed students consent to and read only an explicitly selected Gmail mess
  assert.match(await bodyA.innerText(),/Keep <b>this literal<\/b>\./);
  assert.equal(await bodyA.locator('b').count(),0,'message body markup is rendered as literal text');
  assert.equal(await resultsB.getByLabel('Message body').count(),0,'one student cannot see another student’s selected message');
+ assert.equal(await resultsB.getByLabel('Selected message summary').count(),0,'one student cannot see another student’s summary');
  const read=requests.findLast(call=>call.actor==='student-a'&&call.path===contentApi&&call.body?.operation==='readContent');
  assert.ok(read);assert.equal(read.body.consent,'read');
  const inboxRead=requests.findLast(call=>call.actor==='student-a'&&call.path===mailApi&&call.body?.operation==='read');
@@ -110,6 +123,21 @@ test('signed students consent to and read only an explicitly selected Gmail mess
  assert.deepEqual(Object.keys(read.body).sort(),['consent','metadataVersion','operation','selection','version']);
  assert.ok(read.body.metadataVersion);assert.ok(read.body.version);
  assert.equal(f.contentCalls.length,1,'only the explicit read action reaches the selected-message provider read');
+ const readPayload=JSON.parse(read.text);assert.equal(typeof readPayload.summaryProof,'string','configured summary access returns an opaque receipt for this checked body');
+ const summaryConsent=contentA.getByLabel('I consent to sending this selected message’s text to OpenAI for a summary now.');
+ await summaryConsent.waitFor();assert.equal(modelRequests.length,0,'reading a message does not call OpenAI');
+ await summaryConsent.check();assert.equal(modelRequests.length,0,'summary consent is separate from the explicit summary action');
+ await contentA.getByRole('button',{name:'Summarize this message'}).click();
+ const summaryA=contentA.getByLabel('Selected message summary');await summaryA.waitFor();
+ assert.match(await summaryA.innerText(),/The sender asks you to keep the review notes unchanged\./);
+ assert.match(await summaryA.innerText(),/Source checked/);
+ assert.equal(modelRequests.length,1,'only the explicit summary action reaches synthetic OpenAI');
+ assert.equal(modelRequests[0].input,'Private message for 100000000000001001\nKeep <b>this literal</b>.','OpenAI receives only the selected plain-text body');
+ assert.equal(modelRequests[0].store,false,'the provider request disables response storage');
+ const summaryCall=requests.findLast(call=>call.actor==='student-a'&&call.path===contentApi&&call.body?.operation==='summarizeContent');
+ assert.ok(summaryCall);assert.equal(summaryCall.body.consent,'summarize');
+ assert.deepEqual(Object.keys(summaryCall.body).sort(),['consent','metadataVersion','operation','selection','summaryProof','version']);
+ assert.equal(summaryCall.body.summaryProof,readPayload.summaryProof);
 
  const second=await open('student-a','100000000000001001',a.context);
  await second.panel.getByRole('button',{name:'Read Inbox headers'}).click();
@@ -118,17 +146,38 @@ test('signed students consent to and read only an explicitly selected Gmail mess
  const secondContent=await selectMessage(second);
  await secondContent.getByLabel('I consent to Oron reading this selected message now.').waitFor();
  await secondContent.getByLabel('I consent to Oron reading this selected message now.').check();
- let startedResolve,releaseResolve;const started=new Promise(resolve=>{startedResolve=resolve;}),release=new Promise(resolve=>{releaseResolve=resolve;});
- f.atContentRead(async()=>{startedResolve();await release;});
  await contentA.getByRole('button',{name:'Close message'}).click();
+ const reopened=await selectMessage(a);
+ await reopened.getByLabel('I consent to Oron reading this selected message now.').check();
+ await reopened.getByRole('button',{name:'Read this message'}).click();
+ await reopened.getByLabel('Message body').waitFor();
+ await reopened.getByLabel('I consent to sending this selected message’s text to OpenAI for a summary now.').check();
+ let selectionStartedResolve,selectionReleaseResolve;
+ const selectionStarted=new Promise(resolve=>{selectionStartedResolve=resolve;}),selectionRelease=new Promise(resolve=>{selectionReleaseResolve=resolve;});
+ delayedModel={started:()=>selectionStartedResolve(),response:selectionRelease};
+ await reopened.getByRole('button',{name:'Summarize this message'}).click();await selectionStarted;
+ await resultsA.getByRole('listitem').nth(1).getByRole('button',{name:'Select this message to read'}).click();
+ const changedSelection=resultsA.getByRole('region',{name:'Selected Gmail message content'});
+ await changedSelection.getByRole('button',{name:'Read this message'}).waitFor();
+ selectionReleaseResolve(Response.json({id:'fixture-selection-summary',status:'completed',output:[{type:'message',content:[{type:'output_text',text:'WRONG MESSAGE SUMMARY'}]}]}));delayedModel=undefined;await a.page.waitForTimeout(50);
+ assert.equal(await changedSelection.getByLabel('Message body').count(),0,'changing the selected header clears the previous message');
+ assert.equal(await changedSelection.getByLabel('Selected message summary').count(),0,'a summary that returns after selection changes is discarded');
  const pendingContent=await selectMessage(a);
  await pendingContent.getByLabel('I consent to Oron reading this selected message now.').waitFor();
  await pendingContent.getByLabel('I consent to Oron reading this selected message now.').check();
- await pendingContent.getByRole('button',{name:'Read this message'}).click();await started;
+ await pendingContent.getByRole('button',{name:'Read this message'}).click();
+ await pendingContent.getByLabel('Message body').waitFor();
+ await pendingContent.getByLabel('I consent to sending this selected message’s text to OpenAI for a summary now.').check();
+ let startedResolve,releaseResolve;const started=new Promise(resolve=>{startedResolve=resolve;}),release=new Promise(resolve=>{releaseResolve=resolve;});
+ delayedModel={started:()=>startedResolve(),response:release};
+ await pendingContent.getByRole('button',{name:'Summarize this message'}).click();await started;
+ await secondContent.getByRole('button',{name:'Read this message'}).click();
+ await secondContent.getByLabel('Message body').waitFor();
  await secondContent.getByRole('button',{name:'Disconnect message access'}).click();
  await secondContent.getByRole('button',{name:'Confirm disconnect'}).click();
  await pendingContent.getByRole('button',{name:'Connect to read this message'}).waitFor();
- releaseResolve();f.atContentRead();await a.page.waitForTimeout(50);
- assert.equal(await resultsA.getByLabel('Message body').count(),0,'a response that returns after another session revokes access is discarded');
+ releaseResolve(Response.json({id:'fixture-late-summary',status:'completed',output:[{type:'message',content:[{type:'output_text',text:'LATE SUMMARY'}]}]}));delayedModel=undefined;await a.page.waitForTimeout(50);
+ assert.equal(await resultsA.getByLabel('Message body').count(),0,'message content is cleared after another tab revokes access');
+ assert.equal(await resultsA.getByLabel('Selected message summary').count(),0,'a summary that returns after another tab revokes access is discarded');
  assert.deepEqual(errors,[]);
 });
