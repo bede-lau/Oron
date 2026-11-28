@@ -4,6 +4,12 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Selected Inbox message content
+
+The signed Inbox keeps the existing metadata grant and adds a separate optional content grant for the same Google identity. A purpose-bound selection carries the exact header to the content handler. The grant adapter owns consent and current-account checks. The content reader owns bounded decoding of Gmail's structured MIME response. The browser renders the resulting text literally and clears it when the selected source or permission changes.
+
+The content connection uses its own project and callback. Configure `STUDENT_GMAIL_CONTENT_PROJECT_NUMBER`, `STUDENT_GMAIL_CONTENT_CLIENT_ID`, and `STUDENT_GMAIL_CONTENT_CLIENT_SECRET` for the verified deployment. Enroll the permitted students with `STUDENT_GMAIL_CONTENT_PARTICIPANTS` in addition to the Inbox metadata enrollment. The Google OAuth application must authorize that deployment's `/api/student-workspace/gmail-content/callback` and the restricted read scope before the live consent test.
+
 ## Assisted student inbox replies
 
 The private Inbox editor binds a suggestion to an exact current header and connection. The suggestion handler owns consent, request limits and source checks. It sends only student-supplied text to the configured OpenAI model and returns plain text to the editor. The existing Inbox adapter owns metadata reads. The existing draft lifecycle owns all confirmation and encrypted storage.

@@ -1,0 +1,77 @@
+"use client";
+
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {Button} from '@/components/ui/button';
+import {request} from './oron-shared';
+
+type Link={phase:'disconnected'|'pending'|'review'|'connected'|'stale';version?:string;account?:string};
+type Message={header:{subject:string;from:string;received:string};body:string;checkedAt:number};
+const url='/api/student-workspace/gmail-content';
+
+export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:{selection:string;metadataVersion:string;selectedHeader:{subject:string;from:string;received:string};onClose:()=>void}){
+ const [link,setLink]=useState<Link>(),[message,setMessage]=useState<Message>(),[consent,setConsent]=useState(false);
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[disconnecting,setDisconnecting]=useState(false);
+ const serial=useRef(0),activeSelection=useRef(selection),abort=useRef<AbortController|null>(null),updates=useRef<BroadcastChannel|null>(null);
+ const invalidate=useCallback(()=>{serial.current++;abort.current?.abort();abort.current=null;},[]);
+ const clear=useCallback(()=>{invalidate();setMessage(undefined);setConsent(false);setBusy(false);setError('');setDisconnecting(false);},[invalidate]);
+ const sync=useCallback(async()=>{
+  const id=++serial.current;
+  try{const value=await request<Link>(url);if(id===serial.current){setLink(value);setError('');}}
+  catch(e){if(id===serial.current)setError(e instanceof Error?e.message:'Could not check message access.');}
+ },[]);
+ useEffect(()=>{
+  let mounted=true;
+  activeSelection.current=selection;
+  const refresh=()=>{if(mounted){clear();void sync();}};
+  void Promise.resolve().then(refresh);
+  const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('oron-student-google-changed:'+url):null;
+  updates.current=channel;
+  if(channel)channel.onmessage=refresh;
+  const visibility=()=>{if(document.visibilityState==='hidden')clear();else refresh();};
+  const hash=()=>{if(location.hash==='#student-gmail')refresh();else clear();};
+  const pageRestore=(event:PageTransitionEvent)=>{if(event.persisted)refresh();};
+  document.addEventListener('visibilitychange',visibility);window.addEventListener('hashchange',hash);window.addEventListener('pageshow',pageRestore);
+  return()=>{mounted=false;invalidate();updates.current=null;channel?.close();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('hashchange',hash);window.removeEventListener('pageshow',pageRestore);};
+ },[selection,metadataVersion,clear,invalidate,sync]);
+ async function run(operation:'start'|'confirm'|'disconnect'|'readContent'){
+  const id=++serial.current;setBusy(true);setError('');
+  const controller=operation==='readContent'?new AbortController():null;abort.current=controller;
+  const post=<T,>(data:object)=>request<T>(url,{method:'POST',body:JSON.stringify(data),...(controller?{signal:controller.signal}:{})});
+  try{
+   if(operation==='start'){
+    const response=await post<{url:string}>({operation});
+    if(id===serial.current)window.location.assign(response.url);
+   }else if(operation==='readContent'){
+    if(!consent||!link?.version)return;
+    const value=await post<Message>({operation,version:link.version,metadataVersion,selection,consent:'read'});
+    if(id===serial.current&&activeSelection.current===selection&&document.visibilityState!=='hidden')setMessage(value);
+   }else{
+    const value=await post<Link>({operation,version:link?.version});
+    if(id===serial.current){setLink(value);setMessage(undefined);setConsent(false);setDisconnecting(false);updates.current?.postMessage('changed');window.dispatchEvent(new Event('oron-student-gmail-content-changed'));}
+   }
+  }catch(e){if(id===serial.current)setError(e instanceof Error?e.message:'Could not complete message access.');}
+  finally{if(id===serial.current){abort.current=null;setBusy(false);}}
+ }
+ return <section className="mt-2 grid gap-2" aria-label="Selected Gmail message content">
+  {!message&&link?.phase==='disconnected'&&<><p>Google’s permission can read your mailbox. Oron opens only the one message you explicitly choose here. The selected message is shown temporarily and is not saved or sent to a model.</p><Button type="button" variant="outline" disabled={busy} onClick={()=>void run('start')}>Connect to read this message</Button></>}
+  {link?.phase==='pending'&&<><p role="status">Google sign-in is waiting for approval.</p><Button type="button" variant="outline" disabled={busy} onClick={()=>setDisconnecting(true)}>Cancel message access setup</Button></>}
+  {link?.phase==='review'&&<><p>Google verified the account ending in {link.account}. Google’s permission can read your mailbox. Oron opens only the one message you explicitly choose here. Confirming connects this content permission; it does not read the message.</p>
+   <div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void run('confirm')}>Confirm message access</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDisconnecting(true)}>Cancel message access setup</Button></div></>}
+  {link?.phase==='stale'&&<><p>This message access link changed. Disconnect it and connect again.</p><Button type="button" variant="outline" disabled={busy} onClick={()=>setDisconnecting(true)}>Disconnect message access</Button></>}
+  {disconnecting&&link?.phase!=='connected'&&link?.phase!=='disconnected'&&<div><p>Cancel this workspace’s pending message access?</p><Button type="button" disabled={busy} onClick={()=>void run('disconnect')}>Confirm disconnect</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDisconnecting(false)}>Keep setup</Button></div>}
+  {link?.phase==='connected'&&!message&&<p>Selected message: <bdi>{selectedHeader.subject}</bdi> · <bdi>{selectedHeader.from}</bdi> · <time dateTime={selectedHeader.received}>{new Date(selectedHeader.received).toLocaleString()}</time></p>}
+  {link?.phase==='connected'&&!message&&<><p>Google’s permission can read your mailbox. Oron will open only the one message you explicitly choose here. The message is shown temporarily in this page and is not saved or sent to a model.</p>
+   <label className="flex items-start gap-2"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/><span>I consent to Oron reading this selected message now.</span></label>
+   <div className="flex flex-wrap gap-2"><Button type="button" disabled={busy||!consent} onClick={()=>void run('readContent')}>Read this message</Button>
+    {disconnecting?<><Button type="button" variant="outline" disabled={busy} onClick={()=>void run('disconnect')}>Confirm disconnect</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDisconnecting(false)}>Keep access</Button></>:<Button type="button" variant="outline" disabled={busy} onClick={()=>{clear();setDisconnecting(true);}}>Disconnect message access</Button>}</div>
+  </>}
+  {message&&<><div aria-label="Selected message" className="grid gap-1"><p><strong>Subject:</strong> <bdi>{message.header.subject}</bdi></p><p><strong>From:</strong> <bdi>{message.header.from}</bdi></p><p><strong>Received:</strong> <time dateTime={message.header.received}>{new Date(message.header.received).toLocaleString()}</time></p></div>
+   <div aria-label="Message body" className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{message.body}</div>
+   <p role="status">Shown temporarily. This message was not saved or sent to a model.</p>
+   <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={onClose}>Close message</Button><Button type="button" variant="outline" onClick={()=>{clear();setDisconnecting(true);}}>Disconnect message access</Button></div>
+   {disconnecting&&<div><p>Disconnect this workspace’s message access?</p><Button type="button" disabled={busy} onClick={()=>void run('disconnect')}>Confirm disconnect</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDisconnecting(false)}>Keep access</Button></div>}
+  </>}
+  {!message&&<Button type="button" variant="outline" onClick={onClose}>Close message selection</Button>}
+  {error&&<p role="alert">{error}</p>}
+ </section>;
+}
