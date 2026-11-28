@@ -65,8 +65,8 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
   setFeedback(notice);await read();
   document.getElementById('student-day-heading')?.focus();
  }
- const commitments=brief?.commitments??[],closed=commitments.filter(c=>c.status!=='Unfinished');
- const active=new Map(commitments.filter(c=>c.status==='Unfinished').map(c=>[c.id,c]));
+ const commitments=brief?.commitments??[],activeCommitments=commitments.filter(c=>c.status==='Unfinished'),closed=commitments.filter(c=>c.status!=='Unfinished');
+ const active=new Map(activeCommitments.map(c=>[c.id,c])),ordinaryReminders=(brief?.reminders??[]).filter(r=>!active.has(r.id));
  return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-day-heading">
   <h2 id="student-day-heading" tabIndex={-1} className="text-lg font-semibold">Your day</h2>
   <div className="flex gap-2">{(['today','tomorrow'] as const).map(d=><Button key={d} type="button" variant={day===d?'default':'outline'} aria-pressed={day===d} onClick={()=>setDay(d)}>{d==='today'?'Today':'Tomorrow'}</Button>)}</div>
@@ -87,9 +87,14 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
    {stage==='review'&&<Button type="button" disabled={busy} onClick={()=>void send('confirm reminder')}>{fields?'Save private commitment':'Confirm reminder'}</Button>}
    <Button type="button" variant="outline" disabled={busy} onClick={()=>void send('cancel reminder')}>{fields?'Cancel commitment':'Cancel reminder'}</Button>
   </div>}
-  {!!brief?.reminders?.length&&<section aria-label="Active reminders"><h3>Active reminders</h3><ul>{brief.reminders.map(r=>active.has(r.id)?<StudentCommitmentRow key={r.id+r.version} item={active.get(r.id)!} overdue={!!r.overdue} changed={changedCommitment}/>:<li key={r.id} className="flex items-center justify-between gap-2"><span>{r.title}{r.commitment&&<> · {r.commitment.person??'No person'}{r.overdue?' · Overdue':''}</>} · {new Date(r.at).toLocaleString(undefined,{timeZone:brief.timeZone})} {brief.timeZone}</span><Button type="button" variant="outline" disabled={busy||!!fields} aria-label={'Reschedule '+r.title} onClick={()=>{setText('Move reminder “'+r.title+'” to ');setTarget({id:r.id,version:r.version});setNotify(r.telegram);setFeedback('Enter the new day and time, then review the change.');}}>Reschedule</Button><Button type="button" variant="outline" disabled={busy} aria-label={'Dismiss '+r.title} onClick={()=>void dismiss(r.id,r.version)}>Dismiss</Button></li>)}</ul></section>}
+  {!!activeCommitments.length&&<section aria-label="Unfinished commitments"><h3>Unfinished commitments</h3><ul>
+   {activeCommitments.map(item=><StudentCommitmentRow key={item.id+item.version} item={item} changed={changedCommitment}/>)}
+  </ul></section>}
+  {!!ordinaryReminders.length&&<section aria-label="Active reminders"><h3>Active reminders</h3><ul>
+   {ordinaryReminders.map(r=><li key={r.id} className="flex items-center justify-between gap-2"><span>{r.title}{r.commitment&&<> · {r.commitment.person??'No person'}{r.overdue?' · Overdue':''}</>} · {new Date(r.at).toLocaleString(undefined,{timeZone:brief?.timeZone??zone})} {brief?.timeZone??zone}</span><Button type="button" variant="outline" disabled={busy||!!fields} aria-label={'Reschedule '+r.title} onClick={()=>{setText('Move reminder “'+r.title+'” to ');setTarget({id:r.id,version:r.version});setNotify(r.telegram);setFeedback('Enter the new day and time, then review the change.');}}>Reschedule</Button><Button type="button" variant="outline" disabled={busy} aria-label={'Dismiss '+r.title} onClick={()=>void dismiss(r.id,r.version)}>Dismiss</Button></li>)}
+  </ul></section>}
   {!!closed.length&&<details><summary>Completed and dismissed commitments ({closed.length})</summary><ul>
-   {closed.map(c=><StudentCommitmentRow key={c.id+c.version} item={c} overdue={false} changed={changedCommitment}/>)}
+   {closed.map(c=><StudentCommitmentRow key={c.id+c.version} item={c} changed={changedCommitment}/>)}
   </ul></details>}
   {error&&<p role="alert">{error}</p>}
  </Card>;
