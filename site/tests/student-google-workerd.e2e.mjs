@@ -26,7 +26,7 @@ const collection='/calendar/v3/calendars/primary/events';
 const inbox='/gmail/v1/users/me/messages';
 const fixtureName='Ali Fixture';
 
-async function setup(t){
+async function setup(t,{study=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -36,10 +36,12 @@ async function setup(t){
  const roster=JSON.stringify([a,b]),flows=new Map(),tokens=new Map(),events=new Map(),calls=[],unexpected=[];
  const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set();
  const received=String(Date.now());
+ let calendarGate;
  const bindings={SITE_OWNER_PRIVATE:'true',SITE_ORIGIN:origin,TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,15).toString('base64'),
   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_GOOGLE_CALENDAR_PARTICIPANTS:roster,
   STUDENT_GOOGLE_EVENT_PARTICIPANTS:roster,STUDENT_GMAIL_PARTICIPANTS:roster,STUDENT_CONTACTS_PARTICIPANTS:roster,
   OWNER_GOOGLE_PROJECT_NUMBER:'991133'};
+ if(study)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
  for(const lane of Object.values(lanes))Object.assign(bindings,{
   [lane.env+'PROJECT_NUMBER']:lane.project,[lane.env+'CLIENT_ID']:client(lane),[lane.env+'CLIENT_SECRET']:secret(lane),
  });
@@ -92,12 +94,13 @@ async function setup(t){
    if(url.origin==='https://www.googleapis.com'&&identity?.lane===lanes.calendar&&request.method==='GET'){
     if(url.pathname===collection){
      calls.push('calendar');
+     if(calendarGate){const current=calendarGate;calendarGate=undefined;current.markStarted();await current.response;}
      const {searchParams:q}=url;
      assert.equal(q.get('maxResults'),'50');
      assert.doesNotMatch(q.get('fields'),/attendees|description/);
      const item={summary:'Seminar '+identity.actor,start:{dateTime:q.get('timeMin')},end:{dateTime:q.get('timeMax')},
       status:'confirmed',description:'fixture detail excluded'};
-     return blocked.has('calendar')?redirect({items:[item]}):Response.json({items:[item]});
+     return blocked.has('calendar')?redirect({items:[item]}):Response.json({items:[item],...(blocked.has('partial-agenda')?{nextPageToken:'fixture-more'}:{})});
     }
     if(url.pathname.startsWith(collection+'/')){
      calls.push('readback');
@@ -170,8 +173,63 @@ async function setup(t){
   assert.equal(ready.phase,'connected');
   return ready.version;
  }
- return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox};
+ function holdCalendarRead(){
+  const started=Promise.withResolvers(),response=Promise.withResolvers();
+  calendarGate={markStarted:started.resolve,response:response.promise};
+  t.after(response.resolve);
+  return {started:started.promise,release:response.resolve};
+ }
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead};
 }
+
+test('compiled explicit private brief includes current Calendar evidence and survives provider failure',{timeout:45_000},async t=>{
+ const f=await setup(t,{study:true}),path=base+'/day',calendarPath=lanes.calendar.path;
+ const link=await f.connect(a,lanes.calendar);
+ await f.connect(b,lanes.calendar);
+ const reminder='return the lab notebook';
+ const draft=await f.request(a,path,{text:'Remind me to '+reminder+' tomorrow at 16:00 UTC',timeZone:'UTC'});
+ assert.equal(draft.stage,'review');
+ assert.equal((await f.request(a,path,{text:'confirm reminder',version:draft.version})).stage,'saved');
+ const calls=()=>f.calls.filter(x=>x==='calendar').length;
+ const before=calls(),ordinary=await f.request(a,path+'?day=tomorrow&zone=UTC');
+ assert.equal(ordinary.items.length,1);
+ assert.equal(ordinary.googleCalendar,undefined);
+ assert.equal(calls(),before);
+ const input={operation:'calendar-brief',day:'tomorrow',zone:'UTC',expectedDate:ordinary.date};
+ f.blocked.add('partial-agenda');
+ const left=await f.request(a,path,input);
+ assert.equal(left.googleCalendar.state,'checked');
+ assert.equal(left.googleCalendar.partial,true);
+ assert.ok(Number.isFinite(left.googleCalendar.checkedAt));
+ assert.deepEqual(left.googleCalendar.events,[{title:'Seminar '+a,time:'00:00'}]);
+ assert.equal(left.items[0].title,reminder);
+ assert.doesNotMatch(JSON.stringify(left),/fixture detail excluded/);
+ f.blocked.delete('partial-agenda');
+ const right=await f.request(b,path,input);
+ assert.deepEqual(right.items,[]);
+ assert.deepEqual(right.googleCalendar.events,[{title:'Seminar '+b,time:'00:00'}]);
+ assert.equal(right.googleCalendar.partial,false);
+
+ const beforeStale=calls();
+ await f.request(a,path,{...input,expectedDate:'2020-01-01'},409);
+ assert.equal(calls(),beforeStale);
+ f.blocked.add('calendar');
+ const failed=await f.request(a,path,input);
+ assert.deepEqual(failed.googleCalendar,{state:'unavailable'});
+ assert.equal(failed.items[0].title,reminder);
+ f.blocked.delete('calendar');
+ const pending=f.holdCalendarRead(),inFlight=f.request(a,path,input);
+ await Promise.race([pending.started,inFlight.then(()=>assert.fail('Calendar request did not reach the provider'))]);
+ try{await f.request(a,calendarPath,{operation:'disconnect',version:link});}finally{pending.release();}
+ const retired=await inFlight;
+ assert.ok(['disconnected','unavailable'].includes(retired.googleCalendar.state));
+ assert.equal(retired.googleCalendar.events,undefined);
+ assert.equal(retired.items[0].title,reminder);
+ const disconnected=await f.request(a,path,input);
+ assert.deepEqual(disconnected.googleCalendar,{state:'disconnected'});
+ assert.equal(calls(),beforeStale+2);
+ assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled student reply drafts save and reopen privately without any mailbox write',{timeout:45_000},async t=>{
  const f=await setup(t),path=lanes.gmail.path;

@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Calendar-aware private day brief
+
+The signed student day API composes the existing workspace brief with a deliberate read of the primary Google Calendar. The brief composer owns the selected date and source outcome. The Google adapter owns authorized reads, bounded provider responses and the check time. The browser merges verified events into the timeline and identifies their source. The local day endpoint and the Telegram scheduler use their existing routes.
+
 ## Student Inbox reply drafts
 
 The Inbox page mounts a private reply editor for one deliberately selected header. A dedicated handler at the existing signed student Gmail endpoint owns draft review and storage. It uses the current Gmail read binding, the purpose-bound header verifier and the student workspace write guard. Draft text is held in the student workspace with the existing encryption. Gmail's existing metadata adapter owns all external requests. This handler adds no Gmail write, send, background job or model call.

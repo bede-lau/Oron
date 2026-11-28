@@ -2,6 +2,18 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Calendar-aware day lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Workspace brief | Display local reminders, study goals and imported events immediately. A signed local-only request makes zero live Calendar reads. |
+| Request with Calendar | Accept an explicit Today or Tomorrow, valid time zone and optional expected date. Reject a superseded date before provider access. Reuse the current student's enrolled read grant. |
+| Checked | Show verified event titles and times in the timeline. Identify Google as the source and show when the read finished. Label an incomplete provider page and allow a deliberate refresh. |
+| Unavailable or disconnected | Clear live Calendar evidence and preserve the workspace agenda. A disconnect during the read fences the delayed result. |
+| Selection or visibility change | Discard earlier responses on date or time-zone changes and recheck the connection on wake. |
+
+The existing provider still owns exact OAuth consent, safe transport and field filtering. The new route composes rather than changes its capability. Review the two-identity compiled fixture and browser flow for scope isolation, partial results, stale dates and disconnects.
+
 ## Student Inbox reply lifecycle
 
 | Stage | Visible behavior | Server contract |
