@@ -84,7 +84,7 @@ This table is updated in the same branch as the code. A row is **verified** only
 
 Status: implemented and verified with fixtures and stand-ins only. **No real E2B sandbox, stream, computer-use model, Temu page or signed-in account has been used**: no E2B credential exists in the development environment.
 
-Off by default. It needs all of: `COMPUTER_HANDOFF=on` in the Site (adds the request to shopping searches), `COMPUTER_HANDOFF=on` with a relay address and sign-in hosts in the executor service, and a provider whose driver offers the capability for that start host. Otherwise a sign-in or verification page ends the job `blocked` and the sandbox is destroyed, exactly as before.
+Off by default. It needs all of: `COMPUTER_HANDOFF=on` in the Site (adds the request to shopping searches), `COMPUTER_HANDOFF=on` with a relay address and sign-in hosts in the executor service, and a provider whose driver offers the capability for that start host. Otherwise (including a Site that asks a service that offers none) a sign-in or verification page ends the job `blocked` and the sandbox is destroyed, exactly as before.
 
 ### Contract (extension only)
 

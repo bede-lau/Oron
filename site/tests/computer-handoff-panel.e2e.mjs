@@ -39,8 +39,13 @@ test("Cloud computer hand-off: wait for owner, private window link, reading, Sho
     const stored = () => app.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), location.href, document.cookie]));
 
     const composer = app.locator("textarea").first();
-    await composer.fill("Use a cloud VM to find cotton bath towels on Oron Test Shop"); await composer.press("Enter");
-    await app.getByText(/Started a cloud computer search on Oron test shop/i).first().waitFor({ timeout: 30_000 });
+    // The composer can be filled before the app has hydrated, and an earlier run leaves the same reply in the thread:
+    // the proof that this message started a job is the job list, so send again until one more job exists.
+    for (let i = 0; i < 6 && (await jobs()).length === before; i++) {
+      await composer.fill("Use a cloud VM to find cotton bath towels on Oron Test Shop"); await composer.press("Enter");
+      for (let j = 0; j < 20 && (await jobs()).length === before; j++) await app.waitForTimeout(250);
+    }
+    assert.equal((await jobs()).length, before + 1, "the chat message started exactly one cloud job");
     await app.getByRole("button", { name: /^Shop(ping)?$/ }).first().click(); await app.getByRole("heading", { name: "Shopping", level: 1 }).waitFor();
     const panel = app.getByTestId("computer-panel");
     await panel.locator('[data-testid="computer-job"][data-status="awaiting_owner"]').first().waitFor({ timeout: 30_000 });

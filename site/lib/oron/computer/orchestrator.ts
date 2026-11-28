@@ -37,9 +37,10 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   async function submit(owner: string, raw: unknown): Promise<{ job: ComputerJob; created: boolean }> {
     if (!owner) throw new ComputerError(401, 'Sign in to use the cloud computer.', 'unauthenticated');
     const input = validateJobInput(raw, policy);
+    // A hand-off asked of a service that does not offer one is dropped: the job runs read-only and stops at sign-in as before.
+    if (input.handoff && !handoff) delete input.handoff;
     const supplied = (raw as { key?: unknown }).key;
     if (supplied !== undefined && (typeof supplied !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(supplied))) throw new ComputerError(400, 'The request key must be 8 to 80 letters, digits, dashes or underscores.', 'invalid_input');
-    if (input.handoff && !handoff) throw new ComputerError(409, 'Owner sign-in hand-off is switched off here.', 'handoff_unsupported');
     const key = typeof supplied === 'string' ? supplied : newId();
     const existing = await store.findJobByKey(owner, key);
     if (existing) {

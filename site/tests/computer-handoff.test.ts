@@ -96,11 +96,12 @@ test('full fixture smoke: sign-in stop -> owner window -> read-only restored -> 
 
 test('off by default and fail closed: no hand-off without the setting, the flag and a provider that offers it', async () => {
   const off = world({ handoff: null });
-  await assert.rejects(off.start(), refused('handoff_unsupported', 409));
-  assert.equal(off.fixture.created.length, 0);
+  // Asked of a service that offers none: the flag is dropped and the job stops at sign-in as before.
+  const asked = await off.orchestrator.run((await off.start()).id);
+  assert.equal(asked.input.handoff, undefined); assert.equal(asked.status, 'blocked'); assert.equal(asked.handoff, undefined); assert.deepEqual(off.fixture.alive(), []);
   await assert.rejects(off.orchestrator.handoff.open('owner-1', 'cj_x'), refused('handoff_unsupported'));
   // The same job without the flag behaves exactly as before: blocked at sign-in, sandbox destroyed.
-  const plain = await off.orchestrator.run((await off.start({ handoff: undefined })).id);
+  const again = world({ handoff: null }), plain = await again.orchestrator.run((await again.start({ handoff: undefined })).id);
   assert.equal(plain.status, 'blocked'); assert.equal(plain.result?.blocker, 'login'); assert.equal(plain.handoff, undefined); assert.equal(plain.result?.projection, undefined);
   assert.deepEqual(off.fixture.alive(), []); assert.equal(off.fixture.created[0].handoff, undefined);
   // Setting on, flag absent: still the old behaviour.
