@@ -3,6 +3,7 @@
 import {useCallback,useEffect,useRef,useState,useSyncExternalStore} from 'react';
 import {Button} from '@/components/ui/button';
 import StudentAgendaCalendar from './student-agenda-calendar';
+import StudentDailyAgenda from './student-daily-agenda';
 import StudentCommitmentRow from './student-commitment-row';
 import StudentCommitmentFields from './student-commitment-fields';
 import {startsStudentCommitment,type CommitmentFields} from '@/lib/oron/student-commitment-capture';
@@ -72,6 +73,7 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
   <label>Brief time zone<input value={zone} onChange={e=>setZone(e.target.value)} maxLength={90}/></label>
   {brief&&<div aria-live="polite" className="whitespace-pre-line">{brief.message}</div>}
   {googleCalendar&&brief?.date&&<StudentAgendaCalendar key={[day,brief.date,zone].join('|')} day={day} date={brief.date} zone={zone} refreshBrief={read}/>}
+  {telegram&&<StudentDailyAgenda timeZone={zone}/>}
   <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
   <form className="grid gap-2" onSubmit={e=>{e.preventDefault();if(fields)void send('review commitment',fields);else void send(text);}}>
    {fields?<StudentCommitmentFields fields={fields} source={captureText} disabled={busy} change={next=>{setFields(next);setStage('pending');setFeedback('Review your changes before saving.');}}/>:<>
