@@ -168,7 +168,7 @@ export async function resolveEvent(g:StudentGrant,operation:unknown,version:unkn
  // A retry, replica, or process restart can only GET the same event.
  const sent=await transition(g,s,s.entry.readVersion,'checking',clean,Date.now()+7*day);
  await assertCurrent(g,sent);
- try{if(clean.source)await assertGroupCalendarSource(g.actor,clean.source);if(d.config!==await projectWitness())throw changed();}
+ try{if(d.config!==await projectWitness())throw changed();if(clean.source)await assertGroupCalendarSource(g.actor,clean.source);}
  catch(e){await transition(g,sent,s.entry.readVersion,'rejected',clean,Date.now()+7*day);throw e;}
  let refused=false;
  try{
