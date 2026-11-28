@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Manual budget period
+
+The private ledger exposes the same reviewed entry list. A selected calendar month filters that list by the date the student entered. The browser derives totals by currency through the existing integer-minor-unit helpers, and the limit and set-aside fields are local to the active comparison. Entry review, storage and delivery keep using the existing actor-scoped route.
+
 ## Provider-side Inbox search
 
 The signed search route accepts a typed query and optional sealed page cursor. It uses the current Gmail content grant to list Inbox IDs and the independently scoped metadata grant to verify displayed headers. The browser owns selection and navigation. The existing exact-subject action still matches the recent header page, and the selected-message reader and drafts keep their own explicit actions.
