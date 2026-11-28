@@ -2,6 +2,15 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Google Calendar day in private Telegram lifecycle
+
+Direct day request → expiring consent → one claimed read → private reply. An approved date expires when the local day changes. An unavailable or changed connection leaves the details withheld and the workspace brief still available. A partial result has its own coverage message.
+
+| Component | Contract | Evidence |
+| --- | --- | --- |
+| Request and consent | Explicit Google intent, exact day and current private chat. Only the linked student can claim the current code. | Signed tests exercise replay, forwarded and cross-student confirmation, expiry and cancellation. |
+| Read and reply | Exact read-only Google version and local date. Project titles and times with output bounds and recheck before sending. | Synthetic Google and Telegram fixtures verify two independent students, partial output, an in-flight disconnect and no event content persistence. |
+
 ## Student public source discovery lifecycle
 
 Type a public topic → submit → cited search leads → choose a supported page → existing review → explicit watch save. Search runs with an expiring per-student claim and a shared allowance. Access is checked before the provider call and before disclosing results. An unavailable search or a rejected lead leaves the student able to paste a known supported address. Search can open a public result link. Only the existing page policy can offer it as a watch source.
