@@ -16,7 +16,7 @@ function calendarDate(value:unknown):value is string{
   return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===value;
 }
 async function publicJson(url:string,limit:number,signal:AbortSignal){
-  const response=await fetch(url,{method:'GET',credentials:'omit',redirect:'error',headers:{Accept:'application/json','User-Agent':'Oron public transport research'},signal});
+  const response=await fetch(url,{method:'GET',credentials:'omit',redirect:'manual',headers:{Accept:'application/json','User-Agent':'Oron public transport research'},signal});
   if(!response.ok){await response.body?.cancel();throw Error('Public source unavailable');}
   return obj(JSON.parse(await readBounded(response,limit)));
 }

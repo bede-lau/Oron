@@ -93,3 +93,14 @@ test('revoking or restoring the workspace while a source is responding suppresse
   });
   const response=await f.post('student-b');assert.equal(response.status,404);assert.doesNotMatch(await response.text(),/940GZZ|09:12/);
 });
+
+test('manual redirects from either fixed public source fail closed without following the location',async t=>{
+ const f=setup(t);f.enroll('student-a');
+ f.provider(()=>new Response(null,{status:302,headers:{location:'https://other.example/'}}));
+ let r=await (await f.post('student-a')).json() as TimetableResult;
+ assert.equal(r.rows.length,0);assert.match(r.message,/holiday calendar is unavailable/);assert.equal(f.calls.length,1);
+ f.provider(url=>url.hostname==='www.gov.uk'?Response.json(ordinaryCalendar):new Response(null,{status:302,headers:{location:'https://other.example/'}}));
+ r=await (await f.post('student-a')).json() as TimetableResult;
+ assert.equal(r.rows.length,0);assert.match(r.message,/timetable is unavailable/);assert.equal(f.calls.length,3);
+ assert.ok(f.calls.every(url=>!url.includes('other.example')));
+});

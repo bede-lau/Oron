@@ -14,7 +14,7 @@ function periodTime(value:unknown){
  return at;
 }
 export async function readTubeStatus(line:TubeLine,now:number,reader:typeof fetch=fetch):Promise<Snapshot>{
- const response=await reader(tubeApiUrl(line),{headers:{Accept:'application/json','User-Agent':'Oron public status monitor'},redirect:'error',credentials:'omit',signal:AbortSignal.timeout(9000)});
+ const response=await reader(tubeApiUrl(line),{headers:{Accept:'application/json','User-Agent':'Oron public status monitor'},redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(9000)});
  const date=Date.parse(response.headers.get('date')||''),age=response.headers.get('age')??'0';
  if(!response.ok||!/^application\/json(?:;|$)/i.test(response.headers.get('content-type')||'')||!Number.isFinite(date)||
     date>now+60_000||!/^\d{1,6}$/.test(age)||Math.max(now-date,Number(age)*1000)>300_000){

@@ -331,14 +331,15 @@ test('two students select independent Tube lines and only status transitions rea
  const no=await propose(49101);await f.hook(f.update(202,'cancel watch '+no,49102));assert.deepEqual(await f.list(b),[]);
  const yes=await propose(49103);await f.hook(f.update(202,'confirm watch '+yes,49104));
  const before=f.sends.length,base=globalThis.fetch;
- let victoria=[[10,'Good Service']],central=[[10,'Good Service']],fail=false,stale=false,wrong=false;let revision=0;
+ let victoria=[[10,'Good Service']],central=[[10,'Good Service']],fail=false,stale=false,wrong=false,redirect=false;let revision=0;
  const reads:string[]=[];
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input));if(url.hostname!=='api.tfl.gov.uk')return base(input,init);
   reads.push(url.href);assert.equal(url.search,'');assert.match(url.pathname,/^\/Line\/(victoria|central)\/Status$/);
-  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'error');assert.deepEqual([...new Headers(init?.headers).keys()].sort(),['accept','user-agent']);
+  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');assert.deepEqual([...new Headers(init?.headers).keys()].sort(),['accept','user-agent']);
   const line=url.pathname.split('/')[2];
   if(fail&&line==='victoria')return new Response(null,{status:503});
+  if(redirect&&line==='victoria')return new Response(null,{status:302,headers:{location:'https://other.example/'}});
   const statuses=(line==='victoria'?victoria:central).map(([code,text])=>({statusSeverity:code,statusSeverityDescription:text,validityPeriods:[],reason:'Changed message '+revision,timeToStation:60-revision}));
   const future={statusSeverity:4,statusSeverityDescription:'Planned Closure',validityPeriods:[{fromDate:'2027-01-01T00:00:00Z',toDate:'2027-01-02T00:00:00Z',isNow:true}]};
   const id=wrong&&line==='victoria'?'bakerloo':line;
@@ -346,11 +347,11 @@ test('two students select independent Tube lines and only status transitions rea
  };
  await f.signed();assert.equal(f.sends.length,before);
  assert.equal((await f.list(a))[0].news?.[0].title,'Victoria line · Good Service');assert.equal((await f.list(b))[0].news?.[0].title,'Central line · Good Service');
- for(const mode of ['fail','stale','wrong']){
-  f.advance(5*60_000);fail=mode==='fail';stale=mode==='stale';wrong=mode==='wrong';await f.signed();
+ for(const mode of ['fail','stale','wrong','redirect']){
+  f.advance(5*60_000);fail=mode==='fail';stale=mode==='stale';wrong=mode==='wrong';redirect=mode==='redirect';await f.signed();
   assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal((await f.list(a))[0].news?.[0].title,'Victoria line · Good Service');
  }
- fail=false;stale=false;wrong=false;victoria=[[9,'Minor Delays']];central=[[6,'Severe Delays']];
+ fail=false;stale=false;wrong=false;redirect=false;victoria=[[9,'Minor Delays']];central=[[6,'Severe Delays']];
  f.advance(15*60_000);await f.signed();const held=(await f.list(a))[0];assert.equal(held.pending?.count,1);assert.equal(held.pending?.zone,'Europe/London');
  assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/Central line · Good Service → Severe Delays/);
  assert.equal((await f.api(b,{operation:'stop',id:held.id,version:held.version})).status,409);

@@ -52,3 +52,13 @@ test('revocation during shared lease claim is checked before any provider read',
  f.onNext('INSERT INTO keys (key,value,updated_at) VALUES',()=>{f.sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('student-workspace-access:'+scope,'revoked:'+crypto.randomUUID(),f.now());});
  assert.equal((await f.post('student-a',{line:'victoria'})).status,404);assert.equal(f.calls.length,0);
 });
+
+test('a grant lookup failure immediately after lease acquisition still releases the lease',async t=>{
+ const f=setup(t);f.allow(['student-a']);
+ f.onNext('INSERT INTO keys (key,value,updated_at) VALUES',()=>{
+  f.onNext('SELECT value FROM keys WHERE key=?',()=>{throw new Error('synthetic storage failure');});
+ });
+ assert.equal((await f.post('student-a',{line:'victoria'})).status,500);
+ assert.equal(f.calls.length,0);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM keys WHERE key='monitor-fetch:provider:tfl'").get()?.n,0);
+});
