@@ -118,8 +118,9 @@ test('two private browsers choose, review, read and disconnect their own Google 
  await follow.getByRole('button',{name:'Review follow-up'}).click();await follow.getByText(/16:30 Europe\/London/).waitFor();
  loseFollowupAck=true;await follow.getByRole('button',{name:'Save private follow-up'}).click();await follow.getByRole('alert').waitFor();
  await follow.getByRole('button',{name:'Save private follow-up'}).click();await firstMail.getByText('Follow-up saved in Your day.').waitFor();
- const active=one.page.getByRole('region',{name:'Active reminders'}),saved=active.getByRole('listitem').filter({hasText:'Check the seminar instructions'});
+ const active=one.page.getByRole('region',{name:'Unfinished commitments'}),saved=active.getByRole('listitem').filter({hasText:'Check the seminar instructions'});
  await saved.getByText(/16:30 Europe\/London/).waitFor();assert.equal(await saved.count(),1);
+ assert.equal(await one.page.getByRole('region',{name:'Active reminders'}).getByText('Check the seminar instructions').count(),0);
  await saved.getByRole('button',{name:'Verify original Inbox header'}).click();await saved.getByText('100000000000001001@example.test').waitFor();
  assert.equal(await two.page.getByText('Check the seminar instructions').count(),0);
  await firstMail.getByRole('button',{name:'Disconnect from this workspace'}).click();await firstMail.getByRole('button',{name:'Confirm disconnect'}).click();

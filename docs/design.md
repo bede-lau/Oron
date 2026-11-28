@@ -2,6 +2,16 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Commitment deadline and follow-up
+
+Capture → clarify → exact review → unfinished commitment → corrected, completed, dismissed or forgotten. Each time has its own date, clock and named zone. An explicit no-follow-up choice places the commitment in the unfinished list while leaving the reminder queue empty. Older records and omission from an older review client preserve combined timing where it already exists. Editing the deadline keeps an independent follow-up. Moving the reminder keeps the deadline. The saved projection reports each time and uses the deadline to label an overdue commitment.
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Capture and lifecycle APIs | New exact review or edit records both decisions. Older edits to already-separated commitments preserve the independent reminder unless explicitly changed. | Signed and compiled fixture cases for parsed timing, revision fences, completion, legacy compatibility and no-reminder choice. |
+| Student workspace | Display and edit each time independently. A deadline-only task stays accessible. | Two signed Chromium sessions exercise review, edits and isolation. |
+| Existing queue and consent | Follow-up occurrence is private. A completed commitment or explicit no-follow-up has no due occurrence. | Compiled Worker checks exact date and time zone, no provider requests and no reminder for deadline-only or completed commitments. |
+
 ## Private provider verification
 
 | Entry point | Lifecycle | Verification |

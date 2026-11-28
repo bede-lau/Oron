@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Student commitment timing
+
+An encrypted private commitment binds the reviewed deadline to the task and person. Its optional follow-up is a separate occurrence, reusing the one-time reminder queue only when the student chose a time. The unchanged record type projects previous combined times for older data. The existing student scope, generation and exact revision guard every save and lifecycle action. Follow-ups stay in the private workspace. The deadline drives the commitment's overdue state.
+
 ## Private provider transport
 
 Fixed bank, transcription and sandbox booking adapters verify the configured host and refuse HTTP redirects before interpreting the provider response. The Plaid workflow guards one token exchange and preserves explicit uncertain and disconnecting states. The reviewed booking flow stores the approved revision and scopes readback to the precise submitted reservation. The Telegram voice flow consumes one consent before sending synthetic or user-provided audio for transcription. The interpreted task enters the existing reminder review and typed-confirmation flow.
