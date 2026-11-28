@@ -5,12 +5,13 @@ import {chatAttachmentMimeType,validateChatAttachments,validateChatAttachmentByt
 import {calendarLines,calendarText,calendarTimestamp} from './calendar-file';
 import {HttpError} from './auth';
 import {db,keyGet,seal,unseal,type Data} from './store';
-import {studentCaptureEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {studentCaptureEnabled,studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
 
 export type CaptureFields={title:string;start:string;end:string;timeZone:string;location:string;allDay:boolean};
 type CaptureSource={name:string;fingerprint:string;sheet?:string;row?:number};
 export type WorkbookInspection={kind:'workbook';source:CaptureSource;expires:number;token:string;rows:{sheet:string;row:number;title:string;start:string;end:string;token:string}[]};
 export type CapturePreview={draft?:Partial<CaptureFields>;fields:CaptureFields|null;question:string|null;source:CaptureSource;expires:number;token:string;canCorrect:boolean};
+type DeadlineTicket={kind:'deadline-inspection'|'deadline-row'|'deadline-review';revision:string;expires:number;source:CaptureSource;due?:string;title?:string;reviewId?:string;rows?:{id:string;sheet:string;row:number;source:{name:string;fingerprint:string;sheet:string;row:number};fields:Awaited<ReturnType<typeof import('./student-study-goals').reviewStudyGoal>>['fields'];nextDueAt:number}[]};
 type Ticket=Omit<CapturePreview,'token'|'canCorrect'>&{kind?:'inspection'|'row';selectionRevision?:string;revision:string;eventId:string;stamp:number;readable:boolean};
 const types=new Map([['image/jpeg','jpg'],['image/png','png'],['application/pdf','pdf'],['text/plain','txt'],['text/csv','csv']]);
 const currentKey=(g:StudentGrant)=>'student-calendar-capture-review:'+g.scope;
@@ -50,6 +51,7 @@ async function current(g:StudentGrant,token:unknown){
  let t:Ticket;
  try{if(typeof token!=='string'||token.length>15_000)throw stale();t=JSON.parse(await unseal(token,aad(g)));}catch{throw stale();}
  const active=await keyGet(currentKey(g));
+ if(typeof t.kind==='string'&&t.kind.startsWith('deadline-'))throw stale();
  if(t.expires<=Date.now()||active!==t.revision&&!(t.kind==='row'&&t.selectionRevision===active))throw stale();
  return t;
 }
@@ -59,7 +61,8 @@ export async function extractStudentCalendar(g:StudentGrant,form:FormData){
  if(!(upload instanceof File)||form.getAll('file').length!==1||form.getAll('consent').length!==1)throw new HttpError(400,'Choose one file and confirm extraction.');
  const mime=chatAttachmentMimeType(upload.name,upload.type);
  const xlsx=mime==='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
- if(form.get('consent')!==(xlsx?'inspect-workbook':'extract'))throw new HttpError(400,'Confirm the selected file and how it will be read.');
+ const deadline=xlsx&&form.get('consent')==='inspect-deadlines';
+ if(form.get('consent')!==(xlsx?(deadline?'inspect-deadlines':'inspect-workbook'):'extract'))throw new HttpError(400,'Confirm the selected file and how it will be read.');
  if(!mime||(!xlsx&&!types.has(mime)))throw new HttpError(415,'Choose a PDF, PNG, JPEG, plain-text, CSV or .xlsx file.');
  if(xlsx&&!/\.xlsx$/i.test(upload.name))throw new HttpError(400,'Choose one .xlsx workbook.');
  if(xlsx&&upload.size>1024*1024)throw new HttpError(413,'Choose one .xlsx workbook of up to 1 MiB.');
@@ -80,7 +83,16 @@ export async function extractStudentCalendar(g:StudentGrant,form:FormData){
  await permitted(g);
  if(xlsx){
   const {workbookRows,eventRowFields}=await import('./calendar-workbook-rows');
-  const rows=await workbookRows(bytes),source={name:upload.name,fingerprint};
+  const source={name:upload.name,fingerprint};
+  if(deadline){
+   if(!studentStudyEnabled(g.actor))throw new HttpError(404,'Student study goals unavailable.');
+   const rows=await workbookRows(bytes,'deadline');
+   const base:DeadlineTicket={kind:'deadline-inspection',revision,expires,source};
+   const output={kind:'deadlines' as const,source,expires,token:await seal(JSON.stringify(base),aad(g)),rows:await Promise.all(rows.map(async row=>({sheet:row.sheet,row:row.row,title:row.title,due:row.due,token:await seal(JSON.stringify({...base,kind:'deadline-row',source:{...source,sheet:row.sheet,row:row.row},title:row.title,due:row.due}),aad(g))})))};
+   await permitted(g);if(!studentStudyEnabled(g.actor)||Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();
+   return output;
+  }
+  const rows=await workbookRows(bytes);
   const base:Ticket={kind:'inspection',revision,eventId:crypto.randomUUID(),stamp:now,expires,source,fields:null,question:null,readable:false};
   const result:WorkbookInspection={kind:'workbook',source,expires,token:await seal(JSON.stringify(base),aad(g)),rows:[]};
   for(const row of rows){
@@ -106,8 +118,44 @@ export async function extractStudentCalendar(g:StudentGrant,form:FormData){
  return preview(g,{revision,eventId:crypto.randomUUID(),stamp:now,readable,expires,fields,question,
   source:{name:upload.name,fingerprint}});
 }
+async function deadlineAction(g:StudentGrant,input:Data){
+ await permitted(g);if(!studentStudyEnabled(g.actor))throw new HttpError(404,'Student study goals unavailable.');
+ const open=async(value:unknown)=>{try{if(typeof value!=='string'||value.length>15000)throw stale();return JSON.parse(await unseal(value,aad(g))) as DeadlineTicket;}catch{throw stale();}};
+ const ticket=await open(input.token),now=Date.now();
+ if(ticket.expires<=now||await keyGet(currentKey(g))!==ticket.revision)throw stale();
+ if(input.operation==='discardDeadlines'){
+  if(!['deadline-inspection','deadline-review'].includes(ticket.kind))throw stale();
+  await marker(g,ticket.revision,crypto.randomUUID());return {discarded:true};
+ }
+ if(input.operation==='reviewDeadlines'){
+  if(ticket.kind!=='deadline-inspection'||!Array.isArray(input.rows)||input.rows.length<1||input.rows.length>10||Object.keys(input).some(k=>!['operation','token','rows'].includes(k)))throw stale();
+  const {reviewStudyGoal}=await import('./student-study-goals');
+  const selected:NonNullable<DeadlineTicket['rows']>=[],seen=new Set<string>();
+  for(const item of input.rows){
+   if(!item||typeof item!=='object'||Array.isArray(item)||Object.keys(item).some(k=>!['token','title','date','time','timeZone'].includes(k)))throw new HttpError(400,'Review each deadline title and time.');
+   const row=await open(item.token),sheet=row.source?.sheet,index=row.source?.row;
+   if(row.kind!=='deadline-row'||row.revision!==ticket.revision||row.expires!==ticket.expires||typeof sheet!=='string'||!Number.isSafeInteger(index)||seen.has(sheet+':'+index))throw stale();
+   seen.add(sheet+':'+index);
+   if(typeof item.title!=='string'||typeof item.date!=='string'||typeof item.time!=='string'||typeof item.timeZone!=='string')throw new HttpError(400,'Enter each deadline title, date, time and time zone.');
+   const reviewed=await reviewStudyGoal(g,{title:item.title,nextStep:item.title,tone:'direct',timeZone:item.timeZone,schedule:{type:'once',date:item.date,time:item.time}},now);
+   selected.push({id:crypto.randomUUID(),sheet,row:index!,source:{name:ticket.source.name,fingerprint:ticket.source.fingerprint,sheet,row:index!},fields:reviewed.fields,nextDueAt:reviewed.nextDueAt});
+  }
+  const revision=crypto.randomUUID(),reviewId=crypto.randomUUID();
+  await marker(g,ticket.revision,revision);
+  const reviewed:DeadlineTicket={kind:'deadline-review',revision,reviewId,expires:ticket.expires,source:ticket.source,rows:selected};
+  const token=await seal(JSON.stringify(reviewed),aad(g));await permitted(g);
+  if(!studentStudyEnabled(g.actor)||Date.now()>=ticket.expires||await keyGet(currentKey(g))!==revision)throw stale();
+  return {kind:'deadlineReview' as const,expires:ticket.expires,token,rows:selected.map(r=>({sheet:r.sheet,row:r.row,title:r.fields.title,date:r.fields.schedule.type==='once'?r.fields.schedule.date:'',time:r.fields.schedule.time,timeZone:r.fields.timeZone,dueAt:r.nextDueAt}))};
+ }
+ if(input.operation!=='confirmDeadlines'||ticket.kind!=='deadline-review'||!ticket.reviewId||!ticket.rows?.length||Object.keys(input).some(k=>!['operation','token'].includes(k)))throw stale();
+ const {savePrivateDeadlineBatch}=await import('./student-study-goals');
+ const ids=await savePrivateDeadlineBatch(g,ticket.reviewId,ticket.revision,currentKey(g),ticket.expires,ticket.rows);
+ await permitted(g);if(!studentStudyEnabled(g.actor)||await keyGet(currentKey(g))!==ticket.revision)throw stale();
+ return {status:'saved' as const,ids};
+}
 export async function changeStudentCalendar(g:StudentGrant,input:Data){
  if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a calendar review action.');
+ if(['reviewDeadlines','confirmDeadlines','discardDeadlines'].includes(input.operation))return deadlineAction(g,input);
  const t=await current(g,input.token);
  if(t.kind==='row'){
   if(input.operation!=='selectRow'||!t.selectionRevision||Object.keys(input).some(k=>k!=='operation'&&k!=='token'))throw stale();
