@@ -23,10 +23,13 @@ export async function verify(secret: string, input: { timestamp: string | null; 
 export type JobView = {
   id: string; status: ComputerJob['status']; kind: ComputerJob['input']['kind']; instruction: string; site: string; provider: string;
   createdAt: number; finishedAt: number | null; error: string | null; result: ComputerJob['result']; usage: ComputerJob['usage'];
-  cleanup: { status: ComputerLease['status'] | 'none'; error: string | null };
+  /** `verified` is true only when the provider independently confirmed the sandbox is gone. */
+  cleanup: { status: ComputerLease['status'] | 'none'; error: string | null; verified?: boolean };
+  handoff?: ComputerJob['handoff'];
 };
 export const jobView = (job: ComputerJob, lease: ComputerLease | null): JobView => ({
   id: job.id, status: job.status, kind: job.input.kind, instruction: job.input.instruction, site: job.input.allowedHosts[0], provider: job.provider,
   createdAt: job.createdAt, finishedAt: job.finishedAt, error: job.error, result: job.result, usage: job.usage,
-  cleanup: { status: lease?.status ?? 'none', error: lease?.cleanupError ?? null },
+  cleanup: { status: lease?.status ?? 'none', error: lease?.cleanupError ?? null, ...(lease?.destroyVerified !== undefined ? { verified: lease.destroyVerified } : {}) },
+  ...(job.handoff ? { handoff: job.handoff } : {}),
 });

@@ -17,7 +17,7 @@ export function validateJobInput(raw: unknown, config: PolicyConfig): JobInput {
   const fail = (message: string, code = 'invalid_input'): never => { throw new ComputerError(400, message, code); };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('Send a computer task as a JSON object.');
   const input = raw as Record<string, unknown>;
-  for (const key of Object.keys(input)) if (!['instruction', 'startUrl', 'kind', 'key'].includes(key)) fail(`Unknown field: ${key.slice(0, 40)}.`);
+  for (const key of Object.keys(input)) if (!['instruction', 'startUrl', 'kind', 'key', 'handoff'].includes(key)) fail(`Unknown field: ${key.slice(0, 40)}.`);
   const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : '';
   if (!instruction) fail('Say what the cloud computer should do.');
   if (instruction.length > config.limits.instructionChars) fail('That task description is too long.', 'too_large');
@@ -31,7 +31,8 @@ export function validateJobInput(raw: unknown, config: PolicyConfig): JobInput {
   if (!hostAllowed(host, config.hosts.map(bareHost))) fail('That site is not on the list this executor may open.', 'host_not_allowed');
   const httpOk = (config.allowHttpHosts ?? []).map(item => item.toLowerCase()).includes(start.host.toLowerCase());
   if (start.protocol !== 'https:' && !(start.protocol === 'http:' && httpOk)) fail('The start address must use https.', 'invalid_url');
-  return { instruction, startUrl: start.href, allowedHosts: [host], kind: kind as JobInput['kind'] };
+  if (input.handoff !== undefined && typeof input.handoff !== 'boolean') fail('The hand-off choice must be true or false.');
+  return { instruction, startUrl: start.href, allowedHosts: [host], kind: kind as JobInput['kind'], ...(input.handoff === true ? { handoff: true as const } : {}) };
 }
 
 export type ActionCheck = { ok: true; actions: ScopedAction[] } | { ok: false; reason: string };
