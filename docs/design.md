@@ -118,3 +118,15 @@ model run -> blocker login|challenge, job flagged for hand-off, driver has the c
 
 - The desktop stream is noVNC on the sandbox's web address with a password. With `allowPublicTraffic: false` that address needs E2B's traffic access token as a request header, which a browser tab cannot send. The executor service therefore relays that one stream to the owner under a short-lived single-use ticket and adds the token server-side. Public ingress stays off.
 - `Sandbox.updateNetwork` replaces egress rules on a running sandbox, used to widen for sign-in and to restore read-only rules.
+
+### Checkpoint (work in progress, review of e183b92)
+
+Done and committed: contracts, `handoff.ts`, orchestrator hold, fixture capability, service marks, E2B capability, `stream-relay.ts`, Site API marks, Shopping read, panel controls. Tests: `computer-handoff.test.ts` (7), `computer-e2b-handoff.test.ts` (3).
+
+Open, in order:
+1. `vm-files.ts` PROJECT: replace the first non-struck `[class*=price]` pick with the merchant's own slots (`browser-companion/shopping.mjs` MERCHANTS temu profile) or the selected offer's price; exclude instalment, related, delivery and upsell sections; return no price when more than one payable amount remains. Real Chromium fixture in `computer-vm-gate.e2e.mjs` (lower finance price earlier in DOM, selected variant), plus `gatemode` switching.
+2. `stream-relay.ts`: no stream password in the 303 `location`, any address or history (serve a fixed entry page that hands the password to noVNC without a URL); allow only the fixed noVNC paths; require the relay's own `Origin` on the WebSocket; refuse upstream redirects; tests.
+3. `e2b-provider.ts`: keep public ingress off across `updateNetwork` (check what the locked SDK update accepts; assert in the stand-in).
+4. Run tsc and eslint (last run not read), site-api test for the hand-off marks and `handoff-read`.
+5. Operator launch: `computer-executor/` script reading a private env file, loopback only, no-charge boundary, independent E2B teardown check. Suggested model `gpt-6.1-terra` (unverified; setting only).
+6. Docs: architecture contract, design matrix (intended / implemented / verified), decisions entry, README, AGENTS hand-off rule. Then full checks, push, PR.
