@@ -300,3 +300,11 @@ This table is updated in the same branch as the code. A row is **verified** only
 | Scheduled follow-up | Check the bound Calendar action for completion, read back an uncertain outcome, and stop reminders after a verified outcome or cancellation. Deliver at most one reminder in the first requested slot and every 24 hours while it remains relevant. Respect quiet hours and the original linked Telegram account. | Scheduled delivery code with simulated time, duplicate wake, cancelled readback and exact successful readback. |
 
 The current path supports one Gmail-backed Calendar create at a time. The owner can ask in ordinary language whether an invite was booked, request another lookup or stop following up in the same Telegram conversation. Negative or quoted wording cannot authorize a state change. An unverified Calendar result stays open for read-only reconciliation. The action and source references stay available in the private app. Daily reminders end when the event starts, and an unchecked request expires after 30 days. Deleting the original chat removes the tracking row and unexecuted draft.
+
+## WhatsApp meeting review in Telegram
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Meeting preparation | Validate one supported meeting link, literal title and exact interval against the retained source and owner's request. An exact reply to a bound prompt can replace the original time. Perform duplicate and availability checks and save one reviewable draft. | Meeting tests cover a corrected conflict, ambiguous evidence and checked provider scope. |
+| Exact source witness | The action claim checks the normalized payload, source revision and event hash. A retained WhatsApp record also requires the same connected account and generation. Owner-supplied evidence remains explicitly unverified against WhatsApp. | SQLite action test verifies one approval and refuses a same-revision source hash change before the write. |
+| Telegram review | All meeting entry points present the same local-time approval card. The owner must tap its one-use button before Oron writes to Calendar. An unknown result can be checked without resending it. | Webhook fixture verifies zero writes before approval, wrong sender, repeated approvals and a single provider receipt. |
