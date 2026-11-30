@@ -48,7 +48,7 @@ async function setup(t:{after:(fn:()=>void)=>void},live=false){
   m.voice={file_id:id,file_unique_id:'unique_'+id,file_size:bytes.length,duration:4,mime_type:format==='ogg'?'audio/ogg':'audio/x-m4a'};
   return {update_id:base.update_id,message:m};
  };
- const brief=async(actor:string)=>await (await f.request(actor,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon')).json() as {message:string;reminders:{title:string}[]};
+ const brief=async(actor:string)=>await (await f.request(actor,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon')).json() as {message:string;reminders:{title:string}[];commitments:{fields:Data;status:string}[]};
  return {...f,say,voice,brief,calls,redirectModel:(v:boolean)=>{redirectModel=v;},model:(s:string)=>{text=s;},duringModel:(fn?:()=>Promise<void>)=>{onModel=fn;},duringFile:(fn?:()=>Promise<void>)=>{onFile=fn;},fileResult:(fn?:typeof fileResponse)=>{fileResponse=fn;},body:(b?:Buffer)=>{bodyOverride=b;}};
 }
 for(const format of ['ogg','m4a'] as const){
@@ -157,4 +157,70 @@ test('redirected transcription cannot create a reminder or replay one-use voice 
  const note=f.voice(101,'ogg','redirected');await f.hook(note);assert.equal(f.calls.transcriptions,1);
  assert.doesNotMatch(f.sends.at(-1)!.text,/obey redirect/);assert.equal((await f.brief('student-a')).reminders.length,0);
  await f.hook(note);await f.hook(f.voice(101,'ogg','second-without-consent'));assert.equal(f.calls.transcriptions,1);assert.match(await f.say(101,'confirm reminder'),/no current reminder/i);
+});
+
+test('one explicitly consented voice commitment becomes editable private text and saves only through the normal web review',async t=>{
+ const f=await setup(t),day='/api/student-workspace/day',load={operation:'load-voice-commitment'};
+ const actor='student-a',peer='student-b',said="I promised Maya I’d send the lab slides by tomorrow at 4pm.";
+ const initialSends=f.sends.length;
+ const forwarded=f.update(101,'voice commitment');
+ await f.hook({...forwarded,message:{...forwarded.message,forward_origin:{type:'hidden_user'}}});
+ await f.hook(f.voice(101,'ogg','unarmed-commitment'));
+ assert.deepEqual(f.calls,{file:0,bytes:0,transcriptions:0});
+ assert.match(await f.say(101,'voice commitment'),/one voice note within 10 minutes.*OpenAI will transcribe.*Your day/);
+ f.model(said);
+ const note=f.voice(101,'ogg','commitment');await f.hook(note);await f.hook(note);
+ assert.match(f.sends.at(-1)!.text,/voice commitment is ready for review in Your day/);
+ assert.doesNotMatch(JSON.stringify(f.sends.slice(initialSends)),/Maya|lab slides|tomorrow|4pm/);
+ assert.deepEqual(f.calls,{file:1,bytes:1,transcriptions:1});
+ assert.equal((await f.brief(actor)).reminders.length,0);
+ assert.deepEqual((await f.brief(actor)).commitments,[]);
+ assert.equal((await f.request(peer,day,'POST',load)).status,409);
+ assert.equal((await f.request(actor,day,'POST',{...load,text:'different transcript'})).status,400);
+ assert.equal((await f.request(actor,day,'POST',load,'https://another.example/')).status,403);
+ for(let attempt=0;attempt<2;attempt++){
+  const fetched=await f.request(actor,day,'POST',load);
+  assert.equal(fetched.status,200);assert.equal(fetched.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await fetched.json(),{text:said});
+ }
+ assert.deepEqual(f.calls,{file:1,bytes:1,transcriptions:1});
+ assert.doesNotMatch(JSON.stringify(f.sqlite.prepare('SELECT value FROM keys').all()),/Maya|lab slides|unique_commitment/);
+ const captured=await f.request(actor,day,'POST',{text:said,timeZone:'Europe/London'});
+ assert.equal(captured.status,200);
+ const draft=await captured.json() as {commitmentFields:Data;version:string;stage:string};
+ assert.equal(draft.stage,'pending');assert.equal(draft.commitmentFields.person,'Maya');
+ assert.equal(draft.commitmentFields.time,'16:00');
+ const reviewed=await f.request(actor,day,'POST',{operation:'review-commitment',fields:draft.commitmentFields,version:draft.version});
+ assert.equal(reviewed.status,200);
+ const review=await reviewed.json() as {stage:string;version:string};assert.equal(review.stage,'review');
+ assert.equal((await f.brief(actor)).reminders.length,0);
+ assert.deepEqual((await f.brief(actor)).commitments,[]);
+ const save={text:'confirm reminder',version:review.version};
+ assert.equal((await f.request(peer,day,'POST',save)).status,409);
+ assert.equal((await f.request(actor,day,'POST',save)).status,200);
+ assert.equal((await f.request(actor,day,'POST',save)).status,200);
+ const saved=await f.brief(actor);
+ assert.deepEqual(saved.commitments.map(x=>[x.fields.task,x.fields.person,x.fields.time,x.status]),[[draft.commitmentFields.task,'Maya','16:00','Unfinished']]);
+ assert.deepEqual(saved.reminders,[]);assert.deepEqual((await f.brief(peer)).commitments,[]);
+ assert.deepEqual(f.calls,{file:1,bytes:1,transcriptions:1});
+ assert.doesNotMatch(JSON.stringify(f.sends.slice(initialSends)),/Maya|lab slides|tomorrow|4pm/);
+});
+
+test('voice commitment cancellation fences pending transcription, and re-linking retires an otherwise ready transcript',async t=>{
+ const f=await setup(t),actor='student-a',day='/api/student-workspace/day',load={operation:'load-voice-commitment'};
+ f.model('I promised Imani I would return the notes by tomorrow at 10am.');
+ await f.say(101,'voice commitment');
+ f.duringModel(async()=>{assert.match(await f.say(101,'cancel voice commitment'),/permission cancelled/i);});
+ await f.hook(f.voice(101,'m4a','cancelled-commitment'));
+ assert.equal((await f.request(actor,day,'POST',load)).status,409);
+ f.duringModel();await f.say(101,'voice commitment');
+ await f.hook(f.voice(101,'ogg','ready-commitment'));
+ assert.equal((await f.request(actor,day,'POST',load)).status,200);
+ const linked=await f.channel(actor);
+ await f.channel(actor,{operation:'unlink',version:linked.data.version});await f.link(actor,101);
+ assert.equal((await f.request(actor,day,'POST',load)).status,409);
+ assert.doesNotMatch(JSON.stringify(f.sends),/Imani|return the notes/);
+ assert.equal(f.calls.transcriptions,2);
+ assert.deepEqual((await f.brief(actor)).reminders,[]);
+ assert.deepEqual((await f.brief(actor)).commitments,[]);
 });

@@ -587,7 +587,10 @@ async function handle(request:Request){
     data=await studentDayBrief(access.grant,day,query.get('zone')??undefined);
    }else if(method==='POST'){
     const input=await jsonBody(request);
-    if(input?.operation==='calendar-brief'){
+    if(input?.operation==='load-voice-commitment'){
+     if(Object.keys(input).length!==1)throw new HttpError(400,'Retrieve the current voice commitment without any extra fields.');
+     data=await (await import('@/lib/oron/student-voice-reminder')).loadStudentVoiceCommitment(access.grant);
+    }else if(input?.operation==='calendar-brief'){
      const {studentCalendarDayBrief}=await import('@/lib/oron/student-calendar-day-brief');
      data=await studentCalendarDayBrief(access.grant,input);
     }else if(input?.operation==='review-commitment-change'||input?.operation==='confirm-commitment-change'){

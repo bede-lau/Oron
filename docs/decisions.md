@@ -200,6 +200,12 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 
 - Use a pinned Playwright E2B template in the signed executor to give each job a new VM without introducing a separate public browser gateway. Explicit owner requests can read one approved HTTPS origin. Model observations on shopping jobs still require the independent product reader.
 
+## 30 November · Bring a consented Telegram voice commitment into the private composer
+
+A student can explicitly permit one voice note for OpenAI transcription. The short-lived permission state binds the encrypted transcript to the current student and exact private Telegram connection. Telegram states when a draft is ready. The student chooses to load the editable text in Your day before invoking the existing commitment review. The voice flow uses the separation of transcription and interpretation documented by Home Assistant. The existing commitment review keeps deadlines and follow-ups distinct, as in Vikunja’s Task and TaskReminder models. [Home Assistant Assist pipeline](https://github.com/home-assistant/developers.home-assistant/blob/master/docs/voice/pipelines/index.md) · [Vikunja tasks model](https://github.com/go-vikunja/vikunja/blob/main/pkg/models/tasks.go)
+
+A signed no-store request reads only the current transcript. An existing draft or late result leaves the composer content intact. The explicit review remains the only path to saving a commitment. The candidate becomes unavailable on expiry, cancellation, disconnect or withdrawal.
+
 ## 30 November · Record a study step outcome on the current recurrence
 
 A student can mark a single due study step completed or deferred. Save the latest explicit outcome in the encrypted goal and advance the normal cadence atomically. A generic check-in records attendance at the check-in. The 30-minute defer changes notification timing. Achievement ends the recurring goal. Loop’s neutral skip illustrates a non-punitive outcome, and Habitica’s scheduled tasks illustrate how recurrence and activity state can have separate fields. [Loop Habit Tracker](https://github.com/iSoron/uhabits/discussions/689) · [Habitica recurring task API](https://github.com/HabitRPG/habitica/blob/develop/website/server/controllers/api-v3/tasks.js)

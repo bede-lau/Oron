@@ -14,17 +14,26 @@ test('two independent Chromium sessions review, correct and reopen a private nam
  const external=[],reviewVersions=[];t.mock.method(globalThis,'fetch',async target=>{external.push(String(target));throw Error('Unexpected provider request');});
  let holdForgetReload=false;
  const forgetReloadStarted=Promise.withResolvers(),releaseForgetReload=Promise.withResolvers();
+ const voiceLoads=[];let voiceText='I promised them I would bring the blue slides by Friday afternoon',failNextVoiceLoad=false,holdVoiceLoad=false;
+ const voiceLoadStarted=Promise.withResolvers(),releaseVoiceLoad=Promise.withResolvers();
  const entry='/commitment.js',bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
-  name:'commitment-ui',resolveId(id){if(id===entry)return '\0commitment';},load(id){if(id==='\0commitment')return "import React from 'react';import {createRoot} from 'react-dom/client';import Day from '/app/student-day.tsx';createRoot(document.querySelector('main')).render(React.createElement(Day,{telegram:true}));";}
+  name:'commitment-ui',resolveId(id){if(id===entry)return '\0commitment';},load(id){if(id==='\0commitment')return "import React from 'react';import {createRoot} from 'react-dom/client';import Day from '/app/student-day.tsx';createRoot(document.querySelector('main')).render(React.createElement(Day,{telegram:document.body.dataset.telegram==='true'}));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(row=>row.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- async function open(actor){
+ async function open(actor,telegram=true){
   const ctx=await browser.newContext({timezoneId:'Europe/London'}),page=await ctx.newPage();
-  await page.route('https://fixture.example/',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><main></main><script type="module" src="'+entry+'"></script>'}));
+  await page.route('https://fixture.example/',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body data-telegram="'+telegram+'"><main></main><script type="module" src="'+entry+'"></script></body>'}));
   await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
   await page.route('**/api/student-workspace/**',async r=>{
-   const req=r.request(),url=new URL(req.url()),body=req.method()==='GET'?undefined:req.postDataJSON(),res=await f.request(actor,url.pathname+url.search,req.method(),body);
+   const req=r.request(),url=new URL(req.url()),body=req.method()==='GET'?undefined:req.postDataJSON();
+   if(body?.operation==='load-voice-commitment'){
+    voiceLoads.push({actor,body});
+    if(failNextVoiceLoad){failNextVoiceLoad=false;await r.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'No voice commitment is ready.'})});return;}
+    if(holdVoiceLoad){holdVoiceLoad=false;voiceLoadStarted.resolve();await releaseVoiceLoad.promise;}
+    await r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({text:voiceText})});return;
+   }
+   const res=await f.request(actor,url.pathname+url.search,req.method(),body);
    if(actor==='student-a'&&body?.operation==='review-commitment'){const data=await res.clone().json();if(data.version)reviewVersions.push(data.version);}
    let responseBody=await res.text();
    if(actor==='student-a'&&req.method()==='GET'&&url.pathname==='/api/student-workspace/day'&&holdForgetReload){
@@ -40,6 +49,8 @@ test('two independent Chromium sessions review, correct and reopen a private nam
   await page.goto('https://fixture.example/');return page;
  }
  const [a,b]=await Promise.all([open('student-a'),open('student-b')]);
+ assert.equal(voiceLoads.length,0,'mounting the workspace does not retrieve voice text');
+ const withoutTelegram=await open('student-a',false);assert.equal(await withoutTelegram.getByRole('button',{name:'Bring voice note into composer',exact:true}).count(),0);
  await b.getByRole('region',{name:'Unfinished commitments'}).getByText('Legacy commitment').waitFor();
  await b.getByRole('region',{name:'Unfinished commitments'}).getByText('Reminder at the deadline',{exact:true}).waitFor();
  await a.getByLabel('One-time reminder or commitment').fill('I promised them I would bring the slides by Friday afternoon');
@@ -105,5 +116,46 @@ test('two independent Chromium sessions review, correct and reopen a private nam
  assert.equal(await a.getByText(/Mina Example/).count(),0);
  await a.reload();await a.getByLabel('One-time reminder or commitment').waitFor();assert.equal(await a.getByText(/Ava Example|Mina Example|bring the slides/i).count(),0);
  await b.reload();await b.getByLabel('One-time reminder or commitment').waitFor();assert.equal(await b.getByText(/Ava Example|Mina Example|bring the slides/i).count(),0);
+
+ const input=a.getByLabel('One-time reminder or commitment',{exact:true}),voiceButton=a.getByRole('button',{name:'Bring voice note into composer',exact:true});
+ await input.fill('Capture a commitment: Finish the draft by tomorrow at 16:00');assert.equal(await voiceButton.isDisabled(),true);
+ await input.fill('');assert.equal(await voiceButton.isEnabled(),true);
+ failNextVoiceLoad=true;await voiceButton.click();await a.getByRole('alert').filter({hasText:'No voice commitment is ready'}).waitFor();assert.equal(await input.inputValue(),'');
+ await voiceButton.click();await a.getByRole('status').filter({hasText:'Text transcribed from your Telegram voice note'}).waitFor();
+ assert.equal(await input.inputValue(),voiceText);assert.equal(await input.evaluate(el=>el===document.activeElement),true);
+ assert.deepEqual(voiceLoads.at(-1),{actor:'student-a',body:{operation:'load-voice-commitment'}});
+ await a.getByRole('button',{name:'Review commitment',exact:true}).click();
+ const voiceFields=a.getByRole('group',{name:'Commitment details'});await voiceFields.waitFor();
+ assert.equal(await voiceFields.getByLabel('Task',{exact:true}).inputValue(),'bring the blue slides');
+ assert.equal(await voiceFields.getByLabel('Person',{exact:true}).inputValue(),'unresolved');
+ assert.equal(await voiceFields.getByLabel('Deadline date').inputValue(),'');
+ assert.equal(await voiceButton.isDisabled(),true,'review fields block another transcript load');
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,0,'transcription and field review do not save a task');
+ await voiceFields.getByLabel('Person',{exact:true}).selectOption('named');await voiceFields.getByLabel('Literal person name').fill('Maya Example');
+ await voiceFields.getByLabel('Deadline date').fill(new Date(Date.now()+3*86400000).toISOString().slice(0,10));
+ await voiceFields.getByLabel('Deadline time',{exact:true}).fill('16:00');
+ await a.getByRole('button',{name:'Review commitment',exact:true}).click();
+ await a.getByRole('button',{name:'Save private commitment'}).waitFor();
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,0,'review does not save before the separate confirmation');
+ await a.getByRole('button',{name:'Save private commitment'}).click();
+ await a.getByRole('region',{name:'Unfinished commitments'}).getByText(/bring the blue slides.*Maya Example/i).waitFor();
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.filter(row=>row.fields.task==='bring the blue slides').length,1);
+ assert.deepEqual((await (await f.request('student-b','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments,[]);
+ assert.equal(await a.getByRole('status').filter({hasText:'Text transcribed from your Telegram voice note'}).count(),0,'save clears the voice-source note');
+ assert.equal(await voiceButton.isEnabled(),true,'saved feedback leaves the composer ready for the next voice note');
+
+ const reminder=await f.request('student-a','/api/student-workspace/day','POST',{text:'Remind me to review flashcards tomorrow at 10:00 Europe/London',timeZone:'Europe/London'});
+ const reminderReview=await reminder.json();assert.equal(reminderReview.stage,'review');
+ const reminderSaved=await f.request('student-a','/api/student-workspace/day','POST',{text:'confirm reminder',version:reminderReview.version});assert.equal((await reminderSaved.json()).stage,'saved');
+ await a.reload();await a.getByRole('button',{name:'Reschedule Review flashcards'}).waitFor();
+ await a.getByRole('button',{name:'Reschedule Review flashcards'}).click();
+ assert.match(await input.inputValue(),/^Move reminder “review flashcards” to /);assert.equal(await voiceButton.isDisabled(),true,'selected reminder target blocks transcript import');
+ await a.reload();await input.waitFor();
+
+ voiceText='I promised Alex I would return the blue book by tomorrow at 17:00 Europe/London';holdVoiceLoad=true;await voiceButton.click();await voiceLoadStarted.promise;
+ await input.fill('Capture a commitment: type something new');await input.fill('');releaseVoiceLoad.resolve();
+ await a.getByRole('alert').filter({hasText:'Your draft changed while the voice text was loading'}).waitFor();
+ assert.equal(await input.inputValue(),'','a late voice response cannot restore text after the user typed and cleared');
+ assert.equal(await a.getByRole('status').filter({hasText:'Text transcribed from your Telegram voice note'}).count(),0);
  assert.deepEqual(external,[]);
 });

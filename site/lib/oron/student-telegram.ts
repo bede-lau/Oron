@@ -149,9 +149,10 @@ export async function studentTelegramUpdate(update:Data){
     binding.chatId!==ids.chatId || binding.userId!==ids.userId)return true;
  const voice=m.voice!==undefined;
  if(!Number.isSafeInteger(m.date)|| (voice?m.text!==undefined||m.audio!==undefined||m.document!==undefined:typeof m.text!=='string'||!m.text.trim()||m.text.length>4096))return true;
- const reminderControl=!voice&&/^(?:voice reminder|cancel (?:voice )?reminder|confirm reminder)[.!]?$/i.test(m.text.trim());
+ const voiceControl=!voice&&/^(?:voice (?:reminder|commitment)|cancel (?:voice (?:reminder|commitment)|reminder))[.!]?$/i.test(m.text.trim());
+ const reminderControl=!voice&&/^confirm reminder[.!]?$/i.test(m.text.trim());
  const forwarded=Boolean(m.forward_origin||m.forward_date||m.forward_from||m.forward_from_chat||m.forward_sender_name||m.is_automatic_forward||m.via_bot||m.sender_business_bot);
- if((voice||reminderControl)&&forwarded)return true;
+ if((voice||voiceControl||reminderControl)&&forwarded)return true;
  const now=Date.now(),age=now-m.date*1000;
  if(age>86_400_000||age < -60_000)return true;
  const guard=studentDeliveryGuard(access.grant,binding);
@@ -167,7 +168,7 @@ export async function studentTelegramUpdate(update:Data){
   const {studentDayChat,studentChatHelp}=await import('./student-reminder-brief');
   const {studentWatchChat,studentWatchControlReply,studentTopicWatchesEnabled,studentTopicWatchIntent}=await import('./student-public-watch');
   const {studentMemoryChat}=await import('./student-memory-chat');
-  const voiceReply=voice||/^(?:voice reminder|cancel (?:voice )?reminder)[.!]?$/i.test(m.text.trim())?
+  const voiceReply=voice||voiceControl?
    await (await import('./student-voice-reminder')).studentVoiceReminder(access.grant,binding,update.update_id,m,witnesses.get(binding)!.downloadVoice):null;
   const social=voice||studentTopicWatchIntent(m.text)?null:await (await import('./student-social-read')).studentSocialChat(access.grant,binding,update.update_id,m);
   const watchControl=voice||social?null:await studentWatchControlReply(access.grant,binding,m,forwarded);
