@@ -264,6 +264,71 @@ for(const routedTitle of [null,'Wrong model title'])test(`model-routed end-time 
  assert.ok(JSON.stringify(f.routingRequests[1].input).includes(title),'the model receives the title in the pending booking context');
 });
 
+test('a quoted start-only Calendar draft waits for its exact renamed midnight follow-up',async t=>{
+ const f=fixture(t);await f.connect();const old=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=old;});delete environment.MODEL_FIRST_ROUTER;
+ f.insert('current','conversation',{title:'Calendar draft',preview:'',messageCount:0});
+ const first='Prepare a separate Calendar draft called “Oron Route QA” for 17th Dec 2026 at 11pm. Keep location and notes blank.';
+ f.enqueueModelDecision('prepare_calendar_booking',{request:first,contextMode:'new_event',title:'Oron Route QA',date:'2026-12-17',startTime:'23:00',endTime:'00:00',durationMinutes:60});
+ const started=await ask('owner',first,false,undefined,'current');
+ assert.match(started.reply.summary,/reply “12am”/);
+ assert.equal(f.actionCount(),0,'the guessed end must stay out of the draft');
+ const followUp='12am, call it Oron Midnight QA';
+ f.enqueueModelDecision('prepare_calendar_booking',{request:followUp,contextMode:'new_event',title:'Wrong model title',startTime:'00:00'});
+ const completed=await ask('owner',followUp,false,undefined,'current');
+ assert.equal(completed.completion.status,'approval_required',JSON.stringify(completed.reply));
+ const draft=await ownerActions().get('owner',completed.actionIds[0]);
+ assert.deepEqual(calendarPayload(draft.payload),{kind:'calendar',calendarId:'primary',title:'Oron Midnight QA',start:'2026-12-17T23:00:00.000Z',end:'2026-12-18T00:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
+ assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0);
+});
+
+test('a typed name and end correction revises the same shown draft after a model retry',async t=>{
+ const f=fixture(t);await f.connect();const old=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=old;});delete environment.MODEL_FIRST_ROUTER;
+ f.insert('current','conversation',{title:'Calendar draft',preview:'',messageCount:0});
+ const first='Make a separate Calendar draft only: 17 December 2026 from 23:00 to 00:00 London time, titled “Oron Route QA”. Leave location and notes blank.';
+ f.enqueueModelDecision('prepare_calendar_booking',{request:first,contextMode:'new_event',title:'Oron Route QA',date:'2026-12-17',startTime:'23:00',endTime:'00:00'});
+ const prepared=await ask('owner',first,false,undefined,'current');
+ assert.equal(prepared.completion.status,'approval_required',JSON.stringify(prepared.reply));
+ const id=prepared.actionIds[0];
+ const before=await ownerActions().get('owner',id);
+ const followUp='12am, call it Oron Midnight QA';
+ f.enqueueModelDecision('amend_calendar_draft',{actionId:'another-draft'});
+ const retry=await ask('owner',followUp,false,undefined,'current');
+ assert.equal(retry.route.reason,'calendar_draft_amendment_retry',JSON.stringify(retry.reply));
+ assert.deepEqual((await ownerActions().get('owner',id)).payload,before.payload);
+ f.enqueueModelDecision('amend_calendar_draft',{});
+ const revised=await ask('owner',followUp,false,undefined,'current');
+ assert.deepEqual(revised.actionIds,[id]);
+ assert.equal(revised.completion.status,'approval_required');
+ const after=await ownerActions().get('owner',id);
+ assert.equal(after.status,'draft');assert.equal(after.revision,before.revision+1);
+ assert.deepEqual(after.payload,{...before.payload,title:'Oron Midnight QA'});
+ const selectable=f.routingRequests.at(-1)!.tools.map((tool:Data)=>tool.name);
+ assert.deepEqual(selectable.sort(),['amend_calendar_draft','clarify_request']);
+ const modelInput=JSON.parse(f.routingRequests.at(-1)!.input);
+ assert.deepEqual(modelInput,{message:followUp,recentTurns:[],attachments:[],activeCalendarDraft:{reviewStatus:'unapproved'}});
+ assert.match(f.routingRequests.at(-1)!.instructions,/already matched the current unapproved Calendar draft/);
+ assert.doesNotMatch(JSON.stringify(modelInput),/Oron Route QA|2026-12-17/);
+ assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0);
+ f.busy.push({start:'2026-12-18T00:30:00.000Z',end:'2026-12-18T01:00:00.000Z'});
+ f.enqueueModelDecision('amend_calendar_draft',{});
+ const conflict=await ask('owner','1am, call it Oron Too Late',false,undefined,'current');
+ assert.match(conflict.reply.summary,/overlaps something in your calendar/);
+ assert.equal((await ownerActions().get('owner',id)).revision,after.revision);
+ f.enqueueModelDecision('reply_directly',{reply:'anytime'});
+ await ask('owner','Thanks',false,undefined,'current');
+ f.enqueueModelDecision('cancel_action',{request:'Cancel the most recent draft'});
+ const wrong=await ask('owner','Cancel the Oron Route QA Calendar draft.',false,undefined,'current');
+ assert.match(wrong.reply.summary,/couldn’t find an open Calendar draft with that title/);
+ assert.equal((await ownerActions().get('owner',id)).status,'draft','a stale title cannot cancel the revised action');
+ f.enqueueModelDecision('cancel_action',{request:'Cancel a different draft'});
+ const cancelled=await ask('owner','Cancel the Oron Midnight QA Calendar draft.',false,undefined,'current');
+ assert.match(cancelled.reply.summary,/cancelled/);
+ assert.deepEqual(cancelled.actionIds,[id]);
+ assert.equal((await ownerActions().get('owner',id)).status,'cancelled');
+ assert.deepEqual(f.routingRequests.at(-1)!.tools.map((tool:Data)=>tool.name).sort(),['cancel_action','clarify_request']);
+ assert.equal(f.inserted.length,0);
+});
+
 test('a new named late-night booking cannot inherit a prior dinner title or venue through clarification',async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
  const oldRequest='Change my dinner time with Kassandra to 5:30pm and keep the Yakiniku location';

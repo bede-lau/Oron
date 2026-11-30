@@ -87,7 +87,7 @@ import {maybeRunComposedTurn} from './composition';
 import {admitComposedIntent} from './integration-admission';
 import {rebindCompositionHead} from './composition-store';
 import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
-import {activePendingEvent,calendarWindowDraft,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,isStandaloneRequest,mergeEventState,missingEventFields,recoverCalendarWindowConflict,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
+import {activePendingEvent,calendarDraftTitleEdit,calendarWindowDraft,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,isStandaloneRequest,mergeEventState,missingEventFields,recoverCalendarWindowConflict,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
 import {calendarColorIdFor} from './calendar-colors';
 import {canEditVenue,confirmsVenueCandidate,confirmsPublicLocationSearch,declinesPublicLocationSearch,isAmbiguousBarePublicArea,isRecognizedPublicArea,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
 import {modelStageReceipt,type ModelStageReceipt} from './web-research';
@@ -299,14 +299,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    read_public_appointment_slots:!!appointment,
   };
  }
- const routeWorkspace=async(tasks:WorkspaceTaskTool[],request=message,isolated=false)=>{
+ const routeWorkspace=async(tasks:WorkspaceTaskTool[],request=message,isolated=false,activeCalendarDraft?:Data)=>{
   if(!modelFirst||!tasks.length)return null;
   const zone=tasks.includes('read_separate_public_question')?'UTC':(await turnSettings()).timeZone;
   const isolateHistory=isolated||tasks.some(tool=>tool==='read_repository_graph'||tool==='read_reviewed_connector_tool'||tool.includes('public_'));
   const selection=await latency.measure('intent_dispatch',()=>routeUserTurn({
    message:redactCredentials(request),priorTurns:isolateHistory?[]:priorTurns.slice(-4) as Data[],
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
-   selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,
+   selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,activeCalendarDraft,
   }));
   workspaceStage=modelStageReceipt('intent_dispatch',selection.model,'completed',{usage:(selection.attempts||1)>1?undefined:selection.usage});
   operationModel=selection.model;
@@ -759,16 +759,18 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const routingSettings=modelFirst?await turnSettings():{};
  const routingZone=validTimeZone(routingSettings.timeZone)?routingSettings.timeZone as string:'Europe/London';
  const ownerCalendarText=sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&!options.voiceDerived;
+ const namedDraftCancellation=ownerCalendarText?/^(?:please\s+)?cancel\s+(?:the\s+)?(.{1,200}?)\s+calendar draft[.!]?$/i.exec(message.trim())?.[1]?.trim().replace(/^["“‘']|["”’']$/g,''):undefined;
  const conflictReply=ownerCalendarText?bookingConflictReply(message):null;
  const activeConflict=conflictReply?(latestBookingConflict(priorTurns,Date.now())??recoverCalendarWindowConflict(priorTurns,routingZone,Date.now())):null;
  const acceptedOverlap=conflictReply==='allow'?activeConflict:null;
  const exactWindow=ownerCalendarText?calendarWindowDraft(message,routingZone,Date.now()):null;
  let exactCalendarPlan=acceptedOverlap?.plan??exactWindow;
+ const exactTitleCorrection=ownerCalendarText&&!isSeparateEventRequest(message)?calendarDraftTitleEdit(message):null;
  // Dialogue state is resolved before routing: an unresolved Calendar
  // clarification in this owner's conversation stays active until a draft,
  // an explicit cancellation, or a clearly separate event. A router label alone
  // (new_event, a direct reply) can never reset it.
- const eventChain=!exactCalendarPlan&&sourceIds===undefined&&attachments.length===0&&!isActionCancellation(message)&&!isSeparateEventRequest(message)?activePendingEvent(priorTurns as Data[],routingZone,Date.now()):null;
+ const eventChain=!exactCalendarPlan&&sourceIds===undefined&&attachments.length===0&&!isActionCancellation(message)&&!isSeparateEventRequest(message)?activePendingEvent(priorTurns as Data[],routingZone,Date.now(),!!exactTitleCorrection):null;
  // A self-contained request that carries no detail of the pending event is its
  // own turn: the event is paused (and resumes afterwards), never re-asked.
  // The older pending-booking state (slot offers, drafted follow-ups) gets the same separation.
@@ -1078,8 +1080,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  const compound=workflowEligible(message,{hasAttachments:attachments.length>0,continuation:!!eventChain,controlIntent:false,generatedPrompt:options.generatedPrompt===true,linkedResearch:wantsLinkedResearch(message)});
  const inferredSourceRead=!explicitCalendarRead&&sourceIds===undefined&&attachments.length===0&&(!modelFirst||!compound)?isHighConfidenceSourceRead(message):null;
- let scope:TurnScope|undefined;
- if(!compound){
+ let scope:TurnScope|undefined=namedDraftCancellation?{calendar:'cancelDraft'}:undefined;
+ if(!scope&&!compound){
   if(exactCalendarPlan)scope={calendar:'booking'};
   else if(currentClassRead||explicitCalendarRead||(activeConflict&&conflictReply==='explain'))scope={calendar:'agenda'};
   else if(inferredSourceRead)scope={personalSource:inferredSourceRead.provider};
@@ -1102,6 +1104,51 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    completion:{status:'needs_input' as const,checks:[],limitations:[]},details:{},reason,sourceRevisions:[],anchor:false,
    contextMessageRefs:anchorId?[{id:anchorId,conversationId:conversation.id}]:[],modelAccounting:{stages:dispatchReceipts}});
  };
+ const draftEdit=!eventChain&&initialVenueAnchor?exactTitleCorrection:null;
+ if(modelFirst&&draftEdit&&initialVenueAnchor){
+  const anchor=initialVenueAnchor;
+  const action=await ownerActions().get(owner,anchor.actionId).catch(error=>{
+   if(error instanceof ActionError&&[404,409].includes(error.status))return null;
+   throw error;
+  });
+  if(action?.payload.kind==='calendar'){
+   const payload=action.payload;
+   const boundReview=canEditVenue(action,conversation.id,anchor.state);
+   let selected:TurnDispatch|null;
+   // Only the existence of the bound review is needed for the model decision.
+   try{selected=await routeWorkspace(['amend_calendar_draft'],message,true,boundReview?{reviewStatus:'unapproved'}:undefined);}
+   catch(error){
+    if(!(error instanceof HttpError)||error.status<500)throw error;
+    dispatchReceipts.push(modelStageReceipt('intent_dispatch',error instanceof InterpretationModelError?error.model:TERRA_MODEL_ID,'failed'));
+    return saveCalendarRoutingNotice('Couldn’t update that draft just now. Try sending the change again','calendar_draft_amendment_retry');
+   }
+   if(selected?.tool==='clarify_request')return saveCalendarRoutingNotice(String(selected.arguments.question).trim().slice(0,300),'model_selected_clarification');
+   if(selected?.tool==='amend_calendar_draft'){
+    const noEdit=(summary:string)=>saveCalendarRoutingNotice(summary,'calendar_draft_amendment_needs_review');
+    if(!boundReview||action.inviteCommitment||action.whatsAppMeeting||action.workflowRunId)return noEdit('Open the original review to change that draft');
+    if(anchor.state&&anchor.state.status!=='resolved')return noEdit('Finish the location check first, then send the title change again');
+    let end=payload.end;
+    if(draftEdit.endTime){
+     if(payload.allDay||!action.availabilityCheck)return noEdit('Open the draft in Oron to change its time');
+     const start=localDateTime(Date.parse(payload.start),payload.timeZone);
+     const endDay=draftEdit.endTime<start.time?addLocalDays(start.date,1):start.date;
+     const endMs=zonedTimeToUtc(endDay,draftEdit.endTime,payload.timeZone);
+     if(endMs<=Date.parse(payload.start)||localDateTime(endMs,payload.timeZone).time!==draftEdit.endTime)return noEdit('What time should it end? That time doesn’t give me a valid slot');
+     if(endMs!==Date.parse(payload.end)){
+      const read=await latency.measure('document_retrieval',()=>readCalendarBusy(owner,[...new Set([payload.calendarId,...action.availabilityCheck!.calendars])],Date.parse(payload.start),endMs,payload.timeZone));
+      if(read.status!=='complete')return noEdit('Couldn’t check that time just now. Your draft is still waiting');
+      if(read.busy.some(item=>item.end>Date.parse(payload.start)&&item.start<endMs))return noEdit('That time overlaps something in your calendar. What end time should I try?');
+      end=isoWithOffset(endMs,payload.timeZone);
+     }
+    }
+    let amended:ActionRecord;
+    try{amended=await ownerActions().edit(owner,action.id,action.revision,{...payload,title:draftEdit.title,end},'draft',options.turn);}
+    catch(error){if(error instanceof ActionError&&error.status===409)return noEdit('That draft changed. Open the latest review before trying again');throw error;}
+    const refs=anchor.turnId?[{id:anchor.turnId,conversationId:conversation.id}]:[];
+    return saveDeterministicAnswer({reply:{summary:'Updated the same draft. Have a quick look before approving',sections:[],sources:[],followUp:null},completion:{status:'approval_required',checks:[],limitations:[]},details:{actionIntent:actionIntentFor(message,'drafted',amended.id,anchor.turnId)},reason:'calendar_draft_amendment',sourceRevisions:[],contextMessageRefs:refs,actionIds:[amended.id],anchor:false});
+   }
+  }
+ }
  if(modelFirst&&admittedVenueReview&&initialVenueAnchor){
   // Route the operation without copying a private event, a private location, or a saved action into the model input.
   const selected=await routeWorkspace(['continue_calendar_venue_review'],
@@ -1140,7 +1187,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     dispatch=await select({...routeInput,scope:{calendar:'booking'}});
    }
   }catch(error){
-   if(!(error instanceof HttpError)||error.status<500||!(eventChain||initialVenueAnchor||freshBooking))throw error;
+   if(!(error instanceof HttpError)||error.status<500||!(eventChain||initialVenueAnchor||freshBooking||namedDraftCancellation))throw error;
+   if(namedDraftCancellation)return saveCalendarRoutingNotice('Couldn’t cancel that draft just now. Try sending it again','calendar_draft_cancel_retry');
    const readDetour=standaloneRequest||scope&&('personalSource' in scope||'calendar' in scope&&scope.calendar==='agenda');
    return saveCalendarRoutingNotice(readDetour?'Couldn’t check that just now. Try it again':eventChain||initialVenueAnchor
     ?'Couldn’t use that reply just now. Try it again and I’ll keep your Calendar draft waiting'
@@ -1396,7 +1444,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    else{delete routedUpdate.endTime;delete routedUpdate.durationMinutes;delete textUpdate.endTime;delete textUpdate.durationMinutes;}
   }
   // An explicit end time from the text replaces a routed duration (and vice versa).
-  if(textUpdate.endTime)delete routedUpdate.durationMinutes;
+  if(textUpdate.endTime){
+   delete routedUpdate.durationMinutes;
+   if(eventChain.state.startTime&&!textUpdate.startTime)delete routedUpdate.startTime;
+  }
   if(textUpdate.durationMinutes)delete routedUpdate.endTime;
   const merged=mergeEventState(mergeEventState(eventChain.state,routedUpdate),textUpdate);
   const chainRequest=`${eventChain.request}${eventChain.request.includes(message.trim())?'':'\n'+message.trim()}`.slice(0,12000);
@@ -1439,12 +1490,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // already fully understood. Save that one missing field before generic
  // retrieval/router/synthesis can mistake “tonight” for a reason to browse.
  // The next turn verifies the live Calendar capability before drafting.
- const explicitCalendarStart=!eventChainDraft&&sourceIds===undefined&&attachments.length===0&&(!dispatch||dispatch.tool==='prepare_calendar_booking')?parseExplicitCalendarStart(freshCalendarTask?currentNewEventText:requestText):null;
+ const explicitCalendarStart=!eventChainDraft&&sourceIds===undefined&&attachments.length===0&&(!dispatch||dispatch.tool==='prepare_calendar_booking')?parseExplicitCalendarStart(message):null;
  if(explicitCalendarStart){
   const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_end_time_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
   const reply=withoutRenderedTerminalPeriod({summary:calendarEndSuggestion(explicitCalendarStart),sections:[],sources:[],followUp:null});
   const completion={status:'needs_input' as const,checks:[{id:'calendar_end_time',status:'missing' as const,detail:'The event start is known; an end time is needed before a draft can be prepared.'}],limitations:['No Calendar change has been made.']};
-  const actionIntent=actionIntentFor(message,'needs_input',undefined,undefined,explicitCalendarStart);
+  const start=localDateTime(Date.parse(explicitCalendarStart.start),explicitCalendarStart.timeZone);
+  const pending=modelFirst?{...emptyEventState(explicitCalendarStart.timeZone),calendarId:explicitCalendarStart.calendarId,title:explicitCalendarStart.title,date:start.date,startTime:start.time}:undefined;
+  const actionIntent=actionIntentFor(message,'needs_input',undefined,undefined,explicitCalendarStart,undefined,pending);
   return await saveDeterministicAnswer({reply,completion,details:{actionIntent},reason:route.reason,sourceRevisions:[],conflict:'This conversation changed. Reload it before continuing.'});
  }
  // Keep a bounded but generous window for action clarification chains. Eight
@@ -1478,7 +1531,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const latestTurn=[...priorTurns].reverse().find(turn=>turn.role==='assistant');
  const calendarTaskState=freshCalendarTask?null:parseCalendarTask((latestTurn as Data|undefined)?.calendarTask);
  const calendarTaskCapabilitySelected=!dispatch||deterministicCalendarRead||['check_calendar_availability','read_calendar_agenda','prepare_calendar_booking','prepare_external_action','check_action_status','cancel_action'].includes(dispatch.tool);
- if(!exactCalendarPlan&&!eventChainDraft&&sourceIds===undefined&&attachments.length===0&&calendarTaskCapabilitySelected&&mayBeCalendarTaskTurn(message,calendarTaskState)){
+ if(!namedDraftCancellation&&!exactCalendarPlan&&!eventChainDraft&&sourceIds===undefined&&attachments.length===0&&calendarTaskCapabilitySelected&&mayBeCalendarTaskTurn(message,calendarTaskState)){
   const taskSettings=await turnSettings();
   const taskZone=validTimeZone(taskSettings.timeZone)?taskSettings.timeZone as string:'Europe/London';
   const legacyIntent=(latestAssistant as Data|undefined)?.actionIntent as ActionIntent|undefined;
@@ -1895,6 +1948,19 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return await saveBooking(actionStatusReply(action),action.status==='approved'?'approval_required':'incomplete',`Saved action status: ${action.status}.`,{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
  }
  if(intent.intent==='capabilities'&&liveActionCapabilities)return await saveControlReply(liveCapabilityReply(liveActionCapabilities));
+ if(namedDraftCancellation&&dispatch?.tool==='cancel_action'){
+  const name=(text:string)=>text.normalize('NFKC').trim().toLocaleLowerCase();
+  const matches=recentActions.filter(action=>(action.payload.kind==='calendar'||action.payload.kind==='calendar-update')&&['draft','approved'].includes(action.status)&&name(action.payload.title)===name(namedDraftCancellation));
+  if(matches.length!==1)return await saveControlReply({summary:matches.length?'I found more than one draft with that title. Pick the right one in Drafts':'I couldn’t find an open Calendar draft with that title',sections:[],sources:[],followUp:null});
+  const action=matches[0];
+  try{
+   const cancelled=await ownerActions().cancel(owner,action.id,options.turn,action.revision);
+   return await saveControlReply(actionStatusReply(cancelled),[cancelled]);
+  }catch(error){
+   if(!(error instanceof ActionError)||![404,409].includes(error.status))throw error;
+   return await saveControlReply({summary:'That draft changed. Open Drafts to see the current review',sections:[],sources:[],followUp:null});
+  }
+ }
  if(intent.intent==='status'||intent.intent==='cancel'){
   // Exact identity only: the continued action, or the single action the immediately previous answer showed.
   const shown=((latestTurn as Data|undefined)?.actionIds||[]) as string[];

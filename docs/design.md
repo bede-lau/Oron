@@ -340,6 +340,14 @@ The webhook regression starts with a natural-language Telegram request, reads sc
 | Provider proof | A verifier can only read during reconciliation. A Gmail result must have the expected ID, the sent label and matching reviewed content. A search after a missing send ID must also match the unique execution Message-ID. Existing Calendar, Notion, Tasks and Contacts providers verify their own evidence. | Provider checks and signed webhook reject a Gmail draft and a sent message with the wrong execution marker. The exact sent message verifies without another send. |
 | Private delivery | Only one notification may be claimed. Quiet hours defer delivery, and a changed link or privacy revision prevents it. At the deadline, an inconclusive update replaces silent expiry. The grace window sends only saved outcomes and never starts another provider check. | Signed webhook and scheduler simulate relinking, a repeated tick, and expiry. No confirmed or inconclusive notice is repeated. |
 
+## Calendar title corrections in chat
+
+| Turn | Result | Regression evidence |
+| --- | --- | --- |
+| Start-only request and “12am, call it …” | Ask for the end first. Keep the prior date and start, and show the exact new title and next-day end for approval. | Fixture supplies a guessed end on the first turn and a mislabeled start on the follow-up. One draft and zero Calendar writes. |
+| Correct the title on a draft already shown | Revise that draft without asking for its original date or title. Check for overlap if the requested end changes. The revised review needs fresh approval. | The selection input contains the current request and a matched-review flag. The earlier title, date, identifier and chat history stay out of the request. A malformed response or overlap leaves the existing revision intact. |
+| Cancel a draft by title | Cancel only one matching open draft in the same conversation. A stale or ambiguous title leads to a short response. | After an unrelated reply, the old title matches no draft and the new title cancels the exact action. |
+
 ## Telegram rich restaurant replies
 
 Lifecycle of one owner turn: route and answer as before, build venue cards from the validated reply and search evidence, read at most 3 venue pages in parallel inside one shared 2.5 s grace (existing page limits: 1,048,576 bytes a page, 3 s a request), keep each page's result as it completes, attach cards, then make one final send.

@@ -82,6 +82,19 @@ function clockValue(token:string):string|null{
 }
 const escape=(value:string)=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 
+/** Exact fields for amending an already-shown review. The caller binds the draft and the model selects the tool. */
+export function calendarDraftTitleEdit(message:string):{title:string;endTime:string|null}|null{
+ const value=message.trim();
+ if(!value||value.length>260||/[\r\n;]/.test(value))return null;
+ const match=new RegExp(`^(?:(?:please|(?:can|could|would) you)\\s+)?(?:(?:end(?:s|ing)?\\s+(?:at\\s+)?)?(${CLOCK_TOKEN})\\s*,\\s*)?(?:call\\s+it|name\\s+it|rename\\s+it\\s+to|(?:change|set)\\s+the\\s+title\\s+to)\\s+(.+)$`,'i').exec(value);
+ if(!match)return null;
+ const remainder=match[2].replace(/[.?!]+$/,'').trim();
+ const title=extractExplicitCalendarTitle(`call it ${remainder}`);
+ // A compound or malformed clause must never become an implicit draft edit.
+ if(!title||![title,`"${title}"`,`“${title}”`,`'${title}'`,`‘${title}’`].includes(remainder)||/\b(?:and\s+(?:then\s+)?(?:add|change|create|send|invite|book|approve|schedule|set)|instead\s+of)\b/i.test(title))return null;
+ return {title,endTime:clockValue(match[1]??'')};
+}
+
 /** A copied opening/deadline window is an exact event interval. Parse each line independently. */
 export function calendarWindowDraft(message:string,timeZone:string,now:number):BookingDraft|null{
  if(message.length>12_000)return null;
@@ -398,7 +411,7 @@ function anchoredHumanTurns(history:Turn[],index:number,request:string):Turn[]{
  * Freshness: a clarification without a timestamp or older than
  * PENDING_EVENT_TTL_MS is not resumed (fail closed).
  */
-export function activePendingEvent(turns:Turn[],timeZone:string,now:number):ActiveEventChain|null{
+export function activePendingEvent(turns:Turn[],timeZone:string,now:number,exactTitleCorrection=false):ActiveEventChain|null{
  // A paused read detour (its question and read answer) is not part of the task.
  const roles=turns.filter(turn=>turn.role==='user'||turn.role==='assistant');
  const history=roles.filter((turn,i)=>!isPausedReadDetour(turn)&&!(turn.role==='user'&&roles[i+1]&&isPausedReadDetour(roles[i+1])));
@@ -407,13 +420,13 @@ export function activePendingEvent(turns:Turn[],timeZone:string,now:number):Acti
  if(index<0)return null;
  const turn=history[index],intent=isRecord(turn.actionIntent)?turn.actionIntent:null;
  const needsInput=(isRecord(turn.completion)&&turn.completion.status==='needs_input')||intent?.status==='needs_input';
- if(!needsInput||!intent||typeof intent.request!=='string'||intent.pendingCalendarAction||intent.pendingCalendarUpdateLocation||intent.pendingLocationLookup||isRecord(turn.calendarTask))return null;
+ const typed=readPendingEvent(intent?.pendingEvent);
+ if(!needsInput||!intent||typeof intent.request!=='string'||intent.pendingCalendarAction&&!(typed&&exactTitleCorrection)||intent.pendingCalendarUpdateLocation||intent.pendingLocationLookup||isRecord(turn.calendarTask))return null;
  // A link-based event (an Eventbrite or other URL) keeps its verified public-read path; it is never seeded into free-text event state.
- if(!readPendingEvent(intent.pendingEvent)&&/https?:\/\//i.test(intent.request))return null;
+ if(!typed&&/https?:\/\//i.test(intent.request))return null;
  if(typeof turn.createdAt!=='number'||!Number.isFinite(turn.createdAt)||now-turn.createdAt>PENDING_EVENT_TTL_MS||turn.createdAt>now+60_000)return null;
  const booking=isRecord(turn.booking)&&turn.booking.pending===true?turn.booking:null;
  if(booking&&Array.isArray(booking.options)&&booking.options.length)return null;
- const typed=readPendingEvent(intent.pendingEvent);
  // A generic action clarification is recovered from its anchored human turns.
  const chain=typed?[]:anchoredHumanTurns(history,index,intent.request);
  const chainTexts=chain.map(item=>turnText(item).trim()).filter(Boolean);
