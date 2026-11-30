@@ -231,3 +231,7 @@ Bind a workflow-created action to its owning run and require that run to remain 
 ## 2026-11-30 · Pinned exact-branch record and truthful photo text
 
 Live test: the Dishoom King's Cross page answered the Worker with 403 and its other page exceeded the 1 MiB cap, so the branch got no card. Do not raise the cap or widen the image allow list. Pin one record of that exact branch (address, canonical page, menu page, own photo) in the venue evidence adapter and use it only when the branch is named, the brand's site is in the results and the read gave nothing. When Oron sends a verified photo, remove the reply's text and sources about any other picture, and caption an archived photo as archived, so the message never describes media it did not send.
+
+## 2026-11-30 · Use typed model selection for core conversation turns
+
+Ordinary greetings, explicit personal source reads, Calendar agenda reads and exact Calendar drafts use the same model tool call as other chat turns. Code may narrow the offered tools and the authorized source from the owner's explicit wording. The model may choose the admitted operation or ask for a detail. The executor validates all arguments and retains existing evidence, availability, review and write gates. The explicit model-off setting retains the local fixture and rollback path. Narrow provider-specific chat entry points migrate independently.
