@@ -257,3 +257,7 @@ Three modules, each behind its own contract. None calls a model.
 Separation: the turn router, approvals, workflow confirmations, scheduled jobs, notifications and the web UI do not import the renderer and never pass `rich: true`, so they stay on their existing send path. A later reply kind (agenda, research) is a new renderer strategy returning the same block type; it does not edit the router, the approval path or the transport rules.
 
 Delivery rule: a rich send is a delivery. Legacy photo or text fallback happens only after Telegram explicitly refuses the request (400 or 404). A timeout, redirect, unreadable or incomplete response, 5xx, 401, 403, 429 or a replayed update never causes a second send.
+
+## Core conversation dispatch
+
+The shared turn router selects one typed operation for social replies, explicit personal-source reads, Calendar agenda and class reads, and exact Calendar drafts. For an explicit scope, the request builder offers the matching operation and a clarification. The selected source, exact date window, exact booking fields and approval authority are checked independently in code. Compound requests keep their normal workflow and tool options. Specialized chat paths that have yet to migrate retain their existing entry points.

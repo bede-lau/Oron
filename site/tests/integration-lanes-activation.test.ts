@@ -92,7 +92,7 @@ function fixture(t:Context,options:{router?:RouterMode;modelFirst?:boolean;apiKe
  const actionCount=()=>(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n;
  return {sqlite,insert,connect,requests,synthesisInputs,drive,mail,providerRequests,routerCalls,actionCount};
 }
-const ROUTER_MODES:[string,RouterMode|null,boolean][]=[['router labels answer_with_context','answer_with_context',true],['router labels reply_directly','reply_directly',true],['router returns no tool call','malformed',true],['router 5xx','server_error',true],['router network failure','network',true],['no router (MODEL_FIRST_ROUTER=false)',null,false]];
+const ROUTER_MODES:[string,RouterMode|null,boolean][]=[['model selects a personal source','personal_sources',true],['no router (MODEL_FIRST_ROUTER=false)',null,false]];
 
 for(const [label,router,modelFirst] of ROUTER_MODES){
  test(`I-GMAIL-01 (${label}): "return my latest Acme invoice email" searches the owner mailbox for Acme invoices and cites the exact message`,async t=>{
@@ -105,8 +105,7 @@ for(const [label,router,modelFirst] of ROUTER_MODES){
   assert.match(decodeURIComponent(list[0].url.searchParams.get('q')||''),/acme/i,'the Gmail query carries the owner’s Acme term');
   assert.ok(f.providerRequests(/\/messages\/acme-inv-0042/).length>=1,'the matching message body was read');
   assert.ok(f.synthesisInputs.some(input=>/Invoice 0042/.test(input)),'the mail body is the evidence handed to synthesis');
-  // A transient router failure (5xx or network) gets one bounded retry before the deterministic fallback.
-  assert.equal(f.actionCount(),0);assert.ok(f.routerCalls()<=(router==='server_error'||router==='network'?2:1));assert.equal(result.completion.checks.length>=0,true);
+  assert.equal(f.actionCount(),0);assert.equal(f.routerCalls(),modelFirst?1:0);assert.equal(result.completion.checks.length>=0,true);
  });
 }
 
@@ -165,7 +164,7 @@ for(const [label,router,modelFirst] of [...ROUTER_MODES,['router picks the wrong
 }
 
 test('I-GMAIL-02 an expired Google token during the Acme search is reported, never fabricated, and no action is created',async t=>{
- const f=fixture(t,{router:'answer_with_context'});await f.connect();
+ const f=fixture(t,{router:'personal_sources'});await f.connect();
  f.insert('gmail-source','source',{provider:'gmail',title:'Mailbox',content:'',status:'ready',accessStatus:'available',revision:1});
  const original=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{const url=new URL(String(input));if(url.hostname==='gmail.googleapis.com'){f.requests.push({url,body:null});return new Response('{"error":{"code":401}}',{status:401});}return original(input,init);};
@@ -181,9 +180,9 @@ test('thanks and capability questions never touch a provider',async t=>{
  f.insert('gmail-source','source',{provider:'gmail',title:'Mailbox',content:'',status:'ready',accessStatus:'available',revision:1});
  f.mail.messages=[{id:'m1',subject:'Hello',body:'Hi'}];
  const thanks=await ask('owner','thanks!',false,undefined,'conversation');
- assert.equal(thanks.route.reason,'deterministic_social_reply');
+ assert.equal(thanks.route.reason,'model_selected_direct_reply');
  assert.equal(f.providerRequests(/googleapis\.com/).length,0);
- assert.equal(f.providerRequests(/api\.openai\.com/).length,0,'a bare thanks needs no model call');
+ assert.equal(f.routerCalls(),1,'the model selects the reply even for thanks');
  const chat=await ask('owner','haha that was a long day',false,undefined,'conversation');
  assert.equal(chat.route.reason,'model_selected_direct_reply','other social chat still goes through the router');
 });
@@ -237,12 +236,19 @@ const PROBES:[string,string,RegExp,RegExp,RegExp|null][]=[
  ['github','auth issues in the selected repo',/GITHUB_AUTH/,/MAIL_ACME|DRIVE_Q3|NOTION_RISKS|VAULT_ATLAS|PLAIN_ATLAS/,null],
  ['vault','search my Second Brain vault for Atlas',/VAULT_ATLAS/,/MAIL_ACME|DRIVE_Q3|NOTION_RISKS|GITHUB_AUTH|PLAIN_ATLAS/,null],
 ];
-const CONTROL_LABELS:[string,RouterMode|null,boolean][]=[['prepare_external_action','prepare_external_action',true],['check_action_status','check_action_status',true],['cancel_action','cancel_action',true],['prepare_calendar_booking','prepare_calendar_booking',true],['malformed','malformed',true],['server_error','server_error',true],['no router',null,false]];
+const CONTROL_LABELS:[string,RouterMode|null,boolean][]=[['personal_sources','personal_sources',true],['prepare_external_action','prepare_external_action',true],['check_action_status','check_action_status',true],['cancel_action','cancel_action',true],['prepare_calendar_booking','prepare_calendar_booking',true],['malformed','malformed',true],['server_error','server_error',true],['no router',null,false]];
 for(const [provider,probe,own,foreign,request] of PROBES)for(const [label,router,modelFirst] of CONTROL_LABELS){
- test(`R-1 ${provider} × ${label} with a pending create: exactly the typed ${provider} read, zero actions/control mutation, the create prompt stays paused and intact`,async t=>{
+ test(`R-1 ${provider} × ${label}: the router cannot switch a scoped read to a write or change the pending event`,async t=>{
   const f=fixture(t,{router:router??undefined,modelFirst});await f.connect();seedAll(f);
   const {conversation,pendingTurn,chats}=await pendingLanesCreate();
   const before=await pendingTurn();
+  if(modelFirst&&router!=='personal_sources'){
+   await assert.rejects(ask('owner',probe,false,undefined,conversation.id));
+   assert.equal(f.providerRequests(/googleapis|notion\.com|api\.github\.com/).length,0);
+   assert.equal(f.actionCount(),0);
+   assert.deepEqual(await pendingTurn(),before);
+   return;
+  }
   const result=await ask('owner',probe,false,undefined,conversation.id);
   assert.ok(f.synthesisInputs.some(input=>own.test(input)),`${provider} evidence handed to synthesis`);
   assert.ok(!f.synthesisInputs.some(input=>foreign.test(input)),'no foreign provider evidence');
@@ -340,27 +346,19 @@ const mailbox=(f:ReturnType<typeof fixture>)=>{
  f.mail.messages=[{id:'acme-inv-0042',subject:'Acme invoice #0042',body:'Invoice 0042 for October: £1,200 due 30 October 2026.'}];
 };
 
-test('admission grammar: only a bounded literal retrieval skips the router',async()=>{
- const {isHighConfidenceSourceRead,routerFreeSourceRead}=await import('../lib/oron/source-read-intent');
- const free=(message:string)=>routerFreeSourceRead(message,isHighConfidenceSourceRead(message));
- for(const message of ['return my latest Acme invoice email','show me my latest emails','check my inbox','Can you please find my unread emails from Dana Lee?','get my latest email about the lease','open the Q3 Plan file in my Drive','find Roadmap in my Notion','look up tax notes in my vault','open my Drive file Q3 Plan','show my emails'])assert.equal(free(message),true,message);
- for(const message of [
-  'From my Gmail, subtract the deposit from the invoice amount','multiply the unit quantities from my Gmail','From my Gmail, what is the invoice total minus the deposit','find my emails about the lease and add them up',
-  'show me my latest emails then summarize the second one','find the cheapest quote in my inbox','find the longest layover in my Gmail','find the biggest invoice in my Drive','show me my latest highest email','find the earlier draft in my Notion','find total cost in my Drive','get my email about how much rent went up','check my inbox for 3 x 40 invoices',
-  'find it in my Drive','open that file in my Drive','actually find Roadmap in my Notion','find Roadmap in my Notion, no the other one','find Roadmap in my Notion and email it to Sam',
-  'busca en mi Gmail y suma los importes de las facturas','从我的 Gmail 里把订金从发票金额中减去','trouve la facture dans mon Drive et calcule la TVA','find Fähre tickets in my inbox',
-  'what did Dana say in my inbox about the deposit','which of my emails mention Acme','find my latest emails from Dana about the invoice amount due after the deposit',
- ])assert.equal(free(message),false,message);
-});
-
-test('an admitted personal read makes zero router calls and records zero router attempts',async t=>{
- const f=fixture(t,{router:'reply_directly'});await f.connect();mailbox(f);
+test('a literal personal read calls the scoped model before the first provider read',async t=>{
+ const f=fixture(t,{router:'foreign_providers'});await f.connect();mailbox(f);
  const result=await ask('owner','return my latest Acme invoice email',false,undefined,'conversation');
- assert.equal(f.routerCalls(),0,'no router call');
+ assert.equal(f.routerCalls(),1);
+ const routing=f.requests.findIndex(item=>item.body?.tool_choice==='required');
+ assert.ok(routing>=0&&routing<f.requests.findIndex(item=>item.url.hostname==='gmail.googleapis.com'));
+ const tools=f.requests[routing].body?.tools as Data[];
+ assert.deepEqual(tools.map(tool=>tool.name),['clarify_request','search_personal_sources']);
+ assert.deepEqual(tools[1].parameters.properties.providers.items.enum,['gmail']);
  assert.ok(f.providerRequests(/\/messages\/acme-inv-0042/).length>=1,'the mailbox was still read');
  assert.ok(f.synthesisInputs.some(input=>/Invoice 0042/.test(input)),'synthesis still runs on the mail evidence');
  const router=(result.performance as Data).router as Data;
- assert.equal(router.tool,'search_personal_sources');assert.equal(router.attempts,0);assert.deepEqual(router.providers,['gmail']);assert.equal(router.needsCalculation,false);
+ assert.equal(router.tool,'search_personal_sources');assert.equal(router.attempts,1);assert.deepEqual(router.providers,['gmail']);assert.equal(router.needsCalculation,false);
  assert.equal(f.actionCount(),0);
 });
 
@@ -379,29 +377,20 @@ test('an admitted read still goes through the router while the assistant is wait
  assert.equal(f.routerCalls(),1);
 });
 
-test('a bare greeting or thanks is answered with no model call and a short natural reply',async t=>{
+test('bare greetings and thanks use the model’s reply without reading providers',async t=>{
  const f=fixture(t,{router:'reply_directly'});await f.connect();
- const hi=await ask('owner','hi',false,undefined,'conversation');
- assert.equal(hi.reply.summary,'hey');assert.equal(hi.route.reason,'deterministic_social_reply');
- // The reply to a greeting is not a question, so a second greeting is still deterministic and never nags.
- const again=await ask('owner','Hello!',false,undefined,'conversation');
- assert.equal(again.reply.summary,'hey');
- const morning=await ask('owner','good morning',false,undefined,'conversation');
- assert.equal(morning.reply.summary,'morning');
- const thanks=await ask('owner','thanks',false,undefined,'conversation');
- assert.equal(thanks.reply.summary,'anytime');
- for(const reply of [hi,again,morning,thanks]){assert.doesNotMatch(reply.reply.summary,/[.?]$|what do you need/);assert.equal(reply.reply.followUp,null);}
- assert.equal(f.providerRequests(/api\.openai\.com/).length,0);assert.equal(f.actionCount(),0);
+ for(const message of ['hi','Hello!','good morning','thanks']){
+  const result=await ask('owner',message,false,undefined,'conversation');
+  assert.equal(result.reply.summary,'sure, here you go');
+  assert.equal(result.route.reason,'model_selected_direct_reply');
+  assert.equal(result.reply.followUp,null);
+ }
+ assert.equal(f.routerCalls(),4);
+ assert.equal(f.providerRequests(/googleapis|notion\.com|api\.github\.com/).length,0);
+ assert.equal(f.actionCount(),0);
 });
 
 test('a bare greeting after a persisted question (no needs_input, no actions) keeps the router',async t=>{
- const {awaitingOwnerInput}=await import('../lib/oron/agent');
- // Real persisted shapes: structured content, with the question in the summary or in followUp, and as a JSON string.
- assert.equal(awaitingOwnerInput([{role:'assistant',content:{summary:'Which Dana did you mean?',sections:[],sources:[],followUp:null}}]),true);
- assert.equal(awaitingOwnerInput([{role:'assistant',content:{summary:'I found two.',sections:[],sources:[],followUp:'Which one'}}]),true);
- assert.equal(awaitingOwnerInput([{role:'assistant',content:JSON.stringify({summary:'Send it today?',sections:[],sources:[],followUp:null})}]),true);
- assert.equal(awaitingOwnerInput([{role:'assistant',content:{summary:'Booked',sections:[],sources:[],followUp:null}}]),false);
- assert.equal(awaitingOwnerInput([{role:'assistant',content:{summary:'Draft’s ready',sections:[],sources:[],followUp:null},actionIds:['a1']}]),true);
  const f=fixture(t,{router:'reply_directly'});await f.connect();
  persistedTurn(f,{summary:'I found two Acme threads. Which one did you mean?',sections:[],sources:[],followUp:null});
  const result=await ask('owner','hi',false,undefined,'conversation');

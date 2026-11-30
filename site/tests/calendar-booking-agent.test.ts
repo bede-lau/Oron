@@ -111,6 +111,9 @@ for(const scenario of ['current','legacy','edited'])test(`Telegram exam window a
  const {handleUpdate}=await import('../lib/oron/telegram.ts');
  const message=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
  const notes='https://course.example/assignments/math';
+ f.enqueueModelDecision('prepare_calendar_booking',{contextMode:'new_event',title:'Wrong model title',location:'Wrong model venue',description:'Wrong model description'});
+ f.enqueueModelDecision('read_calendar_agenda',{request:'taken by?'});
+ f.enqueueModelDecision('prepare_calendar_booking',{contextMode:'continue_event',title:'Still the wrong model title'});
  await handleUpdate(message(1,`Set an event on my calendar for my Math Exam:
 Opens: Tuesday, 1 December 2026, 9:30 AM
 Due: Tuesday, 1 December 2026, 12:00 PM
@@ -127,7 +130,8 @@ ${notes}`));
  assert.equal(read?.url.searchParams.get('timeMin'),'2026-12-01T09:30:00.000Z');
  assert.equal(read?.url.searchParams.get('timeMax'),'2026-12-01T12:00:00.000Z');
  await handleUpdate(message(3,"Can you just add the event anyways, it's okay if it conflicts"));
- assert.equal(f.modelCalls(),0);
+ assert.equal(f.modelCalls(),3);
+ assert.ok(f.requests.findIndex(request=>request.url.hostname==='api.openai.com')<f.requests.findIndex(request=>request.url.hostname==='www.googleapis.com'));
  assert.equal(f.actionCount(),1);
  assert.equal(f.inserted.length,0);
  const [draft]=await ownerActions().list('owner');
