@@ -27,7 +27,7 @@ const RECENCY='newer_than:120d';
 
 export type OutsideEvent={name:string;terms:string[];quoted:boolean};
 export type EmailEvidence={messageId:string;url:string;subject:string;from:string;title:string;date:string;start:number|null;end:number|null;allDay:boolean;timeZone:string;location:string|null;uid:string|null;hasIcs:boolean;attachmentsRead:number};
-export type EvidenceSearch={status:'searched'|'skipped'|'unavailable';messages:EmailEvidence[];pending:EvidenceRef[];detail:string;query?:string;conflicts:number;cancelled:number;guard?:GoogleConnectionGuard};
+export type EvidenceSearch={status:'searched'|'skipped'|'unavailable';messages:EmailEvidence[];pending:EvidenceRef[];detail:string;query?:string;conflicts:number;cancelled:number;registrationCancellations?:EvidenceRef[];guard?:GoogleConnectionGuard};
 export type ExistingInvite={id:string;calendarId:string;title:string;start:number;end:number;allDay:boolean;location:string;url:string;iCalUID:string|null;eventType:string;level:'identity'|'exact'|'similar'};
 export type InviteLookup={status:'match';event:ExistingInvite;events:ExistingInvite[]}|{status:'none';events:ExistingInvite[]}|{status:'ambiguous';events:ExistingInvite[]}|{status:'unavailable';reason:string;events:ExistingInvite[]};
 import type {EventIdentity,EvidenceRef} from './action-types';
@@ -44,6 +44,10 @@ const ACCEPT_WORDS=/\b(?:accepted|acceptance|you'?re\s+in|you\s+are\s+in|congrat
 const CONFIRMED_REGISTRATION=/\b(?:you(?:'re|\s+are)\s+(?:confirmed|in(?=[ \t]*[.!:,—–-]|\s*$))|you(?:'ve|\s+have)\s+been\s+accepted|registration\s+(?:is|has\s+been)\s+(?:approved|confirmed)|registration\s+(?:approved|confirmed)\s+for|your\s+registration\s+confirmed|accepted\s+to)\b/i;
 const UNCONFIRMED_REGISTRATION=/\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:confirmed|approved|accepted)|hasn'?t\s+been\s+(?:confirmed|approved|accepted)|(?:you(?:'re|\s+are)|you(?:'ve|\s+have)\s+been)\s+(?:on\s+(?:the|a|our)\s+wait[- ]?list|wait[- ]?listed))\b/i;
 const PENDING_REGISTRATION=/\b(?:applied\s+to\s+attend|application\s+(?:received|submitted|pending)|receipt\s+of\s+your\s+application|pending\s+(?:approval|confirmation|acceptance)|we(?:'ll|\s+will)\s+contact\s+you.{0,100}\bconfirm|awaiting\s+confirmation|wait[- ]?list(?:ed)?)\b/i;
+const LUMA_INFORMATIONAL_SUBJECT=/^(?:new message in|action needed before)\s|\s+is starting\s+(?:in\s+\d+\s+(?:minutes?|hours?)|tomorrow|now)[.!]?$/i;
+const EXPLICIT_CANCELLATION=/\b(?:the\s+event|this\s+event|your\s+(?:registration|booking|reservation))\s+(?:is(?:\s+now)?|was|has\s+been)\s+cancel(?:l)?ed\b/i;
+const LUMA_EVENT_LINK=/https:\/\/(?:luma\.com|lu\.ma)\/([a-z0-9-]{1,100})(?=[?#\s<>)]|$)/i;
+const LUMA_CANCELLATION_TITLE=/^(?:new message in|registration (?:is )?cancel(?:l)?ed for)\s+(.+)$/i;
 const MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december'];
 const WEEKDAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
 
@@ -248,6 +252,26 @@ function registrationText(subject:string,body:string){
  return `${subject}\n${currentBody}`.replace(/’/g,"'");
 }
 
+function lumaRegistrationEvent(document:SourceDocument,state:'pending'|'approved'):string|null{
+ const metadata=document.metadata;
+ if(metadata?.authenticatedLumaRegistration!==true||metadata?.calendarPartsIncomplete!==false||typeof metadata.learningBody!=='string')return null;
+ const prefix=`registration ${state==='pending'?'pending approval':'approved'} for `;
+ if(!document.title.toLowerCase().startsWith(prefix))return null;
+ // Provider ICS descriptions link directly to the event. This remains available when the organizer
+ // added a quoted note before the same link in the mail template. Keep only the event path.
+ if(state==='approved'&&Array.isArray(metadata.calendarParts)){
+  const paths=new Set(metadata.calendarParts.flatMap((part:unknown)=>typeof part==='string'
+   ? (part.replace(/\r\n?/g,'\n').replace(/\n[ \t]/g,'').match(/^DESCRIPTION(?:;[^:\n]*)?:[^\n]*$/gim)??[])
+    .flatMap(line=>LUMA_EVENT_LINK.exec(unescapeIcs(line))?.[1]??[])
+   : []));
+  if(paths.size===1)return paths.values().next().value??null;
+  if(paths.size>1)return null;
+ }
+ // In the actual mail body the first Luma link precedes payment, ticket and footer links.
+ // Stop at quoted mail and discard guest tokens, tracking codes and other URL data.
+ return LUMA_EVENT_LINK.exec(registrationText('',metadata.learningBody))?.[1]??null;
+}
+
 /** An application acknowledgement can contain dates or an ICS without establishing attendance. */
 export function hasPendingRegistration(subject:string,body:string):boolean{
  const text=registrationText(subject,body);
@@ -283,10 +307,16 @@ export function readEmailEvidence(document:SourceDocument,anchor:{date:string|nu
  const allIcs=parts.flatMap(part=>parseIcsEvents(part,anchor.timeZone)).filter(event=>event.start!==null&&(!anchor.date||event.date===anchor.date));
  const relevant=(evidence:EmailEvidence)=>!request||evidenceMatchesRequest(evidence,content,request);
  if(allIcs.some(event=>event.cancelled))return {evidence:null,reason:'cancelled'};
+ if(metadata.authenticatedLumaRegistration===true&&!allIcs.length&&LUMA_INFORMATIONAL_SUBJECT.test(subject)){
+  // Reminder and organizer-message templates can mention other people's approvals or waitlists.
+  // They are not registration notices. An explicit cancellation for the requested event still matters.
+  if(EXPLICIT_CANCELLATION.test(registrationText(subject,content))&&(!request||evidenceMatchesRequest({title:subject,subject},content,request)))return {evidence:null,reason:'cancelled'};
+  return {evidence:null,reason:'irrelevant'};
+ }
  if(hasPendingRegistration(subject,content)){
   const matchingIcs=allIcs.filter(event=>event.title&&(!request||evidenceMatchesRequest({title:event.title,subject},content,request)));
   const invite=matchingIcs.length===1?matchingIcs[0]:null;
-  const title=invite?.title||cleanSubjectTitle(subject.replace(/^(?:re:\s*)*(?:application\s+(?:received|submitted|pending)|wait[- ]?list(?:ed)?)\s*(?:[:–—-]|\bfor\b)\s*/i,''));
+  const title=invite?.title||cleanSubjectTitle(subject.replace(/^(?:re:\s*)*(?:application\s+(?:received|submitted|pending)|registration\s+pending\s+approval|wait[- ]?list(?:ed)?)\s*(?:[:–—-]|\bfor\b)\s*/i,''));
   if(request&&!evidenceMatchesRequest({title,subject},content,request))return {evidence:null,reason:'irrelevant'};
   return {evidence:null,reason:'pending',event:{title,uid:invite?.uid??null}};
  }
@@ -349,8 +379,11 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
  const client=(options.createClient??((accessToken:string,ms:number)=>new GoogleClient(accessToken,{maxContentChars:24_000,timeoutMs:ms})))(token,timeoutMs);
  const messages:EmailEvidence[]=[];
  const seen=new Set<string>();
- const pendingObservations=new Map<string,{ref:EvidenceRef;threadId:string|null;at:number;event:Pick<EmailEvidence,'title'|'uid'>}>();
+ const pendingObservations=new Map<string,{ref:EvidenceRef;threadId:string|null;at:number;event:Pick<EmailEvidence,'title'|'uid'>;lumaEvent:string|null}>();
  const confirmedByThread=new Map<string,Array<{at:number;event:EmailEvidence}>>();
+ const confirmedByLumaEvent=new Map<string,Array<{at:number;event:EmailEvidence}>>();
+ const confirmedAt=new Map<string,number>();
+ const lumaCancellations=new Map<string,{at:number;ref:EvidenceRef}>();
  let usedQuery:string|undefined,conflicts=0,cancelled=0;
  const cancelledUids=new Set<string>();
  for(const query of queries){
@@ -368,20 +401,37 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
    const metadata=isRecord(document.metadata)?document.metadata as Data:{};
    const threadId=typeof metadata.threadId==='string'&&metadata.threadId?metadata.threadId:null;
    const at=Date.parse(document.updatedAt??'');
-   if(read.reason==='pending'){
+   const exactRef=():EvidenceRef=>{
     const id=typeof metadata.messageId==='string'?metadata.messageId:document.id.replace(/^gmail:/,'');
-    pendingObservations.set(id,{ref:{kind:'gmail',id,url:`https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`,title:clean(document.title,200)||'Registration email'},threadId,at,event:read.event});
+    return {kind:'gmail',id,url:`https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`,title:clean(document.title,200)||'Registration email'};
+   };
+   if(read.reason==='pending'){
+    const ref=exactRef();
+    pendingObservations.set(ref.id,{ref,threadId,at,event:read.event,lumaEvent:lumaRegistrationEvent(document,'pending')});
     continue;
    }
    if(read.reason==='cancelled'){
     cancelled++;
     const parts=Array.isArray(metadata.calendarParts)?metadata.calendarParts.filter((part):part is string=>typeof part==='string'):[];
     for(const part of parts)for(const item of parseIcsEvents(part,anchor.timeZone))if(item.uid)cancelledUids.add(item.uid);
+    const title=metadata.authenticatedLumaRegistration===true?LUMA_CANCELLATION_TITLE.exec(document.title)?.[1]:undefined;
+    const cancellationTime=Number.isFinite(at)?at:Infinity;
+    if(title&&titlesAgree(title,event.name)){
+     const key=titleKey(title);
+     if(cancellationTime>=(lumaCancellations.get(key)?.at??-Infinity))lumaCancellations.set(key,{at:cancellationTime,ref:exactRef()});
+    }
     continue;
    }
    if(read.reason==='conflict'){conflicts++;continue;}
    if(!read.evidence)continue;
    const evidence=read.evidence;
+   confirmedAt.set(evidence.messageId,Number.isFinite(at)?at:-Infinity);
+   const lumaEvent=evidence.hasIcs&&evidence.uid&&evidence.end!==null?lumaRegistrationEvent(document,'approved'):null;
+   if(lumaEvent&&Number.isFinite(at)){
+    const confirmations=confirmedByLumaEvent.get(lumaEvent)??[];
+    confirmations.push({at,event:evidence});
+    confirmedByLumaEvent.set(lumaEvent,confirmations);
+   }
    if(threadId&&Number.isFinite(at)&&CONFIRMED_REGISTRATION.test(registrationText(evidence.subject,document.content??''))){
     const confirmations=confirmedByThread.get(threadId)??[];
     confirmations.push({at,event:evidence});
@@ -393,16 +443,23 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
   }
   if(messages.length||conflicts)break;
  }
- const live=messages.filter(item=>!item.uid||!cancelledUids.has(item.uid));
+ const isLumaCancelled=(item:EmailEvidence)=>{
+  const cancellation=lumaCancellations.get(titleKey(item.title));
+  return !!cancellation&&cancellation.at>=(confirmedAt.get(item.messageId)??-Infinity);
+ };
+ const live=messages.filter(item=>(!item.uid||!cancelledUids.has(item.uid))&&!isLumaCancelled(item));
  if(live.length<messages.length)cancelled+=messages.length-live.length;
  const pending=[...pendingObservations.values()].filter(item=>{
-  if(!item.threadId)return true;
-  return !confirmedByThread.get(item.threadId)?.some(({at,event})=>at>item.at&&(!event.uid||!item.event.uid||event.uid===item.event.uid)&&titlesAgree(event.title,item.event.title));
+  const isLaterMatching=({at,event}:{at:number;event:EmailEvidence})=>at>item.at&&(!event.uid||!item.event.uid||event.uid===item.event.uid)&&titlesAgree(event.title,item.event.title);
+  if(item.threadId&&confirmedByThread.get(item.threadId)?.some(isLaterMatching))return false;
+  // The registration provider can send an approval in its own Gmail thread. A later verified
+  // approval for the same event link and exact title supersedes the earlier pending notice.
+  return !item.lumaEvent||!confirmedByLumaEvent.get(item.lumaEvent)?.some(isLaterMatching);
  }).map(item=>item.ref);
  const afterRead=current?await settings(owner).catch(()=>null):null;
  if(current&&(!afterRead||connectionIdentity(current)!==connectionIdentity(afterRead)))return none('unavailable','The Google connection changed during the Gmail check, so the acceptance email could not be confirmed.');
  if(guard)options.onConnectionGuard?.(guard);
- return {status:'searched',messages:live,pending,detail:live.length?`Checked the connected Gmail account for the acceptance email (${live.length} match${live.length===1?'':'es'}).`:conflicts?'The matching email carries contradictory event details, so Oron did not draft from it.':cancelled?'The only matching email is a cancellation.':'No matching acceptance email was found in the connected Gmail account.',query:usedQuery,conflicts,cancelled,guard};
+ return {status:'searched',messages:live,pending,detail:live.length?`Checked the connected Gmail account for the acceptance email (${live.length} match${live.length===1?'':'es'}).`:conflicts?'The matching email carries contradictory event details, so Oron did not draft from it.':cancelled?'The only matching email is a cancellation.':'No matching acceptance email was found in the connected Gmail account.',query:usedQuery,conflicts,cancelled,guard,...(!live.length&&lumaCancellations.size?{registrationCancellations:[...lumaCancellations.values()].map(item=>item.ref)}:{})};
 }
 
 // ------------------------------------------------------ Calendar duplicate read
@@ -582,6 +639,7 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
  const gmail=await searchEventEvidence(owner,event,{date:input.anchorDate,timeZone},gmailOptions);
  const knownNow={title:input.user.title,location:input.user.location,date:input.anchorDate};
  if(guardConflict)return {kind:'unavailable',detail:'The Google connection changed while Oron was checking the email',known:knownNow,refs:[]};
+ if(gmail.registrationCancellations?.length)return {kind:'ambiguous',question:'Gmail says this event was cancelled. I haven’t drafted anything',known:knownNow,refs:gmail.registrationCancellations.slice(0,3),guard};
  const pendingRegistration=():PreflightResult=>({kind:'pending_registration',question:'The matching Gmail message says your registration is still pending. Ask me to check again after you receive a confirmation email.',refs:gmail.pending.slice(0,3),guard});
  // Distinct confirmation candidates. Contradictory (conflicts) or several distinct emails are "unresolved": they are
  // never silently treated as approval to create, but the live Calendar is still read first so a unique matching

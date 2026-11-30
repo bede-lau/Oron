@@ -38,7 +38,7 @@ const {parseBookingRequest}=await import('../lib/oron/calendar-booking.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void;setTime:(now:number)=>void}}};
-type Mail={id:string;subject:string;from:string;body:string;ics?:string;icsAttachment?:boolean;threadId?:string;receivedAt?:number};
+type Mail={id:string;subject:string;from:string;body:string;ics?:string;icsAttachment?:boolean;threadId?:string;receivedAt?:number;authentication?:string};
 type CalendarEvent={id:string;summary:string;start:string;end:string;location?:string;iCalUID?:string;status?:string;hidden?:boolean};
 // Friday 30 Oct 2026 22:11 Europe/London (GMT): the moment of the live report.
 const NOW=Date.UTC(2026,9,30,22,11);
@@ -94,7 +94,9 @@ function fixture(t:Context){
    const parts:Data[]=[{mimeType:'text/plain',body:{data:b64(mail.body)}}];
    if(mail.ics&&!mail.icsAttachment)parts.push({mimeType:'text/calendar',filename:'invite.ics',body:{data:b64(mail.ics)}});
    if(mail.ics&&mail.icsAttachment)parts.push({mimeType:'application/ics',filename:'invite.ics',body:{attachmentId:'att-'+mail.id,size:mail.ics.length}});
-   return Response.json({id:mail.id,threadId:mail.threadId??'t-'+mail.id,internalDate:String(mail.receivedAt??NOW-2*3_600_000),labelIds:['INBOX'],snippet:mail.body.slice(0,80),payload:{mimeType:'multipart/mixed',headers:[{name:'Subject',value:mail.subject},{name:'From',value:mail.from},{name:'Date',value:'Fri, 30 Oct 2026 20:05:00 +0000'}],parts}});
+   const headers=[{name:'Subject',value:mail.subject},{name:'From',value:mail.from},{name:'Date',value:'Fri, 30 Oct 2026 20:05:00 +0000'}];
+   if(mail.authentication)headers.push({name:'Authentication-Results',value:mail.authentication});
+   return Response.json({id:mail.id,threadId:mail.threadId??'t-'+mail.id,internalDate:String(mail.receivedAt??NOW-2*3_600_000),labelIds:['INBOX'],snippet:mail.body.slice(0,80),payload:{mimeType:'multipart/mixed',headers,parts}});
   }
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='GET'){
    if(f.calendarStatus!==200)return new Response('{}',{status:f.calendarStatus});
@@ -266,6 +268,77 @@ test('a later relevant pending message stops an older confirmation, while a late
  assert.equal(confirmed.completion.status,'approval_required');assert.equal(confirmed.actionIds.length,1);
  assert.equal(f.inserted.length,0,'drafting still requires explicit approval');
 });
+
+for(const mode of ['matching approval','different Luma event','unverified sender','newer pending notice','missing calendar attachment','newer cancellation'] as const){
+test(`Luma registration sent in separate Gmail threads through Telegram (${mode})`,async t=>{
+ const f=fixture(t);await f.connect();await keySet('owner','owner');
+ const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',googleExpires:NOW+3*86_400_000});
+ const title=INVITE.summary;
+ const authenticated=(domain:string)=>`mx.google.com; dkim=pass header.i=@amazonses.com; dkim=pass header.i=@${domain} header.s=test; spf=pass (${'fixture '.repeat(50)}); dmarc=pass (p=REJECT) header.from=${domain}`;
+ const older=NOW-2*3_600_000,newer=NOW-3_600_000;
+ const time='Sunday, November 1\n9:00 AM - 7:30 PM GMT';
+ const eventLink=`https://lu.ma/${mode==='different Luma event'?'another-event':'fixture-event'}?test=1`;
+ const calendarAttachment=ICS.replace('END:VEVENT',`DESCRIPTION:Event page\\n${eventLink}\r\nEND:VEVENT`);
+ const lumaAnnouncement={from:'Organizer <organizer@user.luma-mail.com>',authentication:authenticated('user.luma-mail.com'),receivedAt:newer+2};
+ f.mailbox.push({
+  ...lumaAnnouncement,id:'luma-announcement',subject:`New message in ${title}`,
+  body:mode==='newer cancellation'?`The event is cancelled.\n${title}`:`Check your team’s registration. Some group members have not yet been confirmed.\n${title}\n${time}`,
+ },{
+  ...lumaAnnouncement,id:'luma-reminder',subject:`⏰ ${title} is starting in 1 hour`,body:`Thanks for registering.\n${title}\n${time}`,
+ },{
+  ...lumaAnnouncement,id:'luma-info',subject:'Action needed before the workshop',body:`Anyone who registered for ${title} should bring their ID.\n${time}`,
+ },{
+  id:'luma-pending',subject:`Registration pending approval for ${title}`,from:'Event team <team@calendar.luma-mail.com>',
+  authentication:authenticated('calendar.luma-mail.com'),receivedAt:mode==='newer pending notice'?newer+1:older,
+  body:`You are pending approval for\n${title}\nhttps://luma.com/fixture-event\n${time}\nhttps://luma.com/london`,
+ },{
+  id:'luma-approved',subject:`Registration approved for ${title}`,from:'Organizer <organizer@user.luma-mail.com>',
+  authentication:authenticated(mode==='unverified sender'?'unrelated.example':'user.luma-mail.com'),receivedAt:newer,
+  body:`You've got a spot at\n${title}\n${time}\n> An earlier note from the organizer.\n${eventLink}\nhttps://luma.com/london`,
+  ...(mode==='missing calendar attachment'?{}:{ics:calendarAttachment,icsAttachment:true}),
+ });
+ f.events.push(INVITE);
+ f.router.push({tool:'track_invitation_booking',args:{operation:'draft',eventName:title,reminderDate:null,reminderTime:null}});
+ const send=async(id:number,text:string)=>{
+  const work:Promise<unknown>[]=[],offset=f.telegram.length;
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+   body:JSON.stringify({update_id:id,message:{message_id:id,text,chat:{id:123,type:'private'},from:{id:456}}}),
+  }),{waitUntil(promise){work.push(promise);}});
+  await Promise.allSettled(work);
+  assert.equal(response.status,200,await response.text());
+  const replies=f.telegram.slice(offset).filter(call=>call.method==='sendMessage');
+  return { delivered:replies.map(call=>String(call.body.text)).join('\n'),links:replies.flatMap(call=>Array.isArray(call.body.entities)?call.body.entities:[]).flatMap(entity=>entity.type==='text_link'?[entity.url]:[]) };
+ };
+ const {delivered,links}=await send(201,`I got accepted for “${title}” by email. Add it to my calendar and include exact sources.`);
+ if(mode==='matching approval'){
+  assert.match(delivered,/already on your calendar/i);
+  assert.deepEqual(links,[
+   'https://calendar.google.com/calendar/event?eid=inv1',
+   'https://mail.google.com/mail/u/0/#all/luma-approved',
+  ]);
+  for(const [index,askForSources] of [false,true].entries()){
+   f.router.push({tool:'track_invitation_booking',args:{operation:'status',eventName:null,reminderDate:null,reminderTime:null}});
+   const recalled=await send(202+index,'Did that invite make it onto my calendar?'+(askForSources?' Include exact sources.':''));
+   assert.match(recalled.delivered,/was already on your calendar/);
+   assert.ok(recalled.delivered.includes(title));
+   assert.deepEqual(recalled.links,askForSources?links:[]);
+  }
+  assert.equal(f.calendarLists,1);
+ }else if(mode==='newer cancellation'){
+  assert.match(delivered,/Gmail says this event was cancelled/i);
+  assert.deepEqual(links,['https://mail.google.com/mail/u/0/#all/luma-announcement']);
+  assert.equal(f.calendarLists,0);
+ }else{
+  assert.match(delivered,/registration is still pending/i);
+  assert.ok(!links.some(url=>String(url).endsWith('/luma-approved')));
+ }
+ assert.equal(f.actionCount(),0);
+ assert.equal(f.inserted.length,0);
+});
+}
 
 test('the production model-first route keeps pending registration separate from Calendar fields and rechecks on retry',async t=>{
  const f=fixture(t);await f.connect();
