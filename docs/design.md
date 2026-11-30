@@ -354,6 +354,7 @@ Lifecycle of one owner turn: route and answer as before, build venue cards from 
 | Evidence | Source | Result |
 | --- | --- | --- |
 | Dishoom King's Cross | Branch page JSON-LD (name, 5 Stable Street) and its Sanity image on the pinned `daku84np/production` path, no query | Photo and links |
+| Dishoom King's Cross, branch page not in the search results | The catalogued canonical page `/kings-cross/` is read in place of a search result when the owner asks for a photo and names that exact branch, and the reply names it or cites the page. If it is refused, too large, timed out or declares nothing, the pinned record of that branch stands in. Trace `pageSource` is `catalog` | Photo and links; nothing after a 404, a redirect or a page declaring another place |
 | Franco Manca Canary Wharf | Branch page completes 404; pinned first-party `Canary-Wharf-moodboard-3.jpg`, linked by the archived official branch page | Photo and brand home link only when that branch's photo is asked for; no branch link, no map, no claim about opening |
 | Brasserie Zédel, The Delaunay | Home page JSON-LD and same-page image | Photo and links |
 | Dishoom King's Cross, branch page refused (403), over the page cap, timed out, or loaded with no declared place (client-rendered) | Pinned record of that exact branch in `venue-media.ts` (address, canonical page, menu page, own Sanity photo), used only when the page read is that branch's own page from the search results, the reply names the branch whenever it names the brand, and the question names no other branch | Photo, Website, Map and Menu. A page that declares any place wins; a 404, 410, redirect or non-HTML answer is never replaced, and the brand home page never triggers it |
@@ -365,9 +366,45 @@ Follow-up after the first live test (fixtures in the live shapes; live retest pe
 - **Order and numbers:** slideshow photos and the venue link list follow the reply's own list entries, and each carries its venue's position in that list, so a text-only venue in the middle leaves a gap (1 and 3). If a venue's position cannot be found, no numerals are shown.
 - **Leftover picture markup:** `![Name]` with no address is removed when that venue's own photo is sent, and a "Photo from" lead-in goes with the image URL it introduced. Other venues' text stays as written.
 - **Picture text:** when a verified photo is sent, literal image URLs, "Photo:" rows, credits and sentences about a generic or stand-in picture are removed, with their media sources. The answer and other requested sources stay.
-- **Captions:** every photo is captioned with its venue. The pinned Franco Manca photo is captioned "archived official photo".
+- **Captions:** every photo is captioned with its venue. The pinned Franco Manca photo is captioned "archived official photo". With that archived card, the text does not call the dead branch page a verified official page, and picture markup the native photo replaces is removed even when its alt text is the only place the full branch name appears.
 
 Status: implemented and verified with fixtures through the normal webhook (`site/tests/telegram-rich-replies.test.ts`). The four public image URLs were fetched anonymously (JPEG, 200). Not verified: Telegram accepting this payload live, including a URL photo inside a slideshow. No live message has been sent.
+
+## Telegram rich agenda and research replies (batch 2)
+
+Implemented and verified with webhook and renderer tests against a stubbed Bot API. Not verified against live Telegram.
+
+**Selection.** The final Telegram send calls `renderRichReply`. A reply gets a layout only from its `display` marker, which Oron's code attaches where the reply was produced; the owner's wording and model output never select a layout. A reply without a marker, or one a layout cannot fit, takes the existing text path unchanged.
+
+| Reply | Marker attached when | Layout |
+|---|---|---|
+| Calendar agenda | `answerCalendarAgenda` formatted a complete, day-grouped list from a verified read (not a one-line time answer, an empty result, a limited reply, or an authentication or error reply) | Summary, then per day a heading and a list. Each event is its title, its time in bold, and its location, on separate rows, with the formatter's exact wording for all-day, multi-day and time-zone cases |
+| Public research | The answer came from this turn's broad public search, cites only pages that search returned, and is not a venue, action, attachment, source-scoped or scheduled turn | Takeaway first, then each section as a bold title and a native list |
+
+**Agenda privacy.** Only the title, time and location the text path already shows are rendered. Location text is never made a link. A "Directions" link is added only when the owner asks for links and the formatter classified the location as a street address (a street word with a number, or a postcode, and no web address or meeting word). Descriptions, attendees and conference links are never read into the reply.
+
+**Research rules.** One section becomes a two-column compact table only when it has 2 to 6 rows, every row is `label: value`, labels are unique and short, and every value is the same typed kind (money, percentage, number with a unit, year, yes or no). A section over 600 characters, or any section after the third, goes in a collapsed details block with its full text. At least two points are required, otherwise the reply stays text. Links in the text stay plain text.
+
+**Sources.** Omitted by default. When the owner asks for sources or links (and has not declined links), the reply's own validated source list is appended, in order. Nothing is added to it.
+
+**Exact source identity.** A research reply is marked only when every one of its sources is exactly an address the search returned: scheme, host, port, path and query all equal (fragment ignored). The same path with a changed query or port is a different page and leaves the reply on the text path. A turn that put any private source in context is never marked.
+
+**Addresses inside research text.** The rich body never shows a raw address or Markdown link. A Markdown link keeps its label; a bare address becomes the matching source's title, or the site name when it matches none. A label is clickable only when the owner asked for links and the address is exactly one of the reply's verified sources. Asking for no links (including "no meeting links") is not a request for links.
+
+**Plain text.** "Plain text" or "text only" sends the classic `sendMessage` for every layout. "No links" stays eligible for a rich layout with nothing clickable.
+
+**Bounds and delivery.** The same limits as batch 1 (32,768 bytes of text, 500 blocks counting list items, table rows and details). A reply over a limit returns `null` and the complete text path runs. Delivery is the batch 1 path: one `sendRichMessage`, no second send after an accepted, timed out or unreadable result, text fallback only after Telegram's explicit refusal. `TELEGRAM_RICH_REPLIES=off` turns every layout off.
+
+**Telemetry.** `oron.telegram.rich` logs `{layout, outcome}` with fixed words only (`venue`, `agenda`, `research`, `none`; `sent`, `refused`, `legacy`).
+
+| Verified by test | Where |
+|---|---|
+| Exact agenda payload, all-day, multi-day, escaped Unicode, no link without asking, no meeting link, description or attendee | `calendar-agenda-activation.test.ts` RICH-AGENDA-001, 002 |
+| Finite window grouped by day, marker saved with the reply, duplicate update sends once | RICH-AGENDA-003 |
+| Empty day and opt-out stay text; single event; long day complete | RICH-AGENDA-004, 005 |
+| Marker validation, model replies stripped, row shapes, time zone day split, address rule, bounds | `telegram-rich-layouts.test.ts` |
+| Research payload, sources off, on and declined, forged or unverified marker, short answer, opt-out, uncertain and refused delivery | `telegram-rich-replies.test.ts` |
+| Altered query or port never marked; raw address and Markdown link become labels; clickable only when asked and exact; plain text stays classic; private-source turn stays text | `telegram-rich-replies.test.ts` (research citations, private note), RICH-AGENDA-006 |
 
 ## Core model routing behavior
 

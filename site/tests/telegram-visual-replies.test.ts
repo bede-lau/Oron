@@ -429,7 +429,7 @@ for(const typingFails of [false,true]){
 
 /* ---------- Mixed photo and link preferences ---------- */
 test('visualPreference separates photo and link opt-outs',()=>{
- const cases:[string,{links:boolean;photos:boolean}][]=[
+ const cases:[string,{links:boolean;photos:boolean;plain?:true}][]=[
   [LIVE_INPUT,{links:true,photos:true}],
   ['recommend one cheap restaurant in Canary Wharf, include the website link but no photos',{links:true,photos:false}],
   ['cheap ramen in Canary Wharf, no pics please',{links:true,photos:false}],
@@ -438,7 +438,7 @@ test('visualPreference separates photo and link opt-outs',()=>{
   ['cheap ramen in Canary Wharf, send a picture, don’t include any urls or buttons',{links:false,photos:true}],
   ['cheap ramen in Canary Wharf without sources or photos',{links:false,photos:false}],
   ['cheap ramen in Canary Wharf, no photos, links or buttons',{links:false,photos:false}],
-  ['cheap ramen in Canary Wharf with a photo, text only',{links:false,photos:false}],
+  ['cheap ramen in Canary Wharf with a photo, text only',{links:false,photos:false,plain:true}],
  ];
  for(const [message,expected] of cases)assert.deepEqual(visualPreference(message),expected,message);
 });

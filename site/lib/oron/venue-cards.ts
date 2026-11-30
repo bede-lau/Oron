@@ -1,7 +1,7 @@
 import {isBookingPlatformHost} from './dining';
 import {VENUE_CARD_LIMITS,TRACKING_PARAM as TRACKING,type AssistantReply,type VenueCard} from './format';
 import type {VenuePagePlace} from './venue-public-page';
-import {archivedBranchPhoto,pinnedBranch} from './venue-media';
+import {archivedBranchPhoto,pinnedBranch,pinnedBranchPages} from './venue-media';
 import {safeVenueUrl} from './venue-url';
 
 /**
@@ -39,8 +39,10 @@ const DECLINED=new RegExp(`${DECLINE}(${ANY_WORD}(?:\\s*(?:,|or|and|nor|&)\\s*(?
  * every clickable link, the Sources footer and buttons, and still allows a photo only when one was expressly asked
  * for; "text only" turns both off.
  */
-export function visualPreference(message:string):{links:boolean;photos:boolean}{
- if(/\b(?:text|words)\s+only\b|\bjust\s+(?:the\s+)?(?:text|name|names)\b|\bplain\s+text\b/i.test(message))return {links:false,photos:false};
+export function visualPreference(message:string):{links:boolean;photos:boolean;plain?:true}{
+ // "Plain text" or "text only" asks for an ordinary message, not only for one without links: `plain` says so.
+ if(/\b(?:text|words)\s+only\b|\bplain\s+text\b/i.test(message))return {links:false,photos:false,plain:true};
+ if(/\bjust\s+(?:the\s+)?(?:text|name|names)\b/i.test(message))return {links:false,photos:false};
  let links=true,photos=true,rest=message;
  for(const match of message.matchAll(DECLINED)){
   if(new RegExp(`\\b${LINK_WORD}\\b`,'i').test(match[1]))links=false;
@@ -137,7 +139,7 @@ const DETAIL_LABEL=/^(?:(?:the|its|exact|official|verified|full|branch|venue|res
  * answered "not found". A reply about several venues gets the same branch checks for each one separately, always
  * on first-party evidence, and each card is marked `listed` so one venue's photo never stands for the whole list.
  */
-export function buildVenueCards(input:{reply:AssistantReply;message:string;evidence:VenueEvidence;places?:VenuePagePlace[];gone?:string[];unavailable?:string[]}):{cards:VenueCard[];readUrl:string|null;readUrls:string[];state:VenueCardState;candidates:number;typed:boolean;lead:string|null}{
+export function buildVenueCards(input:{reply:AssistantReply;message:string;evidence:VenueEvidence;places?:VenuePagePlace[];gone?:string[];unavailable?:string[]}):{cards:VenueCard[];readUrl:string|null;readUrls:string[];state:VenueCardState;candidates:number;typed:boolean;lead:string|null;catalog:boolean}{
  const {reply,message,evidence}=input,places=input.places??[];
  const text=[reply.summary,...reply.sections.flatMap(section=>[section.title,...section.items])].join('\n'),words=tokens(text);
  const asked=squash(message),said=squash(text);
@@ -153,6 +155,19 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   const host=hosts.get(key)??{brand,pages:[],titles:[]};hosts.set(key,host);
   if(!host.pages.some(page=>page.href===url.href))host.pages.push(url);
   const title=titled.get(clean);if(title)host.titles.push(...title.split(/\s+[|–—·•-]\s+|:\s+/).map(part=>part.trim()).filter(Boolean));
+ }
+ // A pinned branch the owner asked a photo of by its exact name, and the reply confirms (by that name or by the
+ // branch's canonical address): its catalogued official page is read as if search had returned it, so the branch is
+ // checked on its own page even when search only found an estate, brand, menu or other page. Nothing else is added.
+ let catalogPage:string|null=null;
+ if(new RegExp(`\\b${PHOTO_WORD}\\b`,'i').test(message))for(const website of pinnedBranchPages((site,branch,page)=>{
+  const brand=hostBrand(site),whole=brand+branch,count=(text:string,part:string)=>text.split(part).length-1;
+  return asked.includes(whole)&&count(asked,brand)===count(asked,whole)&&(said.includes(whole)||text.includes(page.replace(/^https:\/\/(?:www\.)?/,'').replace(/\/$/,'')));
+ })){
+  const url=new URL(website),key=url.hostname.replace(/^www\./,''),host=hosts.get(key)??{brand:hostBrand(url.hostname),pages:[],titles:[]};hosts.set(key,host);
+  // Search may already have returned this page, with or without "www" or a trailing slash: it is not added twice.
+  const same=(page:URL)=>page.hostname.replace(/^www\./,'')===key&&page.pathname.replace(/\/+$/,'')===url.pathname.replace(/\/+$/,'')&&page.search===url.search;
+  if(!host.pages.some(same)){host.pages.unshift(url);catalogPage??=url.href;}
  }
  const messageWords=tokens(message);
  const cards:VenueCard[]=[];let readUrl:string|null=null;const found:{name:string;brand:string;website:string;page:URL|null;host:string;typed:boolean;branch:string[];booking?:string;menu?:string}[]=[];
@@ -306,5 +321,5 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   cards.push(card);
  }
  if(multi&&cards.length)state=readUrls.length&&input.places===undefined?'page_needed':cards.some(card=>card.photo)?'shortlist_with_photos':'shortlist_text';
- return {cards,readUrl:places.length?null:readUrl,readUrls:places.length?[]:readUrls,state,candidates:found.length,typed:found.some(item=>item.typed),lead};
+ return {cards,readUrl:places.length?null:readUrl,readUrls:places.length?[]:readUrls,state,candidates:found.length,typed:found.some(item=>item.typed),lead,catalog:!!catalogPage&&readUrls.includes(catalogPage)};
 }

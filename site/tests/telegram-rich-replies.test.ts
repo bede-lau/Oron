@@ -146,6 +146,8 @@ function assertBlock(block:Data,depth=0):void{
   case 'photo':{keys(block,['type','photo'],['caption']);const photo=block.photo as Data;keys(photo,['type','media']);assert.equal(photo.type,'photo');https(photo.media);assert.equal(new URL(photo.media as string).search,'','no query on a photo');if(block.caption){keys(block.caption as Data,['text'],['credit']);assertRichText((block.caption as Data).text);}break;}
   case 'slideshow':keys(block,['type','blocks'],['caption']);assert.ok((block.blocks as Data[]).length>=2);for(const child of block.blocks as Data[]){assert.equal(child.type,'photo');assertBlock(child,depth+1);}if(block.caption){keys(block.caption as Data,['text'],['credit']);assertRichText((block.caption as Data).text);}break;
   case 'buttons':keys(block,['type','buttons'],['align']);assert.ok((block.buttons as Data[]).length>=1&&(block.buttons as Data[]).length<=8);for(const button of block.buttons as Data[]){keys(button,['text','url']);assert.equal(typeof button.text,'string');https(button.url);}break;
+  case 'table':keys(block,['type','cells'],['is_bordered','is_striped','is_compact','caption']);assert.ok((block.cells as Data[][]).length>=2);for(const row of block.cells as Data[][]){assert.equal(row.length,(block.cells as Data[][])[0].length,'a rectangular table');for(const cell of row){keys(cell,['align','valign'],['text','is_header','colspan','rowspan']);assert.ok(['left','center','right'].includes(cell.align as string)&&['top','middle','bottom'].includes(cell.valign as string));if(cell.text!==undefined)assertRichText(cell.text);if('is_header' in cell)assert.equal(cell.is_header,true);}}break;
+  case 'details':keys(block,['type','summary','blocks'],['is_open']);assertRichText(block.summary);assert.ok((block.blocks as Data[]).length>0);for(const child of block.blocks as Data[])assertBlock(child,depth+1);break;
   default:assert.fail(`unexpected block type ${String(block.type)}`);
  }
 }
@@ -911,4 +913,172 @@ test('a clause that carries a price or a time is kept even when it also has a ph
  const said=JSON.stringify(rich.blocks);
  assert.ok(said.includes('£19.75')&&said.includes('11:30am'),'the price and the time stay');
  assert.ok(!said.includes('generic image'),'a clause that is only about the picture still goes');
+});
+
+test('v289 Dishoom shape: search never returned the branch page, so the catalogued canonical page is read, and the pinned branch stands in when it is empty',async t=>{
+ const empty=padded('<!DOCTYPE html><html><head><title>Dishoom</title></head><body><div id="app"></div></body></html>',833_565);
+ const reply={summary:'Yes, Dishoom King’s Cross is a good dinner pick: Bombay comfort food in a big Victorian transit shed',sections:[{title:'Details',items:['![Dishoom King’s Cross](https://upload.wikimedia.org/wikipedia/commons/1/1a/Dishoom_Kings_Cross.jpg)','Official website: https://www.dishoom.com/kings-cross/','Menu: https://www.dishoom.com/menu/kings-cross-all-day/','Address: 5 Stable Street, London N1C 4AB']}],sources:[],followUp:null};
+ for(const [id,sources,pages] of [
+  [170,[DISHOOM_MENU,KX_ESTATE],{[DISHOOM_KX]:empty,[DISHOOM_MENU]:empty}],
+  [171,[KX_ESTATE],{[DISHOOM_KX]:empty}],
+  [172,[DISHOOM_HOME,'https://www.dishoom.com/journal/kings-cross-story/'],{[DISHOOM_KX]:{status:403},[DISHOOM_HOME]:DISHOOM_HOME_PAGE}],
+ ] as const){
+  const f=fixture(t,{synthesis:reply,sources:[...sources],pages:pages as never});
+  await handleUpdate(update(id,LIVE_DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],`case ${id}`);
+  const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks),body=JSON.stringify(f.sends()[0].body);
+  assert.deepEqual(found.photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]],`case ${id}: the branch’s own photo`);
+  assert.deepEqual(found.buttons.map(([label,url])=>[label,url.split('?')[0]]),[['Website',DISHOOM_KX],['Map','https://www.google.com/maps/search/'],['Menu',DISHOOM_MENU]],`case ${id}`);
+  assert.ok(!body.includes('wikimedia')&&!body.includes('!['),`case ${id}: no raw external image`);
+  assert.deepEqual(f.pageRequests,[DISHOOM_KX],`case ${id}: one read, of the catalogued branch page`);
+  assert.equal(f.traces[0].state,'card_pinned_branch');assert.equal(f.traces[0].pageSource,'catalog');
+ }
+ // The catalogued page is read and declares the branch itself: the live page wins, as for any venue.
+ const live=fixture(t,{synthesis:reply,sources:[KX_ESTATE],pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE}});
+ await handleUpdate(update(173,LIVE_DISHOOM_ASK));
+ assert.equal(live.traces[0].state,'card_with_photo');assert.deepEqual(targets(assertRichRequest(live.sends()[0].body)).photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]]);
+ // Guards: another place declared, a redirect, a 404, no photo asked, another branch named, the reply about another branch.
+ for(const [id,ask,text,pages] of [
+  [174,LIVE_DISHOOM_ASK,reply.summary,{[DISHOOM_KX]:dishoomBranch(DISHOOM_KX,'Covent Garden','12 Upper St Martin’s Lane','WC2H 9FB',DISHOOM_PHOTO)}],
+  [175,LIVE_DISHOOM_ASK,reply.summary,{[DISHOOM_KX]:{redirect:DISHOOM_HOME},[DISHOOM_HOME]:empty}],
+  [176,LIVE_DISHOOM_ASK,reply.summary,{[DISHOOM_KX]:{status:404}}],
+  [177,'Would you recommend Dishoom King’s Cross for dinner? Keep it short.',reply.summary,{[DISHOOM_KX]:empty}],
+  [178,'Dishoom King’s Cross or Dishoom Covent Garden for dinner? Show a real photo.',reply.summary,{[DISHOOM_KX]:empty}],
+  [179,LIVE_DISHOOM_ASK,'Dishoom Covent Garden is the better dinner pick',{[DISHOOM_KX]:empty}],
+ ] as const){
+  const closed=fixture(t,{synthesis:{summary:text,sections:[],sources:[],followUp:null},sources:[KX_ESTATE],pages:pages as never});
+  await handleUpdate(update(id,ask));
+  assert.equal(closed.sends().length,1,`case ${id}`);
+  assert.ok(!JSON.stringify(closed.sends()[0].body).includes(DISHOOM_PHOTO),`case ${id}: no pinned photo`);
+ }
+ // Photos declined: the catalogued page is still the branch's page, but no photo is sent.
+ const declined=fixture(t,{synthesis:reply,sources:[KX_ESTATE],pages:{[DISHOOM_KX]:empty}});
+ await handleUpdate(update(180,LIVE_DISHOOM_ASK+' Actually no photos'));
+ assert.ok(!JSON.stringify(declined.sends()[0].body).includes('cdn.sanity.io'));
+});
+
+test('v289 Franco shape: a Markdown image whose alt text holds the only full branch name is not left under the native photo',async t=>{
+ const THEFORK='https://cdn.thefork.com/tf-lab/image/upload/w_664,h_374/restaurant/franco-manca-canary-wharf/entrance.jpg';
+ const reply={summary:'Franco Manca at Crossrail Place, with a branch photo and verified official store page',sections:[{title:'Franco Manca, Canary Wharf',items:[`![Franco Manca Canary Wharf entrance](${THEFORK})`,'Address: Crossrail Place, London E14 5AR','Worth going: yes for quick, cheap sourdough pizza from about £9']}],sources:[],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[FM_CW,FM_HOME],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(190,LIVE_FM_ASK.replace(' Include source links','')));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks),body=JSON.stringify(f.sends()[0].body);
+ assert.deepEqual(found.photos,[['Franco Manca Canary Wharf, archived official photo',FM_PHOTO]]);
+ assert.ok(!body.includes('![')&&!body.includes('thefork'),'no literal Markdown image');
+ assert.ok(!/official (?:store|branch) page/i.test(body),'the 404 branch page is not called verified');
+ assert.ok(body.includes('Franco Manca at Crossrail Place')&&body.includes('Crossrail Place, London E14 5AR')&&body.includes('about £9'),'address and meaning kept');
+ assert.ok(!body.includes(FM_CW),'the dead branch page is not linked');
+ assert.equal(f.traces[0].state,'card_archived_photo');
+ // A shortlist keeps another venue's image markup and wording: only the pictured venue's own image is replaced.
+ const two=fixture(t,{synthesis:{summary:'Two pizza picks near Canary Wharf',sections:[{title:'Picks',items:[`Franco Manca Canary Wharf: ![Franco Manca Canary Wharf entrance](${THEFORK}) quick sourdough`,'Pizza Pilgrims Canary Wharf: no official photo, Neapolitan pizza with a verified official store page']}],sources:[],followUp:null},sources:[FM_CW,FM_HOME],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(191,'Franco Manca Canary Wharf or Pizza Pilgrims Canary Wharf for pizza? Show a real photo of the Franco Manca Canary Wharf branch'));
+ const other=JSON.stringify(two.sends()[0].body);
+ assert.ok(other.includes('Pizza Pilgrims Canary Wharf')&&other.includes('Neapolitan pizza'),'the other venue keeps its row');
+});
+
+// Batch 2: public research laid out natively, only for an answer built from this turn's public search.
+const SPEC_A='https://www.apple.com/iphone-16/specs/',SPEC_B='https://store.google.com/product/pixel_9_specs';
+const RESEARCH_ASK='Research and compare iPhone 16 vs Pixel 9 price and updates';
+const RESEARCH={summary:'The Pixel 9 is the better buy for most people: cheaper, with a longer update promise',sections:[{title:'Price',items:['iPhone 16: £799','Pixel 9: £699']},{title:'Why',items:['Pixel 9 gets seven years of updates','iPhone 16 has the faster chip “A18” 🚀']},{title:'Background',items:['Both launched in autumn 2024. '+'Supporting detail that runs long. '.repeat(22)+'End of the background']}],sources:[{title:'iPhone 16 specs',url:SPEC_A},{title:'Pixel 9 specs',url:SPEC_B}],followUp:null};
+test('research: takeaway first, a narrow table for typed comparable rows, a native list, long prose collapsed, no sources unless asked',async t=>{
+ const f=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B]});
+ await handleUpdate(update(300,RESEARCH_ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);assert.equal(f.searches(),1,'one search, no extra provider call');const calls=f.modelCalls();
+ const blocks=assertRichRequest(f.sends()[0].body) as Data[],cell=(text:unknown,header=false)=>({text:header?{type:'bold',text}:text,...(header?{is_header:true}:{}),align:'left',valign:'top'});
+ assert.deepEqual(blocks[0],{type:'paragraph',text:RESEARCH.summary});
+ assert.deepEqual(blocks[1],{type:'table',is_compact:true,cells:[[cell('Option',true),cell('Price',true)],[cell('iPhone 16'),cell('£799')],[cell('Pixel 9'),cell('£699')]]});
+ assert.deepEqual(blocks[2],{type:'paragraph',text:{type:'bold',text:'Why'}});
+ assert.deepEqual(blocks[3],{type:'list',items:RESEARCH.sections[1].items.map(text=>({blocks:[{type:'paragraph',text}]}))});
+ assert.deepEqual(blocks[4],{type:'details',summary:{type:'bold',text:'Background'},blocks:[{type:'list',items:[{blocks:[{type:'paragraph',text:RESEARCH.sections[2].items[0]}]}]}]});
+ assert.equal(blocks.length,5);assert.ok(!JSON.stringify(blocks).includes('"url"')&&!JSON.stringify(blocks).includes('apple.com'),'sources omitted by default');
+ // Source links asked: exactly the reply's validated sources, in order.
+ const asked=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B]});
+ await handleUpdate(update(301,RESEARCH_ASK+'. Include source links'));
+ assert.equal(asked.modelCalls(),calls,'the layout costs no model call');
+ const withSources=assertRichRequest(asked.sends()[0].body) as Data[];
+ assert.deepEqual(withSources.slice(5),[{type:'paragraph',text:{type:'bold',text:'Sources'}},{type:'list',items:[{blocks:[{type:'paragraph',text:{type:'url',text:'iPhone 16 specs',url:SPEC_A}}]},{blocks:[{type:'paragraph',text:{type:'url',text:'Pixel 9 specs',url:SPEC_B}}]}]}]);
+ // Links declined: no source list even though sources were named.
+ const declined=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B]});
+ await handleUpdate(update(302,RESEARCH_ASK+' with sources but no links'));
+ assert.ok(!JSON.stringify(declined.sends()[0].body).includes('"url"'));
+});
+
+test('research: no marker without provenance or structure, so the reply stays on the text path',async t=>{
+ // A source the search did not return: not marked.
+ const foreign=fixture(t,{synthesis:{...RESEARCH,sources:[{title:'Elsewhere',url:'https://example.org/unreturned'}]},sources:[SPEC_A,SPEC_B]});
+ await handleUpdate(update(303,RESEARCH_ASK));
+ assert.ok(foreign.sends().every(item=>item.method==='sendMessage'),'unverified source');
+ // A model that writes the marker itself is not believed.
+ const forged=fixture(t,{synthesis:{summary:'Short answer',sections:[{title:'Points',items:['One','Two']}],sources:[],followUp:null,display:{kind:'public_research',v:1}},sources:[SPEC_A]});
+ await handleUpdate(update(304,RESEARCH_ASK));
+ assert.ok(forged.sends().every(item=>item.method==='sendMessage'),'model-supplied marker');
+ // A one-line answer has nothing to lay out.
+ const short=fixture(t,{synthesis:{summary:'The Pixel 9 costs £699',sections:[],sources:[{title:'Pixel 9 specs',url:SPEC_B}],followUp:null},sources:[SPEC_B]});
+ await handleUpdate(update(305,'How much is the Pixel 9?'));
+ assert.deepEqual(short.sends().map(item=>item.method),['sendMessage']);assert.equal(short.sends()[0].body.text,'The Pixel 9 costs £699');
+ // Rich replies switched off: the same research answer goes out as complete text.
+ const off=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B],env:{TELEGRAM_RICH_REPLIES:'off'}});
+ await handleUpdate(update(306,RESEARCH_ASK));
+ assert.ok(off.sends().length>=1&&off.sends().every(item=>item.method==='sendMessage'));
+ const text=off.sends().map(item=>String(item.body.text)).join('\n');
+ for(const part of ['iPhone 16: £799','Pixel 9 gets seven years of updates','Supporting detail that runs long'])assert.ok(text.includes(part),part);
+});
+
+test('research: an uncertain rich delivery is not retried, a definite refusal falls back to the complete text once',async t=>{
+ const timeout=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B],rich:()=>new Response('upstream timeout',{status:504})});
+ await handleUpdate(update(307,RESEARCH_ASK)).catch(()=>undefined);
+ assert.deepEqual(timeout.sends().map(item=>item.method),['sendRichMessage']);assert.equal(timeout.status(307),'uncertain');
+ await handleUpdate(update(307,RESEARCH_ASK)).catch(()=>undefined);
+ assert.equal(timeout.sends().length,1,'a redelivered update sends nothing');assert.equal(timeout.searches(),1);
+ const refused=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B],rich:()=>Response.json({ok:false,error_code:400,description:'Bad Request: RICH_MESSAGE_INVALID'},{status:400})});
+ await handleUpdate(update(308,RESEARCH_ASK));
+ assert.equal(refused.sends()[0].method,'sendRichMessage');assert.ok(refused.sends().slice(1).length>=1&&refused.sends().slice(1).every(item=>item.method==='sendMessage'));
+ assert.ok(refused.sends().slice(1).map(item=>String(item.body.text)).join('\n').includes('Pixel 9: £699'));
+});
+
+test('research citations: exact source identity, readable labels, clickable only when asked and verified; plain text stays classic',async t=>{
+ const QUERY='https://shop.example.com/compare?model=pixel-9&region=uk',OTHER='https://shop.example.com/compare?model=pixel-9&region=us';
+ const reply=(sourceUrl:string)=>({summary:'The Pixel 9 is cheaper in the UK',sections:[{title:'Why',items:[`UK price is £699 per [the shop listing](${QUERY})`,`Raw cite ${QUERY}.`,'Unverified claim from https://rumours.example.net/leak?id=7 and [a forum](https://forum.example.org/t/1)']}],sources:[{title:'Shop comparison',url:sourceUrl}],followUp:null});
+ // The reply cites the same path with a different query from the one the search returned: never marked.
+ const altered=fixture(t,{synthesis:reply(OTHER),sources:[QUERY]});
+ await handleUpdate(update(320,RESEARCH_ASK));
+ assert.ok(altered.sends().every(item=>item.method==='sendMessage'),'an altered query is not the verified page');
+ const port=fixture(t,{synthesis:reply(QUERY.replace('shop.example.com','shop.example.com:8443')),sources:[QUERY]});
+ await handleUpdate(update(321,RESEARCH_ASK));
+ assert.ok(port.sends().every(item=>item.method==='sendMessage'),'another port is not the verified page');
+ // Default: readable labels, no address and nothing clickable.
+ const plain=fixture(t,{synthesis:reply(QUERY),sources:[QUERY]});
+ await handleUpdate(update(322,RESEARCH_ASK));
+ const body=JSON.stringify(assertRichRequest(plain.sends()[0].body));
+ assert.ok(!body.includes('http')&&!body.includes('"url"')&&!body.includes(']('),'no raw address, Markdown or link by default');
+ for(const kept of ['UK price is £699 per the shop listing','Raw cite Shop comparison','Unverified claim from rumours.example.net and a forum'])assert.ok(body.includes(kept),kept);
+ // Links declined: the same, still a rich message.
+ const none=fixture(t,{synthesis:reply(QUERY),sources:[QUERY]});
+ await handleUpdate(update(323,RESEARCH_ASK+', no links'));
+ assert.deepEqual(none.sends().map(item=>item.method),['sendRichMessage']);
+ assert.ok(!JSON.stringify(none.sends()[0].body).includes('http'));
+ // Links asked: only the exact verified source is clickable, with its exact query.
+ const asked=fixture(t,{synthesis:reply(QUERY),sources:[QUERY]});
+ await handleUpdate(update(324,RESEARCH_ASK+'. Include source links'));
+ const linked=JSON.stringify(assertRichRequest(asked.sends()[0].body));
+ const urls=[...linked.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]);
+ assert.ok(urls.length>=2&&urls.every(url=>url===QUERY),'only the exact verified address');
+ assert.ok(!linked.includes('rumours.example.net/leak')&&!linked.includes('forum.example.org/t'),'an unverified citation is never an address');
+ // "Plain text" is an ordinary message; nothing rich is sent.
+ const text=fixture(t,{synthesis:reply(QUERY),sources:[QUERY]});
+ await handleUpdate(update(325,RESEARCH_ASK+', plain text'));
+ assert.ok(text.sends().length>=1&&text.sends().every(item=>item.method==='sendMessage'));
+ // The Dishoom branch page returned by search without its trailing slash is still read once.
+ const slash=fixture(t,{synthesis:{summary:'Yes, Dishoom King’s Cross is a good dinner pick',sections:[],sources:[],followUp:null},sources:[DISHOOM_KX.replace(/\/$/,'')],pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE,[DISHOOM_KX.replace(/\/$/,'')]:DISHOOM_KX_PAGE}});
+ await handleUpdate(update(326,LIVE_DISHOOM_ASK));
+ assert.deepEqual(targets(assertRichRequest(slash.sends()[0].body)).photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]]);
+});
+
+test('research layout is not used when the turn put a private note in context',async t=>{
+ const QUERY='https://shop.example.com/compare?model=pixel-9';
+ const f=fixture(t,{synthesis:{summary:'The Pixel 9 is cheaper',sections:[{title:'Why',items:['Pixel 9 costs £699','iPhone 16 costs £799']}],sources:[{title:'Shop comparison',url:QUERY}],followUp:null},sources:[QUERY],router:input=>({name:'search_personal_sources',arguments:{query:input.slice(0,200)}})});
+ await environment.DB.prepare('INSERT INTO records VALUES (?,?,?,?,1,1)').bind('note','owner','source',JSON.stringify({provider:'notion',title:'iPhone 16 vs Pixel 9 price and updates',content:'Research and compare iPhone 16 vs Pixel 9 price and updates: my budget is £700',status:'ready',revision:1})).run();
+ await handleUpdate(update(330,RESEARCH_ASK));
+ assert.ok(f.sends().length>=1&&f.sends().every(item=>item.method==='sendMessage'),'a turn with private context keeps the ordinary reply');
 });
