@@ -429,7 +429,7 @@ for(const typingFails of [false,true]){
 
 /* ---------- Mixed photo and link preferences ---------- */
 test('visualPreference separates photo and link opt-outs',()=>{
- const cases:[string,{links:boolean;photos:boolean}][]=[
+ const cases:[string,{links:boolean;photos:boolean;plain?:true}][]=[
   [LIVE_INPUT,{links:true,photos:true}],
   ['recommend one cheap restaurant in Canary Wharf, include the website link but no photos',{links:true,photos:false}],
   ['cheap ramen in Canary Wharf, no pics please',{links:true,photos:false}],
