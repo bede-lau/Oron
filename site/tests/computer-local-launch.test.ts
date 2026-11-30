@@ -28,7 +28,7 @@ test('start-local --check: reports sources without values, refuses non-loopback 
     const run = (lines: string[], extra: Record<string, string> = {}) => {
       const file = join(dir, 'executor.env'); writeFileSync(file, lines.join('\n')); chmodSync(file, 0o600);
       const { PATH, HOME } = process.env;
-      return spawnSync(process.execPath, [join(executor, 'start-local.mjs'), '--check'], { encoding: 'utf8', env: { PATH, HOME, ORON_EXECUTOR_ENV: file, ...extra } });
+      return spawnSync(process.execPath, [join(executor, 'start-local.mjs'), '--check'], { encoding: 'utf8', env: { PATH, HOME, NODE_ENV: 'test', ORON_EXECUTOR_ENV: file, ...extra } });
     };
     const base = ['COMPUTER_EXECUTOR_SECRET=' + 's'.repeat(40), 'OPENAI_API_KEY=', 'E2B_API_KEY=', 'OPENAI_COMPUTER_MODEL=model-x', 'COMPUTER_ALLOWED_HOSTS=www.temu.com', 'COMPUTER_HANDOFF=on', 'COMPUTER_HANDOFF_URL=http://127.0.0.1:8788', 'COMPUTER_HANDOFF_SIGNIN_HOSTS={"www.temu.com":[]}'];
     const keys = { OPENAI_API_KEY: 'openai-synthetic-value', E2B_API_KEY: 'e2b-synthetic-value' };

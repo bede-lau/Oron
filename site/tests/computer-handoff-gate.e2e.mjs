@@ -4,7 +4,7 @@
 // It is not an E2B run and not Temu: no cloud VM, stream, VM network policy, account or real store is involved.
 // Run: node --experimental-strip-types tests/computer-handoff-gate.e2e.mjs
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { homedir, tmpdir } from 'node:os';
@@ -59,7 +59,8 @@ const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
 const out = {};
 try {
   assert.ok(gateVerified(cdp('gatecheck', ORIGIN)), 'read-only gate verified with the hand-off rule sets installed but off');
-  cdp('navigate', join(dir, 'start-url.txt')); await settle(1500);
+  // Not execFileSync: navigate waits for the page, and the page is served by this process.
+  await new Promise((resolve, reject) => execFile('python3', [join(dir, 'cdp.py'), 'navigate', join(dir, 'start-url.txt')], error => error ? reject(error) : resolve()));
   const browser = await chromium.connectOverCDP('http://127.0.0.1:9222'), page = browser.contexts()[0].pages()[0];
   // What a page in the browser can reach under the rule set in force: a write to the store, the sign-in host, the payment host, another site.
   const reach = async () => { await page.goto(`${ORIGIN}/`).catch(() => undefined); return page.evaluate(async () => { const tryFetch = (url, init) => fetch(url, { mode: 'no-cors', ...init }).then(() => true, () => false); return { storeWrite: await tryFetch('/session', { method: 'POST', body: 'x' }), signIn: await tryFetch('https://login.example/auth', { method: 'POST', body: 'x' }), pay: await tryFetch('https://pay.example/frame'), other: await tryFetch('https://evil.example/x') }; }); };
