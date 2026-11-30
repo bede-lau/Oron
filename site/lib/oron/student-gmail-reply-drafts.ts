@@ -1,9 +1,9 @@
 import {HttpError} from './auth';
-import {originalGmailHeader} from './student-gmail';
+import {originalGmailHeader,selectedGmailReplyTarget} from './student-gmail';
 import {gmailDraftSuggestionEnabled} from './student-gmail-draft-suggestion';
 import {studentReadBinding} from './student-google-calendar';
 import {db,seal,unseal,type Data} from './store';
-import {studentGmailEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {studentGmailDraftWriteEnabled,studentGmailEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
 
 type State={active?:{id:string;body:string}};
 type Ticket={key:string;id:string;version:string;generation:string|null;body:string;selection:string;expires:number;base:string|null};
@@ -31,6 +31,17 @@ async function acknowledge(g:StudentGrant,ticket:Ticket){
  const state=await decode(g,row?.data??null);
  return state.active?.id===ticket.id?{saved:true,body:state.active.body}:null;
 }
+export async function selectSavedGmailReplyDraft(g:StudentGrant,selection:unknown,version:unknown){
+ await guard(g,version);
+ const source=await selectedGmailReplyTarget(g,selection,version),key=rowKey(g,source.sourceKey);
+ const raw=await snapshot(g,key),state=await decode(g,raw);await visible(key,raw,g,version);
+ if(!state.active)throw new HttpError(409,'Save the private reply draft before reviewing a copy to Gmail.');
+ return {...source,key,revision:state.active.id,body:state.active.body};
+}
+export function savedGmailReplyDraftWitness(g:StudentGrant,key:string,revision:string){
+ if(!key.startsWith(g.scope+':')||!/^[-0-9a-f]{36}$/.test(revision))throw changed();
+ return {sql:" AND EXISTS(SELECT 1 FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=?)",bindings:[g.scope,kind,key,revision]};
+}
 export async function gmailReplyDraft(g:StudentGrant,input:Data){
  if(!input||typeof input!=='object'||Array.isArray(input))throw changed();
  await guard(g,input.version);
@@ -40,7 +51,7 @@ export async function gmailReplyDraft(g:StudentGrant,input:Data){
   if(review&&(typeof input.body!=='string'||input.body.length>4000||!input.body.trim()||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(input.body)))throw new HttpError(400,'Enter a reply of up to 4,000 characters.');
   const source=await originalGmailHeader(g,input.selection,input.version,false,'draft');
   const key=rowKey(g,source.sourceKey),raw=await snapshot(g,key);
-  if(!review){const state=await decode(g,raw);await visible(key,raw,g,input.version);return {body:state.active?.body??null,...(gmailDraftSuggestionEnabled()?{suggestionEnabled:true}: {})};}
+  if(!review){const state=await decode(g,raw);await visible(key,raw,g,input.version);return {body:state.active?.body??null,...(gmailDraftSuggestionEnabled()?{suggestionEnabled:true}: {}),...(studentGmailDraftWriteEnabled(g.actor)?{providerDraftEnabled:true}: {})};}
   const id=crypto.randomUUID(),ticket:Ticket={key,id,version:source.version,generation:g.generation,body:input.body as string,selection:input.selection as string,expires:source.expires,base:raw?JSON.parse(raw).revision:null};
   const token=await seal(JSON.stringify(ticket),context(g)+':approval'),check=await guard(g,input.version),now=Date.now();
   const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT json_extract(data,\'$.revision\') FROM records WHERE owner=? AND kind=? AND id=?) IS ? AND ?>?'+check.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(marker(g),id,now,g.scope,kind,key,ticket.base,source.expires,now,...check.bindings).run();

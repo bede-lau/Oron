@@ -4,6 +4,7 @@ import {withStudentReadToken} from './student-google-calendar';
 import {studentStudyEnabled,studentGmailContentEnabled,type StudentGrant} from './student-workspace';
 import {hash} from './student-google-provider';
 import {seal,unseal} from './store';
+import {singleGmailAddress,validGmailReplyTarget} from './student-gmail-draft-provider';
 
 const collection='https://gmail.googleapis.com/gmail/v1/users/me/messages';
 const limit=12;
@@ -110,6 +111,40 @@ export async function originalGmailHeader(g:StudentGrant,selection:unknown,versi
  });
  if(!stored&&pick.expires<=Date.now())throw stale();
  return {header,version:pick.version,expires:pick.expires,sourceKey:await hash(JSON.stringify([pick.id,pick.version,pick.generation,pick.digest]))};
+}
+
+export async function selectedGmailReplyTarget(g:StudentGrant,selection:unknown,version:unknown){
+ let pick:HeaderPick;
+ try{if(typeof selection!=='string'||selection.length>3000)throw stale();pick=JSON.parse(await unseal(selection,context(g,'draft')));}catch{throw stale();}
+ if(pick.generation!==g.generation||pick.version!==version||pick.expires<=Date.now()||!/^[-a-zA-Z0-9_]{1,128}$/.test(pick.id))throw stale();
+ return withStudentReadToken({...g,readService:'gmail'},version,async(access,connected)=>{
+  const url=new URL(collection+'/'+pick.id),parameters=new URLSearchParams({format:'metadata',fields:'id,threadId,labelIds,internalDate,payload/headers'});
+  for(const name of ['Subject','From','Reply-To','Message-ID'])parameters.append('metadataHeaders',name);
+  url.search=parameters.toString();
+  const mail=await gmailGet(url,access,true);
+  if(!mail)throw stale();
+  const selected=await parseGmailHeader(mail,pick.id);
+  if(!selected.header||selected.digest!==pick.digest)throw stale();
+  const headers=(mail.payload as {headers?:{name?:unknown;value?:unknown}[]})?.headers;
+  const cannotReply=()=>new HttpError(422,'The selected message needs one reply address, a subject, and a verified Gmail thread.');
+  function field(name:string){
+   const matches=headers?.filter(header=>typeof header?.name==='string'&&header.name.toLowerCase()===name)??[];
+   if(matches.length>1||matches.length===1&&typeof matches[0].value!=='string')throw cannotReply();
+   return matches.length?matches[0].value as string:undefined;
+  }
+  const original=decodeMailHeader((field('subject')??'').replace(/(=\?[^?\s]+\?[bq]\?[^?]*\?=)\s+(?==\?[^?\s]+\?[bq]\?)/gi,'$1'));
+  const recipient=singleGmailAddress(field('reply-to')??field('from'));
+  const threadId=mail.threadId,originalMessageId=field('message-id')?.trim();
+  if(!recipient||!original||selected.header.subject!==original||typeof threadId!=='string'||!originalMessageId)throw cannotReply();
+  const target={recipient,subject:/^re:\s/i.test(original)?original:'Re: '+original,threadId,originalMessageId};
+  if(!validGmailReplyTarget(target))throw cannotReply();
+  await connected();if(pick.expires<=Date.now())throw stale();
+  const [sourceKey,messageKey]=await Promise.all([
+   hash(JSON.stringify([pick.id,pick.version,pick.generation,pick.digest])),
+   hash(JSON.stringify(['gmail-provider-draft',pick.id])),
+  ]);
+  return {target,sourceSubject:selected.header.subject,expires:pick.expires,sourceKey,messageKey};
+ });
 }
 
 export async function withSelectedGmailHeader<T>(g:StudentGrant,selection:unknown,version:unknown,read:(id:string,header:MailHeader,check:()=>Promise<MailHeader>,digest:string)=>Promise<T>){

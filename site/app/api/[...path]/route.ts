@@ -225,6 +225,26 @@ async function handle(request:Request){
    if(!studentEventEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar event creation is unavailable.');
    return json(result);
   }
+  if(path[0]==='student-workspace'&&path[1]==='gmail-provider-draft'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentGmailDraftWriteEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentGmailDraftWriteEnabled(actor))throw new HttpError(404,'Student Gmail draft creation is unavailable.');
+   const service=await import('@/lib/oron/student-gmail-provider-draft');
+   if(method==='GET'&&path.length===3&&path[2]==='callback'){
+    try{await service.studentGmailProviderDraftCallback(access.grant,new URL(request.url));}
+    catch(error){
+     if(!(error instanceof HttpError)||!request.headers.get('accept')?.includes('text/html'))throw error;
+     return new Response('<!doctype html><html lang="en"><title>Gmail draft permission incomplete</title><h1>Gmail draft permission incomplete</h1><p>Choose the same Google account as your connected Inbox.</p><a href="/#student-gmail">Return to the student Inbox</a></html>',{status:error.status,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'"}});
+    }
+    return new Response(null,{status:303,headers:{Location:'/#student-gmail','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
+   }
+   if(path.length!==2)throw new HttpError(404,'Unknown Gmail draft operation.');
+   if(method!=='POST')throw new HttpError(405,'Use the reviewed Gmail draft controls.');
+   const result=await service.studentGmailProviderDraft(access.grant,await jsonBody(request));
+   if(!studentGmailDraftWriteEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student Gmail draft creation is unavailable.');
+   return json(result);
+  }
   if(path[0]==='student-workspace'&&(path[1]==='google-calendar'||path[1]==='gmail'||path[1]==='gmail-content'||path[1]==='contacts')){
    const actor=await authenticatedRequest(request);
    const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
