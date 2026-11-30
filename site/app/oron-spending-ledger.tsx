@@ -1,6 +1,6 @@
 "use client";
 
-import {useId,useState} from 'react';
+import {useEffect,useId,useRef,useState} from 'react';
 import type {LedgerCurrency,LedgerEntry,LedgerReview,SpendingLedger} from '@/lib/oron/spending-ledger';
 import {request} from './oron-shared';
 import StudentBillReminders from './student-bill-reminders';
@@ -10,6 +10,17 @@ import {ledgerCurrencyTotals,ledgerExpenseCategories,parseLedgerMinor,type Curre
 type Form={date:string;amount:string;currency:LedgerCurrency;kind:'expense'|'income';basis:'recorded'|'estimated';category:string};
 function localToday(){const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');}
 function validPeriod(value:string){return /^\d{4}-(0[1-9]|1[0-2])$/.test(value)&&Number(value.slice(0,4))>0;}
+function validLedger(value:unknown):value is SpendingLedger{
+ if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ const row=value as Record<string,unknown>,currencies=row.currencies;
+ if(!currencies||typeof currencies!=='object'||Array.isArray(currencies)||!Array.isArray(row.entries))return false;
+ return row.entries.every(entry=>{
+  if(!entry||typeof entry!=='object'||Array.isArray(entry))return false;
+  const item=entry as Record<string,unknown>,currency=item.currency;
+  return typeof item.date==='string'&&/^\d{4}-\d\d-\d\d$/.test(item.date)&&typeof item.amountMinor==='number'&&Number.isSafeInteger(item.amountMinor)&&item.amountMinor>0&&
+   typeof currency==='string'&&Object.hasOwn(currencies,currency)&&Number.isSafeInteger((currencies as Record<string,unknown>)[currency])&&['expense','income'].includes(String(item.kind))&&['recorded','estimated'].includes(String(item.basis))&&typeof item.category==='string';
+ });
+}
 const newForm=():Form=>({date:localToday(),amount:'',currency:'GBP',kind:'expense',basis:'recorded',category:''});
 const number=(minor:number,code:LedgerCurrency,model:SpendingLedger)=>(minor/10**model.currencies[code]).toFixed(model.currencies[code]);
 const amount=(minor:number,code:LedgerCurrency,model:SpendingLedger)=>number(minor,code,model)+' '+code;
@@ -48,16 +59,26 @@ function MonthlyExpenseLimit({ledger,totals}:{ledger:SpendingLedger;totals:Curre
   </section>;
 }
 
-export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',telegram=false}:{telegram?:boolean;endpoint?:'/api/spending-ledger'|'/api/student-workspace/spending-ledger'}={}){
+type LedgerEndpoint='/api/spending-ledger'|'/api/student-workspace/spending-ledger';
+
+export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',telegram=false}:{telegram?:boolean;endpoint?:LedgerEndpoint}={}){
+  return <LedgerPanel key={endpoint} endpoint={endpoint} telegram={telegram}/>;
+}
+
+function LedgerPanel({endpoint,telegram}:{endpoint:LedgerEndpoint;telegram:boolean}){
   const id=useId();
   const [ledger,setLedger]=useState<SpendingLedger|null>(null),[form,setForm]=useState<Form>(newForm);
   const [month,setMonth]=useState('');
   const [monthChoice,setMonthChoice]=useState(''),[monthChoiceError,setMonthChoiceError]=useState('');
   const [editing,setEditing]=useState<LedgerEntry|null>(null),[entryId,setEntryId]=useState(''),[review,setReview]=useState<LedgerReview|null>(null);
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+  const [exporting,setExporting]=useState(false);
+  const exportController=useRef<AbortController|null>(null);
+  useEffect(()=>()=>exportController.current?.abort(),[]);
+  const actionsBusy=busy||exporting;
   const reset=()=>{setForm(newForm());setEditing(null);setEntryId('');setReview(null);};
   const run=async(work:()=>Promise<void>)=>{
-    if(busy)return;setBusy(true);setError('');setNotice('');
+    if(busy||exportController.current)return;setBusy(true);setError('');setNotice('');
     try{await work();}catch(e){setError(e instanceof Error?e.message:'The ledger could not be reached.');}finally{setBusy(false);}
   };
   const load=()=>run(async()=>{setLedger(await request<SpendingLedger>(endpoint));reset();});
@@ -86,13 +107,34 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',tel
     if(!validPeriod(value)){setMonthChoiceError('Enter a month as YYYY-MM.');return;}
     choosePeriod(value);
   };
+  const close=()=>{exportController.current?.abort();exportController.current=null;setExporting(false);setLedger(null);choosePeriod('');reset();setError('');setNotice('');};
+  const exportLedger=async()=>{
+    if(!ledger||busy||exportController.current)return;
+    const selectedMonth=month,controller=new AbortController();
+    exportController.current=controller;setExporting(true);setError('');setNotice('');
+    try{
+      const fresh=await request<SpendingLedger>(endpoint,{signal:controller.signal,cache:'no-store'});
+      if(controller.signal.aborted)return;
+      if(!validLedger(fresh))throw Error('Ledger response changed.');
+      const entries=(selectedMonth?fresh.entries.filter(entry=>entry.date.slice(0,7)===selectedMonth):fresh.entries).map(({date,amountMinor,currency,kind,basis,category})=>({date,amountMinor,currency,kind,basis,category}));
+      const link=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({source:'manual-ledger',month:selectedMonth||null,entries},null,2)],{type:'application/json'}));
+      link.href=url;link.download=selectedMonth?'oron-manual-ledger-'+selectedMonth+'.json':'oron-manual-ledger.json';link.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000);setNotice('Current ledger exported.');
+    }catch{
+      if(!controller.signal.aborted)setError('I couldn’t refresh your ledger. Nothing was exported.');
+    }finally{
+      if(exportController.current===controller){
+        exportController.current=null;
+        if(!controller.signal.aborted)setExporting(false);
+      }
+    }
+  };
   return <section aria-label="Spending ledger" className="settings-card">
     <h3>Spending ledger</h3>
     {!ledger && <><p>Review your own income and expenses in each currency.</p><button type="button" disabled={busy} onClick={()=>void load()}>Open private ledger</button></>}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {ledger && <>
       <p>Source: your manual entries. Recorded figures and estimates are totalled separately.</p>
-      <div><button type="button" disabled={busy} onClick={()=>void load()}>Refresh ledger</button> <button type="button" disabled={busy} onClick={()=>{setLedger(null);choosePeriod('');reset();setError('');setNotice('');}}>Close private ledger</button></div>
+      <div><button type="button" disabled={actionsBusy} onClick={()=>void load()}>Refresh ledger</button> <button type="button" disabled={busy} onClick={close}>Close private ledger</button></div>
       <label>Ledger period <select value={month} onChange={event=>choosePeriod(event.target.value)}>
         <option value="">All entries</option>
         {months.map(period=><option key={period} value={period}>{new Intl.DateTimeFormat(undefined,{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(period+'-01T00:00:00Z'))}</option>)}
@@ -103,6 +145,7 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',tel
         <p id={id+'-month-help'} className="text-sm">Choose an empty or future month too. If this appears as a text field, enter YYYY-MM.</p>
         {monthChoiceError&&<p id={id+'-month-error'} role="alert">{monthChoiceError}</p>}
       </form>
+      {endpoint==='/api/student-workspace/spending-ledger'&&<button type="button" disabled={actionsBusy} onClick={()=>void exportLedger()}>Export {month?'selected month':'all entries'} as JSON</button>}
       {totals.length>0 && <section aria-label="Currency totals"><h4>Totals by currency</h4><ul>{totals.map(t=><li key={t.currency}>
         <strong>{t.currency}</strong> · Recorded expenses {amount(t.recordedExpense,t.currency,ledger)}, income {amount(t.recordedIncome,t.currency,ledger)}. Estimated expenses {amount(t.estimatedExpense,t.currency,ledger)}, income {amount(t.estimatedIncome,t.currency,ledger)}.
       </li>)}</ul></section>}
@@ -115,7 +158,7 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',tel
       {review?.fields ? <section aria-label="Review ledger change"><h4>{review.operation==='forget'?'Review removal':review.operation==='edit'?'Review correction':'Review new entry'}</h4>
         <p>{review.fields.date} · {amount(review.fields.amountMinor,review.fields.currency,ledger)} · {review.fields.basis} {review.fields.kind}{review.fields.category&&' · '+review.fields.category}</p>
         {review.operation==='forget' && <p>Forgetting this entry removes its amount from the totals.</p>}
-        <button type="button" disabled={busy} onClick={()=>void confirm()}>{review.operation==='forget'?'Confirm forget':review.operation==='edit'?'Save reviewed correction':'Save reviewed entry'}</button>
+        <button type="button" disabled={actionsBusy} onClick={()=>void confirm()}>{review.operation==='forget'?'Confirm forget':review.operation==='edit'?'Save reviewed correction':'Save reviewed entry'}</button>
         <button type="button" disabled={busy} onClick={()=>{setReview(null);setError('');}}>Back</button>
       </section> : <form aria-label="Ledger entry" onSubmit={event=>{event.preventDefault();void prepare();}}>
         <h4>{editing?'Correct entry':'Add an entry'}</h4>
@@ -125,7 +168,7 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',tel
         <label><span id={id+'-type'}>Type</span> <select aria-labelledby={id+'-type'} value={form.kind} onChange={e=>setForm({...form,kind:e.target.value as Form['kind']})}><option value="expense">Expense</option><option value="income">Income</option></select></label>
         <label><span id={id+'-basis'}>Basis</span> <select aria-labelledby={id+'-basis'} value={form.basis} onChange={e=>setForm({...form,basis:e.target.value as Form['basis']})}><option value="recorded">Recorded</option><option value="estimated">Estimated</option></select></label>
         <label>Category (optional) <input maxLength={60} value={form.category} onChange={e=>setForm({...form,category:e.target.value})}/></label>
-        <button type="submit" disabled={busy}>{editing?'Review correction':'Review entry'}</button>
+        <button type="submit" disabled={actionsBusy}>{editing?'Review correction':'Review entry'}</button>
         {editing && <button type="button" disabled={busy} onClick={reset}>Cancel edit</button>}
       </form>}
       {endpoint==='/api/student-workspace/spending-ledger'&&<StudentBillReminders ledger={ledger} telegram={telegram}/>}
@@ -133,7 +176,7 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',tel
       <section aria-label="Ledger entries"><h4>Entries</h4>{entries.length===0?<p>{month?"No entries for this month.":"No entries yet."}</p>:<ul>{entries.map(e=><li key={e.id}>
         {e.date} · {amount(e.amountMinor,e.currency,ledger)} · {e.basis} {e.kind}{e.category&&' · '+e.category}
         <button type="button" disabled={busy||!!review} onClick={()=>choose(e)}>Edit</button>
-        <button type="button" disabled={busy||!!review} onClick={()=>void prepare(e)}>Forget</button>
+        <button type="button" disabled={actionsBusy||!!review} onClick={()=>void prepare(e)}>Forget</button>
       </li>)}</ul>}</section>
     </>}
   </section>;
