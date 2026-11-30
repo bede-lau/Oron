@@ -114,7 +114,13 @@ async function fixture(t: { after: (callback: () => void) => void }, sourceSnaps
       return new Response(publisherFeedBody || '', { headers: { 'content-type': publisherFeedContentType } });
     }
     if (url.hostname !== 'api.openai.com' || url.pathname !== '/v1/responses') throw new Error(`Unexpected network request to ${url.origin}`);
-    const body = JSON.parse(String(init?.body || '{}')) as { text?: { format?: { name?: string } }; reasoning?: { effort?: string }; tools?: Array<{ search_context_size?: string }>; max_tool_calls?: number; max_output_tokens?: number };
+    const body = JSON.parse(String(init?.body || '{}')) as { text?: { format?: { name?: string } }; reasoning?: { effort?: string }; tools?: Array<{ name?:string;search_context_size?: string }>; input?:string; max_tool_calls?: number; max_output_tokens?: number };
+    const scoped = body.tools?.map(tool=>tool.name).filter(name=>name&&['prepare_public_watch','confirm_public_watch','read_public_venue_listings','read_public_market_reference'].includes(name)) ?? [];
+    if(scoped.length){
+      assert.equal(scoped.length,1);
+      assert.deepEqual(JSON.parse(body.input??'{}').recentTurns,[]);
+      return Response.json({output:[{type:'function_call',name:scoped[0],arguments:'{}'}]});
+    }
     fetchCount++;
     if (holdFirstSearch) { holdFirstSearch.entered(); await holdFirstSearch.release; }
     assert.equal(body.text?.format?.name, 'public_watch_search_items');
