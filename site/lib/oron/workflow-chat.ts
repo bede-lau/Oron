@@ -151,7 +151,7 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
       if (context.fence === undefined) throw new Error('A workflow action needs a live run lease.');
       // Original-identity guard: the draft (and its later approval) binds to the account the reads used.
       const lookupConnectionGuard = await connectionGuardFor(owner, run.lineage);
-      return actions.create(owner, payload, { conversationId: context.conversationId, idempotencyKey, turn: context.turn ?? null, ...(lookupConnectionGuard ? { lookupConnectionGuard } : {}), sourceRevisions: run.lineage.sourceRevisions as Array<{ id: string; revision: number }>, memoryRevisions: run.lineage.memoryRevisions ?? [], wikiRevisions: run.lineage.wikiRevisions ?? [], contextMessageRefs: run.lineage.contextMessageRefs, extraGuard: runLiveGuard(owner, run.id, context.fence, context.headGuard) });
+      return actions.create(owner, payload, { workflowRunId: run.id, conversationId: context.conversationId, idempotencyKey, turn: context.turn ?? null, ...(lookupConnectionGuard ? { lookupConnectionGuard } : {}), sourceRevisions: run.lineage.sourceRevisions as Array<{ id: string; revision: number }>, memoryRevisions: run.lineage.memoryRevisions ?? [], wikiRevisions: run.lineage.wikiRevisions ?? [], contextMessageRefs: run.lineage.contextMessageRefs, extraGuard: runLiveGuard(owner, run.id, context.fence, context.headGuard) });
     },
     getAction: async id => { try { return await actions.get(owner, id); } catch { return null; } },
     findActionByKey: async (idempotencyKey, run) => { try { return await actions.get(owner, 'action-' + await actionHash({ owner, conversationId: run.conversationId, key: idempotencyKey })); } catch { return null; } },

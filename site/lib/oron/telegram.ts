@@ -298,7 +298,7 @@ async function sendActionText(token:string,chatId:string,text:string){
 async function attachActionButton(token:string,chatId:string,messageId:number,callbackData:string,label:string){
  await call(token,'editMessageReplyMarkup',{chat_id:chatId,message_id:messageId,reply_markup:{inline_keyboard:[[{text:label,callback_data:callbackData}]]}});
 }
-async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string,options:{pendingOnly?:boolean}={}){
+async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string,options:{pendingOnly?:boolean;checkPair?:boolean}={}){
  let action:ActionRecord;
  try{action=await ownerActions().get(owner,actionId);}catch{if(options.pendingOnly)return;await sendActionText(token,chatId,'That draft’s gone. Open Oron to check it.');return;}
  // Status replies keep action IDs for the web receipt, not a second Telegram message.
@@ -309,7 +309,7 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
  try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't confirm where this goes. Check the action in Oron${handoff?`: ${handoff}`:''}`);return;}
  const target=action.target;
  if(!target){await sendActionText(token,chatId,"I couldn't confirm where this goes. Check the action in Oron.");return;}
- if(action.whatsAppMeeting){
+ if(action.whatsAppMeeting||options.checkPair){
   const current=await settings(owner);
   if(chatId!==current.telegramChatId||userId!==current.telegramUserId)return;
  }
@@ -319,6 +319,12 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
  const messageId=await sendActionText(token,chatId,text);
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
  await attachActionButton(token,chatId,messageId,challenge.callbackData,'Approve & run');
+}
+
+export async function sendLinkedActionReview(owner:string,actionId:string,pair:{chatId:string;userId:string}){
+ const current=await settings(owner);
+ if(current.telegramChatId!==pair.chatId||current.telegramUserId!==pair.userId)return;
+ await sendActionReview(owner,actionId,pair.chatId,pair.userId,await resolveToken(owner,current),{pendingOnly:true,checkPair:true});
 }
 
 async function sendWhatsAppMeetingResult(owner:string,token:string,chatId:string,userId:string,booking:import('./whatsapp-meeting-booking').MeetingBookingResult){
@@ -397,9 +403,11 @@ async function answerActionCallback(token:string,queryId:string,text:string){
 }
 function targetFor(action:ActionRecord){return action.target||action.approval?.target||null;}
 function outcomeText(action:ActionRecord){return actionStatusReply(action).summary;}
-async function sendActionOutcome(owner:string,action:ActionRecord,chatId:string,userId:string,token:string){
- const text=outcomeText(action),messageId=await sendActionText(token,chatId,text);
- if(action.status!=='unknown'&&action.status!=='executing')return;
+async function sendActionOutcome(owner:string,action:ActionRecord,chatId:string,userId:string,token:string,watching:boolean){
+ const uncertain=action.status==='unknown'||action.status==='executing';
+ const text=uncertain&&watching?'I’ll check and let you know':outcomeText(action);
+ const messageId=await sendActionText(token,chatId,text);
+ if(!uncertain)return;
  const target=targetFor(action);if(!target)return;
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'reconcile');
  await attachActionButton(token,chatId,messageId,challenge.callbackData,'Check status');
@@ -428,8 +436,11 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  if(!started.meta.changes){await answerActionCallback(token,query.id,"Couldn't start that review. Send /review for a fresh one.");return 'done' as const;}
  onDeliveryStart();
  await answerActionCallback(token,query.id,challenge.kind==='confirm'?'Running once…':'Checking status…');
- const watch=action.whatsAppMeeting?await import('./calendar-outcome-watch'):null;
- if(watch&&challenge.kind==='confirm')await watch.armCalendarOutcomeWatch(owner,action,{chatId,userId}).catch(()=>false);
+ const workflowRunId=action.workflowRunId??(action.conversationId&&!action.inviteCommitment&&!action.whatsAppMeeting
+  ? (await (await import('./workflow-store')).runsLinkedToAction(owner,action.id).catch(()=>[])).find(run=>run.conversationId===action.conversationId)?.id
+  : undefined);
+ const watch=action.whatsAppMeeting||workflowRunId?await import('./action-outcome-watch'):null;
+ const armed=watch&&challenge.kind==='confirm'&&await watch.armActionOutcomeWatch(owner,action,{chatId,userId},workflowRunId).catch(()=>false);
  let updated:ActionRecord;
  try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
  catch(error){
@@ -439,8 +450,14 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
    await sendActionText(token,chatId,error instanceof ActionError?`${error.message} Send /review for a fresh one.`:'That review changed. Send /review for a fresh one.');return 'sending' as const;
   }
  }
- if(watch&&['succeeded','failed','cancelled'].includes(updated.status))await watch.stopCalendarOutcomeWatch(owner,updated.id).catch(()=>{});
- await sendActionOutcome(owner,updated,chatId,userId,token);
+ const finished=updated.status==='succeeded';
+ if(watch&&(['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId)))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
+ await sendActionOutcome(owner,updated,chatId,userId,token,!!armed);
+ if(watch&&workflowRunId&&finished&&updated.receipt?.verified){
+  await watch.continueActionOutcomeWatch(owner,updated.id,{
+   text:(text,pair)=>sendPlainText(owner,text,pair),review:(id,pair)=>sendLinkedActionReview(owner,id,pair),
+  }).catch(()=>undefined);
+ }
  return 'sending' as const;
 }
 export async function ensureDeliveryReady(owner:string){
