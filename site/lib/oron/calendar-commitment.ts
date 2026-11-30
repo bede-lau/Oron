@@ -27,15 +27,6 @@ type Tracking = {
 };
 type Result = { summary: string; status: 'needs_input' | 'approval_required' | 'evidence_ready' | 'incomplete'; sources?: EvidenceRef[]; actionIds?: string[]; commitmentId?: string };
 
-/** Bounds interpretation to explicit owner requests and the exact continuation commands. */
-export function calendarCommitmentCandidate(message: string) {
-  const text = stripQuotedOwnerText(message);
-  if (/\b(?:don't|don’t|do not|never)\s+(?:remember|track|book|add|schedule)\b/i.test(text)) return false;
-  return /^\s*(?:status|check|stop|cancel|retry) (?:my |the )?(?:calendar |booking )?commitment(?:\s|[.!?]|$)/i.test(text)
-    || (/\b(?:remember|track|keep track|follow up|remind me)\b/i.test(text)
-      && /\b(?:gmail|email|invitation|invite)\b/i.test(text) && /\b(?:book|schedule|calendar)\b/i.test(text));
-}
-
 const privacy = async (owner: string) => Number((await db().prepare(
   "SELECT COALESCE((SELECT json_extract(data,'$.revision') FROM records WHERE owner=? AND kind='privacy-revision' LIMIT 1),0) AS revision",
 ).bind(owner).first<{revision: number}>())?.revision ?? 0);
@@ -49,6 +40,11 @@ async function current(owner: string, id: string) {
       AND json_extract(anchor.data,'$.status')='succeeded')`)
     .bind(owner, id, KIND).first<{data: string}>();
   return row ? { raw: row.data, value: JSON.parse(row.data) as Tracking } : null;
+}
+
+export async function activeInvitationBooking(owner: string, id: string, conversationId: string) {
+  const tracked = (await current(owner, id))?.value;
+  return tracked?.conversationId === conversationId ? { title: tracked.title, status: tracked.status } : null;
 }
 
 async function update(owner: string, id: string, raw: string, next: Tracking) {
@@ -84,11 +80,34 @@ function toPayload(draft: Extract<Awaited<ReturnType<typeof runCalendarEvidenceP
 }
 
 export async function handleCalendarCommitment(owner: string, message: string, args: Data, turn: TurnFence, previousId?: string): Promise<Result> {
-  const control = /^\s*(status|check|stop|cancel|retry) (?:my |the )?(?:calendar |booking )?commitment\s*[.!?]?\s*$/i.exec(message)?.[1]?.toLowerCase();
-  const older = previousId ? await current(owner, previousId) : null;
+  const ownerText = stripQuotedOwnerText(message);
+  const operation = args.operation;
+  if (!['draft','status','retry','stop','cancel'].includes(operation)) return { summary: 'What should I do with the invite?', status: 'needs_input' };
+  const control = operation === 'draft' ? null : operation;
+  // A model can interpret the request. Check for owner-supplied authority before any state change.
+  const declined = /\b(?:never|do not|don['’]t|should not|shouldn['’]t)\s+(?:please\s+)?(?:add|put|schedule|book|create|track|save|stop|cancel|retry|try again)\b/i.test(ownerText);
+  const target = /\b(?:commitment|booking|reminder|follow(?:ing)?[ -]up|invite|invitation)\b/i.test(ownerText);
+  if (control !== 'status' && (declined
+    || (!control && (!/\b(?:gmail|e-?mail|inbox|invitation|invite|accept(?:ed|ance)|confirm(?:ation|ed))\b/i.test(ownerText)
+       || !/\b(?:add|put|schedule|book|create|save|block|pencil|enter|slot|track|remember)\b/i.test(ownerText)))
+    || (control === 'stop' && (!target || !/\b(?:stop|end|pause|disable)\b/i.test(ownerText)))
+    || (control === 'cancel' && (!target || !/\b(?:cancel|drop|discard)\b/i.test(ownerText)))
+    || (control === 'retry' && !/\b(?:retry|try again|check again|another look)\b/i.test(ownerText)))) {
+    return { summary: 'What should I do with the invite?', status: 'needs_input' };
+  }
+  const previous = previousId ? await current(owner, previousId) : null;
+  const older = previous?.value.conversationId === turn.conversationId ? previous : null;
   const linked = older?.value.actionId ? await ownerActions().get(owner, older.value.actionId).catch(() => null) : null;
   const action = linked && linked.inviteCommitment?.id === previousId && older?.value.actionHash === await actionHash(linked.payload) ? linked : null;
   if (control && !older) return { summary: 'I couldn’t find a current booking commitment in this chat', status: 'needs_input' };
+  if (older?.value.status === 'verified' && control) {
+    return { summary: older.value.outcome ? `Booked “${older.value.title}”` : 'I can’t confirm that booking right now',
+      status: older.value.outcome ? 'evidence_ready' : 'incomplete',
+      commitmentId: previousId, sources: older.value.source ? [older.value.source] : [] };
+  }
+  if (older && control && ['stopped','expired'].includes(older.value.status)) {
+    return { summary: 'That commitment is no longer active', status: 'evidence_ready', commitmentId: previousId };
+  }
   if (older && control && control !== 'retry') {
     const old = older.value;
     if (control === 'stop' || control === 'cancel') {
@@ -97,7 +116,7 @@ export async function handleCalendarCommitment(owner: string, message: string, a
       return { summary: 'I’ll stop following up on that booking', status: 'evidence_ready', commitmentId: previousId };
     }
     return {
-      summary: old.status === 'verified' ? `Booked “${old.title}”` : old.status === 'stopped' || old.status === 'expired' ? 'That commitment is no longer active' : activeSummary(old, action),
+      summary: activeSummary(old, action),
       status: 'evidence_ready', commitmentId: previousId, sources: old.source ? [old.source] : [],
     };
   }
@@ -107,7 +126,9 @@ export async function handleCalendarCommitment(owner: string, message: string, a
   const restarting = control === 'retry' && !!older && older.value.status === 'waiting';
   if (control === 'retry' && !restarting) return { summary: 'Start a fresh commitment and tell me the invite name', status: 'needs_input' };
   const label = restarting ? older.value.title : typeof args.eventName === 'string' ? args.eventName.trim() : '';
-  const event = label.length <= 180 && label && redactCredentials(label) === label && (restarting || message.toLowerCase().includes(label.toLowerCase())) ? describeOutsideEvent(`Invited to “${label}”`) : null;
+  const event = label.length <= 180 && label && redactCredentials(label) === label
+    && (restarting || message.split(/\r?\n/).filter(line => !/^\s*>/.test(line)).join('\n').replace(/```[\s\S]*?```/g, ' ').toLowerCase().includes(label.toLowerCase()))
+    ? describeOutsideEvent(`Invited to “${label}”`) : null;
   if (!event) return { summary: 'What’s the event called in your Gmail invite?', status: 'needs_input' };
   const prefs = await settings(owner);
   const zone = validTimeZone(prefs.timeZone) ? prefs.timeZone : 'Europe/London';
