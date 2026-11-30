@@ -214,3 +214,8 @@ The first tracked action is a single Gmail invitation → Calendar draft. Use th
 - **Context.** Main added a read-only Playwright provider beside the E2B desktop provider, selected by `COMPUTER_PROVIDER`.
 - **Decision.** Both are kept as they are. The hand-off options and stage reporting are passed only to the E2B desktop provider. `COMPUTER_HANDOFF=on` with `COMPUTER_PROVIDER=playwright` is refused at start, so a Temu desktop hand-off is never routed through Playwright.
 - **Evidence.** The refusal was run locally with placeholder settings; tests are fixture and stand-in only.
+
+
+## 2026-11-30 · Shared model dispatch for Gmail invitation commitments
+
+Offer the tracked invitation command to the shared turn router for owner Telegram text. Remove the Gmail-specific keyword gate and direct provider write from Telegram. The model chooses a typed operation and can use the last valid commitment’s title and status. The commitment handler validates authority and source evidence after selection. The action service still requires an exact approval callback for a Calendar write. This also protects ordinary “add it to my calendar” phrasing without requiring the user to request tracking. Existing records and action receipts need no migration. Other specialized transport routes migrate independently.

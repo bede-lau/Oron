@@ -71,9 +71,9 @@ function fixture(t:Context){
   if(url.hostname==='api.openai.com'){
    const decision=f.router.shift();
    assert.ok(decision,'only explicitly stubbed router calls are permitted');
-   const name=body?.tools?.length===1&&body.tools[0].name==='track_invitation_booking'?'track_invitation_booking':'prepare_calendar_booking';
+   const name=decision.tool??'prepare_calendar_booking';
    assert.ok(body?.tools?.some((tool:Data)=>tool.name===name));
-   return Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(decision)}]});
+   return Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(decision.args??decision)}]});
   }
   if(url.hostname==='api.telegram.org'){
    const method=url.pathname.split('/').at(-1)!;
@@ -560,11 +560,14 @@ test('live v169 regression: a 24-hour "from HH:mm to HH:mm" first message is par
 
 test('tracked invitation through the private Telegram webhook closes on independent Calendar readback', async t => {
  const f=fixture(t);
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
  await f.connect();
  await keySet('owner','owner');
  await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',googleExpires:NOW+3*86_400_000});
  f.mailbox.push({...ACCEPTANCE,icsAttachment:true},{id:'decoy',subject:'Unrelated receipt',body:'Your library account was updated',from:'Library <library@example.test>'});
- f.router.push({eventName:'codex hack',reminderDate:'2026-10-31',reminderTime:'12:00'});
+ const tracked=(args:Data)=>({tool:'track_invitation_booking',args:{eventName:null,reminderDate:null,reminderTime:null,...args}});
+ f.router.push(tracked({operation:'draft',eventName:'codex hack',reminderDate:'2026-10-31',reminderTime:'12:00'}));
  const pending:Promise<unknown>[]=[];
  const deliver=async (update:Data) => {
   const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
@@ -574,11 +577,15 @@ test('tracked invitation through the private Telegram webhook closes on independ
   assert.equal(response.status,200,await response.text());
  };
  const message=(id:number,text:string,user=456)=>({update_id:id,message:{message_id:id,text,chat:{id:123,type:'private'},from:{id:user}}});
- const first=message(201,'Remember I need to book the codex hack from my Gmail invite. Check my calendar first and add it for review. Remind me Saturday at noon if still pending.');
+ const first=message(201,'I got accepted for the codex hack by email. Please add it to my calendar. Nudge me Saturday at noon if it’s still pending.');
  await deliver(first);
  await deliver(first);
  assert.equal(f.actionCount(),1);
  assert.equal(f.inserted.length,0);
+ const routerRequest=f.requests.find(call=>call.url.hostname==='api.openai.com');
+ assert.ok(routerRequest?.body?.tools.some((tool:Data)=>tool.name==='reply_directly'));
+ assert.ok(routerRequest?.body?.tools.some((tool:Data)=>tool.name==='track_invitation_booking'));
+ assert.ok(f.requests.indexOf(routerRequest!)<f.requests.findIndex(call=>call.url.hostname==='gmail.googleapis.com'));
  const item=()=>JSON.parse((f.sqlite.prepare("SELECT data FROM records WHERE kind='calendar-commitment'").get() as {data:string}).data);
  assert.equal(item().source.id,ACCEPTANCE.id);
  assert.equal(item().status,'draft');
@@ -633,9 +640,17 @@ test('tracked invitation through the private Telegram webhook closes on independ
  assert.equal(f.inserted.length,1,'read-only recovery does not send again');
  assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&String(call.body.text).startsWith('Booked')).length,1);
  assert.ok(f.requests.some(call=>call.method==='GET'&&call.url.pathname.endsWith('/events/'+item().outcome.id)));
- f.router.push({eventName:null,reminderDate:null,reminderTime:null});
- await deliver(message(208,'Check my booking commitment'));
+ f.router.push({tool:'reply_directly',args:{reply:'hey, what’s up?'}});
+ await deliver(message(208,'hey'));
+ assert.match(String(f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body.text),/^hey, what’s up\?$/);
+ f.router.push(tracked({operation:'status'}));
+ await deliver(message(209,'Did that invite make it onto my calendar?'));
  assert.match(String(f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body.text),/^Booked “DevDay Community Hackathon: London”$/);
+ const statusInput=JSON.parse(f.requests.filter(call=>call.url.hostname==='api.openai.com').at(-1)?.body?.input??'{}');
+ assert.deepEqual(statusInput.invitationBooking,{title:'DevDay Community Hackathon: London',status:'verified'});
+ f.router.push(tracked({operation:'cancel'}));
+ await deliver(message(210,'Please don’t cancel that booking'));
+ assert.equal(item().status,'verified','misclassification cannot cancel a commitment against the owner’s words');
  const run=f.sqlite.prepare("SELECT data FROM records WHERE kind='agent-run' ORDER BY updated_at ASC LIMIT 1").get() as {data:string};
  assert.equal(typeof JSON.parse(run.data).userMessageId,'string');
 });
