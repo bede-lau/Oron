@@ -113,4 +113,27 @@ test('unattended service timer sends each due student goal and one opted-in grou
     assert.equal(evidence.caller.automationId, 'student-timer-fixture');
     assert.match(evidence.requestNonce, /^[a-f0-9]{32}$/);
   }
+  const due = Date.parse('2026-11-25T13:00:00Z');
+  const replies = [
+    {actor: 'student-a', chat: 101, goal: algebra, text: 'step done', status: 'completed'},
+    {actor: 'student-b', chat: 202, goal: history, text: 'defer this step', status: 'deferred'},
+  ];
+  for (const [index, {actor, chat, goal, text, status}] of replies.entries()) {
+    const current = (await goalApi(actor)).goals.find(item => item.id === goal);
+    assert.equal(current.stepOccurrence, due);
+    const update = fixture.update(chat, text, 68000 + index);
+    const reply = {...update, message: {...update.message, reply_to_message: {
+      message_id: current.telegram.latest.messageId, chat: {id: chat, type: 'private'}, from: {id: 123456, is_bot: true},
+    }}};
+    const before = fixture.sends.length, submittedAt = Date.now();
+    assert.equal((await fixture.hook(reply)).status, 200);
+    assert.equal((await fixture.hook(reply)).status, 200);
+    assert.deepEqual(fixture.sends.slice(before).map(send=>send.chatId), [String(chat)]);
+    const recorded = (await goalApi(actor)).goals.find(item => item.id === goal);
+    assert.equal(recorded.lastStepOutcome.status, status);
+    assert.equal(recorded.lastStepOutcome.scheduledFor, due);
+    assert.ok(recorded.lastStepOutcome.recordedAt >= submittedAt && recorded.lastStepOutcome.recordedAt <= Date.now());
+    assert.equal(recorded.status, 'active');
+    assert.equal(recorded.nextDueAt, due + 86400000);
+  }
 });

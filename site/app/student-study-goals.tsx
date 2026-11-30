@@ -115,6 +115,29 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
    await read();
   });
  }
+ function recordStepOutcome(goal:StudentStudyGoal,status:'completed'|'deferred'){
+  const occurrence=goal.stepOccurrence;
+  if(occurrence===undefined)return;
+  const origin=document.activeElement;
+  const matches=(item:StudentStudyGoal|undefined)=>item?.id===goal.id&&item.lastStepOutcome?.status===status&&item.lastStepOutcome.scheduledFor===occurrence;
+  return perform(async()=>{
+   const operation=status==='completed'?'completeStep':'deferStep';
+   try{
+    const saved=await post<StudentStudyGoal>({operation,id:goal.id,version:goal.version,occurrence});
+    if(!matches(saved))throw Error('Refresh your goals to check whether the step was recorded.');
+    setGoals(previous=>previous.map(item=>item.id===goal.id&&item.version===goal.version?saved:item));
+    setSupport(previous=>previous?.goalId===goal.id?null:previous);
+    setAchievement(previous=>previous?.id===goal.id?null:previous);
+   }catch(reason){
+    let current:StudentStudyGoal[]|undefined;
+    try{current=await loadGoals();}catch{/* Keep the request error visible when reconciliation is unavailable. */}
+    if(!matches(current?.find(item=>item.id===goal.id)))throw reason;
+   }
+   focusAfterReview.current={target:'study-step-'+goal.id,origin};
+   setNotice(status==='completed'?'Your study step is marked done.':'Your study step is deferred until the next regular check-in.');
+   window.dispatchEvent(new Event('oron-student-goal-changed'));
+  });
+ }
  function reviewCompletion(goal:StudentStudyGoal){
   return perform(async()=>{
    setSupport(null);
@@ -182,6 +205,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void perform(()=>read())}>Refresh study goals</Button>
   {goals.map(goal=><article key={goal.id} aria-label={goal.title} className="space-y-2">
    <h3 className="font-semibold">{goal.title}</h3><p>{goal.nextStep}</p>
+   {goal.lastStepOutcome&&<p id={'study-step-'+goal.id} tabIndex={-1}>Last study step update: {goal.lastStepOutcome.status==='completed'?'Completed':'Deferred'} · recorded <time dateTime={new Date(goal.lastStepOutcome.recordedAt).toISOString()}>{new Date(goal.lastStepOutcome.recordedAt).toLocaleString(undefined,{timeZone:goal.timeZone})}</time> ({goal.timeZone})</p>}
    {goal.status==='completed'?<><p id={'achieved-'+goal.id} tabIndex={-1}><strong>Achieved</strong>{goal.completedAt!=null&&<> · <time dateTime={new Date(goal.completedAt).toISOString()}>{new Date(goal.completedAt).toLocaleString(undefined,{timeZone:goal.timeZone})}</time> ({goal.timeZone})</>}</p>
     <p>Future check-ins have ended.</p>
     {goal.lastCheckedAt!==null&&<p>Last checked in {new Date(goal.lastCheckedAt).toLocaleDateString(undefined,{timeZone:goal.timeZone})}</p>}
@@ -193,6 +217,10 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
      {goal.deferOccurrence!==undefined&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'defer')}>Defer 30 minutes</Button>}
      <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'skip')}>Skip this check-in</Button></>:
      goal.nextDueAt!==null&&<p>{goal.deferredFrom!==undefined?'Deferred check-in':'Next check-in'} {new Date(goal.nextDueAt).toLocaleString(undefined,{timeZone:goal.timeZone})} ({goal.timeZone})</p>}
+    {goal.stepOccurrence!==undefined&&<div className="flex flex-wrap gap-2" role="group" aria-label="Study step outcome">
+     <Button type="button" variant="outline" disabled={busy} onClick={()=>void recordStepOutcome(goal,'completed')}>Mark step done</Button>
+     <Button type="button" variant="outline" disabled={busy} onClick={()=>void recordStepOutcome(goal,'deferred')}>Defer this study step</Button>
+    </div>}
     {goal.lastCheckedAt!==null&&<p>Last checked in {new Date(goal.lastCheckedAt).toLocaleDateString(undefined,{timeZone:goal.timeZone})}</p>}
     <div className="flex flex-wrap gap-2">
      <Button type="button" variant="outline" disabled={busy} onClick={event=>openSupport(goal,'missed',event.currentTarget)}>I missed this step</Button>

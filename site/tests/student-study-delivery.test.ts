@@ -400,6 +400,43 @@ test('defer only the signed recurring check-in once; duplicate, foreign, superse
  f.set(due+86400000);assert.equal((await f.tick()).sent,1);assert.equal((await f.list(a))[0].deferOccurrence,due+86400000);
 });
 
+test('a signed Telegram step outcome matches the current recurrence even with an unanswered older slot',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ const goal=await f.save(a,'Revise economics'),peer=await f.save(b,'Review statistics');
+ await f.control(a,goal,'enableTelegram');
+ const current=async()=>(await f.list(a))[0];
+ f.set(due);assert.equal((await f.tick()).sent,1);
+ const first=(await current()).telegram!.latest!.messageId!;
+ assert.match(f.sends.at(-1)!.text,/“step done” or “defer this step”/);
+ const day=86400_000,later=due+day;
+ f.set(later);
+ await f.hook(progressReply(f,101,73000,'step done',first));
+ assert.match(f.sends.at(-1)!.text,/does not match a current check-in/);
+ assert.equal((await current()).lastStepOutcome,undefined);
+ assert.equal((await f.tick()).sent,1);
+ const second=await current(),parent=second.telegram!.latest!.messageId!;
+ assert.equal(second.nextDueAt,due);assert.equal(second.stepOccurrence,later);assert.notEqual(first,parent);
+ await f.hook(progressReply(f,202,73001,'step done',parent));
+ const forwarded=progressReply(f,101,73002,'step done',parent);
+ await f.hook({...forwarded,message:{...forwarded.message,forward_origin:{type:'hidden_user'}}});
+ assert.equal((await current()).version,second.version);
+ const choice=progressReply(f,101,73003,'defer this step',parent),before=f.sends.length;
+ assert.equal((await f.hook(choice)).status,200);assert.equal((await f.hook(choice)).status,200);
+ assert.equal(f.sends.length,before+1);assert.match(f.sends.at(-1)!.text,/Study step deferred/);
+ const deferred=await current();
+ assert.deepEqual(deferred.lastStepOutcome,{status:'deferred',scheduledFor:later,recordedAt:later});
+ assert.equal(deferred.lastCheckedAt,null);assert.equal(deferred.nextDueAt,later+day);
+ assert.equal(deferred.telegram?.nextAt,later+day);assert.equal(deferred.stepOccurrence,undefined);
+ await f.hook(progressReply(f,101,73004,'step done',parent));
+ assert.equal((await current()).version,deferred.version);
+ f.set(later+day);assert.equal((await f.tick()).sent,1);
+ await f.hook(progressReply(f,101,73005,'step done',(await current()).telegram!.latest!.messageId!));
+ const complete=await current();
+ assert.deepEqual(complete.lastStepOutcome,{status:'completed',scheduledFor:later+day,recordedAt:later+day});
+ assert.equal(complete.status,'active');assert.equal(complete.nextDueAt,later+2*day);
+ const [other]=await f.list(b);assert.equal(other.version,peer.version);assert.equal(other.lastStepOutcome,undefined);
+});
+
 test('a workspace defer respects quiet hours, pause/resume, stop and the next local recurrence across DST',async t=>{
  const f=await setup(t);await f.link(a,101);const clock=Date.parse('2027-03-27T18:00:00Z');f.set(clock-60000);
  const initial=await f.save(a,'DST study'),enabled=(await f.control(a,initial,'enableTelegram')).data;
