@@ -8,6 +8,7 @@ import StudentCommitmentRow from './student-commitment-row';
 import StudentCommitmentFields from './student-commitment-fields';
 import {startsStudentCommitment,type CommitmentFields} from '@/lib/oron/student-commitment-capture';
 import StudentCalendarImport from './student-calendar-import';
+import StudentAgendaInbox from './student-agenda-inbox';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
 import type {StudentDayResult} from '@/lib/oron/student-reminder-brief';
@@ -20,7 +21,7 @@ const serverZone=()=>defaultZone;
 const subscribeToZone=()=>()=>{};
 type LoadedBrief=StudentDayResult&{selection:string;receivedAt:number;googleCalendar?:CalendarDayBrief['googleCalendar']};
 
-export default function StudentDay({telegram,googleCalendar=false}:{telegram:boolean;googleCalendar?:boolean}){
+export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{telegram:boolean;googleCalendar?:boolean;gmail?:boolean}){
  const [day,setDay]=useState<'today'|'tomorrow'>('today'),[zoneOverride,setZone]=useState<string|null>(null);
  const deviceZone=useSyncExternalStore(subscribeToZone,browserZone,serverZone);
  const zone=zoneOverride??deviceZone;
@@ -129,6 +130,7 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
    {brief.googleCalendar.state==='checked'&&!brief.googleCalendar.events.length&&<p>No Google Calendar events returned for this day.</p>}
   </section>}
   {googleCalendar&&brief?.date&&<StudentAgendaCalendar key={[day,brief.date,zone].join('|')} day={day} date={brief.date} zone={zone} refreshBrief={read} onBrief={includeCalendar} onReset={resetCalendar} sourceState={brief.googleCalendar?.state}/>}
+  {gmail&&<StudentAgendaInbox/>}
   {telegram&&<StudentDailyAgenda timeZone={zone}/>}
   <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
   {telegram&&<section aria-label="Telegram voice commitment" className="space-y-2">

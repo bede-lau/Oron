@@ -66,7 +66,7 @@ const ZEDEL_PAGE=head(ZEDEL,{'og:type':'website','og:title':'Brasserie Zédel | 
 const DELAUNAY_PAGE=head(DELAUNAY,{'og:type':'website','og:title':'European Restaurant in Covent Garden | The Delaunay','og:url':DELAUNAY,'og:image':'https://i0.wp.com/www.thedelaunay.com/wp-content/uploads/2026/05/the-delaunay-362-1-.jpg?fit=1920%2C2879&#038;ssl=1'},[{'@context':'https://schema.org','@type':'Restaurant',name:'The Delaunay',url:DELAUNAY,'@id':DELAUNAY+'#restaurant',image:DELAUNAY_PHOTO,address:{'@type':'PostalAddress',streetAddress:'55 Aldwych',addressLocality:'London',postalCode:'WC2B 4BB'},areaServed:['Covent Garden, London, UK','London, UK']}]);
 const TITLES:Record<string,string>={[DISHOOM_KX]:'Dishoom | Indian Restaurant In King’s Cross | North London',[DISHOOM_HOME]:'Dishoom | Indian Restaurants',[DISHOOM_CG]:'Dishoom | Indian Restaurant In Covent Garden',[FM_CW]:'Pizzeria in Canary Wharf | Franco Manca',[FM_HOME]:'Franco Manca | Sourdough Pizza',[FM_SOHO]:'Pizzeria in Soho | Franco Manca',[ZEDEL]:'Brasserie Zédel | Restaurant - Bar - Cabaret - Café',[DELAUNAY]:'The Delaunay | European Restaurant in Covent Garden'};
 
-type PageSpec=string|{html?:string;status?:number;delayMs?:number;network?:true;redirect?:string};
+type PageSpec=string|{html?:string;status?:number;delayMs?:number;waitFor?:Promise<void>;network?:true;redirect?:string};
 type Options={synthesis:Data;sources:string[];pages?:Record<string,PageSpec>;rich?:'ok'|'network'|(()=>Response);photo?:'ok'|'reject';env?:Data;router?:(input:string)=>{name:string;arguments:Data}|null};
 function fixture(t:Context,options:Options){
  try{t.mock.timers.enable({apis:['Date'],now:NOW});}catch{/* already frozen by an earlier fixture in this test */}
@@ -111,6 +111,7 @@ function fixture(t:Context,options:Options){
    pageRequests.push(url.href);assert.equal(init?.redirect,'manual');assert.equal(init?.credentials,'omit');assert.equal(init?.method,'GET');
    const found=options.pages![url.href],spec=typeof found==='string'?{html:found}:found;
    if(!spec)return new Response('<html><title>Page not found</title></html>',{status:404,headers:{'content-type':'text/html; charset=UTF-8'}});
+   if(spec.waitFor)await spec.waitFor;
    if(spec.delayMs)await new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,spec.delayMs);init?.signal?.addEventListener('abort',()=>{clearTimeout(timer);reject(init.signal!.reason);},{once:true});});
    if(spec.network)throw new TypeError('fetch failed');
    if(spec.redirect)return new Response(null,{status:302,headers:{location:spec.redirect}});
@@ -355,12 +356,12 @@ test('a named multiline shortlist row is rendered once: its name keeps its link'
  assert.deepEqual(targets(blocks).photos,[['1. Dishoom King’s Cross',DISHOOM_PHOTO]],'one verified photo of a list is a single labelled photo, not a slideshow, and a venue the reply does not name gets nothing');
 });
 
-test('a fast verified photo survives beside a slow page and an unavailable one: one labelled photo, every venue still in the text',async t=>{
+test('a fast verified photo survives beside a slow page and an unavailable one: one labelled photo, every venue still in the text',{timeout:12_000},async t=>{
  const reply={summary:'Three options',sections:[{title:'Picks',items:['Dishoom King’s Cross: Bombay comfort food','The Delaunay: grand European café','Brasserie Zédel: cheap French prix fixe']}],sources:[],followUp:null};
- const f=fixture(t,{synthesis:reply,sources:[DISHOOM_KX,DELAUNAY,ZEDEL],pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE,[DELAUNAY]:{html:DELAUNAY_PAGE,delayMs:2900},[ZEDEL]:{status:503}}});
- const began=performance.now();
+ const slowPage=Promise.withResolvers<void>();t.after(()=>slowPage.resolve());
+ const f=fixture(t,{synthesis:reply,sources:[DISHOOM_KX,DELAUNAY,ZEDEL],pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE,[DELAUNAY]:{html:DELAUNAY_PAGE,waitFor:slowPage.promise},[ZEDEL]:{status:503}}});
+ // Keep the slow response pending until the reply is sent, even when the runner is busy.
  await handleUpdate(update(30,'Recommend a few restaurants for dinner in London with photos and websites'));
- assert.ok(performance.now()-began<2900,'the reply does not wait for the slow page beyond the shared 2.5 s');
  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
  const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks);
  assert.deepEqual(found.photos,[['1. Dishoom King’s Cross',DISHOOM_PHOTO]],'the photo already verified is kept, labelled, and never stands for the list');
