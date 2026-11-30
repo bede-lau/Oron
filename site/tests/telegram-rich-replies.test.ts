@@ -664,3 +664,18 @@ test('second review round: accent-free names, tracked and link-only dead pages, 
  const built=buildVenueCards({reply:one,message:'Is Dishoom King’s Cross good for dinner? Send the menu and a photo',evidence:{urls:[DISHOOM_KX,MENU],citations:[{url:DISHOOM_KX,title:TITLES[DISHOOM_KX]},{url:MENU,title:'Menus | Dishoom King’s Cross'}]},places:venuePagePlaces(DISHOOM_KX_PAGE,DISHOOM_KX)});
  assert.deepEqual(built.cards.map(card=>[card.website,card.menu,card.photo]),[[DISHOOM_KX,MENU,DISHOOM_PHOTO]]);
 });
+
+test('a confirmed-dead page is not clickable from a section title or a link-only summary, in the final request',async t=>{
+ const titled=withoutDeadLinks(normalizeAssistantReply({summary:'Franco Manca Canary Wharf is a solid pizza stop',sections:[{title:`Branch page: ${FM_CW}`,items:['Sourdough pizza']},{title:FM_CW,items:['Cheap and quick']},{title:'Soho',items:[FM_SOHO]}],sources:[],followUp:null}),[FM_CW]);
+ assert.deepEqual(titled.sections,[{title:'Branch',items:['Sourdough pizza']},{title:'Details',items:['Cheap and quick']},{title:'Soho',items:[FM_SOHO]}]);
+ // Without a dead page, titles are passed through exactly as before.
+ const plain=normalizeAssistantReply({summary:'Pick',sections:[{title:`See ${FM_SOHO}`,items:['x']}],sources:[],followUp:null});
+ assert.deepEqual(withoutDeadLinks(plain,[]),plain);
+ for(const [id,synthesis] of [[94,{summary:'Franco Manca Canary Wharf is a solid, cheap sourdough pizza stop',sections:[{title:`Official page ${FM_CW}`,items:['Sourdough pizza from about £8']}],sources:[{title:'Branch',url:FM_CW}],followUp:null}],[95,{summary:`Official website: ${FM_CW}`,sections:[{title:'Franco Manca Canary Wharf',items:['Sourdough pizza from about £8']}],sources:[],followUp:null}]] as const){
+  const f=fixture(t,{synthesis,sources:[FM_CW,FM_HOME],pages:{[FM_HOME]:'<html></html>'}});
+  await handleUpdate(update(id,FM_ASK+', with source links'));
+  assert.equal(f.sends().length,1);
+  assert.ok(!JSON.stringify(f.sends()[0].body).includes('/restaurants/canary-wharf'),'no confirmed-dead URL in the outgoing request');
+  assert.ok(JSON.stringify(f.sends()[0].body).includes('Sourdough pizza from about £8'));
+ }
+});

@@ -364,7 +364,8 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
     return next.replace(/(?<![.\d])\.$/u, '').replace(/(\d)\.$/u, '$1');
   };
   const summary = tidy(reply.summary);
-  const sections = reply.sections.map(section => ({ title: section.title, items: section.items.map(tidy).filter(Boolean) })).filter(section => section.items.length > 0);
+  // Titles are left as written, except that a page known to be dead is never left clickable in one.
+  const sections = reply.sections.map(section => ({ title: dead.length ? tidy(section.title) || 'Details' : section.title, items: section.items.map(tidy).filter(Boolean) })).filter(section => section.items.length > 0);
   const followUp = reply.followUp ? tidy(reply.followUp) || null : null;
   // A summary that was only a dead link has nothing left to say but that.
   if (!summary) return dead.length ? { ...reply, summary: 'That page is no longer available', sections, followUp } : reply;
