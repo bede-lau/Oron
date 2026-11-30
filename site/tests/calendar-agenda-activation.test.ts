@@ -56,14 +56,27 @@ function fixture(t:Context,options:{router?:RouterMode;modelFirst?:boolean;apiKe
  environment.BUCKET={put:async()=>undefined,get:async()=>null,delete:async()=>undefined,list:async()=>({objects:[],truncated:false})};
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
  const calendarRequests:URL[]=[];const requests:URL[]=[];
- const telegram={sent:[] as string[]};
+ const telegram={sent:[] as string[],rich:[] as Data[],methods:[] as string[]};
  const calendar={items:[standup,planning,offsite] as unknown[],status:200,pages:0,malformed:false};
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input));const method=init?.method||'GET';requests.push(url);
   const body=typeof init?.body==='string'?JSON.parse(init.body):null;
   if(url.hostname==='api.telegram.org'){
-   const api=url.pathname.split('/').pop();
+   const api=url.pathname.split('/').pop();telegram.methods.push(String(api));
    if(api==='sendMessage'){telegram.sent.push(String(body.text));return Response.json({ok:true,result:{message_id:telegram.sent.length}});}
+   // A day-grouped agenda is one native rich message; its visible text is recorded in the same reading order.
+   if(api==='sendRichMessage'){
+    telegram.rich.push(body.rich_message);
+    const flat=(value:unknown):string=>typeof value==='string'?value:Array.isArray(value)?value.map(flat).join(''):flat((value as {text:unknown}).text);
+    const out:string[]=[];
+    for(const block of body.rich_message.blocks){
+     if(block.type==='paragraph')out.push(flat(block.text));
+     else if(block.type==='heading')out.push('\n'+flat(block.text));
+     else if(block.type==='list')for(const item of block.items)out.push(item.blocks.map((part:{text:unknown},index:number)=>(index?'  ':'• ')+flat(part.text)).join('\n'));
+     else throw new Error('Unexpected rich block '+block.type);
+    }
+    telegram.sent.push(out.join('\n'));return Response.json({ok:true,result:{message_id:telegram.sent.length}});
+   }
    throw new Error('Unexpected Telegram method '+api);
   }
   if(url.hostname==='api.openai.com'){
@@ -587,4 +600,100 @@ test('B1-3 a date answer retains known calendar scope or zone; invalid answers r
   const unrelated=await ask('owner',message).catch(()=>({route:{reason:'normal_routing_error'}}));
   assert.notEqual(unrelated.route.reason,'calendar_agenda',message);assert.notEqual(unrelated.route.reason,'calendar_agenda_clarification',message);assert.equal(f.calendarRequests.length,before,message);
  }
+});
+
+// Batch 2: the day-grouped agenda as one native rich message, laid out from the marker the agenda read attached.
+const RICH_DAY=[
+ {...standup,location:'Zoom https://zoom.us/j/123456?pwd=secret',hangoutLink:'https://meet.google.com/abc-defg-hij',description:'private notes',attendees:[{email:'sam@example.com'}]},
+ {id:'lunch',summary:'Lunch with Sam <b>&amp; “Zoë” 🍜',status:'confirmed',start:{dateTime:'2026-10-26T12:00:00Z'},end:{dateTime:'2026-10-26T13:00:00Z'},location:'5 Stable Street, London N1C 4AB',description:'bring the contract',conferenceData:{entryPoints:[{uri:'https://meet.google.com/zzz-zzzz-zzz'}]}},
+ {id:'holiday',summary:'Bank holiday',status:'confirmed',start:{date:'2026-10-26'},end:{date:'2026-10-27'}},
+ {id:'trip',summary:'Conference',status:'confirmed',start:{dateTime:'2026-10-26T18:00:00Z'},end:{dateTime:'2026-10-28T10:00:00Z'},location:'Room 4'},
+];
+const para=(text:unknown)=>({type:'paragraph',text});
+const bold=(text:string)=>({type:'bold',text});
+test('RICH-AGENDA-001 one day: title, bold time and location on separate rows; all-day and multi-day kept; no link without asking',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});f.calendar.items=RICH_DAY;
+ await handleUpdate(telegramMessage(60,EXACT));
+ assert.deepEqual(f.telegram.methods.filter(method=>method!=='sendChatAction'),['sendRichMessage']);
+ assert.deepEqual(f.telegram.rich[0],{skip_entity_detection:true,blocks:[
+  para('I found 4 events.'),
+  {type:'heading',size:4,text:'Mon 26 Oct'},
+  {type:'list',items:[
+   {blocks:[para('Bank holiday'),para(bold('all day'))]},
+   {blocks:[para('Team standup'),para(bold('9–9:30 am')),para('Zoom https://zoom.us/j/123456?pwd=secret')]},
+   {blocks:[para('Lunch with Sam <b>&amp; “Zoë” 🍜'),para(bold('12–1 pm')),para('5 Stable Street, London N1C 4AB')]},
+   {blocks:[para('Conference'),para(bold('Mon 26 Oct 6 pm–Wed 28 Oct 10 am')),para('Room 4')]},
+  ]},
+ ]});
+ const body=JSON.stringify(f.telegram.rich[0]);
+ assert.ok(!body.includes('"url"'),'no link of any kind without asking');
+ for(const secret of ['meet.google.com','private notes','bring the contract','sam@example.com','calendar.google.com'])assert.ok(!body.includes(secret),secret);
+});
+
+test('RICH-AGENDA-002 links asked: directions only for the street address, never for a meeting link or a room; sources are the read events',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});f.calendar.items=RICH_DAY;
+ await handleUpdate(telegramMessage(61,EXACT+' with links'));
+ const blocks=f.telegram.rich[0].blocks as Data[],rows=(blocks[2].items as Data[]).map(item=>item.blocks as Data[]);
+ assert.deepEqual(rows[2][2],para(['5 Stable Street, London N1C 4AB',' · ',{type:'url',text:'Directions',url:'https://www.google.com/maps/search/?api=1&query=5+Stable+Street%2C+London+N1C+4AB'}]));
+ assert.deepEqual(rows[1][2],para('Zoom https://zoom.us/j/123456?pwd=secret'));assert.deepEqual(rows[3][2],para('Room 4'));
+ assert.deepEqual(blocks[3],para(bold('Sources')));
+ const urls=[...JSON.stringify(blocks).matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]);
+ assert.ok(urls.every(url=>url.startsWith('https://calendar.google.com/')||url.startsWith('https://www.google.com/maps/search/')),'only Calendar sources and the one directions link');
+ assert.equal(urls.filter(url=>url.includes('maps')).length,1);assert.ok(!JSON.stringify(blocks).includes('meet.google.com'));
+});
+
+test('RICH-AGENDA-003 a finite window in the owner time zone groups by day; the saved reply carries the marker and a replay sends nothing new',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});
+ const first=await ask('owner','Can you return my schedule for this week');
+ assert.equal(first.route.reason,'calendar_agenda');
+ assert.equal(first.reply.display?.kind,'calendar_agenda');
+ assert.deepEqual((first.reply.display as {events:unknown[][]}).events.map(day=>day.length),first.reply.sections.map(section=>section.items.length));
+ await handleUpdate(telegramMessage(62,'Can you return my schedule for this week'));await handleUpdate(telegramMessage(62,'Can you return my schedule for this week'));
+ assert.equal(f.telegram.rich.length,1,'one rich message, the repeat is deduplicated');
+ const blocks=f.telegram.rich[0].blocks as Data[],days=blocks.filter(block=>block.type==='heading').map(block=>block.text);
+ assert.deepEqual(days,first.reply.sections.map(section=>section.title));assert.ok(days.length>=2,'more than one day');
+ assert.ok(JSON.stringify(blocks).includes('"all day"'),'the all-day event keeps its row');
+});
+
+test('RICH-AGENDA-004 empty day, a single event and the rich opt-out',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});f.calendar.items=[];
+ await handleUpdate(telegramMessage(63,EXACT));
+ assert.deepEqual(f.telegram.methods.filter(method=>method!=='sendChatAction'),['sendMessage'],'an empty agenda stays plain text');
+ assert.equal(f.telegram.sent[0],'No events found for Mon 26 Oct');
+ f.calendar.items=[standup];
+ await handleUpdate(telegramMessage(64,EXACT));
+ assert.deepEqual(f.telegram.rich[0].blocks,[para('I found one event.'),{type:'heading',size:4,text:'Mon 26 Oct'},{type:'list',items:[{blocks:[para('Team standup'),para(bold('9–9:30 am'))]}]}]);
+ environment.TELEGRAM_RICH_REPLIES='off';t.after(()=>{delete environment.TELEGRAM_RICH_REPLIES;});
+ await handleUpdate(telegramMessage(65,EXACT));
+ assert.equal(f.telegram.rich.length,1,'no rich call when rich replies are off');
+ assert.equal(f.telegram.sent.at(-1),'I found one event.\n\nMon 26 Oct\n• Team standup\n  9–9:30 am');
+});
+
+test('RICH-AGENDA-005 a long day is complete: every event appears once, in continued sections, or the reply stays on the text path',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});
+ f.calendar.items=Array.from({length:40},(_,index)=>({id:`e${index}`,summary:`Event number ${index+1} “é” 你好`,status:'confirmed',start:{dateTime:`2026-10-26T${String(8+Math.floor(index/4)).padStart(2,'0')}:${String(index%4*15).padStart(2,'0')}:00Z`},end:{dateTime:`2026-10-26T${String(8+Math.floor(index/4)).padStart(2,'0')}:${String(index%4*15+10).padStart(2,'0')}:00Z`},location:`${index+1} High Street, London`}));
+ const saved=await ask('owner',EXACT);
+ await handleUpdate(telegramMessage(66,EXACT));
+ const visible=f.telegram.rich.length?JSON.stringify(f.telegram.rich[0]):f.telegram.sent.join('\n');
+ const shown=saved.reply.sections.flatMap(section=>section.items);
+ for(const item of shown)assert.ok(visible.includes(JSON.stringify(item.split('\n')[0]).slice(1,-1))||visible.includes(item.split('\n')[0]),item.split('\n')[0]);
+ if(f.telegram.rich.length){
+  const bytes=Buffer.byteLength(shown.join('')+saved.reply.summary,'utf8');assert.ok(bytes>0);
+  assert.equal((f.telegram.rich[0].blocks as Data[]).filter(block=>block.type==='list').reduce((total,block)=>total+(block.items as unknown[]).length,0),shown.length);
+ }
+ assert.equal(f.telegram.methods.filter(method=>method==='sendRichMessage').length+(f.telegram.rich.length?0:1),1);
+});
+
+test('RICH-AGENDA-006 "plain text" stays an ordinary message; "no links" and "no meeting links" stay rich with no link at all',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});f.calendar.items=RICH_DAY;
+ await handleUpdate(telegramMessage(70,EXACT+' in plain text'));
+ assert.equal(f.telegram.rich.length,0);assert.deepEqual(f.telegram.methods.filter(method=>method!=='sendChatAction'),['sendMessage']);
+ assert.ok(f.telegram.sent[0].includes('Team standup\n  9–9:30 am'));
+ await handleUpdate(telegramMessage(71,EXACT+', no links'));
+ await handleUpdate(telegramMessage(72,EXACT+', no meeting links'));
+ assert.equal(f.telegram.rich.length,2);
+ for(const message of f.telegram.rich)assert.ok(!JSON.stringify(message).includes('"url"')&&!JSON.stringify(message).includes('Directions'),'declining links never adds one');
+ // Declining photos does not swallow a request for links that follows it.
+ await handleUpdate(telegramMessage(73,EXACT+', no photos but include links'));
+ assert.ok(JSON.stringify(f.telegram.rich[2]).includes('"url"'),'links asked after a photo opt-out are still links asked');
 });

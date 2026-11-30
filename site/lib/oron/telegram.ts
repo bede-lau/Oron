@@ -1,7 +1,8 @@
 import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
 import {ask} from './agent';
 import {renderTelegramVisual,splitTelegram,TELEGRAM_CAPTION_UNITS} from './format';
-import {renderTelegramRich,type TelegramRichMessage} from './telegram-rich';
+import type {TelegramRichMessage} from './telegram-rich';
+import {renderRichReply} from './telegram-rich-layouts';
 import {visualPreference} from './venue-cards';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
@@ -198,12 +199,15 @@ export async function sendReply(owner:string,reply:unknown,options:{includeSourc
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
  if(options.rich===true&&richRepliesEnabled()){
   // One rich call per turn. Rendering is pure; if it cannot render this reply, nothing was sent and the existing path runs.
-  let rich:TelegramRichMessage|null=null;try{rich=renderTelegramRich(reply,options);}catch{rich=null;}
+  let rich:TelegramRichMessage|null=null,layout='none';try{const rendered=renderRichReply(reply,options);if(rendered){rich=rendered.message;layout=rendered.layout;}}catch{rich=null;}
+  // Which layout a reply took: fixed words only, never text, a name or an address.
+  const report=(outcome:'sent'|'refused'|'legacy')=>{try{console.info('oron.telegram.rich',JSON.stringify({layout,outcome}));}catch{/* Telemetry never changes delivery behaviour. */}};
+  if(!rich)report('legacy');
   if(rich){
-   try{await call(token,'sendRichMessage',{chat_id:s.telegramChatId,rich_message:rich});return;}
+   try{await call(token,'sendRichMessage',{chat_id:s.telegramChatId,rich_message:rich});report('sent');return;}
    // Accepted, timed out, unreadable or ambiguous: never sent again. A rate limit, a blocked bot or a bad token is
    // not about the format, so it is reported as it is. Only Telegram's explicit refusal of this message falls back.
-   catch(error){if(!(error instanceof TelegramDeliveryError)||error.uncertain||!RICH_REFUSED_AS_UNSUPPORTED.includes(error.refusal??0))throw error;}
+   catch(error){if(!(error instanceof TelegramDeliveryError)||error.uncertain||!RICH_REFUSED_AS_UNSUPPORTED.includes(error.refusal??0))throw error;report('refused');}
   }
  }
  const visual=renderTelegramVisual(reply,options);
@@ -232,7 +236,8 @@ if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.'
  if(!safe)throw new TypeError('Telegram message is empty.');
  let sent=0;for(const part of splitTelegram({text:safe,entities:[]})){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
 }
-function asksForSourceLinks(text:string){return /\b(?:sources?|citations?|cite|links?)\b/i.test(text);}
+// A link word the owner is declining ("no meeting links", "without any sources") is not a request for links.
+function asksForSourceLinks(text:string){return /\b(?:sources?|citations?|cite|links?)\b/i.test(text.replace(/\b(?:no|without|skip|don(?:'|’)?t\s+(?:send|include|add|show|give|want|need))\s+(?:(?!(?:sources?|citations?|links?|but|and|then|plus|with|include|add|show|give|send|cite)\b)[\p{L}'’-]+\s+){0,3}(?:sources?|citations?|links?)\b/giu,' '));}
 type TelegramActionTarget=NonNullable<ActionRecord['target']>;
 type TelegramActionChallenge={kind:'confirm'|'reconcile';owner:string;actionId:string;revision:number;payloadHash:string;targetHash:string;chatId:string;userId:string;messageId:number;expiresAt:number};
 const challengePrefix='telegram-action-challenge:';
@@ -405,6 +410,8 @@ async function answerActionCallback(token:string,queryId:string,text:string){
 function targetFor(action:ActionRecord){return action.target||action.approval?.target||null;}
 function outcomeText(action:ActionRecord){return actionStatusReply(action).summary;}
 async function sendActionOutcome(owner:string,action:ActionRecord,chatId:string,userId:string,token:string,watching:boolean){
+ const current=await settings(owner);
+ if(chatId!==current.telegramChatId||userId!==current.telegramUserId)return;
  const uncertain=action.status==='unknown'||action.status==='executing';
  const text=uncertain&&watching?'I’ll check and let you know':outcomeText(action);
  const messageId=await sendActionText(token,chatId,text);
@@ -440,7 +447,7 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  const workflowRunId=action.workflowRunId??(action.conversationId&&!action.inviteCommitment&&!action.whatsAppMeeting
   ? (await (await import('./workflow-store')).runsLinkedToAction(owner,action.id).catch(()=>[])).find(run=>run.conversationId===action.conversationId)?.id
   : undefined);
- const watch=action.whatsAppMeeting||workflowRunId?await import('./action-outcome-watch'):null;
+ const watch=action.inviteCommitment?null:await import('./action-outcome-watch');
  const armed=watch&&challenge.kind==='confirm'&&await watch.armActionOutcomeWatch(owner,action,{chatId,userId},workflowRunId).catch(()=>false);
  let updated:ActionRecord;
  try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
@@ -452,8 +459,9 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
   }
  }
  const finished=updated.status==='succeeded';
- if(watch&&(['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId)))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
- await sendActionOutcome(owner,updated,chatId,userId,token,!!armed);
+ const canCheck=watch?.canCheckActionOutcome(updated)??false;
+ if(watch&&(!canCheck||['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId)))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
+ await sendActionOutcome(owner,updated,chatId,userId,token,!!armed&&canCheck);
  if(watch&&workflowRunId&&finished&&updated.receipt?.verified){
   await watch.continueActionOutcomeWatch(owner,updated.id,{
    text:(text,pair)=>sendPlainText(owner,text,pair),review:(id,pair)=>sendLinkedActionReview(owner,id,pair),
@@ -661,7 +669,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
-    const sendStarted=monotonicNow();const allowed=visualPreference(message.text);await sendReply(owner,reply,{includeSources:allowed.links&&asksForSourceLinks(message.text),links:allowed.links,photos:allowed.photos,rich:true});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
+    const sendStarted=monotonicNow();const allowed=visualPreference(message.text);await sendReply(owner,reply,{includeSources:allowed.links&&asksForSourceLinks(message.text),links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){

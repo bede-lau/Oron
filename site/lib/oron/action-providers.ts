@@ -216,17 +216,19 @@ async function gmail(action: EmailAction, token: string, executionId: string): P
   const pending = "Gmail sent the message, but its contents could not be confirmed yet.";
   try {
     const verified = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=full`), token);
-    const matches = gmailPayloadMatches(action, profile.emailAddress, verified);
+    const matches = gmailSentMatches(action, profile.emailAddress, verified, id);
     return receipt("gmail", id, url, matches ? "Email sent and verified in Gmail." : pending, matches);
   } catch {
     return receipt("gmail", id, url, pending, false);
   }
 }
 
-function gmailPayloadMatches(action: EmailAction, sender: string, message: Json): boolean {
+function gmailSentMatches(action: EmailAction, sender: string, message: Json, id: string, rfcId?: string): boolean {
   const headers = Array.isArray(object(message.payload).headers) ? object(message.payload).headers as Json[] : [];
   const header = (name: string) => headers.find(h => String(h.name).toLowerCase() === name.toLowerCase())?.value;
-  return normalizedAddress(header("To")) === normalizedAddress(action.to)
+  return message.id === id && Array.isArray(message.labelIds) && message.labelIds.includes("SENT")
+    && (!rfcId || String(header("Message-ID") ?? "").trim() === rfcId)
+    && normalizedAddress(header("To")) === normalizedAddress(action.to)
     && normalizedAddress(header("From")) === normalizedAddress(sender)
     && decodeHeaderSubject(header("Subject")) === decodeHeaderSubject(action.subject)
     && gmailPlainText(message.payload) !== undefined
@@ -434,17 +436,16 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
   if (action.kind === "email") {
     const profile = await request("gmail", new URL("https://gmail.googleapis.com/gmail/v1/users/me/profile"), token);
     if (typeof profile.emailAddress !== "string") return null;
-    const readById = async (id: string, manual = false): Promise<ActionProviderReceipt | null> => {
+    const readById = async (id: string, manual = false, rfcId?: string): Promise<ActionProviderReceipt | null> => {
       if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) return null;
       let message: Json;
       try { message = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=full`), token); }
       catch (error) { if (error instanceof ActionProviderError && error.status === 404) return null; throw error; }
-      if (message.id !== id || !gmailPayloadMatches(action, profile.emailAddress as string, message)) return null;
+      if (!gmailSentMatches(action, profile.emailAddress as string, message, id, rfcId)) return null;
       if (manual) {
         const notBefore = options.notBefore;
         const timestamp = Number(message.internalDate);
-        const labels = Array.isArray(message.labelIds) ? message.labelIds : [];
-        if (!Number.isFinite(notBefore) || !Number.isFinite(timestamp) || !labels.includes("SENT") || timestamp < notBefore! || timestamp > notBefore! + 5 * 60_000) return null;
+        if (!Number.isFinite(notBefore) || !Number.isFinite(timestamp) || timestamp < notBefore! || timestamp > notBefore! + 5 * 60_000) return null;
       }
       return receipt("gmail", id, `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`, "Email found and verified in Gmail.");
     };
@@ -456,12 +457,16 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
     if (options.manual) throw new ActionProviderError(400, "failed", "Manual Gmail reconciliation requires a selected message ID.");
     const rfcId = `<oron.${await digest(executionId)}@oron.local>`;
     const list = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(`rfc822msgid:${rfcId}`)}&maxResults=2`), token);
+    if (list.nextPageToken) return null;
+    let verified: ActionProviderReceipt | null = null;
     for (const message of Array.isArray(list.messages) ? list.messages as Json[] : []) {
       if (typeof message.id !== "string") continue;
-      const match = await readById(message.id);
-      if (match) return match;
+      const match = await readById(message.id, false, rfcId);
+      if (!match) continue;
+      if (verified) return null;
+      verified = match;
     }
-    return null;
+    return verified;
   }
   if (action.kind === "calendar") {
     const id = `a${(await digest(executionId)).slice(0, 40)}`;

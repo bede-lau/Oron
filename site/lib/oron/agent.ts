@@ -58,7 +58,8 @@ import type {VenuePagePlace} from './venue-public-page';
 const VENUE_VISUAL_GRACE_MS=2500;
 import {assertOperation,operationFor,sourceProviderFor} from './integration-operations';
 import {readCalendarAgenda} from './calendar-agenda';
-import {formatCalendarAgendaReply} from './calendar-agenda-reply';
+import {formatCalendarAgendaReply,type AgendaRowShape} from './calendar-agenda-reply';
+import {exactPublicUrl} from './telegram-rich-layouts';
 import {currentClassReply,isCurrentClassQuestion} from './calendar-class';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
 import {bookingConflictReply,describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,latestBookingConflict,looksLikeBookingRequest,parseBookingRequest,priorPendingBooking,isoWithOffset,slotLabel,type BookingSlot,type PendingBooking,type BookingPlan} from './calendar-booking';
@@ -819,6 +820,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    let summary:string;
    let sections:AssistantReply['sections']=[];
    let displayLimited=false;
+   let agendaShape:AgendaRowShape[][]|null=null;
    if(read.status==='unavailable'){
     summary=read.reason==='Google Calendar is not connected'?'Google Calendar isn’t connected yet. Connect it in Settings and I’ll check.':/reconnect|revoked|expired|denied/i.test(read.reason)?'I can’t read Google Calendar yet. Reconnect it in Settings and I’ll try again.':'I couldn’t load your calendar just now. Try again in a bit.';
    }else if(!read.events.length){
@@ -828,9 +830,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     summary=display.summary;
     sections=display.sections;
     displayLimited=display.limited===true;
+    // The day-grouped agenda comes from this verified read: mark it so Telegram can lay it out natively.
+    if(!displayLimited&&display.sections.length&&display.shape)agendaShape=display.shape;
     if(displayLimited)sources=[];
    }
-   const reply:AssistantReply=sections.length?{summary,sections,sources,followUp:null}:withoutRenderedTerminalPeriod({summary,sections,sources,followUp:null});
+   const reply:AssistantReply=sections.length?{summary,sections,sources,followUp:null,...(agendaShape?{display:{kind:'calendar_agenda' as const,v:1 as const,events:agendaShape}}:{})}:withoutRenderedTerminalPeriod({summary,sections,sources,followUp:null});
    const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
    const complete=read.status==='complete';
    const completion={status:displayLimited?'needs_input' as const:complete?'evidence_ready' as const:'incomplete' as const,checks:[{id:'calendar_events_read',status:complete?'satisfied' as const:'missing' as const,detail:complete?`Read ${read.events.length} calendar event${read.events.length===1?'':'s'} for ${label}.`:read.reason},...(displayLimited?[{id:'calendar_agenda_presented',status:'missing' as const,detail:'Choose a smaller date range to display the complete agenda.'}]:[])],limitations:displayLimited?['A smaller date range is needed to display the complete agenda.']:complete?[]:['The calendar read did not complete; no agenda was inferred.']};
@@ -2285,7 +2289,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  reply=withoutRenderedTerminalPeriod(reply);
  // Which gate a venue visual stopped at: fixed words, counts and milliseconds only, never owner text or an address.
- const venueTrace:{state:string;candidates?:number;typed?:boolean;page?:string;pages?:number;pagesDone?:number;pageMs?:number;pageBytes?:number;pageKind?:string;photos?:number;photo?:boolean;backup?:boolean;map?:boolean}={state:'not_eligible'};
+ const venueTrace:{state:string;candidates?:number;typed?:boolean;page?:string;pages?:number;pagesDone?:number;pageMs?:number;pageBytes?:number;pageKind?:string;pageSource?:string;photos?:number;photo?:boolean;backup?:boolean;map?:boolean}={state:'not_eligible'};
  if(venueCardsWanted&&webEvidence&&!preparedAction&&!actionClarification){
   try{
    const evidence={urls:webEvidence.urls,searchSourceUrls:webEvidence.searchSourceUrls,citations:webEvidence.citations};
@@ -2313,7 +2317,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     clearTimeout(timer);
     const reads=[...done],finished=reads.filter((item):item is Read=>!!item);
     const places=finished.flatMap(item=>item.places),bytes=finished.reduce((sum,item)=>sum+item.bytes,0),status=reads[0]?.status??'grace_timeout';
-    Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(status)?status:'other',pageMs:Date.now()-began,pageBytes:bytes,pages:sites.length,pagesDone:finished.length,pageKind:(()=>{try{return new URL(sites[0]).pathname.replace(/\/+$/,'')?'page':'home';}catch{return 'other';}})()});
+    Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(status)?status:'other',pageMs:Date.now()-began,pageBytes:bytes,pages:sites.length,pagesDone:finished.length,pageKind:(()=>{try{return new URL(sites[0]).pathname.replace(/\/+$/,'')?'page':'home';}catch{return 'other';}})(),pageSource:first.catalog?'catalog':'search'});
     // Only a page that completed with "not found" or "gone" counts as gone: never a timeout or an unknown failure.
     const gone=sites.filter((_site,index)=>/^http_(?:404|410)$/.test(reads[index]?.status??''));
     // A page that answered "not found" is never offered as a link: out of the text and the source list.
@@ -2331,6 +2335,17 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    Object.assign(venueTrace,{photo:!!card?.photo,backup:!!card?.photoBackup,map:!!card?.map,photos:venueCards.filter(item=>item.photo).length});
    if(card?.photo&&!visualPreference(message).photos)venueTrace.state='photo_declined';
   }catch{venueTrace.state='error';/* visuals are optional: the text reply stands */}
+ }
+ // Public research the router sent to the web, answered from that search: every source the reply cites is one the
+ // search returned, and the reply has sections to lay out. Marked here, where the evidence is, never from wording.
+ // A turn that put any private source, memory or mail in context is not public research and is not marked.
+ if(webEvidence&&route.web&&broadPublicSearch&&!venueCardsWanted&&!reply.venueCards?.length&&!preparedAction&&!actionClarification&&sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&contextSourceIds.length===0&&ranked.length===0&&rankedMemories.length===0&&rankedWiki.length===0&&reply.sections.length>0&&reply.sources.length>0){
+  try{
+   // The exact address: scheme, host, port, path and query. A changed query or port is a different page.
+   const page=exactPublicUrl;
+   const returned=new Set([...webEvidence.urls,...(webEvidence.searchSourceUrls??[]),...(webEvidence.citations??[]).map(citation=>citation.url)].map(page).filter(Boolean));
+   if(reply.sources.every(source=>returned.has(page(source.url))))reply=normalizeAssistantReply({...reply,display:{kind:'public_research',v:1}});
+  }catch{/* layout is optional: the text reply stands */}
  }
  if(venueCardsWanted||isVenueDiscoveryRequest(message))try{console.info('oron.venue_visual',JSON.stringify(venueTrace));}catch{/* Telemetry must never affect the answer. */}
  const assessedCompletion=assessTaskCompletion(reply,{mailboxRequested:taskPlan.sourceStrategy.providers.includes('gmail'),mailboxStatus:gmailSearch.status,mailboxMatches:gmailSearch.documents.length,linksRequested:linkedResearchRequested,pagesRead:linkedEvidence?.pages.filter(p=>p.content.trim()).length||0,linkFailures:linkedEvidence?.trace.filter(t=>t.outcome==='failed'||t.outcome==='skipped').length||0,linkedUrls:linkedEvidence?.pages.filter(p=>p.content.trim()).map(p=>p.url),requiredTargetUrls:linkedResearchRequested&&/\b(?:model|config(?:uration)?)\b/i.test(taskPlan.topic.join(' ')+' '+message)?evidenceAssessment.urls:undefined,targetValues:evidenceAssessment.identifiers,externalActionRequested:!readOnlyActionCandidate&&requestsUnavailableAction(message)});

@@ -1,21 +1,27 @@
 import { ownerActions } from './actions';
 import { actionStatusReply } from './action-replies';
 import { actionHash } from './actions-store';
-import type { ActionRecord } from './action-types';
+import type { ActionProviderReceipt, ActionRecord } from './action-types';
 import { isQuietTime, type QuietHours } from './schedule-time';
 import { db } from './store';
 import { currentPrivacyRevisionSql } from './turn-guard';
 
-// Keep the original record identity so in-flight WhatsApp checks survive a release.
+// Keep the original storage identity so in-flight checks survive a release.
 const KIND = 'calendar-outcome-watch';
 const INTERVAL = 15 * 60_000;
 const WORKFLOW_RETRY = 60_000;
 const LEASE = 45_000;
 const LIFETIME = 7 * 86_400_000;
+const DELIVERY_GRACE = 86_400_000;
+const receiptProvider = {
+  calendar: 'calendar', 'calendar-update': 'calendar', email: 'gmail', task: 'tasks',
+  notion: 'notion', contact: 'contacts', 'gmail-label': 'gmail',
+} satisfies Record<ActionRecord['payload']['kind'], ActionProviderReceipt['provider']>;
 type Pair = { chatId: string; userId: string };
 type Watch = {
   actionId: string; conversationId: string; payloadHash: string; telegram: Pair;
-  nextCheckAt: number; expiresAt: number; privacyRevision: number; observedUncertain: boolean;
+  nextCheckAt: number; expiresAt: number; privacyRevision: number;
+  noticePending?: boolean; observedUncertain?: boolean;
   workflowRunId?: string; leaseUntil?: number;
 };
 type Row = { id: string; data: string };
@@ -32,8 +38,13 @@ const isCurrent = `json_extract(w.data,'$.privacyRevision')=${currentPrivacyRevi
   AND EXISTS (SELECT 1 FROM records c WHERE c.owner=w.owner AND c.kind='conversation'
     AND c.id=json_extract(w.data,'$.conversationId'))`;
 
+export function canCheckActionOutcome(action: ActionRecord) {
+  // A Gmail label doesn't have an execution marker. Only its returned provider ID is proof.
+  return action.payload.kind !== 'gmail-label' || (action.receipt?.provider === 'gmail' && !!action.receipt.externalId);
+}
+
 export async function armActionOutcomeWatch(owner: string, action: ActionRecord, telegram: Pair, workflowRunId?: string) {
-  if ((!workflowRunId && !action.whatsAppMeeting) || !action.conversationId) return false;
+  if (action.inviteCommitment || !action.conversationId) return false;
   const now = Date.now();
   const payloadHash = await actionHash(action.payload);
   const result = await db().prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
@@ -45,7 +56,7 @@ export async function armActionOutcomeWatch(owner: string, action: ActionRecord,
       AND ${pairMatches('a.owner', '?')}
     ON CONFLICT(id) DO NOTHING`).bind(watchId(action.id), KIND, JSON.stringify({
     actionId: action.id, conversationId: action.conversationId, payloadHash, telegram, workflowRunId,
-    nextCheckAt: now + INTERVAL, expiresAt: now + LIFETIME, observedUncertain: false,
+    nextCheckAt: now + INTERVAL, expiresAt: now + LIFETIME, noticePending: true,
   }), now, now, owner, action.id, action.revision, JSON.stringify(telegram), JSON.stringify(telegram)).run();
   return !!result.meta.changes;
 }
@@ -86,7 +97,8 @@ async function nextReview(owner: string, runId: string, conversationId: string, 
 
 async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, delivery: Delivery, replyAlreadySent = false) {
   const watch = JSON.parse(row.data) as Watch;
-  if ((watch.leaseUntil ?? 0) > now || watch.expiresAt <= now) return;
+  if ((watch.leaseUntil ?? 0) > now) return;
+  const expired = watch.expiresAt <= now;
   const actions = ownerActions();
   let action = await actions.get(owner, watch.actionId);
   if (action.conversationId !== watch.conversationId || await actionHash(action.payload) !== watch.payloadHash
@@ -94,28 +106,35 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
     await consume(owner, row);
     return;
   }
-  const canReconcile = !replyAlreadySent && (action.status === 'unknown'
+  const uncertain = action.status === 'unknown' || action.status === 'executing';
+  const endedUnverified = uncertain && (expired || !canCheckActionOutcome(action));
+  const canReconcile = !endedUnverified && !replyAlreadySent && (action.status === 'unknown'
     || action.status === 'executing' && now - (action.executionStartedAt ?? action.updatedAt) >= INTERVAL);
   const claimed = {
     ...watch, nextCheckAt: now + INTERVAL, leaseUntil: now + LEASE,
-    observedUncertain: !replyAlreadySent && (watch.observedUncertain || canReconcile),
+    noticePending: !replyAlreadySent && (watch.noticePending ?? (watch.observedUncertain || canReconcile)),
   };
   let current = await replace(owner, row, claimed, now);
   if (!current) return;
+  if (endedUnverified) {
+    if (!quiet && await consume(owner, current)) {
+      await delivery.text('I still couldn’t verify that action. Check its status in Oron.', watch.telegram);
+    }
+    return;
+  }
   if (canReconcile) action = await actions.reconcile(owner, action.id);
-  if (action.status !== 'succeeded' || !action.receipt?.verified) return;
-  if (!watch.workflowRunId && (action.payload.kind !== 'calendar' || action.receipt.provider !== 'calendar')) return;
-  if (quiet && (claimed.observedUncertain || watch.workflowRunId)) return;
-  if (claimed.observedUncertain) {
+  if (action.status !== 'succeeded' || !action.receipt?.verified || action.receipt.provider !== receiptProvider[action.payload.kind]) return;
+  if (quiet && (claimed.noticePending || watch.workflowRunId)) return;
+  if (claimed.noticePending) {
     // Consume the notice before calling Telegram. Uncertain delivery does not cause a duplicate.
-    claimed.observedUncertain = false;
+    claimed.noticePending = false;
     current = await replace(owner, current, claimed, now);
     if (!current) return;
-    const summary = watch.workflowRunId || action.payload.kind !== 'calendar'
-      ? actionStatusReply(action).summary : `Booked “${action.payload.title}”`;
+    const summary = action.whatsAppMeeting && action.payload.kind === 'calendar'
+      ? `Booked “${action.payload.title}”` : actionStatusReply(action).summary;
     await delivery.text(summary, watch.telegram).catch(() => undefined);
   }
-  if (!watch.workflowRunId) { await consume(owner, current); return; }
+  if (!watch.workflowRunId || expired) { await consume(owner, current); return; }
   const followOn = await nextReview(owner, watch.workflowRunId, watch.conversationId, action.id);
   if (followOn.retry) {
     await replace(owner, current, { ...claimed, nextCheckAt: now + WORKFLOW_RETRY, leaseUntil: 0 }, now);
@@ -133,13 +152,14 @@ export async function continueActionOutcomeWatch(owner: string, actionId: string
 export async function checkActionOutcomeWatches(owner: string, now: number, zone: string, hours: QuietHours, delivery: Delivery) {
   const rows = await db().prepare(`SELECT id,data FROM records w WHERE owner=? AND kind=? AND
     json_extract(data,'$.nextCheckAt')<=? AND json_extract(data,'$.expiresAt')>? AND ${isCurrent}
-    ORDER BY json_extract(data,'$.nextCheckAt') LIMIT 4`).bind(owner, KIND, now, now).all<Row>();
+    ORDER BY json_extract(data,'$.nextCheckAt') LIMIT 4`).bind(owner, KIND, now, now - DELIVERY_GRACE).all<Row>();
   const quiet = isQuietTime(now, zone, hours);
   for (const row of rows.results ?? []) {
     try { await checkWatch(owner, row, now, quiet, delivery); }
     catch { /* The action remains available for read-only reconciliation. Other watches can still run. */ }
   }
   await db().prepare(`DELETE FROM records WHERE owner=? AND kind=? AND id IN (
-    SELECT id FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.expiresAt')<=? LIMIT 16
-  )`).bind(owner, KIND, owner, KIND, now).run();
+    SELECT id FROM records w WHERE owner=? AND kind=? AND json_extract(data,'$.expiresAt')<=?
+    AND (json_extract(data,'$.expiresAt')<=? OR NOT (${isCurrent})) LIMIT 16
+  )`).bind(owner, KIND, owner, KIND, now, now - DELIVERY_GRACE).run();
 }
