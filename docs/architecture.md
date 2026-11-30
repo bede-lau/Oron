@@ -270,6 +270,8 @@ WhatsApp-sourced meetings and the earlier invitation advisory use the same Calen
 
 The workspace tool registry also covers existing-draft venue reviews and public searches during those reviews. The private venue selector receives a neutral operation description. The independent selector receives only the checked public question. The venue handler owns its draft revision, consent and candidate selection, and the separate search can only read public evidence. Neither selector can alter an event. The UK transport and grocery handler owns its input contract, keeps an expiring continuation marker in the conversation and verifies provider evidence using the original reply.
 
+The turn router owns one additional selection when a result conflicts with the active Calendar task. The booking scope offers preparation and clarification. A standalone retry can choose only read or reply tools and receives no previous Calendar context. The agent retains the conversation anchor across a retry notice. Calendar parsing validates the exact owner title and keeps the previously supplied title on a time-only reply. Telegram uses the same registry for paired help, form and review commands. Signed review and the current paired identity continue to govern execution.
+
 ## Resume a cross-app plan in Telegram
 
 A workflow-created draft stores its run ID. The action store enforces that the same run and step are active when it claims the exact approved write. The shared Telegram watch follows the saved action receipt and delegates readback to its provider adapter. A verified result advances the existing workflow under its own lease. Each subsequent write gets a fresh review in the original chat. The workflow and action stores remain authoritative for progress and receipts.

@@ -382,9 +382,15 @@ for(const [label,mode] of [...NON_READ_LABELS,['read_calendar_agenda','read_cale
   const f=fixture(t,{modelFirst:true,router:mode as RouterMode});await f.connect();
   const {conversation,request}=await pendingCreate();
   if(mode!=='read_calendar_agenda'){
-   await assert.rejects(ask('owner',EXACT_NO_MARK,false,undefined,conversation.id),/choose one tool/);
+   const retry=await ask('owner',EXACT_NO_MARK,false,undefined,conversation.id);
+   assert.equal(retry.route.reason,'calendar_routing_retry');
+   assert.match(retry.reply.summary,/try it again/i);
    assert.equal(f.calendarRequests.length,0);
    assert.equal(f.actionCount(),0);
+   const saved=await get('owner','message',retry.id);
+   assert.equal(saved?.pausedEvent?.v,1);
+   assert.equal(saved?.actionIntent,undefined);
+   assert.equal(saved?.modelAccounting?.stages?.at(-1)?.status,'failed');
    const turns=(await conversationStore((globalThis as unknown as Data).__oronActivationEnv.DB as never).messages('owner',conversation.id,null,50))!.messages;
    assert.equal(activePendingEvent(turns as Data[],'Europe/London',Date.now())?.request,request);
    return;

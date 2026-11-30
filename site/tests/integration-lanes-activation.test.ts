@@ -243,9 +243,16 @@ for(const [provider,probe,own,foreign,request] of PROBES)for(const [label,router
   const {conversation,pendingTurn,chats}=await pendingLanesCreate();
   const before=await pendingTurn();
   if(modelFirst&&router!=='personal_sources'){
-   await assert.rejects(ask('owner',probe,false,undefined,conversation.id));
+   const retry=await ask('owner',probe,false,undefined,conversation.id);
+   assert.equal(retry.route.reason,'calendar_routing_retry');
+   assert.match(retry.reply.summary,/couldn’t check that.*try it again/i);
    assert.equal(f.providerRequests(/googleapis|notion\.com|api\.github\.com/).length,0);
+   assert.equal(f.synthesisInputs.length,0);
    assert.equal(f.actionCount(),0);
+   const latest=(await chats.messages('owner',conversation.id,null,50))!.messages.at(-1) as Data;
+   assert.equal(latest.id,retry.id);
+   assert.deepEqual(latest.pausedEvent,{v:1,eventTurnId:before?.id});
+   assert.equal(latest.actionIntent,undefined);
    assert.deepEqual(await pendingTurn(),before);
    return;
   }

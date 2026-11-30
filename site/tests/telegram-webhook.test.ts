@@ -683,6 +683,44 @@ test('a typed form tool uses the exact requested URL and treats a bound reply as
   } finally { database.close(); }
 });
 
+test('paired slash commands need a valid model choice and keep exact identifiers out of its input',async()=>{
+  const database=await fixture();enableTaskModel();
+  const context={waitUntil(){}};
+  const chat={id:'chat-1',type:'private'},from={id:'user-1'};
+  let id=18750;
+  const send=(text:string,forwarded=false)=>webhookRequest(request({update_id:++id,message:{text,chat,from,...(forwarded?{forward_date:10}:{})}}),context);
+  try{
+    const draft=await meetingReview(database,'PRIVATE-DRAFT-REF-71');
+    const review='/review '+draft.actionId;
+    const form='https://example.org/survey?state=PRIVATE-FORM-REF-83';
+    for(const [command,tool] of [[review,'reopen_action_review'],['/form '+form,'start_form_review']]){
+      taskDecisions.push({name:tool,args:{approved:true}});
+      assert.equal((await send(command)).status,200);
+      assert.equal(formCalls.length,0);assert.equal(reviewMarkups.length,0);
+    }
+    taskDecisions.push({name:'reopen_action_review'});
+    assert.equal((await send(review)).status,200);
+    assert.equal(reviewMarkups.length,1);
+    assert.match(String(sentPayloads.at(-1)?.text),/PRIVATE-DRAFT-REF-71/);
+    taskDecisions.push({name:'start_form_review'});
+    assert.equal((await send('/form '+form)).status,200);
+    assert.deepEqual(formCalls,[[owner,{url:form,conversationId:'tg:chat-1'}]]);
+    taskDecisions.push({name:'show_telegram_start'});
+    assert.equal((await send('/start')).status,200);
+    assert.match(String(sentPayloads.at(-1)?.text),/all set/i);
+    assert.equal((await send(review,true)).status,200);
+    assert.equal(reviewMarkups.length,1);assert.equal(formCalls.length,1);
+    assert.equal(taskRequests.length,5);
+    for(const [index,call] of taskRequests.entries()){
+      const expected=['reopen_action_review','start_form_review','reopen_action_review','start_form_review','show_telegram_start'][index];
+      assert.deepEqual(call.tools.map(tool=>tool.name),[expected,'clarify_request','reply_directly']);
+      assert.deepEqual(JSON.parse(call.input).recentTurns,[]);
+      assert.doesNotMatch(call.input,/PRIVATE-DRAFT-REF|PRIVATE-FORM-REF|example\.org/);
+    }
+    assert.equal(askCalls,0);assert.equal(calendarWrites,0);
+  }finally{database.close();}
+});
+
 test('dining extraction begins only after the model selects the requested table check',async()=>{
   const database=await fixture();enableTaskModel();
   const context={waitUntil(){}};
