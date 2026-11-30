@@ -351,3 +351,7 @@ The first live amendment asked for the date and whether the owner meant a new ev
 ## 2026-11-30 · Send the verified invitation outcome even without a reminder
 
 Use the shared Telegram outcome watch for new signed Gmail invitation approvals. Previously, recovery could verify a lost Calendar response and then suppress its Telegram confirmation when the owner had skipped the optional reminder. Commit the handoff and watch together, retain the source and owner anchor on the commitment, and link the action store's exact verified receipt back to that record. Stop, relink, deleted origin and revoked privacy revision fence the watch. Older approvals keep their recovery path and receive a notice if their scheduled readback verifies the booking. The connector adapters and review policy are unchanged.
+
+## 2026-11-30 · Link authenticated Luma notices across Gmail threads
+
+An authenticated Luma approval can supersede an older authenticated pending notice in a different Gmail thread when the first event links and exact titles agree and the approval includes a complete calendar attachment. A newer pending notice, an unverified sender or a different link leaves the registration unresolved. Use the exact Gmail approval as evidence and still check Calendar before offering a draft.

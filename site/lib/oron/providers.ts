@@ -1059,14 +1059,20 @@ export class GoogleClient extends ReadOnlyProvider {
     }
     const calendar = withCalendarParts ? await this.collectCalendarParts(messageId, message.payload) : null;
     const headers = Array.isArray(message.payload?.headers) ? message.payload.headers : [];
-    const header = (name: string): string => {
+    const header = (name: string, limit = 500): string => {
       const found = headers.find((item: Data) => typeof item?.name === "string" && item.name.toLowerCase() === name.toLowerCase());
-      return typeof found?.value === "string" ? cleanText(found.value, 500) : "";
+      return typeof found?.value === "string" ? cleanText(found.value, limit) : "";
     };
     const authentication = verifyGoogleSender ? header("Authentication-Results") : "";
     const authenticatedGoogleSender = /^mx\.google\.com\s*;/i.test(authentication)
       && /;\s*dkim=pass[^;]*\bheader\.i=@google\.com(?=\s|;|$)/i.test(authentication)
       && /;\s*dmarc=pass[^;]*\bheader\.from=google\.com(?=\s|;|$)/i.test(authentication);
+    const from = header("From");
+    const lumaSender = withCalendarParts ? /@((?:calendar|user)\.luma-mail\.com)>?$/i.exec(from)?.[1].toLowerCase() : undefined;
+    const lumaAuthentication = lumaSender ? header("Authentication-Results", 2_000) : "";
+    const authenticatedLumaRegistration = Boolean(lumaSender && /^mx\.google\.com\s*;/i.test(lumaAuthentication)
+      && [...lumaAuthentication.matchAll(/;\s*dkim=pass[^;]*\bheader\.i=@([a-z.-]+)(?=\s|;|$)/gi)].some(match => match[1].toLowerCase() === lumaSender)
+      && /;\s*dmarc=pass[^;]*\bheader\.from=([a-z.-]+)(?=\s|;|$)/i.exec(lumaAuthentication)?.[1].toLowerCase() === lumaSender);
     const bodyParts: string[] = [];
     collectPlainParts(message.payload, bodyParts);
     const snippet = typeof message.snippet === "string" ? cleanText(message.snippet, 2000) : "";
@@ -1099,14 +1105,14 @@ export class GoogleClient extends ReadOnlyProvider {
       metadata: {
         messageId, partial, bodyCoverage, learningBody: bodyCoverage==='plaintext'?bodyText:'', truncated: content.endsWith("…[truncated]"),
         threadId: typeof message.threadId === "string" ? message.threadId : null,
-        from: header("From"),
+        from,
         ...(verifyGoogleSender ? { authenticatedGoogleSender } : {}),
         to: header("To"),
         date: header("Date"),
         labels: Array.isArray(message.labelIds) ? message.labelIds : [],
         snippet,
         retrievedAt: new Date().toISOString(),
-        ...(calendar ? { calendarParts: calendar.parts, attachmentsRead: calendar.attachmentsRead, calendarPartsIncomplete: calendar.incomplete } : {}),
+        ...(calendar ? { calendarParts: calendar.parts, attachmentsRead: calendar.attachmentsRead, calendarPartsIncomplete: calendar.incomplete, authenticatedLumaRegistration } : {}),
       },
     };
   }
