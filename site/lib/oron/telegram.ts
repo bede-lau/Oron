@@ -405,6 +405,8 @@ async function answerActionCallback(token:string,queryId:string,text:string){
 function targetFor(action:ActionRecord){return action.target||action.approval?.target||null;}
 function outcomeText(action:ActionRecord){return actionStatusReply(action).summary;}
 async function sendActionOutcome(owner:string,action:ActionRecord,chatId:string,userId:string,token:string,watching:boolean){
+ const current=await settings(owner);
+ if(chatId!==current.telegramChatId||userId!==current.telegramUserId)return;
  const uncertain=action.status==='unknown'||action.status==='executing';
  const text=uncertain&&watching?'I’ll check and let you know':outcomeText(action);
  const messageId=await sendActionText(token,chatId,text);
@@ -440,7 +442,7 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  const workflowRunId=action.workflowRunId??(action.conversationId&&!action.inviteCommitment&&!action.whatsAppMeeting
   ? (await (await import('./workflow-store')).runsLinkedToAction(owner,action.id).catch(()=>[])).find(run=>run.conversationId===action.conversationId)?.id
   : undefined);
- const watch=action.whatsAppMeeting||workflowRunId?await import('./action-outcome-watch'):null;
+ const watch=action.inviteCommitment?null:await import('./action-outcome-watch');
  const armed=watch&&challenge.kind==='confirm'&&await watch.armActionOutcomeWatch(owner,action,{chatId,userId},workflowRunId).catch(()=>false);
  let updated:ActionRecord;
  try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
@@ -452,8 +454,9 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
   }
  }
  const finished=updated.status==='succeeded';
- if(watch&&(['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId)))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
- await sendActionOutcome(owner,updated,chatId,userId,token,!!armed);
+ const canCheck=watch?.canCheckActionOutcome(updated)??false;
+ if(watch&&(!canCheck||['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId)))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
+ await sendActionOutcome(owner,updated,chatId,userId,token,!!armed&&canCheck);
  if(watch&&workflowRunId&&finished&&updated.receipt?.verified){
   await watch.continueActionOutcomeWatch(owner,updated.id,{
    text:(text,pair)=>sendPlainText(owner,text,pair),review:(id,pair)=>sendLinkedActionReview(owner,id,pair),
