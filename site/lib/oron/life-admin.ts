@@ -3,10 +3,10 @@ import { addLocalDays, localDateTime } from './schedule-time';
 import { commitmentFromTurn, type CommitmentProposal } from './commitment-conversation';
 
 const categories = {
-  refund:{subject:'Refund request', question:'Please confirm whether a refund can be issued, its amount, and the expected timing.'},
-  cancellation:{subject:'Subscription cancellation request', question:'Please confirm the effective cancellation date and any remaining charges.'},
-  negotiation:{subject:'Bill review request', question:'Please send any available adjustment and its terms for my review.'},
-  reschedule:{subject:'Service rescheduling request', question:'Please confirm whether the requested change is available, along with any fees.'},
+  refund:{recipientHint:'Use the customer support address on your receipt or order confirmation.',subject:'Refund request', question:'Please confirm whether a refund can be issued, its amount, and the expected timing.'},
+  cancellation:{recipientHint:'Use the cancellation contact listed on your subscription or renewal notice.',subject:'Subscription cancellation request', question:'Please confirm the effective cancellation date and any remaining charges.'},
+  negotiation:{recipientHint:'Use the billing contact on your latest bill.',subject:'Bill review request', question:'Please send any available adjustment and its terms for my review.'},
+  reschedule:{recipientHint:'Use the service contact in your appointment confirmation.',subject:'Service rescheduling request', question:'Please confirm whether the requested change is available, along with any fees.'},
 } as const;
 export type AdminKind=keyof typeof categories;
 type Pending = {kind:AdminKind; instruction:string; reminder:string|null; expiresAt:number};
@@ -46,7 +46,7 @@ export function lifeAdminRequest(text:string, pending:Pending|undefined, timeZon
   }
   const matches=request.instruction.match(email) ?? [];
   if(matches.length!==1) return matches.length ? {type:'clarify',prompt:'Use one recipient per request. Restate which provider and request to prepare.'}
-    : {type:'clarify',prompt:'Which email address should receive this request?',pending:request};
+    : {type:'clarify',prompt:`${categories[request.kind].recipientHint} Which email address should receive this request?`,pending:request};
   const to=matches[0], label=categories[request.kind];
   // Keep the owner's details separate from the email routing and private reminder.
   const instruction=request.instruction.replace(/\s*· Recipient:.*$/i,'').replace(new RegExp('(?:\\b(?:to|from|with|at|via|email|contact)\\s+)?'+to.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'ig'),'').replace(/\s+([.,;:])/g,'$1').replace(/\s{2,}/g,' ').replace(/^[,;:\s]+|[.,;:\s]+$/g,'');

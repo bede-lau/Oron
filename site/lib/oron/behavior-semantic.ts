@@ -117,6 +117,46 @@ export function semanticLabel(identity: SemanticIdentity): string {
   return rule(identity.family, identity.value)?.label ?? 'Reviewed preference';
 }
 
+// An exact, owner-reviewed correction can predate semantic identities. Match the
+// whole communication request so "I prefer short walks" never means short replies.
+const replyStyleShape = /^(?:(?:please|always|from now on) )*(?:(?:i (?:prefer|want|would like)|use|keep|give|write|respond|reply|be|put|list) )?(?:(?:my|your|all|every|a|an|the|in|with|replies|reply|answers|answer|responses|response|items|most|important|point) )*@(?: (?:replies|reply|answers|answer|responses|response|tone|style|spelling|english|points?|lists?|sentences?|paragraphs?))*$/;
+
+type ReplyPreferenceMemory = {
+  id: string; updatedAt: number; content?: string; reviewed?: boolean; status?: string;
+  origin?: string; learned?: { reviewedBehavior?: boolean; category?: string };
+  behaviorSemantic?: unknown; behaviorEvidence?: Array<{ quote?: string }>;
+};
+
+/** Pure selection only. Callers validate source scope and exact live evidence before use. */
+export function reviewedReplyPreference(memory: ReplyPreferenceMemory): SemanticIdentity | null {
+  if (memory.origin !== 'behavior-correction' || memory.reviewed !== true || memory.learned?.reviewedBehavior !== true || memory.learned.category !== 'preference') return null;
+  if ((memory.status && memory.status !== 'active') || typeof memory.content !== 'string' || memory.content.length > SEMANTIC_LIMITS.quoteChars) return null;
+  const quote = memory.content;
+  // Manual edits retain behavior metadata. The classified quote must still be the reviewed text.
+  if (!Array.isArray(memory.behaviorEvidence) || memory.behaviorEvidence[0]?.quote !== quote) return null;
+  if (memory.behaviorSemantic !== undefined) {
+    const identity = validSemanticIdentity(memory.behaviorSemantic);
+    return identity && semanticEvidenceMatches(identity, quote) ? identity : null;
+  }
+  for (const identity of semanticAliases(quote)) {
+    const cue = rule(identity.family, identity.value)!.cue;
+    const shape = quote.toLowerCase().replace(cue, '@').replace(/[.!?]+$/, '').trim();
+    if (replyStyleShape.test(shape)) return identity;
+  }
+  return null;
+}
+
+/** Use the latest eligible review in each family and leave room for factual memories. */
+export function chooseReplyPreferences<T extends ReplyPreferenceMemory>(eligible: readonly T[]) {
+  const preferences = new Map<SemanticFamily, { memory: T; label: string }>();
+  for (const memory of [...eligible].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))) {
+    const identity = reviewedReplyPreference(memory);
+    if (identity && !preferences.has(identity.family)) preferences.set(identity.family, { memory, label: semanticLabel(identity) });
+    if (preferences.size === 3) break;
+  }
+  return [...preferences.values()];
+}
+
 async function sha256(value: string) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');

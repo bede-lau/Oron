@@ -18,7 +18,7 @@ function dependencies(overrides: Partial<MeetingBookingDependencies> = {}) {
   const deps = {
     findMessages: async () => [source],
     decisions: { createDecision: async () => { calls.decisions++; return { model: 'test', answers: [
-      { type: 'predicate', name: 'owner_explicitly_authorized_calendar_write', probability: 0.99 },
+      { type: 'predicate', name: 'owner_requested_calendar_draft', probability: 0.99 },
       { type: 'predicate', name: 'source_has_a_specific_meeting', probability: 0.99 },
     ] }; } },
     agents: { createAndRunSession: async (body: { agent?: { model?: string; tools?: unknown }; environment?: unknown }) => { calls.agents++; assert.equal(body.agent?.model, 'gpt-6.1-terra'); assert.equal(body.agent?.tools, undefined); assert.deepEqual(body.environment, { type: 'none' }); return { session: { id: 'session-1' }, completion: { type: 'agent.session.turn.completed', text: JSON.stringify(extracted) } }; }, listItems: async () => ({ data: [] }) },
@@ -67,11 +67,11 @@ test('forged model timestamps that do not match deterministic source date and ti
   assert.equal(fabricatedTitle.calls.creates, 0);
 });
 
-test('complete source-backed meeting requires a full availability read and verified canonical action', async () => {
+test('complete source-backed meeting only prepares a canonical draft for review', async () => {
   const { deps, calls } = dependencies();
   const result = await runWhatsAppMeetingBooking(request, deps);
-  assert.deepEqual(result, { status: 'created_verified', title: extracted.title, start: extracted.start, end: extracted.end, timeZone: extracted.timeZone });
-  assert.equal(calls.decisions, 1); assert.equal(calls.agents, 1); assert.equal(calls.creates, 1); assert.equal(calls.inspections, 1); assert.equal(calls.executions, 1);
+  assert.deepEqual(result, { status: 'draft_ready', actionId:'action-1' });
+  assert.equal(calls.decisions, 1); assert.equal(calls.agents, 1); assert.equal(calls.creates, 1); assert.equal(calls.inspections, 0); assert.equal(calls.executions, 0);
   assert.equal(calls.duplicates,1);assert.equal(calls.availability,1);
   assert.deepEqual(calls.actionContext?.sourceRevisions,[{id:'wa-source-1',revision:4}]);
   assert.deepEqual(calls.actionContext?.lookupConnectionGuard,{field:'googleRefreshToken',value:'opaque-current-guard'});
@@ -101,6 +101,24 @@ test('more than six selected calendars fails closed before duplicate or availabi
   assert.equal(calls.creates, 0);
 });
 
+test('an exact owner reply replaces the conflicting time while keeping the original meeting source', async () => {
+  assert.equal(source.provenance.provider,'whatsapp');
+  if(source.provenance.provider!=='whatsapp')assert.fail('Expected a retained WhatsApp source');
+  const latest='3 pm to 4 pm';
+  const expectedSource={id:source.id,eventHash:source.provenance.eventHash,kind:'whatsapp' as const,accountGeneration:source.provenance.accountGeneration};
+  const corrected={...extracted,start:'2026-11-18T15:00:00+00:00',end:'2026-11-18T16:00:00+00:00',startEvidence:'3 pm',endEvidence:'4 pm'};
+  let checkedStart=0;
+  const {deps,calls}=dependencies({
+    agents:{createAndRunSession:async()=>({session:{id:'corrected'},completion:{type:'agent.session.turn.completed',text:JSON.stringify(corrected)}}),listItems:async()=>({data:[]})},
+    checkAvailability:async(_owner,_calendars,start)=>{checkedStart=start;return {complete:true,busy:false,connectionGuard:{field:'googleRefreshToken' as const,value:'opaque-current-guard'}};},
+  });
+  const result=await runWhatsAppMeetingBooking({...request,expectedSource,ownerClarification:latest,ownerRequest:`${request.ownerRequest}\nOwner’s exact reply to the requested details: ${latest}`},deps);
+  assert.equal(result.status,'draft_ready');
+  assert.equal(checkedStart,Date.parse(corrected.start));
+  assert.equal(calls.creates,1);
+  assert.equal(calls.executions,0);
+});
+
 test('Google account switch between duplicate and availability reads prevents action creation', async () => {
   const { deps, calls } = dependencies({
     checkAvailability: async () => { calls.availability++; return { complete: true, busy: false, connectionGuard: { field: 'googleRefreshToken' as const, value: 'different-account-guard' as const } }; },
@@ -115,7 +133,7 @@ test('Google account switch between duplicate and availability reads prevents ac
 
 test('low-confidence owner authorization denies the write before Agents or Calendar', async () => {
   const { deps, calls } = dependencies({ decisions: { createDecision: async () => ({ model: 'test', answers: [
-    { type: 'predicate', name: 'owner_explicitly_authorized_calendar_write', probability: 0.2 },
+    { type: 'predicate', name: 'owner_requested_calendar_draft', probability: 0.2 },
     { type: 'predicate', name: 'source_has_a_specific_meeting', probability: 0.99 },
   ] }) } });
   assert.equal((await runWhatsAppMeetingBooking(request, deps)).status, 'denied');

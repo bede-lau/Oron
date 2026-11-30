@@ -327,6 +327,8 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   catch (error) { if (error instanceof WorkflowRequestConflict) throw new HttpError(409, error.message); throw error; }
   // A client-ID retry after its own committed answer is an immutable replay: no re-planning or re-append.
   if (replay) return replayOwnResponse(owner, conversation.id, request, replay, started);
+  // Transport turns have their own fenced append. All other requests commit against their original head.
+  const headBound = request.identity !== 'turn';
   let run = request.runId ? await getRun(owner, request.runId) : null;
   let note: { kind: 'needs_input' | 'unsupported' | 'failed'; text: string } | null = null;
   // Only the live planning claimant may plan and bind a run; attempts persist before each call.
@@ -379,17 +381,17 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
       } else note = outcome.kind === 'needs_input' ? { kind: 'needs_input', text: outcome.question } : outcome.kind === 'unsupported' ? { kind: 'unsupported', text: outcome.capabilities.length ? `This needs capabilities that are not connected or not supported here: ${outcome.capabilities.join(', ')}.` : 'This request needs a capability Oron cannot use here.' } : { kind: 'failed', text: outcome.reason };
     }
     if (plan) {
-      // A client-ID request is admitted only at its original conversation head (atomically at insert).
-      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), requestText: message, lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(request.identity === 'client' ? { head: { id: request.originalHead } } : {}) }); }
-      catch (error) { if (request.identity === 'client' && await conversationHead(owner, conversation.id) !== request.originalHead) throw new HttpError(409, HEAD_CHANGED); throw error; }
+      // A head-bound request is admitted only at its original conversation head (atomically at insert).
+      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), requestText: message, lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(headBound ? { head: { id: request.originalHead } } : {}) }); }
+      catch (error) { if (headBound && await conversationHead(owner, conversation.id) !== request.originalHead) throw new HttpError(409, HEAD_CHANGED); throw error; }
     }
     // A no-plan outcome keeps the planning lease until its answer commits, so a concurrent same-ID
     // caller replays that answer instead of reclaiming and planning again.
   }
   if (run && !TERMINAL_RUN_STATUSES.includes(run.status)) run = await advanceWorkflowRun(owner, run.id, { turn: ctx.options.turn, budgetMs: WORKFLOW_LIMITS.tickMs }) ?? run;
-  // Before appending, a client-ID request must still be at its original head; if its own answer
+  // Before appending, a head-bound request must still be at its original head; if its own answer
   // already committed (a concurrent same-ID call), replay that answer instead of appending twice.
-  if (request.identity === 'client' && await conversationHead(owner, conversation.id) !== request.originalHead) {
+  if (headBound && await conversationHead(owner, conversation.id) !== request.originalHead) {
     const own = await ownWorkflowResponse(owner, conversation.id, request.id);
     if (own) return replayOwnResponse(owner, conversation.id, request, own, started);
     // Its persisted head binding already blocked any progress/draft after the change; retire the run.
@@ -416,10 +418,10 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   // pair commits, so its correction anchor binds the same context the answer used.
   const capture = await putUnderTurn(owner, 'task-capture', { conversationId: conversation.id, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), wikiIds: wikiRevisions.map(ref => ref.id), attachmentIds: [], contextMessageRefs: lineage.contextMessageRefs, unscopedContext: false, expiresAt: Date.now() + 15 * 60 * 1000, selectedSourceIds: selected }, ctx.options.turn);
   const saved = await chats.append(owner, conversation.id, message, reply, { actionIds, model: route.model, web: route.web, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), memoryRevisions, autoMemoryGuards, wikiIds: wikiRevisions.map(ref => ref.id), wikiRevisions, attachmentIds: [], unscopedContext: false, contextMessageRefs: lineage.contextMessageRefs, taskCaptureId: capture.id, completion, workflowRunId: run?.id, workflowRequestId: request.id, generatedPrompt: ctx.options.generatedPrompt === true, deferMemoryJob: ctx.options.deferMemoryJob === true }, [], googleGuard, ctx.options.turn,
-    // A head-bound client request commits exactly one pair, atomically at its original pre-pair head.
-    request.identity === 'client' ? { requestId: request.id, expectedHead: request.originalHead } : undefined);
+    // A head-bound request commits exactly one pair, atomically at its original pre-pair head.
+    headBound ? { requestId: request.id, expectedHead: request.originalHead } : undefined);
   if (!run && planning) await releasePlanning(owner, request.id, planning.fence);
-  if (!saved && request.identity === 'client') {
+  if (!saved && headBound) {
     // A concurrent same-ID caller won the commit: return its immutable saved answer and IDs.
     const own = await ownWorkflowResponse(owner, conversation.id, request.id);
     if (own) return replayOwnResponse(owner, conversation.id, request, own, started);

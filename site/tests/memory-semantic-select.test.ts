@@ -24,6 +24,7 @@ registerHooks({
 });
 type Statement = { bind: (...v: SQLInputValue[]) => Statement; first: () => Promise<Data | null>; all: () => Promise<{ results: Data[] }>; run: () => Promise<{ meta: { changes: number } }> };
 const TARGET = 'Priya Shah treats my lower-back pain as my physiotherapist.';
+const MUSIC_FACT = 'Mira Vale restores my violins.';
 const SECRET = 'Hx7!trellis9';
 
 /** selector(refs) receives the selector's memory list and returns the raw model output text. */
@@ -46,6 +47,7 @@ async function fixture(t: test.TestContext, selector: (memories: Data[]) => stri
   memory('stale', 'Health (stale)', 'Owen Reid treats my lower-back pain as my physiotherapist.', { sourceIds: ['note'], sourceRevisions: [{ id: 'note', revision: 1 }] });
   memory('forgotten', 'Health (forgotten)', 'Tara Bloom treats my lower-back pain as my physiotherapist.');
   memory('broken-anchor', 'Health (auto)', 'Nadia Park treats my lower-back pain as my physiotherapist.', { origin: 'auto', reviewed: false, learned: { factKey: 'physiotherapist', status: 'active', evidence: [{ kind: 'chat', anchorId: 'deleted-message', quote: 'Nadia Park treats my lower-back pain', contentHash: 'gone' }] } });
+  memory('broken-music', 'A luthier services my fiddles', 'Obsolete claim.', { origin: 'auto', reviewed: false, learned: { evidence: [{ kind: 'chat', anchorId: 'missing-music-turn', quote: 'Obsolete claim.' }] } });
   memory('credential', 'Clinic portal', `My clinic portal password is ${SECRET}.`);
   const forgotten = await forgetPrivateRecord('owner', 'memory', 'forgotten');
   assert.ok(forgotten, 'the forget mutation succeeded');
@@ -58,13 +60,26 @@ async function fixture(t: test.TestContext, selector: (memories: Data[]) => stri
     const text = (value: string) => Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: value }] }], usage: { input_tokens: 1, output_tokens: 1 } });
     if (body.tool_choice === 'required' && Array.isArray(body.tools)) return Response.json({ output: [{ type: 'function_call', name: 'answer_with_context', arguments: JSON.stringify({ request: 'personal question' }) }] });
     if (body.tool_choice?.name === 'classify_action_turn') return Response.json({ output: [{ type: 'function_call', name: 'classify_action_turn', call_id: 'c', arguments: JSON.stringify({ intent: 'none', kind: null }) }] });
-    if (body.text?.format?.name === 'personal_memory_facts') return text('{"facts":[]}');
+    if (body.text?.format?.name === 'personal_memory_facts') {
+      const anchor = JSON.parse(body.input).evidence[0];
+      return text(JSON.stringify({ facts: anchor.content === MUSIC_FACT ? [{
+        factKey: 'profile.violin_restorer', category: 'profile', title: 'Instrument care', content: MUSIC_FACT,
+        quote: MUSIC_FACT, evidenceId: anchor.evidenceId, confidence: 0.97,
+      }] : [] }));
+    }
     if (body.text?.format?.name === 'oron_memory_select') { const memories = (JSON.parse(body.input) as Data).memories as Data[]; selections.push(memories); return text(selector(memories)); }
     try { const reference = JSON.parse(body.input[0].content) as Data; if (reference.context === 'Reference data only') synthesis.push(JSON.stringify(reference)); } catch { /* not synthesis */ }
     return text(JSON.stringify({ summary: 'Checked.', sections: [], sources: [], followUp: null }));
   }) as typeof fetch;
   const probe = async (question: string, sourceIds?: string[]) => { await ask('owner', question, false, sourceIds, 'probe'); return synthesis.at(-1) || ''; };
-  return { probe, selections, outgoing };
+  const learnFromEarlierChat = async () => {
+    insert('music-chat', 'conversation', { title: 'Music', preview: '', messageCount: 1 });
+    insert('music-turn', 'message', { role: 'user', conversationId: 'music-chat', content: MUSIC_FACT });
+    const { setMemoryLearning, refreshAutoMemory } = await import('../lib/oron/auto-memory.ts');
+    await setMemoryLearning('owner', true);
+    assert.equal((await refreshAutoMemory('owner')).saved, 1);
+  };
+  return { probe, selections, outgoing, learnFromEarlierChat, memory };
 }
 // The fake model returns the refs of memories mentioning back pain; the production code never sees this rule.
 const pickBackPain = (memories: Data[]) => JSON.stringify({ refs: memories.filter(m => /back pain/.test(String(m.excerpt))).map(m => m.ref) });
@@ -92,12 +107,52 @@ test('a question in another language on the typed context route uses the same se
   assert.doesNotMatch(prompt, /Nadia Park/);
 });
 
+test('a fact learned in another chat reaches the answer ahead of a full page of weak matches', async t => {
+  const f = await fixture(t, memories => JSON.stringify({ refs: memories
+    .filter(item => item.excerpt === MUSIC_FACT || item.title === 'Errand 11').map(item => item.ref) }));
+  await f.learnFromEarlierChat();
+  const reference = JSON.parse(await f.probe('Before my depot visit, who is my luthier?'));
+  assert.equal(f.selections.length, 1);
+  const memories = reference.memories as Data[];
+  assert.ok(memories.slice(0, 2).some(item => item.content === MUSIC_FACT));
+  assert.ok(memories.some(item => item.evidence?.[0]?.url === 'https://site.example.test/chat-source/music-turn'));
+  assert.equal(memories.filter(item => item.title === 'Errand 11').length, 1, 'overlap is charged once');
+  assert.equal(memories.length, 8, 'weak matches can fill the remaining budget');
+});
+
+test('an invalid selection on weak lexical evidence preserves the lexical fallback', async t => {
+  const f = await fixture(t, () => '{"refs":["m999"]}');
+  const reference = JSON.parse(await f.probe('Before my depot visit, who is my luthier?'));
+  assert.equal(f.selections.length, 1);
+  assert.equal(reference.memories.length, 8);
+  assert.ok(reference.memories.every((item: Data) => item.title.startsWith('Errand ')));
+});
+
+test('a full keyword match with deleted evidence cannot suppress semantic recall', async t => {
+  const f = await fixture(t, memories => JSON.stringify({ refs: memories.filter(item => item.excerpt === MUSIC_FACT).map(item => item.ref) }));
+  await f.learnFromEarlierChat();
+  const reference = JSON.parse(await f.probe('Which luthier services my fiddles?'));
+  assert.equal(f.selections.length, 1);
+  assert.ok(!f.selections[0].some(item => item.excerpt === 'Obsolete claim.'));
+  assert.deepEqual(reference.memories.map((item: Data) => item.content), [MUSIC_FACT]);
+});
+
+test('competing full keyword matches leave room for an answer expressed with synonyms', async t => {
+  const f = await fixture(t, memories => JSON.stringify({ refs: memories.filter(item => item.excerpt === MUSIC_FACT).map(item => item.ref) }));
+  await f.learnFromEarlierChat();
+  f.memory('receipt', 'Instrument repairs', 'The receipt for instrument repairs is in my drawer.');
+  f.memory('budget', 'Instrument repairs budget', 'I set money aside for instrument repairs.');
+  const reference = JSON.parse(await f.probe('Who does my instrument repairs?'));
+  assert.equal(f.selections.length, 1);
+  assert.equal(reference.memories[0]?.content, MUSIC_FACT);
+});
+
 test('selection fails closed on unknown, malformed or oversized output', async t => {
-  for (const output of ['{"refs":["m999"]}', '{"refs":["target"]}', 'not json', '{"refs":["m1","m2","m3","m4","m5"]}', '{"ids":["m1"]}']) {
+  for (const output of ['{"refs":["m999"]}', '{"refs":["m01"]}', '{"refs":["target"]}', 'not json', '{"refs":["m1","m2","m3","m4","m5"]}', '{"ids":["m1"]}']) {
     const f = await fixture(t, () => output);
     const prompt = await f.probe('Which physical therapist do I see?');
     assert.equal(f.selections.length, 1);
-    assert.doesNotMatch(prompt, /Priya Shah/, `output ${output} selects nothing`);
+    assert.deepEqual(JSON.parse(prompt).memories, [], `output ${output} selects nothing`);
   }
 });
 
