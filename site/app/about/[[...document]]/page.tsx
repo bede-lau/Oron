@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 
 const pages = { overview: "About Oron", privacy: "Privacy policy", terms: "Terms of use" } as const;
@@ -20,7 +21,7 @@ function Overview() {
   return <>
     <p>Oron is a personal assistant for research, notes, and tasks. Its signed-in workspace brings together the sources and services you choose to connect.</p>
     <p>With your permission, Oron can read Gmail, Google Drive and Calendar to answer questions, find relevant context, and prepare tasks. You can enable additional permissions for features such as sending email, adding calendar events, or working with Google Tasks and Contacts.</p>
-    <p><a href="/" style={{ textDecoration: "underline" }}>Open your Oron workspace</a></p>
+    <p><Link href="/" style={{ textDecoration: "underline" }}>Open your Oron workspace</Link></p>
   </>;
 }
 
