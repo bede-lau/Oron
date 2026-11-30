@@ -159,15 +159,19 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
  // A pinned branch the owner asked a photo of by its exact name, and the reply confirms (by that name or by the
  // branch's canonical address): its catalogued official page is read as if search had returned it, so the branch is
  // checked on its own page even when search only found an estate, brand, menu or other page. Nothing else is added.
- let catalogPage:string|null=null;
+ // That page is the one selected for its site, whatever else search returned for the site (the same page under
+ // another spelling, another path, or in another order).
+ let catalogPage:string|null=null;const selected=new Map<string,URL>();
  if(new RegExp(`\\b${PHOTO_WORD}\\b`,'i').test(message))for(const website of pinnedBranchPages((site,branch,page)=>{
   const brand=hostBrand(site),whole=brand+branch,count=(text:string,part:string)=>text.split(part).length-1;
   return asked.includes(whole)&&count(asked,brand)===count(asked,whole)&&(said.includes(whole)||text.includes(page.replace(/^https:\/\/(?:www\.)?/,'').replace(/\/$/,'')));
  })){
   const url=new URL(website),key=url.hostname.replace(/^www\./,''),host=hosts.get(key)??{brand:hostBrand(url.hostname),pages:[],titles:[]};hosts.set(key,host);
   // Search may already have returned this page, with or without "www" or a trailing slash: it is not added twice.
+  // Either way the catalogued address is the one read.
   const same=(page:URL)=>page.hostname.replace(/^www\./,'')===key&&page.pathname.replace(/\/+$/,'')===url.pathname.replace(/\/+$/,'')&&page.search===url.search;
-  if(!host.pages.some(same)){host.pages.unshift(url);catalogPage??=url.href;}
+  if(!host.pages.some(same))host.pages.unshift(url);
+  if(!selected.has(key)){selected.set(key,url);catalogPage??=url.href;}
  }
  const messageWords=tokens(message);
  const cards:VenueCard[]=[];let readUrl:string|null=null;const found:{name:string;brand:string;website:string;page:URL|null;host:string;typed:boolean;branch:string[];booking?:string;menu?:string}[]=[];
@@ -192,7 +196,7 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   // A page matched only because the reply mentions its slug (a bar or a show on the same site) is this venue's
   // branch only when its own result title leads with the venue; the owner's area or a brand-prefixed slug needs no title.
   const confirmed=(url:URL)=>branchSegments(url).every(segment=>asked.includes(segment)||segment.startsWith(host.brand))||(()=>{const title=titled.get(url.href)?.split(/\s+[|–—·•-]\s+|:\s+/)[0]??'';return squash(title.replace(/^the\s+/i,'')).startsWith(host.brand);})();
-  const page=distinct.length===1&&confirmed(wanted[0])?wanted[0]:null;
+  const page=selected.get(key)??(distinct.length===1&&confirmed(wanted[0])?wanted[0]:null);
   if(distinct.length===1&&!page&&!host.pages.some(url=>segmentsOf(url).length===0))continue;
   // Without the branch page, the link is the site's home page or a general page, and only if search returned it.
   const home=host.pages.find(url=>segmentsOf(url).length===0)??host.pages.find(url=>branchSegments(url).length===0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment)||MENU_SEGMENT.test(segment)));

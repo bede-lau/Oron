@@ -1082,3 +1082,67 @@ test('research layout is not used when the turn put a private note in context',a
  await handleUpdate(update(330,RESEARCH_ASK));
  assert.ok(f.sends().length>=1&&f.sends().every(item=>item.method==='sendMessage'),'a turn with private context keeps the ordinary reply');
 });
+
+test('v292 Dishoom shape: search returned the branch page beside an estate page and other paths on the same site; the catalogued page is the one read, and one rich message carries the branch photo',async t=>{
+ const empty=padded('<!DOCTYPE html><html><head><title>Dishoom</title></head><body><div id="app"></div></body></html>',833_565);
+ const reply={summary:'Yes, Dishoom King’s Cross is a good dinner pick: Bombay comfort food in a big Victorian transit shed',sections:[{title:'Details',items:[`![Dishoom King’s Cross](${DISHOOM_PHOTO})`,'Official website: https://www.dishoom.com/kings-cross/','Menu: https://www.dishoom.com/menu/kings-cross-all-day/','Address: 5 Stable Street, London N1C 4AB']}],sources:[],followUp:null};
+ const bare='https://dishoom.com/kings-cross',tagged='https://www.dishoom.com/kings-cross/?utm_source=google',story='https://www.dishoom.com/kings-cross/story/',other='https://www.dishoom.com/covent-garden/';
+ const every=(page:unknown)=>Object.fromEntries([DISHOOM_KX,bare,tagged,story,other,DISHOOM_MENU,DISHOOM_HOME].map(url=>[url,page]));
+ for(const [id,sources] of [
+  [340,[KX_ESTATE,DISHOOM_KX,story]],
+  [341,[KX_ESTATE,bare,DISHOOM_KX,DISHOOM_MENU]],
+  [342,[tagged,KX_ESTATE,DISHOOM_KX]],
+  [343,[story,DISHOOM_HOME,KX_ESTATE,bare]],
+  [344,[other,KX_ESTATE,tagged,DISHOOM_MENU]],
+ ] as const){
+  const f=fixture(t,{synthesis:reply,sources:[...sources],pages:every(empty) as never});
+  await handleUpdate(update(id,LIVE_DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],`case ${id}: one rich message`);
+  const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks),body=JSON.stringify(f.sends()[0].body);
+  assert.deepEqual(found.photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]],`case ${id}: the branch’s own photo, inline`);
+  assert.deepEqual(found.buttons.map(([label,url])=>[label,url.split('?')[0]]),[['Website',DISHOOM_KX],['Map','https://www.google.com/maps/search/'],['Menu',DISHOOM_MENU]],`case ${id}`);
+  assert.ok(!body.includes('![')&&body.split(DISHOOM_PHOTO).length===2,`case ${id}: the photo address appears once, as the photo`);
+  assert.deepEqual(f.pageRequests,[DISHOOM_KX],`case ${id}: one read, of the catalogued branch page`);
+  assert.equal(f.traces[0].state,'card_pinned_branch');assert.equal(f.traces[0].pageSource,'catalog');assert.equal(f.traces[0].page,'unsupported_or_empty');
+  assert.equal(f.searches(),1);
+ }
+ // The reply names the branch loosely ("Dishoom in King's Cross", "Dishoom's King's Cross branch") and cites its canonical page.
+ for(const [id,summary] of [[350,'Yes, Dishoom in King’s Cross is a good dinner pick'],[351,'Yes, Dishoom’s King’s Cross branch is a good dinner pick'],[352,'Yes, it’s a good dinner pick']] as const){
+  const f=fixture(t,{synthesis:{...reply,summary},sources:[KX_ESTATE,DISHOOM_KX,DISHOOM_MENU],pages:every(empty) as never});
+  await handleUpdate(update(id,LIVE_DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],`case ${id}: one rich message`);
+  const found=targets(assertRichRequest(f.sends()[0].body)),body=JSON.stringify(f.sends()[0].body);
+  assert.deepEqual(found.photos.map(([,url])=>url),[DISHOOM_PHOTO],`case ${id}: the branch’s own photo, inline`);
+  assert.deepEqual(found.buttons.map(([label,url])=>[label,url.split('?')[0]]),[['Website',DISHOOM_KX],['Map','https://www.google.com/maps/search/'],['Menu',DISHOOM_MENU]],`case ${id}`);
+  assert.ok(!body.includes('![')&&body.split(DISHOOM_PHOTO).length===2,`case ${id}`);
+  assert.equal(f.traces[0].state,'card_pinned_branch');assert.equal(f.traces[0].pageSource,'catalog');
+ }
+ // Still closed with those same results: the catalogued page not found or gone, redirected, or declaring another place.
+ for(const [id,page] of [[345,{status:404}],[346,{status:410}],[347,{redirect:DISHOOM_HOME}],[348,dishoomBranch(DISHOOM_KX,'Covent Garden','12 Upper St Martin’s Lane','WC2H 9FB',DISHOOM_PHOTO)]] as const){
+  const closed=fixture(t,{synthesis:{...reply,sections:[]},sources:[KX_ESTATE,bare,DISHOOM_KX,story],pages:{...every(empty),[DISHOOM_KX]:page} as never});
+  await handleUpdate(update(id,LIVE_DISHOOM_ASK));
+  assert.equal(closed.sends().length,1,`case ${id}`);
+  assert.ok(!JSON.stringify(closed.sends()[0].body).includes(DISHOOM_PHOTO),`case ${id}: no pinned photo`);
+  assert.notEqual(closed.traces[0].state,'card_pinned_branch');
+ }
+});
+
+test('v292 Franco shape: no bare ": link" row for the parent-company store page, and no credit for a photo that was replaced',async t=>{
+ const THEFORK='https://cdn.thefork.com/tf-lab/image/upload/w_664,h_374/restaurant/franco-manca-canary-wharf/entrance.jpg',TORIDOLL='https://stores.toridoll.com/fm0029',GUIDE='https://www.timeout.com/london/restaurants/franco-manca';
+ const reply={summary:'Franco Manca at Crossrail Place, with a branch photo and verified official store page',sections:[{title:'Franco Manca, Canary Wharf',items:[`![Franco Manca Canary Wharf entrance](${THEFORK})`,'Address: Crossrail Place, London E14 5AR',`Verified official store page: ${TORIDOLL}`,'Worth going: yes for quick, cheap sourdough pizza from about £9']}],sources:[{title:'TheFork branch photo',url:'https://www.thefork.co.uk/restaurant/franco-manca-canary-wharf-r1'},{title:'Time Out on Franco Manca',url:GUIDE}],followUp:null};
+ const plain=fixture(t,{synthesis:reply,sources:[FM_CW,FM_HOME,TORIDOLL,GUIDE],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(360,LIVE_FM_ASK.replace(' Include source links','')));
+ assert.deepEqual(plain.sends().map(item=>item.method),['sendRichMessage']);
+ const body=JSON.stringify(plain.sends()[0].body);
+ assert.deepEqual(targets(assertRichRequest(plain.sends()[0].body)).photos,[['Franco Manca Canary Wharf, archived official photo',FM_PHOTO]]);
+ assert.ok(!body.includes('toridoll')&&!body.includes('": ')&&!/"(?:[-•]\s*)?:\s/.test(body),'no bare punctuation row, no link without sources asked');
+ assert.ok(!body.includes('TheFork')&&!body.includes('Sources'),'sources stay off by default');
+ assert.ok(body.includes('Crossrail Place, London E14 5AR')&&body.includes('about £9'),'facts kept');
+ // Sources asked: the store page is a labelled source, the replaced photo's credit is gone, the unrelated source stays.
+ const asked=fixture(t,{synthesis:reply,sources:[FM_CW,FM_HOME,TORIDOLL,GUIDE],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(361,LIVE_FM_ASK));
+ const linked=JSON.stringify(asked.sends()[0].body);
+ assert.ok(linked.includes('Store page (stores.toridoll.com)')&&linked.includes(TORIDOLL),'labelled store page source');
+ assert.ok(linked.includes('Time Out on Franco Manca')&&!linked.includes('TheFork'),'media-only credit dropped, other source kept');
+ assert.ok(!linked.includes(FM_CW)&&!/official (?:store|branch) page/i.test(linked),'the dead branch page is neither linked nor vouched for');
+});

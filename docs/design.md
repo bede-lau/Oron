@@ -405,6 +405,7 @@ Implemented and verified with webhook and renderer tests against a stubbed Bot A
 | Marker validation, model replies stripped, row shapes, time zone day split, address rule, bounds | `telegram-rich-layouts.test.ts` |
 | Research payload, sources off, on and declined, forged or unverified marker, short answer, opt-out, uncertain and refused delivery | `telegram-rich-replies.test.ts` |
 | Altered query or port never marked; raw address and Markdown link become labels; clickable only when asked and exact; plain text stays classic; private-source turn stays text | `telegram-rich-replies.test.ts` (research citations, private note), RICH-AGENDA-006 |
+| Pinned branch page is the selected read beside duplicates, other paths and any order; closed on 404, 410, redirect, other place. Archived card: no bare link row, store page as labelled source, replaced photo credit dropped | `telegram-rich-replies.test.ts` (v292 Dishoom shape, v292 Franco shape) |
 
 ## Core model routing behavior
 
