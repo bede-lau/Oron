@@ -1,9 +1,15 @@
 // Files this adapter writes into a sandbox: the browser request gate (a declarativeNetRequest extension) and the
 // page inspector (a DevTools-protocol client bound to loopback inside the VM). No key or owner data is in either.
 
+/** The gate extension's public key and the id Chrome derives from it. Public values: they pin one exact extension, they unlock nothing. */
+export const GATE_KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqnd11xIjO+dGcLawxIwCOC/Hgqo8aUIawciiNG+KBHB59O0Pgywb0kXMj5tDr+HPJWqW+RmxnDGSnAS0+a9ISk8EP9na/NCVPsq5vshetSZ5onB5onjZEzzNaI0mauzQYa0ariw/gLfF8uKz2j1Cpnw6UfVubbzDSbvufdC+e7aKqUb8PjEeIWEkGeh9ysDB+noxQe+IpBGZEmMxIOK6ai5YySk4CMnQmcujwcG7isSCO5pAgi0ozUybyduZ5fz6qXXJk4Qf+kIN3U80GNJOwp/yQY5yDhiobg1ANjkwx5TzeAOe0za3+igzVpgikyLp0Wot+GQZxW6qLIl6mGnIOwIDAQAB';
+export const GATE_ID = 'imdomboaegoedpfiooapcebfnafhbcob';
+/** The extension's own private page: the same gate functions without depending on the service worker, which Chrome may stop at any time.
+ *  It is not web accessible, so no page from a store can open, frame or fetch it. */
+export const GATE_CONTROL = '<!doctype html><meta charset="utf-8"><title>Oron gate control</title><script src="gate.js"></script>';
 /** `handoff` adds the two rule sets a private owner window uses. They are disabled until the adapter switches to them. */
 export const gateManifest = (handoff = false) => JSON.stringify({
-  manifest_version: 3, name: 'Oron request gate', version: '1.0',
+  manifest_version: 3, name: 'Oron request gate', version: '1.0', key: GATE_KEY,
   // The feedback permission lets the adapter ask which rule a hypothetical request would match, without sending one.
   permissions: ['declarativeNetRequest', 'declarativeNetRequestFeedback'], host_permissions: ['<all_urls>'],
   background: { service_worker: 'gate.js' },
@@ -15,7 +21,7 @@ export const GATE_WORKER = `self.oronGate = async (origin) => {
   const ask = async (url, method, type) => { const r = await chrome.declarativeNetRequest.testMatchOutcome({ url, method, type }); return r.matchedRules.map(rule => rule.ruleId); };
   return { sets, read: await ask(origin + '/', 'get', 'main_frame'), write: await ask(origin + '/x', 'post', 'xmlhttprequest'), form: await ask(origin + '/x', 'post', 'main_frame'), offsite: await ask('https://gate-probe.invalid/', 'get', 'main_frame'), offsiteData: await ask('https://gate-probe.invalid/x', 'get', 'xmlhttprequest'), asset: await ask('https://gate-probe.invalid/x.png', 'get', 'image') };
 };
-// Exactly one rule set is ever in force. A regular extension call keeps the worker available for the next switch.
+// Exactly one rule set is ever in force. These functions also load in the extension's control page, so a stopped worker loses nothing.
 self.oronGateMode = async (mode) => {
   const all = ['gate', 'sign_in', 'checkout'];
   if (!all.includes(mode)) throw new Error('mode');
@@ -182,16 +188,43 @@ PROJECT = '''((profile) => {
     minimumText: pick(body, /\\bminimum (?:order|spend|purchase)[^£$€]{0,30}((?:£|\\$|€)\\s?\\d+(?:\\.\\d{2})?)/i, 1).replace(/\\s+/g, ''),
   };
 })'''
-def gate_worker(seconds=30):
-    deadline = time.time() + seconds
+GATE = 'chrome-extension://${GATE_ID}/'
+def browser_call(method, params):
+    with urllib.request.urlopen('http://127.0.0.1:9222/json/version', timeout=4) as r:
+        return call({'webSocketDebuggerUrl': json.load(r)['webSocketDebuggerUrl']}, method, params)
+def close_control():
+    # No extension page may stay open: the browser holds exactly the one store page whenever Oron looks.
+    deadline = time.time() + 5
     while True:
-        try:
-            workers = [t for t in targets('service_worker') if t.get('url', '').startswith('chrome-extension://') and t.get('url', '').endswith('/gate.js')]
-            if len(workers) == 1: return workers[0]
-        except Exception:
-            pass
-        if time.time() > deadline: raise RuntimeError('timeout')
-        time.sleep(1)
+        left = [t for t in targets() if t.get('url', '').startswith('chrome-extension://')]
+        if not left: return
+        if time.time() > deadline: raise RuntimeError('control open')
+        for t in left:
+            try: browser_call('Target.closeTarget', {'targetId': t['id']})
+            except (RuntimeError, OSError): pass
+        time.sleep(0.1)
+def gate_eval(expression):
+    # The exact gate extension answers: its worker when Chrome has it running, otherwise its own control page,
+    # opened in the background for this one call and closed again. Chrome stops an idle worker; the page does not depend on it.
+    workers = [t for t in targets('service_worker') if t.get('url', '') == GATE + 'gate.js']
+    if len(workers) == 1:
+        try: return evaluate(expression, True, workers[0])
+        except (RuntimeError, OSError): pass
+    close_control()
+    try:
+        made = browser_call('Target.createTarget', {'url': GATE + 'control.html', 'background': True}).get('targetId')
+        deadline = time.time() + 10
+        while True:
+            page = [t for t in targets() if t.get('id') == made and t.get('url', '') == GATE + 'control.html']
+            try:
+                if len(page) == 1 and evaluate('document.readyState === "complete" && location.href === %s && typeof self.oronGateMode === "function" && !!chrome.declarativeNetRequest' % json.dumps(GATE + 'control.html'), False, page[0]) is True:
+                    return evaluate(expression, True, page[0])
+            except OSError:
+                pass
+            if time.time() > deadline: raise RuntimeError('control missing')
+            time.sleep(0.1)
+    finally:
+        close_control()
 def main():
     mode = sys.argv[1]
     if mode == 'location':
@@ -203,21 +236,19 @@ def main():
         # Asks the loaded gate extension which rule each kind of request would hit. Nothing is sent anywhere.
         origin = sys.argv[2]
         if not origin.startswith('https://') or '"' in origin or "'" in origin or '\\' in origin: raise RuntimeError('origin')
+        # At start the browser may still be installing the extension, so this is tried again for a short while.
         deadline = time.time() + 30
         while True:
             try:
-                workers = [t for t in targets('service_worker') if t.get('url', '').startswith('chrome-extension://') and t.get('url', '').endswith('/gate.js')]
-                if len(workers) == 1:
-                    print(json.dumps(evaluate('self.oronGate(%s)' % json.dumps(origin), True, workers[0]))); return
+                print(json.dumps(gate_eval('self.oronGate(%s)' % json.dumps(origin)))); return
             except Exception:
-                pass
-            if time.time() > deadline: raise RuntimeError('timeout')
+                if time.time() > deadline: raise
             time.sleep(1)
     elif mode == 'gatemode':
         # Switches which single rule set is in force. The name is one of three fixed words.
         name = sys.argv[2]
         if name not in ('gate', 'sign_in', 'checkout'): raise RuntimeError('mode')
-        print(json.dumps(evaluate('self.oronGateMode(%s)' % json.dumps(name), True, gate_worker())))
+        print(json.dumps(gate_eval('self.oronGateMode(%s)' % json.dumps(name))))
     elif mode == 'project':
         # The store profile (selectors only) comes from a file the adapter wrote; none means structured data only.
         profile = {}
@@ -293,7 +324,7 @@ try:
             result = json.loads(frame)
             if result.get('id') != 1:
                 continue
-            if not result.get('result', {}).get('id'):
+            if result.get('result', {}).get('id') != '${GATE_ID}':
                 raise RuntimeError('extension installation rejected')
             # Keep the debugging pipe open for Chrome's lifetime. The VM owns this process.
             os.waitpid(pid, 0)

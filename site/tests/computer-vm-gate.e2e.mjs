@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
-import { CDP_SCRIPT, GATE_WORKER, gateManifest, gateRules } from '../../computer-executor/vm-files.ts';
+import { CDP_SCRIPT, GATE_CONTROL, GATE_WORKER, gateManifest, gateRules } from '../../computer-executor/vm-files.ts';
 import { gateVerified } from '../../computer-executor/e2b-provider.ts';
 
 const require = createRequire(import.meta.url);
@@ -38,7 +38,7 @@ const server = createServer({ key: readFileSync(join(dir, 'k.pem')), cert: readF
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
-mkdirSync(join(dir, 'gate')); writeFileSync(join(dir, 'gate/manifest.json'), gateManifest()); writeFileSync(join(dir, 'gate/rules.json'), gateRules('https://shop.example', ['cdn.shop.example'])); writeFileSync(join(dir, 'gate/gate.js'), GATE_WORKER); writeFileSync(join(dir, 'start-url.txt'), 'https://shop.example/'); writeFileSync(join(dir, 'cdp.py'), CDP_SCRIPT);
+mkdirSync(join(dir, 'gate')); writeFileSync(join(dir, 'gate/manifest.json'), gateManifest()); writeFileSync(join(dir, 'gate/rules.json'), gateRules('https://shop.example', ['cdn.shop.example'])); writeFileSync(join(dir, 'gate/gate.js'), GATE_WORKER); writeFileSync(join(dir, 'gate/control.html'), GATE_CONTROL); writeFileSync(join(dir, 'start-url.txt'), 'https://shop.example/'); writeFileSync(join(dir, 'cdp.py'), CDP_SCRIPT);
 const chrome = spawn(chromium.executablePath(), ['--headless=new', '--no-sandbox', '--kiosk', '--no-first-run', `--user-data-dir=${join(dir, 'profile')}`, '--remote-debugging-port=9222', '--remote-debugging-address=127.0.0.1',
   '--disable-features=DisableLoadExtensionCommandLineSwitch', `--load-extension=${join(dir, 'gate')}`, '--window-size=1024,768', '--ignore-certificate-errors',
   `--host-resolver-rules=MAP shop.example 127.0.0.1:${port}, MAP evil.example 127.0.0.1:${port}, MAP cdn.shop.example 127.0.0.1:${port}, MAP gate-probe.invalid 127.0.0.1:${port}`, 'about:blank'], { stdio: 'ignore' });

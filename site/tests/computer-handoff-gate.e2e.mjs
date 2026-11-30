@@ -10,7 +10,7 @@ import { createServer } from 'node:https';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { CDP_SCRIPT, GATE_WORKER, gateManifest, gateRules, windowRules } from '../../computer-executor/vm-files.ts';
+import { CDP_SCRIPT, GATE_CONTROL, GATE_ID, GATE_WORKER, gateManifest, gateRules, windowRules } from '../../computer-executor/vm-files.ts';
 import { gateVerified } from '../../computer-executor/e2b-provider.ts';
 import { readProjection } from '../lib/oron/computer/handoff.ts';
 import { MERCHANTS } from '../browser-companion/shopping.mjs';
@@ -47,7 +47,7 @@ const server = createServer({ key: readFileSync(join(dir, 'k.pem')), cert: readF
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port, ORIGIN = 'https://shop.example', ASSETS = ['cdn.shop.example'], SIGN_IN = ['login.example'], CHECKOUT = ['login.example', 'pay.example'];
 mkdirSync(join(dir, 'gate'));
-writeFileSync(join(dir, 'gate/manifest.json'), gateManifest(true)); writeFileSync(join(dir, 'gate/rules.json'), gateRules(ORIGIN, ASSETS)); writeFileSync(join(dir, 'gate/gate.js'), GATE_WORKER);
+writeFileSync(join(dir, 'gate/manifest.json'), gateManifest(true)); writeFileSync(join(dir, 'gate/rules.json'), gateRules(ORIGIN, ASSETS)); writeFileSync(join(dir, 'gate/gate.js'), GATE_WORKER); writeFileSync(join(dir, 'gate/control.html'), GATE_CONTROL);
 writeFileSync(join(dir, 'gate/sign_in.json'), windowRules(ORIGIN, ASSETS, SIGN_IN)); writeFileSync(join(dir, 'gate/checkout.json'), windowRules(ORIGIN, ASSETS, CHECKOUT));
 writeFileSync(join(dir, 'profile.json'), JSON.stringify({ slots: MERCHANTS.find(merchant => merchant.id === 'temu').slots }));
 writeFileSync(join(dir, 'start-url.txt'), `${ORIGIN}/`); writeFileSync(join(dir, 'cdp.py'), CDP_SCRIPT);
@@ -78,6 +78,52 @@ try {
   assert.deepEqual(seen.slice(before).filter(line => !line.startsWith('GET shop.example/')), [], 'after restoring, only reads of the store leave the browser');
   assert.ok(!seen.some(line => /evil\.example|gate-probe/.test(line)), 'no request reached another site in any mode');
   assert.throws(() => cdp('gatemode', 'off'), 'only the three named rule sets exist');
+
+  // Chrome may stop the extension's worker during a long owner window (seen on a live E2B desktop: the return to read-only found no worker).
+  // Here the worker is stopped by force while a window rule set is in force. The switch back and its proof must still work, through
+  // the extension's own control page, and leave exactly the one store page open.
+  const CONTROL = `chrome-extension://${GATE_ID}/control.html`;
+  const targets = async kind => (await (await fetch('http://127.0.0.1:9222/json')).json()).filter(target => target.type === kind);
+  const stopWorker = async () => {
+    const session = await browser.newBrowserCDPSession();
+    for (const worker of await targets('service_worker')) { assert.equal(worker.url, `chrome-extension://${GATE_ID}/gate.js`, 'the worker is the pinned extension'); await session.send('Target.closeTarget', { targetId: worker.id }); }
+    for (let i = 0; i < 50 && (await targets('service_worker')).length; i++) await settle(100);
+    assert.deepEqual(await targets('service_worker'), [], 'the gate worker is stopped'); await session.detach();
+  };
+  assert.deepEqual(cdp('gatemode', 'sign_in').sets, ['sign_in']);
+  await stopWorker();
+  assert.equal((await reach()).storeWrite, true, 'the window rules stay in force without the worker');
+  await stopWorker();
+  out.wokenSets = cdp('gatemode', 'gate').sets; out.workerAfterSwitch = (await targets('service_worker')).length;
+  assert.deepEqual(out.wokenSets, ['gate'], 'read-only restored with the worker stopped');
+  await stopWorker();
+  assert.ok(gateVerified(cdp('gatecheck', ORIGIN)), 'and proven with the worker stopped');
+  out.pagesAfterWake = cdp('location').pages;
+  assert.deepEqual(out.pagesAfterWake, [`${ORIGIN}/`], 'the control page is closed again: exactly the one store page is open');
+  out.afterWake = await reach();
+  assert.deepEqual(out.afterWake, { storeWrite: false, signIn: false, pay: false, other: false });
+  // A store page cannot reach the control page: it is not fetchable, not frameable and not a place it can go.
+  out.fromStore = await page.evaluate(async control => {
+    const fetched = await fetch(control).then(() => true, () => false);
+    const frame = document.createElement('iframe'); frame.src = control; document.body.append(frame);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    let framed = false; try { framed = typeof frame.contentWindow.oronGateMode === 'function'; } catch { framed = false; }
+    return { fetched, framed };
+  }, CONTROL);
+  assert.deepEqual(out.fromStore, { fetched: false, framed: false });
+  assert.ok(!page.frames().some(frame => frame.url().startsWith('chrome-extension://')), 'no frame of the store page shows an extension page');
+  await page.evaluate(control => { location.href = control; }, CONTROL).catch(() => undefined); await settle(500);
+  // Chrome refuses the navigation and shows its own error page: the extension's functions and API are not there.
+  out.afterNavigation = await page.evaluate(() => ({ href: location.href, gate: typeof self.oronGateMode, api: typeof chrome !== 'undefined' && !!chrome.declarativeNetRequest }));
+  assert.deepEqual(out.afterNavigation, { href: 'chrome-error://chromewebdata/', gate: 'undefined', api: false }, 'a store page cannot navigate to the control page');
+  assert.equal((await targets('page')).length, 1);
+  await page.goto(`${ORIGIN}/`);
+  // A control page left open is never accepted as the store page: it is closed before the next gate call and the count is checked.
+  await (await browser.newBrowserCDPSession()).send('Target.createTarget', { url: CONTROL, background: true });
+  assert.equal((await targets('page')).length, 2);
+  await stopWorker();
+  assert.ok(gateVerified(cdp('gatecheck', ORIGIN))); assert.equal((await targets('page')).length, 1, 'a stray control page is closed');
+  await page.goto(`${ORIGIN}/`);
 
   // Projection, read-only rules in force. The payable price is the selected option's, not the earlier finance, other-item, hidden or crossed-out amounts.
   await page.goto(`${ORIGIN}/towel-g-111111.html`);

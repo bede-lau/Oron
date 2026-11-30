@@ -4,7 +4,7 @@
 // Nothing from a model, a web page or an owner is ever interpolated into a command except validated integers.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { SandboxCreateError, type HandoffWindow, type HitTarget, type HumanHandoff, type ListedSandbox, type PageGuard, type SandboxDriver, type SandboxProvider, type SandboxSpec, type ScopedAction } from '../site/lib/oron/computer/contracts.ts';
-import { CDP_SCRIPT, CHROME_LAUNCH_SCRIPT, GATE_WORKER, checkAssetHosts, gateManifest, gateRules, windowRules } from './vm-files.ts';
+import { CDP_SCRIPT, CHROME_LAUNCH_SCRIPT, GATE_CONTROL, GATE_WORKER, checkAssetHosts, gateManifest, gateRules, windowRules } from './vm-files.ts';
 
 type CommandResult = { exitCode: number; stdout: string; stderr: string };
 export type Desktop = {
@@ -148,6 +148,7 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
         if (extra) for (const name of ['sign_in', 'checkout'] as const) await raceAbort(desktop.files.write(`${DIR}/gate/${name}.json`, windowRules(start.origin, assets, extra[name])), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/rules.json`, gateRules(start.origin, assets)), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/gate.js`, GATE_WORKER), signal);
+        await raceAbort(desktop.files.write(`${DIR}/gate/control.html`, GATE_CONTROL), signal);
         await raceAbort(desktop.files.write(`${DIR}/start-url.txt`, start.href), signal);
         // Kiosk mode: no address bar, tabs or menus, and the page fills the screen so screen and page coordinates agree.
         // The browser starts on a blank page: nothing external is requested until the gate has been verified.
