@@ -2339,7 +2339,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Public research the router sent to the web, answered from that search: every source the reply cites is one the
  // search returned, and the reply has sections to lay out. Marked here, where the evidence is, never from wording.
  // A turn that put any private source, memory or mail in context is not public research and is not marked.
- if(webEvidence&&route.web&&broadPublicSearch&&!venueCardsWanted&&!reply.venueCards?.length&&!preparedAction&&!actionClarification&&sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&contextSourceIds.length===0&&reply.sections.length>0&&reply.sources.length>0){
+ if(webEvidence&&route.web&&broadPublicSearch&&!venueCardsWanted&&!reply.venueCards?.length&&!preparedAction&&!actionClarification&&sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&contextSourceIds.length===0&&ranked.length===0&&rankedMemories.length===0&&rankedWiki.length===0&&reply.sections.length>0&&reply.sources.length>0){
   try{
    // The exact address: scheme, host, port, path and query. A changed query or port is a different page.
    const page=exactPublicUrl;

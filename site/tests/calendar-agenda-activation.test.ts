@@ -693,4 +693,7 @@ test('RICH-AGENDA-006 "plain text" stays an ordinary message; "no links" and "no
  await handleUpdate(telegramMessage(72,EXACT+', no meeting links'));
  assert.equal(f.telegram.rich.length,2);
  for(const message of f.telegram.rich)assert.ok(!JSON.stringify(message).includes('"url"')&&!JSON.stringify(message).includes('Directions'),'declining links never adds one');
+ // Declining photos does not swallow a request for links that follows it.
+ await handleUpdate(telegramMessage(73,EXACT+', no photos but include links'));
+ assert.ok(JSON.stringify(f.telegram.rich[2]).includes('"url"'),'links asked after a photo opt-out are still links asked');
 });

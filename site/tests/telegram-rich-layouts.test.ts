@@ -61,6 +61,15 @@ test('agenda bounds: a reply at the limit renders, one byte over returns null so
  else assert.ok(size(3900)<=TELEGRAM_RICH_LIMITS.textBytes,'the reply cap is inside the rich cap');
 });
 
+test('research citations: an address with parentheses is matched whole',()=>{
+ const WIKI='https://en.wikipedia.org/wiki/Pixel_(phone)?action=view';
+ const reply=normalizeAssistantReply({summary:'Pixel wins',sections:[{title:'Why',items:[`Background at ${WIKI}.`,`Also [the article](${WIKI})`,'Second point']}],sources:[{title:'Pixel article',url:WIKI}],followUp:null,display:{kind:'public_research',v:1}});
+ const off=JSON.stringify(renderRichResearch(reply)),on=JSON.stringify(renderRichResearch(reply,{includeSources:true,links:true}));
+ assert.ok(off.includes('Background at Pixel article.')&&off.includes('Also the article')&&!off.includes('http')&&!off.includes('(phone)'));
+ const urls=[...on.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]);
+ assert.ok(urls.length>=2&&urls.every(url=>url===WIKI));
+});
+
 test('research layout: a table only for typed comparable rows of one kind, details only for long or late sections',()=>{
  const research=(sections:{title:string;items:string[]}[],extra:Data={})=>normalizeAssistantReply({summary:'Takeaway first',sections,sources:[{title:'A',url:'https://a.example/x'}],followUp:null,display:{kind:'public_research',v:1},...extra});
  const types=(sections:{title:string;items:string[]}[])=>renderRichResearch(research(sections))!.blocks.map(block=>block.type);

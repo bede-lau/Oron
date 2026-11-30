@@ -28,7 +28,7 @@ function citedText(text:string,reply:AssistantReply,clickable:boolean):RichText{
  const verified=new Map(reply.sources.map(source=>[exactPublicUrl(source.url),source.title] as const).filter(([url])=>url));
  const site=(value:string)=>{try{return new URL(value).hostname.replace(/^www\./,'');}catch{return '';}};
  const parts:RichText[]=[];let last=0;
- const LINK=/\[([^\]\n]{1,200})\]\(\s*<?(https?:\/\/[^\s)>]{1,2000})>?\s*\)|<?(https?:\/\/[^\s<>()\[\]]{1,2000})>?/gi;
+ const LINK=/\[([^\]\n]{1,200})\]\(\s*<?(https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\)){1,2000})>?\s*\)|<?(https?:\/\/(?:[^\s<>()\[\]]|\([^\s<>()\[\]]*\)){1,2000})>?/gi;
  for(const match of text.matchAll(LINK)){
   let address=match[2]??match[3],tail='';
   if(!match[2]){const trimmed=address.replace(/[.,;:!?]+$/,'');tail=address.slice(trimmed.length);address=trimmed;}
