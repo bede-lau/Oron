@@ -349,7 +349,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   assert.equal(review.status,'review');
   assert.equal((await request(actor,path,{operation:'confirm',version:review.version})).status,'linked');
  }
- return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads};
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,receivedAt:new Date(Number(received)).toISOString()};
 }
 
 test('compiled private Telegram calendar consent binds one exact day and suppresses revoked-event delivery',{timeout:45_000},async t=>{
@@ -724,7 +724,7 @@ test('compiled day Inbox check stays scoped, uses metadata only and leaves other
  const before=f.calls.length;
  const first=await f.request(a,path,input),second=await f.request(b,path,input);
  assert.equal(first.state,'checked');assert.ok(Number.isFinite(first.checkedAt));assert.equal(first.partial,false);
- assert.deepEqual(first.headers,[{subject:'Header '+a,from:'example@example.invalid',received:new Date(Number(received)).toISOString()}]);
+ assert.deepEqual(first.headers,[{subject:'Header '+a,from:'example@example.invalid',received:f.receivedAt}]);
  assert.equal(second.headers[0].subject,'Header '+b);
  assert.deepEqual(f.calls.slice(before),['gmail','gmail','gmail','gmail']);
  f.blocked.add('gmail');
