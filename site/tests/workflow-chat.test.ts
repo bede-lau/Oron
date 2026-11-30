@@ -1395,7 +1395,7 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
 });
 }
 
-test('Telegram preserves an explicit private Calendar → Google Task plan and requires both approvals', async t => {
+test('Telegram resumes a private Calendar → Google Task plan through natural follow-ups and both approvals', async t => {
  const start=Date.UTC(2026,10,30,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -1420,7 +1420,7 @@ test('Telegram preserves an explicit private Calendar → Google Task plan and r
  const telegram:Data[]=[];
  const calendar:Data[]=[];
  const tasks:Data[]=[];
- let calendarReadable=false,calendarReads=0,taskReads=0,routerCalls=0,plannerCalls=0;
+ let calendarReadable=false,calendarReads=0,taskReads=0,routerCalls=0,plannerCalls=0,progressCalls=0;
  const delegated=captureFetch({planner:0,writes:0,gmail:0});
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
@@ -1428,6 +1428,13 @@ test('Telegram preserves an explicit private Calendar → Google Task plan and r
   if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')){
    routerCalls++;
    return Response.json({output:[{type:'function_call',name:'plan_reviewed_workflow',arguments:'{}'}]});
+  }
+  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='read_workflow_progress')){
+   const text=String(JSON.parse(body.input).message);
+   if(text==='Hey')return Response.json({output:[{type:'function_call',name:'reply_directly',arguments:'{"reply":"Hey!"}'}]});
+   progressCalls++;
+   const args={operation:/show/i.test(text)?'review':'status',target:/QA 306/i.test(text)?'named':'latest',title:/QA 306/i.test(text)?'Oron Cross-app QA 306':null};
+   return Response.json({output:[{type:'function_call',name:'read_workflow_progress',arguments:JSON.stringify(args)}]});
   }
   if(url.hostname==='api.openai.com'&&body?.text?.format?.name==='oron_workflow_plan'){
    const plannerInput=JSON.parse(body.input);
@@ -1457,7 +1464,7 @@ test('Telegram preserves an explicit private Calendar → Google Task plan and r
   if(url.hostname==='tasks.googleapis.com'){
    if(url.pathname==='/tasks/v1/users/@me/lists/%40default')return Response.json({id:'default-list',title:'My Tasks'});
    if(url.pathname==='/tasks/v1/lists/%40default/tasks'&&method==='POST'){tasks.push(body!);return Response.json({id:'test-task'});}
-   if(url.pathname==='/tasks/v1/lists/%40default/tasks/test-task'){taskReads++;return Response.json({...tasks[0],id:'test-task'});}
+   if(url.pathname==='/tasks/v1/lists/%40default/tasks/test-task'){taskReads++;return Response.json({...tasks[0],id:'test-task',webViewLink:'https://tasks.google.com/task/test-task'});}
   }
   return delegated(input,init);
  }) as typeof fetch;
@@ -1471,6 +1478,8 @@ test('Telegram preserves an explicit private Calendar → Google Task plan and r
   assert.equal(response.status,200,await response.text());
  };
  const approvals=()=>telegram.filter(call=>call.name==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0]?.[0]?.text==='Approve & run');
+ const say=(id:number,text:string)=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
+ const lastReply=()=>String(telegram.findLast(call=>call.name==='sendMessage')?.body.text);
  const approval=(id:number,index:number)=>{
   const c=approvals()[index].body;
   return {update_id:id,callback_query:{id:String(id),from,message:{chat,message_id:c.message_id},data:c.reply_markup.inline_keyboard[0][0].callback_data}};
@@ -1485,6 +1494,10 @@ test('Telegram preserves an explicit private Calendar → Google Task plan and r
  assert.equal(approvals().length,1);
  assert.deepEqual([calendar.length,tasks.length],[0,0]);
  assert.ok(telegram.some(call=>call.name==='sendMessage'&&String(call.body.text).includes('Private event')));
+ await say(804,'Hey');
+ await say(805,'What happened to the “Oron Cross-app QA 306” plan?');
+ assert.match(lastReply(),/Calendar event draft is waiting for your approval/);
+ assert.equal(approvals().length,1,'a status request never opens another approval');
 
  const first=approval(802,0);
  await deliver(first);
@@ -1492,6 +1505,9 @@ test('Telegram preserves an explicit private Calendar → Google Task plan and r
  assert.equal(calendar[0].visibility,'private');
  assert.deepEqual([calendar.length,tasks.length,calendarReads],[1,0,1]);
  assert.equal(f.rows('action')[0].status,'unknown');
+ await say(806,'Where did that plan get to?');
+ assert.match(lastReply(),/don’t have a verified result for the Calendar event/);
+ assert.deepEqual([calendar.length,calendarReads],[1,1],'status reads the existing receipt without calling the provider');
  assert.equal((await advanceWorkflowRun('owner',runId))?.steps.cal.status,'paused_unknown');
  assert.equal(approvals().length,1);
 
@@ -1505,7 +1521,10 @@ test('Telegram preserves an explicit private Calendar → Google Task plan and r
  assert.equal(task?.status,'draft');
  assert.equal(tasks.length,0);
  assert.equal(approvals().length,2);
- const second=approval(803,1);
+ await say(807,'Show the pending approval for that plan again');
+ assert.equal(approvals().length,3,'only the existing pending Task review is reissued');
+ assert.equal(f.rows('action').length,2);
+ const second=approval(803,2);
  await deliver(second);
  await deliver(second);
  assert.equal(tasks[0].title,'Oron Cross-app QA follow-up');
@@ -1513,6 +1532,42 @@ test('Telegram preserves an explicit private Calendar → Google Task plan and r
  const done=await getRun('owner',runId);
  assert.equal(done?.status,'succeeded');
  assert.equal(done?.steps.task.verified,true);
+ await say(808,'Did that plan finish? Include the receipt links');
+ assert.match(lastReply(),/I verified each action in the plan/);
+ const finalReply=telegram.findLast(call=>call.name==='sendMessage')!.body;
+ assert.ok(finalReply.entities?.some((entity:Data)=>entity.url==='https://calendar.google.com/event?eid='+calendar[0].id),'Telegram links the exact verified event receipt');
+ assert.ok(finalReply.entities?.some((entity:Data)=>entity.url==='https://tasks.google.com/task/test-task'),'Telegram links the exact verified Task');
+ await say(809,'Did that plan finish?');
+ assert.doesNotMatch(lastReply(),/Sources/);
+ assert.equal(approvals().length,3);
+ assert.deepEqual([progressCalls,plannerCalls,calendar.length,tasks.length],[5,3,1,1]);
+});
+
+test('workflow progress keeps the original chat and evidence boundaries across replies',async t=>{
+ const f=await captureFixture(t);
+ globalThis.fetch=captureFetch({planner:0,writes:0,gmail:0});
+ const {readWorkflowProgress}=await import('../lib/oron/workflow-progress.ts');
+ const chats=conversationStore(environment.DB);
+ const request='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ const result=await ask('owner',request,false,undefined,'current');
+ const runId=result.workflow?.runId;
+ assert.ok(runId);
+ const named='What happened to the Example Expo plan?';
+ const args={operation:'review',target:'named',title:'Example Expo'};
+ const active=await readWorkflowProgress('owner','current',named,args);
+ assert.equal(active.runGuard?.id,runId);
+ assert.deepEqual(active.actionIds,result.actionIds);
+ assert.deepEqual(active.provenance?.contextMessageRefs.slice(0,2).map(ref=>ref.id),[result.userId,result.id]);
+ assert.deepEqual((await readWorkflowProgress('owner','current','check a different plan',args)).actionIds,undefined);
+ assert.deepEqual((await readWorkflowProgress('owner','elsewhere',named,args)).actionIds,undefined);
+ assert.deepEqual((await readWorkflowProgress('another-owner','current',named,args)).actionIds,undefined);
+
+ f.sqlite.prepare("UPDATE records SET updated_at=updated_at+1 WHERE kind='workflow-run' AND id=?").run(runId);
+ assert.equal(await chats.append('owner','current',named,active.reply,{
+  ...active.provenance,workflowProgressGuard:active.runGuard,actionGuards:active.actions,
+ }),null,'a newer workflow generation invalidates an in-flight status answer');
+ f.sqlite.prepare("DELETE FROM records WHERE kind='message' AND id=?").run(result.userId);
+ assert.deepEqual((await readWorkflowProgress('owner','current',named,args)).actionIds,undefined,'an uncommitted or removed anchor cannot reopen a draft');
 });
 
 test('cancelling a workflow invalidates the write authority of its already reviewed draft',async t=>{

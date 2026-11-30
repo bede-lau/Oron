@@ -821,7 +821,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const invitationAnchor=invitationApi?priorTurns.findLast(turn=>turn.role==='assistant'&&typeof (turn as Data).calendarCommitmentId==='string'):null;
  const invitationId=(invitationAnchor as Data|null|undefined)?.calendarCommitmentId as string|undefined;
  const invitationBooking=invitationApi&&invitationId?await invitationApi.activeInvitationBooking(owner,invitationId,conversation.id):null;
- const routeInput={message:redactCredentials(message),priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null,allowInvitationBooking:!!invitationTurn,invitationBooking};
+ const routeInput={message:redactCredentials(message),priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null,allowInvitationBooking:!!invitationTurn,invitationBooking,
+  allowWorkflowProgress:!options.generatedPrompt&&!options.voiceDerived&&sourceIds===undefined&&!attachments.length};
  // A pending public-location consent is an information boundary. Independent
  // searches are parsed from this human turn alone, before the router or any
  // private-context retrieval can see the pending event or venue state.
@@ -1186,7 +1187,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     (args.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof args[field]==='string'&&args[field].trim()));
    const unrelatedWrite=tool==='prepare_external_action'&&['email','task','notion'].includes(String(args.kind));
    const pendingEventNeedsSelection=eventChain&&!standaloneRequest&&
-    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking'].includes(tool)&&
+    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking','read_workflow_progress'].includes(tool)&&
     !unrelatedWrite&&!(tool==='search_personal_sources'&&inferredSourceRead)&&
     !(tool!=='reply_directly'&&isQuestionDetour(message));
    if(badStandaloneBooking){
@@ -1213,6 +1214,16 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const question=typeof dispatch.arguments.question==='string'?dispatch.arguments.question.trim().slice(0,300):'';
   if(!question)throw new HttpError(502,'Oron could not prepare that question. Please try again.');
   return saveCalendarRoutingNotice(question,'model_selected_clarification');
+ }
+ if(dispatch?.tool==='read_workflow_progress'){
+  const {readWorkflowProgress}=await import('./workflow-progress');
+  const progress=await readWorkflowProgress(owner,conversation.id,message,dispatch.arguments);
+  const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
+  if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
+  return await saveDeterministicAnswer({reply:progress.reply,completion:{status:progress.completion??'needs_input',checks:[],limitations:[]},
+   details:{workflowRunId:progress.runGuard?.id,workflowProgressGuard:progress.runGuard,actionGuards:progress.actions},reason:'workflow_progress',
+   sourceRevisions:[],...progress.provenance,actionIds:progress.actionIds,anchor:false,modelAccounting:{stages:dispatchReceipts},
+   conflict:'That plan changed while I was checking. Try again'});
  }
  if(currentClassRead&&(!modelFirst||dispatch?.tool==='read_calendar_agenda')){
   operationFor('calendar.agenda.read');
