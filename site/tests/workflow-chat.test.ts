@@ -1551,6 +1551,14 @@ test('Telegram closes a captured commitment only after both separately approved 
  assert.match(lastReply(),/once I’ve verified the whole plan/);
  assert.deepEqual([calendar.length,tasks.length],[0,0],'linking does not approve a provider write');
  const savedBeforeVerification=f.sqlite.prepare("SELECT data FROM records WHERE id=?").get(armed.id) as {data:string};
+ const {ownerActions}=await import('../lib/oron/actions.ts');
+ const originalDraft=f.sqlite.prepare('SELECT data,updated_at FROM records WHERE id=?').get(draft.id) as {data:string;updated_at:number};
+ await ownerActions().cancel('owner',draft.id,null,draft.revision);
+ assert.equal((await getRun('owner',runId))?.status,'awaiting_approval','a cancelled action can precede the next plan update');
+ await say(799,commitmentStatus);
+ assert.match(lastReply(),/Still open\. The plan stopped before I could verify it/);
+ assert.equal((await readCommitment()).status,'active');
+ f.sqlite.prepare('UPDATE records SET data=?,updated_at=? WHERE id=?').run(originalDraft.data,originalDraft.updated_at,draft.id);
  await say(804,'Hey');
  await say(805,'What happened to the “Oron Cross-app QA 306” plan?');
  assert.match(lastReply(),/Calendar event draft is waiting for your approval/);
