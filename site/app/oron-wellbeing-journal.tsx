@@ -50,6 +50,7 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
   const [prompt, setPrompt] = useState("");
   const [growthGoal, setGrowthGoal] = useState("");
   const [nextStep, setNextStep] = useState("");
+  const [selectedHistoryGoal, setSelectedHistoryGoal] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -84,7 +85,7 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
   }
 
   function storePreferences(enabled: boolean, overview: boolean) {
-    if (!enabled) setGrowthReminderEntry(null);
+    if (!enabled) { setGrowthReminderEntry(null); setSelectedHistoryGoal(""); }
     void change(
       () => request(apiPath+"/preferences",{ method:"POST",body:JSON.stringify({enabled,overview}) }),
       enabled ? (overview ? "Weekly overview enabled." : "Journal preferences saved.") : "Journal paused. Your saved entries are still here.",
@@ -95,6 +96,7 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
   function saveEntry(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setGrowthReminderEntry(null);
+    setSelectedHistoryGoal("");
     if (!entry) createRequest.current ??= crypto.randomUUID();
     const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,prompt,growthGoal,nextStep,...(entry ? {revision:entry.revision} : {requestId:createRequest.current})});
     const target = entry ? `${apiPath}/${encodeURIComponent(entry.id)}` : apiPath;
@@ -104,6 +106,7 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
   function removeEntry(item: JournalEntry) {
     if (!window.confirm("Remove this journal entry?")) return;
     setGrowthReminderEntry(current=>current?.id===item.id?null:current);
+    setSelectedHistoryGoal("");
     void change(() => request(`${apiPath}/${encodeURIComponent(item.id)}`,{method:"DELETE",body:JSON.stringify({revision:item.revision})}),"Entry removed.",entry?.id===item.id);
   }
 
@@ -120,6 +123,7 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
 
   const focusEntry = (item: JournalEntry) => {
     setGrowthReminderEntry(current=>current?.id===item.id?null:current);
+    setSelectedHistoryGoal("");
     setEntry(item); setDate(item.date); setMood(item.mood === null ? "" : String(item.mood)); setNote(item.note); setPrompt(item.prompt ?? ""); setGrowthGoal(item.growthGoal ?? ""); setNextStep(item.nextStep ?? "");
     document.getElementById("oron-journal-note")?.focus();
   };
@@ -128,6 +132,9 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
   const ratedDays = view?.overview?.evidence ?? [];
   const growth = view?.overview?.growth ?? [];
   const pastGoals = [...new Set(view?.entries.flatMap(item=>item.growthGoal ? [item.growthGoal] : []))];
+  const historyEntries = selectedHistoryGoal ? (view?.entries ?? [])
+    .filter(item=>item.growthGoal===selectedHistoryGoal)
+    .sort((a,b)=>b.date.localeCompare(a.date)) : [];
   const reminderSaved=()=>{
     setGrowthReminderEntry(null);setNotice("Private reminder saved.");
     window.dispatchEvent(new Event('oron-student-goal-changed'));
@@ -188,6 +195,24 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
             </div>
           </form>
         </>}
+      {apiPath==="/api/student-workspace/journal" && view.preferences.enabled && <section aria-label="Goal reflection history">
+        <h3>Goal reflection history</h3>
+        <label htmlFor="oron-journal-history-goal">Growth goal</label>
+        <select id="oron-journal-history-goal" disabled={!pastGoals.length} value={selectedHistoryGoal} onChange={event=>setSelectedHistoryGoal(event.target.value)}>
+          <option value="">Choose a goal</option>
+          {pastGoals.map(goal=><option key={goal} value={goal}>{goal}</option>)}
+        </select>
+        <Button type="button" variant="ghost" disabled={!selectedHistoryGoal} onClick={()=>setSelectedHistoryGoal("")}>Clear selected goal</Button>
+        {!selectedHistoryGoal ? <p>{pastGoals.length ? "Choose a growth goal to see its reflections." : "Save an entry with a growth goal to start a history."}</p> : historyEntries.length===0 ?
+          <p>No saved reflections for this goal.</p> : <ul>{historyEntries.map(item=><li key={item.id}>
+            <h4><time dateTime={item.date}>{item.date}</time></h4>
+            {item.note && <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{item.note}</p>}
+            {item.nextStep && <p>My next small step · <bdi>{item.nextStep}</bdi></p>}
+            <Button type="button" variant="ghost" disabled={busy} onClick={()=>focusEntry(item)}>
+              Edit reflection for {selectedHistoryGoal} from {item.date}
+            </Button>
+          </li>)}</ul>}
+      </section>}
       {view.overview && <section aria-label="Seven-day overview">
         <h3>Seven-day overview</h3>
         <p>{view.overview.entryCount ? `${view.overview.entryCount} entries on ${view.overview.dates.length} days. ${view.overview.ratingCount} included a mood rating.` : "Add an entry to see your weekly overview."}</p>
