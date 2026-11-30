@@ -983,6 +983,51 @@ test('compiled student subscription forecast keeps recurring estimates separate 
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled subscription renewal saves one private reminder for the exact forecast date',{timeout:35_000},async t=>{
+ const f=await setup(t,{ledger:true,telegram:true});
+ const ledger='/api/student-workspace/spending-ledger',path=ledger+'/subscriptions',goals='/api/student-workspace/study-goals';
+ const year=new Date().getUTCFullYear()+1,period=year+'-02',occurrenceDate=new Date(Date.UTC(year,2,0)).toISOString().slice(0,10);
+ const view=actor=>f.request(actor,path+'?month='+period);
+ const plan={name:'Fixture shared renewal label',amount:'9.99',currency:'GBP',billingDate:year+'-01-31',cadence:'monthly'};
+ const edit=(actor,action,id,expectedVersion,fields)=>f.request(actor,path,{operation:'review',action,id,expectedVersion,...(fields?{fields}:{})});
+ const save=(actor,token)=>f.request(actor,path,{operation:'confirm',confirmed:true,token});
+ for(const actor of [a,b])await save(actor,(await edit(actor,'add',crypto.randomUUID(),null,plan)).token);
+ const [first]= (await view(a)).items;
+ assert.equal((await view(a)).occurrences[0].date,occurrenceDate);
+ const review=(actor,item,time='09:30')=>f.request(actor,path,{operation:'review-reminder',id:item.id,version:item.version,occurrenceDate,date:occurrenceDate,time});
+ const approve=(actor,token,status=200)=>f.request(actor,path,{operation:'confirm-reminder',token},status);
+ const stale=await review(a,first);
+ assert.equal(stale.phase,'review');
+ assert.deepEqual(stale.source,{name:plan.name,amountMinor:999,currency:'GBP',occurrenceDate});
+ await approve(b,stale.token,409);
+ assert.deepEqual((await f.request(a,goals)).goals,[]);
+ await save(a,(await edit(a,'edit',first.id,first.version,{...plan,amount:'11.49'})).token);
+ await approve(a,stale.token,409);
+ const [updated]=(await view(a)).items;
+ const draft=await review(a,updated),later=await review(a,updated,'10:45');
+ assert.deepEqual(draft.source,{name:plan.name,amountMinor:1149,currency:'GBP',occurrenceDate});
+ assert.equal(draft.reminder.timeZone,'Europe/London');
+ const confirmed=await approve(a,draft.token);
+ assert.equal(confirmed.phase,'saved');
+ assert.deepEqual([confirmed.reminder.date,confirmed.reminder.time,confirmed.reminder.timeZone],[occurrenceDate,'09:30','Europe/London']);
+ assert.deepEqual(await approve(a,draft.token),confirmed);
+ assert.deepEqual(await approve(a,later.token),confirmed);
+ const list=await f.request(a,goals);
+ assert.equal(list.goals.length,1);
+ const [reminder]=list.goals;
+ assert.equal(reminder.id,confirmed.reminder.id);
+ assert.equal(reminder.workspaceOnly,true);
+ await f.linkTelegram(a,101);
+ await f.request(a,goals,{operation:'enableTelegram',id:reminder.id,version:reminder.version},400);
+ await save(a,(await edit(a,'stop',updated.id,updated.version)).token);
+ assert.deepEqual((await view(a)).occurrences,[]);
+ assert.equal((await f.request(a,goals)).goals[0].id,reminder.id);
+ assert.equal((await view(b)).occurrences[0].amountMinor,999);
+ assert.deepEqual((await f.request(b,goals)).goals,[]);
+ assert.deepEqual((await f.request(a,ledger+'/bills')).reminders,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled journal next step becomes one private workspace reminder and stays out of Telegram',{timeout:35_000},async t=>{
  const f=await setup(t,{telegram:true});
  const journal='/api/student-workspace/journal',path=journal+'/growth-reminder';

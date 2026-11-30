@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Save a private subscription renewal reminder
+
+Choose one forecasted date → set a London reminder time → review the amount and date → confirm in the private workspace. An edited or stopped subscription invalidates a pending review. If a reminder already exists for this renewal, return its saved time. Stopping the forecast leaves the confirmed snapshot available in the workspace.
+
 ## Review reflections for a growth goal
 
 Choose a saved goal → read its available dated entries, newest first → open one original reflection or clear the selection. The filter uses the current signed student's journal view. It stays private and works without weekly-report consent. Editing a reflection or pausing the journal clears the current selection.
