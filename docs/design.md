@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Withdraw a shared availability window
+
+Choose an exact window from your current availability → see its effect on the current plan → withdraw at the board revision. If the revision changed, reload the board and choose again. If the current plan still fits, its votes and ID continue. If it loses coverage, send the withdrawal through the existing opted-in notice flow.
+
 ## Save a private subscription renewal reminder
 
 Choose one forecasted date → set a London reminder time → review the amount and date → confirm in the private workspace. An edited or stopped subscription invalidates a pending review. If a reminder already exists for this renewal, return its saved time. Stopping the forecast leaves the confirmed snapshot available in the workspace.
