@@ -815,3 +815,73 @@ test('second review of the live follow-up: a pictured shortlist venue loses its 
  const rival=buildVenueCards({reply:{summary:'Sides is the better pick',sections:[{title:'Options',items:['Brasserie Zédel: classic French','Sides: fried chicken']}],sources:[],followUp:null} as never,message:'Is Brasserie Zédel good for dinner? Send a photo',evidence:{urls:[ZEDEL],citations:[{url:ZEDEL,title:TITLES[ZEDEL]}]},places:venuePagePlaces(ZEDEL_PAGE,ZEDEL)});
  assert.ok(rival.cards.every(card=>card.listed===true));
 });
+
+/* ---------- v286 live regressions ---------- */
+test('v286 Dishoom shape: the branch page loads (833,563 bytes) but declares nothing, and the reply carries an estate photo as Markdown',async t=>{
+ const empty=padded('<!DOCTYPE html><html><head><title>Dishoom</title></head><body><div id="app"></div></body></html>',833_563);
+ const reply={summary:'Yes, Dishoom King’s Cross is a good dinner pick: Bombay comfort food in a big Victorian transit shed',sections:[{title:'Details',items:['Address: 5 Stable Street, London N1C 4AB','![Dishoom King’s Cross](https://www.kingscross.co.uk/media/dishoom-kings-cross.jpg)','Official website: https://www.dishoom.com/kings-cross/']}],sources:[],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[DISHOOM_KX],pages:{[DISHOOM_KX]:empty}});
+ await handleUpdate(update(130,LIVE_DISHOOM_ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks),body=JSON.stringify(f.sends()[0].body);
+ assert.deepEqual(blocks.map(block=>block.type).slice(0,2),['heading','photo']);
+ assert.deepEqual(found.photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]]);
+ assert.deepEqual(found.buttons.map(([label,url])=>[label,url.split('?')[0]]),[['Website',DISHOOM_KX],['Map','https://www.google.com/maps/search/'],['Menu',DISHOOM_MENU]]);
+ assert.ok(!body.includes('kingscross.co.uk')&&!body.includes('!['),'the estate picture is not in the message');
+ assert.ok(texts(blocks).join('\n').includes('5 Stable Street'));
+ assert.equal(f.traces[0].state,'card_pinned_branch');assert.equal(f.traces[0].page,'unsupported_or_empty');assert.equal(f.traces[0].pageKind,'page');
+ // The same reply and page with rich sends off: the classic photo send carries the same verified photo.
+ const classic=fixture(t,{synthesis:reply,sources:[DISHOOM_KX],pages:{[DISHOOM_KX]:empty},env:{TELEGRAM_RICH_REPLIES:'off'}});
+ await handleUpdate(update(131,LIVE_DISHOOM_ASK));
+ assert.deepEqual(classic.sends().map(item=>item.method),['sendPhoto']);assert.equal(classic.sends()[0].body.photo,DISHOOM_PHOTO);
+ assert.ok(!JSON.stringify(classic.sends()[0].body).includes('kingscross.co.uk'));
+ // Fail closed: the page declares another place, the read is sent to the home page, or only the home page was found.
+ for(const [id,sources,pages] of [
+  [132,[DISHOOM_KX],{[DISHOOM_KX]:dishoomBranch(DISHOOM_KX,'Covent Garden','12 Upper St Martin’s Lane','WC2H 9FB',DISHOOM_PHOTO)}],
+  [133,[DISHOOM_KX],{[DISHOOM_KX]:{redirect:DISHOOM_HOME},[DISHOOM_HOME]:empty}],
+  [134,[DISHOOM_HOME],{[DISHOOM_HOME]:empty}],
+ ] as const){
+  const closed=fixture(t,{synthesis:reply,sources:[...sources],pages:pages as never});
+  await handleUpdate(update(id,LIVE_DISHOOM_ASK));
+  assert.equal(closed.sends().length,1);
+  assert.ok(!JSON.stringify(closed.sends()[0].body).includes(DISHOOM_PHOTO),`case ${id}: no pinned photo`);
+ }
+});
+
+test('v286 Franco shape: picture markup left without its address is not shown when that venue’s photo is sent, and other venues’ text is untouched',async t=>{
+ const reply={summary:'Franco Manca Canary Wharf is worth it for a quick, cheap sourdough pizza',sections:[{title:'Franco Manca Canary Wharf',items:['![Franco Manca Canary Wharf]','Address: Unit 35, Crossrail Place, London E14 5AR']}],sources:[],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[FM_CW,FM_HOME],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(140,LIVE_FM_ASK.replace(' Include source links','')));
+ const blocks=assertRichRequest(f.sends()[0].body),body=JSON.stringify(f.sends()[0].body);
+ assert.deepEqual(targets(blocks).photos,[['Franco Manca Canary Wharf, archived official photo',FM_PHOTO]]);
+ assert.ok(!body.includes('![')&&!body.includes('[Franco Manca Canary Wharf]'),'no leftover picture markup');
+ assert.ok(texts(blocks).join('\n').includes('Unit 35, Crossrail Place, London E14 5AR'));
+ assert.ok(!/book|reserv/i.test(body)&&!body.includes('Sources'),'no booking or source is added');
+ // In a shortlist only the pictured venue's own leftover goes; another venue's alt text and caveat stay as written.
+ const card={name:'Brasserie Zédel',website:ZEDEL,photo:ZEDEL_OG,listed:true as const};
+ const list=renderTelegramRich({...normalizeAssistantReply({summary:'Two picks',sections:[{title:'Picks',items:['Brasserie Zédel: classic French ![Brasserie Zédel]','Padella: fresh pasta ![Padella pasta bar], no verified photo available']}],sources:[],followUp:null}),venueCards:[card]})!;
+ const said=JSON.stringify(list.blocks);
+ assert.ok(!said.includes('![Brasserie Zédel]')&&said.includes('![Padella pasta bar]')&&said.includes('no verified photo available'));
+});
+
+test('v286 shortlist shape: a text-only venue in the middle keeps its place, so the photos and link rows are numbered 1 and 3',async t=>{
+ const reply={summary:'Three good dinner picks',sections:[{title:'Shortlist',items:['Dishoom King’s Cross: Bombay comfort food','Brasserie Zédel: classic French, cheap prix fixe. Official site: https://www.brasseriezedel.com/ Photo from https://prod-pics.guide.michelin.com/zedel-room.jpg','The Delaunay: grand European café']}],sources:[],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[DISHOOM_KX,ZEDEL,DELAUNAY],pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE,[ZEDEL]:{status:503},[DELAUNAY]:DELAUNAY_PAGE}});
+ await handleUpdate(update(150,'Give me a shortlist of Dishoom King’s Cross, Brasserie Zédel and The Delaunay for dinner, with photos and official links'));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ const blocks=assertRichRequest(f.sends()[0].body),slideshow=blocks.find(block=>block.type==='slideshow')!;
+ assert.deepEqual((slideshow.blocks as Data[]).map(block=>[plain((block.caption as Data).text),(block.photo as Data).media]),[['1. Dishoom King’s Cross',DISHOOM_PHOTO],['3. The Delaunay',DELAUNAY_PHOTO]]);
+ assert.equal(plain((slideshow.caption as Data).text),'1. Dishoom King’s Cross · 3. The Delaunay');
+ const lists=blocks.filter(block=>block.type==='list'),links=lists[lists.length-1].items as Data[];
+ assert.deepEqual(links.map(item=>[item.value,item.type]),[[1,'1'],[3,'1']],'the link rows carry the same numbers');
+ const found=targets(blocks),said=texts(blocks).join('\n');
+ assert.ok(found.links.some(([,url])=>url===ZEDEL),'the text-only venue keeps the official link the owner asked for');
+ assert.ok(said.includes('Brasserie Zédel: classic French, cheap prix fixe')&&!/Photo from/i.test(said)&&!said.includes('zedel-room.jpg'),'no dangling photo fragment or claim for the venue with no photo');
+ // A venue whose place in the list cannot be found: no numerals anywhere, names only.
+ const cards=[{name:'Dishoom King’s Cross',website:DISHOOM_KX,photo:DISHOOM_PHOTO,listed:true as const},{name:'The Delaunay',website:DELAUNAY,photo:DELAUNAY_PHOTO,listed:true as const}];
+ const loose=renderTelegramRich({...normalizeAssistantReply({summary:'The Delaunay is the grandest',sections:[{title:'Shortlist',items:['Dishoom King’s Cross: Bombay comfort food','Brasserie Zédel: classic French']}],sources:[],followUp:null}),venueCards:cards})!;
+ const show=(loose.blocks as unknown as Data[]).find(block=>block.type==='slideshow')!;
+ assert.deepEqual((show.blocks as Data[]).map(block=>plain((block.caption as Data).text)),['Dishoom King’s Cross','The Delaunay']);
+ const last=(loose.blocks as unknown as Data[]).filter(block=>block.type==='list').pop()!;
+ assert.ok((last.items as Data[]).every(item=>item.value===undefined&&item.type===undefined));
+});

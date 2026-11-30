@@ -350,7 +350,7 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   const mapped = cards.length === 1 && !!cards[0].map;
   const own = (value: string) => { const id = key(value); if (!id) return false; if (exact.has(id)) return true; const url = new URL(value); if (mapped && /^(?:www\.|maps\.)?google\.[a-z.]{2,6}$/i.test(url.hostname) && /^\/maps(?:\/|$)/.test(url.pathname)) return true; if (everyVenueUrl && venueHosts.has(url.hostname.replace(/^www\./, ''))) return true; if (everyPicture && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname)) return true; return photoHosts.has(url.hostname.replace(/^www\./, '')) && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname); };
   const GONE = '\u0001';
-  const LABEL = /(?:[,;]?\s*(?:\b(?:and|with|plus)\s+)?(?:\b(?:the|its|their|a|an|official|venue|restaurant|main|here(?:'|’)s|here\s+is|see|visit|view)\s+)*\b(?:web\s?site|site|links?|photos?|images?|pictures?|pics?|home\s?page|page|menus?|(?:google\s+)?maps?)\s*(?:\b(?:is|at|here)\b\s*)?[:\-–]?\s*)?\u0001/giu;
+  const LABEL = /(?:[,;]?\s*(?:\b(?:and|with|plus)\s+)?(?:\b(?:the|its|their|a|an|official|venue|restaurant|main|here(?:'|’)s|here\s+is|see|visit|view)\s+)*\b(?:web\s?site|site|links?|(?:photos?|images?|pictures?|pics?)(?:\s+(?:from|via|source|credit|by|courtesy\s+of))?|home\s?page|page|menus?|(?:google\s+)?maps?)\s*(?:\b(?:is|at|here)\b\s*)?[:\-–]?\s*)?\u0001/giu;
   // A verified photo is sent natively: what the text says about some other picture (a label row, a credit, a
   // sentence about a generic or stand-in image) describes a picture the owner does not get, so it goes.
   const PICTURE = /\b(?:photos?|images?|pictures?|pics?)\b/i;
@@ -363,14 +363,17 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   // Only for a reply about the one pictured venue: in a shortlist a caveat may be about a venue that got no photo.
   let pictureTalk = everyPicture && cards.length === 1 && !cards[0].listed && !!cards[0].photo;
   const pictured = cards.filter(card => card.photo).map(card => card.name.toLocaleLowerCase());
+  const replacedPicture = (alt: string) => { const said = alt.trim().toLocaleLowerCase(); return pictureTalk || pictured.some(name => said.includes(name) || said.length >= 4 && name.includes(said)); };
   let listTalk = everyPicture && !pictureTalk && pictured.length > 0;
   const tidy = (raw: string): string => {
     // In a shortlist only a row that names a venue whose photo is sent loses its picture talk.
     const text = pictureTalk ? withoutPictureTalk(raw) : listTalk ? raw.split('\n').map(row => pictured.some(name => row.toLocaleLowerCase().includes(name)) ? withoutPictureTalk(row) : row).filter(Boolean).join('\n') : raw;
-    if (!/https?:\/\/|\]\(/i.test(text)) return text;
+    if (!/https?:\/\/|\]\(|!\[/i.test(text)) return text;
     let changed = false;
     let next = text
-      .replace(/!\[[^\]\n]{0,200}\]\(\s*<?([^\s)>]{1,2000})>?\s*\)/g, (whole, url: string) => everyPicture || own(url) ? (changed = true, GONE) : whole)
+      .replace(/!\[[^\]\n]{0,200}\]\(\s*<?([^\s)>]{1,2000})>?(?:\s+"[^"\n]{0,200}")?\s*\)/g, (whole, url: string) => everyPicture || own(url) ? (changed = true, GONE) : whole)
+      // Picture markup left without its address ("![Name]") shows as literal text. It goes when that venue's own photo is sent.
+      .replace(/!\[([^\]\n]{0,200})\](?:\[[^\]\n]{0,50}\])?(?!\()/g, (whole, alt: string) => everyPicture && replacedPicture(alt) ? (changed = true, GONE) : whole)
       .replace(/\[([^\]\n]{1,200})\]\(\s*<?([^\s)>]{1,2000})>?\s*\)/g, (whole, label: string, url: string) => own(url) ? (changed = true, /^https?:\/\//i.test(label.trim()) ? GONE : label) : whole)
       .replace(/<?https?:\/\/[^\s<>()\[\]]{1,2000}>?/gi, whole => { const url = whole.replace(/^<|>$/g, '').replace(/[.,;:!?]+$/, ''); return own(url) ? (changed = true, GONE + whole.replace(/^<|>$/g, '').slice(url.length)) : whole; });
     if (!changed) return text;

@@ -110,6 +110,16 @@ export function renderTelegramRich(input:unknown,options:{includeSources?:boolea
  const position=(card:VenueCard)=>{const name=card.name.toLocaleLowerCase(),listed=entries.indexOf(name);return listed>=0?listed:entries.length+1+visible.indexOf(name);};
  const shown=shortlist?cards.filter(named).sort((a,b)=>position(a)-position(b)):cards;
  if(shortlist&&!shown.length)return null;
+ // A venue's number is its place in the reply's own list (the section whose rows name the most venues, else the
+ // section titles), so a venue with no card in the middle leaves a gap: 1 and 3. With no list in the reply the
+ // venues are numbered in order. When a venue's place cannot be found, no numbers are shown at all.
+ const names=(value:string,card:VenueCard)=>value.toLocaleLowerCase().includes(card.name.toLocaleLowerCase());
+ const best=reply.sections.map(section=>({rows:section.items,hits:shown.filter(card=>section.items.some(item=>names(item,card))).length})).sort((a,b)=>b.hits-a.hits)[0];
+ const titles=reply.sections.map(section=>section.title);
+ const listRows=best&&best.hits>0?best.rows:shown.some(card=>titles.some(title=>names(title,card)))?titles:[];
+ const places=new Map(shown.map((card,index)=>[card,listRows.length?listRows.findIndex(entry=>names(entry,card))+1:index+1]));
+ const numberOf=(card:VenueCard)=>places.get(card)??0;
+ const numbered=[...places.values()].every(place=>place>0)&&new Set(places.values()).size===places.size;
  const text=(value:string)=>inline(value,lone?[]:shown,used,links);
 
  let summary=rows(reply.summary);
@@ -125,7 +135,7 @@ export function renderTelegramRich(input:unknown,options:{includeSources?:boolea
   const withPhoto=shown.filter(card=>card.photo);
   // Every photo carries its venue's number and name, the same number as in the venue list below. The slideshow
   // repeats the labels in slide order, for clients that show one caption for the whole slideshow.
-  const label=(card:VenueCard)=>`${shown.indexOf(card)+1}. ${card.name}`;
+  const label=(card:VenueCard)=>numbered?`${numberOf(card)}. ${card.name}`:card.name;
   if(withPhoto.length>=2)blocks.push({type:'slideshow',blocks:withPhoto.map(card=>photoBlock(card,label(card))),caption:{text:withPhoto.map(card=>card.archived?`${label(card)}, archived official photo`:label(card)).join(' · ')}});
   else if(withPhoto.length===1)blocks.push(photoBlock(withPhoto[0],label(withPhoto[0])));
  }
@@ -146,7 +156,7 @@ export function renderTelegramRich(input:unknown,options:{includeSources?:boolea
  else{
   // The venues in the order the reply names them, numbered, one row each led by the name so every link (and every
   // photo number above) stays with its venue. With links declined the rows are the names alone.
-  const items:RichListItem[]=shown.map((card,index)=>{const row=linkRow(card);return {value:index+1,type:'1' as const,blocks:[richParagraph(row.length?flat([richBold(card.name),': ',...row.flatMap((link,position)=>position?[' · ',richLink(link.text,link.url)]:[richLink(link.text,link.url)])]):richBold(card.name))]};});
+  const items:RichListItem[]=shown.map(card=>{const row=linkRow(card);return {...(numbered?{value:numberOf(card),type:'1' as const}:{}),blocks:[richParagraph(row.length?flat([richBold(card.name),': ',...row.flatMap((link,position)=>position?[' · ',richLink(link.text,link.url)]:[richLink(link.text,link.url)])]):richBold(card.name))]};});
   blocks.push({type:'list',items});
  }
  if(links){

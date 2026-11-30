@@ -282,7 +282,9 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
      // The branch is the one asked about and answered: the reply names it whenever it names the brand at all, and
      // the owner named no other branch of the brand (every mention of the brand in the question is this branch).
      const about=(branch:string)=>(said.includes(item.brand)?said.includes(item.brand+branch):asked.includes(item.brand+branch))&&times(asked,item.brand)===times(asked,item.brand+branch);
-     const record=pinnedBranch(item.host,branch=>about(branch)&&(item.branch.length===0||item.branch.some(segment=>segment===branch||segment===item.brand+branch)));
+     // Only for that branch's own page from the search results: never the brand's home page or another branch's page.
+     const exact=(url:string)=>{try{const one=new URL(url),other=new URL(readable);return one.hostname.replace(/^www\./,'')===other.hostname.replace(/^www\./,'')&&one.pathname.replace(/\/+$/,'')===other.pathname.replace(/\/+$/,'');}catch{return false;}};
+     const pinned=pinnedBranch(item.host,branch=>about(branch)&&item.branch.some(segment=>segment===branch||segment===item.brand+branch)),record=pinned&&exact(pinned.website)?pinned:null;
      const map=record?`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.brand===squash(item.name)?`${item.name} ${record.label}`:item.name}, ${record.address}`).replace(/%20/g,'+')}`:'';
      if(record&&safeVenueUrl(map)&&!gone.has(record.website)){
       const full=withBranch(item.name,record.label);

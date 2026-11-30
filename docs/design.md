@@ -344,13 +344,14 @@ Lifecycle of one owner turn: route and answer as before, build venue cards from 
 | Dishoom King's Cross | Branch page JSON-LD (name, 5 Stable Street) and its Sanity image on the pinned `daku84np/production` path, no query | Photo and links |
 | Franco Manca Canary Wharf | Branch page completes 404; pinned first-party `Canary-Wharf-moodboard-3.jpg`, linked by the archived official branch page | Photo and brand home link only when that branch's photo is asked for; no branch link, no map, no claim about opening |
 | Brasserie Zédel, The Delaunay | Home page JSON-LD and same-page image | Photo and links |
-| Dishoom King's Cross, page refused (403), over the page cap or timed out | Pinned record of that exact branch in `venue-media.ts` (address, canonical page, menu page, own Sanity photo), used only when the owner or reply names the branch, dishoom.com is in the search results and no other branch page was chosen | Photo, Website, Map and Menu. A page that was read wins; a 404 or 410 is never replaced |
+| Dishoom King's Cross, branch page refused (403), over the page cap, timed out, or loaded with no declared place (client-rendered) | Pinned record of that exact branch in `venue-media.ts` (address, canonical page, menu page, own Sanity photo), used only when the page read is that branch's own page from the search results, the reply names the branch whenever it names the brand, and the question names no other branch | Photo, Website, Map and Menu. A page that declares any place wins; a 404, 410, redirect or non-HTML answer is never replaced, and the brand home page never triggers it |
 | Sibling branch, brand-only page, redirect, several addresses, foreign or query-bearing image | Rejected | Name link or plain text |
 
 Follow-up after the first live test (fixtures in the live shapes; live retest pending):
 
 - **Single or list:** rows labelled with a detail of one place ("Address", "Why go", the venue's own name) do not make a reply a shortlist. A second search host whose name is only the branch typed after a venue's name (an estate site for "King's Cross") is not a venue.
-- **Order:** slideshow photos and the numbered venue list follow the reply's own list entries; the summary only places a venue the list does not have.
+- **Order and numbers:** slideshow photos and the venue link list follow the reply's own list entries, and each carries its venue's position in that list, so a text-only venue in the middle leaves a gap (1 and 3). If a venue's position cannot be found, no numerals are shown.
+- **Leftover picture markup:** `![Name]` with no address is removed when that venue's own photo is sent, and a "Photo from" lead-in goes with the image URL it introduced. Other venues' text stays as written.
 - **Picture text:** when a verified photo is sent, literal image URLs, "Photo:" rows, credits and sentences about a generic or stand-in picture are removed, with their media sources. The answer and other requested sources stay.
 - **Captions:** every photo is captioned with its venue. The pinned Franco Manca photo is captioned "archived official photo".
 
