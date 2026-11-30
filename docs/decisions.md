@@ -200,6 +200,12 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 
 - Use a pinned Playwright E2B template in the signed executor to give each job a new VM without introducing a separate public browser gateway. Explicit owner requests can read one approved HTTPS origin. Model observations on shopping jobs still require the independent product reader.
 
+## 30 November · Record a study step outcome on the current recurrence
+
+A student can mark a single due study step completed or deferred. Save the latest explicit outcome in the encrypted goal and advance the normal cadence atomically. A generic check-in records attendance at the check-in. The 30-minute defer changes notification timing. Achievement ends the recurring goal. Loop’s neutral skip illustrates a non-punitive outcome, and Habitica’s scheduled tasks illustrate how recurrence and activity state can have separate fields. [Loop Habit Tracker](https://github.com/iSoron/uhabits/discussions/689) · [Habitica recurring task API](https://github.com/HabitRPG/habitica/blob/develop/website/server/controllers/api-v3/tasks.js)
+
+Recompute the current local occurrence separately from the delivery queue. The workspace mutation compares the active scope, goal revision and expected occurrence. The Telegram reply also requires the current signed private binding and exact sent receipt. A lost browser response reads the saved outcome without asking the student to repeat the change.
+
 ## 2026-11-30 · Owner Telegram commitment pilot
 
 The first tracked action is a single Gmail invitation → Calendar draft. Use the existing typed interpretation, read-only invitation preflight, action approval and scheduler boundaries. The committed Telegram turn is the conversation anchor. Keep tracking state separate from profile facts, and close it only on verified Calendar evidence for the linked action. Other tracked operations will require their own verifier. Existing transport callbacks and provider authorization remain the source of write authority. Treat an uncertain write as read-only reconciliation work, bound reminders to explicit consent and stop at the event or on cancellation. This entry records the contract before implementation.

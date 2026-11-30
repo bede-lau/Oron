@@ -13,6 +13,7 @@ const endpoint='/api/student-workspace/study-goals';
 
 test('signed workspace support is optional, scoped and does not change the goal before reviewed confirmation',async t=>{
  const f=await studentTelegramFixture();t.after(f.close);
+ let now=Date.parse('2026-11-25T17:55:00Z');t.mock.method(Date,'now',()=>now);
  const entry='/goal-support.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'goal-support-fixture',resolveId(id){if(id===entry)return '\0goal-support';},
@@ -20,7 +21,7 @@ test('signed workspace support is optional, scoped and does not change the goal 
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const js=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- const writes=[],errors=[];
+ const writes=[],errors=[];let loseNextOutcomeAck=false;
  async function open(actor){
   const ctx=await browser.newContext(),page=await ctx.newPage();page.setDefaultTimeout(6000);
   page.on('pageerror',e=>errors.push(e.message));
@@ -28,7 +29,9 @@ test('signed workspace support is optional, scoped and does not change the goal 
   await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:js}));
   await page.route('**/api/**',async r=>{const req=r.request(),path=new URL(req.url()).pathname,body=req.postData()?req.postDataJSON():undefined;
    if(req.method()!=='GET')writes.push({actor,path,body});
-   const res=await f.request(actor,path,req.method(),body);await r.fulfill({status:res.status,contentType:'application/json',body:await res.text()});
+   const res=await f.request(actor,path,req.method(),body);
+   if(loseNextOutcomeAck&&body?.operation==='deferStep'){loseNextOutcomeAck=false;await r.fulfill({status:503,contentType:'application/json',body:'temporarily unavailable'});return;}
+   await r.fulfill({status:res.status,contentType:'application/json',body:await res.text()});
   });
   await page.goto('https://student.example.test/');await page.getByRole('heading',{name:'Study goals',exact:true}).waitFor();return page;
  }
@@ -41,17 +44,52 @@ test('signed workspace support is optional, scoped and does not change the goal 
   await p.getByLabel('Check-in tone').selectOption(tone);await button(p,'Review study goal').click();await button(p,'Save study goal').click();await card(p,name).waitFor();
  }
  await create(a,'Study chemistry','gentle');await create(a,'Study history','direct');await create(b,'Study chemistry','direct');
- const before=await goals('student-a'),peer=await goals('student-b'),count=writes.length;
+ const before=await goals('student-a');let peer=await goals('student-b');const count=writes.length;
  await button(card(a,'Study chemistry'),'I missed this step').click();
  const support=card(a,'Study chemistry').getByRole('region',{name:'Check-in support'});
  await support.getByText(/A missed step happens/).waitFor();await support.getByText(/two.minute/i).waitFor();await support.getByText(/Read one chapter/).waitFor();
  assert.equal(writes.length,count);assert.deepEqual(await goals('student-a'),before);assert.deepEqual(await goals('student-b'),peer);
  assert.equal(await card(a,'Study history').getByRole('region',{name:'Check-in support'}).count(),0);assert.equal(await card(b,'Study chemistry').getByRole('region',{name:'Check-in support'}).count(),0);
+
+ now=Date.parse('2026-11-26T18:31:00Z');
+ await button(a,'Refresh study goals').click();
+ peer=await goals('student-b');
+ const staleTab=await open('student-a');
+ await button(card(a,'Study chemistry'),'Mark step done').click();
+ const completion=card(a,'Study chemistry').getByText(/Last study step update: Completed/);
+ await completion.waitFor();
+ assert.equal(await completion.locator('time').getAttribute('datetime'),new Date(now).toISOString());
+ await a.waitForFunction(id=>document.activeElement?.id===id,await completion.getAttribute('id'));
+ const completed=(await goals('student-a')).find(goal=>goal.title==='Study chemistry');
+ assert.equal(completed.lastStepOutcome.status,'completed');assert.equal(completed.lastStepOutcome.scheduledFor,Date.parse('2026-11-25T18:30:00Z'));
+ const historyId=(await goals('student-a')).find(goal=>goal.title==='Study history').id;
+ await button(card(staleTab,'Study chemistry'),'Defer this study step').click();
+ await staleTab.getByRole('alert').waitFor();
+ assert.equal((await goals('student-a')).find(goal=>goal.title==='Study chemistry').lastStepOutcome.status,'completed');
+ assert.equal((await goals('student-b'))[0].lastStepOutcome,undefined);
+ loseNextOutcomeAck=true;
+ await button(card(a,'Study history'),'Defer this study step').click();
+ await card(a,'Study history').getByText(/Last study step update: Deferred/).waitFor();
+ await a.getByRole('status').filter({hasText:'Your study step is deferred until the next regular check-in.'}).waitFor({state:'attached'});
+ assert.equal((await goals('student-a')).find(goal=>goal.title==='Study history').lastStepOutcome.status,'deferred');
+ const deferredRequests=writes.filter(item=>item.body?.operation==='deferStep'&&item.body?.id===historyId);
+ assert.equal(deferredRequests.length,1);assert.deepEqual(Object.keys(deferredRequests[0].body).sort(),['id','occurrence','operation','version']);
+ assert.ok(writes.some(item=>item.actor==='student-a'&&item.body?.operation==='completeStep'&&item.body?.occurrence===Date.parse('2026-11-25T18:30:00Z')));
+ assert.ok(writes.some(item=>item.actor==='student-a'&&item.body?.operation==='deferStep'&&item.body?.occurrence===Date.parse('2026-11-25T18:30:00Z')));
+ const reloaded=await open('student-a');
+ await card(reloaded,'Study chemistry').getByText(/Last study step update: Completed/).waitFor();
+ await card(reloaded,'Study history').getByText(/Last study step update: Deferred/).waitFor();
+ assert.deepEqual(await goals('student-b'),peer);
+
+ await button(card(a,'Study chemistry'),'I missed this step').click();
+ const refreshedSupport=card(a,'Study chemistry').getByRole('region',{name:'Check-in support'});
+ await refreshedSupport.getByText(/A missed step happens/).waitFor();
+ const beforeRevision=await goals('student-a');
  await button(card(a,'Study chemistry'),'Edit my next step').click();
  assert.equal(await a.getByLabel('First step').inputValue(),'Read one chapter');assert.equal(await a.getByLabel('Check-in days').inputValue(),'3');
  assert.equal(await a.getByLabel('Check-in time').inputValue(),'18:30');assert.equal(await a.getByLabel('Time zone',{exact:true}).inputValue(),'Europe/London');assert.equal(await a.getByLabel('Check-in tone').inputValue(),'gentle');
  await a.getByLabel('First step').fill('Read one page');await button(a,'Review changes').click();
- assert.deepEqual(await goals('student-a'),before);await button(a,'Save reviewed changes').click();
+ assert.deepEqual(await goals('student-a'),beforeRevision);await button(a,'Save reviewed changes').click();
  await card(a,'Study chemistry').getByText('Read one page',{exact:true}).waitFor();
  assert.equal(await card(a,'Study chemistry').getByRole('region',{name:'Check-in support'}).count(),0);
  await button(card(a,'Study history'),'Help me make this smaller').click();
@@ -60,5 +98,6 @@ test('signed workspace support is optional, scoped and does not change the goal 
  await button(a,'Refresh study goals').click();await card(a,'Study history').getByText('Read one paragraph',{exact:true}).waitFor();assert.equal(await direct.count(),0);
  await button(card(a,'Study history'),'Help me make this smaller').click();await direct.waitFor();await button(card(a,'Study history'),'Stop goal').click();
  await card(a,'Study history').getByText('Stopped',{exact:true}).waitFor();assert.equal(await button(card(a,'Study history'),'Help me make this smaller').count(),0);
+ await card(a,'Study history').getByText(/Last study step update: Deferred/).waitFor();
  assert.deepEqual(await goals('student-b'),peer);assert.deepEqual(errors,[]);
 });

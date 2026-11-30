@@ -14,10 +14,11 @@ export type ReminderTarget={id:string;version:string};
 type PrivateCommitment={person:string|null;deadline?:CommitmentTime;followUp?:CommitmentTime|null};
 type Proposal={workspaceOnly?:boolean;id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
 type DeadlineSource={name:string;fingerprint:string;sheet:string;row:number};
-type Saved=Fields&{workspaceOnly?:boolean;deadlineSource?:DeadlineSource;commitment?:PrivateCommitment;deferredFrom?:number;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'|'completed';completedAt?:number};
+export type StudentStepOutcome={status:'completed'|'deferred';scheduledFor:number;recordedAt:number};
+type Saved=Fields&{workspaceOnly?:boolean;deadlineSource?:DeadlineSource;commitment?:PrivateCommitment;deferredFrom?:number;lastStepOutcome?:StudentStepOutcome;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'|'completed';completedAt?:number};
 export type StudentCheckinReceipt={status:'sent'|'failed'|'uncertain'|'missed';at:number;scheduledFor:number;sourcePath:GoalRunSourcePath;messageId?:number};
 export type StudentNotification={enabled:boolean;bindingVersion?:string;dueAt:number|null;readyAt:number|null;attempts:number;quietDueAt?:number|null;checkedPolicyVersion?:string|null;latest?:StudentCheckinReceipt & {attemptId:string;bindingVersion:string;goalVersion:string;replyUpdateId?:number;replyOperation?:string;coachingMessageId?:number}};
-export type StudentStudyGoal=Saved&{hasGmailSource?:true;id:string;version:string;due:boolean;deferOccurrence?:number;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
+export type StudentStudyGoal=Saved&{hasGmailSource?:true;id:string;version:string;due:boolean;deferOccurrence?:number;stepOccurrence?:number;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
 export type GoalAchievementReview={id:string;version:string;title:string;expires:number;token:string};
 export type StudyGoalReview={fields:Fields;token:string;nextDueAt:number;telegram?:boolean};
 const aad=(grant:StudentGrant,purpose:string)=>grant.scope+':study-goal:'+purpose;
@@ -31,24 +32,34 @@ function mutationGuard(grant:StudentGrant){
 }
 
 const DEFER_MS=30*60_000;
-function deferrableOccurrence(goal:Saved,now:number){
+type RecurrenceWindow={following:number;regular:number};
+function recurrenceWindow(goal:Saved,now:number):RecurrenceWindow|undefined{
  if(goal.status!=='active'||goal.schedule.type==='once'||goal.nextDueAt===null||goal.nextDueAt>now)return;
  const following=nextOccurrence(goal.schedule,goal.timeZone,now);
- if(following===null||now+DEFER_MS>=following)return;
- // Work back from the next regular slot in local calendar days, including DST changes.
+ if(following===null)return;
+ // Work back in local calendar days so a weekly cadence and DST keep their wall-clock slot.
  const previousDate=addLocalDays(localDateTime(following,goal.timeZone).date,goal.schedule.type==='weekly'?-7:-1);
- const regular=zonedTimeToUtc(previousDate,goal.schedule.time,goal.timeZone);
- if(goal.deferredFrom!==undefined&&regular<=goal.deferredFrom)return;
- return Math.max(regular,goal.nextDueAt);
+ return {following,regular:zonedTimeToUtc(previousDate,goal.schedule.time,goal.timeZone)};
+}
+function stepOccurrence(goal:Saved,window:RecurrenceWindow|undefined){
+ if(!window||goal.nextDueAt===null)return;
+ const occurrence=Math.max(window.regular,goal.nextDueAt);
+ return occurrence;
+}
+function deferrableOccurrence(goal:Saved,now:number,window:RecurrenceWindow|undefined){
+ if(!window||goal.nextDueAt===null||goal.nextDueAt>now||now+DEFER_MS>=window.following)return;
+ if(goal.deferredFrom!==undefined&&window.regular<=goal.deferredFrom)return;
+ return Math.max(window.regular,goal.nextDueAt);
 }
 export async function studyGoalView(grant:StudentGrant,row:RecordItem,now:number):Promise<StudentStudyGoal>{
  const stored:Saved=JSON.parse(await unseal(String(row.payload),aad(grant,row.id)));
  const notification=row.telegram as StudentNotification|undefined;
  const latest=notification?.latest;
  const receipt=latest?{status:latest.status,at:latest.at,scheduledFor:latest.scheduledFor,sourcePath:latest.sourcePath,...(latest.messageId?{messageId:latest.messageId}:{})}:undefined;
- const {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,deferredFrom,commitment,completedAt,deadlineSource}=stored;
+ const {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,lastStepOutcome,deferredFrom,commitment,completedAt,deadlineSource}=stored;
+ const window=recurrenceWindow(stored,now);
  return {title,nextStep,timeZone,tone,schedule,status,nextDueAt,lastCheckedAt,...(deadlineSource?{deadlineSource}:{}),...(status==='completed'&&completedAt!==undefined?{completedAt}:{}),...(deferredFrom!==undefined?{deferredFrom}:{}),
-  ...(commitment?{commitment:{...commitment},...(typeof row.gmailOrigin==='string'?{hasGmailSource:true as const}:{})}:{}),id:row.id,version:String(row.version),deferOccurrence:deferrableOccurrence(stored,now),due:stored.nextDueAt!==null&&stored.nextDueAt<=now,
+  ...(lastStepOutcome?{lastStepOutcome}:{}),...(commitment?{commitment:{...commitment},...(typeof row.gmailOrigin==='string'?{hasGmailSource:true as const}:{})}:{}),id:row.id,version:String(row.version),deferOccurrence:deferrableOccurrence(stored,now,window),stepOccurrence:stepOccurrence(stored,window),due:stored.nextDueAt!==null&&stored.nextDueAt<=now,
   ...(stored.workspaceOnly?{workspaceOnly:true}:{}),...(notification?{telegram:{enabled:notification.enabled,nextAt:notification.readyAt,latest:receipt}}:{})};
 }
 export async function studentStudyGoals(grant:StudentGrant,now=Date.now()){
@@ -134,7 +145,7 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  const revisedDue=proposal.nextDueAt;
  if(recurringRevision&&revisedDue<=now)throw new HttpError(409,'The next check-in passed. Review your revised time again.');
  if(telegram&&recurringRevision){telegram.dueAt=revisedDue;telegram.readyAt=revisedDue;}
- const saved:Saved={...proposal.fields,...(proposal.workspaceOnly||revision?.workspaceOnly?{workspaceOnly:true}:{}),...(revision?.deadlineSource?{deadlineSource:revision.deadlineSource}:{}),...(proposal.commitment?{commitment:proposal.commitment}:{}),nextDueAt:proposal.commitment?.deadline&&proposal.commitment.followUp===null?null:revisedDue,lastCheckedAt:recurringRevision?revision?.lastCheckedAt??null:null,status:'active'};
+ const saved:Saved={...proposal.fields,...(proposal.workspaceOnly||revision?.workspaceOnly?{workspaceOnly:true}:{}),...(revision?.deadlineSource?{deadlineSource:revision.deadlineSource}:{}),...(proposal.commitment?{commitment:proposal.commitment}:{}),...(revision?.lastStepOutcome?{lastStepOutcome:revision.lastStepOutcome}:{}),nextDueAt:proposal.commitment?.deadline&&proposal.commitment.followUp===null?null:revisedDue,lastCheckedAt:recurringRevision?revision?.lastCheckedAt??null:null,status:'active'};
  const version=crypto.randomUUID(),payload=await seal(JSON.stringify(saved),aad(grant,id)),guard=mutationGuard(grant);
  const fence=guard.sql+(originGuard?.sql??'')+(channelGuard?.sql??'');
  const pins=[...guard.bindings,...(originGuard?.bindings??[]),...(channelGuard?.bindings??[])];
@@ -231,8 +242,8 @@ export async function settleGoalAchievement(g:StudentGrant,input:Data){
  const goal=await studyGoalView(g,row,Date.now());
  if(goal.status!=='active'||goal.schedule.type==='once'||goal.commitment)throw changedAchievement();
  const completedAt=Date.now();
- const {title,nextStep,timeZone,tone,schedule,lastCheckedAt}=goal;
- const saved:Saved={title,nextStep,timeZone,tone,schedule,lastCheckedAt,completedAt,nextDueAt:null,status:'completed'};
+ const {title,nextStep,timeZone,tone,schedule,lastCheckedAt,lastStepOutcome}=goal;
+ const saved:Saved={title,nextStep,timeZone,tone,schedule,lastCheckedAt,...(lastStepOutcome?{lastStepOutcome}:{}),completedAt,nextDueAt:null,status:'completed'};
  const payload=await seal(JSON.stringify(saved),aad(g,claim.id));
  if(Date.now()>=claim.expires)throw changedAchievement();
  const finalGuard=mutationGuard(g);
@@ -250,6 +261,9 @@ type ReplyFence={sql:string;bindings:(string|number|null)[];updateId:number;mark
 export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),replyFence?:ReplyFence){
  requireGoalAccess(grant);
  if(typeof input.id!=='string'||typeof input.version!=='string')throw new HttpError(400,'Choose a current study goal.');
+ if((input.operation==='completeStep'||input.operation==='deferStep')&&(
+  !Number.isSafeInteger(input.occurrence)||Object.keys(input).some(key=>!['operation','id','version','occurrence'].includes(key))
+ ))throw new HttpError(400,'Choose one current step outcome.');
  const row=await get(grant.scope,KIND,input.id);
  if(!row || row.version!==input.version)throw new HttpError(409,'Your goal changed. Refresh your workspace.');
  const goal=await studyGoalView(grant,row,now);
@@ -287,18 +301,24 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
   return studyGoalView(grant,(await get(grant.scope,KIND,row.id))!,now);
  }
  const {title,nextStep,schedule,timeZone,tone}=goal;
+ const retainedOutcome=goal.lastStepOutcome?{lastStepOutcome:goal.lastStepOutcome}:{};
  let next:Saved;
  if(input.operation==='dismiss'&&goal.commitment?.deadline&&goal.commitment.followUp===null)throw new HttpError(409,'This commitment has no reminder to dismiss.');
  if(input.operation==='dismiss'&&schedule.type!=='once')throw new HttpError(400,'Choose a one-time reminder to dismiss.');
- if(input.operation==='stop'||input.operation==='dismiss')next={title,nextStep,schedule,timeZone,tone,status:'stopped',lastCheckedAt:goal.lastCheckedAt,nextDueAt:null};
+ if(input.operation==='stop'||input.operation==='dismiss')next={title,nextStep,schedule,timeZone,tone,...retainedOutcome,status:'stopped',lastCheckedAt:goal.lastCheckedAt,nextDueAt:null};
  else if(input.operation==='defer'){
   if(goal.deferOccurrence===undefined||input.occurrence!==goal.deferOccurrence)throw new HttpError(409,'This check-in can no longer be deferred. Refresh your goal.');
-  next={title,nextStep,schedule,timeZone,tone,status:'active',lastCheckedAt:goal.lastCheckedAt,deferredFrom:goal.deferOccurrence,nextDueAt:now+DEFER_MS};
+  next={title,nextStep,schedule,timeZone,tone,...retainedOutcome,status:'active',lastCheckedAt:goal.lastCheckedAt,deferredFrom:goal.deferOccurrence,nextDueAt:now+DEFER_MS};
+ }
+ else if(input.operation==='completeStep'||input.operation==='deferStep'){
+  const occurrence=goal.stepOccurrence;
+  if(occurrence===undefined||input.occurrence!==occurrence)throw new HttpError(409,'This step is no longer current. Refresh your goal.');
+  next={title,nextStep,schedule,timeZone,tone,status:'active',lastCheckedAt:goal.lastCheckedAt,lastStepOutcome:{status:input.operation==='completeStep'?'completed':'deferred',scheduledFor:occurrence,recordedAt:now},nextDueAt:nextOccurrence(schedule,timeZone,now)};
  }
  else if(input.operation==='check'||input.operation==='skip'){
   if(input.operation==='skip'&&schedule.type==='once')throw new HttpError(400,'A one-time reminder can be dismissed or recorded.');
   if(!goal.due)throw new HttpError(409,'Your next check-in is still ahead.');
-  next={title,nextStep,schedule,timeZone,tone,status:schedule.type==='once'?'stopped':'active',lastCheckedAt:input.operation==='check'?now:goal.lastCheckedAt,nextDueAt:nextOccurrence(schedule,timeZone,now)};
+  next={title,nextStep,schedule,timeZone,tone,...retainedOutcome,status:schedule.type==='once'?'stopped':'active',lastCheckedAt:input.operation==='check'?now:goal.lastCheckedAt,nextDueAt:nextOccurrence(schedule,timeZone,now)};
  }else throw new HttpError(400,'Choose a study goal action.');
  if(goal.workspaceOnly)next.workspaceOnly=true;
  if(goal.commitment)next.commitment=goal.commitment;
