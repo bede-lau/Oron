@@ -32,7 +32,7 @@ const telegramBot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
 const telegramSecret='synthetic-calendar-telegram-webhook';
 const telegramWebhook=origin+'/api/telegram/webhook';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -49,6 +49,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   OWNER_GOOGLE_PROJECT_NUMBER:'991133'};
  if(study||telegram)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
  if(ledger)bindings.STUDENT_LEDGER_PARTICIPANTS=roster;
+ if(capture)bindings.STUDENT_CALENDAR_CAPTURE_PARTICIPANTS=roster;
  if(groups)bindings.GROUP_COORDINATION_PREVIEW='true';
  if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
   TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
@@ -230,9 +231,10 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(telegram)await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('settings:fixture-owner',
   JSON.stringify({telegramTransport:'webhook',telegramWebhookUrl:telegramWebhook,telegramChatId:'901',telegramUserId:'901'}),Date.now()).run();
  async function request(actor,path,body,expected=200){
+  const address=origin+path,form=body instanceof FormData?new Request(address,{method:'POST',body}):null;
   const res=await worker.dispatchFetch(origin+path,{method:body?'POST':'GET',redirect:'manual',
-   headers:{origin,'content-type':'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
-   ...(body?{body:JSON.stringify(body)}:{})});
+   headers:{origin,'content-type':form?form.headers.get('content-type'):'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
+   ...(body?{body:form?await form.arrayBuffer():JSON.stringify(body)}:{})});
   assert.match(res.headers.get('cache-control')||'',/no-store/);
   if(expected===303){
    assert.equal(res.status,expected);
@@ -766,6 +768,81 @@ test('compiled agreed group plan creates one private event and fences a withdraw
  assert.equal(Date.parse(saved.end.dateTime),end);
  assert.equal(f.events.size,1);
  assert.equal(f.calls.filter(call=>call==='create').length,1);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled selected workbook event enters a private Google review and fences a discarded source',{timeout:45_000},async t=>{
+ const f=await setup(t,{capture:true});
+ const capture=base+'/calendar-capture',event=lanes.event.path;
+ const bytes=await readFile(new URL('./fixtures/student-capture/event-rows.xlsx',import.meta.url));
+ const filename='private-signed-test-workbook.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+ const upload=async actor=>{
+  const form=new FormData();
+  form.set('file',new File([bytes],filename,{type:mime}));
+  form.set('consent','inspect-workbook');
+  return f.request(actor,capture,form);
+ };
+ const future=new Date(Date.now()+45*86_400_000).toISOString().slice(0,10);
+ const dayAfter=new Date(Date.parse(future+'T00:00Z')+86_400_000).toISOString().slice(0,10);
+ const readA=await f.connect(a,lanes.calendar),readB=await f.connect(b,lanes.calendar);
+ const first=await upload(a),second=await upload(b);
+ assert.equal(first.kind,'workbook');
+ const originalA=await f.request(a,capture,{operation:'selectRow',token:first.rows[2].token});
+ const originalB=await f.request(b,capture,{operation:'selectRow',token:second.rows[3].token});
+ const title='Reviewed signed workbook session';
+ const correctA={...originalA.fields,title,start:future+'T14:00:00+01:00',end:future+'T15:15:00+01:00',timeZone:'Europe/Paris'};
+ const correctedA=await f.request(a,capture,{operation:'correct',token:originalA.token,fields:correctA});
+ const allDayFields={...originalB.fields,title:'Signed private date workshop',start:future,end:dayAfter};
+ const correctedB=await f.request(b,capture,{operation:'correct',token:originalB.token,fields:allDayFields});
+ const input=(token,readVersion,version=null)=>({operation:'review-capture',token,readVersion,version});
+ await f.request(b,event,input(correctedA.token,readB),409);
+ await f.request(a,event,input(originalA.token,readA),409);
+ const reviewA=await f.request(a,event,input(correctedA.token,readA));
+ assert.equal(reviewA.source,'capture');
+ assert.equal(reviewA.fields.title,title);
+ const reviewB=await f.request(b,event,input(correctedB.token,readB));
+ assert.equal(reviewB.source,'capture');
+ assert.equal(reviewB.fields.title,allDayFields.title);
+ for(const review of [reviewA,reviewB])assert.doesNotMatch(JSON.stringify(review),/private-signed-test-workbook|fingerprint|token/);
+ async function authorize(actor,review){
+  const proof=await f.request(actor,event,{operation:'authorize',version:review.version});
+  await f.request(actor,f.callback(actor,lanes.event,proof.url),undefined,303);
+  const ready=await f.request(actor,event);
+  assert.equal(ready.phase,'ready');
+  return ready;
+ }
+ const readyA=await authorize(a,reviewA),readyB=await authorize(b,reviewB);
+ assert.equal(f.events.size,0);
+ f.blocked.add('readback');
+ const checking=await f.request(a,event,{operation:'create',version:readyA.version});
+ assert.equal(checking.phase,'checking');
+ await f.request(a,event,input(correctedA.token,readA,checking.version),409);
+ await f.request(a,capture,{operation:'discard',token:correctedA.token});
+ await f.request(b,capture,{operation:'discard',token:correctedB.token});
+ await f.request(b,event,{operation:'create',version:readyB.version},409);
+ f.blocked.delete('readback');
+ const confirmed=await f.request(a,event,{operation:'check',version:checking.version});
+ assert.equal(confirmed.phase,'verified');
+ const saved=f.events.get(confirmed.eventId);
+ assert.equal(saved.summary,title);
+ assert.equal(saved.location,correctA.location);
+ assert.equal(Date.parse(saved.start.dateTime),Date.parse(correctA.start));
+ assert.equal(Date.parse(saved.end.dateTime),Date.parse(correctA.end));
+ assert.equal(f.calls.filter(value=>value==='create').length,1);
+ assert.doesNotMatch(JSON.stringify(saved),/private-signed-test-workbook|fingerprint|sourceIndexes/);
+ const latest=await upload(b);
+ const selectedB=await f.request(b,capture,{operation:'selectRow',token:latest.rows[3].token});
+ const correctedDay=await f.request(b,capture,{operation:'correct',token:selectedB.token,fields:allDayFields});
+ const prior=await f.request(b,event);
+ const nextReview=await f.request(b,event,input(correctedDay.token,readB,prior.version??null));
+ assert.equal(nextReview.fields.allDay,true);
+ const nextReady=await authorize(b,nextReview);
+ const nextVerified=await f.request(b,event,{operation:'create',version:nextReady.version});
+ assert.equal(nextVerified.phase,'verified');
+ const savedDay=f.events.get(nextVerified.eventId);
+ assert.deepEqual([savedDay.start,savedDay.end],[{date:future},{date:dayAfter}]);
+ assert.equal(savedDay.summary,allDayFields.title);
+ assert.equal(f.calls.filter(value=>value==='create').length,2);
  assert.deepEqual(f.unexpected,[]);
 });
 

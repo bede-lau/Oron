@@ -2,6 +2,8 @@
 
 Updated 28 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
+**Review a captured event for Google Calendar.** The signed compiled fixture selected and corrected two workbook events. A timed event and an all-day event used the separate same-account Google write review and exact readback. The fixture blocked a discarded source before write, recovered a receipt after a source was discarded, and kept the original filename away from Google. Production student consent and provider readback remain open.
+
 **Get support after a missed study step.** A student can ask for a smaller step or say they missed their current step in the private workspace. The response uses the goal’s selected tone and stays in the current view. The signed browser fixture verified both tones, no write until a reviewed revision was confirmed, and clearing a stale support view. Real student feedback on tone and usefulness remains open.
 
 **Plan for upcoming subscription bills.** A student can review monthly and yearly forecasts from amounts and dates they enter. The student ledger shows those estimates by billed currency for the selected month. Signed and compiled tests include exact confirmation retries, stale reviews, two-student isolation, leap-day and month-end billing, and unchanged recorded spending. A stop applies to forecasts inside Oron. Live student acceptance remains open.

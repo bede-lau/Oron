@@ -160,3 +160,38 @@ test('source change after claim but before POST leaves a recoverable rejection',
  const rejected=await f.state();assert.equal(rejected.phase,'rejected');
  assert.equal((await f.review(rejected.version)).status,200);
 });
+
+test('capture review fences source changes and reads back a one-shot timed or all-day event',async t=>{
+ const f=await fixture(t);f.config.STUDENT_CALENDAR_CAPTURE_PARTICIPANTS=JSON.stringify([a]);
+ const {studentWorkspace}=await import('../lib/oron/student-workspace.ts'),{seal}=await import('../lib/oron/store.ts');
+ const access=await studentWorkspace(a);assert.equal(access.mode,'student');if(access.mode!=='student')throw Error('missing grant');
+ const g=access.grant,key='student-calendar-capture-review:'+g.scope,aad=JSON.stringify(['student-calendar-file',g.scope,g.generation]);
+ const make=async(allDay=false)=>{
+  const revision=crypto.randomUUID(),expires=Date.now()+600000;
+  const fields={title:'Captured event',location:'Library',start:year+'-06-15'+(allDay?'':'T15:00:00+01:00'),end:year+'-06-16'+(allDay?'':'T16:00:00+01:00'),timeZone:'Europe/London',allDay};
+  const token=await seal(JSON.stringify({revision,expires,readable:true,fields,question:null,eventId:crypto.randomUUID(),stamp:Date.now(),source:{name:'secret.pdf',fingerprint:'a'.repeat(64)}}),aad);
+  f.sqlite.prepare('INSERT INTO keys(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,revision,Date.now());
+  return {token,revision,fields};
+ };
+ let capture=await make();
+ const review=async(token:string,version:string|null=null)=>f.op(a,{operation:'review-capture',token,version,readVersion:f.read.version});
+ assert.equal((await f.op(b,{operation:'review-capture',token:capture.token,version:null,readVersion:f.read.version})).status,409);
+ assert.equal((await f.op(a,{operation:'review-capture',token:capture.token,version:null,readVersion:f.read.version,fields:{}})).status,400);
+ let p=await review(capture.token);assert.equal(p.status,200);assert.equal(p.data.source,'capture');assert.equal(f.inserts.length,0);
+ f.sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(crypto.randomUUID(),key);
+ assert.equal((await f.op(a,{operation:'authorize',version:p.data.version})).status,409);assert.equal(f.inserts.length,0);
+ capture=await make();p=await review(capture.token,p.data.version);assert.equal(p.status,200);
+ assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);let ready=await f.state();
+ f.atExactRead(async()=>{f.sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(crypto.randomUUID(),key);});
+ let result=await f.op(a,{operation:'create',version:ready.version});assert.equal(result.data.phase,'verified');assert.equal(f.inserts.length,1);
+ assert.equal(f.inserts[0].body.summary,'Captured event');assert.equal((f.inserts[0].body.start as {dateTime:string}).dateTime,year+'-06-15T14:00:00.000Z');
+ assert.doesNotMatch(JSON.stringify(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-google-event:*'").all()),/secret.pdf|Captured event/);
+ capture=await make(true);p=await review(capture.token,result.data.version);assert.equal(p.status,200);
+ assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);ready=await f.state();
+ result=await f.op(a,{operation:'create',version:ready.version});assert.equal(result.data.phase,'verified');
+ assert.deepEqual(f.inserts[1].body.start,{date:year+'-06-15'});assert.deepEqual(f.inserts[1].body.end,{date:year+'-06-16'});
+ assert.equal(f.inserts[1].body.attendees,undefined);assert.deepEqual(f.inserts[1].body.reminders,{useDefault:false});
+ const firstId=f.inserts[0].body.id;capture=await make();p=await review(capture.token,result.data.version);assert.equal(p.status,200);
+ assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);ready=await f.state();
+ result=await f.op(a,{operation:'create',version:ready.version});assert.equal(result.data.phase,'verified');assert.equal(f.inserts[2].body.id,firstId);
+});
