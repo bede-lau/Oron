@@ -239,3 +239,7 @@ Live test: the Dishoom King's Cross page answered the Worker with 403 and its ot
 ## 2026-11-30 · Use typed model selection for core conversation turns
 
 Ordinary greetings, explicit personal source reads, Calendar agenda reads and exact Calendar drafts use the same model tool call as other chat turns. Code may narrow the offered tools and the authorized source from the owner's explicit wording. The model may choose the admitted operation or ask for a detail. The executor validates all arguments and retains existing evidence, availability, review and write gates. The explicit model-off setting retains the local fixture and rollback path. Narrow provider-specific chat entry points migrate independently.
+
+## 2026-11-30 · Model selection for Telegram task handlers
+
+Offer typed Telegram task tools through the shared turn router when the authenticated owner names a supported task or replies to its pending prompt. Candidate checks use the current message and prompt metadata. They do not read provider data, claim the prompt, or choose the tool. After selection, the original handler validates the exact URL, conversation, revision, account binding and approval. An unavailable or invalid model decision ends the turn before the handler runs. Signed buttons and explicit Telegram commands retain their checked transport paths.

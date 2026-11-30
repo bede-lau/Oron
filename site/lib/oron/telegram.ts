@@ -12,6 +12,7 @@ import {actionStatusReply} from './action-replies';
 import type {ActionPayload,ActionRecord} from './action-types';
 import {calendarColorLabel} from './calendar-colors';
 import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate} from './telegram-natural-language';
+import type {TelegramTaskTool} from './turn-router';
 export class TelegramDeliveryError extends HttpError {uncertain:boolean;
  /** Telegram's own error code, set only for its explicit refusal. */
  refusal?:number;constructor(uncertain:boolean,refusal?:number){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;if(!uncertain&&refusal!==undefined)this.refusal=refusal;}}
@@ -499,14 +500,38 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  const beginDelivery=async(reply:string)=>!!(await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(reply,'sending',Date.now(),update.update_id,'processing',claimId).run()).meta.changes;
  try{
   const s=await settings(owner);const token=await resolveToken(owner,s);
+  const modelTasks=runtime().MODEL_FIRST_ROUTER!=='false';
+  const pairedText=!privateCallback&&typeof message?.text==='string'&&String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId;
+  const forwarded=!!(message?.forward_origin||message?.forward_from||message?.forward_from_chat||message?.forward_sender_name||message?.is_automatic_forward);
+  const taskStarted=monotonicNow();
+  const task=modelTasks&&pairedText?await (await import('./telegram-task-routing')).routeOwnerTelegramTask(owner,{
+   text:message.text,replyTo:Number(message.reply_to_message?.message_id),chatId:s.telegramChatId,userId:s.telegramUserId,timeZone:s.timeZone,forwarded,
+  }):null;
+  if(task)askMs=elapsedMs(taskStarted,monotonicNow());
+  const selectedTask=task&&'tool' in task?task.tool:null;
+  const allows=(tool:TelegramTaskTool)=>!modelTasks||selectedTask===tool;
+  const taskNotice=task&&'notice' in task?task.notice:modelTasks&&pairedText&&forwarded&&!selectedTask
+   ?'Tell me what to do with the forwarded message, or reply to the prompt that asked for it':null;
+  if(task||taskNotice){
+   const current=await settings(owner);
+   if(current.telegramChatId!==s.telegramChatId||current.telegramUserId!==s.telegramUserId){
+    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,'processing',claimId).run();
+    return;
+   }
+  }
   const advisoryApi=await import('./inbox-advisory');
-  if(await advisoryApi.handleWhatsAppAdvisoryTelegramUpdate(owner,update)){
+  if((privateCallback||!task&&!taskNotice)&&await advisoryApi.handleWhatsAppAdvisoryTelegramUpdate(owner,update)){
    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,'processing',claimId).run();
    return;
   }
-  let meetingFollowupHandled=false;
+  let specialTaskHandled=false;
+  if(taskNotice){
+   if(!await beginDelivery('Telegram task clarification'))return;deliveryStarted=true;
+   await sendActionText(token,String(message.chat.id),taskNotice);
+   replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;specialTaskHandled=true;
+  }
   const meetingApi=await import('./whatsapp-meeting-booking');
-  const ownerSourcePending=!privateCallback?await meetingApi.claimWhatsAppOwnerSourceFollowup(owner,update):null;
+  const ownerSourcePending=!privateCallback&&!specialTaskHandled&&allows('supply_whatsapp_source')?await meetingApi.claimWhatsAppOwnerSourceFollowup(owner,update):null;
   if(ownerSourcePending){
    if(!await beginDelivery(`Owner-supplied ${ownerSourcePending.purpose} source`))return;deliveryStarted=true;
    if(ownerSourcePending.purpose==='hiking'){
@@ -522,9 +547,9 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     }else await sendWhatsAppMeetingResult(owner,token,ownerSourcePending.chatId,ownerSourcePending.userId,booking);
    }
    await meetingApi.completeWhatsAppOwnerSourceFollowup(owner,ownerSourcePending);
-   replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;meetingFollowupHandled=true;
+   replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;specialTaskHandled=true;
   }
-  const pendingMeeting=!privateCallback?await meetingApi.claimWhatsAppMeetingFollowup(owner,update):null;
+  const pendingMeeting=!privateCallback&&!specialTaskHandled&&allows('continue_whatsapp_meeting')?await meetingApi.claimWhatsAppMeetingFollowup(owner,update):null;
   if(pendingMeeting){
    const {runWhatsAppMeetingBookingForOwner}=await import('./whatsapp-meeting-booking-provider');
    const ownerRequest=`${pendingMeeting.ownerRequest}\nOwner’s exact reply to the requested details: ${message.text}`;
@@ -535,7 +560,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     await meetingApi.saveWhatsAppMeetingFollowup(owner,{promptMessageId,chatId:pendingMeeting.chatId,userId:pendingMeeting.userId,ownerRequest,sourceQuery:pendingMeeting.sourceQuery,executionId:pendingMeeting.executionId,conversationId:pendingMeeting.conversationId,source:booking.source});
    }else await sendWhatsAppMeetingResult(owner,token,pendingMeeting.chatId,pendingMeeting.userId,booking);
    await meetingApi.completeWhatsAppMeetingFollowup(owner,pendingMeeting);
-   replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;meetingFollowupHandled=true;
+   replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;specialTaskHandled=true;
   }
   if(!privateCallback&&typeof message.text!=='string'){
    // Voice note: only from the linked chat, transcribed once per file, never an approval.
@@ -547,8 +572,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    if(usable.kind!=='prompt'){if(!await beginDelivery('voice note notice'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:usable.kind==='approval_refused'?'Voice notes can’t approve or confirm anything. Tap the button on the review message instead':usable.reason.replace(/\.$/,'')});await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();return;}
    message.text=usable.text;voiceDerived=true;
   }
-  if(meetingFollowupHandled){
-   // Exact replies to a stored meeting clarification are handled above.
+  if(specialTaskHandled){
+   // A typed task reply or clarification was already handled.
   }else if(callback){
    await processActionCallback(owner,token,callback,claimId,update.update_id,()=>{deliveryStarted=true;actionCallbackStarted=true;});
   }else if(privateCallback){
@@ -569,34 +594,35 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    const goalReplyId=Number(message.reply_to_message?.message_id);
    let diningFirst:Awaited<ReturnType<typeof diningRequestFor>>=null;
-   const goalReply=!voiceDerived&&Number.isSafeInteger(goalReplyId)&&(await import('./accountability')).classifyCheckinReply(message.text).kind!=='unknown'&&await keyGet(`goal-checkin:${owner}:${goalReplyId}`);
+   const goalReply=!voiceDerived&&allows('record_goal_checkin')&&Number.isSafeInteger(goalReplyId)&&(await import('./accountability')).classifyCheckinReply(message.text).kind!=='unknown'&&await keyGet(`goal-checkin:${owner}:${goalReplyId}`);
    if(goalReply){
     if(!await beginDelivery('goal check-in response'))return;deliveryStarted=true;
     const {answerGoalCheckin}=await import('./accountability');
     const answer=await answerGoalCheckin(owner,goalReplyId,String(message.chat.id),String(message.from.id),message.text.trim());
     await call(token,'sendMessage',{chat_id:message.chat.id,text:answer||'That check-in is no longer available'});
    }
-   else if(!voiceDerived&&Number.isSafeInteger(goalReplyId)&&await keyGet(`form-review:${owner}:${goalReplyId}`)){
+   else if(!voiceDerived&&allows('continue_form_review')&&Number.isSafeInteger(goalReplyId)&&await keyGet(`form-review:${owner}:${goalReplyId}`)){
     if(!await beginDelivery('form review reply'))return;deliveryStarted=true;
     const forms=await import('./telegram-forms');
     await forms.replyTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
    }
-   else if(!voiceDerived&&(await import('./telegram-forms')).isFormRequest(message.text)){
+   else if(!voiceDerived&&(allows('start_form_review')||/^\/form(?:@\w+)?(?:\s|$)/i.test(message.text.trim()))&&(await import('./telegram-forms')).isFormRequest(message.text)){
     if(!await beginDelivery('form draft'))return;deliveryStarted=true;
     const forms=await import('./telegram-forms');
     await forms.startTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id),forms.formRequestUrl(message.text.trim()));
    }
-   else if(!voiceDerived&&Number.isSafeInteger(goalReplyId)&&await keyGet(`dining:${owner}:${goalReplyId}`)){
+   else if(!voiceDerived&&allows('continue_dining_lookup')&&Number.isSafeInteger(goalReplyId)&&await keyGet(`dining:${owner}:${goalReplyId}`)){
     if(!await beginDelivery('dining reply'))return;deliveryStarted=true;
     await (await import('./telegram-dining')).replyTelegramDining(await telegramDiningDeps(token,owner),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
    }
-   else if(!voiceDerived&&(diningFirst=await diningRequestFor(message.text))){
+   else if(!voiceDerived&&(selectedTask==='start_dining_lookup'||!modelTasks&&(diningFirst=await diningRequestFor(message.text)))){
     if(!await beginDelivery('dining request'))return;deliveryStarted=true;
-    await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,owner,diningFirst),owner,String(message.chat.id),String(message.from.id),message.text);
+    const started=await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,owner,diningFirst??undefined),owner,String(message.chat.id),String(message.from.id),message.text);
+    if(!started)await sendActionText(token,String(message.chat.id),'Which restaurant should I check for a table?');
    }
    else if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
    else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}
-   else if(!voiceDerived&&isWhatsAppMeetingBookingCandidate(message.text)){
+   else if(!voiceDerived&&allows('prepare_whatsapp_meeting')&&isWhatsAppMeetingBookingCandidate(message.text)){
     const conversation=await conversationStore(db()).defaultConversation(owner);
     const {runWhatsAppMeetingBookingForOwner}=await import('./whatsapp-meeting-booking-provider');
     const booking=await runWhatsAppMeetingBookingForOwner({ownerId:owner,conversationId:conversation.id,ownerRequest:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-meeting`});
@@ -610,7 +636,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     }else await sendWhatsAppMeetingResult(owner,token,String(message.chat.id),String(message.from.id),booking);
     replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;
    }
-   else{const lookup=!voiceDerived&&isWhatsAppAdvisoryLookupCandidate(message.text)?await advisoryApi.requestWhatsAppAdvisoryLookup(owner,message.text,update.update_id):{handled:false as const};
+   else{const lookup=!voiceDerived&&allows('look_up_whatsapp_invitation')&&isWhatsAppAdvisoryLookupCandidate(message.text)?await advisoryApi.requestWhatsAppAdvisoryLookup(owner,message.text,update.update_id):{handled:false as const};
     if(lookup.handled){if(!await beginDelivery('WhatsApp invitation lookup'))return;deliveryStarted=true;
      if(lookup.sourceReplyNeeded){
       const promptMessageId=await sendActionText(token,String(message.chat.id),lookup.message||'Reply directly with the exact invitation text. It will be treated as owner-supplied and unverified.');
@@ -619,6 +645,10 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       await meetingApi.saveWhatsAppOwnerSourceFollowup(owner,{promptMessageId,chatId:String(message.chat.id),userId:String(message.from.id),purpose:'hiking',ownerRequest:message.text,sourceQuery:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-hiking`,conversationId:conversation.id,senderName});
      }else await sendPlainText(owner,lookup.message||'I couldn’t find a recent WhatsApp invitation advisory to match that request.');
      replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;}
+    else if(selectedTask){
+     if(!await beginDelivery('Telegram task no longer available'))return;deliveryStarted=true;
+     await sendActionText(token,String(message.chat.id),'I couldn’t use that reply. Try again from the latest prompt');
+    }
     else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',voiceDerived,ownerTelegramText:!voiceDerived&&!message.text.startsWith('/'),deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.
