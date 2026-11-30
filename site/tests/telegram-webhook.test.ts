@@ -9,6 +9,7 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'cloudflare:workers') return { url: 'data:text/javascript,export const env=globalThis.__oronWebhookTestEnv; export const waitUntil=(promise)=>{ void promise; }', shortCircuit: true };
     if (specifier === './agent' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,export const ask=(...args)=>globalThis.__oronWebhookAsk(...args)', shortCircuit: true };
+    if (specifier === './browser-api' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const browserApi=()=>globalThis.__oronTelegramFormApi'), shortCircuit: true };
     if (specifier === './actions' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,export const ownerActions=()=>globalThis.__oronWebhookActions', shortCircuit: true };
     if (specifier === './inbox-advisory' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const handleWhatsAppAdvisoryTelegramUpdate=(...args)=>globalThis.__oronTelegramAdvisoryUpdate(...args); export const requestWhatsAppAdvisoryLookup=(...args)=>globalThis.__oronTelegramAdvisoryLookup(...args); export const saveOwnerSuppliedWhatsAppMessage=(...args)=>globalThis.__oronTelegramOwnerSourceSaveMessage(...args); export const createOwnerSuppliedHikingAdvisory=(...args)=>globalThis.__oronTelegramOwnerHiking(...args);'), shortCircuit: true };
     if (specifier === './whatsapp-meeting-booking' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const claimWhatsAppMeetingFollowup=(...args)=>globalThis.__oronTelegramMeetingClaim(...args); export const saveWhatsAppMeetingFollowup=(...args)=>globalThis.__oronTelegramMeetingSave(...args); export const completeWhatsAppMeetingFollowup=(...args)=>globalThis.__oronTelegramMeetingComplete(...args); export const claimWhatsAppOwnerSourceFollowup=(...args)=>globalThis.__oronTelegramOwnerSourceClaim(...args); export const saveWhatsAppOwnerSourceFollowup=(...args)=>globalThis.__oronTelegramOwnerSourceSave(...args); export const completeWhatsAppOwnerSourceFollowup=(...args)=>globalThis.__oronTelegramOwnerSourceComplete(...args);'), shortCircuit: true };
@@ -72,7 +73,16 @@ let ownerSourceFollowups = new Map<number, Record<string, unknown>>();
 let completedOwnerSourceFollowups: unknown[][] = [];
 let ownerSuppliedMessageCalls: unknown[][] = [];
 let ownerHikingCalls: unknown[][] = [];
+let taskDecisions: Array<{ name: string; args?: Record<string, unknown>; before?:()=>Promise<void> }> = [];
+let taskRequests: Array<{tools:{name:string}[];input:string}> = [];
+let formCalls: unknown[][] = [];
+let diningModelCalls = 0;
+
 Object.assign(globalThis, {
+  __oronTelegramFormApi: {
+    formDraft: async (...args: unknown[]) => { formCalls.push(args); return { id:'review-fixture',revision:1,status:'awaiting_owner',text:'Review the synthetic form' }; },
+    formReply: async (...args: unknown[]) => { formCalls.push(args); return { id:'review-fixture',revision:2,status:'awaiting_owner',text:'The synthetic draft was updated' }; },
+  },
   __oronTelegramAdvisoryUpdate: async (...args: unknown[]) => { advisoryUpdateCalls.push(args); return advisoryUpdateResult; },
   __oronTelegramAdvisoryLookup: async (...args: unknown[]) => { advisoryLookupCalls.push(args); return advisoryLookupResult; },
   __oronTelegramOwnerHiking: async (...args: unknown[]) => { ownerHikingCalls.push(args); return { message:'Synthetic owner-supplied hiking advisory created.' }; },
@@ -112,9 +122,21 @@ console.info = ((...args: Parameters<typeof console.info>) => {
 };
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
+  const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+  if (url.hostname === 'api.openai.com') {
+    if ((body.text as {format?:{name?:string}})?.format?.name === 'dining_request') {
+      diningModelCalls++;
+      return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'availability_only',venue:'Noodle House',area:'',partySize:null,date:null,time:null,notes:''})}]}]});
+    }
+    assert.equal(body.tool_choice,'required');
+    taskRequests.push(body as (typeof taskRequests)[number]);
+    const decision=taskDecisions.shift();
+    assert.ok(decision,'the router request must have a fixture decision');
+    await decision.before?.();
+    return Response.json({output:[{type:'function_call',name:decision.name,arguments:JSON.stringify(decision.args??{})}]});
+  }
   if (url.hostname !== 'api.telegram.org') throw new Error(`Unexpected fetch to ${url.origin}`);
   const method = url.pathname.split('/').at(-1);
-  const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
   if (revokedToken&&url.pathname.includes(`/bot${revokedToken}/`)&&method === 'getWebhookInfo') return Response.json({ ok: false, error_code: 401 }, { status: 401 });
   if (method === 'setWebhook') { webhookUrl = String(body.url); return Response.json({ ok: true, result: true }); }
   if (method === 'getWebhookInfo') return Response.json({ ok: true, result: { url: webhookUrl, pending_update_count: 0 } });
@@ -153,6 +175,12 @@ async function fixture() {
   runtimeEnv.TELEGRAM_WEBHOOK_SECRET = secret;
   runtimeEnv.TELEGRAM_WEBHOOK_URL = relay;
   runtimeEnv.TOKEN_ENCRYPTION_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+  runtimeEnv.MODEL_FIRST_ROUTER = 'false';
+  delete runtimeEnv.OPENAI_API_KEY;
+  taskRequests=[];
+  taskDecisions=[];
+  formCalls=[];
+  diningModelCalls=0;
   webhookUrl = '';
   sends = 0;
   webhookDeletes = 0;
@@ -190,6 +218,17 @@ async function fixture() {
     reconcile:async()=>null,
   });
   return database;
+}
+
+function enableTaskModel() {
+  runtimeEnv.MODEL_FIRST_ROUTER='true';
+  runtimeEnv.OPENAI_API_KEY='synthetic-router-key';
+}
+
+function seedTaskPrompt(database: FixtureDb, kind: 'whatsapp-meeting-followup'|'whatsapp-owner-source-followup', promptMessageId: number, chatId: string, userId: string) {
+  const now=Date.now();
+  database.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('prompt-'+kind+'-'+promptMessageId,owner,kind,
+    JSON.stringify({chatId,userId,promptMessageId,status:'pending',expiresAt:now+60_000,encryptedContext:'fixture-only-ciphertext'}),now,now);
 }
 
 async function meetingReview(database:FixtureDb,title:string,ownerSupplied=false){
@@ -467,6 +506,8 @@ test('routine Telegram chat stays on the general path and a non-owner cannot tri
 
 test('WhatsApp meeting missing-time prompt is bound to its exact Telegram reply and resumed idempotently', async () => {
   const database = await fixture();
+  enableTaskModel();
+  taskDecisions.push({name:'prepare_whatsapp_meeting'},{name:'continue_whatsapp_meeting'});
   await saveSettings(owner,{...await settings(owner),telegramChatId:'123',telegramUserId:'456'});
   const context = { waitUntil() {} };
   const source = { id:'retained-1',eventHash:'hash-1',accountGeneration:'generation-1' };
@@ -480,6 +521,7 @@ test('WhatsApp meeting missing-time prompt is bound to its exact Telegram reply 
     assert.equal((await webhookRequest(request(first),context)).status,200);
     assert.equal(meetingBookingCalls.length,1);
     const saved = [...meetingFollowups.values()][0];
+    seedTaskPrompt(database,'whatsapp-meeting-followup',Number(saved.promptMessageId),'123','456');
     assert.equal(saved.ownerRequest,original);
     assert.equal(saved.source && (saved.source as Record<string,unknown>).eventHash,'hash-1');
     const reply = { update_id:69,message:{text:'18 November 2026, 2pm to 3pm',chat:{id:123,type:'private'},from:{id:456,is_bot:false},reply_to_message:{message_id:Number(saved.promptMessageId)} } };
@@ -503,12 +545,15 @@ test('WhatsApp meeting missing-time prompt is bound to its exact Telegram reply 
     await webhookRequest(request(callback(6902,456)),context);
     await webhookRequest(request(callback(6903,456)),context);
     assert.equal(calendarWrites,1);
+    assert.equal(taskRequests.length,2,'exact approval button and replay never re-run the model');
     assert.equal(String(sentPayloads.at(-1)?.text),'Booked');
   } finally { database.close(); }
 });
 
 test('missing WhatsApp source accepts only the owner’s direct reply as explicitly unverified source text', async () => {
   const database = await fixture();
+  enableTaskModel();
+  taskDecisions.push({name:'prepare_whatsapp_meeting'},{name:'supply_whatsapp_source'});
   const context = { waitUntil() {} };
   const original = 'Find Matt’s meeting link from WhatsApp and schedule the meeting';
   meetingBookingResults = [
@@ -520,6 +565,7 @@ test('missing WhatsApp source accepts only the owner’s direct reply as explici
     assert.equal((await webhookRequest(request(first),context)).status,200);
     assert.equal(meetingBookingCalls.length,1);
     const promptId = sends;
+    seedTaskPrompt(database,'whatsapp-owner-source-followup',promptId,'chat-1','user-1');
     assert.equal(Number([...ownerSourceFollowups.values()][0].promptMessageId),promptId);
     assert.match(String(sentPayloads[0].text),/owner-supplied and unverified/i);
 
@@ -530,6 +576,7 @@ test('missing WhatsApp source accepts only the owner’s direct reply as explici
     const reply = { update_id:72,message:{text:'Matt: Oron TEST planning meeting. Mon 9 Nov 2026, 12:30–12:45. Join https://meet.google.com/test-synthetic',chat:{id:'chat-1',type:'private'},from:{id:'user-1',is_bot:false},reply_to_message:{message_id:promptId} } };
     assert.equal((await webhookRequest(request(reply),context)).status,200);
     assert.equal(ownerSuppliedMessageCalls.length,1);
+    assert.equal(taskRequests.length,2,'unlinked text did not reach the model');
     assert.equal(meetingBookingCalls.length,2);
     const [bookingRequest] = meetingBookingCalls[1] as [Record<string,unknown>];
     assert.equal(bookingRequest.sourceQuery,reply.message.text);
@@ -604,5 +651,104 @@ test('webhook registration rejects relay destinations outside the fixed public p
   try {
     runtimeEnv.TELEGRAM_WEBHOOK_URL = 'https://relay.example/api/telegram/webhook';
     await assert.rejects(() => registerWebhook(owner), /valid relay URL/);
+  } finally { database.close(); }
+});
+
+test('a typed form tool uses the exact requested URL and treats a bound reply as separate input', async () => {
+  const database=await fixture();enableTaskModel();
+  const context={waitUntil(){}};
+  const chat={id:'chat-1',type:'private'};
+  const from={id:'user-1'};
+  const url='https://example.org/registration';
+  try {
+    taskDecisions.push({name:'start_form_review',before:async()=>{assert.equal(formCalls.length,0);}});
+    const first={update_id:18700,message:{text:'Please fill this form '+url,chat,from}};
+    await webhookRequest(request(first),context);
+    assert.deepEqual(taskRequests[0].tools.map(tool=>tool.name),['start_form_review','clarify_request','reply_directly']);
+    assert.deepEqual(formCalls,[[owner,{url,conversationId:'tg:chat-1'}]]);
+    const prompt=sends;
+    assert.equal(prompt,1);
+    const reply={update_id:18701,message:{text:'Use Alex as the first name',chat,from,reply_to_message:{message_id:prompt}}};
+    taskDecisions.push({name:'continue_form_review',args:{approved:true}});
+    await webhookRequest(request(reply),context);
+    assert.equal(formCalls.length,1,'a model argument may not authorize or change the review');
+    taskDecisions.push({name:'continue_form_review'});
+    const validated={...reply,update_id:18702};
+    await webhookRequest(request(validated),context);
+    await webhookRequest(request(validated),context);
+    assert.deepEqual(formCalls[1],[owner,{reviewId:'review-fixture',revision:1,conversationId:'tg:chat-1',text:reply.message.text}]);
+    assert.equal(formCalls.length,2);
+    assert.equal(taskRequests.length,3);
+    assert.equal(askCalls,0);
+  } finally { database.close(); }
+});
+
+test('dining extraction begins only after the model selects the requested table check',async()=>{
+  const database=await fixture();enableTaskModel();
+  const context={waitUntil(){}};
+  const message={text:'Check table availability at Noodle House',chat:{id:'chat-1',type:'private'},from:{id:'user-1'}};
+  try {
+    taskDecisions.push({name:'clarify_request',args:{question:'What day are you thinking?'}});
+    await webhookRequest(request({update_id:18703,message}),context);
+    assert.equal(String(sentPayloads.at(-1)?.text),'What day are you thinking?');
+    assert.equal(diningModelCalls,0);
+    taskDecisions.push({name:'start_dining_lookup',before:async()=>assert.equal(diningModelCalls,0)});
+    await webhookRequest(request({update_id:18704,message}),context);
+    assert.equal(diningModelCalls,1);
+    assert.match(String(sentPayloads.at(-1)?.text),/how many|what day|what time/i);
+    assert.equal(askCalls,0);
+    assert.equal(calendarWrites,0);
+  } finally { database.close(); }
+});
+
+test('WhatsApp lookup needs a valid model tool and an unchanged private Telegram link',async()=>{
+  const database=await fixture();enableTaskModel();
+  const context={waitUntil(){}};
+  const message={text:'Find Jo’s WhatsApp invitation to go hiking',chat:{id:'chat-1',type:'private'},from:{id:'user-1'}};
+  try {
+    advisoryLookupResult={handled:true,message:'Found your retained message'};
+    taskDecisions.push({name:'prepare_external_action'});
+    await webhookRequest(request({update_id:18705,message}),context);
+    assert.equal(advisoryLookupCalls.length,0);
+    taskDecisions.push({name:'look_up_whatsapp_invitation',before:async()=>assert.equal(advisoryLookupCalls.length,0)});
+    await webhookRequest(request({update_id:18706,message}),context);
+    assert.equal(advisoryLookupCalls.length,1);
+    assert.equal(String(sentPayloads.at(-1)?.text),'Found your retained message');
+    const sentBefore=sends;
+    taskDecisions.push({name:'look_up_whatsapp_invitation',before:async()=>{
+      await saveSettings(owner,{...await settings(owner),telegramChatId:'new-chat',telegramUserId:'new-user'});
+    }});
+    await webhookRequest(request({update_id:18707,message}),context);
+    assert.equal(sends,sentBefore);
+    assert.equal(advisoryLookupCalls.length,1);
+    assert.equal(askCalls,0);
+  } finally { database.close(); }
+});
+
+test('unbound forwarded instructions do not start a task or reach the generic agent', async () => {
+  const database=await fixture();enableTaskModel();
+  try {
+    const message={text:'Please fill this form https://example.org/registration',chat:{id:'chat-1',type:'private'},from:{id:'user-1'},forward_origin:{type:'hidden_user'}};
+    await webhookRequest(request({update_id:18708,message}),{waitUntil(){}});
+    assert.equal(taskRequests.length,0);
+    assert.equal(formCalls.length,0);
+    assert.equal(askCalls,0);
+    assert.match(String(sentPayloads.at(-1)?.text),/forwarded message/);
+  } finally { database.close(); }
+});
+
+test('expired WhatsApp prompts and old-pair form IDs do not offer continuation tools', async () => {
+  const database=await fixture();enableTaskModel();
+  try {
+    const prompt=17;
+    seedTaskPrompt(database,'whatsapp-owner-source-followup',prompt,'chat-1','user-1');
+    database.sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',?) WHERE kind='whatsapp-owner-source-followup'").run(Date.now()-1);
+    await keySet(`form-review:${owner}:${prompt}`,JSON.stringify({reviewId:'old',revision:1,chatId:'old-chat',userId:'old-user'}));
+    const message={text:'Are you free tomorrow?',chat:{id:'chat-1',type:'private'},from:{id:'user-1'},reply_to_message:{message_id:prompt}};
+    await webhookRequest(request({update_id:18709,message}),{waitUntil(){}});
+    assert.equal(taskRequests.length,0);
+    assert.equal(askCalls,1);
+    assert.equal(formCalls.length,0);
+    assert.equal(ownerSuppliedMessageCalls.length,0);
   } finally { database.close(); }
 });

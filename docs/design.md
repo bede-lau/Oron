@@ -366,3 +366,14 @@ Status: implemented and verified with fixtures through the normal webhook (`site
 | Exact booking and accepted overlap | Choose the booking tool before preparation. Code checks the human's exact event fields, interval and availability to draft it for review. | Telegram runs current and legacy conflict records. A differing model title and links cannot change the reviewed event. |
 
 The model-off setting is the local fixture and rollback path. Processor failures in normal model-first mode return a retryable error before providers are called.
+
+## Telegram task selection
+
+| Case | Execution boundary | Regression evidence |
+| --- | --- | --- |
+| Start or refine a form review | The model selects the tool. The handler reads the owner’s exact URL or exact prompt and original reply. | The webhook captures one form draft, rejects model-supplied approval arguments, and applies one revision from the unchanged owner text. |
+| Check a table | Run dining extraction only after the model chooses the dining tool. | The clarification path performs no dining extraction. The selected tool starts one extraction. |
+| Look up WhatsApp, provide a source or prepare a meeting | Admit the named operation or current bound prompt. Forwarded text is evidence only when the owner replies to the source prompt. | The webhook rejects an out-of-scope tool, a relink and an expired or cross-pair prompt. The meeting test prepares a draft and uses a separate signed approval. |
+| Record a goal update | Offer the tool only for the bound check-in and require actual progress text in the existing handler. | Separate goal-store checks cover the check-in’s existing apply guards. |
+
+Explicit slash commands, signed buttons and historical WhatsApp advisory answers retain their checked transport endpoints. Failure to obtain a valid model decision for a registered task produces one short clarification and leaves the prompt and provider unchanged.
