@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Reply to a current student check-in
+
+A signed private Telegram reply to the latest eligible recurring receipt can receive ordinary coaching in the selected tone or urgent human-support guidance. The matching active goal, receipt, occurrence, bot and binding must still be current at dispatch. The urgent direct response can be sent during quiet hours. Ordinary coaching respects the quiet-hours policy checked before dispatch. Neither records a step or changes cadence. An explicit `step done` reply uses the existing outcome transition. [`student-study-delivery.ts`](../site/lib/oron/student-study-delivery.ts) · [Signed checks](../site/tests/student-study-delivery.test.ts)
+
 ## Record a paid subscription expense
 
 Due and past rows identify an exact occurrence for review. The student supplies the recorded date, amount and category in the billed currency, then approves those fields. A repeat uses the same private ledger identity for that student, subscription and occurrence date. The write checks the current student grant and exact subscription snapshot with the ledger revision. Readback uses the resulting ledger entry after an interrupted reply. Corrections keep occurrence identity. Intentional removal prevents older confirmations from restoring the expense. The scheduled forecast retains its own rows and totals.

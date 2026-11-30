@@ -1,6 +1,6 @@
 import {db,get,type Data} from './store';
 import {HttpError} from './auth';
-import {classifyCheckinReply,smallGoalStep} from './accountability';
+import {classifyCheckinReply,SAFETY_REPLY,smallGoalStep} from './accountability';
 import {JOB_LIMITS,nextOccurrence,type GoalRunSourcePath,type GoalRunCredentialEvidence} from './jobs';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
 import {studentDeliveryActors,studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin,type StudentDeliveryBinding} from './student-telegram';
@@ -9,7 +9,7 @@ import {agendaKind} from './student-daily-agenda';
 import {deliverDailyAgenda} from './student-daily-agenda-delivery';
 import {studentBillKind} from './spending-ledger';
 import {studentLedgerEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
-import {changeStudyGoal,studyGoalView,type StudentNotification} from './student-study-goals';
+import {changeStudyGoal,studyGoalView,type StudentNotification,type StudentStudyGoal} from './student-study-goals';
 
 const KIND='student-study-goal';
 export const STUDENT_DELIVERY_LIMITS={perTick:4,candidates:12,retryMs:10*60_000} as const;
@@ -180,15 +180,29 @@ function forwarded(message:Data){
  return Boolean(message.forward_origin||message.forward_date||message.forward_from||message.forward_from_chat||message.forward_sender_name||message.is_automatic_forward||message.via_bot||message.sender_business_bot||message.external_reply);
 }
 function supportiveIntent(text:string){
- if(text.length>240)return null;
  const intent=classifyCheckinReply(text);
- if(intent.kind==='partial'||intent.kind==='missed-session'||intent.kind==='small-step')return intent;
+ if(intent.kind==='safety')return intent;
+ if(text.length>240)return null;
+ if(intent.kind==='partial'||intent.kind==='missed-session'||intent.kind==='small-step'||intent.kind==='struggling'||intent.kind==='victory')return intent;
  if(intent.kind!=='unknown')return null;
  // A bounded progress sentence followed by one explicit request is still a report, never an edit.
  const pair=/^([^.!?\n]+)[.!]\s+([^.!?\n]+[?]?)$/u.exec(text.trim());
  if(!pair)return null;
  const report=classifyCheckinReply(pair[1]),request=classifyCheckinReply(pair[2]);
- return (report.kind==='partial'||report.kind==='missed-session')&&request.kind==='small-step'?report:null;
+ return (report.kind==='partial'||report.kind==='missed-session'||report.kind==='struggling')&&request.kind==='small-step'?report:null;
+}
+function coachingText(goal:StudentStudyGoal,intent:NonNullable<ReturnType<typeof supportiveIntent>>){
+ if(intent.kind==='safety')return SAFETY_REPLY;
+ const gentle=goal.tone==='gentle';
+ if(intent.kind==='victory'){
+  const praise=gentle?'Nice work. Take a moment to enjoy that.':'Well done.';
+  return praise+' If that was your planned step, reply “step done” to the original check-in to record it.';
+ }
+ const lead=intent.kind==='partial'?(gentle?'The part you did counts. ':'You made progress. '):
+  intent.kind==='missed-session'?(gentle?'Plans change. You can start again when you’re ready. ':'You can restart with one small action. '):
+  intent.kind==='struggling'?(gentle?'You can take this at your own pace. ':'Take a moment to reset. '):'';
+ const suggestion=smallGoalStep(goal,'area' in intent?intent.area:null);
+ return lead+(gentle?'If it helps, try one small step: ':'One next step: ')+suggestion+'.';
 }
 export async function studentGoalDeliveryReply(grant:StudentGrant,binding:StudentDeliveryBinding,updateId:number,message:Data):Promise<string|Coaching|null>{
  const op=typeof message.text==='string'?replyChoices.get(message.text.toLowerCase().trim().replace(/[.!]$/,'')):null;
@@ -227,22 +241,19 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  if(support&&view){
   if(!Number.isSafeInteger(message.message_id)||message.message_id<=parent.message_id||!latest.attemptId)return noCoaching;
   if(view.schedule.type==='once'||view.status!=='active'||!view.telegram?.enabled)return noCoaching;
-  const policy=await studentNotificationPolicy(grant,view.timeZone);
-  const where=" WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.telegram.enabled')=1 AND json_extract(data,'$.telegram.bindingVersion')=? AND json_extract(data,'$.telegram.latest.attemptId')=?"+receiptWhere+channel.sql+policy.guard.sql;
-  const args=[goal.id,grant.scope,KIND,goal.version,binding.version,latest.attemptId,...pins,...channel.bindings,...policy.guard.bindings];
+  // Urgent guidance directly answers the student's message, even during scheduled quiet hours.
+  const policy=support.kind==='safety'?null:await studentNotificationPolicy(grant,view.timeZone);
+  const where=" WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.telegram.enabled')=1 AND json_extract(data,'$.telegram.bindingVersion')=? AND json_extract(data,'$.telegram.latest.attemptId')=?"+receiptWhere+channel.sql+(policy?.guard.sql??'');
+  const args=[goal.id,grant.scope,KIND,goal.version,binding.version,latest.attemptId,...pins,...channel.bindings,...(policy?.guard.bindings??[])];
   // A receipt only remembers the inbound message ID. A redelivery or older message cannot reply a second time.
   const claimed=await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.latest.coachingMessageId',?)"+where+" AND COALESCE(json_extract(data,'$.telegram.latest.coachingMessageId'),0)<?")
    .bind(message.message_id,...args,message.message_id).run();
-  if(!claimed.meta.changes||studentQuietUntil(Date.now(),policy)!==null)return noCoaching;
-  const suggestion=smallGoalStep(view,support.kind==='partial'?null:support.area);
-  const lead=support.kind==='partial'?(view.tone==='gentle'?'The part you did counts. ':'You made progress. '):
-   support.kind==='missed-session'?(view.tone==='gentle'?'Plans change. You can start again when you’re ready. ':'You can restart with one small action. '):'';
-  const text=lead+(view.tone==='gentle'?'If it helps, try one small step: ':'One next step: ')+suggestion+'.';
-  return {text,beforeSend:async()=>{
+  if(!claimed.meta.changes||(policy&&studentQuietUntil(Date.now(),policy)!==null))return noCoaching;
+  return {text:coachingText(view,support),beforeSend:async()=>{
    const current=await db().prepare("SELECT 1 AS ok FROM records"+where+" AND json_extract(data,'$.telegram.latest.coachingMessageId')=?")
     .bind(...args,message.message_id).first();
    const sendAt=Date.now();
-   return Boolean(current) && sendAt<expiresAt && studentQuietUntil(sendAt,policy)===null;
+   return Boolean(current) && sendAt<expiresAt && (!policy||studentQuietUntil(sendAt,policy)===null);
   }};
  }
  if(!op)return oldReply;
