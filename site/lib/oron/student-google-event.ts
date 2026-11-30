@@ -6,10 +6,11 @@ import {studentReadBinding,withStudentReadToken} from './student-google-calendar
 import {authorizeCode,authorizeUrl,hash,randomSecret,studentGoogleWriteConfiguration} from './student-google-provider';
 import {localDateTime,validTimeZone} from './schedule-time';
 import {agreedGroupCalendarSource,assertGroupCalendarSource,groupCalendarGuard} from './group-coordination';
+import {captureEventForGoogle,assertCaptureEventSource,type CaptureEventSource} from './student-calendar-capture';
 
-type Fields={title:string;location:string;start:string;end:string;zone:string};
+type Fields={title:string;location:string;start:string;end:string;zone:string;allDay?:boolean};
 type GroupSource={id:string;revision:string;planId:string;digest:string};
-type EventData={source?:GroupSource;fields:Fields;id:string;marker:string;start:string;end:string;proof?:{state:string;nonce:string;verifier:string};access?:string;config?:string;verifiedAt?:number};
+type EventData={source?:GroupSource|CaptureEventSource;fields:Fields;id:string;marker:string;start:string;end:string;proof?:{state:string;nonce:string;verifier:string};access?:string;config?:string;verifiedAt?:number};
 type Phase='review'|'oauth'|'exchange'|'ready'|'checking'|'verified'|'rejected';
 type Record={phase:Phase;version:string;readVersion:string;generation:string|null;expires:number;sealed:string};
 type Snapshot={raw:string|null;entry:Record|null};
@@ -26,14 +27,17 @@ async function readData(g:StudentGrant,s:Snapshot){
  if(!s.entry||s.entry.generation!==g.generation||s.entry.expires<=Date.now())throw changed();
  return JSON.parse(await unseal(s.entry.sealed,eventKey(g))) as EventData;
 }
+async function sourceGuard(g:StudentGrant,source:GroupSource|CaptureEventSource){
+ if('kind' in source&&source.kind==='capture')return assertCaptureEventSource(g,source);
+ return groupCalendarGuard(await assertGroupCalendarSource(g.actor,source as GroupSource));
+}
 async function transition(g:StudentGrant,s:Snapshot,readVersion:string,phase:Phase,data:EventData,expires:number){
  const identity=await studentReadBinding(g,readVersion);await enabled(g);const guard=studentMutationGuard(g),key=eventKey(g);
- const sourceCurrent=data.source && phase!=='verified' && phase!=='rejected' && s.entry?.phase!=='checking' ? await assertGroupCalendarSource(g.actor,data.source) : null;
- const sourceGuard=sourceCurrent?groupCalendarGuard(sourceCurrent):{sql:'',bindings:[]};
+ const sourceCheck=data.source && phase!=='verified' && phase!=='rejected' && s.entry?.phase!=='checking' ? await sourceGuard(g,data.source) : {sql:'',bindings:[]};
  const now=Date.now(),entry:Record={phase,readVersion,expires,generation:g.generation,version:crypto.randomUUID(),sealed:await seal(JSON.stringify(data),key)};
  const raw=JSON.stringify(entry);
- const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND ?>?'+guard.sql+identity.sql+sourceGuard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
-  .bind(key,raw,now,key,s.raw,phase==='review'?expires:s.entry?.expires??0,Date.now(),...guard.bindings,...identity.bindings,...sourceGuard.bindings).run();
+ const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND ?>?'+guard.sql+identity.sql+sourceCheck.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+  .bind(key,raw,now,key,s.raw,phase==='review'?expires:s.entry?.expires??0,Date.now(),...guard.bindings,...identity.bindings,...sourceCheck.bindings).run();
  if(!result.meta.changes)throw changed();return {raw,entry};
 }
 async function assertCurrent(g:StudentGrant,s:Snapshot){
@@ -68,7 +72,7 @@ function reviewed(input:unknown):EventData{
 }
 const projectWitness=async()=>{const c=studentGoogleWriteConfiguration();return hash(JSON.stringify([c.client,c.secret,c.redirect]));};
 function view(s:Snapshot,d:EventData){
- return {phase:s.entry!.phase,version:s.entry!.version,fields:d.fields,expires:s.entry!.expires,...(d.source?{source:'group-plan' as const}:{}),...(s.entry!.phase==='verified'?{eventId:d.id,verifiedAt:d.verifiedAt}:{})};
+ return {phase:s.entry!.phase,version:s.entry!.version,fields:d.fields,expires:s.entry!.expires,...(d.source?{source:'kind' in d.source&&d.source.kind==='capture'?'capture' as const:'group-plan' as const}:{}),...(s.entry!.phase==='verified'?{eventId:d.id,verifiedAt:d.verifiedAt}:{})};
 }
 export async function eventStatus(g:StudentGrant){
  const s=await load(g);if(!s.entry)return {phase:'empty' as const};
@@ -94,9 +98,22 @@ export async function reviewGroupPlan(g:StudentGrant,readVersion:unknown,version
  const next=await transition(g,s,readVersion,'review',d,Date.now()+10*minute);
  return view(next,d);
 }
+export async function reviewCapture(g:StudentGrant,readVersion:unknown,version:unknown,token:unknown){
+ const s=await load(g);
+ if(typeof readVersion!=='string'||version!==(s.entry?.version??null)||s.entry?.phase==='checking')throw changed();
+ const identity=await studentReadBinding(g,readVersion),capture=await captureEventForGoogle(g,token),f=capture.fields;
+ const fields:Fields={title:f.title,location:f.location,start:f.start,end:f.end,zone:f.allDay?'UTC':f.timeZone,allDay:f.allDay};
+ const start=f.allDay?f.start:new Date(f.start).toISOString(),end=f.allDay?f.end:new Date(f.end).toISOString();
+ if((f.allDay?start<=new Date(Date.now()).toISOString().slice(0,10):Date.parse(start)<=Date.now())||end<=start)throw new HttpError(400,'Choose an upcoming event with an end after its start.');
+ const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['capture-event',g.scope,identity.sub,capture.source.digest,fields]))));
+ const stable=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+ const d:EventData={source:capture.source,fields,start,end,id:stable,marker:stable};
+ const next=await transition(g,s,readVersion,'review',d,Math.min(Date.now()+10*minute,capture.source.expires));
+ return view(next,d);
+}
 export async function beginEventConsent(g:StudentGrant,version:unknown){
  const s=await load(g);if(!s.entry||s.entry.version!==version||!['review','oauth'].includes(s.entry.phase))throw changed();
- const d=await readData(g,s);if(d.source)await assertGroupCalendarSource(g.actor,d.source);
+ const d=await readData(g,s);if(d.source)await sourceGuard(g,d.source);
  const proof={nonce:randomSecret(),state:randomSecret(),verifier:randomSecret()},c=studentGoogleWriteConfiguration();
  const next={...d,proof,config:await projectWitness()};
  await transition(g,s,s.entry.readVersion,'oauth',next,s.entry.expires);
@@ -118,12 +135,12 @@ export async function eventCallback(g:StudentGrant,url:URL){
 }
 function eventPayload(d:EventData){
  return {id:d.id,eventType:'default',summary:d.fields.title,...(d.fields.location?{location:d.fields.location}:{}),
-  start:{dateTime:d.start,timeZone:d.fields.zone},end:{dateTime:d.end,timeZone:d.fields.zone},visibility:'private',reminders:{useDefault:false},extendedProperties:{private:{oronReview:d.marker}}};
+  start:d.fields.allDay?{date:d.start}:{dateTime:d.start,timeZone:d.fields.zone},end:d.fields.allDay?{date:d.end}:{dateTime:d.end,timeZone:d.fields.zone},visibility:'private',reminders:{useDefault:false},extendedProperties:{private:{oronReview:d.marker}}};
 }
 const projection=z.object({
  id:z.string(),eventType:z.literal('default'),status:z.literal('confirmed'),summary:z.string(),location:z.string().optional(),
- start:z.object({dateTime:z.string().datetime({offset:true}),timeZone:z.string().optional()}),
- end:z.object({dateTime:z.string().datetime({offset:true}),timeZone:z.string().optional()}),
+ start:z.union([z.object({dateTime:z.string().datetime({offset:true}),timeZone:z.string().optional()}),z.object({date:z.string().regex(/^\d{4}-\d\d-\d\d$/)})]),
+ end:z.union([z.object({dateTime:z.string().datetime({offset:true}),timeZone:z.string().optional()}),z.object({date:z.string().regex(/^\d{4}-\d\d-\d\d$/)})]),
  visibility:z.literal('private'),reminders:z.object({useDefault:z.literal(false),overrides:z.array(z.unknown()).max(0).optional()}),
  extendedProperties:z.object({private:z.object({oronReview:z.string()})}),
  attendees:z.array(z.unknown()).max(0).optional(),recurrence:z.array(z.unknown()).max(0).optional(),
@@ -132,9 +149,10 @@ const projection=z.object({
 function verifies(d:EventData,raw:unknown){
  const parsed=projection.safeParse(raw);if(!parsed.success)return false;
  const e=parsed.data;
- return e.id===d.id&&e.extendedProperties.private.oronReview===d.marker&&e.summary===d.fields.title&&(e.location??'')===d.fields.location&&
-  Date.parse(e.start.dateTime)===Date.parse(d.start)&&Date.parse(e.end.dateTime)===Date.parse(d.end)&&
+ const times=d.fields.allDay?'date' in e.start&&'date' in e.end&&e.start.date===d.start&&e.end.date===d.end:
+  'dateTime' in e.start&&'dateTime' in e.end&&Date.parse(e.start.dateTime)===Date.parse(d.start)&&Date.parse(e.end.dateTime)===Date.parse(d.end)&&
   (!e.start.timeZone||e.start.timeZone===d.fields.zone)&&(!e.end.timeZone||e.end.timeZone===d.fields.zone);
+ return e.id===d.id&&e.extendedProperties.private.oronReview===d.marker&&e.summary===d.fields.title&&(e.location??'')===d.fields.location&&times;
 }
 async function reconcile(g:StudentGrant,s:Snapshot,d:EventData,refused=false){
  const response=await withStudentReadToken(g,s.entry!.readVersion,async access=>{
@@ -162,13 +180,13 @@ export async function resolveEvent(g:StudentGrant,operation:unknown,version:unkn
  }
  const d=await readData(g,s);await assertCurrent(g,s);
  if(operation==='check'&&s.entry.phase==='checking')return reconcile(g,s,d);
- if(operation!=='create'||s.entry.phase!=='ready'||!d.access||Date.parse(d.start)<=Date.now()||d.config!==await projectWitness())throw changed();
+ if(operation!=='create'||s.entry.phase!=='ready'||!d.access||(d.fields.allDay?d.start<=new Date(Date.now()).toISOString().slice(0,10):Date.parse(d.start)<=Date.now())||d.config!==await projectWitness())throw changed();
  const token=d.access,clean={...d};delete clean.access;delete clean.config;
  // Commit the provider ID and burn write authority before the first network write.
  // A retry, replica, or process restart can only GET the same event.
  const sent=await transition(g,s,s.entry.readVersion,'checking',clean,Date.now()+7*day);
  await assertCurrent(g,sent);
- try{if(d.config!==await projectWitness())throw changed();if(clean.source)await assertGroupCalendarSource(g.actor,clean.source);}
+ try{if(d.config!==await projectWitness())throw changed();if(clean.source)await sourceGuard(g,clean.source);}
  catch(e){await transition(g,sent,s.entry.readVersion,'rejected',clean,Date.now()+7*day);throw e;}
  let refused=false;
  try{
