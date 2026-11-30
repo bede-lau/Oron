@@ -306,6 +306,8 @@ A quoted start-only request retains a typed event for an explicit title and end-
 
 For an explicit sequence of writes, the model can select the reviewed-workflow tool before single-action preparation. The validator requires every requested write in order and links each later write to its predecessor. An exact Calendar request supplies its own title, local interval and visibility through a request-backed step. Source-dependent Calendar requests keep the existing evidence extraction step.
 
+The workflow checks the connected account's required action permissions before asking the planner for a graph. The runner owns verification of each approved action. A planner request for a separate verifier gets bounded feedback to use the action's existing provider readback.
+
 A workflow-created draft stores its run ID. The action store enforces that the same run and step are active when it claims the exact approved write. The shared Telegram watch follows the saved action receipt and delegates readback to its provider adapter. A verified result advances the existing workflow under its own lease. Each subsequent write gets a fresh review in the original chat. The workflow and action stores remain authoritative for progress and receipts.
 
 The outcome watch also stores delivery progress for the next draft. The Telegram adapter exposes two operations: post the review text and attach the saved button to that exact message. The watch records the send before posting, applies Telegram's wait time on a definite rate-limit refusal, and stores a returned message ID and callback before the first attachment. It can then retry the same edit. An uncertain text send never posts a second copy automatically. The owner can reopen the pending draft through `/review`.
