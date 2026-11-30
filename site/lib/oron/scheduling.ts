@@ -1,6 +1,6 @@
 import { ask } from './agent';
 import { db, keyGet, keySet, runtime, settings, saveSettings } from './store';
-import { ensureDeliveryReady, sendReply, TelegramDeliveryError } from './telegram';
+import { ensureDeliveryReady, sendReply, sendPlainText, TelegramDeliveryError } from './telegram';
 import { renderTelegramReply } from './format';
 import { briefOwnerContext } from './brief-overview';
 import { conversationStore } from './conversations';
@@ -199,6 +199,10 @@ export async function tickScheduled(owner: string, now = Date.now()) {
     }
   }
 
+  await (await import('./calendar-commitment')).checkCalendarCommitments(
+    owner, now, timeZone, hours,
+    (text, binding) => sendPlainText(owner, text, binding),
+  );
   if (!quietNow) {
     report.followups = await deliverDueFollowups(owner, now, timeZone, hours);
     report.watches = await checkDueWatches(owner, now, timeZone, hours);

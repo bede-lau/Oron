@@ -2,6 +2,14 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Support after a missed study step
+
+Choose a support action → see a tone-appropriate response → close it or choose an explicit goal revision. Opening support makes no server request. A different goal version ends the current support view. Editing the next step uses the same review and save as a scheduled goal change.
+
+## Student subscription forecast lifecycle
+
+Add, edit or stop → review exact schedule → confirm → update one private schedule. Changing the ledger period selects a month for the upcoming forecast. A bill that falls past the end of a shorter month moves to that month's last day. The following occurrence starts from the original billing day again. Stop removes future projections while keeping the stopped schedule in Oron.
+
 ## Telegram watch alert and reply
 
 Successful alert → a directly typed native reply → verify the current receipt → one watch state transition. A pause clears queued alert delivery. Snooze and resume reuse the existing fresh-baseline rules. Stop keeps the watch record and ends its schedule. Forwarded replies and messages from another chat, bot, or student cannot select a watch.
@@ -191,6 +199,19 @@ queued -> leasing -> running -> finishing -> done | blocked | failed | cancelled
 5. **Teardown.** In `finally`: destroy the sandbox with an independent timeout, record `released` or `cleanup_failed`. A cleanup failure keeps the lease visible with its external ID and is retried by reconciliation.
 6. **Reconciliation.** On service start and on a timer, list provider sandboxes carrying Oron metadata and destroy any whose lease is unknown, terminal or past its TTL. The provider TTL removes a sandbox even if no Oron process survives.
 
+### Playwright and owner chat
+
+| Case | Required behavior |
+| --- | --- |
+| Feature switched off or ineligible chat | No executor admission. The owner must explicitly ask for the browser and name one supported shop. |
+| Same durable chat turn | Return the job already recorded for this turn. If the earlier dispatch lacks a confirmed response, report that uncertainty and avoid dispatching again. |
+| Link changes after a screenshot | Compare the visible link layout and current location again. Stale targets stop the action. |
+| Browser sees a product | Its title and price remain observations. Read the same product URL independently, resolve the exact option when available, and confirm title and explicit currency amount before showing evidence. |
+| Verification retry | Return the saved receipt for the same owner and job. Verification never starts a second browser job. |
+| Browser cleanup still pending | Report cleanup separately. The runtime must confirm removal, and the executor reconciles failed cleanup. |
+
+The browser runtime and executor stay separate from Vercel or Sites hosting. Enable the Playwright provider in a qualified environment only after testing the external isolation and expiry contract.
+
 ### Limits (defaults, all enforced in code)
 
 | Limit | Default |
@@ -252,3 +273,22 @@ Cancel marks the job, aborts the in-flight model request and driver call through
 A fixture run is fixture evidence. It is never counted as a real cloud VM run or a signed-in result; a missing provider, model or account credential is reported with its prerequisites.
 
 This table is updated in the same branch as the code. A row is **verified** only with the name of the test or run that observed it.
+
+### Playwright cloud runtime
+
+| Component | Contract and extension | Protected path | Evidence |
+|---|---|---|---|
+| E2B runtime | Fresh template VM, provider TTL, private WSS scoped to the VM, exact-ID removal | Job and lease orchestration | Signed live completion and cancellation canaries |
+| Playwright driver | Existing screenshot and inspected link contract | Read-only task policy and Responses loop | Chromium fixture checks and IANA live read |
+| Owner chat | One explicit HTTPS page read, status and cleanup receipt; Shopping uses its independent product verification | Owner authentication and signed request format | Local browser and production smoke checks |
+
+## Owner Telegram invitation commitment
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Telegram and turn router | The shared model router chooses whether an owner text is a Gmail invitation draft, a commitment control or another conversation tool. The Gmail tool is available only to linked, typed, durable Telegram turns. Actions use a literal invitation name and an explicitly requested local reminder time. Normal turn replay retains one result. | The webhook fixture exercises conversational booking wording, multiple offered model tools before Gmail, a greeting detour with the commitment still active, and natural-language status. |
+| Commitment and source preflight | Save a bounded pending commitment separate from personal facts; link the exact authorized Gmail reference and matched Calendar action. Stop if the source or slot cannot be established. | One matching invite and decoy, no pre-approval POST, exact local time, connection revocation. |
+| Approval and action | The original approval message, version and owner remain bound. Recheck invitation evidence and active tracking at the final execution claim. One stable event identity prevents a duplicate write. | Wrong owner, expired card, revoked evidence, replayed callback, lost provider response. |
+| Scheduled follow-up | Check the bound Calendar action for completion, read back an uncertain outcome, and stop reminders after a verified outcome or cancellation. Deliver at most one reminder in the first requested slot and every 24 hours while it remains relevant. Respect quiet hours and the original linked Telegram account. | Scheduled delivery code with simulated time, duplicate wake, cancelled readback and exact successful readback. |
+
+The current path supports one Gmail-backed Calendar create at a time. The owner can ask in ordinary language whether an invite was booked, request another lookup or stop following up in the same Telegram conversation. Negative or quoted wording cannot authorize a state change. An unverified Calendar result stays open for read-only reconciliation. The action and source references stay available in the private app. Daily reminders end when the event starts, and an unchecked request expires after 30 days. Deleting the original chat removes the tracking row and unexecuted draft.

@@ -4,6 +4,14 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Private workspace support for a study step
+
+The student study-goal component displays user-requested support for one active goal version. The view owns that state. Selecting a goal change enters the existing study-goal review, and the current server revision still governs any save.
+
+## Manual student subscription forecasts
+
+The student ledger routes a separate recurring schedule resource. An encrypted, student-scoped collection stores approved user-entered schedules and receipts for exact retries. The month projection is read-only. Compute occurrences directly from the original date and return integer totals by billed currency. The ledger keeps its own records and totals independently.
+
 ## Private Telegram watch controls
 
 The Telegram update router supplies a verified private binding and native reply metadata. The watch module resolves a single current successful receipt in that student's scope, checks the exact saved Telegram connection, and applies pause, resume, snooze or stop through the ordinary watch mutation. The write verifies the same receipt, student, connection and watch version. The scheduler still reads the same watch state.
@@ -98,6 +106,10 @@ Status: intended on `codex/oron-cloud-computer-executor`. This section is update
 
 Oron's own OpenAI API executor carries out bounded, real, multi-step work on a disposable cloud desktop: it leases one sandbox VM, lets a Responses model look at screenshots and request mouse and keyboard actions, returns honest observations, and destroys the VM. The first eligible work is read-only shopping discovery ending in hand-off links. Codex, the Browser Companion, a local browser and the model are not the executor.
 
+The optional Playwright provider implements the same driver and lease contract for Chromium. A dedicated runtime provides isolation, egress controls, and leases that can be enumerated independently of the executor process. The adapter checks the live origin and the link layout of the observed page, opens a specific inspected address without running the link's click handler, and verifies the resulting location. Provider selection stays at the composition root.
+
+The Site keeps the existing signed job API and uses an owner web-chat turn to issue a single start. The chat card uses the owner-authenticated status, cancellation and verification routes. Independent verification calls Shopping's product reader and stores an owner-scoped receipt in D1. The signed executor job remains the authority for the browser observation and lease state. The receipt is the authority for independently confirmed product and price.
+
 ### Layers and dependency direction
 
 ```
@@ -190,6 +202,8 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 
 ### Related stable contracts
 
+- Playwright uses the existing provider registry. The E2B runtime owns allocation, private browser transport, tagged discovery and verified removal. The stable job, model and provider contracts are shared with Desktop. The runtime is selected only by executor deployment configuration.
+
 - Shopping evidence, ranking and the purchase boundary: [shopping-agent/README.md](shopping-agent/README.md).
 
 ### Retention and deployment limits
@@ -197,3 +211,9 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 - The inner loop continues with `previous_response_id`, so requests are sent with `store: true`. OpenAI therefore retains the task instruction, the model's actions and the screenshots of the public store pages as stored response state under its own retention policy. Oron keeps no screenshots: they are held in memory for one turn and never written to a store or log. This is one reason nothing private may enter the VM.
 - The executor service keeps jobs and leases in memory and is single-instance: run one process. Jobs are lost on restart; sandboxes are not, so the service reconciles against the provider on start and every minute, and the provider TTL is the backstop. Stored jobs are capped (200) and finished jobs are dropped after 24 hours; a job whose sandbox is not confirmed removed is kept until it is. A request key names one task; reuse for a different task is refused.
 
+
+## Tracked Telegram calendar commitments
+
+The owner’s typed Telegram request can open a Gmail invitation commitment. The shared turn router offers the tracked Gmail tool alongside ordinary chat, source search and calendar tools. It receives the last valid commitment’s title and status and chooses the operation. The transport contributes the linked owner channel and durable turn, and never calls the Gmail booking provider directly. The commitment service checks the owner’s unquoted authorization and retains one owner-bound record with the original turn, optional reminder, exact Gmail reference, linked action and verified outcome. Gmail invitation resolution, Calendar availability, duplicate prevention, exact approval and provider readback use the existing adapters and action store.
+
+The action store accepts an optional application-level execution witness. For an invitation commitment, the witness requires the original source to still match and the linked commitment to remain active when execution is claimed. The scheduler reads the same action record and reconciles an uncertain result with a Calendar read. The scheduler cannot commit a draft or resend the Calendar write.

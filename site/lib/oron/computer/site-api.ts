@@ -2,6 +2,7 @@
 // it signs requests to the executor service. With the feature off every operation reports that and nothing is sent.
 import { ComputerError } from './contracts.ts';
 import { ownerRef, sign, type JobView } from './wire.ts';
+import { verifyComputerRead, type ComputerReadReceipt, type ProductRead } from './verification.ts';
 
 export type ComputerEnv = { COMPUTER_EXECUTOR?: string; COMPUTER_EXECUTOR_URL?: string; COMPUTER_EXECUTOR_SECRET?: string };
 export type ComputerConfig = { url: string; secret: string };
@@ -26,7 +27,12 @@ export const discoveryQuery = (instruction: string) => instruction.endsWith(SUFF
 
 /** How verified leads enter ordinary Shopping. Supplied by the composition root so this module does not know Shopping. */
 export type LeadVerifier = (owner: string, input: { query: string; site: string; urls: string[] }) => Promise<{ sessionId: string; results: { url: string; ok: boolean; note: string }[] }>;
-export type ComputerDeps = { fetcher?: typeof fetch; now?: () => number; timeoutMs?: number; verifyLeads?: LeadVerifier };
+export type ComputerDeps = {
+  fetcher?: typeof fetch; now?: () => number; timeoutMs?: number; verifyLeads?: LeadVerifier;
+  readProduct?: (owner: string, site: string, url: string, signal: AbortSignal) => ReturnType<ProductRead>;
+  readReceipt?: (owner: string, jobId: string) => Promise<ComputerReadReceipt | null>;
+  saveReceipt?: (owner: string, receipt: ComputerReadReceipt) => Promise<ComputerReadReceipt>;
+};
 export function computerApi(env: ComputerEnv, deps: ComputerDeps = {}) {
   const config = computerConfig(env), fetcher = deps.fetcher ?? fetch, now = deps.now ?? Date.now;
   async function call(method: 'GET' | 'POST', path: string, owner: string, data?: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -54,13 +60,33 @@ export function computerApi(env: ComputerEnv, deps: ComputerDeps = {}) {
     const url = new URL(request.url);
     if (request.method === 'GET' && action === 'status') return { enabled: !!config };
     if (request.method === 'GET' && action === 'jobs') return call('GET', '/jobs', owner);
-    if (request.method === 'GET' && action === 'job') return { job: await get(owner, url.searchParams.get('id') ?? '') };
+    if (request.method === 'GET' && action === 'job') {
+      const job = await get(owner, url.searchParams.get('id') ?? '');
+      const receipt = await deps.readReceipt?.(owner, job.id);
+      return { job, ...(receipt ? { receipt } : {}) };
+    }
     if (request.method !== 'POST') throw new ComputerError(405, 'Use a supported cloud computer operation.', 'method');
     let input: Record<string, unknown>;
     try { const parsed = JSON.parse((await request.text()).slice(0, 8_000)); if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(); input = parsed; } catch { throw new ComputerError(400, 'Send a JSON object.', 'invalid_input'); }
     // Only these fields cross to the service; the service validates them again.
     if (action === 'start') return { job: await start(owner, { instruction: String(input.instruction ?? ''), startUrl: String(input.startUrl ?? ''), kind: input.kind === 'shopping_discovery' ? 'shopping_discovery' : 'general', ...(typeof input.key === 'string' ? { key: input.key } : {}) }) };
     if (action === 'cancel') return call('POST', '/cancel', owner, { id: String(input.id ?? '') });
+    if (action === 'verify-read') {
+      const job = await get(owner, String(input.id ?? ''));
+      if (job.kind !== 'shopping_discovery' || job.status !== 'done') {
+        throw new ComputerError(409, 'Only a finished shopping search can be verified.', 'not_ready');
+      }
+      const { readReceipt, saveReceipt, readProduct } = deps;
+      if (!readReceipt || !saveReceipt || !readProduct) throw new ComputerError(503, 'Shopping verification is unavailable.', 'unavailable');
+      const existing = await readReceipt(owner, job.id);
+      if (existing) return { receipt: existing };
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
+      const leads = [...new Map(handoffLeads(job).map(lead => [lead.url, lead])).values()].slice(0, MAX_VERIFY);
+      const checks = await Promise.all(leads.map(lead => verifyComputerRead(lead, address => readProduct(owner, job.site, address, signal))));
+      request.signal.throwIfAborted();
+      const receipt = { jobId: job.id, checks, verifiedAt: now() };
+      return { receipt: await saveReceipt(owner, receipt) };
+    }
     if (action === 'verify') {
       // Leads are claims until Shopping reads the product page itself. Only leads the cloud computer actually opened,
       // on the task's own site, are sent; Shopping then applies its ordinary evidence rules.

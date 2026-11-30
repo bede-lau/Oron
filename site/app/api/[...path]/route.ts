@@ -26,6 +26,7 @@ import {shoppingApi} from '@/lib/oron/shopping-api';
 import {ShoppingError} from '@/lib/oron/shopping-store';
 import {computerApi} from '@/lib/oron/computer/site-api';
 import {ComputerError} from '@/lib/oron/computer/contracts';
+import type {ComputerReadReceipt} from '@/lib/oron/computer/verification';
 import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
@@ -352,7 +353,16 @@ async function handle(request:Request){
    const ledger=await import('@/lib/oron/spending-ledger');
    const {scope}=access.grant;
    let report;
-   if(path[2]==='bills'){
+   if(path[2]==='subscriptions'){
+    const subscriptions=await import('@/lib/oron/student-subscriptions');
+    if(method==='GET')report=await subscriptions.studentSubscriptions(access.grant,new URL(request.url).searchParams.get('month'));
+    else if(method==='POST'){
+     const input=await jsonBody(request);
+     if(input?.operation==='review')report=await subscriptions.reviewSubscription(access.grant,input);
+     else if(input?.operation==='confirm')report=await subscriptions.confirmSubscription(access.grant,input);
+     else throw new HttpError(400,'Review the subscription first.');
+    }else throw new HttpError(405,'Use the private subscription controls.');
+   }else if(path[2]==='bills'){
     const bills=await import('@/lib/oron/student-bill-reminders');
     if(method==='GET'){const checkedAt=Date.now();report={checkedAt,reminders:await bills.studentBills(access.grant,checkedAt)};}
     else if(method==='POST'){
@@ -676,7 +686,21 @@ async function handle(request:Request){
   if(path[0]==='computer'){
    // Leads from the cloud computer become offers only through ordinary Shopping link verification.
    const shopping=shoppingApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin),shop=shopping.store;
-   return json(await computerApi(runtime(),{verifyLeads:async(person,input)=>{
+   const readReceipt=async(person:string,jobId:string)=>{
+    const row=await get(person,'computer-read-receipt','computer-read:'+jobId);
+    return row?.receipt as ComputerReadReceipt|undefined ?? null;
+   };
+   return json(await computerApi(runtime(),{
+    readProduct:shopping.readComputerProduct,readReceipt,
+    async saveReceipt(person,receipt){
+     const key='computer-read:'+receipt.jobId;
+     await db().prepare("INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'computer-read-receipt',?,?,?)")
+      .bind(key,person,JSON.stringify({receipt}),receipt.verifiedAt,receipt.verifiedAt).run();
+     const saved=await readReceipt(person,receipt.jobId);
+     if(!saved)throw new ComputerError(503,'The verification receipt could not be saved.','unavailable');
+     return saved;
+    },
+    verifyLeads:async(person,input)=>{
     const store=shopping.testShop.host.replace(/:\d+$/,'')===input.site?shopping.testShop.name:input.site;
     const session=await shop.start(person,{message:`${input.query} from ${store}`,assume:true}),results:{url:string;ok:boolean;note:string}[]=[];
     for(const url of input.urls){try{await shop.addLink(person,{id:session.id,url});results.push({url,ok:true,note:'Sent to Shopping to read the product page'});}catch(error){results.push({url,ok:false,note:error instanceof ShoppingError?error.message:'Shopping could not read this page'});}}
