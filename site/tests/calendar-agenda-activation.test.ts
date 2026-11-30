@@ -33,7 +33,7 @@ const {renderTelegramReply}=await import('../lib/oron/format.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
-type RouterMode='wrong_tool'|'reply_directly'|'malformed'|'server_error'|'network'|'read_calendar_agenda'|'clarify_request'|'prepare_external_action'|'check_action_status'|'cancel_action'|'prepare_calendar_booking'|'search_personal_sources'|'search_public_web';
+type RouterMode='wrong_tool'|'reply_directly'|'malformed'|'server_error'|'network'|'read_calendar_agenda'|'clarify_request'|'prepare_external_action'|'check_action_status'|'cancel_action'|'prepare_calendar_booking'|'search_personal_sources'|'search_public_web'|'count_saved_sources';
 // Tuesday 20 Oct 2026 12:27 Europe/London. BST ends Sun 25 Oct, so "monday" (26 Oct) is a GMT day.
 const NOW=Date.UTC(2026,9,20,11,27);
 const EXACT='Can you return my schedule for monday';
@@ -85,7 +85,8 @@ function fixture(t:Context,options:{router?:RouterMode;modelFirst?:boolean;apiKe
    if(mode==='network')throw new TypeError('fetch failed');
    if(mode==='server_error')return new Response('{}',{status:500});
    if(mode==='malformed')return Response.json({output:[{type:'message',content:'calendar?'}]});
-   const call=mode==='reply_directly'?{name:mode,arguments:{reply:'sure thing'}}:mode==='clarify_request'?{name:mode,arguments:{question:'Which Monday do you mean?'}}:
+   if(mode==='count_saved_sources')assert.deepEqual(body.tools.map((tool:Data)=>tool.name).sort(),['clarify_request','count_saved_sources']);
+   const call=mode==='count_saved_sources'?{name:mode,arguments:{}}:mode==='reply_directly'?{name:mode,arguments:{reply:'sure thing'}}:mode==='clarify_request'?{name:mode,arguments:{question:'Which Monday do you mean?'}}:
     {name:mode==='wrong_tool'?'answer_with_context':mode,arguments:{request:JSON.parse(body.input).message}};
    return Response.json({output:[{type:'function_call',name:call.name,arguments:JSON.stringify(call.arguments)}],usage:{input_tokens:9,output_tokens:3}});
   }
@@ -111,12 +112,12 @@ function fixture(t:Context,options:{router?:RouterMode;modelFirst?:boolean;apiKe
 }
 const telegramMessage=(update_id:number,text:string,chat=7001,from=9001)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:chat,type:'private'},from:{id:from,is_bot:false}}});
 
-test('saved Gmail and Drive counts compose with one live Calendar range without model or mailbox-wide claims',async t=>{
- const f=fixture(t,{modelFirst:true});await f.connect();
+test('the model selects saved Gmail and Drive counts with one exact Calendar range and no mailbox-wide claims',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'count_saved_sources'});await f.connect();
  const sources=[{id:'mail',provider:'gmail',title:'Selected Gmail messages',documentCount:100},{id:'drive',provider:'drive',title:'Selected Drive files',documentCount:73,partial:true},{id:'calendar',provider:'calendar',title:'Calendar events',selection:{calendarId:'primary'}}];
  for(const source of sources)f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run(source.id,'owner','source',JSON.stringify({...source,status:'ready',accessStatus:'available',revision:2,syncedAt:NOW}),NOW,NOW);
  const result=await ask('owner','Give me the saved item counts for my Gmail and Drive, and show my calendar on Monday');
- assert.equal(result.route.reason,'saved_source_counts');assert.equal(result.model,'deterministic');assert.equal(f.modelCalls(),0);assert.equal(f.calendarRequests.length,1);assert.equal(f.actionCount(),0);
+ assert.equal(result.route.reason,'saved_source_counts');assert.equal(f.modelCalls(),1);assert.equal(f.calendarRequests.length,1);assert.equal(f.actionCount(),0);
  assert.match(result.reply.summary,/aren’t whole-mailbox or whole-Drive totals/);
  assert.deepEqual(result.reply.sections[0],{title:'Live calendar',items:['Mon 26 Oct: 1 event']});
  assert.match(result.reply.sections[1].items[0],/100 saved messages/);assert.match(result.reply.sections[1].items[1],/73 saved items \(partial capture\)/);
@@ -124,20 +125,20 @@ test('saved Gmail and Drive counts compose with one live Calendar range without 
  const saved=await get('owner','message',result.id);assert.deepEqual(new Set(saved?.sourceIds),new Set(['mail','drive','calendar']));
 });
 
-test('saved counts do not expose stale, revoked or missing counts as current totals',async t=>{
- const f=fixture(t,{modelFirst:true});await f.connect();
+test('selected saved counts do not expose stale, revoked or missing counts as current totals',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'count_saved_sources'});await f.connect();
  const rows=[{id:'mail',provider:'gmail',title:'Selected Gmail messages',documentCount:100,status:'stale',accessStatus:'available'},{id:'drive',provider:'drive',title:'Selected Drive files',documentCount:73,status:'revoked',accessStatus:'revoked'}];
  for(const row of rows)f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run(row.id,'owner','source',JSON.stringify({...row,revision:2}),NOW,NOW);
  const result=await ask('owner','What are the saved item counts for my Gmail and Drive?');
- assert.equal(result.completion.status,'incomplete');assert.equal(f.modelCalls(),0);assert.equal(f.calendarRequests.length,0);
+ assert.equal(result.completion.status,'incomplete');assert.equal(f.modelCalls(),1);assert.equal(f.calendarRequests.length,0);
  assert.doesNotMatch(JSON.stringify(result.reply),/100|73/);assert.equal(result.reply.sources.length,0);
 });
 
 test('a leading date survives a compound saved-count question',async t=>{
- const f=fixture(t,{modelFirst:true});await f.connect();
+ const f=fixture(t,{modelFirst:true,router:'count_saved_sources'});await f.connect();
  f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('mail','owner','source',JSON.stringify({provider:'gmail',title:'Selected Gmail messages',documentCount:100,status:'ready',accessStatus:'available',revision:2}),NOW,NOW);
  const result=await ask('owner','Tomorrow, how many calendar events do I have and how many saved Gmail messages are in my capture?');
- assert.equal(result.completion.status,'evidence_ready');assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),0);assert.equal(result.reply.sections[0].items[0],'Wed 21 Oct: 1 event');
+ assert.equal(result.completion.status,'evidence_ready');assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),1);assert.equal(result.reply.sections[0].items[0],'Wed 21 Oct: 1 event');
 });
 
 test('CAL-ACT-001 Telegram: the model selects Calendar before the exact Monday read',async t=>{
