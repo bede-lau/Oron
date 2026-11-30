@@ -26,7 +26,7 @@ import { observeAndProposeBehavior } from './behavior-learning-store';
 import { reconcileReplayFeedback } from './replay-feedback';
 import type { TurnFence } from './turn-guard';
 import { WORKFLOW_LIMITS, WORKFLOW_MODULES, explicitPublicQuery, instantiateTemplate, planHash, publicQueryProblem, requestedActionKinds, sha256Hex, TERMINAL_RUN_STATUSES, validateWorkflowPlan, type ValidationContext, type WorkflowPlan, type WorkflowRun } from './workflow-contracts';
-import { detectFamily, openAiPlanner, planWithModel, routeWorkflow, workflowEligible, type Planner, type RouteCandidate } from './workflow-planner';
+import { allowLinkedPageStep, detectFamily, openAiPlanner, planWithModel, routeWorkflow, workflowEligible, type Planner, type RouteCandidate } from './workflow-planner';
 import { executeRun, type EvidenceDoc, type ModelRequest, type WorkflowAdapters } from './workflow-runner';
 import { cancelRun, claimPlanning, claimRun, conversationHead, conversationHeadGuard, createRun, markStale, currentLearningIdentity, currentPrivacyRevision, getRequest, getRun, listTemplates, ownWorkflowResponse, releasePlanning, reserveWorkflowRequest, resumableRuns, sameLearningIdentity, unfinalizedTerminalRuns, markLearningRecorded, runLiveGuard, runsLinkedToAction, saveRun, templateLifecycle, WorkflowLeaseLost, WorkflowRequestConflict, type WorkflowRequest } from './workflow-store';
 import { filterEligibleAutoMemories, autoMemorySnapshots } from './auto-memory';
@@ -356,6 +356,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   if (!run && planning) {
     const requestedActions = requestedActionKinds(message);
     const capabilities = await availableCapabilities(owner, allSources, selected, requestedActions, ctx.options.allowAutoWeb !== false);
+    if (!allowLinkedPageStep(message)) capabilities.delete('links.read');
     const notionTargets = scopedSources(allSources, selected).filter(source => source.provider === 'notion' && typeof source.pageId === 'string').map(source => ({ title: String(source.title || ''), pageId: String(source.pageId) }));
     const validation: ValidationContext = { message, selectedSourceIds: selected, availableCapabilities: capabilities, notionTargets, requestedActions };
     const family = detectFamily(message);

@@ -16,9 +16,31 @@ const {advanceWorkflowRun}=await import('../lib/oron/workflow-chat.ts');
 const {evaluateTemplate}=await import('../lib/oron/workflow-learning.ts');
 const {disableTemplate,listTemplates,getRun}=await import('../lib/oron/workflow-store.ts');
 const {validateWorkflowPlan,parameterizePlan,requestedActionKinds,WORKFLOW_MODULES}=await import('../lib/oron/workflow-contracts.ts');
-const {routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+const {allowLinkedPageStep,routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+
+test('linked-page capability follows the requested research depth',()=>{
+ assert.equal(allowLinkedPageStep('Search the web for what IANA reserves example.org for, and then summarise its purpose in one sentence.'),false);
+ assert.equal(allowLinkedPageStep('Search the web for the Moon landing and then summarise. Do not open linked pages.'),false);
+ assert.equal(allowLinkedPageStep('Search the web for the Apollo landing and read the original page, then summarise the findings.'),true);
+ assert.equal(allowLinkedPageStep('Search Gmail and follow the link in the invitation.'),true);
+});
 
 type Stmt={bind:(...v:SQLInputValue[])=>Stmt;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
+test('a planner demanding unnecessary linked pages can still complete an explicit search summary',async()=>{
+ const message='Search the web for what IANA reserves example.org for, and then summarise its purpose in one sentence.';
+ const capabilities=['web.search','reasoning.synthesize'];
+ const input={message,family:'research-summary' as const,recentMessages:[],capabilities,notionTargets:[],candidate:null};
+ const ctx={message,availableCapabilities:new Set(capabilities),selectedSourceIds:null,requestedActions:[],notionTargets:[]};
+ const planner=async()=>({status:'ok' as const,output:{status:'unsupported',unsupported:['links.read']}});
+ const outcome=await planWithModel(planner,input,ctx);
+ assert.equal(outcome.kind,'plan');
+ if(outcome.kind==='plan'){
+  assert.deepEqual(outcome.plan.steps.map(step=>step.module),['web.research','evidence.synthesize']);
+  assert.equal(outcome.plan.slots.find(slot=>slot.type==='public_query')?.value,'what IANA reserves example.org for');
+ }
+ const scoped=await planWithModel(planner,input,{...ctx,selectedSourceIds:['private-note']});
+ assert.equal(scoped.kind,'unsupported');
+});
 function fixture(t:{after:(fn:()=>void)=>void},learning=true,filename=':memory:'){
  let sqlite=new DatabaseSync(filename);t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
