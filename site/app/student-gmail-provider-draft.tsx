@@ -26,6 +26,7 @@ export default function StudentGmailProviderDraft({version,selection}:{version:s
    }
    const result=await post<State>(data);setState(result);setConsent(false);
   }catch(e){
+   if(operation==='create')setState({phase:'checking',canCheck:false});
    setError(e instanceof Error?e.message:'Could not complete the Gmail draft request.');
   }finally{setBusy(false);}
  }
