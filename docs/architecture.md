@@ -30,6 +30,10 @@ For Gmail, the student opens one Inbox message and requests capture with a short
 
 The current saved reply and exact Inbox selection enter a provider draft review. Separate, same-account Google compose authorization moves it to ready. The final approval claims one attempt for the stable Gmail message and mailbox, then removes write authority from the persisted state. Acknowledgment supplies a provider-generated ID for separate read-only verification. A missing acknowledgment remains unresolved. Expiry clears unused reviews while preserving attempted and verified receipts.
 
+## Student workspace self-leave
+
+The student requests an expiring review for their current access grant. Confirming uses the existing atomic workspace revocation and scoped integration cleanup. The private shell clears in the current tab and broadcasts only its opaque workspace scope to other tabs. Owner restoration issues a new grant generation. An older review cannot revoke restored access.
+
 ## London bus arrivals
 
 Student search produces an expiring location ticket. Choosing the location produces tickets for the exact physical stops returned by TfL. Choosing one stop retrieves up to six future predictions and a source link. Each request uses the shared TfL rate limits and checks student access before retrieval and before returning results. Expiry returns the student to search. A location or direction change clears the view and discards late results.
