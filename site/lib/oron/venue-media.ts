@@ -33,13 +33,13 @@ export function isVenueOwnedImage(image: string, siteUrl: string): boolean {
  * front with its sign). It is used only when the owner asks for a photo of that exact branch and no live page
  * declares the place, and it says nothing about opening hours or whether the branch is open. No dead page is linked.
  */
-const ARCHIVED_BRANCH_PHOTOS: ReadonlyArray<{ site: string; branch: string; website: string; photo: string }> = [
-  { site: 'francomanca.co.uk', branch: 'canarywharf', website: 'https://www.francomanca.co.uk/', photo: 'https://www.francomanca.co.uk/wp-content/uploads/2023/06/Canary-Wharf-moodboard-3.jpg' },
+const ARCHIVED_BRANCH_PHOTOS: ReadonlyArray<{ site: string; branch: string; label: string; website: string; photo: string }> = [
+  { site: 'francomanca.co.uk', branch: 'canarywharf', label: 'Canary Wharf', website: 'https://www.francomanca.co.uk/', photo: 'https://www.francomanca.co.uk/wp-content/uploads/2023/06/Canary-Wharf-moodboard-3.jpg' },
 ];
 
 /** `named` is asked about each recorded branch of the site, written with only a-z and 0-9 kept ("canarywharf"). */
-export function archivedBranchPhoto(siteHost: string, named: (branch: string) => boolean): { website: string; photo: string } | null {
+export function archivedBranchPhoto(siteHost: string, named: (branch: string) => boolean): { label: string; website: string; photo: string } | null {
   const site = bareHost(siteHost);
   const record = ARCHIVED_BRANCH_PHOTOS.find(entry => entry.site === site && named(entry.branch));
-  return record ? { website: record.website, photo: record.photo } : null;
+  return record ? { label: record.label, website: record.website, photo: record.photo } : null;
 }

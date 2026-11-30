@@ -10,12 +10,14 @@ import {normalizeAssistantReply,sameReplyText,withoutRedundantVenueMarkup,type A
 export type RichText=string|RichText[]|{type:'bold';text:RichText}|{type:'url';text:RichText;url:string};
 export type RichCaption={text:RichText};
 export type RichPhotoBlock={type:'photo';photo:{type:'photo';media:string};caption?:RichCaption};
+/** `value` with `type:'1'` makes the item a numbered one, as documented for ordered lists. */
+export type RichListItem={blocks:RichBlock[];value?:number;type?:'1'};
 export type RichBlock=
  |{type:'paragraph';text:RichText}
  |{type:'heading';text:RichText;size:1|2|3|4|5|6}
- |{type:'list';items:{blocks:RichBlock[]}[]}
+ |{type:'list';items:RichListItem[]}
  |RichPhotoBlock
- |{type:'slideshow';blocks:RichPhotoBlock[]}
+ |{type:'slideshow';blocks:RichPhotoBlock[];caption?:RichCaption}
  |{type:'buttons';buttons:{text:string;url:string}[]};
 /** Entity detection is always off: every link in the message is one this renderer wrote. */
 export type TelegramRichMessage={blocks:RichBlock[];skip_entity_detection:true};
@@ -37,7 +39,7 @@ export function richMessageSize(blocks:RichBlock[]):{textBytes:number;blocks:num
   if(block.type==='paragraph'||block.type==='heading')text(block.text);
   else if(block.type==='list')for(const item of block.items){size.blocks++;item.blocks.forEach(visit);}
   else if(block.type==='photo'){size.media++;text(block.caption?.text);}
-  else if(block.type==='slideshow')block.blocks.forEach(visit);
+  else if(block.type==='slideshow'){block.blocks.forEach(visit);text(block.caption?.text);}
   else for(const button of block.buttons)text(button.text);
  };
  blocks.forEach(visit);
@@ -74,7 +76,7 @@ function inline(text:string,cards:VenueCard[],used:Set<VenueCard>,links:boolean)
  return flat(parts);
 }
 
-const photoBlock=(card:VenueCard):RichPhotoBlock=>({type:'photo',photo:{type:'photo',media:card.photo!},caption:{text:card.name}});
+const photoBlock=(card:VenueCard,label=card.name):RichPhotoBlock=>({type:'photo',photo:{type:'photo',media:card.photo!},caption:{text:label}});
 
 /**
  * A venue reply as one rich message, or null to keep the existing path.
@@ -82,7 +84,7 @@ const photoBlock=(card:VenueCard):RichPhotoBlock=>({type:'photo',photo:{type:'ph
  *    "Book" only opens the venue's booking page; nothing is booked.
  *  - Several venues: the reply as written with each supported name linked in place, then a slideshow when at least
  *    two venues the reply names have a vetted photo (one captioned photo when only one has), each captioned with its
- *    venue, then one row of links per venue. A venue with no photo or no card stays in the text exactly as written.
+ *    venue's number and name, then a numbered list with one row of links per venue. A venue with no photo or no card stays in the text exactly as written.
  * Declined photos or links are left out; with both declined, or nothing left to show, the reply stays plain text.
  */
 export function renderTelegramRich(input:unknown,options:{includeSources?:boolean;links?:boolean;photos?:boolean}={}):TelegramRichMessage|null{
@@ -116,28 +118,33 @@ export function renderTelegramRich(input:unknown,options:{includeSources?:boolea
  for(const row of summary)blocks.push(richParagraph(text(row)));
  if(shortlist&&photos){
   const withPhoto=shown.filter(card=>card.photo);
-  if(withPhoto.length>=2)blocks.push({type:'slideshow',blocks:withPhoto.map(photoBlock)});
-  else if(withPhoto.length===1)blocks.push(photoBlock(withPhoto[0]));
+  // Every photo carries its venue's number and name, the same number as in the venue list below. The slideshow
+  // repeats the labels in slide order, for clients that show one caption for the whole slideshow.
+  const label=(card:VenueCard)=>`${shown.indexOf(card)+1}. ${card.name}`;
+  if(withPhoto.length>=2)blocks.push({type:'slideshow',blocks:withPhoto.map(card=>photoBlock(card,label(card))),caption:{text:withPhoto.map(label).join(' · ')}});
+  else if(withPhoto.length===1)blocks.push(photoBlock(withPhoto[0],label(withPhoto[0])));
  }
  for(const section of reply.sections){
   if(!sameReplyText(section.title,reply.summary))blocks.push(richParagraph(richBold(section.title)));
-  const items=section.items.map(item=>{const lines=rows(item);return {blocks:lines.map((line,index)=>richParagraph(index===0&&lines.length>1&&typeof text(line)==='string'?richBold(line):text(line)))};}).filter(item=>item.blocks.length>0);
+  // Each row is rendered once (linking a name is recorded as it happens). The first row of a several-row item is its title: bold unless it already carries a link.
+  const items=section.items.map(item=>{const lines=rows(item);return {blocks:lines.map((line,index)=>{const rendered=text(line);return richParagraph(index===0&&lines.length>1&&typeof rendered==='string'?richBold(rendered):rendered);})};}).filter(item=>item.blocks.length>0);
   if(items.length)blocks.push({type:'list',items});
  }
  if(reply.followUp&&!sameReplyText(reply.summary,reply.followUp))for(const row of rows(reply.followUp))blocks.push(richParagraph(text(row)));
+ const linkRow=(card:VenueCard):{text:string;url:string}[]=>links?[
+  ...(card.website?[{text:'Website',url:card.website}]:[]),
+  ...(card.map?[{text:'Map',url:card.map}]:[]),
+  ...(card.menu&&card.menu!==card.website?[{text:'Menu',url:card.menu}]:[]),
+  ...(card.booking&&card.booking!==card.website?[{text:'Book',url:card.booking}]:[]),
+ ]:[];
+ if(lone){const buttons=linkRow(lone).slice(0,TELEGRAM_RICH_LIMITS.buttons);if(buttons.length)blocks.push({type:'buttons',buttons});}
+ else{
+  // The venues in the order the reply names them, numbered, one row each led by the name so every link (and every
+  // photo number above) stays with its venue. With links declined the rows are the names alone.
+  const items:RichListItem[]=shown.map((card,index)=>{const row=linkRow(card);return {value:index+1,type:'1' as const,blocks:[richParagraph(row.length?flat([richBold(card.name),': ',...row.flatMap((link,position)=>position?[' · ',richLink(link.text,link.url)]:[richLink(link.text,link.url)])]):richBold(card.name))]};});
+  blocks.push({type:'list',items});
+ }
  if(links){
-  const linkRow=(card:VenueCard):{text:string;url:string}[]=>[
-   ...(card.website?[{text:'Website',url:card.website}]:[]),
-   ...(card.map?[{text:'Map',url:card.map}]:[]),
-   ...(card.menu&&card.menu!==card.website?[{text:'Menu',url:card.menu}]:[]),
-   ...(card.booking&&card.booking!==card.website?[{text:'Book',url:card.booking}]:[]),
-  ];
-  if(lone){const buttons=linkRow(lone).slice(0,TELEGRAM_RICH_LIMITS.buttons);if(buttons.length)blocks.push({type:'buttons',buttons});}
-  else{
-   // One row per venue, led by its name, so every link stays tied to its venue.
-   const items=shown.filter(card=>card.map||card.menu||card.booking&&card.booking!==card.website).map(card=>({blocks:[richParagraph(flat([richBold(card.name),': ',...linkRow(card).flatMap((link,index)=>index?[' · ',richLink(link.text,link.url)]:[richLink(link.text,link.url)])]))]}));
-   if(items.length)blocks.push({type:'list',items});
-  }
   if(options.includeSources===true){
    const page=(value:string)=>{try{const url=new URL(value);return `${url.hostname.replace(/^www\./,'')}${url.pathname.replace(/\/+$/,'')}${url.search}`;}catch{return '';}};
    const linked=new Set(shown.filter(card=>card.website&&(card===lone||named(card))).map(card=>page(card.website!)));

@@ -198,6 +198,12 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
  let state:VenueCardState=found.length?'not_single':hosts.size&&!mixed?'venue_identity_unresolved':mixed?'not_single':'no_official_evidence';
  // Several venues (or one supported entry of a longer list): each is checked on its own page, first-party only.
  const multi=!single&&!mixed&&found.length>0;
+ // "Dishoom" becomes "Dishoom King's Cross" when the reply writes the verified branch straight after the name.
+ const withBranch=(name:string,branch:string)=>{
+  const full=`${name} ${branch}`,same=(value:string)=>value.replace(/’/g,"'").toLocaleLowerCase(),haystack=same(text);
+  const at=haystack.length===text.length?haystack.indexOf(same(full)):-1;
+  return at>=0&&full.length<=VENUE_CARD_LIMITS.name?text.slice(at,at+full.length):name;
+ };
  const photoAsked=new RegExp(`\\b${PHOTO_WORD}\\b`,'i').test(message),gone=new Set(input.gone??[]),readUrls:string[]=[];
  for(const item of found){
   let card:VenueCard={name:item.name,website:item.website};
@@ -240,13 +246,14 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
      const map=`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${label}, ${place.address}`).replace(/%20/g,'+')}`;
      if(map.length<=VENUE_CARD_LIMITS.url&&safeVenueUrl(map))card.map=map;
      if(place.photo){card.photo=place.photo;if(place.photoBackup&&place.photoBackup!==place.photo)card.photoBackup=place.photoBackup;}
+     if(!branded(squash(place.name.replace(/^the\s+/i,''))))card.name=withBranch(item.name,place.name);
     }
     if(single&&outcome)state=outcome;
     // The branch page answered "not found" and the owner asked for a photo of that exact branch: the one pinned
     // image of it on the brand's own site. No dead page, map, booking or menu is attached to it.
     if(!card.map&&gone.has(readable)&&photoAsked){
      const record=archivedBranchPhoto(item.host,branch=>asked.includes(branch)&&(item.branch.length===0||item.branch.some(segment=>segment===branch||segment===item.brand+branch)));
-     if(record){card={name:item.name,website:record.website,photo:record.photo};confirmedPlace=true;if(single)state='card_archived_photo';}
+     if(record){card={name:withBranch(item.name,record.label),website:record.website,photo:record.photo};confirmedPlace=true;if(single)state='card_archived_photo';}
     }
    }
   }

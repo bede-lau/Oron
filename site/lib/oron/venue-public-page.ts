@@ -130,9 +130,10 @@ export function venuePagePlaces(html:string,url:string):VenuePagePlace[]{
   for(const child of Object.values(node).slice(0,30))if(child&&typeof child==='object')visit(child,depth+1);
  };
  for(const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi))try{visit(JSON.parse(match[1]));}catch{}
+ const og=places.length?openGraph(html):{};
+ if(og['og:title']&&og['og:title'].length<=300&&(!og['og:url']||samePage(og['og:url'],url)&&sameQuery(og['og:url'],url)))for(const place of places)place.title=og['og:title'];
  if(new Set(places.map(place=>`${fold(place.name)}|${fold(place.address)}`)).size===1){
-  const og=openGraph(html),name=fold(places[0].name);
-  if(og['og:title']&&og['og:title'].length<=300&&(!og['og:url']||samePage(og['og:url'],url)&&sameQuery(og['og:url'],url)))for(const place of places)place.title=og['og:title'];
+  const name=fold(places[0].name);
   if(og['og:image']&&og['og:title']&&name.length>=4&&fold(og['og:title']).includes(name)&&(!og['og:url']||samePage(og['og:url'],url)&&sameQuery(og['og:url'],url))){
    const preview=safeVenuePhoto({url:og['og:image:secure_url']||og['og:image'],...(og['og:image:width']&&og['og:image:height']?{width:og['og:image:width'],height:og['og:image:height']}:{}),...(og['og:image:type']?{encodingFormat:og['og:image:type']}:{})},url);
    if(preview)for(const place of places){

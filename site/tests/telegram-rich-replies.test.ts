@@ -1,0 +1,583 @@
+import type {Data} from '../lib/oron/store';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
+import {registerHooks} from 'node:module';
+
+/**
+ * Rich Telegram venue replies, end to end: a webhook update runs the real handleUpdate -> ask -> sendReply ->
+ * renderer path with only the transport stubbed (Telegram, the model API, venue pages). Every sendRichMessage body
+ * is checked against the documented Bot API shapes. Page fixtures hold only the metadata fragments that matter,
+ * shaped like the public pages read on 2026-11-30; no page text is copied.
+ */
+const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('r'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'true'};
+(globalThis as unknown as Data).__oronRichEnv=environment;
+registerHooks({
+ resolve(specifier,context,next){
+  if(specifier==='cloudflare:workers')return {url:'oron-rich:env',shortCircuit:true};
+  if(specifier==='@/app/chatgpt-auth')return {url:'oron-rich:identity',shortCircuit:true};
+  if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);
+  return next(specifier,context);
+ },
+ load(url,context,next){
+  if(url==='oron-rich:env')return {format:'module',source:'export const env=globalThis.__oronRichEnv;',shortCircuit:true};
+  if(url==='oron-rich:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};
+  return next(url,context);
+ }
+});
+const {handleUpdate,sendReply,sendPlainText}=await import('../lib/oron/telegram.ts');
+const {normalizeAssistantReply,normalizeModelReply,renderTelegramVisual}=await import('../lib/oron/format.ts');
+const {renderTelegramRich,richMessageSize,TELEGRAM_RICH_LIMITS}=await import('../lib/oron/telegram-rich.ts');
+const {venuePagePlaces,safeVenuePhoto,VENUE_PAGE_LIMITS}=await import('../lib/oron/venue-public-page.ts');
+const {buildVenueCards,VENUE_READ_LIMIT}=await import('../lib/oron/venue-cards.ts');
+const {isVenueOwnedImage,archivedBranchPhoto}=await import('../lib/oron/venue-media.ts');
+
+type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
+type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
+const NOW=Date.UTC(2026,10,30,4,30);
+
+/* ---------- Fixtures ---------- */
+const DISHOOM_HOME='https://www.dishoom.com/';
+const DISHOOM_KX='https://www.dishoom.com/kings-cross/';
+const DISHOOM_CG='https://www.dishoom.com/covent-garden/';
+const DISHOOM_PHOTO='https://cdn.sanity.io/images/daku84np/production/41b3db5e44ed4caf35ec7d050df139c49d1fc0cd-1200x800.jpg';
+const DISHOOM_OG=DISHOOM_PHOTO+'?rect=0,87,1200,627&amp;w=1200&amp;h=627&amp;fit=crop&amp;auto=format';
+/** The branch page as measured: 1,007,321 bytes, under the 1 MiB page cap. */
+const DISHOOM_KX_BYTES=1_007_321;
+const FM_HOME='https://www.francomanca.co.uk/';
+const FM_CW='https://www.francomanca.co.uk/restaurants/canary-wharf/';
+const FM_SOHO='https://www.francomanca.co.uk/restaurants/soho/';
+const FM_PHOTO='https://www.francomanca.co.uk/wp-content/uploads/2023/06/Canary-Wharf-moodboard-3.jpg';
+const ZEDEL='https://www.brasseriezedel.com/';
+const ZEDEL_OG='https://www.brasseriezedel.com/wp-content/uploads/2021/05/Brasserie-Zedel.jpg';
+const DELAUNAY='https://www.thedelaunay.com/';
+const DELAUNAY_PHOTO='https://www.thedelaunay.com/wp-content/uploads/2026/04/the-delaunay-145-2.jpg';
+
+const head=(url:string,og:Record<string,string>,nodes:unknown[])=>`<!DOCTYPE html><html lang="en-GB"><head><meta charset="UTF-8"><link rel="canonical" href="${url}"/>${Object.entries(og).map(([key,value])=>`<meta property="${key}" content="${value}"/>`).join('')}${nodes.map(node=>`<script type="application/ld+json">${JSON.stringify(node)}</script>`).join('')}</head><body><main><h1>Fixture</h1></main></body></html>`;
+const padded=(html:string,bytes:number)=>{const size=new TextEncoder().encode(html).length;return bytes>size+9?html.replace('</body>',`<!--${'x'.repeat(bytes-size-7)}--></body>`):html;};
+/** dishoom.com branch page: the Restaurant is a department of the Organization and is named by the branch alone. */
+const dishoomBranch=(url:string,branch:string,street:string,postcode:string,image:string|undefined,ogImage=DISHOOM_OG)=>head(url,{'og:title':`Dishoom | Indian Restaurant In ${branch.replace("'",'&#x27;')} | London`,'og:image':ogImage,'og:image:width':'1200','og:image:height':'627'},[
+ {'@context':'https://schema.org','@type':'FAQPage',mainEntity:[]},
+ {'@context':'https://schema.org','@graph':[{'@type':'WebPage','@id':url+'#webpage',url,name:`Dishoom ${branch}`,primaryImageOfPage:{'@type':'ImageObject',url:image}},{'@type':'Organization',name:'Dishoom Indian Restaurants',url:DISHOOM_HOME,logo:'https://cdn.sanity.io/images/daku84np/production/9a797eca7ee2bd6f644710d59ebd52e7fdedef69-161x18.svg',department:{'@type':'Restaurant',name:branch,url,acceptsReservations:true,...(image?{image}:{}),address:{'@type':'PostalAddress',streetAddress:street,addressLocality:'London',postalCode:postcode,addressCountry:'England'},servesCuisine:'Indian'}}]}]);
+const DISHOOM_KX_PAGE=padded(dishoomBranch(DISHOOM_KX,"King's Cross",'5 Stable Street','N1C 4AB',DISHOOM_PHOTO),DISHOOM_KX_BYTES);
+const DISHOOM_HOME_PAGE=head(DISHOOM_HOME,{'og:title':'Dishoom | Indian Restaurants','og:image':DISHOOM_OG},[{'@context':'https://schema.org','@type':'Organization',name:'Dishoom Indian Restaurants',url:DISHOOM_HOME}]);
+const ZEDEL_PAGE=head(ZEDEL,{'og:type':'website','og:title':'Brasserie Zédel | Restaurant - Bar - Cabaret - Café','og:description':'A Parisian brasserie in Piccadilly','og:url':ZEDEL,'og:image':ZEDEL_OG},[{'@context':'https://schema.org','@type':'Restaurant',name:'Brasserie Zédel',url:ZEDEL,'@id':ZEDEL+'#restaurant',image:'https://www.brasseriezedel.com/wp-content/uploads/2020/02/bg-hero-3.jpg',address:{'@type':'PostalAddress',streetAddress:'20 Sherwood Street',addressLocality:'London',postalCode:'W1F 7ED'},areaServed:['Mayfair','London','Soho']}]);
+/** thedelaunay.com: the Open Graph image is a resizing proxy with a query (refused); the JSON-LD image is the site's own file. */
+const DELAUNAY_PAGE=head(DELAUNAY,{'og:type':'website','og:title':'European Restaurant in Covent Garden | The Delaunay','og:url':DELAUNAY,'og:image':'https://i0.wp.com/www.thedelaunay.com/wp-content/uploads/2026/05/the-delaunay-362-1-.jpg?fit=1920%2C2879&#038;ssl=1'},[{'@context':'https://schema.org','@type':'Restaurant',name:'The Delaunay',url:DELAUNAY,'@id':DELAUNAY+'#restaurant',image:DELAUNAY_PHOTO,address:{'@type':'PostalAddress',streetAddress:'55 Aldwych',addressLocality:'London',postalCode:'WC2B 4BB'},areaServed:['Covent Garden, London, UK','London, UK']}]);
+const TITLES:Record<string,string>={[DISHOOM_KX]:'Dishoom | Indian Restaurant In King’s Cross | North London',[DISHOOM_HOME]:'Dishoom | Indian Restaurants',[DISHOOM_CG]:'Dishoom | Indian Restaurant In Covent Garden',[FM_CW]:'Pizzeria in Canary Wharf | Franco Manca',[FM_HOME]:'Franco Manca | Sourdough Pizza',[FM_SOHO]:'Pizzeria in Soho | Franco Manca',[ZEDEL]:'Brasserie Zédel | Restaurant - Bar - Cabaret - Café',[DELAUNAY]:'The Delaunay | European Restaurant in Covent Garden'};
+
+type PageSpec=string|{html?:string;status?:number;delayMs?:number;network?:true;redirect?:string};
+type Options={synthesis:Data;sources:string[];pages?:Record<string,PageSpec>;rich?:'ok'|'network'|(()=>Response);photo?:'ok'|'reject';env?:Data};
+function fixture(t:Context,options:Options){
+ try{t.mock.timers.enable({apis:['Date'],now:NOW});}catch{/* already frozen by an earlier fixture in this test */}
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+ sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
+ const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...bound)=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)??null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
+ environment.DB={prepare,batch:async(statements:Statement[])=>{sqlite.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.run());sqlite.exec('COMMIT');return result;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
+ environment.BUCKET={put:async()=>undefined,get:async()=>null,delete:async()=>undefined,list:async()=>({objects:[],truncated:false})};
+ environment.TELEGRAM_BOT_TOKEN='12345:abcdefghijklmnopqrstuvwx';
+ delete environment.TELEGRAM_RICH_REPLIES;Object.assign(environment,options.env??{});t.after(()=>{delete environment.TELEGRAM_RICH_REPLIES;});
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({timeZone:'Europe/London',telegramChatId:'7001',telegramUserId:'9001'}));
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('owner','owner');
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ const telegram:{method:string;body:Data}[]=[];const pageRequests:string[]=[];const other:string[]=[];let searches=0,models=0;
+ const pageHosts=new Set(Object.keys(options.pages??{}).map(page=>new URL(page).hostname));
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
+  if(url.hostname==='api.telegram.org'){
+   const method=url.pathname.split('/').pop()!;telegram.push({method,body:body!});
+   if(method==='sendChatAction')return Response.json({ok:true,result:true});
+   if(method==='sendRichMessage'){
+    const mode=options.rich??'ok';
+    if(mode==='network')throw new TypeError('fetch failed');
+    if(typeof mode==='function')return mode();
+    return Response.json({ok:true,result:{message_id:telegram.length}});
+   }
+   if(method==='sendPhoto')return options.photo==='reject'?Response.json({ok:false,error_code:400,description:'Bad Request: wrong file identifier/HTTP URL specified'},{status:400}):Response.json({ok:true,result:{message_id:telegram.length}});
+   if(method==='sendMessage')return Response.json({ok:true,result:{message_id:telegram.length}});
+   throw new Error('Unexpected Telegram method '+method);
+  }
+  if(url.hostname==='api.openai.com'){
+   models++;
+   if((body?.tools as Data[]|undefined)?.some(tool=>tool.type==='web_search')){
+    searches++;const sources=options.sources;
+    return Response.json({output:[{type:'web_search_call',action:{sources:sources.map(source=>({title:'Result',url:source}))}},{type:'message',content:[{type:'output_text',text:`Search notes. ${sources[0]}`,annotations:sources.map(source=>({type:'url_citation',title:TITLES[source]??'Result',url:source,start_index:0,end_index:12}))}]}],usage:{input_tokens:20,output_tokens:20}});
+   }
+   if(body?.tool_choice==='required'&&Array.isArray(body.tools))return Response.json({output:[{type:'function_call',name:'search_public_web',arguments:JSON.stringify({query:String(body.input).slice(0,200)})}],usage:{input_tokens:9,output_tokens:3}});
+   if((body?.tool_choice as Data|undefined)?.name==='classify_action_turn')return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:JSON.stringify({intent:'none',kind:null})}]});
+   return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(options.synthesis)}]}],usage:{input_tokens:31,output_tokens:11}});
+  }
+  if(pageHosts.has(url.hostname)){
+   pageRequests.push(url.href);assert.equal(init?.redirect,'manual');assert.equal(init?.credentials,'omit');assert.equal(init?.method,'GET');
+   const found=options.pages![url.href],spec=typeof found==='string'?{html:found}:found;
+   if(!spec)return new Response('<html><title>Page not found</title></html>',{status:404,headers:{'content-type':'text/html; charset=UTF-8'}});
+   if(spec.delayMs)await new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,spec.delayMs);init?.signal?.addEventListener('abort',()=>{clearTimeout(timer);reject(init.signal!.reason);},{once:true});});
+   if(spec.network)throw new TypeError('fetch failed');
+   if(spec.redirect)return new Response(null,{status:302,headers:{location:spec.redirect}});
+   return new Response(spec.html??'<html></html>',{status:spec.status??200,headers:{'content-type':'text/html; charset=utf-8'}});
+  }
+  other.push(url.href);throw new Error('Unexpected request '+url.href);
+ };
+ const traces:Data[]=[];const info=console.info;console.info=(...values:unknown[])=>{if(values[0]==='oron.venue_visual')traces.push(JSON.parse(String(values[1])) as Data);};t.after(()=>{console.info=info;});
+ const sends=()=>telegram.filter(item=>/^send(?:Message|Photo|RichMessage)$/.test(item.method));
+ const status=(id:number)=>(sqlite.prepare('SELECT status FROM telegram_updates WHERE id=?').get(id) as {status:string}|undefined)?.status;
+ const actionCount=()=>(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n;
+ return {telegram,sends,pageRequests,other,traces,status,actionCount,searches:()=>searches,modelCalls:()=>models};
+}
+const update=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
+
+/* ---------- Documented shapes (core.telegram.org/bots/api: sendRichMessage, InputRichMessage, InputRichBlock*, RichText*) ---------- */
+const keys=(value:Data,required:string[],optional:string[]=[])=>{for(const key of required)assert.ok(key in value,`missing ${key} in ${JSON.stringify(value).slice(0,120)}`);for(const key of Object.keys(value))assert.ok(required.includes(key)||optional.includes(key),`undocumented field ${key}`);};
+const https=(value:unknown)=>{assert.equal(typeof value,'string');const url=new URL(value as string);assert.equal(url.protocol,'https:');assert.equal(url.username+url.password,'');};
+function assertRichText(value:unknown,depth=0):void{
+ assert.ok(depth<=16,'nesting');
+ if(typeof value==='string'){assert.ok(value.length>0,'empty text');return;}
+ if(Array.isArray(value)){assert.ok(value.length>0);for(const part of value)assertRichText(part,depth+1);return;}
+ const node=value as Data;
+ if(node.type==='bold'){keys(node,['type','text']);assertRichText(node.text,depth+1);return;}
+ assert.equal(node.type,'url');keys(node,['type','text','url']);https(node.url);assertRichText(node.text,depth+1);
+}
+function assertBlock(block:Data,depth=0):void{
+ assert.ok(depth<=16,'nesting');
+ switch(block.type){
+  case 'paragraph':keys(block,['type','text']);assertRichText(block.text);break;
+  case 'heading':keys(block,['type','text','size']);assertRichText(block.text);assert.ok(Number.isInteger(block.size)&&(block.size as number)>=1&&(block.size as number)<=6);break;
+  case 'list':keys(block,['type','items']);assert.ok((block.items as Data[]).length>0);for(const item of block.items as Data[]){keys(item,['blocks'],['value','type']);if('value' in item||'type' in item){assert.ok(Number.isInteger(item.value));assert.equal(item.type,'1');}assert.ok((item.blocks as Data[]).length>0);for(const child of item.blocks as Data[])assertBlock(child,depth+1);}break;
+  case 'photo':{keys(block,['type','photo'],['caption']);const photo=block.photo as Data;keys(photo,['type','media']);assert.equal(photo.type,'photo');https(photo.media);assert.equal(new URL(photo.media as string).search,'','no query on a photo');if(block.caption){keys(block.caption as Data,['text'],['credit']);assertRichText((block.caption as Data).text);}break;}
+  case 'slideshow':keys(block,['type','blocks'],['caption']);assert.ok((block.blocks as Data[]).length>=2);for(const child of block.blocks as Data[]){assert.equal(child.type,'photo');assertBlock(child,depth+1);}if(block.caption){keys(block.caption as Data,['text'],['credit']);assertRichText((block.caption as Data).text);}break;
+  case 'buttons':keys(block,['type','buttons'],['align']);assert.ok((block.buttons as Data[]).length>=1&&(block.buttons as Data[]).length<=8);for(const button of block.buttons as Data[]){keys(button,['text','url']);assert.equal(typeof button.text,'string');https(button.url);}break;
+  default:assert.fail(`unexpected block type ${String(block.type)}`);
+ }
+}
+/** The whole request: only documented parameters, blocks only (never html or markdown), and within the documented limits. */
+function assertRichRequest(body:Data):Data[]{
+ keys(body,['chat_id','rich_message']);assert.equal(body.chat_id,'7001','only the paired owner chat');
+ const message=body.rich_message as Data;keys(message,['blocks'],['skip_entity_detection','is_rtl']);assert.equal(message.skip_entity_detection,true);
+ const blocks=message.blocks as Data[];assert.ok(Array.isArray(blocks)&&blocks.length>0);for(const block of blocks)assertBlock(block);
+ const size=richMessageSize(blocks as never);assert.ok(size.textBytes<=32768&&size.blocks<=500&&size.media<=50);
+ return blocks;
+}
+const plain=(value:unknown):string=>typeof value==='string'?value:Array.isArray(value)?value.map(plain).join(''):plain((value as Data).text);
+/** Every piece of visible text in the message, in order. */
+function texts(blocks:Data[]):string[]{
+ const out:string[]=[];
+ const visit=(block:Data)=>{
+  if(block.type==='paragraph'||block.type==='heading')out.push(plain(block.text));
+  else if(block.type==='list')for(const item of block.items as Data[])(item.blocks as Data[]).forEach(visit);
+  else if(block.type==='photo'){if(block.caption)out.push(plain((block.caption as Data).text));}
+  else if(block.type==='slideshow'){(block.blocks as Data[]).forEach(visit);if(block.caption)out.push(plain((block.caption as Data).text));}
+  else for(const button of block.buttons as Data[])out.push(String(button.text));
+ };
+ blocks.forEach(visit);return out;
+}
+/** Every link target in the message: text links, buttons and photos. */
+function targets(blocks:Data[]):{links:[string,string][];buttons:[string,string][];photos:[string,string][]}{
+ const found={links:[] as [string,string][],buttons:[] as [string,string][],photos:[] as [string,string][]};
+ const rich=(value:unknown)=>{if(typeof value==='string')return;if(Array.isArray(value)){value.forEach(rich);return;}const node=value as Data;if(node.type==='url')found.links.push([plain(node.text),String(node.url)]);rich(node.text);};
+ const visit=(block:Data)=>{
+  if(block.type==='paragraph'||block.type==='heading')rich(block.text);
+  else if(block.type==='list')for(const item of block.items as Data[])(item.blocks as Data[]).forEach(visit);
+  else if(block.type==='photo')found.photos.push([plain((block.caption as Data).text),String((block.photo as Data).media)]);
+  else if(block.type==='slideshow')(block.blocks as Data[]).forEach(visit);
+  else for(const button of block.buttons as Data[])found.buttons.push([String(button.text),String(button.url)]);
+ };
+ blocks.forEach(visit);return found;
+}
+const noRawImage=(blocks:Data[])=>{const all=texts(blocks).join('\n');assert.doesNotMatch(all,/!\[|\]\(|\.(?:jpe?g|png|webp)\b|cdn\.sanity\.io|wp-content/i,'no raw image address or Markdown in the text');};
+
+/* ---------- Page evidence ---------- */
+test('branch page evidence: a chain page that names its place by the branch alone, with its own pinned image store',()=>{
+ const places=venuePagePlaces(DISHOOM_KX_PAGE,DISHOOM_KX);
+ assert.equal(places.length,1);
+ assert.deepEqual({name:places[0].name,address:places[0].address,photo:places[0].photo,food:places[0].food,self:places[0].self},{name:"King's Cross",address:'5 Stable Street, London, N1C 4AB',photo:DISHOOM_PHOTO,food:true,self:true});
+ assert.match(places[0].title??'',/^Dishoom \| Indian Restaurant In King's Cross/);
+ assert.equal(places[0].photoBackup,undefined,'the Open Graph crop carries a query and is not used');
+ // The image store is pinned to one site, one host, one project and dataset, one file-name shape, and no query.
+ assert.equal(isVenueOwnedImage(DISHOOM_PHOTO,DISHOOM_KX),true);
+ for(const [image,site] of [
+  [DISHOOM_PHOTO+'?w=1200',DISHOOM_KX],
+  [DISHOOM_PHOTO+'#x',DISHOOM_KX],
+  ['https://cdn.sanity.io/images/otherproj/production/41b3db5e44ed4caf35ec7d050df139c49d1fc0cd-1200x800.jpg',DISHOOM_KX],
+  ['https://cdn.sanity.io/images/daku84np/staging/41b3db5e44ed4caf35ec7d050df139c49d1fc0cd-1200x800.jpg',DISHOOM_KX],
+  ['https://cdn.sanity.io/images/daku84np/production/logo.jpg',DISHOOM_KX],
+  ['https://cdn.sanity.io/images/daku84np/production/9a797eca7ee2bd6f644710d59ebd52e7fdedef69-161x18.svg',DISHOOM_KX],
+  ['https://cdn.sanity.io/images/daku84np/production/41b3db5e44ed4caf35ec7d050df139c49d1fc0cd-9000x6000.jpg',DISHOOM_KX],
+  ['https://cdn.sanity.io/images/daku84np/production/../../x/41b3db5e44ed4caf35ec7d050df139c49d1fc0cd-1200x800.jpg',DISHOOM_KX],
+  ['https://evil.cdn.sanity.io/images/daku84np/production/41b3db5e44ed4caf35ec7d050df139c49d1fc0cd-1200x800.jpg',DISHOOM_KX],
+  ['http://cdn.sanity.io/images/daku84np/production/41b3db5e44ed4caf35ec7d050df139c49d1fc0cd-1200x800.jpg',DISHOOM_KX],
+  [DISHOOM_PHOTO,'https://www.notdishoom.com/kings-cross/'],
+  [DISHOOM_PHOTO,'https://www.pergolacanarywharf.co.uk/'],
+  ['https://images.unsplash.com/photo-1.jpg',DISHOOM_KX],
+ ] as const)assert.equal(isVenueOwnedImage(image,site),false,image+' on '+site);
+ assert.equal(safeVenuePhoto(DISHOOM_PHOTO,'https://www.pergolacanarywharf.co.uk/'),null,'another site cannot use the store');
+ // The archived record is one branch of one site.
+ assert.deepEqual(archivedBranchPhoto('www.francomanca.co.uk',branch=>branch==='canarywharf'),{label:'Canary Wharf',website:FM_HOME,photo:FM_PHOTO});
+ assert.equal(archivedBranchPhoto('www.francomanca.co.uk',branch=>branch==='soho'),null);
+ assert.equal(archivedBranchPhoto('francomanca.example',()=>true),null);
+});
+
+/* ---------- One venue ---------- */
+const DISHOOM_ASK='Would you recommend Dishoom King’s Cross for dinner? Show a photo, its official website and a map';
+const dishoomReply={summary:'Yes, Dishoom King’s Cross is a strong pick: Bombay comfort food in a big converted transit shed, and the house black daal is the thing to order',sections:[],sources:[{title:'Dishoom King’s Cross',url:DISHOOM_KX}],followUp:null};
+const dishoomSources=[DISHOOM_KX,DISHOOM_HOME,DISHOOM_CG,'https://www.tripadvisor.co.uk/Restaurant_Review-dishoom'];
+
+test('Dishoom King’s Cross: one rich message with the branch heading, its own photo, the reason, and Website and Map buttons',async t=>{
+ const f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE,[DISHOOM_HOME]:DISHOOM_HOME_PAGE}});
+ await handleUpdate(update(1,DISHOOM_ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],'exactly one message, sent once');
+ const blocks=assertRichRequest(f.sends()[0].body);
+ assert.deepEqual(blocks.map(block=>block.type),['heading','photo','paragraph','buttons']);
+ const found=targets(blocks);
+ assert.deepEqual(found.links,[['Dishoom King’s Cross',DISHOOM_KX]],'the heading is the verified name, linked to the branch page');
+ assert.deepEqual(found.photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]],'the branch page’s own image, with no crop query, labelled with the venue');
+ assert.deepEqual(found.buttons.map(([label])=>label),['Website','Map']);
+ assert.equal(found.buttons[0][1],DISHOOM_KX);
+ assert.equal(decodeURIComponent(found.buttons[1][1]).replace(/\+/g,' '),'https://www.google.com/maps/search/?api=1&query=Dishoom King\'s Cross, 5 Stable Street, London, N1C 4AB');
+ assert.equal(plain(blocks[2].text),dishoomReply.summary,'the reason is kept whole');
+ noRawImage(blocks);
+ assert.deepEqual(f.pageRequests,[DISHOOM_KX],'one read: the branch page from the search results, not the home page or another branch');
+ assert.deepEqual(f.other,[],'the image itself is never fetched by Oron');
+ assert.equal(f.actionCount(),0,'a recommendation prepares no booking or approval');
+ assert.equal(f.status(1),'done');
+ assert.equal(f.traces[0].state,'card_with_photo');assert.equal(f.traces[0].pageBytes,DISHOOM_KX_BYTES);assert.ok((f.traces[0].pageBytes as number)<=VENUE_PAGE_LIMITS.pageBytes);
+ assert.doesNotMatch(JSON.stringify(f.traces),/dishoom|stable|https?:/i,'the trace holds no name, address or URL');
+});
+
+for(const [label,pages,sources,state] of [
+ ['only a sibling branch page is in the results',{[DISHOOM_CG]:dishoomBranch(DISHOOM_CG,'Covent Garden','12 Upper St Martin’s Lane','WC2H 9FB',DISHOOM_PHOTO),[DISHOOM_HOME]:DISHOOM_HOME_PAGE},[DISHOOM_CG,DISHOOM_HOME],null],
+ ['only the brand home page is in the results',{[DISHOOM_HOME]:DISHOOM_HOME_PAGE},[DISHOOM_HOME],null],
+ ['the branch page declares a different branch',{[DISHOOM_KX]:dishoomBranch(DISHOOM_KX,'Shoreditch','7 Boundary Street','E2 7JE',DISHOOM_PHOTO)},dishoomSources,'place_not_declared'],
+ ['the branch page declares the place as another page’s',{[DISHOOM_KX]:dishoomBranch(DISHOOM_KX,"King's Cross",'5 Stable Street','N1C 4AB',DISHOOM_PHOTO).replace(`"name":"King's Cross","url":"${DISHOOM_KX}"`,`"name":"King's Cross","url":"${DISHOOM_CG}"`)},dishoomSources,'place_not_declared'],
+ ['the branch page declares two addresses',{[DISHOOM_KX]:dishoomBranch(DISHOOM_KX,"King's Cross",'5 Stable Street','N1C 4AB',DISHOOM_PHOTO).replace('</head>',`<script type="application/ld+json">${JSON.stringify({'@type':'Restaurant',name:"King's Cross",url:DISHOOM_KX,address:{streetAddress:'1 Other Street',postalCode:'N1 9AA'}})}</script></head>`)},dishoomSources,'place_ambiguous'],
+ ['the branch page redirects to a sibling',{[DISHOOM_KX]:{redirect:DISHOOM_CG},[DISHOOM_CG]:dishoomBranch(DISHOOM_CG,'Covent Garden','12 Upper St Martin’s Lane','WC2H 9FB',DISHOOM_PHOTO)},dishoomSources,'place_not_declared'],
+ ['the branch page is not found',{[DISHOOM_HOME]:DISHOOM_HOME_PAGE},dishoomSources,'page_unavailable'],
+] as const){
+ test(`fail closed, no photo, map or card: ${label}`,async t=>{
+  const f=fixture(t,{synthesis:dishoomReply,sources:[...sources],pages});
+  await handleUpdate(update(2,DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendMessage'],'the answer still goes out once, as text');
+  const sent=f.sends()[0].body;
+  assert.match(String(sent.text),/^Yes, Dishoom King’s Cross is a strong pick/);assert.equal(sent.reply_markup,undefined);
+  assert.deepEqual(sent.link_preview_options,{is_disabled:true});
+  assert.deepEqual((sent.entities as Data[]).filter(entity=>entity.type==='text_link'),[],'the venue the owner named gets no link without its own branch evidence');
+  if(state)assert.equal(f.traces[0].state,state);
+ });
+}
+
+test('rejected image addresses on a verified branch page: links and map still go out rich, with no photo',async t=>{
+ for(const [id,image] of [[3,'https://cdn.sanity.io/images/otherproj/production/41b3db5e44ed4caf35ec7d050df139c49d1fc0cd-1200x800.jpg'],[4,DISHOOM_OG.replace(/&amp;/g,'&')],[5,'https://images.unsplash.com/photo-1.jpg'],[6,undefined]] as const){
+  const f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages:{[DISHOOM_KX]:dishoomBranch(DISHOOM_KX,"King's Cross",'5 Stable Street','N1C 4AB',image)}});
+  await handleUpdate(update(id,DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+  const blocks=assertRichRequest(f.sends()[0].body);
+  assert.deepEqual(blocks.map(block=>block.type),['heading','paragraph','buttons'],String(image));
+  assert.deepEqual(targets(blocks).photos,[]);assert.equal(f.traces[0].state,'card_no_photo');
+ }
+});
+
+/* ---------- Franco Manca Canary Wharf: the branch page is gone ---------- */
+const FM_ASK='Is Franco Manca Canary Wharf any good for pizza? Send a photo of that branch';
+const fmReply={summary:'Franco Manca Canary Wharf is a solid, cheap sourdough pizza stop by the Crossrail station, with pizzas from about £9',sections:[],sources:[{title:'Franco Manca',url:FM_CW}],followUp:null};
+
+test('Franco Manca Canary Wharf, branch page answers 404: the pinned first-party branch photo, no dead link, no map, no claim it is open',async t=>{
+ const f=fixture(t,{synthesis:fmReply,sources:[FM_CW,FM_HOME,'https://www.timeout.com/london/restaurants/franco-manca'],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(10,FM_ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks);
+ assert.deepEqual(blocks.map(block=>block.type),['heading','photo','paragraph','buttons']);
+ assert.deepEqual(found.photos,[['Franco Manca Canary Wharf',FM_PHOTO]]);
+ assert.deepEqual(found.links,[['Franco Manca Canary Wharf',FM_HOME]]);assert.deepEqual(found.buttons,[['Website',FM_HOME]]);
+ assert.ok(!JSON.stringify(f.sends()[0].body).includes('/restaurants/canary-wharf'),'the page that answered 404 is not linked anywhere');
+ assert.equal(plain(blocks[2].text),fmReply.summary,'nothing is added about opening hours or whether it is open');
+ assert.deepEqual(f.pageRequests,[FM_CW]);assert.deepEqual(f.other,[]);
+ assert.equal(f.traces[0].state,'card_archived_photo');assert.equal(f.traces[0].page,'http_404');
+});
+
+for(const [label,spec,ask,sources] of [
+ ['the page read fails without an answer',{network:true as const},FM_ASK,[FM_CW,FM_HOME]],
+ ['the page answers 500',{status:500},FM_ASK,[FM_CW,FM_HOME]],
+ ['the page answers 403 (a bot check)',{status:403},FM_ASK,[FM_CW,FM_HOME]],
+ ['the page is a 200 shell that declares nothing',{html:'<html><title>Just a moment</title></html>'},FM_ASK,[FM_CW,FM_HOME]],
+ ['no photo was asked for',undefined,'Is Franco Manca Canary Wharf any good for pizza?',[FM_CW,FM_HOME]],
+ ['another branch was asked about',undefined,'Is Franco Manca Soho any good for pizza? Send a photo of that branch',[FM_SOHO,FM_HOME]],
+ ['only the brand home page is in the results',undefined,FM_ASK,[FM_HOME]],
+] as const){
+ test(`Franco Manca, no archived photo when ${label}: truthful text, no photo`,async t=>{
+  const f=fixture(t,{synthesis:{...fmReply,summary:fmReply.summary.replace('Canary Wharf',ask.includes('Soho')?'Soho':'Canary Wharf')},sources:[...sources],pages:{[FM_HOME]:'<html></html>',...(spec?{[FM_CW]:spec}:{})}});
+  await handleUpdate(update(11,ask));
+  assert.equal(f.sends().length,1);
+  assert.ok(!JSON.stringify(f.sends()[0].body).includes('moodboard'),'the pinned image is not used');
+  assert.notEqual(f.sends()[0].method,'sendPhoto');
+  assert.ok(!JSON.stringify(f.sends()[0].body).includes('/restaurants/'),'no unverified branch page is linked');
+ });
+}
+
+/* ---------- Several venues ---------- */
+const BOTH_ASK='Compare Dishoom King’s Cross and Franco Manca Canary Wharf for a cheap dinner, with a photo of each and their websites';
+const bothReply={summary:'Both work for a cheap dinner, and they are quite different',sections:[{title:'Picks',items:['Franco Manca Canary Wharf: sourdough pizza from about £9, quick and casual','Dishoom King’s Cross: Bombay comfort food, busier and pricier, worth it for the black daal','Tayyabs: no official site found, cash-friendly Punjabi grill']}],sources:[],followUp:'Want me to check walk-in times?'};
+const bothSources=[DISHOOM_KX,DISHOOM_HOME,FM_CW,FM_HOME,'https://www.timeout.com/london/restaurants/cheap-eats'];
+
+test('two named branches: one message, an ordered shortlist, and a slideshow whose numbered captions match each venue',async t=>{
+ const f=fixture(t,{synthesis:bothReply,sources:bothSources,pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE,[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(20,BOTH_ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],'one message');
+ const blocks=assertRichRequest(f.sends()[0].body);
+ assert.deepEqual(blocks.map(block=>block.type),['paragraph','slideshow','paragraph','list','paragraph','list']);
+ // Slides are in the order the reply names the venues, each labelled with its own venue and number.
+ const slideshow=blocks[1],slides=(slideshow.blocks as Data[]).map(slide=>[plain((slide.caption as Data).text),String((slide.photo as Data).media)]);
+ assert.deepEqual(slides,[['1. Franco Manca Canary Wharf',FM_PHOTO],['2. Dishoom King’s Cross',DISHOOM_PHOTO]]);
+ assert.equal(plain((slideshow.caption as Data).text),'1. Franco Manca Canary Wharf · 2. Dishoom King’s Cross','the slideshow caption lists the same labels in slide order');
+ // The venue list is numbered with the documented ordered-list fields, in the same order as the labels.
+ const venues=(blocks[5].items as Data[]);
+ assert.deepEqual(venues.map(item=>[item.value,item.type,plain((item.blocks as Data[])[0].text)]),[[1,'1','Franco Manca Canary Wharf: Website'],[2,'1','Dishoom King’s Cross: Website · Map']]);
+ const found=targets(blocks);
+ assert.deepEqual(found.links.filter(([label])=>label==='Website'||label==='Map').map(([label,url])=>[label,url.split('?')[0]]),[['Website',FM_HOME],['Website',DISHOOM_KX],['Map','https://www.google.com/maps/search/']]);
+ assert.deepEqual(found.links.filter(([label])=>/Franco|Dishoom/.test(label)),[['Franco Manca Canary Wharf',FM_HOME],['Dishoom King’s Cross',DISHOOM_KX]],'each name is linked once, where the reply says it');
+ assert.deepEqual(found.buttons,[],'no unlabelled buttons on a shortlist');
+ // Every recommendation and detail stays visible, including the one with no site and no photo.
+ const all=texts(blocks).join('\n');
+ for(const fact of [bothReply.summary,'Picks','sourdough pizza from about £9, quick and casual','Bombay comfort food, busier and pricier, worth it for the black daal','Tayyabs: no official site found, cash-friendly Punjabi grill','Want me to check walk-in times?'])assert.ok(all.includes(fact),fact);
+ noRawImage(blocks);
+ assert.deepEqual([...f.pageRequests].sort(),[FM_CW,DISHOOM_KX].sort(),'each venue page is read once');
+ assert.equal(f.traces[0].state,'shortlist_with_photos');assert.equal(f.traces[0].photos,2);assert.equal(f.traces[0].pages,2);
+});
+
+test('a named multiline shortlist row is rendered once: its name keeps its link',()=>{
+ const reply=normalizeAssistantReply({summary:'Two picks',sections:[{title:'Picks',items:['Dishoom King’s Cross\nBombay comfort food\n5 Stable Street','Late bar\nOpen until 1am']}],sources:[],followUp:null,venueCards:[{name:'Dishoom King’s Cross',website:DISHOOM_KX,photo:DISHOOM_PHOTO,listed:true},{name:'Franco Manca',website:FM_HOME,listed:true}]});
+ const rich=renderTelegramRich(reply)!;const blocks=rich.blocks as unknown as Data[];
+ const rows=((blocks.find(block=>block.type==='list')!.items as Data[])[0].blocks as Data[]);
+ assert.deepEqual(rows[0].text,{type:'url',text:{type:'bold',text:'Dishoom King’s Cross'},url:DISHOOM_KX},'the first row is the linked name');
+ assert.deepEqual(rows.slice(1).map(row=>row.text),['Bombay comfort food','5 Stable Street']);
+ const second=((blocks.find(block=>block.type==='list')!.items as Data[])[1].blocks as Data[]);
+ assert.deepEqual(second[0].text,{type:'bold',text:'Late bar'},'a title row with no venue is bold');
+ assert.deepEqual(targets(blocks).photos,[['1. Dishoom King’s Cross',DISHOOM_PHOTO]],'one verified photo of a list is a single labelled photo, not a slideshow, and a venue the reply does not name gets nothing');
+});
+
+test('a fast verified photo survives beside a slow page and an unavailable one: one labelled photo, every venue still in the text',async t=>{
+ const reply={summary:'Three options',sections:[{title:'Picks',items:['Dishoom King’s Cross: Bombay comfort food','The Delaunay: grand European café','Brasserie Zédel: cheap French prix fixe']}],sources:[],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[DISHOOM_KX,DELAUNAY,ZEDEL],pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE,[DELAUNAY]:{html:DELAUNAY_PAGE,delayMs:2900},[ZEDEL]:{status:503}}});
+ const began=performance.now();
+ await handleUpdate(update(30,'Recommend a few restaurants for dinner in London with photos and websites'));
+ assert.ok(performance.now()-began<2900,'the reply does not wait for the slow page beyond the shared 2.5 s');
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks);
+ assert.deepEqual(found.photos,[['1. Dishoom King’s Cross',DISHOOM_PHOTO]],'the photo already verified is kept, labelled, and never stands for the list');
+ assert.ok(!blocks.some(block=>block.type==='slideshow'));
+ const all=texts(blocks).join('\n');for(const fact of reply.sections[0].items)assert.ok(all.includes(fact),fact);
+ assert.deepEqual(found.links.filter(([label])=>/Delaunay|Zédel/.test(label)),[['The Delaunay',DELAUNAY],['Brasserie Zédel',ZEDEL]],'the others keep their search-result links');
+ assert.equal(f.traces[0].pages,3);assert.equal(f.traces[0].pagesDone,2);assert.equal(f.traces[0].state,'shortlist_with_photos');
+ assert.ok(f.pageRequests.length<=VENUE_READ_LIMIT);
+});
+
+test('shortlist reads are bounded: at most three pages, in parallel, one request each',async t=>{
+ const names=['Alphaeatery','Betabistro','Gammagrill','Deltadiner','Epsiloncafe'];
+ const site=(name:string)=>`https://www.${name.toLowerCase()}.co.uk/`;
+ const reply={summary:'Five options',sections:[{title:'Picks',items:names.map(name=>`${name}: good value`)}],sources:[],followUp:null};
+ const pages=Object.fromEntries(names.map(name=>[site(name),{delayMs:150,html:head(site(name),{},[{'@type':'Restaurant',name,url:site(name),image:site(name)+'room.jpg',address:{streetAddress:'1 High Street',postalCode:'E1 1AA'}}])}]));
+ const f=fixture(t,{synthesis:reply,sources:names.map(site),pages});
+ const began=performance.now();
+ await handleUpdate(update(31,'Recommend five cheap restaurants with photos'));
+ assert.equal(f.pageRequests.length,3);assert.equal(new Set(f.pageRequests).size,3);
+ assert.ok(performance.now()-began<1000,'three 150 ms reads run together, not one after another');
+ const blocks=assertRichRequest(f.sends()[0].body);
+ assert.equal((blocks.find(block=>block.type==='slideshow')!.blocks as Data[]).length,3);
+ assert.equal(targets(blocks).links.filter(([label])=>names.includes(label)).length,5,'the unread venues keep their name links');
+});
+
+/* ---------- Existing venues stay correct ---------- */
+test('Brasserie Zédel and The Delaunay still verify, now as rich messages',async t=>{
+ const zedel=fixture(t,{synthesis:{summary:'Yes, it’s a good pick for classic French food near Piccadilly Circus, with a grand, lively Art Deco dining room',sections:[{title:'Photo',items:['![Brasserie Zédel dining room](https://prod-pics.guide.michelin.com/api/public/content/e73215f092654ff1bf6f11475c4ea81b.jpeg?format=webp&h=500&w=500)']},{title:'Links',items:[`Official website: ${ZEDEL}`,'Google Maps: https://www.google.com/maps/search/?api=1&query=Brasserie+Z%C3%A9del']}],sources:[],followUp:null},sources:[ZEDEL,'https://guide.michelin.com/gb/en/greater-london/london/restaurant/brasserie-zedel'],pages:{[ZEDEL]:ZEDEL_PAGE}});
+ await handleUpdate(update(40,'Would you recommend Brasserie Zédel for French food near Piccadilly Circus? Keep it short and show an inline photo of the restaurant, its official website and a map.'));
+ let blocks=assertRichRequest(zedel.sends()[0].body),found=targets(blocks);
+ assert.deepEqual(zedel.sends().map(item=>item.method),['sendRichMessage']);
+ assert.deepEqual(found.photos,[['Brasserie Zédel',ZEDEL_OG]],'the official same-page Open Graph photo, never the guide’s');
+ assert.deepEqual(found.links,[['Brasserie Zédel',ZEDEL]]);assert.deepEqual(found.buttons.map(([label])=>label),['Website','Map']);
+ assert.match(decodeURIComponent(found.buttons[1][1]).replace(/\+/g,' '),/20 Sherwood Street/);
+ assert.equal(texts(blocks).filter(text=>text==='Brasserie Zédel').length,2,'the name is the heading and the photo label, not a repeated first line');
+ noRawImage(blocks);assert.ok(!JSON.stringify(blocks).includes('michelin'));
+ const delaunay=fixture(t,{synthesis:{summary:'The Delaunay is a grand European café-restaurant on Aldwych, good for a pre-theatre dinner',sections:[],sources:[],followUp:null},sources:[DELAUNAY,'https://www.tripadvisor.co.uk/Restaurant_Review-the-delaunay'],pages:{[DELAUNAY]:DELAUNAY_PAGE}});
+ await handleUpdate(update(41,'Is The Delaunay good for dinner? Send its official link and a photo'));
+ assert.deepEqual(delaunay.sends().map(item=>item.method),['sendRichMessage']);
+ blocks=assertRichRequest(delaunay.sends()[0].body);found=targets(blocks);
+ assert.deepEqual(found.photos,[['The Delaunay',DELAUNAY_PHOTO]],'the site’s own JSON-LD image; the resizing-proxy Open Graph image is refused');
+ assert.deepEqual(found.links,[['The Delaunay',DELAUNAY]]);assert.match(decodeURIComponent(found.buttons[1][1]).replace(/\+/g,' '),/55 Aldwych/);
+});
+
+/* ---------- Preferences ---------- */
+test('photo and link preferences: no photos keeps links, no links keeps only the photo, text only stays plain, sources only on request',async t=>{
+ const pages={[DISHOOM_KX]:DISHOOM_KX_PAGE};
+ let f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages});
+ await handleUpdate(update(50,'Would you recommend Dishoom King’s Cross for dinner? Its official website and a map, no photos'));
+ let blocks=assertRichRequest(f.sends()[0].body);
+ assert.deepEqual(blocks.map(block=>block.type),['heading','paragraph','buttons']);assert.deepEqual(targets(blocks).photos,[]);
+ assert.ok(!JSON.stringify(f.sends()[0].body).includes('sanity'));
+
+ f=fixture(t,{synthesis:{...dishoomReply,summary:dishoomReply.summary+`. Menu: https://www.dishoom.com/menus/ and site ${DISHOOM_KX}`},sources:dishoomSources,pages});
+ await handleUpdate(update(51,'Would you recommend Dishoom King’s Cross for dinner? Show a photo, no links'));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ blocks=assertRichRequest(f.sends()[0].body);
+ assert.deepEqual(blocks.map(block=>block.type),['heading','photo','paragraph']);
+ const found=targets(blocks);assert.deepEqual(found.links,[]);assert.deepEqual(found.buttons,[]);assert.deepEqual(found.photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]]);
+ assert.doesNotMatch(texts(blocks).join('\n'),/https?:\/\/|dishoom\.com/i,'no address is left for Telegram to make clickable');
+ assert.equal((f.sends()[0].body.rich_message as Data).skip_entity_detection,true);
+
+ f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages});
+ await handleUpdate(update(52,'Would you recommend Dishoom King’s Cross for dinner? Text only, no links and no photos'));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendMessage'],'both declined: the plain path, which is also the owner’s per-message opt-out');
+ assert.deepEqual((f.sends()[0].body.entities as Data[]).filter(entity=>entity.type==='text_link'),[]);assert.equal(f.sends()[0].body.reply_markup,undefined);
+
+ f=fixture(t,{synthesis:{...dishoomReply,sources:[{title:'Dishoom King’s Cross',url:DISHOOM_KX},{title:'Time Out review',url:'https://www.timeout.com/london/restaurants/dishoom-kings-cross'}]},sources:[...dishoomSources,'https://www.timeout.com/london/restaurants/dishoom-kings-cross'],pages});
+ await handleUpdate(update(53,DISHOOM_ASK));
+ assert.ok(!texts(assertRichRequest(f.sends()[0].body)).includes('Sources'),'no source list by default');
+ f=fixture(t,{synthesis:{...dishoomReply,sources:[{title:'Dishoom King’s Cross',url:DISHOOM_KX},{title:'Time Out review',url:'https://www.timeout.com/london/restaurants/dishoom-kings-cross'}]},sources:[...dishoomSources,'https://www.timeout.com/london/restaurants/dishoom-kings-cross'],pages});
+ await handleUpdate(update(54,DISHOOM_ASK+', with source links'));
+ blocks=assertRichRequest(f.sends()[0].body);
+ assert.ok(texts(blocks).includes('Sources'));
+ assert.deepEqual(targets(blocks).links.slice(1),[['Time Out review','https://www.timeout.com/london/restaurants/dishoom-kings-cross']],'the venue’s own page is not repeated as a source');
+});
+
+/* ---------- Text safety and limits ---------- */
+test('multilingual and long text: every character kept as written, ordinary links kept, and an oversize reply stays on the split-text path',async t=>{
+ const card={name:'Café Ünïcode 小館',website:'https://www.cafeunicode.co.uk/',map:'https://www.google.com/maps/search/?api=1&query=Caf%C3%A9+%C3%9Cn%C3%AFcode',menu:'https://www.cafeunicode.co.uk/menu/',booking:'https://www.cafeunicode.co.uk/book/',photo:'https://www.cafeunicode.co.uk/room.jpg'};
+ const summary='Café Ünïcode 小館 は静かで 🍜 おすすめ، مطعم جيد <b>not markup</b> & [x](y) 5 * 3 = 15';
+ const reply={summary,sections:[{title:'Détails',items:['Ouvert 12h–23h\nPrix: 15–25 £','Menu du jour: https://www.cafeunicode.co.uk/menu/today (changes daily)']}],sources:[],followUp:'¿Reservo? I can’t book here',venueCards:[card]};
+ const rich=renderTelegramRich(reply)!;const blocks=rich.blocks as unknown as Data[];
+ for(const block of blocks)assertBlock(block);
+ const all=texts(blocks);
+ assert.ok(all.includes(summary),'the summary is carried as plain text: nothing is parsed as markup');
+ for(const fact of ['Détails','Ouvert 12h–23h','Prix: 15–25 £','¿Reservo? I can’t book here'])assert.ok(all.includes(fact),fact);
+ assert.deepEqual(targets(blocks).buttons,[['Website',card.website],['Map',card.map],['Menu',card.menu],['Book',card.booking]],'Book is only a link to the venue’s booking page');
+ assert.deepEqual(targets(blocks).links.filter(([label])=>label.startsWith('https://')),[['https://www.cafeunicode.co.uk/menu/today','https://www.cafeunicode.co.uk/menu/today']],'a distinct page the reply spells out stays, as a link');
+ assert.equal(JSON.stringify(rich).includes('callback_data'),false,'no button performs an action');
+ // Size is counted in UTF-8 bytes, so multi-byte text can never slip past the limit.
+ assert.equal(richMessageSize([{type:'paragraph',text:'小館🍜'}]).textBytes,10);
+ const chunk='細部 '.repeat(1300).trim();
+ const long={...reply,sections:[{title:'長い',items:[chunk+' 一',chunk+' 二',chunk+' 三',chunk+' 四']}]};
+ assert.ok(new TextEncoder().encode(long.sections[0].items.join('')).length>TELEGRAM_RICH_LIMITS.textBytes);
+ assert.equal(renderTelegramRich(long),null,'over the documented text limit: not sent rich');
+ // Over the webhook the same size of reply goes out in full on the existing split-text path.
+ const f=fixture(t,{synthesis:{...dishoomReply,sections:long.sections},sources:dishoomSources,pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE}});
+ await handleUpdate(update(60,DISHOOM_ASK));
+ assert.ok(f.sends().length>1&&f.sends().every(item=>item.method==='sendMessage'));
+ const sent=f.sends().map(item=>String(item.body.text)).join('');
+ assert.equal((sent.match(/細部/g)??[]).length,1300*4,'nothing is cut off');for(const mark of ['一','二','三','四'])assert.ok(sent.includes(' '+mark));
+});
+
+test('model output cannot carry venue cards into a rich message, and a card’s fields are validated',async t=>{
+ const forged={summary:'Here is a place',sections:[],sources:[],followUp:null,venueCards:[{name:'place',website:'https://attacker.example/',photo:'https://attacker.example/x.jpg',listed:true}]};
+ assert.equal(normalizeModelReply(forged).venueCards,undefined);
+ assert.equal(renderTelegramRich(normalizeModelReply(forged)),null,'no cards: not a rich reply');
+ for(const card of [
+  {name:'Dishoom',website:DISHOOM_KX,photo:DISHOOM_PHOTO+'?w=1'},
+  {name:'Dishoom',website:'https://www.other.example/',photo:DISHOOM_PHOTO},
+  {name:'Dishoom',website:DISHOOM_KX,menu:'https://attacker.example/menu/'},
+  {name:'Dishoom',website:DISHOOM_KX,menu:'javascript:alert(1)'},
+  {name:'Dishoom',website:DISHOOM_KX,map:'https://maps.attacker.example/'},
+ ])assert.throws(()=>normalizeAssistantReply({summary:'x',sections:[],sources:[],followUp:null,venueCards:[card]}),TypeError,JSON.stringify(card));
+ const f=fixture(t,{synthesis:forged,sources:['https://www.tripadvisor.co.uk/x']});
+ await handleUpdate(update(61,'recommend a restaurant for dinner with a photo'));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendMessage']);assert.ok(!JSON.stringify(f.sends()[0].body).includes('attacker'));
+});
+
+/* ---------- Delivery ---------- */
+const richPages={[DISHOOM_KX]:DISHOOM_KX_PAGE};
+for(const [label,rich] of [
+ ['HTTP 400 Bad Request',()=>Response.json({ok:false,error_code:400,description:'Bad Request: can\'t parse rich message'},{status:400})],
+ ['HTTP 404 (the method is unknown to this API server)',()=>Response.json({ok:false,error_code:404,description:'Not Found'},{status:404})],
+ ['HTTP 200 body with ok:false and error_code 400',()=>Response.json({ok:false,error_code:400,description:'Bad Request'})],
+] as const){
+ test(`Telegram explicitly refuses the rich message (${label}): the same turn goes out once the existing way`,async t=>{
+  const f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages:richPages,rich});
+  await handleUpdate(update(70,DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage','sendPhoto'],'one rich call, then one photo with caption');
+  const legacy=f.sends()[1].body;
+  assert.equal(legacy.photo,DISHOOM_PHOTO);assert.match(String(legacy.caption),/^Yes, Dishoom King’s Cross is a strong pick/);
+  assert.deepEqual((((legacy.reply_markup as Data).inline_keyboard as Data[][])[0]).map(button=>button.text),['Map']);
+  assert.equal(f.status(70),'done');assert.equal(f.searches(),1,'the answer is not generated again');
+ });
+}
+test('the rich message and then the photo are both refused: one text message with link previews off, three sends at most',async t=>{
+ const f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages:richPages,rich:()=>Response.json({ok:false,error_code:400,description:'Bad Request'},{status:400}),photo:'reject'});
+ await handleUpdate(update(71,DISHOOM_ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage','sendPhoto','sendMessage']);
+ assert.deepEqual(f.sends()[2].body.link_preview_options,{is_disabled:true});
+});
+for(const [label,rich] of [
+ ['network failure or timeout','network'],
+ ['unreadable body',()=>new Response('<html>',{status:200})],
+ ['HTTP 200 with {}',()=>Response.json({})],
+ ['HTTP 200 with a result but no ok',()=>Response.json({result:{message_id:1}})],
+ ['HTTP 502 with ok:false',()=>Response.json({ok:false,error_code:502,description:'Bad Gateway'},{status:502})],
+ ['HTTP 400 with a 5xx error_code',()=>Response.json({ok:false,error_code:500},{status:400})],
+ ['HTTP 400 with valid JSON missing ok',()=>Response.json({error_code:400},{status:400})],
+ ['a redirect',()=>new Response(null,{status:302,headers:{location:'https://example.com/'}})],
+] as const){
+ test(`uncertain rich delivery (${label}) is never followed by a photo or text send, and a redelivered update does not send again`,async t=>{
+  const f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages:richPages,rich:rich as Options['rich']});
+  await handleUpdate(update(72,DISHOOM_ASK)).catch(()=>undefined);
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+  assert.equal(f.status(72),'uncertain');
+  await handleUpdate(update(72,DISHOOM_ASK)).catch(()=>undefined);
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],'no replay');
+  assert.equal(f.searches(),1);
+ });
+}
+for(const [label,code] of [['a rate limit (429, retry_after)',429],['a blocked bot (403)',403],['a bad token (401)',401]] as const){
+ test(`${label} on the rich message is not a format problem: no fallback send in this turn`,async t=>{
+  const f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages:richPages,rich:()=>Response.json({ok:false,error_code:code,description:'Refused',...(code===429?{parameters:{retry_after:5}}:{})},{status:code})});
+  await handleUpdate(update(73,DISHOOM_ASK)).catch(()=>undefined);
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],'Telegram refused the send itself; the photo or text path would be refused the same way');
+  assert.notEqual(f.status(73),'done');
+ });
+}
+test('a duplicate webhook update is answered and sent once',async t=>{
+ const f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages:richPages});
+ await handleUpdate(update(74,DISHOOM_ASK));await handleUpdate(update(74,DISHOOM_ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);assert.equal(f.searches(),1);
+});
+test('the deployment switch: TELEGRAM_RICH_REPLIES=off keeps the photo/text path with no webhook change',async t=>{
+ for(const value of ['off','0','false','No']){
+  const f=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages:richPages,env:{TELEGRAM_RICH_REPLIES:value}});
+  await handleUpdate(update(75,DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendPhoto'],value);
+ }
+ const on=fixture(t,{synthesis:dishoomReply,sources:dishoomSources,pages:richPages,env:{TELEGRAM_RICH_REPLIES:'on'}});
+ await handleUpdate(update(76,DISHOOM_ASK));
+ assert.deepEqual(on.sends().map(item=>item.method),['sendRichMessage']);
+});
+
+/* ---------- Everything else stays on its existing path ---------- */
+test('greetings, non-venue answers, scheduled and notification sends never use a rich message',async t=>{
+ const f=fixture(t,{synthesis:{summary:'Three things today',sections:[{title:'Agenda',items:['Standup\n09:30\nRoom 2','Lunch with Sam\n12:30']}],sources:[{title:'Calendar',url:'https://calendar.google.com/'}],followUp:null},sources:['https://www.bbc.co.uk/news']});
+ await handleUpdate(update(80,'hi'));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendMessage']);assert.equal(f.modelCalls(),0,'a greeting makes no model call and no rich call');
+ await handleUpdate(update(81,'what is on the news today'));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendMessage','sendMessage'],'a structured non-venue answer keeps the text path');
+ // Scheduled jobs and check-ins call sendReply without the rich option, and notifications use plain text.
+ const card={name:'Dishoom King’s Cross',website:DISHOOM_KX,photo:DISHOOM_PHOTO,map:'https://www.google.com/maps/search/?api=1&query=Dishoom'};
+ await sendReply('owner',{summary:'Dishoom King’s Cross is booked for tonight',sections:[],sources:[],followUp:null,venueCards:[card]});
+ await sendPlainText('owner','Reminder: dinner at 7');
+ assert.deepEqual(f.sends().slice(2).map(item=>item.method),['sendPhoto','sendMessage']);
+ assert.ok(!f.telegram.some(item=>item.method==='sendRichMessage'));
+ // The existing renderer is unchanged for one venue, and never shows a listed venue's photo or buttons.
+ const lone=renderTelegramVisual({summary:'Dishoom King’s Cross is good',sections:[],sources:[],followUp:null,venueCards:[card]});
+ assert.equal(lone.photo,DISHOOM_PHOTO);assert.deepEqual(lone.buttons.map(button=>button.text),['Map']);
+ const listed=renderTelegramVisual({summary:'Dishoom King’s Cross is good',sections:[],sources:[],followUp:null,venueCards:[{...card,listed:true}]});
+ assert.equal(listed.photo,null);assert.deepEqual(listed.buttons,[]);assert.deepEqual(listed.entities.filter(entity=>entity.type==='text_link').map(entity=>entity.url),[DISHOOM_KX]);
+});
+
+test('buildVenueCards: a shortlist is first-party only, capped, and each card is marked as one of several',()=>{
+ const evidence={urls:[DISHOOM_KX,DISHOOM_HOME,DISHOOM_CG,FM_CW,FM_HOME],citations:Object.entries(TITLES).map(([url,title])=>({url,title}))};
+ const first=buildVenueCards({reply:bothReply as never,message:BOTH_ASK,evidence});
+ assert.deepEqual(first.readUrls,[DISHOOM_KX,FM_CW]);assert.equal(first.state,'not_single');
+ assert.deepEqual(first.cards,[],'venues the owner named get nothing before their own pages are read');
+ const places=venuePagePlaces(DISHOOM_KX_PAGE,DISHOOM_KX);
+ const second=buildVenueCards({reply:bothReply as never,message:BOTH_ASK,evidence,places,gone:[FM_CW]});
+ assert.deepEqual(second.cards.map(card=>[card.name,card.website,card.photo,!!card.map,card.listed]),[['Dishoom King’s Cross',DISHOOM_KX,DISHOOM_PHOTO,true,true],['Franco Manca Canary Wharf',FM_HOME,FM_PHOTO,false,true]]);
+ // A timeout or unknown failure is not "gone": no archived photo, and no card for a venue that was only named.
+ const unknown=buildVenueCards({reply:bothReply as never,message:BOTH_ASK,evidence,places,gone:[]});
+ assert.deepEqual(unknown.cards.map(card=>card.name),['Dishoom King’s Cross']);
+ // The sibling's declared place never stands in for the branch asked about.
+ const sibling=buildVenueCards({reply:bothReply as never,message:BOTH_ASK,evidence,places:venuePagePlaces(dishoomBranch(DISHOOM_CG,'Covent Garden','12 Upper St Martin’s Lane','WC2H 9FB',DISHOOM_PHOTO),DISHOOM_CG),gone:[]});
+ assert.deepEqual(sibling.cards,[]);
+});
