@@ -139,6 +139,7 @@ export type ComposerDraft = { message: string; attachments: PendingAttachment[] 
 export const fileSize = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 export type Reply = {
   callHandoff?: {number:string;expires:number};
+  computerJobId?: string;
   summary: string;
   sections: { title: string; items: string[] }[];
   sources: { title: string; url: string }[];
@@ -207,7 +208,7 @@ export function readReply(content: unknown): Reply | null {
   if (!parsed || typeof parsed !== "object" || !("summary" in parsed) || typeof parsed.summary !== "string") return null;
   const legacy = parsed as Partial<Reply> & { summary: string };
   try {
-    return normalizeAssistantReply({ summary: legacy.summary, sections: legacy.sections ?? [], sources: legacy.sources ?? [], followUp: legacy.followUp ?? null, ...(legacy.callHandoff?{callHandoff:legacy.callHandoff}:{}) });
+    return normalizeAssistantReply({ summary: legacy.summary, sections: legacy.sections ?? [], sources: legacy.sources ?? [], followUp: legacy.followUp ?? null, ...(legacy.callHandoff?{callHandoff:legacy.callHandoff}:{}), ...(legacy.computerJobId?{computerJobId:legacy.computerJobId}:{}) });
   } catch {
     // Retain readable legacy text while excluding malformed sections or unsafe links.
     try { return normalizeAssistantReply({ summary: legacy.summary, sections: [], sources: [], followUp: null }); } catch { return null; }

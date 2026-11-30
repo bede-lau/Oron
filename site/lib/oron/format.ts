@@ -3,6 +3,8 @@ import {isVenueOwnedImage} from './venue-media.ts';
 
 export type AssistantReply = {
   callHandoff?: {number:string; expires:number};
+  /** Owner-only status card issued after a signed executor start. */
+  computerJobId?: string;
   summary: string;
   sections: Array<{ title: string; items: string[] }>;
   sources: Array<{ title: string; url: string }>;
@@ -152,7 +154,7 @@ function safeHttpUrl(input: string): string {
 export function normalizeAssistantReply(input: unknown): AssistantReply {
   const value = parseInput(input);
   if (!isRecord(value)) throw new TypeError('Assistant reply must be an object');
-  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate', 'venueCards', 'callHandoff'], 'reply');
+  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate', 'venueCards', 'callHandoff', 'computerJobId'], 'reply');
   const summary = boundedText(requireString(value.summary, 'summary'), MAX_SUMMARY, 'summary', true);
   if (!summary) throw new TypeError('summary must not be empty');
   if (!Array.isArray(value.sections)) throw new TypeError('sections must be an array');
@@ -213,7 +215,9 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
     callHandoff={number:call.number as string,expires:call.expires};
   }
   const venueCards = normalizeVenueCards(value.venueCards);
-  const reply = { summary, sections, sources, followUp, ...(callHandoff?{callHandoff}:{}), ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}), ...(venueCards.length ? { venueCards } : {}) };
+  const computerJobId = value.computerJobId;
+  if (computerJobId !== undefined && (typeof computerJobId !== 'string' || !/^cj_[A-Za-z0-9]{1,80}$/.test(computerJobId))) throw new TypeError('Invalid computer job reference');
+  const reply = { summary, sections, sources, followUp, ...(callHandoff?{callHandoff}:{}), ...(computerJobId ? { computerJobId } : {}), ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}), ...(venueCards.length ? { venueCards } : {}) };
   if (estimateRenderedUnits(reply) > MAX_RENDERED_REPLY_UNITS) {
     throw new TypeError(`Assistant reply exceeds the ${MAX_RENDERED_REPLY_UNITS}-unit display limit`);
   }
@@ -228,6 +232,7 @@ export function normalizeModelReply(input: unknown): AssistantReply {
   const reply = normalizeAssistantReply(input);
   delete reply.venueCards;
   delete reply.callHandoff;
+  delete reply.computerJobId;
   return reply;
 }
 

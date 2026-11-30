@@ -374,11 +374,12 @@ test('non-restaurant structured answer over the transport: bold item titles, dup
  assert.deepEqual(renderTelegramReply(synthesis),{text,entities});
 });
 
-test('a bare greeting over the webhook: one short text, no model call, no typing indicator',async t=>{
- const f=fixture(t);
+test('a bare greeting over the webhook: one router call, one short text and no typing indicator',async t=>{
+ const f=fixture(t,{router:{name:'reply_directly',arguments:{reply:'hey'}}});
  await handleUpdate(update(13,'hi'));
  assert.deepEqual(f.telegram.map(item=>[item.method,item.body.text]),[['sendMessage','hey']]);
- assert.equal(f.modelCalls(),0);
+ assert.equal(f.modelCalls(),1);
+ assert.equal(f.searches(),0);
 });
 
 test('renderer: caption bound, plain option, one linked venue only gets buttons and photo',()=>{

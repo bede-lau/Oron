@@ -11,7 +11,7 @@ import {ActionError,actionHash} from './actions-store';
 import {actionStatusReply} from './action-replies';
 import type {ActionPayload,ActionRecord} from './action-types';
 import {calendarColorLabel} from './calendar-colors';
-import {isInvitationCalendarWriteCandidate,isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate} from './telegram-natural-language';
+import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate} from './telegram-natural-language';
 export class TelegramDeliveryError extends HttpError {uncertain:boolean;
  /** Telegram's own error code, set only for its explicit refusal. */
  refusal?:number;constructor(uncertain:boolean,refusal?:number){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;if(!uncertain&&refusal!==undefined)this.refusal=refusal;}}
@@ -589,17 +589,6 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     }else await sendPlainText(owner,bookingMessage);
     replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;
    }
-   else if(!voiceDerived&&isInvitationCalendarWriteCandidate(message.text)&&!(await import('./calendar-commitment')).calendarCommitmentCandidate(message.text)){
-    const conversation=await conversationStore(db()).defaultConversation(owner);
-    const {runEmailInvitationBookingForOwner}=await import('./email-invitation-provider');
-    const booking=await runEmailInvitationBookingForOwner({ownerId:owner,conversationId:conversation.id,ownerRequest:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}`});
-    const bookingMessage=booking.status==='created_verified'
-      ? `Added “${booking.event.title}” to your calendar for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.event.timeZone}).format(new Date(booking.event.start))}. Google confirmed the event.`
-      : booking.status==='already_exists'
-        ? `“${booking.event.title}” is already on your calendar for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.event.timeZone}).format(new Date(booking.event.start))}.`
-        : booking.message;
-    if(!await beginDelivery('Invitation calendar booking'))return;deliveryStarted=true;await sendPlainText(owner,bookingMessage);replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;
-   }
    else{const lookup=!voiceDerived&&isWhatsAppAdvisoryLookupCandidate(message.text)?await advisoryApi.requestWhatsAppAdvisoryLookup(owner,message.text,update.update_id):{handled:false as const};
     if(lookup.handled){if(!await beginDelivery('WhatsApp invitation lookup'))return;deliveryStarted=true;
      if(lookup.sourceReplyNeeded){
@@ -609,7 +598,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       await meetingApi.saveWhatsAppOwnerSourceFollowup(owner,{promptMessageId,chatId:String(message.chat.id),userId:String(message.from.id),purpose:'hiking',ownerRequest:message.text,sourceQuery:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-hiking`,conversationId:conversation.id,senderName});
      }else await sendPlainText(owner,lookup.message||'I couldn’t find a recent WhatsApp invitation advisory to match that request.');
      replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;}
-    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',voiceDerived,telegramCommitment:!voiceDerived&&(await import('./calendar-commitment')).calendarCommitmentCandidate(message.text),deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
+    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',voiceDerived,ownerTelegramText:!voiceDerived&&!message.text.startsWith('/'),deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.
     // Completed and replayed outcomes both carry the original user-message ID, so
