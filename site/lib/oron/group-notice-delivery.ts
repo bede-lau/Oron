@@ -21,7 +21,7 @@ const responseNotice="json_extract(n.value,'$.kind') IN ('accepted','agreed','vo
 const permittedNotice=`SELECT CASE WHEN ${responseNotice} THEN json_extract(g.data,'$.plan.start') END AS cutoff FROM records g,json_each(g.data,'$.members') m,json_each(m.value,'$.notices') n
  WHERE g.kind='coordination-group' AND g.id=? AND json_extract(m.value,'$.actor')=? AND json_extract(m.value,'$.state')='joined'
  AND json_extract(m.value,'$.telegram.id')=? AND json_extract(m.value,'$.telegram.scope')=?
- AND json_extract(m.value,'$.telegram.binding')=? AND json_extract(n.value,'$.id')=?
+ AND json_extract(m.value,'$.telegram.binding')=? AND json_extract(n.value,'$.id')=? AND COALESCE(json_extract(n.value,'$.superseded'),0)<>1
  AND (NOT (${responseNotice}) OR (json_extract(g.data,'$.plan.id')=json_extract(n.value,'$.planId')
  AND json_extract(g.data,'$.plan.latestResponseNotice')=json_extract(n.value,'$.id')))`;
 const boardGate=` AND EXISTS (${permittedNotice})`;

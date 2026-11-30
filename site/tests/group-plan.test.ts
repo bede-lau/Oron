@@ -234,3 +234,28 @@ test('plan notices belong only to opted-in current participants and commit once 
  await call('owner',{operation:'invite',participant:'member'});await call('member',{operation:'join'});
  board=(await call('member')).view;assert.equal(board.noticesEnabled,false);assert.deepEqual(board.notices,[]);
 });
+
+test('withdrawing one exact merged availability preserves unrelated windows and only invalidates a conflicting plan',async t=>{
+ const f=groupPlanFixture();t.after(f.close);let id='',revision='';
+ const call=async(actor:string,body?:Data,version=revision)=>{const r=await f.request(actor,id,body?{...body,revision:version}:undefined),view=await r.json() as Data;if(r.ok&&view.revision)revision=view.revision;return {status:r.status,view};};
+ id=(await call('sam',{title:'Study'})).view.id;await call('sam',{operation:'invite',participant:'mira'});await call('mira',{operation:'join'});
+ const start=Math.ceil(Date.now()/60000)*60000+86400000,first={start,end:start+3600000},other={start:start+7200000,end:start+10800000};
+ for(const actor of ['sam','mira'])for(const window of [first,other])assert.equal((await call(actor,{operation:'share-availability',...window})).status,200);
+ const proposed=await call('sam',{operation:'propose-plan',title:'Study',start:first.start,end:first.end});const planId=proposed.view.plan.id;
+ await call('sam',{operation:'accept-plan',planId});await call('mira',{operation:'accept-plan',planId});const before=revision;
+ const action={operation:'withdraw-availability-window',...other};assert.equal((await call('sam',{...action,actor:'mira'})).status,400);assert.equal((await call('outsider',action)).status,404);
+ const kept=await call('sam',action);assert.equal(kept.status,200);assert.equal(kept.view.plan.id,planId);assert.equal(kept.view.plan.agreed,true);assert.deepEqual(kept.view.members.find((m:Data)=>m.actor==='sam').availability,[first]);
+ assert.equal((await call('sam',action,before)).status,409);assert.equal((await call('sam',action)).status,409);
+ const lost=await call('sam',{operation:'withdraw-availability-window',...first});assert.equal(lost.status,200);assert.equal(lost.view.plan,null);assert.deepEqual(lost.view.members.find((m:Data)=>m.actor==='mira').availability,[first,other]);
+});
+
+test('a withdrawal targets a displayed merged window and races the exact board revision',async t=>{
+ const f=groupPlanFixture();t.after(f.close);let id='',revision='';
+ const call=async(actor:string,body?:Data,version=revision)=>{const r=await f.request(actor,id,body?{...body,revision:version}:undefined),view=await r.json() as Data;if(r.ok&&view.revision)revision=view.revision;return {status:r.status,view};};
+ id=(await call('sam',{title:'Merged windows'})).view.id;await call('sam',{operation:'invite',participant:'mira'});await call('mira',{operation:'join'});
+ const start=Math.ceil(Date.now()/60000)*60000+86400000;await call('sam',{operation:'share-availability',start,end:start+3600000});await call('sam',{operation:'share-availability',start:start+3600000,end:start+7200000});
+ assert.equal((await call('sam',{operation:'withdraw-availability-window',start,end:start+3600000})).status,409);
+ const base=revision,whole={operation:'withdraw-availability-window',start,end:start+7200000};
+ const results=await Promise.all([call('sam',whole,base),call('sam',whole,base)]);assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+ assert.deepEqual((await call('sam')).view.members.find((m:Data)=>m.actor==='sam').availability,[]);
+});

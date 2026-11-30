@@ -12,7 +12,7 @@ const INVITE_TTL = 48 * 60 * 60_000;
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 type TimeWindow = { start: number; end: number };
 type NoticeKind='proposed'|'time-changed'|'accepted'|'agreed'|'vote-withdrawn'|'response-changed'|'withdrawn';
-type PlanNotice={id:string;kind:NoticeKind;at:number;planId?:string};
+type PlanNotice={id:string;kind:NoticeKind;at:number;planId?:string;superseded?:boolean};
 const GROUP_MEETING_FORMATS = ['online', 'in-person', 'either'] as const;
 export type MeetingFormat = typeof GROUP_MEETING_FORMATS[number];
 type Member = { meetingFormat?: MeetingFormat; telegram?:GroupChannel; notices?:PlanNotice[]; actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
@@ -262,6 +262,18 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     if ((member.meetingFormat ?? null) === format) return readGroup(actor, id, now);
     if (format === null) delete member.meetingFormat;
     else member.meetingFormat = format as MeetingFormat;
+  } else if (op==='withdraw-availability-window') {
+    if(Object.keys(body).some(key=>!['operation','revision','start','end'].includes(key))||!Number.isSafeInteger(body.start)||!Number.isSafeInteger(body.end)||body.start>=body.end)throw new HttpError(400,'Choose one of your shared time windows.');
+    const member=group.members.find(item=>item.actor===actor)!;
+    const windows=member.availability??[],index=windows.findIndex(window=>window.start===body.start&&window.end===body.end&&window.end>now);
+    if(index<0)throw stale();
+    member.availability=windows.filter((_,i)=>i!==index);
+    if(previousPlan&&!availableForPlan(groupOverlap(group.members,now),previousPlan.start,previousPlan.end)){
+      for(const recipient of group.members)for(const old of recipient.notices??[]){
+        if(old.kind==='proposed'||old.kind==='time-changed')old.superseded=true;
+      }
+      delete group.plan;
+    }
   } else if (op==='share-availability' || op==='withdraw-availability') {
     if ('participant' in body || 'actor' in body) throw new HttpError(400,'You can only change your own availability.');
     const member = group.members.find(member => member.actor === actor)!;
