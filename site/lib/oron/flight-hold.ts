@@ -98,10 +98,17 @@ async function recover(token:string,key:string,raw:string,record:Review,knownId?
   if(!await save(key,raw,next))return unverified();
   return show(next);
 }
+const flightSearch=/^(?:find|search|book|reserve) (?:a )?(?:sandbox|test) flight\b/i;
+const flightControl=/^(confirm|decline|check) test flight ([a-f0-9]{16}-[a-f0-9]{12})[.!]?$/i;
+export function isFlightHoldTurn(message:string){
+  const text=message.trim();
+  return flightSearch.test(text)||flightControl.test(text);
+}
+
 export async function flightHoldTurn(owner:string,message:string):Promise<AssistantReply|null>{
   const text=message.trim();
-  const search=/^(?:find|search|book|reserve) (?:a )?(?:sandbox|test) flight\b/i.test(text);
-  const control=/^(confirm|decline|check) test flight ([a-f0-9]{16}-[a-f0-9]{12})[.!]?$/i.exec(text);
+  const search=flightSearch.test(text);
+  const control=flightControl.exec(text);
   if(!search && !control)return null;
   const token=(runtime() as {DUFFEL_TEST_TOKEN?:string}).DUFFEL_TEST_TOKEN;
   if(!token || !/^duffel_test_[a-zA-Z0-9_-]+$/.test(token))return answer('The Duffel flight sandbox needs a testing access token before it can quote or hold a flight.');

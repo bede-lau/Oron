@@ -261,10 +261,46 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const briefNow=Date.now();
  const brief=unscopedOwnerTurn?briefOverviewRequest(message,briefNow,ownerTimeZone):null;
  const countRequest=unscopedOwnerTurn?savedSourceCountRequest(message):null;
- const routeWorkspace=async(tasks:WorkspaceTaskTool[],request=message)=>{
+ const last=earlyThread?.messages.at(-1);
+ const handoffState=last?.role==='assistant'&&last.id===reviewTurn?.id?last as Data:undefined;
+ const callApi=unscopedOwnerTurn&&options.ownerWebChat?await import('./call-handoff'):null;
+ const callRequest=callApi?.isCallHandoffTurn(message);
+ const ride=unscopedOwnerTurn?(await import('./ride-handoff')).rideHandoffTurn(message,handoffState?.rideReview):null;
+ const budget=prefs?budgetCheck(message,Date.now(),ownerTimeZone):null;
+ let providerRequests:Partial<Record<WorkspaceTaskTool,boolean>>={};
+ const retailPending=typeof previousAssistant?.retailVariantPending==='string'?previousAssistant.retailVariantPending:undefined;
+ const hotelPending=previousAssistant?.hotelAvailabilityPending===true;
+ const transportContext=previousAssistant?.ukTravelShopping;
+ const transportPending=transportContext?.expiresAt>Date.now()?transportContext.pending:undefined;
+ const priceLinks=publicOwnerTurn?appStoreComparisonLinks(message):null;
+ const appointment=publicOwnerTurn?calAvailabilityRequest(message,ownerTimeZone):null;
+ const contactRequest=publicOwnerTurn?(await import('./contact-lookup')).contactLookupRequest(message):null;
+ const shoppingApi=publicOwnerTurn?(await import('./shopping-api')).shoppingApi(db(),runtime().SITE_ORIGIN||'https://oron.invalid'):null;
+ if(shoppingApi){
+  const [grocery,shopping,hotel,retail,transport,appointmentHandoff]=await Promise.all([
+   import('./grocery-basket'),import('./shopping'),import('./hotel-availability'),import('./retail-variants'),import('./uk-travel-shopping'),import('./appointment-sandbox'),
+  ]);
+  const browser=options.ownerWebChat&&options.turn?await import('./computer/site-api'):null;
+  providerRequests={
+   scout_grocery_basket:grocery.isGroceryBasketTurn(message,previousAssistant?.groceryBasket),
+   read_with_cloud_browser:!!browser?.asksForCloudComputer(message),
+   scout_shopping_offers:!!shopping.parseShoppingRequest(message,[shoppingApi.testShop]),
+   compare_app_store_prices:!!priceLinks,
+   review_sandbox_flight:(await import('./flight-hold')).isFlightHoldTurn(message),
+   review_sandbox_table:(await import('./restaurant-sandbox')).isRestaurantSandboxTurn(message),
+   read_rail_options:isSwissRailTurn(message,!!previousAssistant?.swissRailSelection),
+   review_appointment_handoff:appointmentHandoff.isAppointmentHandoffTurn(message),
+   read_hotel_availability:hotel.isHotelAvailabilityTurn(message,hotelPending),
+   read_retail_variants:retail.isRetailVariantTurn(message,retailPending),
+   read_saved_contacts:!!contactRequest,
+   read_public_transport_or_groceries:transport.isUkTravelShoppingTurn(message,transportPending),
+   read_public_appointment_slots:!!appointment,
+  };
+ }
+ const routeWorkspace=async(tasks:WorkspaceTaskTool[],request=message,isolated=false)=>{
   if(!modelFirst||!tasks.length)return null;
   const zone=(await turnSettings()).timeZone;
-  const isolateHistory=tasks.some(tool=>tool==='read_repository_graph'||tool==='read_reviewed_connector_tool'||tool.includes('public_'));
+  const isolateHistory=isolated||tasks.some(tool=>tool==='read_repository_graph'||tool==='read_reviewed_connector_tool'||tool.includes('public_'));
   const selection=await latency.measure('intent_dispatch',()=>routeUserTurn({
    message:redactCredentials(request),priorTurns:isolateHistory?[]:priorTurns.slice(-4) as Data[],
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
@@ -287,13 +323,24 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    prepare_life_admin_request:['lifeAdminPending','lifeAdminAction'],
    prepare_public_watch:['watchAwaitingUrl','watchProposal'],
    confirm_public_watch:['watchProposal'],
+   prepare_call_handoff:['callReview'],
+   prepare_ride_handoff:['rideReview'],
+   scout_grocery_basket:['groceryBasket'],
+   read_rail_options:['swissRailSelection'],
+   read_hotel_availability:['hotelAvailabilityPending'],
+   read_retail_variants:['retailVariantPending'],
+   read_public_transport_or_groceries:['ukTravelShopping'],
   };
-  const details:Data={};
+  const details:Data=tasks.includes('prepare_call_handoff')?{privateCalculation:true,privateCall:true}
+   :tasks.includes('prepare_ride_handoff')?{privateCalculation:true,privateRide:true}
+   :tasks.includes('calculate_owner_budget')?{privateCalculation:true}:{};
+  let retainedState=false;
   for(const key of tasks.flatMap(tool=>stateKeys[tool]??[])){
-   if(previousAssistant?.[key]!==undefined)details[key]=previousAssistant[key];
+   const state=key==='callReview'||key==='rideReview'?handoffState:previousAssistant;
+   if(state?.[key]!==undefined){details[key]=state[key];retainedState=true;}
   }
   if(details.watchProposal&&typeof watchOrigin==='string')details.watchProposalMessageId=watchOrigin;
-  const contextMessageRefs=Object.keys(details).length&&typeof previousAssistant?.id==='string'
+  const contextMessageRefs=retainedState&&typeof previousAssistant?.id==='string'
    ?[{id:previousAssistant.id,conversationId:conversation.id}]:[];
   if(tasks.includes('prepare_public_watch')&&watchAdmission?.kind==='needs_link'){
    details.watchAwaitingUrl={request:message};
@@ -316,7 +363,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(pastedSocial)workspaceCandidates.push('read_public_social_post');
  if(brief)workspaceCandidates.push('read_private_brief');
  if(countRequest)workspaceCandidates.push('count_saved_sources');
- const workspaceSelection=await routeWorkspace(workspaceCandidates);
+ if(callRequest)workspaceCandidates.push('prepare_call_handoff');
+ if(ride)workspaceCandidates.push('prepare_ride_handoff');
+ if(budget)workspaceCandidates.push('calculate_owner_budget');
+ for(const [tool,eligible] of Object.entries(providerRequests))if(eligible)workspaceCandidates.push(tool as WorkspaceTaskTool);
+ const privateHandoff=callRequest?'The owner requested or answered an explicit call handoff review.'
+  :ride?'The owner requested or answered an explicit ride handoff review.'
+  :budget?'The owner requested a calculation with the budget figures they supplied.':undefined;
+ const workspaceSelection=await routeWorkspace(workspaceCandidates,privateHandoff,!!privateHandoff||Object.values(providerRequests).some(Boolean));
  if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
  const allowsWorkspace=(tool:WorkspaceTaskTool)=>!modelFirst||workspaceSelection?.tool===tool;
  // The companion is bounded to the repository selected on the owner's machine.
@@ -336,21 +390,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   reply.sources=[];
   return await saveDeterministicAnswer({reply,completion:{status:'evidence_ready',checks:[{id:'codegraph',status:'satisfied',detail:'A bounded local CodeGraph result was used.'}],limitations:[]},details:{unscopedContext:true},reason:'codegraph',sourceRevisions:[],anchor:false});
  }
- if(!workspaceSelection && !options.generatedPrompt && sourceIds===undefined && !attachments.length){
-  const {rideHandoffTurn}=await import('./ride-handoff');
-  const last=earlyThread?.messages.at(-1);
-  const pending=last?.role==='assistant' && last.id===reviewTurn?.id?(last as Data).rideReview:undefined;
-  if(options.ownerWebChat){
-   const {callHandoffTurn}=await import('./call-handoff');
-   const call=await callHandoffTurn(owner,message,last?.role==='assistant' && last.id===reviewTurn?.id?(last as Data).callReview:undefined);
+ if(callRequest&&callApi&&allowsWorkspace('prepare_call_handoff')){
+   const call=await callApi.callHandoffTurn(owner,message,handoffState?.callReview);
    if(call)return saveDeterministicAnswer({reply:call.reply,completion:{status:call.reply.callHandoff?'evidence_ready':'needs_input',checks:[],limitations:[]},
     details:{privateCalculation:true,privateCall:true,...(call.pending?{callReview:call.pending}:{})},reason:'call_handoff',guard:call.guard,
     conflict:'Your conversation or Google Contacts access changed. Start a new call review.',sourceRevisions:[],anchor:false,preserveSectionText:true});
-  }
-  const ride=rideHandoffTurn(message,pending);
-  if(ride)return saveDeterministicAnswer({reply:ride.reply,completion:{status:ride.reply.sources.length?'evidence_ready':'needs_input',checks:[],limitations:[]},
-   details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{})},reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
  }
+ if(ride&&allowsWorkspace('prepare_ride_handoff'))return saveDeterministicAnswer({reply:ride.reply,completion:{status:ride.reply.sources.length?'evidence_ready':'needs_input',checks:[],limitations:[]},
+   details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{})},reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
  if(hasEventReview&&allowsWorkspace('review_sourced_calendar_event')){
   const prior=continuingUpload?previousUploadReview:undefined;
   const refs=new Map<string,{id:string;conversationId:string}>();
@@ -442,8 +489,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   }
  // Exact owner text and the bound draft still determine the effect of a selected tool.
  if(prefs){
-  const budget=workspaceSelection?null:budgetCheck(message,Date.now(),ownerTimeZone);
-  if(budget){
+  if(budget&&allowsWorkspace('calculate_owner_budget')){
    return saveDeterministicAnswer({reply:budget.reply,completion:{status:budget.ready?'evidence_ready':'needs_input',checks:[{id:'budget_figures',status:budget.ready?'satisfied':'missing',detail:budget.ready?'Calculated from explicitly provided figures.':'The budget figures need clarification.'}],limitations:[]},details:{privateCalculation:true},reason:'budget_check',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
   if(commitment&&allowsWorkspace('review_personal_commitment')){
@@ -522,19 +568,16 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion,details,reason:'accountability_goal_conversation',sourceRevisions:[],anchor:false,conflict:'This conversation changed. Reload it before continuing.'});
   }
  }
- if(!workspaceSelection&&publicOwnerTurn){
-  const previousBasket=priorTurns.at(-1);
-  const {groceryBasketTurn}=await import('./grocery-basket');
-  const grocery=await groceryBasketTurn(owner,message,previousBasket?.role==='assistant'?(previousBasket as Data).groceryBasket:undefined);
+ if(shoppingApi){
+  const selected=(tool:WorkspaceTaskTool)=>providerRequests[tool]&&allowsWorkspace(tool);
+  const grocery=selected('scout_grocery_basket')?await (await import('./grocery-basket')).groceryBasketTurn(owner,message,previousAssistant?.groceryBasket):null;
   if(grocery)return await saveDeterministicAnswer({reply:grocery.reply,completion:{status:grocery.status,checks:[],limitations:[]},
    details:grocery.pending?{groceryBasket:grocery.pending}:{},reason:'grocery_basket_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
   // A request that names what to buy and which stores to check runs the shopping flow: real product pages are read
   // and the reply names only what those pages showed. Anything else falls through untouched.
-  const shoppingApi=(await import('./shopping-api')).shoppingApi(db(),runtime().SITE_ORIGIN||'https://oron.invalid');
   // An explicit owner request can read one public HTTPS page or start a supported Shopping search.
-  if(options.ownerWebChat&&options.turn){
+  if(selected('read_with_cloud_browser')&&options.turn){
    const computer=await import('./computer/site-api');
-   if(computer.asksForCloudComputer(message)){
     const {computerReadTask,startComputerRead}=await import('./computer/chat');
     const task=computerReadTask(message,shoppingApi.testShop);
     let summary='Give me one public HTTPS link to read or name one supported shop to check',jobId='';
@@ -550,65 +593,52 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
       error instanceof Error&&error.name==='ComputerError'?error.message:'I couldn’t confirm the browser job';
     }
     return saveDeterministicAnswer({reply:normalizeAssistantReply({summary,sections:[],sources:[],followUp:null,...(jobId?{computerJobId:jobId}:{})}),completion:{status:'incomplete',checks:[{id:'computer_job',status:jobId?'satisfied':'missing',detail:jobId?'A cloud computer job was started.':'A new cloud computer job was not confirmed.'}],limitations:jobId&&task?.kind==='shopping_discovery'?['Shopping checks the product page independently before a result is verified.']:[]},details:jobId?{computer:{jobId}}:{},reason:'computer_discovery',sourceRevisions:[],anchor:false,preserveSectionText:true});
-   }
   }
-  if((await import('./shopping')).parseShoppingRequest(message,[shoppingApi.testShop])){
+  if(selected('scout_shopping_offers')){
    const view=await latency.measure('public_research',()=>shoppingApi.store.start(owner,{message,conversationId:conversation.id}));
    const verified=view.ranking.winner==='verified';
    return saveDeterministicAnswer({reply:(await import('./shopping-api')).shoppingReply(view),completion:{status:verified?'evidence_ready':'incomplete',checks:[{id:'shopping_offers',status:verified?'satisfied':'missing',detail:`Read ${view.ranking.inspected} product page(s); ${view.ranking.suitable} confirmed as a match.`}],limitations:view.merchants.filter(item=>item.state!=='read').map(item=>`${item.name}: ${item.state==='needs_browser'?'needs the paired browser':'nothing verified'}.`)},details:{shopping:{sessionId:view.id,inspected:view.ranking.inspected,suitable:view.ranking.suitable}},reason:'shopping_search',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  const priceLinks=appStoreComparisonLinks(message);
-  if(priceLinks){
+  if(selected('compare_app_store_prices')&&priceLinks){
    const comparison=await latency.measure('public_research',()=>compareAppStorePrices(priceLinks));
    return saveDeterministicAnswer({reply:comparison.reply,completion:{status:comparison.status,checks:[{id:'app_store_prices',status:comparison.status==='evidence_ready'?'satisfied':'missing',detail:`Apple returned ${comparison.checked} of ${priceLinks.length} requested UK listings.`}],limitations:comparison.status==='incomplete'?['One or more prices were unavailable.']:[]},details:{appStoreComparison:{checked:comparison.checked,requested:priceLinks.length}},reason:'app_store_price_comparison',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  if (/^(?:(?:find|search|book|reserve) (?:a )?(?:sandbox|test) flight|(?:confirm|decline|check) test flight)\b/i.test(message.trim())) {
+  if(selected('review_sandbox_flight')){
    const {flightHoldTurn}=await import('./flight-hold');
    const reply=await flightHoldTurn(owner,message);
    if(reply)return saveDeterministicAnswer({reply,completion:{status:reply.summary.startsWith('Duffel confirmed')?'evidence_ready':'needs_input',checks:[],limitations:[]},details:{},reason:'flight_sandbox_hold',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  if (/^(?:(?:please )?(?:book|reserve) (?:a )?(?:test|sandbox) table|(?:confirm|decline|check) test table)\b/i.test(message.trim())) {
+  if(selected('review_sandbox_table')){
    const {restaurantSandboxTurn}=await import('./restaurant-sandbox');
    const reply=await restaurantSandboxTurn(owner,conversation.id,message);
    if(reply)return saveDeterministicAnswer({reply,completion:{status:reply.summary.startsWith('TastyIgniter confirmed')?'evidence_ready':'needs_input',checks:[],limitations:[]},details:{},reason:'restaurant_sandbox_review',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  const railPrior=priorTurns.at(-1);
-  const railSelection=railPrior?.role==='assistant'?(railPrior as Data).swissRailSelection:undefined;
-  if(isSwissRailTurn(message,!!railSelection)){
-   const answer=await swissRailTurn(message,owner,railSelection);
+  if(selected('read_rail_options')){
+   const answer=await swissRailTurn(message,owner,previousAssistant?.swissRailSelection);
    if(answer){
     const {selection,partialFare,...reply}=answer;
     return saveDeterministicAnswer({reply,completion:{status:partialFare?'partial':reply.sections.length?'evidence_ready':'needs_input',checks:[],limitations:partialFare?[reply.summary]:[]},details:selection?{swissRailSelection:selection}:{},reason:'swiss_rail_timetable',sourceRevisions:[],anchor:false,preserveSectionText:true});
    }
   }
-  if (/^(?:please )?(?:book|reserve|schedule) (?:a |an )?(?:test |sandbox )?appointment\b/i.test(message.trim())) {
+  if(selected('review_appointment_handoff')){
    const {appointmentTurn}=await import('./appointment-sandbox');
    const reply=await appointmentTurn(owner,message);
    if (reply) return saveDeterministicAnswer({reply,completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'appointment_review',sourceRevisions:[],anchor:false});
   }
-  const hotelPrior=priorTurns.at(-1);
-  const hotel=await (await import('./hotel-availability')).hotelAvailability(message,hotelPrior?.role==='assistant'&&(hotelPrior as Data).hotelAvailabilityPending===true,fetch,Date.now(),async()=>{const {reserveMonitorRead}=await import('./monitor-limits');return reserveMonitorRead('publisher',Date.now(),owner);});
+  const hotel=selected('read_hotel_availability')?await (await import('./hotel-availability')).hotelAvailability(message,hotelPending,fetch,Date.now(),async()=>{const {reserveMonitorRead}=await import('./monitor-limits');return reserveMonitorRead('publisher',Date.now(),owner);}):null;
   if(hotel)return saveDeterministicAnswer({reply:hotel.reply,completion:{status:hotel.status,checks:[{id:'dated_hotel_availability',status:hotel.status==='evidence_ready'?'satisfied':'missing',detail:hotel.reply.summary}],limitations:hotel.status==='incomplete'?[hotel.reply.summary]:[]},details:hotel.pendingDemo?{hotelAvailabilityPending:true}:{},reason:'hotel_availability',sourceRevisions:[],anchor:false,preserveSectionText:true});
-  const retailPrior=priorTurns.at(-1);
-  const retailPending=retailPrior?.role==='assistant' && typeof (retailPrior as Data).retailVariantPending==='string' ? String((retailPrior as Data).retailVariantPending) : undefined;
-  const retail=await (await import('./retail-variants')).retailVariants(message,retailPending,fetch,Date.now(),async()=>{const {reserveMonitorRead}=await import('./monitor-limits');return reserveMonitorRead('publisher',Date.now(),owner);});
+  const retail=selected('read_retail_variants')?await (await import('./retail-variants')).retailVariants(message,retailPending,fetch,Date.now(),async()=>{const {reserveMonitorRead}=await import('./monitor-limits');return reserveMonitorRead('publisher',Date.now(),owner);}):null;
   if(retail) return saveDeterministicAnswer({reply:retail.reply,completion:{status:retail.status,checks:[{id:'exact_retail_variant',status:retail.status==='evidence_ready'?'satisfied':'missing',detail:retail.reply.summary}],limitations:retail.status==='incomplete'?[retail.reply.summary]:[]},details:retail.pending?{retailVariantPending:retail.pending}:{},reason:'retail_variant_lookup',sourceRevisions:[],anchor:false,preserveSectionText:true});
-  const transportPrior=priorTurns.at(-1);
-  const transportContext=transportPrior?.role==='assistant' ? (transportPrior as Data).ukTravelShopping : undefined;
-  const {contactLookupRequest,lookupContacts}=await import('./contact-lookup');
-  const contactRequest=contactLookupRequest(message);
-  if(contactRequest){
-   const found=await lookupContacts(owner,contactRequest);
+  if(selected('read_saved_contacts')&&contactRequest){
+   const found=await (await import('./contact-lookup')).lookupContacts(owner,contactRequest);
    return saveDeterministicAnswer({reply:found.reply,completion:{status:found.status,checks:found.guard?[{id:'google_contacts_read',status:'satisfied',detail:'Google Contacts returned the matches.'}]:[],limitations:[]},details:{},reason:'google_contact_lookup',guard:found.guard,sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  const {ukTravelShopping}=await import('./uk-travel-shopping');
-  const transportRead=await ukTravelShopping(message,transportContext?.expiresAt>Date.now()?transportContext.pending:undefined);
+  const transportRead=selected('read_public_transport_or_groceries')?await (await import('./uk-travel-shopping')).ukTravelShopping(message,transportPending):null;
   if(transportRead){
    const grounded=transportRead.status==='evidence_ready';
    return saveDeterministicAnswer({reply:transportRead.reply,completion:{status:transportRead.status,checks:grounded?[{id:'public_provider_read',status:'satisfied',detail:'The public provider supplied the cited observations.'}]:[],limitations:[]},details:transportRead.pending?{ukTravelShopping:{pending:transportRead.pending,expiresAt:Date.now()+600_000}}:{},reason:'uk_travel_shopping',sourceRevisions:[],anchor:false});
   }
-  const appointment=calAvailabilityRequest(message,ownerTimeZone);
-  if(appointment){
+  if(selected('read_public_appointment_slots')&&appointment){
    const availability=await latency.measure('public_research',()=>readCalAvailability(appointment));
    const verified=availability.status==='evidence_ready';
    return await saveDeterministicAnswer({reply:availability.reply,completion:{status:availability.status,checks:[{id:'cal_com_availability',status:verified?'satisfied':'missing',detail:verified?'Cal.com returned availability for the requested local date.':availability.reply.summary}],limitations:verified?[]:[availability.reply.summary]},details:{},reason:'public_appointment_availability',sourceRevisions:[],anchor:false,timeoutMs:7500});
