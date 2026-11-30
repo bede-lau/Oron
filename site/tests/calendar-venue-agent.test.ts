@@ -453,6 +453,7 @@ test('known provider usage and search counts reach both saved answer and product
 test('a real agenda read pauses a typed lookup and resumes it without ingesting the agenda',async context=>{
  const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
  fixture.insert('typed-before-agenda','message',{conversationId:'venue-conversation',role:'assistant',actionIntent:{request:'Find Strand Campus KCL and append location',status:'needs_input',actionId:action.id,pendingLocationLookup:{v:1,actionId:action.id,revision:action.revision,query:'Strand Campus KCL',mode:'append',status:'pending',updatedAt:Date.now()}}},Date.now()-20000);
+ fixture.enqueue('read_calendar_agenda',{request:'What is on my agenda tomorrow?'});
  const read=await ask('owner','What is on my agenda tomorrow?',false,undefined,'venue-conversation');
  assert.equal(read.route.reason,'calendar_agenda');assert.equal(fixture.assistant()!.pausedEvent.v,1);
  fixture.enqueue('reply_directly',{reply:'Not available'});
@@ -596,12 +597,13 @@ test('a venue-address request stays in the pending venue choice instead of openi
  assert.deepEqual(fixture.assistant()!.actionIntent.pendingLocationLookup.candidates,options);
 });
 
-test('a pending venue choice does not intercept a deterministic Calendar agenda read',async context=>{
+test('a pending venue choice does not intercept a model-selected Calendar agenda read',async context=>{
  const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
  const options=[candidate,{name:'KCL Waterloo Campus',address:'London SE1 8WA',url:'https://www.kcl.ac.uk/visit/waterloo'}];
  const request='Find Strand Campus KCL and append its location';
  fixture.insert('agenda-venue-user','message',{conversationId:'venue-conversation',role:'user',content:request},Date.now()-2);
  fixture.insert('agenda-venue-assistant','message',{conversationId:'venue-conversation',role:'assistant',content:{summary:'Which location is right?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',actionId:action.id,pendingLocationLookup:{v:1,actionId:action.id,revision:action.revision,query:'Strand Campus KCL',validatedPublicQuery:true,mode:'confirm',status:'pending',candidates:options,updatedAt:Date.now()}},actionIds:[action.id]},Date.now()-1);
+ fixture.enqueue('read_calendar_agenda',{request:'What is on my agenda tomorrow?'});
  await ask('owner','What is on my agenda tomorrow?',false,undefined,'venue-conversation');
  assert.equal(fixture.models.some(body=>body.tools?.some((item:Data)=>item.type==='web_search')),false);
  assert.equal(fixture.models.some(body=>body.text?.format?.name==='calendar_venue_resolution'),false);

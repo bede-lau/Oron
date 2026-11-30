@@ -33,7 +33,7 @@ const {renderTelegramReply}=await import('../lib/oron/format.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
-type RouterMode='wrong_tool'|'reply_directly'|'malformed'|'server_error'|'network'|'read_calendar_agenda';
+type RouterMode='wrong_tool'|'reply_directly'|'malformed'|'server_error'|'network'|'read_calendar_agenda'|'clarify_request'|'prepare_external_action'|'check_action_status'|'cancel_action'|'prepare_calendar_booking'|'search_personal_sources'|'search_public_web';
 // Tuesday 20 Oct 2026 12:27 Europe/London. BST ends Sun 25 Oct, so "monday" (26 Oct) is a GMT day.
 const NOW=Date.UTC(2026,9,20,11,27);
 const EXACT='Can you return my schedule for monday';
@@ -72,7 +72,8 @@ function fixture(t:Context,options:{router?:RouterMode;modelFirst?:boolean;apiKe
    if(mode==='network')throw new TypeError('fetch failed');
    if(mode==='server_error')return new Response('{}',{status:500});
    if(mode==='malformed')return Response.json({output:[{type:'message',content:'calendar?'}]});
-   const call=mode==='reply_directly'?{name:'reply_directly',arguments:{reply:'sure thing'}}:mode==='read_calendar_agenda'?{name:'read_calendar_agenda',arguments:{request:body.input}}:{name:'answer_with_context',arguments:{request:'Return the schedule document'}};
+   const call=mode==='reply_directly'?{name:mode,arguments:{reply:'sure thing'}}:mode==='clarify_request'?{name:mode,arguments:{question:'Which Monday do you mean?'}}:
+    {name:mode==='wrong_tool'?'answer_with_context':mode,arguments:{request:JSON.parse(body.input).message}};
    return Response.json({output:[{type:'function_call',name:call.name,arguments:JSON.stringify(call.arguments)}],usage:{input_tokens:9,output_tokens:3}});
   }
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/[^/]+\/events$/.test(url.pathname)&&method==='GET'){
@@ -126,14 +127,14 @@ test('a leading date survives a compound saved-count question',async t=>{
  assert.equal(result.completion.status,'evidence_ready');assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),0);assert.equal(result.reply.sections[0].items[0],'Wed 21 Oct: 1 event');
 });
 
-test('CAL-ACT-001 Telegram: the exact request reads Monday from Google Calendar although the router picked an unrelated tool',async t=>{
- const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect({telegram:true});
+test('CAL-ACT-001 Telegram: the model selects Calendar before the exact Monday read',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'read_calendar_agenda'});await f.connect({telegram:true});
  await handleUpdate(telegramMessage(1,EXACT));
  assert.equal(f.calendarRequests.length,1,'exactly one bounded Calendar Events read');
  assert.deepEqual(f.bounds(),{...MONDAY,singleEvents:'true',timeZone:'Europe/London',calendar:'primary'});
  assert.equal(f.telegram.sent.length,1);assert.match(f.telegram.sent[0],/Mon 26 Oct/);assert.match(f.telegram.sent[0],/• Team standup\n  9–9:30 am/);
  assert.equal(f.actionCount(),0,'a read never drafts or writes');
- assert.equal(f.modelCalls(),0,'a high-confidence owner agenda read never calls OpenAI: the router is bypassed');
+ assert.equal(f.modelCalls(),1,'the model selects the Calendar tool');
  const saved=f.sqlite.prepare("SELECT data FROM records WHERE kind='message' ORDER BY created_at DESC LIMIT 1").get() as {data:string};
  const turn=JSON.parse(saved.data) as Data;const agenda=turn.calendarAgenda as Data;
  assert.equal(agenda.date,'2026-10-26');assert.deepEqual(agenda.calendars,['primary']);assert.equal(turn.role,'assistant');
@@ -153,23 +154,30 @@ test('CAL-ACT-001 web: the exact request is deterministic with no router and rea
 });
 
 for(const [scenario,router,apiKey] of [['CAL-ERR-001 router returns no tool call',"malformed",true],['CAL-ERR-002 router 5xx',"server_error",true],['CAL-ERR-003 router network failure',"network",true],['CAL-ERR-004 router has no API key',"wrong_tool",false],['CAL-ACT-002 router answers with a social reply',"reply_directly",true]] as const){
- test(`${scenario}: a clear owner calendar read still reaches Google Calendar`,async t=>{
+ test(`${scenario}: Calendar is untouched without a valid model tool call`,async t=>{
   const f=fixture(t,{modelFirst:true,router,apiKey});await f.connect();
-  const result=await ask('owner',EXACT);
-  assert.equal(result.route.reason,'calendar_agenda',`${scenario}: ${result.reply.summary}`);
-  // route.model records the router consulted (or 'deterministic' when none answered); the read itself is deterministic either way.
-  assert.equal(result.model,'deterministic');
-  assert.equal(result.reply.summary,'I found one event.');
-  assert.deepEqual(f.bounds(),{...MONDAY,singleEvents:'true',timeZone:'Europe/London',calendar:'primary'});
-  assert.equal(f.actionCount(),0);assert.equal(f.modelCalls(),0,'zero api.openai.com requests on the deterministic path');
+  await assert.rejects(ask('owner',EXACT));
+  assert.equal(f.calendarRequests.length,0);
+  assert.equal(f.actionCount(),0);
+  assert.equal(f.modelCalls(),apiKey?(router==='server_error'||router==='network'?2:1):0);
  });
 }
 
-test('CAL-ACT-003 with the router enabled the typed read is admitted before it: one bounded read, zero OpenAI requests',async t=>{
+test('CAL-ACT-003 the selected tool makes one bounded read after the model call',async t=>{
  const f=fixture(t,{modelFirst:true,router:'read_calendar_agenda'});await f.connect();
  const result=await ask('owner',EXACT);
- assert.equal(result.route.reason,'calendar_agenda');assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),0);
+ assert.equal(result.route.reason,'calendar_agenda');assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),1);
  assert.deepEqual(f.bounds(),{...MONDAY,singleEvents:'true',timeZone:'Europe/London',calendar:'primary'});
+});
+
+test('the model can ask about an agenda without reading Calendar',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'clarify_request'});await f.connect();
+ const result=await ask('owner',EXACT);
+ assert.equal(result.reply.summary,'Which Monday do you mean?');
+ assert.equal(result.completion.status,'needs_input');
+ assert.equal(f.modelCalls(),1);
+ assert.equal(f.calendarRequests.length,0);
+ assert.equal(f.actionCount(),0);
 });
 
 test('CAL-ACT-004..010 retrieval wording variants all read the exact day with zero model calls',async t=>{
@@ -355,14 +363,22 @@ async function pendingCreate(){
 }
 const NON_READ_LABELS:[string,RouterMode|'prepare_external_action'|'check_action_status'|'cancel_action'|'prepare_calendar_booking'|'search_personal_sources'|'search_public_web'][]=[['prepare_external_action','prepare_external_action'],['check_action_status','check_action_status'],['cancel_action','cancel_action'],['prepare_calendar_booking','prepare_calendar_booking'],['reply_directly','reply_directly'],['answer_with_context','wrong_tool'],['search_personal_sources','search_personal_sources'],['search_public_web','search_public_web']];
 
-for(const [label,mode] of NON_READ_LABELS){
- test(`REVIEW-1 (${label}) with a pending create prompt: the exact request (no question mark) is admitted before the router — one Monday read, zero OpenAI calls, the create prompt is paused not absorbed`,async t=>{
+for(const [label,mode] of [...NON_READ_LABELS,['read_calendar_agenda','read_calendar_agenda'] as const]){
+ test(`REVIEW-1 (${label}) with a pending create prompt: the model must choose the scoped Calendar tool and the pending create stays intact`,async t=>{
   const f=fixture(t,{modelFirst:true,router:mode as RouterMode});await f.connect();
   const {conversation,request}=await pendingCreate();
+  if(mode!=='read_calendar_agenda'){
+   await assert.rejects(ask('owner',EXACT_NO_MARK,false,undefined,conversation.id),/choose one tool/);
+   assert.equal(f.calendarRequests.length,0);
+   assert.equal(f.actionCount(),0);
+   const turns=(await conversationStore((globalThis as unknown as Data).__oronActivationEnv.DB as never).messages('owner',conversation.id,null,50))!.messages;
+   assert.equal(activePendingEvent(turns as Data[],'Europe/London',Date.now())?.request,request);
+   return;
+  }
   const result=await ask('owner',EXACT_NO_MARK,false,undefined,conversation.id);
   assert.equal(result.route.reason,'calendar_agenda',label);
   assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax],[MONDAY.timeMin,MONDAY.timeMax]);
-  assert.equal(f.modelCalls(),0,'the router/classifier are never consulted');assert.equal(f.actionCount(),0,'no draft, write or cancel happened');
+  assert.equal(f.modelCalls(),1,'the Calendar choice comes from the router');assert.equal(f.actionCount(),0,'no draft, write or cancel happened');
   const saved=await get('owner','message',result.id);
   assert.equal(saved?.pausedEvent?.v,1,'the read is marked as a paused detour');assert.equal(saved?.actionIntent,undefined,'the read never becomes the event');
   const turns=(await conversationStore((globalThis as unknown as Data).__oronActivationEnv.DB as never).messages('owner',conversation.id,null,50))!.messages;
@@ -406,35 +422,35 @@ function seedTeamCalendar(f:ReturnType<typeof fixture>){
  const at=Date.now();
  f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('cal-team','owner','source',JSON.stringify({provider:'calendar',title:'Team calendar',status:'ready',accessStatus:'available',revision:1,selection:{calendarId:'team@group.calendar.google.com'},createdAt:at,updatedAt:at}),at,at);
 }
-test('R-5 explicit IANA zone with a slash: "my America/New_York calendar Monday" reads that local day (04:00Z–04:00Z), zero OpenAI calls; an invalid zone clarifies with zero reads',async t=>{
- const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();
+test('R-5 explicit IANA zone with a slash: "my America/New_York calendar Monday" reads that local day (04:00Z–04:00Z), one routed read; an invalid zone clarifies with zero reads',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'read_calendar_agenda'});await f.connect();
  const read=await ask('owner','show my America/New_York calendar Monday',false,undefined,undefined);
  assert.equal(read.route.reason,'calendar_agenda');
  assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax],['2026-10-26T04:00:00.000Z','2026-10-27T04:00:00.000Z']);
- assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+ assert.equal(f.modelCalls(),1);assert.equal(f.actionCount(),0);
  const before=f.calendarRequests.length;
  const bad=await ask('owner','show my Mars/Olympus_Mons calendar Monday',false,undefined,undefined);
  assert.match(bad.reply.summary,/time zone “Mars\/Olympus_Mons”/);
  assert.equal(f.calendarRequests.length,before,'an invalid zone never reads');
 });
 test('R-6 named calendar: "my Team calendar Monday" reads exactly the configured Team calendar (never primary); an unconfigured name clarifies with zero reads',async t=>{
- const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();seedTeamCalendar(f);
+ const f=fixture(t,{modelFirst:true,router:'read_calendar_agenda'});await f.connect();seedTeamCalendar(f);
  const read=await ask('owner','what is on my Team calendar Monday',false,undefined,undefined);
  assert.equal(read.route.reason,'calendar_agenda');
  assert.equal(f.calendarRequests.length,1,'one calendar read');
  assert.match(decodeURIComponent(f.calendarRequests[0].pathname),/\/calendars\/team@group\.calendar\.google\.com\/events/);
  assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax],[MONDAY.timeMin,MONDAY.timeMax]);
- assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+ assert.equal(f.modelCalls(),1);assert.equal(f.actionCount(),0);
  const saved=await get('owner','message',read.id);
  assert.deepEqual(saved?.calendarAgenda?.calendarIds,['team@group.calendar.google.com'],'the exact scope is saved for follow-ups');
  const ask2=await ask('owner','what is on my Work calendar Monday',false,undefined,undefined);
  assert.match(ask2.reply.summary,/Which calendar should I check: Team calendar/);
  assert.equal(f.calendarRequests.length,1,'an unconfigured calendar name never reads primary or all selected');
- assert.equal(f.modelCalls(),0);
+ assert.equal(f.modelCalls(),2);
 });
-for(const [label,mode] of [...NON_READ_LABELS,['no router',null] as const]){
+for(const [label,mode] of [['read_calendar_agenda','read_calendar_agenda'],['no router',null]] as const){
  test(`R-7 (${label}) contextual follow-up: after the saved Monday read, "and what time is the standup" re-reads the same range with zero actions and the pending create still paused`,async t=>{
-  const f=fixture(t,mode===null?{modelFirst:false}:{modelFirst:true,router:mode as RouterMode});await f.connect();
+  const f=fixture(t,mode===null?{modelFirst:false}:{modelFirst:true,router:mode});await f.connect();
   const {conversation,request}=await pendingCreate();
   const first=await ask('owner',EXACT_NO_MARK,false,undefined,conversation.id);
   assert.equal(first.route.reason,'calendar_agenda');
@@ -442,7 +458,7 @@ for(const [label,mode] of [...NON_READ_LABELS,['no router',null] as const]){
   assert.equal(followUp.route.reason,'calendar_agenda',label);
   assert.equal(f.calendarRequests.length,2,'the same range is freshly re-read');
   assert.deepEqual([f.bounds(1).timeMin,f.bounds(1).timeMax],[MONDAY.timeMin,MONDAY.timeMax]);
-  assert.equal(f.modelCalls(),0,'no router/classifier call on the follow-up');assert.equal(f.actionCount(),0,'no draft, write or cancel happened');
+  assert.equal(f.modelCalls(),mode===null?0:2);assert.equal(f.actionCount(),0,'no draft, write or cancel happened');
   const saved=await get('owner','message',followUp.id);
   assert.equal(saved?.pausedEvent?.v,1,'the follow-up is still a paused detour');assert.equal(saved?.actionIntent,undefined);
   const turns=(await conversationStore((globalThis as unknown as Data).__oronActivationEnv.DB as never).messages('owner',conversation.id,null,50))!.messages;
@@ -524,7 +540,7 @@ test('B1-2 removed scope: after the Team calendar is disconnected, "and Tuesday?
 });
 
 test('B1-3 a bare exact calendar answer rebuilds the original Monday request and reads only the eligible Team calendar once',async t=>{
- const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();seedTeamCalendar(f);
+ const f=fixture(t,{modelFirst:true,router:'read_calendar_agenda'});await f.connect();seedTeamCalendar(f);
  const first=await ask('owner','What is on my Work calendar Monday?');
  assert.equal(first.route.reason,'calendar_agenda_clarification');assert.equal(f.calendarRequests.length,0);
  const saved=await get('owner','message',first.id);
@@ -533,21 +549,21 @@ test('B1-3 a bare exact calendar answer rebuilds the original Monday request and
  assert.equal(second.route.reason,'calendar_agenda');assert.equal(f.calendarRequests.length,1);
  assert.match(decodeURIComponent(f.calendarRequests[0].pathname),/\/calendars\/team@group\.calendar\.google\.com\/events/);
  assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax,f.bounds().timeZone],[MONDAY.timeMin,MONDAY.timeMax,'Europe/London']);
- assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+ assert.equal(f.modelCalls(),2);assert.equal(f.actionCount(),0);
 });
 
 test('B1-3 a bare exact city answer rebuilds the original Monday request in that zone and reads once',async t=>{
- const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();
+ const f=fixture(t,{modelFirst:true,router:'read_calendar_agenda'});await f.connect();
  const first=await ask('owner','What is on my Atlantis calendar Monday?');
  assert.equal(first.route.reason,'calendar_agenda_clarification');assert.equal(f.calendarRequests.length,0);
  const second=await ask('owner','New York');
  assert.equal(second.route.reason,'calendar_agenda');assert.equal(f.calendarRequests.length,1);
  assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax,f.bounds().timeZone],['2026-10-26T04:00:00.000Z','2026-10-27T04:00:00.000Z','America/New_York']);
- assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+ assert.equal(f.modelCalls(),2);assert.equal(f.actionCount(),0);
 });
 
 test('B1-3 a date answer retains known calendar scope or zone; invalid answers repeat and unrelated continuations route normally',async t=>{
- const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();seedTeamCalendar(f);
+ const f=fixture(t,{modelFirst:true,router:'read_calendar_agenda'});await f.connect();seedTeamCalendar(f);
  const scoped=await ask('owner','What is on my Team calendar?');
  assert.equal(scoped.route.reason,'calendar_agenda_clarification');assert.deepEqual((await get('owner','message',scoped.id))?.calendarAgenda?.calendarIds,['team@group.calendar.google.com']);
  const monday=await ask('owner','Monday');

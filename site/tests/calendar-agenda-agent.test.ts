@@ -39,26 +39,28 @@ function fixture(t:{after:(fn:()=>void)=>void}){
 const event={id:'dinner-event',summary:'Bede <> Kassandra',status:'confirmed',start:{dateTime:'2026-10-23T19:00:00+01:00'},end:{dateTime:'2026-10-23T20:30:00+01:00'},htmlLink:'https://calendar.google.com/calendar/event?eid=dinner-event'};
 const page=(items:unknown[])=>Response.json({items});
 
-test('current class reads expanded occurrences from the owner’s selected timetable with no model or action',async t=>{
+test('current class reads expanded occurrences from the owner’s selected timetable after model selection with no action',async t=>{
  const {sqlite,requests,mock}=fixture(t);
+ const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
  const at=Date.now();
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:at+3_600_000,timeZone:'Europe/London'}));
  sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('timetable','owner','source',JSON.stringify({provider:'calendar',title:'Timetable',status:'ready',accessStatus:'available',revision:1,selection:{calendarId:'course@group.calendar.google.com'}}),at,at);
  const current={...event,id:'class-occurrence',summary:'4CCE1MAP MATHEMATICS AND SEM1 000001/Tut02/01',recurringEventId:'class-series',start:{dateTime:new Date(at-60_000).toISOString()},end:{dateTime:new Date(at+60_000).toISOString()},location:'Room 302',htmlLink:'https://calendar.google.com/calendar/event?eid=class-occurrence'};
  mock(url=>{
+  if(url.hostname==='api.openai.com')return Response.json({output:[{type:'function_call',name:'read_calendar_agenda',arguments:JSON.stringify({request:'Do I have a class right now?'})}]});
   assert.equal(url.hostname,'www.googleapis.com');
   assert.equal(url.searchParams.get('singleEvents'),'true');
   assert.equal(url.searchParams.get('timeZone'),'Europe/London');
   return url.pathname.endsWith('/primary/events')?page([{...current,id:'other',summary:'Spin class'}]):page([current,{...current,id:'cancelled',status:'cancelled'}]);
  });
  const result=await ask('owner','Do I have a class right now?');
- assert.equal(result.model,'deterministic');
+ assert.notEqual(result.model,'deterministic');
  assert.equal(result.route.reason,'calendar_current_class');
  assert.equal(result.completion.status,'evidence_ready');
  assert.equal(result.reply.summary,'Your calendar shows a class in progress.');
  assert.match(result.reply.sections[0].items[0],/Tut02\/01\n.*\nRoom 302/);
  assert.deepEqual(result.reply.sources,[{title:current.summary,url:current.htmlLink}]);
- assert.equal(requests.length,2);
+ assert.deepEqual(requests.map(url=>new URL(url).hostname),['api.openai.com','www.googleapis.com','www.googleapis.com']);
  assert.equal(result.actionIds.length,0);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get()?.n,0);
  const telegram=renderTelegramReply(result.reply,{includeSources:true});
@@ -100,15 +102,15 @@ test('current class uses inclusive starts and exclusive ends, with distinct UK l
  assert.equal(isCurrentClassQuestion('Do I have a class tomorrow?'),false);
 });
 
-test('a read with an explicit no-change suffix bypasses a model router and never creates an action',async t=>{
+test('a read with an explicit no-change suffix asks the model to select Calendar and never creates an action',async t=>{
  const {sqlite,requests,mock}=fixture(t);
  const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000,timeZone:'Europe/London'}));
- mock(url=>{assert.equal(url.hostname,'www.googleapis.com','the current owner request admits only the Calendar read');return page([{...event,start:{dateTime:'2026-10-27T09:00:00Z'},end:{dateTime:'2026-10-27T10:00:00Z'}}]);});
+ mock(url=>{if(url.hostname==='api.openai.com')return Response.json({output:[{type:'function_call',name:'read_calendar_agenda',arguments:JSON.stringify({request:'Read my Tuesday calendar'})}]});assert.equal(url.hostname,'www.googleapis.com');return page([{...event,start:{dateTime:'2026-10-27T09:00:00Z'},end:{dateTime:'2026-10-27T10:00:00Z'}}]);});
  const result=await ask('owner','ORON LIVE E2E f4p7. Read my calendar agenda for Tuesday 27 October 2026. Do not create or change any event.');
- assert.equal(result.model,'deterministic');assert.equal(result.route.reason,'calendar_agenda');
+ assert.notEqual(result.model,'deterministic');assert.equal(result.route.reason,'calendar_agenda');
  assert.equal(result.completion.status,'evidence_ready');assert.equal(result.reply.summary,'I found one event.');
- assert.equal(requests.length,1);assert.equal(result.actionIds.length,0);
+ assert.deepEqual(requests.map(url=>new URL(url).hostname),['api.openai.com','www.googleapis.com']);assert.equal(result.actionIds.length,0);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get()?.n,0);
  assert.deepEqual(result.reply.sources,[{title:event.summary,url:event.htmlLink}]);
 });
