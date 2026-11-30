@@ -11,7 +11,8 @@ export default function StudentAgendaInbox(){
  const [brief,setBrief]=useState<StudentGmailDayBrief|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const serial=useRef(0),controller=useRef<AbortController|null>(null);
  useEffect(()=>{
-  function clear(){serial.current++;controller.current?.abort();controller.current=null;setBusy(false);setBrief(null);setError('');}
+  function cancelRead(){serial.current++;controller.current?.abort();controller.current=null;}
+  function clear(){cancelRead();setBusy(false);setBrief(null);setError('');}
   const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('oron-student-google-changed:/api/student-workspace/gmail'):null;
   const restore=(event:PageTransitionEvent)=>{if(event.persisted)clear();};
   if(channel)channel.onmessage=clear;
@@ -19,7 +20,7 @@ export default function StudentAgendaInbox(){
   document.addEventListener('visibilitychange',clear);
   window.addEventListener('pageshow',restore);
   return ()=>{
-   serial.current++;controller.current?.abort();channel?.close();
+   cancelRead();channel?.close();
    window.removeEventListener('oron-student-gmail-changed',clear);document.removeEventListener('visibilitychange',clear);window.removeEventListener('pageshow',restore);
   };
  },[]);
