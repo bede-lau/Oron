@@ -98,6 +98,10 @@ Status: intended on `codex/oron-cloud-computer-executor`. This section is update
 
 Oron's own OpenAI API executor carries out bounded, real, multi-step work on a disposable cloud desktop: it leases one sandbox VM, lets a Responses model look at screenshots and request mouse and keyboard actions, returns honest observations, and destroys the VM. The first eligible work is read-only shopping discovery ending in hand-off links. Codex, the Browser Companion, a local browser and the model are not the executor.
 
+The optional Playwright provider implements the same driver and lease contract for Chromium. A dedicated runtime provides isolation, egress controls, and leases that can be enumerated independently of the executor process. The adapter checks the live origin and the link layout of the observed page, opens a specific inspected address without running the link's click handler, and verifies the resulting location. Provider selection stays at the composition root.
+
+The Site keeps the existing signed job API and uses an owner web-chat turn to issue a single start. The chat card uses the owner-authenticated status, cancellation and verification routes. Independent verification calls Shopping's product reader and stores an owner-scoped receipt in D1. The signed executor job remains the authority for the browser observation and lease state. The receipt is the authority for independently confirmed product and price.
+
 ### Layers and dependency direction
 
 ```

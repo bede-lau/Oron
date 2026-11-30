@@ -191,6 +191,19 @@ queued -> leasing -> running -> finishing -> done | blocked | failed | cancelled
 5. **Teardown.** In `finally`: destroy the sandbox with an independent timeout, record `released` or `cleanup_failed`. A cleanup failure keeps the lease visible with its external ID and is retried by reconciliation.
 6. **Reconciliation.** On service start and on a timer, list provider sandboxes carrying Oron metadata and destroy any whose lease is unknown, terminal or past its TTL. The provider TTL removes a sandbox even if no Oron process survives.
 
+### Playwright and owner chat
+
+| Case | Required behavior |
+| --- | --- |
+| Feature switched off or ineligible chat | No executor admission. The owner must explicitly ask for the browser and name one supported shop. |
+| Same durable chat turn | Return the job already recorded for this turn. If the earlier dispatch lacks a confirmed response, report that uncertainty and avoid dispatching again. |
+| Link changes after a screenshot | Compare the visible link layout and current location again. Stale targets stop the action. |
+| Browser sees a product | Its title and price remain observations. Read the same product URL independently, resolve the exact option when available, and confirm title and explicit currency amount before showing evidence. |
+| Verification retry | Return the saved receipt for the same owner and job. Verification never starts a second browser job. |
+| Browser cleanup still pending | Report cleanup separately. The runtime must confirm removal, and the executor reconciles failed cleanup. |
+
+The browser runtime and executor stay separate from Vercel or Sites hosting. Enable the Playwright provider in a qualified environment only after testing the external isolation and expiry contract.
+
 ### Limits (defaults, all enforced in code)
 
 | Limit | Default |

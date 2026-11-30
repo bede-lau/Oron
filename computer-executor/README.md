@@ -17,3 +17,23 @@ For Railway, build using this Dockerfile from a root containing this package and
 The adapter has been exercised against a real E2B VM and the Terra Responses computer tool. Chrome starts locally in the VM with a blank page, then installs and verifies the request gate before navigating. Tear down as soon as browser work ends and verify the exact VM is absent. The timeout kills the VM at the job deadline as a backstop.
 
 Single instance: jobs and leases are kept in memory (at most 200 jobs, finished ones dropped after 24 hours). Run exactly one process. After a restart the service reconciles leftover sandboxes with the provider; the provider TTL is the backstop.
+
+### Playwright provider
+
+The default provider remains E2B. To select Playwright, set `COMPUTER_PROVIDER=playwright`, `COMPUTER_PLAYWRIGHT_RUNTIME_ORIGIN` to the dedicated HTTPS browser runtime, and `COMPUTER_PLAYWRIGHT_RUNTIME_TOKEN` to its private service token. The selection does not require an E2B key. The existing explicit computer model and allowed-host configuration still apply.
+
+The runtime contract uses authenticated calls with the service token. Run it outside the Site process. The runtime supplies a fresh isolated Chromium lease per job, with bounded egress to the approved origin, private and metadata addresses blocked, no user browser profile, and a provider-enforced expiry. It exposes the following:
+
+| Operation | Required result |
+| --- | --- |
+| `POST /leases` with `leaseId`, `ttlMs`, `origin` | A fresh browser lease and `{id, endpoint}` with a lease-scoped WSS Playwright endpoint on the configured runtime host. Allocation is idempotent for the supplied lease ID. |
+| `GET /leases` | This executor's owned leases as `[{externalId, leaseId, startedAt}]` for orphan reconciliation. |
+| `DELETE /leases/:id` | `204` only after browser removal, or `404` when that lease is already gone. An accepted cleanup that is still pending fails the check and is retried. |
+
+Match the executor's pinned Playwright major and minor version. The adapter tests use a local synthetic origin and real Chromium via a fixture lease runtime. A compatible isolated production runtime and a live acceptance run are still required to enable this option.
+
+```sh
+npm ci
+npx playwright install chromium
+node --test playwright-provider.test.ts
+```

@@ -46,7 +46,10 @@ test("Cloud computer: chat start, Shopping panel status and leads, Shopping veri
 
     // An explicit request starts one read-only job.
     await say("Use a cloud VM to find cotton bath towels on Oron Test Shop");
-    await app.getByText(/Started a cloud computer search on Oron test shop/i).first().waitFor({ timeout: 30_000 });
+    await app.getByText(/I started looking on Oron test shop/i).first().waitFor({ timeout: 30_000 });
+    const chatJob = app.getByTestId("chat-computer-job").last();
+    await chatJob.getByText(/couldn’t confirm a product and price/i).waitFor({ timeout: 30_000 });
+    assert.equal(await chatJob.getByRole("link").count(), 0, "a fabricated result does not become a verified chat result");
     await snap("c0-chat-start");
     const started = await jobs();
     assert.equal(started.length, before + 1);
@@ -85,6 +88,18 @@ test("Cloud computer: chat start, Shopping panel status and leads, Shopping veri
     const view = (await api(`/api/computer/job?id=${jobId}`)).json.job;
     assert.ok(!JSON.stringify(view).match(/own_|fx_|chat_/), "no owner reference, provider handle or key in the view");
 
+    // An exact lead is independently confirmed, shown in chat and replayed from the same receipt.
+    await app.getByRole("button", { name: /^Chat$/ }).first().click();
+    await say("Use a cloud VM to find verified cotton bath towels on Oron Test Shop");
+    const verifiedCard = app.getByTestId("chat-computer-job").last();
+    await verifiedCard.getByRole("link", { name: /Everyday 100% Cotton Bath Towels, Pack of 2/i }).waitFor({ timeout: 30_000 });
+    assert.match(await verifiedCard.innerText(), /£9\.50/);
+    const exactId = (await jobs())[0].id;
+    const saved = (await api(`/api/computer/job?id=${exactId}`)).json.receipt;
+    const replay = (await api("/api/computer/verify-read", { id: exactId })).json.receipt;
+    assert.equal(saved.checks[0].state, "verified");
+    assert.deepEqual(replay, saved);
+
     // A second job is cancelled from the panel while it runs.
     await app.getByRole("button", { name: /^Chat$/ }).first().click();
     const count = (await jobs()).length;
@@ -102,6 +117,21 @@ test("Cloud computer: chat start, Shopping panel status and leads, Shopping veri
     await snap("c4-cancelled");
     const last = (await jobs())[0];
     assert.equal(last.status, "cancelled"); assert.ok(["released", "none"].includes(last.cleanup.status));
+
+    // A retried native web turn preserves the in-chat handle and cannot dispatch twice.
+    const conversation = (await api("/api/conversations", {})).json;
+    const requestId = crypto.randomUUID();
+    const payload = { conversationId: conversation.id, requestId, message: "Use a cloud VM to find cotton bath towels on Oron Test Shop" };
+    const jobCount = (await jobs()).length;
+    const first = await api("/api/chat", payload);
+    const repeated = await api("/api/chat", payload);
+    assert.equal(first.status, 200);
+    assert.equal(repeated.status, 200);
+    assert.equal(repeated.json.replayed, true);
+    assert.match(first.json.reply.computerJobId, /^cj_/);
+    assert.equal(repeated.json.reply.computerJobId, first.json.reply.computerJobId);
+    assert.equal((await jobs()).length, jobCount + 1);
+    assert.equal((await fetch(`${origin}/api/computer/job?id=${first.json.reply.computerJobId}`)).status, 401);
   } finally {
     await context?.close();
     await rm(profileDir, { recursive: true, force: true });

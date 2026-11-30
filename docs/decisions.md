@@ -167,3 +167,9 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 - **Leases.** One new lease per job, deterministic lease ID, provider TTL, teardown in `finally` with its own timeout, visible cleanup failures, reconciliation after a crash.
 - **Shopping scope.** Read-only discovery and hand-off links verified by the existing shopping reader. The owner-reviewed basket and payment boundary is unchanged.
 - **Default.** Off. With the gate off, chat and shopping behave as before.
+
+## Playwright computer reads (30 November 2026)
+
+- Register Playwright alongside E2B at the executor composition root. A trusted browser runtime owns per-job browser allocation, enforced egress, provider-side expiry, and cleanup. The executor uses the existing provider and driver contracts. The Playwright adapter navigates to the same concrete link it inspected and reads the current page again after the operation.
+- Keep the signed executor protocol compatible with PR 71. Store independent Shopping verification on the Site side in a separate owner-scoped receipt. Establish a product and price match from the ordinary Shopping reader. An executor observation or successful HTTP response by itself does not establish the match.
+- Keep the existing feature gate and owner authentication. An explicit, eligible chat turn passes its stable turn identity to the existing computer API, and the resulting chat card uses owner-authenticated status, cancellation, and verification. The existing E2B adapter and hosting configuration retain their separate ownership.
