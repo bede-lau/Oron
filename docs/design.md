@@ -407,6 +407,7 @@ Implemented and verified with webhook and renderer tests against a stubbed Bot A
 | Altered query or port never linked; raw address and Markdown link become labels; clickable only when asked and exact; plain text stays classic; private-source turn stays text | `telegram-rich-replies.test.ts` (research citations, private note), RICH-AGENDA-006 |
 | Pinned branch page is the selected read beside duplicates, other paths and any order; closed on 404, 410, redirect, other place. Archived card: no bare link row, store page as labelled source, replaced photo credit dropped | `telegram-rich-replies.test.ts` (v292 Dishoom shape, v292 Franco shape) |
 | Research layout without final reply sources: marked from the search, exact citations offered only when asked, unreturned or altered address never linked, reason trace is one enum value | `telegram-rich-replies.test.ts` (v292 research shape; research citations; unreturned source) |
+| Explicit public-web research ask naming a page is not shopping; retail comparisons still are | `shopping.test.ts` (public-web research ask), `telegram-rich-replies.test.ts` (v292 JPL probe shape) |
 
 ## Core model routing behavior
 
