@@ -289,6 +289,10 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
  try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't confirm where this goes. Check the action in Oron${handoff?`: ${handoff}`:''}`);return;}
  const target=action.target;
  if(!target){await sendActionText(token,chatId,"I couldn't confirm where this goes. Check the action in Oron.");return;}
+ if(action.whatsAppMeeting){
+  const current=await settings(owner);
+  if(chatId!==current.telegramChatId||userId!==current.telegramUserId)return;
+ }
  const text=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'
   ?renderTelegramCalendarReview(action.payload)+(action.inviteCommitment||action.whatsAppMeeting?'\nOn your primary calendar':'')+(action.whatsAppMeeting?.kind==='owner_supplied'?'\nSource: text you provided, unverified against WhatsApp':'')+(action.availabilityCheck?.allowOverlap?'\n\nYou said this time can overlap other events.':'')
   :`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;

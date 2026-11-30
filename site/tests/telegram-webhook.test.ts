@@ -58,6 +58,7 @@ let sentChats: unknown[] = [];
 let sentPayloads: Array<Record<string, unknown>> = [];
 let reviewMarkups: Array<Record<string, unknown>> = [];
 let calendarWrites = 0;
+let duringReviewTarget: (()=>Promise<void>)|undefined;
 let telegramPerformanceLogs: string[] = [];
 let advisoryUpdateCalls: unknown[][] = [];
 let advisoryLookupCalls: unknown[][] = [];
@@ -164,6 +165,7 @@ async function fixture() {
   sentPayloads = [];
   reviewMarkups = [];
   calendarWrites = 0;
+  duringReviewTarget = undefined;
   telegramPerformanceLogs = [];
   advisoryUpdateCalls = [];
   advisoryLookupCalls = [];
@@ -183,7 +185,7 @@ async function fixture() {
   const { actionsStore } = await import('../lib/oron/actions-store.ts');
   const target = { id:'owner@example.test', title:'owner@example.test', url:'https://calendar.google.com/', type:'account' as const };
   (globalThis as Record<string,unknown>).__oronWebhookActions=actionsStore(database as unknown as D1Database,{
-    connection:async()=>({fingerprint:'fixture-google',target,guards:[]}),
+    connection:async()=>{await duringReviewTarget?.();return {fingerprint:'fixture-google',target,guards:[]};},
     execute:async(_owner,_payload,externalId)=>{calendarWrites++;return {provider:'calendar',externalId,url:'https://calendar.google.com/',verified:true,detail:'Booked'};},
     reconcile:async()=>null,
   });
@@ -563,6 +565,21 @@ test('hiking lookup binds its private source prompt and dispatches only the owne
     assert.equal(meetingBookingCalls.length,0);
     assert.equal(completedOwnerSourceFollowups.length,1);
   } finally { database.close(); }
+});
+
+test('a re-linked Telegram account receives no WhatsApp meeting review addressed to the old chat',async()=>{
+ const database=await fixture();
+ try{
+  const original='Find Matt’s meeting link from WhatsApp and schedule the meeting';
+  meetingBookingResults=[await meetingReview(database,'Private meeting',true)];
+  duringReviewTarget=async()=>{await saveSettings(owner,{...await settings(owner),telegramChatId:'new-chat',telegramUserId:'new-user'});};
+  const requestBody={update_id:751,message:{text:original,chat:{id:'chat-1',type:'private'},from:{id:'user-1'}}};
+  assert.equal((await webhookRequest(request(requestBody),{waitUntil(){}})).status,200);
+  assert.equal(meetingBookingCalls.length,1);
+  assert.equal(sends,0);
+  assert.equal(reviewMarkups.length,0);
+  assert.equal(calendarWrites,0);
+ }finally{database.close();}
 });
 
 test('uncertain Telegram delivery is terminal and is never replayed on a duplicate update', async () => {
