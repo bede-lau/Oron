@@ -158,6 +158,83 @@ test('workspace model selection gates the commitment review and cannot generate 
  assert.ok(f.requests.every(call=>call.url.hostname==='api.openai.com'));
 });
 
+test('ordinary commitment language reaches signed Telegram review, resumes after chat, and sends its exact reminder once',async t=>{
+ const f=fixture(t);
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+ await keySet('owner','owner');
+ await saveSettings('owner',{telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London'});
+ const {listFollowups,deliverDueFollowups}=await import('../lib/oron/followups.ts');
+ const capture='I owe Maya the slides. Can you keep track of sending the slides to Maya by Sunday? Give me a nudge tmr at 5:30 pm.';
+ const fields={task:'sending the slides to Maya',person:'Maya',deadlineDay:'Sunday',reminderRequested:true,reminderDay:'tmr',reminderTime:'5:30 pm',timeZone:null};
+ const send=async(id:number,text:string,user=456)=>{
+  const wait:Promise<unknown>[]=[],offset=f.telegram.length;
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+   body:JSON.stringify({update_id:id,message:{message_id:id,text,chat:{id:123,type:'private'},from:{id:user}}}),
+  }),{waitUntil(promise){wait.push(promise);}});
+  await Promise.allSettled(wait);
+  assert.equal(response.status,200,await response.text());
+  return f.telegram.slice(offset).filter(call=>call.method==='sendMessage').map(call=>String(call.body.text)).join('\n');
+ };
+ f.router.push({tool:'capture_personal_commitment',args:fields});
+ const review=await send(501,capture);
+ assert.match(review,/Task: sending the slides to Maya/);
+ assert.match(review,/Deadline: 2026-11-01/);
+ assert.match(review,/Reminder: 2026-10-31 at 17:30/);
+ assert.deepEqual(await listFollowups('owner'),[]);
+ const anchor=f.sqlite.prepare("SELECT id,data FROM records WHERE kind='message' AND json_type(data,'$.commitmentProposal')='object'").get();
+ assert.ok(anchor);
+ assert.match(String(anchor.data),/sending the slides to Maya/);
+ assert.equal(await send(502,'confirm commitment',999),'');
+ assert.deepEqual(await listFollowups('owner'),[]);
+ f.router.push({tool:'reply_directly',args:{reply:'Hey!'}});
+ assert.match(await send(503,'Hey Oron'),/Hey/);
+ f.router.push({tool:'reply_directly',args:{reply:'Ok'}});
+ assert.equal(await send(505,'yes'),'Ok','a short reply after a detour must not reopen an old review');
+ f.router.push({tool:'review_personal_commitment',args:{}});
+ assert.equal(await send(506,'confirm commitment'),'Commitment saved. I’ll remind you');
+ const [saved]=await listFollowups('owner');
+ assert.equal(saved.commitment.reviewMessageId,anchor.id);
+ assert.equal(saved.commitment.deadline,'2026-11-01');
+ assert.equal(saved.commitment.person,'Maya');
+ assert.equal(saved.dueAt,Date.parse('2026-10-31T17:30:00Z'));
+ assert.equal(await send(506,'confirm commitment'),'');
+ assert.equal(f.actionCount(),0);
+ const routerCalls=f.requests.filter(call=>call.url.hostname==='api.openai.com');
+ assert.equal(routerCalls.length,4);
+ assert.ok(routerCalls[0].body?.tools.map((tool:Data)=>tool.name).includes('capture_personal_commitment'));
+ assert.ok(!routerCalls[1].body?.tools.map((tool:Data)=>tool.name).includes('review_personal_commitment'));
+ assert.equal(await deliverDueFollowups('owner',saved.dueAt-1),0);
+ assert.equal(await deliverDueFollowups('owner',saved.dueAt),1);
+ assert.equal(await deliverDueFollowups('owner',saved.dueAt),0);
+ assert.match(String(f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body.text),/sending the slides to Maya/);
+ assert.equal((await listFollowups('owner'))[0].status,'active','a delivered reminder is not proof that the commitment was fulfilled');
+});
+
+test('the commitment tool rejects invented fields and a cancelled review stays closed',async t=>{
+ const f=fixture(t);
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+ const {listFollowups}=await import('../lib/oron/followups.ts');
+ const askOwner=(message:string)=>ask('owner',message,false,undefined,undefined,{deferMemoryJob:true,ownerTelegramText:true});
+ const fields={task:'return the lab keys',person:null,deadlineDay:'tomorrow',reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null};
+ f.router.push({tool:'capture_personal_commitment',args:{...fields,task:'send the lab codes'}});
+ assert.equal((await askOwner('Can you keep track that I need to return the lab keys by tomorrow?')).reply.summary,'What should I remember?');
+ f.router.push({tool:'capture_personal_commitment',args:{...fields,deadlineDay:'2026-11-02'}});
+ assert.equal((await askOwner('Can you keep track that I need to return the lab keys by tomorrow?')).reply.summary,'Which day is the deadline?');
+ f.router.push({tool:'capture_personal_commitment',args:{...fields,deadlineDay:'Monday or Tuesday'}});
+ assert.equal((await askOwner('Can you keep track that I need to return the lab keys by Monday or Tuesday?')).reply.summary,'Which day is the deadline?');
+ f.router.push({tool:'capture_personal_commitment',args:fields});
+ assert.match((await askOwner('Can you keep track that I need to return the lab keys by tomorrow?')).reply.summary,/return the lab keys/);
+ f.router.push({tool:'review_personal_commitment',args:{}},{tool:'reply_directly',args:{reply:'Anytime'}},{tool:'review_personal_commitment',args:{}});
+ assert.match((await askOwner('cancel commitment')).reply.summary,/discarded/);
+ assert.equal((await askOwner('Thanks')).reply.summary,'Anytime');
+ assert.match((await askOwner('confirm commitment')).reply.summary,/no current commitment/);
+ assert.deepEqual(await listFollowups('owner'),[]);
+ assert.equal(f.actionCount(),0);
+});
+
 test('the workspace router can stop a multi-source plan before reserving children or reading providers',async t=>{
  const f=fixture(t);
  environment.MODEL_FIRST_ROUTER='true';

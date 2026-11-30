@@ -78,7 +78,7 @@ export async function createFollowup(owner: string, input: FollowupInput) {
 }
 
 /** A reviewed commitment is an unfinished task, with an optional one-off reminder. */
-export async function saveCommitment(owner: string, draft: CommitmentProposal, conversationId: string, turn?: TurnFence) {
+export async function saveCommitment(owner: string, draft: CommitmentProposal, conversationId: string, turn?: TurnFence, reviewMessageId?: string) {
   const existing = await get(owner, 'followup', draft.id);
   if (existing?.commitment?.conversationId === conversationId) return existing;
   const now = Date.now();
@@ -90,12 +90,26 @@ export async function saveCommitment(owner: string, draft: CommitmentProposal, c
     kind: 'followup',
     status: 'active',
     createdBy: 'owner',
-    commitment: { person: draft.person, deadline: draft.deadline, timeZone: draft.timeZone, conversationId, ...(draft.selectedContact ? {contactUrl:draft.selectedContact.url} : {}) },
+    commitment: { person: draft.person, deadline: draft.deadline, timeZone: draft.timeZone, conversationId, ...(reviewMessageId ? { reviewMessageId } : {}), ...(draft.selectedContact ? {contactUrl:draft.selectedContact.url} : {}) },
   };
   const contactGuard = draft.selectedContact ? " AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.googleConnectionId')=? AND json_extract(value,'$.googleAccessToken') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(keys.value,'$.googleScopes') WHERE json_each.value IN (?,?)))" : '';
   const contactBindings = draft.selectedContact ? ['settings:'+owner,draft.selectedContact.connectionId,'https://www.googleapis.com/auth/contacts.readonly','https://www.googleapis.com/auth/contacts'] : [];
-  await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'followup',?,?,? WHERE 1=1${guard.sql}${contactGuard}`)
-    .bind(draft.id, owner, JSON.stringify(data), now, now, ...guard.bindings, ...contactBindings).run();
+  const reviewGuard = reviewMessageId ? ` AND EXISTS (
+    SELECT 1 FROM records review JOIN records chat ON chat.owner=review.owner AND chat.kind='conversation' AND chat.id=?
+    WHERE review.owner=? AND review.kind='message' AND review.id=?
+      AND json_extract(review.data,'$.conversationId')=chat.id
+      AND json_extract(review.data,'$.role')='assistant'
+      AND json_extract(review.data,'$.commitmentProposal.id')=?
+      AND json_extract(review.data,'$.commitmentProposal.expiresAt')>?
+      AND NOT EXISTS (SELECT 1 FROM records later WHERE later.owner=review.owner AND later.kind='message'
+        AND json_extract(later.data,'$.conversationId')=chat.id AND json_extract(later.data,'$.role')='assistant'
+        AND (later.created_at,later.id)>(review.created_at,review.id)
+        AND (json_type(later.data,'$.commitmentProposal')='object' OR json_extract(later.data,'$.commitmentClosed')=1
+          OR json_type(later.data,'$.commitmentId')='text'))
+  )` : '';
+  const reviewBindings = reviewMessageId ? [conversationId, owner, reviewMessageId, draft.id, now] : [];
+  await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'followup',?,?,? WHERE 1=1${guard.sql}${contactGuard}${reviewGuard}`)
+    .bind(draft.id, owner, JSON.stringify(data), now, now, ...guard.bindings, ...contactBindings, ...reviewBindings).run();
   const saved = await get(owner, 'followup', draft.id);
   if (saved?.commitment?.conversationId !== conversationId) throw new HttpError(409, 'The commitment was not saved. Open the current chat and try again.');
   return saved;

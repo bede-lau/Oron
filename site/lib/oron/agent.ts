@@ -97,7 +97,7 @@ import {resumeNotionPageQuestion} from './notion-page-reference';
 import type {BookingDraft} from './calendar-booking';
 import {independentPublicSearchCandidate,independentPublicSearchQuery,withoutIanaTimeZones} from './independent-public-search';
 import {chatGoalBinding,createGoal,goalConversationTurn,isGoalConversationTurn,type ChatGoalBinding} from './accountability';
-import {reviewCommitment,commitmentFromTurn} from './commitment-conversation';
+import {reviewCommitment,commitmentFromTurn,commitmentFromModel} from './commitment-conversation';
 import {getPendingDecisions,saveCommitment} from './followups';
 import {briefCommitmentItems,briefOverviewRequest} from './brief-overview';
 import {appStoreComparisonLinks,compareAppStorePrices} from './app-store-comparison';
@@ -233,7 +233,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const adminStatus=adminApi?.requestStatusKind(message);
  const priorAdmin=adminStatus?[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&(turn as Data).lifeAdminAction&&(adminStatus==='latest'||(turn as Data).lifeAdminAction.kind===adminStatus)) as Data|undefined:undefined;
  const admin=adminApi?.lifeAdminRequest(message,previousAssistant?.lifeAdminPending,ownerTimeZone,telegramReady);
- let commitment=unscopedOwnerTurn?commitmentFromTurn(message,previousAssistant?.commitmentProposal,{timeZone,telegramReady}):null;
+ const commitmentTurn=unscopedOwnerTurn&&!options.voiceDerived;
+ const lastCommitmentTurn=unscopedOwnerTurn?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&
+  (turn.commitmentProposal||turn.commitmentClosed||turn.commitmentId)):undefined;
+ const commitmentAnchor=lastCommitmentTurn?.commitmentProposal?lastCommitmentTurn:undefined;
+ const commitmentOptions={timeZone,telegramReady,detached:!!commitmentAnchor&&commitmentAnchor.id!==previousAssistant?.id};
+ const parsedCommitment=unscopedOwnerTurn?commitmentFromTurn(message,commitmentAnchor?.commitmentProposal,commitmentOptions):null;
+ const commitment=options.voiceDerived&&(parsedCommitment?.kind==='confirm'||parsedCommitment?.kind==='reply'&&parsedCommitment.closed)?null:parsedCommitment;
  const goalReply=unscopedOwnerTurn&&isGoalConversationTurn(message,previousAssistant?.goalCheckin);
  const transition=unscopedOwnerTurn&&!goalReply?accountabilitySetupFromTurn(message,previousAssistant,{timeZone,telegramReady}):null;
 
@@ -392,6 +398,47 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const workspaceSelection=await routeWorkspace(workspaceCandidates,privateHandoff,!!privateHandoff||Object.values(providerRequests).some(Boolean));
  if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
  const allowsWorkspace=(tool:WorkspaceTaskTool)=>!modelFirst||workspaceSelection?.tool===tool;
+ const handleCommitment=async(transition:ReturnType<typeof commitmentFromModel>, modelAccounting?:Data)=>{
+  let summary:string;
+  let contactGuard:GoogleConnectionGuard|undefined;
+  const details:Data={};
+  const activeDraft=transition.draft;
+  const continuing=commitmentAnchor&&activeDraft?.id===commitmentAnchor.commitmentProposal.id;
+  const contextMessageRefs=continuing||transition.kind==='reply'&&transition.closed&&commitmentAnchor
+   ?[{id:commitmentAnchor.id,conversationId:conversation.id}]:[];
+  if(activeDraft?.selectedContact){
+   const {verifyChosenContact}=await import('./contact-lookup');
+   contactGuard=await verifyChosenContact(owner,activeDraft.selectedContact);
+  }
+  const pending=activeDraft?.matchingContacts;
+  if(activeDraft&&(activeDraft.selectedContact&&!contactGuard||pending&&(pending.connectionId!==prefs?.googleConnectionId||!hasContactReadScope(prefs?.googleScopes)))){
+   const revised={...activeDraft,person:activeDraft.selectedContact?.typedPerson||activeDraft.person};
+   delete revised.matchingContacts;
+   delete revised.selectedContact;
+   transition={kind:'reply',draft:revised,summary:'I couldn’t verify that contact. Here’s the draft with the name you typed.\n\n'+reviewCommitment(revised,telegramReady)};
+  }
+  if(transition.kind==='reply'&&transition.draft?.person&&!continuing&&hasContactReadScope(prefs?.googleScopes)){
+   const {lookupContacts}=await import('./contact-lookup');
+   const result=await lookupContacts(owner,{term:transition.draft.person,includeEmail:false});
+   if(result.matches?.length&&result.connectionId){
+    contactGuard=result.guard;
+    transition.draft.matchingContacts={connectionId:result.connectionId,choices:result.matches};
+    transition.summary=reviewCommitment(transition.draft,telegramReady);
+   }
+  }
+  if(transition.kind==='confirm'){
+   const saved=await saveCommitment(owner,transition.draft,conversation.id,options.turn,commitmentAnchor?.id);
+   details.commitmentId=saved.id;
+   summary=saved.dueAt?(telegramReady?'Commitment saved. I’ll remind you':'Commitment saved. Pair Telegram to get the reminder'):'Commitment saved';
+  }else{
+   summary=transition.summary;
+   if(transition.draft)details.commitmentProposal=transition.draft;
+   if(transition.closed)details.commitmentClosed=true;
+  }
+  return await saveDeterministicAnswer({reply:{summary,sections:[],sources:[],followUp:null},
+   completion:{status:transition.kind==='confirm'?'evidence_ready':'needs_input',checks:[],limitations:[]},
+   details,reason:'commitment_capture',guard:contactGuard,contextMessageRefs,sourceRevisions:[],anchor:false,modelAccounting});
+ };
  // The companion is bounded to the repository selected on the owner's machine.
  if(graphQuestion&&allowsWorkspace('read_repository_graph')){
   if(sourceIds!==undefined||attachments.length)throw new HttpError(400,'Clear selected sources and attachments before using CodeGraph.');
@@ -511,41 +558,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(budget&&allowsWorkspace('calculate_owner_budget')){
    return saveDeterministicAnswer({reply:budget.reply,completion:{status:budget.ready?'evidence_ready':'needs_input',checks:[{id:'budget_figures',status:budget.ready?'satisfied':'missing',detail:budget.ready?'Calculated from explicitly provided figures.':'The budget figures need clarification.'}],limitations:[]},details:{privateCalculation:true},reason:'budget_check',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  if(commitment&&allowsWorkspace('review_personal_commitment')){
-   let summary:string;
-   let contactGuard:GoogleConnectionGuard|undefined;
-   const details:Data={};
-   const activeDraft=commitment.draft;
-   if(activeDraft?.selectedContact){
-    const {verifyChosenContact}=await import('./contact-lookup');
-    contactGuard=await verifyChosenContact(owner,activeDraft.selectedContact);
-   }
-   const pending=activeDraft?.matchingContacts;
-   if(activeDraft && (activeDraft.selectedContact && !contactGuard || pending && (pending.connectionId!==prefs.googleConnectionId || !hasContactReadScope(prefs.googleScopes)))){
-    const revised={...activeDraft,person:activeDraft.selectedContact?.typedPerson || activeDraft.person};
-    delete revised.matchingContacts;
-    delete revised.selectedContact;
-    commitment={kind:'reply',draft:revised,summary:'I couldn’t verify that contact. Here’s the draft with the name you typed.\n\n'+reviewCommitment(revised,telegramReady)};
-   }
-   if(commitment.kind==='reply' && commitment.draft?.person && commitment.draft.id!==previousAssistant?.commitmentProposal?.id && hasContactReadScope(prefs.googleScopes)){
-    const {lookupContacts}=await import('./contact-lookup');
-    const result=await lookupContacts(owner,{term:commitment.draft.person,includeEmail:false});
-    if(result.matches?.length && result.connectionId){
-     contactGuard=result.guard;
-     commitment.draft.matchingContacts={connectionId:result.connectionId,choices:result.matches};
-     commitment.summary=reviewCommitment(commitment.draft,telegramReady);
-    }
-   }
-   if(commitment.kind==='confirm'){
-    const saved=await saveCommitment(owner,commitment.draft,conversation.id,options.turn);
-    details.commitmentId=saved.id;
-    summary=`Commitment saved: ${saved.title}.${saved.dueAt?(telegramReady?' The one-off reminder is scheduled for paired Telegram.':' Pair Telegram in Settings to receive the reminder.'):' No reminder was scheduled.'}`;
-   }else{
-    summary=commitment.summary;
-    if(commitment.draft)details.commitmentProposal=commitment.draft;
-   }
-   return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion:{status:commitment.kind==='confirm'?'evidence_ready':'needs_input',checks:[],limitations:[]},details,reason:'commitment_capture',guard:contactGuard,sourceRevisions:[],anchor:false});
-  }
+  if(commitment&&allowsWorkspace('review_personal_commitment'))return await handleCommitment(commitment);
   if(priorAdmin&&allowsWorkspace('prepare_life_admin_request')){
    const previous=priorAdmin;
     const action=await ownerActions().get(owner,previous.lifeAdminAction.id);
@@ -822,7 +835,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const invitationId=(invitationAnchor as Data|null|undefined)?.calendarCommitmentId as string|undefined;
  const invitationBooking=invitationApi&&invitationId?await invitationApi.activeInvitationBooking(owner,invitationId,conversation.id):null;
  const routeInput={message:redactCredentials(message),priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null,allowInvitationBooking:!!invitationTurn,invitationBooking,
-  allowWorkflowProgress:!options.generatedPrompt&&!options.voiceDerived&&sourceIds===undefined&&!attachments.length};
+  allowWorkflowProgress:commitmentTurn,allowCommitmentCapture:commitmentTurn};
  // A pending public-location consent is an information boundary. Independent
  // searches are parsed from this human turn alone, before the router or any
  // private-context retrieval can see the pending event or venue state.
@@ -1187,7 +1200,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     (args.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof args[field]==='string'&&args[field].trim()));
    const unrelatedWrite=tool==='prepare_external_action'&&['email','task','notion'].includes(String(args.kind));
    const pendingEventNeedsSelection=eventChain&&!standaloneRequest&&
-    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking','read_workflow_progress'].includes(tool)&&
+    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking','read_workflow_progress','capture_personal_commitment'].includes(tool)&&
     !unrelatedWrite&&!(tool==='search_personal_sources'&&inferredSourceRead)&&
     !(tool!=='reply_directly'&&isQuestionDetour(message));
    if(badStandaloneBooking){
@@ -1224,6 +1237,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    details:{workflowRunId:progress.runGuard?.id,workflowProgressGuard:progress.runGuard,actionGuards:progress.actions},reason:'workflow_progress',
    sourceRevisions:[],...progress.provenance,actionIds:progress.actionIds,anchor:false,modelAccounting:{stages:dispatchReceipts},
    conflict:'That plan changed while I was checking. Try again'});
+ }
+ if(dispatch?.tool==='capture_personal_commitment'){
+  const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
+  if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
+  return await handleCommitment(commitmentFromModel(message,dispatch.arguments,commitmentOptions),{stages:dispatchReceipts});
  }
  if(currentClassRead&&(!modelFirst||dispatch?.tool==='read_calendar_agenda')){
   operationFor('calendar.agenda.read');
