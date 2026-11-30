@@ -257,7 +257,7 @@ export default function Settings({
     if (checkingIntegrations) return;
     setCheckingIntegrations(true);
     try {
-      setIntegrationHealth(await request("/api/integrations/check", { method: "POST", body: "{}" }));
+      setIntegrationHealth(await request("/api/integrations/check?verifyGoogleRefresh=1", { method: "POST", body: "{}" }));
       const refreshed = await request<State>("/api/state");
       onState((current) => ({ ...current, sources: refreshed.sources, settings: refreshed.settings }));
     } catch (e) {
