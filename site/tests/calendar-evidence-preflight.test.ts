@@ -626,7 +626,8 @@ test('live v169 regression: a 24-hour "from HH:mm to HH:mm" first message is par
  assert.equal(f.inserted.length,1);assert.equal((f.inserted[0].start as Data).dateTime,'2026-11-03T22:15:00.000Z');assert.equal((f.inserted[0].end as Data).dateTime,'2026-11-03T22:20:00.000Z');assert.equal(f.inserted[0].summary,'Oron Calendar preflight verification 20261102');
 });
 
-test('tracked invitation through the private Telegram webhook closes on independent Calendar readback', async t => {
+for (const mode of ['reminder', 'no reminder', 'legacy', 'stopped', 'relinked', 'expired watch'] as const) {
+test(`tracked invitation follows the exact Calendar receipt through Telegram (${mode})`, async t => {
  const f=fixture(t);
  environment.MODEL_FIRST_ROUTER='true';
  t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
@@ -635,7 +636,8 @@ test('tracked invitation through the private Telegram webhook closes on independ
  await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',googleExpires:NOW+3*86_400_000});
  f.mailbox.push({...ACCEPTANCE,icsAttachment:true},{id:'decoy',subject:'Unrelated receipt',body:'Your library account was updated',from:'Library <library@example.test>'});
  const tracked=(args:Data)=>({tool:'track_invitation_booking',args:{eventName:null,reminderDate:null,reminderTime:null,...args}});
- f.router.push(tracked({operation:'draft',eventName:'codex hack',reminderDate:'2026-10-31',reminderTime:'12:00'}));
+ const withReminder=mode==='reminder';
+ f.router.push(tracked({operation:'draft',eventName:'codex hack',...(withReminder?{reminderDate:'2026-10-31',reminderTime:'12:00'}:{})}));
  const pending:Promise<unknown>[]=[];
  const deliver=async (update:Data) => {
   const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
@@ -645,7 +647,7 @@ test('tracked invitation through the private Telegram webhook closes on independ
   assert.equal(response.status,200,await response.text());
  };
  const message=(id:number,text:string,user=456)=>({update_id:id,message:{message_id:id,text,chat:{id:123,type:'private'},from:{id:user}}});
- const first=message(201,'I got accepted for the codex hack by email. Please add it to my calendar. Nudge me Saturday at noon if it’s still pending.');
+ const first=message(201,'I got accepted for the codex hack by email. Please add it to my calendar.'+(withReminder?' Nudge me Saturday at noon if it’s still pending.':''));
  await deliver(first);
  await deliver(first);
  assert.equal(f.actionCount(),1);
@@ -655,6 +657,7 @@ test('tracked invitation through the private Telegram webhook closes on independ
  assert.ok(routerRequest?.body?.tools.some((tool:Data)=>tool.name==='track_invitation_booking'));
  assert.ok(f.requests.indexOf(routerRequest!)<f.requests.findIndex(call=>call.url.hostname==='gmail.googleapis.com'));
  const item=()=>JSON.parse((f.sqlite.prepare("SELECT data FROM records WHERE kind='calendar-commitment'").get() as {data:string}).data);
+ const watched=()=>f.sqlite.prepare("SELECT id FROM records WHERE kind='calendar-outcome-watch'").all().length;
  assert.equal(item().source.id,ACCEPTANCE.id);
  assert.equal(item().status,'draft');
  const review=f.telegram.find(call=>call.method==='sendMessage'&&String(call.body.text).includes('On your primary calendar'));
@@ -672,11 +675,12 @@ test('tracked invitation through the private Telegram webhook closes on independ
  t.mock.timers.setTime(nudgeAt);
  await tick(nudgeAt);
  await tick(nudgeAt);
- assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&String(call.body.text).includes('waiting for your approval')).length,1);
+ assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&String(call.body.text).includes('waiting for your approval')).length,withReminder?1:0);
  // Ask for a fresh exact approval card after the 10-minute challenge TTL.
  const expiredCard=callback(203,456);
  await deliver(expiredCard);
  assert.equal(f.inserted.length,0);
+ assert.equal(watched(),0,'an expired card cannot start a provider watch');
  f.router.push({tool:'reopen_action_review',args:{}});
  await deliver(message(204,'/review '+item().actionId));
  const approveLatest=async (id:number) => {
@@ -694,6 +698,34 @@ test('tracked invitation through the private Telegram webhook closes on independ
  await approveLatest(207);
  assert.equal(f.inserted.length,1);
  assert.equal((await ownerActions().get('owner',item().actionId)).status,'unknown');
+ assert.equal(watched(),1);
+ assert.equal(typeof item().sharedOutcomeUntil,'number');
+ assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&call.body.text==='I’ll check and let you know').length,1);
+ if (mode==='legacy') {
+  f.sqlite.prepare("DELETE FROM records WHERE kind='calendar-outcome-watch'").run();
+  f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.sharedOutcomeUntil') WHERE kind='calendar-commitment'").run();
+ }
+ if (mode==='stopped'||mode==='relinked'||mode==='expired watch') {
+  if (mode==='stopped') {
+   f.router.push(tracked({operation:'stop'}));
+   await deliver(message(208,'Stop following up on that booking'));
+   assert.equal(item().status,'stopped');
+  } else if (mode==='relinked') {
+   await saveSettings('owner',{...await settings('owner'),telegramChatId:'789',telegramUserId:'987'});
+  } else {
+   f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',?) WHERE kind='calendar-outcome-watch'").run(item().expiresAt+60_000);
+  }
+  const checks=f.requests.filter(call=>call.method==='GET'&&call.url.pathname.endsWith('/events/'+f.inserted[0].id)).length;
+  const later=mode==='expired watch'?item().expiresAt+16*60_000:nudgeAt+16*60_000;
+  t.mock.timers.setTime(later);
+  await tick(later);
+  await tick(later+16*60_000);
+  assert.equal(f.requests.filter(call=>call.method==='GET'&&call.url.pathname.endsWith('/events/'+f.inserted[0].id)).length,checks);
+  assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&String(call.body.text).startsWith('Booked')).length,0);
+  assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&/still couldn’t verify that action/.test(String(call.body.text))).length,mode==='expired watch'?1:0);
+  assert.equal(f.inserted.length,1);
+  return;
+ }
  f.readbackStatus='cancelled';
  const next=nudgeAt+16*60_000;
  t.mock.timers.setTime(next);
@@ -724,6 +756,7 @@ test('tracked invitation through the private Telegram webhook closes on independ
  const run=f.sqlite.prepare("SELECT data FROM records WHERE kind='agent-run' ORDER BY updated_at ASC LIMIT 1").get() as {data:string};
  assert.equal(typeof JSON.parse(run.data).userMessageId,'string');
 });
+}
 
 test('WhatsApp invitation through Telegram checks availability, requires exact approval and follows up after Calendar readback', async t => {
  const f=fixture(t);
