@@ -82,12 +82,12 @@ export interface JobStore {
 }
 
 export type Limits = {
-  maxConcurrentPerOwner: number; maxConcurrent: number; runtimeMs: number; providerTtlGraceMs: number; teardownMs: number;
+  maxConcurrentPerOwner: number; maxConcurrent: number; runtimeMs: number; teardownMs: number;
   outerTurns: number; computerTurns: number; actions: number; actionsPerBatch: number; requestBytes: number; responseBytes: number;
   screenshotBytes: number; screenshotBytesTotal: number; instructionChars: number; toolErrors: number; modelTimeoutMs: number;
 };
 export const DEFAULT_LIMITS: Limits = {
-  maxConcurrentPerOwner: 1, maxConcurrent: 2, runtimeMs: 5 * 60_000, providerTtlGraceMs: 2 * 60_000, teardownMs: 20_000,
+  maxConcurrentPerOwner: 1, maxConcurrent: 2, runtimeMs: 5 * 60_000, teardownMs: 20_000,
   outerTurns: 8, computerTurns: 40, actions: 120, actionsPerBatch: 8, requestBytes: 3_500_000, responseBytes: 400_000,
   screenshotBytes: 2_000_000, screenshotBytesTotal: 40_000_000, instructionChars: 1_000, toolErrors: 3, modelTimeoutMs: 60_000,
 };

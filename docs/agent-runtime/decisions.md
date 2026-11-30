@@ -19,3 +19,7 @@ Route canonical OpenAI calls through one signed transport. Allow only the method
 ## 5. Prove browser process exit
 
 Own each Chromium process independently of the Playwright connection. Initiate close immediately, escalate to process kill after one second if needed, and verify process exit. Log elapsed cleanup time without URLs or content. The E2B desktop executor has its own hard kill expiry and provider confirmation.
+
+## 6. Release the E2B lease before final synthesis
+
+The separate E2B executor installs its fixed Chrome network gate through a local DevTools pipe and proves the gate before opening the approved origin. The job's remaining execution time sets the provider kill deadline. The orchestrator starts teardown at the browser step's terminal event and requires an independent exact-ID absence check before recording release. The explicit model destroy tool remains idempotent. No provider credentials or pipe access are exposed to the page.

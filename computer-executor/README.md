@@ -12,6 +12,8 @@ Run (Node 22.19+): `npm ci` (dependencies are locked in `package-lock.json`), th
 | `COMPUTER_ALLOWED_HOSTS` | Comma-separated hosts a job may start on. |
 | `COMPUTER_ASSET_HOSTS` | Optional JSON map of start host to extra asset hosts the VM may reach. |
 
-Status: the E2B adapter has only been exercised against an SDK stand-in. It has not been run against a real E2B sandbox.
+For Railway, build using this Dockerfile from a root containing this package and `site/lib/oron/computer/`. Set `HOST=0.0.0.0` for Railway routing, use `/health` for the health check, and configure secrets through the provider. Set the Site's `COMPUTER_EXECUTOR`, `COMPUTER_EXECUTOR_URL` and `COMPUTER_EXECUTOR_SECRET` only after signed health and a real fixture job pass.
+
+The adapter has been exercised against a real E2B VM and the Terra Responses computer tool. Chrome starts locally in the VM with a blank page, then installs and verifies the request gate before navigating. Tear down as soon as browser work ends and verify the exact VM is absent. The timeout kills the VM at the job deadline as a backstop.
 
 Single instance: jobs and leases are kept in memory (at most 200 jobs, finished ones dropped after 24 hours). Run exactly one process. After a restart the service reconciles leftover sandboxes with the provider; the provider TTL is the backstop.

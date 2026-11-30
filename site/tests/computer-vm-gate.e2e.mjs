@@ -3,13 +3,14 @@
 // It is not an E2B run: no cloud VM, no desktop input driver and no VM network policy are exercised.
 // Run: node --experimental-strip-types tests/computer-vm-gate.e2e.mjs
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
+import { promisify } from 'node:util';
 import { CDP_SCRIPT, GATE_WORKER, gateManifest, gateRules } from '../../computer-executor/vm-files.ts';
 import { gateVerified } from '../../computer-executor/e2b-provider.ts';
 
@@ -44,24 +45,30 @@ const chrome = spawn(chromium.executablePath(), ['--headless=new', '--no-sandbox
 const cdp = (...args) => JSON.parse(execFileSync('python3', [join(dir, 'cdp.py'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }));
 const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
 const out = {};
-let SX = x => x, SY = y => y;
+
 try {
   // Readiness: the loaded extension reports its own rule outcomes. Nothing has been requested from any site yet.
   out.gate = cdp('gatecheck', 'https://shop.example');
   assert.ok(gateVerified(out.gate), JSON.stringify(out.gate));
   assert.deepEqual(seen, [], 'the readiness probe sent no request');
-  cdp('navigate', join(dir, 'start-url.txt')); await settle(1500);
+  await promisify(execFile)('python3', [join(dir, 'cdp.py'), 'navigate', join(dir, 'start-url.txt')]);
+  await settle(1500);
   out.location = cdp('location');
   assert.deepEqual(out.location, { pages: ['https://shop.example/'] });
-  { const b = await chromium.connectOverCDP('http://127.0.0.1:9222'); const size = await b.contexts()[0].pages()[0].evaluate(() => [innerWidth, innerHeight]); await b.close(); out.pageSize = size; SX = x => Math.round(x * 1024 / size[0]); SY = y => Math.round(y * 768 / size[1]); }
+  // Headless Chromium sometimes exposes host window insets in kiosk mode. Set
+  // the synthetic viewport explicitly so the test exercises the matching real-VM screen contract.
+  const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
+  const page = browser.contexts()[0].pages()[0];
+  await page.setViewportSize({ width: 1024, height: 768 });
+  out.pageSize = await page.evaluate(() => [innerWidth, innerHeight]);
+  assert.deepEqual(out.pageSize, [1024, 768]);
   // Screen is 1024x768; the fixture places each target at x=300 in page pixels at scale 1.
-  out.hits = Object.fromEntries([['good', 70], ['evil', 120], ['redir', 170], ['blank', 220], ['add', 270], ['pay', 320], ['sneaky', 370], ['plain', 420]].map(([name, y]) => [name, cdp('hit', String(SX(300)), String(SY(y)), '1024', '768')]));
+  out.hits = Object.fromEntries([['good', 70], ['evil', 120], ['redir', 170], ['blank', 220], ['add', 270], ['pay', 320], ['sneaky', 370], ['plain', 420]].map(([name, y]) => [name, cdp('hit', '300', String(y), '1024', '768')]));
   assert.deepEqual(out.hits, {
     good: { kind: 'link', href: 'https://shop.example/p/1' }, evil: { kind: 'link', href: 'https://evil.example/landing' }, redir: { kind: 'link', href: 'https://shop.example/promo' },
     blank: { kind: 'control' }, add: { kind: 'control' }, pay: { kind: 'control' }, sneaky: { kind: 'link', href: 'https://shop.example/p/3' }, plain: { kind: 'other' },
   });
   // Even if a click did land on a write control or a script-driven link, the gate stops the request before it leaves the browser.
-  const browser = await chromium.connectOverCDP('http://127.0.0.1:9222'), page = browser.contexts()[0].pages()[0];
   out.assets = await page.evaluate(() => ({ offList: document.getElementById('i1').naturalWidth, onList: document.getElementById('i2').complete }));
   for (const y of [270, 370, 320]) { await page.mouse.click(300, y); await settle(500); }
   out.afterWrites = cdp('location');
