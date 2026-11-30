@@ -332,3 +332,51 @@ export async function prepareLinkedCalendarEvent(
     clearTimeout(timer);
   }
 }
+
+/** Read one unsigned public listing as a snapshot, without changing the owner Eventbrite workflow. */
+export function publicEventbriteUrl(input:unknown){
+ if(typeof input!=='string'||input.length>2048||/[\u0000-\u0020\u007f?#]/u.test(input))throw new TypeError('Use a public Eventbrite event link without a query or fragment.');
+ const parsed=parseAllowedUrl(input);
+ if(!parsed||!EVENT_PATH.test(parsed.url.pathname)||parsed.url.search||parsed.url.hash||parsed.url.username||parsed.url.password||parsed.url.port)throw new TypeError('Use a public Eventbrite event link without a query or fragment.');
+ const id=parsed.url.pathname.match(/-tickets-(\d+)\/?$/)![1];return {url:parsed.url,id};
+}
+export async function readPublicEventSnapshot(input:unknown,fetcher:typeof fetch=fetch){
+ const validated=publicEventbriteUrl(input),parsed={url:validated.url},url=parsed.url.href,signal=AbortSignal.timeout(FETCH_TIMEOUT_MS),{readBounded,robotsAllow,robotsDelayMs}=await import('./public-page-watch');
+ const options:RequestInit={method:'GET',redirect:'manual',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',headers:{Accept:'text/html','User-Agent':'OronWatch'},signal};
+ const rules=await fetcher(parsed.url.origin+'/robots.txt',options);
+ if(rules.status===404||rules.status===410)await rules.body?.cancel();
+ else{
+  if(!rules.ok||!/^text\/plain(?:\s*;|$)/i.test(rules.headers.get('content-type')??''))throw Error('Public listing access rules are unavailable.');
+  const text=await readBounded(rules,64_000);
+  if(!robotsAllow(text,parsed.url.pathname))throw Error('Public listing access rules do not permit this read.');
+  const delay=robotsDelayMs(text);if(delay>3000)throw Error('The listing requires a longer crawl delay.');
+  if(delay)await new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,delay);signal.addEventListener('abort',()=>{clearTimeout(timer);reject(Error('Public listing timed out.'));},{once:true});});
+ }
+ const response=await fetcher(url,options);
+ if(!response.ok||!/^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type')??'')){await response.body?.cancel();throw Error('Public listing unavailable.');}
+ const html=await readBounded(response,MAX_HTML_BYTES);
+ if(/<title\b[^>]*>\s*(?:just a moment|access denied|attention required|verify you are human)/i.test(html)||/id=["'](?:challenge-form|cf-challenge)/i.test(html))throw Error('Public listing unavailable.');
+ const found:Record<string,unknown>[]=[],types=new Set(['Event','BusinessEvent','ChildrensEvent','ComedyEvent','CourseInstance','DanceEvent','DeliveryEvent','EducationEvent','ExhibitionEvent','Festival','FoodEvent','LiteraryEvent','MusicEvent','PublicationEvent','SaleEvent','ScreeningEvent','SocialEvent','SportsEvent','TheaterEvent','VisualArtsEvent']);
+ let count=0;
+ function visit(value:unknown,depth=0){
+  if(depth>20||++count>500)throw Error('Public listing is too complex.');
+  if(Array.isArray(value)){for(const item of value)visit(item,depth+1);return;}
+  if(!value||typeof value!=='object')return;
+  const item=value as Record<string,unknown>,raw=item['@type'],list=Array.isArray(raw)?raw:[raw];
+  if(list.some(type=>typeof type==='string'&&types.has(type.replace(/^https?:\/\/schema\.org\//,''))))found.push(item);
+  if(item['@graph'])visit(item['@graph'],depth+1);
+ }
+ for(const block of jsonLdBlocks(html))visit(block);
+ const unique=new Map(found.map(item=>[JSON.stringify(item),item]));
+ if(unique.size!==1)throw Error('The listing does not identify one event.');
+ const item=[...unique.values()][0],status=stringValue(item.eventStatus);
+ if(item.eventStatus!==undefined&&!status||status&&!['EventScheduled','https://schema.org/EventScheduled','http://schema.org/EventScheduled'].includes(status)||item.eventSchedule||item.previousStartDate)throw Error('The event is not a single scheduled listing.');
+ for(const value of [item.url,item['@id']])if(value!==undefined){
+  if(typeof value!=='string')throw Error('The listing identity is unclear.');
+  let id:URL;try{id=new URL(value,url);}catch{throw Error('The listing identity is unclear.');}
+  if(id.origin!==parsed.url.origin||id.pathname.replace(/\/$/,'')!==parsed.url.pathname.replace(/\/$/,'')||id.search)throw Error('The listing identity is unclear.');
+ }
+ const title=stringValue(item.name),start=stringValue(item.startDate),end=stringValue(item.endDate);
+ if(!title||!start||!end||!hasOffset(start)||!hasOffset(end)||Date.parse(end)<=Date.parse(start))throw Error('The listing needs a title and exact start and end times with offsets.');
+ return {url,id:validated.id,checkedAt:Date.now(),title,start,end,location:eventLocation(item.location)};
+}
