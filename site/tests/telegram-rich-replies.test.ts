@@ -67,7 +67,7 @@ const DELAUNAY_PAGE=head(DELAUNAY,{'og:type':'website','og:title':'European Rest
 const TITLES:Record<string,string>={[DISHOOM_KX]:'Dishoom | Indian Restaurant In King’s Cross | North London',[DISHOOM_HOME]:'Dishoom | Indian Restaurants',[DISHOOM_CG]:'Dishoom | Indian Restaurant In Covent Garden',[FM_CW]:'Pizzeria in Canary Wharf | Franco Manca',[FM_HOME]:'Franco Manca | Sourdough Pizza',[FM_SOHO]:'Pizzeria in Soho | Franco Manca',[ZEDEL]:'Brasserie Zédel | Restaurant - Bar - Cabaret - Café',[DELAUNAY]:'The Delaunay | European Restaurant in Covent Garden'};
 
 type PageSpec=string|{html?:string;status?:number;delayMs?:number;network?:true;redirect?:string};
-type Options={synthesis:Data;sources:string[];pages?:Record<string,PageSpec>;rich?:'ok'|'network'|(()=>Response);photo?:'ok'|'reject';env?:Data};
+type Options={synthesis:Data;sources:string[];pages?:Record<string,PageSpec>;rich?:'ok'|'network'|(()=>Response);photo?:'ok'|'reject';env?:Data;router?:(input:string)=>{name:string;arguments:Data}|null};
 function fixture(t:Context,options:Options){
  try{t.mock.timers.enable({apis:['Date'],now:NOW});}catch{/* already frozen by an earlier fixture in this test */}
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
@@ -103,7 +103,7 @@ function fixture(t:Context,options:Options){
     searches++;const sources=options.sources;
     return Response.json({output:[{type:'web_search_call',action:{sources:sources.map(source=>({title:'Result',url:source}))}},{type:'message',content:[{type:'output_text',text:`Search notes. ${sources[0]}`,annotations:sources.map(source=>({type:'url_citation',title:TITLES[source]??'Result',url:source,start_index:0,end_index:12}))}]}],usage:{input_tokens:20,output_tokens:20}});
    }
-   if(body?.tool_choice==='required'&&Array.isArray(body.tools))return Response.json({output:[{type:'function_call',name:'search_public_web',arguments:JSON.stringify({query:String(body.input).slice(0,200)})}],usage:{input_tokens:9,output_tokens:3}});
+   if(body?.tool_choice==='required'&&Array.isArray(body.tools)){const call=options.router?.(String(body.input))??{name:'search_public_web',arguments:{query:String(body.input).slice(0,200)}};return Response.json({output:[{type:'function_call',name:call.name,arguments:JSON.stringify(call.arguments)}],usage:{input_tokens:9,output_tokens:3}});}
    if((body?.tool_choice as Data|undefined)?.name==='classify_action_turn')return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:JSON.stringify({intent:'none',kind:null})}]});
    return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(options.synthesis)}]}],usage:{input_tokens:31,output_tokens:11}});
   }
@@ -548,9 +548,9 @@ test('the deployment switch: TELEGRAM_RICH_REPLIES=off keeps the photo/text path
 
 /* ---------- Everything else stays on its existing path ---------- */
 test('greetings, non-venue answers, scheduled and notification sends never use a rich message',async t=>{
- const f=fixture(t,{synthesis:{summary:'Three things today',sections:[{title:'Agenda',items:['Standup\n09:30\nRoom 2','Lunch with Sam\n12:30']}],sources:[{title:'Calendar',url:'https://calendar.google.com/'}],followUp:null},sources:['https://www.bbc.co.uk/news']});
+ const f=fixture(t,{synthesis:{summary:'Three things today',sections:[{title:'Agenda',items:['Standup\n09:30\nRoom 2','Lunch with Sam\n12:30']}],sources:[{title:'Calendar',url:'https://calendar.google.com/'}],followUp:null},sources:['https://www.bbc.co.uk/news'],router:input=>/news/.test(input)?null:{name:'reply_directly',arguments:{reply:'hey'}}});
  await handleUpdate(update(80,'hi'));
- assert.deepEqual(f.sends().map(item=>item.method),['sendMessage']);assert.equal(f.modelCalls(),0,'a greeting makes no model call and no rich call');
+ assert.deepEqual(f.sends().map(item=>item.method),['sendMessage']);assert.equal(f.modelCalls(),1,'a greeting is one router call');assert.equal(f.searches(),0);assert.deepEqual(f.pageRequests,[]);
  await handleUpdate(update(81,'what is on the news today'));
  assert.deepEqual(f.sends().map(item=>item.method),['sendMessage','sendMessage'],'a structured non-venue answer keeps the text path');
  // Scheduled jobs and check-ins call sendReply without the rich option, and notifications use plain text.
