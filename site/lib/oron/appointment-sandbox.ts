@@ -72,11 +72,19 @@ export async function appointmentReview(owner:string,id:string) {
   return {id:record.id, revision:record.revision, quote:record.quote, state:record.state, expires:record.expires, providerId:record.providerId};
 }
 
+const appointmentPrefix=/^(?:please )?(?:book|reserve|schedule) (?:a |an )?(?:test |sandbox )?appointment\b/i;
+const testAppointment=/\b(?:test|sandbox) appointment\b/i;
+const appointmentLinks=/https?:\/\/[^\s<>"']+/ig;
+export function isAppointmentHandoffTurn(message:string){
+  const text=message.trim();
+  return appointmentPrefix.test(text)&&(testAppointment.test(text)||!!text.match(appointmentLinks));
+}
+
 export async function appointmentTurn(owner:string, message:string):Promise<AssistantReply|null> {
   const text=message.trim();
   const reply=(summary:string,sources:AssistantReply['sources']=[]):AssistantReply=>({summary,sections:[],sources,followUp:null});
-  if (!/^(?:please )?(?:book|reserve|schedule) (?:a |an )?(?:test |sandbox )?appointment\b/i.test(text)) return null;
-  const links=text.match(/https?:\/\/[^\s<>"']+/ig) ?? [];
+  if (!appointmentPrefix.test(text)) return null;
+  const links=text.match(appointmentLinks) ?? [];
   const [firstLink] = links;
   if (firstLink) {
     try {
@@ -87,7 +95,7 @@ export async function appointmentTurn(owner:string, message:string):Promise<Assi
     } catch { /* The supplied text could not be parsed as a booking link. */ }
     return reply('Open your provider’s booking page to complete this reservation.');
   }
-  if (!/\b(?:test|sandbox) appointment\b/i.test(text)) return null;
+  if (!testAppointment.test(text)) return null;
   const c=config();
   if (!c) return reply('The test appointment provider is unavailable. Use the provider’s own booking page.');
   const match=/^(?:please )?(?:book|reserve|schedule) (?:a |an )?(?:test|sandbox) appointment (?:on )?(\d{4}-\d\d-\d\d) (?:at )?(\d\d:\d\d) UTC[.!]?$/i.exec(text);

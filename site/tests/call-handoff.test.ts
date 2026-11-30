@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {env} from 'cloudflare:workers';
 import {groceryFixture} from './grocery-basket-fixture.ts';
 const {callHandoffTurn}=await import('../lib/oron/call-handoff.ts');
 import {normalizeAssistantReply,normalizeModelReply} from '../lib/oron/format.ts';
@@ -9,6 +10,61 @@ const {ukCallNumber}=await import('../lib/oron/call-number.ts');
 const owner='private-owner';
 const mobile='+447700900123';
 const readScope='https://www.googleapis.com/auth/contacts.readonly';
+
+test('model-selected handoffs keep private destinations local and retain the original review across a question',async t=>{
+ const f=await groceryFixture();t.after(f.close);
+ Object.assign(env,{MODEL_FIRST_ROUTER:'true',OPENAI_API_KEY:'handoff-test'});
+ const choices:Array<{offered:string;name?:string;args?:object}>=[];
+ const requests:string[]=[];
+ t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+  assert.equal(new URL(String(input)).hostname,'api.openai.com','handoff routing does not contact the provider');
+  const next=choices.shift();assert.ok(next);
+  const body=JSON.parse(String(init?.body));
+  assert.deepEqual(JSON.parse(body.input).recentTurns,[]);
+  assert.doesNotMatch(body.input,/7700.?900123|447700900123|Private Fixture Road/);
+  assert.deepEqual(body.tools.map((tool:{name:string})=>tool.name).sort(),['clarify_request',next.offered].sort());
+  requests.push(next.offered);
+  return Response.json({output:[{type:'function_call',name:next.name??next.offered,arguments:JSON.stringify(next.args??{})}]});
+ });
+ choices.push({offered:'prepare_call_handoff'});
+ assert.equal((await f.ask('Call +44 7700 900123')).callHandoff,undefined);
+ choices.push({offered:'prepare_call_handoff',name:'clarify_request',args:{question:'Can you repeat that?'}});
+ const clarified=await f.ask('Prepare call link');
+ assert.match(clarified.summary,/repeat/);
+ assert.equal(clarified.callHandoff,undefined);
+ assert.equal((await conversationStore(db()).get(owner,f.room.id))?.preview,'Private call handoff');
+ choices.push({offered:'prepare_call_handoff'});
+ assert.equal((await f.ask('Prepare call link')).callHandoff?.number,mobile);
+ choices.push({offered:'prepare_ride_handoff'});
+ const ride=await f.ask('Call a taxi from 15 Private Fixture Road to British Museum');
+ assert.equal(ride.sources.length,0);
+ assert.match(JSON.stringify(ride.sections),/Private Fixture Road/);
+ choices.push({offered:'prepare_ride_handoff'});
+ const rideLink=await f.ask('Prepare Uber link');
+ assert.match(rideLink.sources[0]?.url??'',/^https:\/\/m\.uber\.com\//);
+ assert.equal(requests.length,5);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM records WHERE kind IN ('action','job','auto-memory')").get()?.n,0);
+});
+
+test('typed handoff selector cannot add authorization before a shop or booking is read',async t=>{
+ const f=await groceryFixture();t.after(f.close);
+ Object.assign(env,{MODEL_FIRST_ROUTER:'true',OPENAI_API_KEY:'handoff-test'});
+ const choices=['scout_grocery_basket','review_appointment_handoff'];
+ t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+  assert.equal(new URL(String(input)).hostname,'api.openai.com');
+  const next=choices.shift();assert.ok(next);
+  const body=JSON.parse(String(init?.body));
+  assert.deepEqual(body.tools.map((tool:{name:string})=>tool.name).sort(),['clarify_request',next].sort());
+  return Response.json({output:[{type:'function_call',name:next,arguments:next==='scout_grocery_basket'?'{"approved":true}':'{}'}]});
+ });
+ const rejected=await f.api('Prepare grocery basket with 500g jumbo oats');
+ assert.equal(rejected.status,502);
+ assert.match(await rejected.text(),/invalid workspace tool/i);
+ const link=await f.ask('Book an appointment at https://booking.example/appointments');
+ assert.deepEqual(link.sources,[{title:'Provided booking page',url:'https://booking.example/appointments'}]);
+ assert.equal(choices.length,0);
+ assert.equal(f.requests.length,0);
+});
 
 test('owner web chat reviews a typed phone locally, binds the link to that chat, and skips auto memory',async t=>{
  const f=await groceryFixture();t.after(f.close);

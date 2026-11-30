@@ -8,6 +8,13 @@ type Review = {expires:number} & ({stage:'lookup'; name:string} | {stage:'review
 type Result = {reply:AssistantReply; pending?:Review; guard?:GoogleConnectionGuard};
 const confirm=/^prepare (?:the )?call link[.!]?$/i;
 const lookup=/^look up (?:the )?contact for (?:this |the )?call[.!]?$/i;
+const startCall=/^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:call|phone|dial)\s+([\s\S]+)$/iu;
+const cancelCall=/^cancel (?:the )?call(?: handoff)?[.!]?$/iu;
+const unrelatedCall=/^(?:it a day|bills?|numbers?|plans?|me (?:by|an? |when|if|back)|a (?:taxi|cab|ride|function)|the (?:function|method)|this (?:function|method))\b/iu;
+export function isCallHandoffTurn(message:string){
+ const text=message.trim(), start=startCall.exec(text);
+ return confirm.test(text)||lookup.test(text)||cancelCall.test(text)||!!start&&!unrelatedCall.test(start[1].trim());
+}
 const unsafe=/\b(?:emergency|police|ambulance|fire brigade|extension|ext|pin|password|passcode|voicemail|notes?|about|regarding|because|using|account|gate code|access code)\b/iu;
 const instructions='Use one UK geographic or mobile number starting with +44, or the exact name of a saved Google contact. Leave out extensions, service codes and private notes.';
 const reply=(summary:string):AssistantReply=>({summary,sections:[],sources:[],followUp:null});
@@ -32,9 +39,9 @@ async function phoneFor(owner:string,name:string,expected?:Target['contact']){
 
 export async function callHandoffTurn(owner:string,message:string,previous?:Review,now=Date.now()):Promise<Result|null>{
   const text=message.trim();
-  const start=/^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:call|phone|dial)\s+([\s\S]+)$/iu.exec(text);
+  const start=startCall.exec(text);
   const pending=previous && previous.expires>now ? previous : null;
-  if(/^cancel (?:the )?call(?: handoff)?[.!]?$/iu.test(text))return {reply:reply('Call handoff cancelled.')};
+  if(cancelCall.test(text))return {reply:reply('Call handoff cancelled.')};
   if(confirm.test(text)){
     if(pending?.stage!=='review')return {reply:reply('Start a new call request to review the destination.')};
     const target=pending.target;
@@ -58,7 +65,7 @@ export async function callHandoffTurn(owner:string,message:string,previous?:Revi
   }
   if(!start)return null;
   const raw=start[1].trim().replace(/\?$/u,'');
-  if(/^(?:it a day|bills?|numbers?|plans?|me (?:by|an? |when|if|back)|a (?:taxi|cab|ride|function)|the (?:function|method)|this (?:function|method))\b/iu.test(raw))return null;
+  if(unrelatedCall.test(raw))return null;
   const number=ukCallNumber(raw);
   if(number)return review({name:'Number you entered',number},now+10*60_000);
   const name=raw.replace(/\s+in my (?:Google )?contacts$/iu,'');
