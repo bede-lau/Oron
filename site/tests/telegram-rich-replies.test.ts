@@ -1120,7 +1120,8 @@ test('v292 Dishoom shape: search returned the branch page beside an estate page 
  }
  // The reply names the branch loosely ("Dishoom in King's Cross", "Dishoom's King's Cross branch") and cites its canonical page.
  for(const [id,summary] of [[350,'Yes, Dishoom in King’s Cross is a good dinner pick'],[351,'Yes, Dishoom’s King’s Cross branch is a good dinner pick'],[352,'Yes, it’s a good dinner pick']] as const){
-  const f=fixture(t,{synthesis:{...reply,summary},sources:[KX_ESTATE,DISHOOM_KX,DISHOOM_MENU],pages:every(empty) as never});
+  // The picture's alt text does not name the branch either: only the wording above and the canonical link do.
+  const f=fixture(t,{synthesis:{...reply,summary,sections:[{title:'Details',items:[`![Restaurant interior](${DISHOOM_PHOTO})`,...reply.sections[0].items.slice(1)]}]},sources:[KX_ESTATE,DISHOOM_KX,DISHOOM_MENU],pages:every(empty) as never});
   await handleUpdate(update(id,LIVE_DISHOOM_ASK));
   assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],`case ${id}: one rich message`);
   const found=targets(assertRichRequest(f.sends()[0].body)),body=JSON.stringify(f.sends()[0].body);
@@ -1156,7 +1157,11 @@ test('v292 Franco shape: no bare ": link" row for the parent-company store page,
  const linked=JSON.stringify(asked.sends()[0].body);
  assert.ok(linked.includes('Store page (stores.toridoll.com)')&&linked.includes(TORIDOLL),'labelled store page source');
  assert.ok(linked.includes('Time Out on Franco Manca')&&!linked.includes('TheFork'),'media-only credit dropped, other source kept');
- assert.ok(!linked.includes(FM_CW)&&!/official (?:store|branch) page/i.test(linked),'the dead branch page is neither linked nor vouched for');
+ assert.ok(!linked.includes(FM_CW)&&!/official (?:store|branch) page/i.test(linked),'the dead branch page is neither linked nor vouched for'); // A store row whose address cannot be parsed never stops the reply: it is still sent once, with the photo.
+ const broken=fixture(t,{synthesis:{...reply,sections:[{title:'Franco Manca, Canary Wharf',items:['Address: Crossrail Place, London E14 5AR','Verified official store page: https://:80']}]},sources:[FM_CW,FM_HOME,GUIDE],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(362,LIVE_FM_ASK));
+ assert.deepEqual(broken.sends().map(item=>item.method),['sendRichMessage']);
+ assert.ok(JSON.stringify(broken.sends()[0].body).includes('Crossrail Place, London E14 5AR'));
 });
 
 test('v292 research shape: the final reply kept no sources, the public search evidence still earns the layout and its exact citations when asked',async t=>{
@@ -1179,4 +1184,17 @@ test('v292 research shape: the final reply kept no sources, the public search ev
  assert.deepEqual([...linked.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]).sort(),[EARTH,MARS].sort());
  assert.ok(!linked.includes('rumours.example.net/radius'),'an unverified address is never clickable or shown');
  assert.deepEqual(asked.research,['{"reason":"marked"}'],'the trace carries one enum value: no content or address');
+});
+
+test('v292 JPL probe shape: an explicit public-web research ask naming a page is research, not shopping, and its exact source can be linked',async t=>{
+ const JPL='https://ssd.jpl.nasa.gov/planets/phys_par.html';
+ const ASK=`New topic. Use only the public web for this question. Read NASA JPL’s ${JPL} and compare the mean radii of Jupiter and Saturn. Use a section titled Mean radius with exactly two rows. Include the exact NASA source link`;
+ const answer={summary:'Jupiter is about a fifth wider than Saturn',sections:[{title:'Mean radius',items:['Jupiter: 69,911 km','Saturn: 58,232 km']}],sources:[{title:'Planetary Physical Parameters',url:JPL}],followUp:null};
+ const f=fixture(t,{synthesis:answer,sources:[JPL],pages:{[JPL]:'<html><head><title>Planetary Physical Parameters</title></head><body><p>Jupiter mean radius 69911 km. Saturn mean radius 58232 km.</p></body></html>'}});
+ await handleUpdate(update(380,ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ const body=JSON.stringify(assertRichRequest(f.sends()[0].body));
+ assert.ok(body.includes('69,911 km')&&body.includes('58,232 km')&&!/product page/i.test(body));
+ assert.deepEqual([...new Set([...body.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]))],[JPL],'only the exact grounded source');
+ assert.deepEqual(f.research,['{"reason":"marked"}']);
 });

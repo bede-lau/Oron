@@ -422,7 +422,7 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   const CLAIM_ROW = /^\s*(?:[-*•]\s*)?(?:verified\s+)?official\s+(?:store|branch|restaurant|location)\s+(?:page|web\s?site|site|link)\s*[:\-–]\s*<?(https?:\/\/[^\s<>()\[\]]{1,2000}?)>?[.,;]?\s*$/i;
   const storePages: string[] = [];
   const tidy = (given: string): string => {
-    const rows = archivedOnly ? given.split('\n').filter(row => { const url = CLAIM_ROW.exec(row)?.[1]; if (!url) return true; if (!own(url) && !storePages.includes(url)) storePages.push(url); return false; }).join('\n') : given;
+    const rows = archivedOnly ? given.split('\n').filter(row => { const url = CLAIM_ROW.exec(row)?.[1]; if (!url) return true; try { new URL(url); } catch { return true; } if (!own(url) && !storePages.includes(url)) storePages.push(url); return false; }).join('\n') : given;
     const raw = archivedOnly ? rows.replace(PAGE_CLAIM, '').replace(/[ \t]{2,}/g, ' ').trim() : given;
     // In a shortlist only a row that names a venue whose photo is sent loses its picture talk.
     const text = pictureTalk ? withoutPictureTalk(raw) : listTalk ? raw.split('\n').map(row => pictured.some(name => row.toLocaleLowerCase().includes(name)) ? withoutPictureTalk(row) : row).filter(Boolean).join('\n') : raw;

@@ -300,7 +300,9 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
     if(!card.map&&!declared.length&&unavailable.has(readable)&&!gone.has(readable)){
      // The branch is the one asked about and answered: the reply names it whenever it names the brand at all, and
      // the owner named no other branch of the brand (every mention of the brand in the question is this branch).
-     const about=(branch:string)=>(said.includes(item.brand)?said.includes(item.brand+branch):asked.includes(item.brand+branch))&&times(asked,item.brand)===times(asked,item.brand+branch);
+     // A page selected from the catalog already passed that check on the question and the reply (which may name the
+     // branch loosely, "Dishoom in King's Cross", beside the branch's own link), so the same record carries through.
+     const about=(branch:string)=>(selected.get(item.host)?.href===readable||(said.includes(item.brand)?said.includes(item.brand+branch):asked.includes(item.brand+branch)))&&times(asked,item.brand)===times(asked,item.brand+branch);
      // Only for that branch's own page from the search results: never the brand's home page or another branch's page.
      const exact=(url:string)=>{try{const one=new URL(url),other=new URL(readable);return one.hostname.replace(/^www\./,'')===other.hostname.replace(/^www\./,'')&&one.pathname.replace(/\/+$/,'')===other.pathname.replace(/\/+$/,'');}catch{return false;}};
      const pinned=pinnedBranch(item.host,branch=>about(branch)&&item.branch.some(segment=>segment===branch||segment===item.brand+branch)),record=pinned&&exact(pinned.website)?pinned:null;
