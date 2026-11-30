@@ -23,7 +23,7 @@ export type AssistantReply = {
  */
 export type ReplyDisplay =
   | { kind: 'calendar_agenda'; v: 1; events: Array<Array<{ time?: true; place?: 'text' | 'address' }>> }
-  | { kind: 'public_research'; v: 1 };
+  | { kind: 'public_research'; v: 1; sources?: { title: string; url: string }[] };
 
 export type VenueCard = { name: string; website?: string; map?: string; booking?: string; photo?: string; photoBackup?: string;
   /** The venue's own menu page from the search results. Shown only in a rich Telegram reply. */
@@ -255,7 +255,18 @@ export function normalizeModelReply(input: unknown): AssistantReply {
 function normalizeDisplay(value: unknown, sections: AssistantReply['sections']): ReplyDisplay | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value) || value.v !== 1) throw new TypeError('display must be a known display marker');
-  if (value.kind === 'public_research') { assertKeys(value, ['kind', 'v'], 'display'); return { kind: 'public_research', v: 1 }; }
+  if (value.kind === 'public_research') {
+    assertKeys(value, ['kind', 'v', 'sources'], 'display');
+    if (value.sources === undefined) return { kind: 'public_research', v: 1 };
+    // The pages this turn's public search returned, by exact address: the only ones the layout may link.
+    if (!Array.isArray(value.sources) || value.sources.length > 8) throw new Error('display.sources is invalid');
+    return { kind: 'public_research', v: 1, sources: value.sources.map((source: unknown) => {
+      if (!isRecord(source) || typeof source.title !== 'string' || typeof source.url !== 'string' || !source.title.trim() || source.title.length > 200 || source.url.length > 2000) throw new Error('display.sources is invalid');
+      let url: URL; try { url = new URL(source.url); } catch { throw new Error('display.sources is invalid'); }
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw new Error('display.sources is invalid');
+      return { title: source.title.trim(), url: url.href };
+    }) };
+  }
   if (value.kind !== 'calendar_agenda') throw new TypeError('display must be a known display marker');
   assertKeys(value, ['kind', 'v', 'events'], 'display');
   if (!Array.isArray(value.events) || value.events.length !== sections.length || !sections.length) throw new TypeError('display.events must have one entry per section');
