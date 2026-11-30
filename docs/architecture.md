@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Withdraw one current availability window
+
+A signed member can withdraw one normalized interval at the current board revision. Recompute overlap in the same group update. A plan that still fits keeps its identity and votes. If the plan no longer fits, the same update withdraws it and invalidates obsolete pending proposal notices. Delivery receipts preserve any outcome already observed.
+
 ## A private reminder for a forecasted renewal
 
 The subscription engine derives the exact occurrence. A reminder review binds its date and source version to the student's chosen time. The guarded confirmation checks the current source. One saved reminder identity represents one subscription and renewal date, including after re-enrollment. The saved schedule is a private snapshot.

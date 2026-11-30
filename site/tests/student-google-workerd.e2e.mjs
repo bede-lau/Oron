@@ -931,6 +931,48 @@ test('compiled shared task release leaves the agreed plan and membership intact'
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled group keeps an agreed plan after an unrelated availability withdrawal',{timeout:30_000},async t=>{
+ const f=await setup(t,{groups:true});
+ const group=await f.request(a,'/api/group-coordination',{title:'Fixture availability'},201);
+ const path='/api/group-coordination/'+group.id;
+ let revision=group.revision;
+ async function act(actor,operation,body={}){
+  const result=await f.request(actor,path,{revision,operation,...body});
+  revision=result.revision;
+  return result;
+ }
+ await act(a,'invite',{participant:b});
+ await act(b,'join');
+ await act(b,'set-plan-notices',{enabled:true});
+ const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000;
+ const shared={start,end:start+3_600_000},other={start:start+7_200_000,end:start+10_800_000};
+ for(const actor of [a,b])await act(actor,'share-availability',shared);
+ await act(a,'share-availability',other);
+ const {plan}=await act(a,'propose-plan',{title:'Agreed fixture session',...shared});
+ for(const actor of [a,b])await act(actor,'accept-plan',{planId:plan.id});
+ const before=await f.request(b,path),withdraw='withdraw-availability-window';
+ assert.equal(before.plan.agreed,true);
+ const priorRevision=revision;
+ const preserved=await act(a,withdraw,other);
+ assert.deepEqual(preserved.members.find(member=>member.actor===a).availability,[shared]);
+ assert.equal(preserved.plan.id,plan.id);
+ assert.equal(preserved.plan.agreed,true);
+ const privatePeer=await f.request(b,path);
+ assert.deepEqual(privatePeer.notices,before.notices);
+ assert.deepEqual(privatePeer.members.find(member=>member.actor===b).availability,[shared]);
+ await f.request(a,path,{revision:priorRevision,operation:withdraw,...shared},409);
+ await f.request(b,path,{revision,operation:withdraw,...other},409);
+ await f.request(a,path,{revision,operation:withdraw,...shared,participant:b},400);
+ const removed=await act(a,withdraw,shared);
+ assert.equal(removed.plan,null);
+ const after=await f.request(b,path);
+ assert.equal(after.plan,null);
+ assert.deepEqual(after.members.find(member=>member.actor===b).availability,[shared]);
+ assert.equal(after.notices.filter(notice=>notice.kind==='withdrawn').length,1);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled student subscription forecast keeps recurring estimates separate from recorded spending',{timeout:30_000},async t=>{
  const f=await setup(t,{ledger:true});
  const ledger='/api/student-workspace/spending-ledger',path=ledger+'/subscriptions';

@@ -187,3 +187,20 @@ test('expired or cleared opt-in cannot resume when a member re-enables Telegram'
  await f.post(a,{operation:'accept-plan',planId:plan.id});await f.tick(noon+8*24*hour);
  assert.equal(f.sends.length,0);assert.ok(f.receipts().every(r=>r.status==='cancelled'));
 });
+
+test('removing a plan window cancels obsolete queued proposals and delivers the withdrawal',async t=>{
+ t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);await f.enable(b);
+ const plan=(await f.propose()).plan;await f.post(a,{operation:'reschedule-plan',planId:plan.id,start:noon+50*hour,end:noon+51*hour});assert.equal(f.receipts().length,2);const lost=await f.post(a,{operation:'withdraw-availability-window',start:noon+48*hour,end:noon+54*hour});
+ assert.equal(lost.plan,null);assert.equal(f.receipts().length,3);await f.tick();await f.tick();
+ assert.deepEqual(f.receipts().map(r=>r.status).sort(),['cancelled','cancelled','sent']);assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
+ const notices=(await f.get(b)).notices;assert.equal(notices.find((n:Data)=>n.kind==='proposed').delivery,'cancelled');assert.equal(notices.find((n:Data)=>n.kind==='time-changed').delivery,'cancelled');assert.equal(notices.find((n:Data)=>n.kind==='withdrawn').delivery,'sent');
+});
+
+test('window withdrawal preserves previously sent and uncertain delivery receipts',async t=>{
+ t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);await f.enable(b);
+ const plan=(await f.propose()).plan;await f.tick();assert.equal(f.receipts()[0].status,'sent');
+ await f.post(a,{operation:'reschedule-plan',planId:plan.id,start:noon+50*hour,end:noon+51*hour});f.respond(()=>{throw Error('Synthetic lost receipt');});await f.tick();
+ assert.deepEqual(f.receipts().map(r=>r.status).sort(),['sent','uncertain']);
+ await f.post(a,{operation:'withdraw-availability-window',start:noon+48*hour,end:noon+54*hour});f.respond(undefined);await f.tick();
+ assert.deepEqual(f.receipts().map(r=>r.status).sort(),['sent','sent','uncertain']);assert.equal(f.sends.length,3);
+});

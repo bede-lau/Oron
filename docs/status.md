@@ -2,6 +2,8 @@
 
 Updated 28 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
+**Withdraw one exact shared availability window.** Signed compiled tests preserved an agreed plan after an unrelated time was withdrawn and cleared it when its own time was withdrawn. The signed browser exercised merged intervals, stale revision reload and the clear plan impact. Focused delivery checks cancelled obsolete pending proposal and time-change jobs while allowing the current withdrawal. Real participant acceptance remains open.
+
 **Set a private reminder for an exact renewal.** The signed Worker used a February forecast from a monthly subscription whose original billing day was the 31st. It rejected a stale price review and another student's approval, and returned the same saved schedule for separate approvals of that date. A signed regression verified the identity also stays stable after re-enrollment. The reminder remained in the private workspace after the forecast stopped. Live student use remains open.
 
 **Find older reflections for a growth goal.** Two signed browser sessions used the same goal title and saw their own distinct entries. The test found an entry older than seven days, verified the authored next steps and newest-first order, and saw no requests when filtering or opening the original. Editing and pausing cleared the selected view. Live student use remains open.
