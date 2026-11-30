@@ -1,6 +1,7 @@
 import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
 import {ask} from './agent';
 import {renderTelegramVisual,splitTelegram,TELEGRAM_CAPTION_UNITS} from './format';
+import {renderTelegramRich,type TelegramRichMessage} from './telegram-rich';
 import {visualPreference} from './venue-cards';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
@@ -11,7 +12,9 @@ import {actionStatusReply} from './action-replies';
 import type {ActionPayload,ActionRecord} from './action-types';
 import {calendarColorLabel} from './calendar-colors';
 import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate} from './telegram-natural-language';
-export class TelegramDeliveryError extends HttpError {uncertain:boolean;constructor(uncertain:boolean){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;}}
+export class TelegramDeliveryError extends HttpError {uncertain:boolean;
+ /** Telegram's own error code, set only for its explicit refusal. */
+ refusal?:number;constructor(uncertain:boolean,refusal?:number){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;if(!uncertain&&refusal!==undefined)this.refusal=refusal;}}
 class TelegramRequestError extends HttpError {telegramStatus:number;constructor(telegramStatus:number){super(502,'Telegram could not complete that request. Check the bot token and connection.');this.telegramStatus=telegramStatus;}}
 type NetworkErrorDetails={name?:unknown;code?:unknown;message?:unknown;cause?:unknown};
 /** Only fixed categories and explicitly allowed metadata may cross the private transport boundary. */
@@ -43,7 +46,7 @@ function safeNetworkFailure(error:unknown){
  const metadata=[name,code].filter(Boolean).join(' / ');
  return 'Telegram could not be reached.'+(detail?' '+detail:'')+(metadata?' ['+metadata+']':'');
 }
-const isDelivery=(method:string)=>method==='sendMessage'||method==='sendPhoto';
+const isDelivery=(method:string)=>method==='sendMessage'||method==='sendPhoto'||method==='sendRichMessage';
 async function call(token:string,method:string,payload:Data={},checkedStudentSend=false){
  let response:Response;
  try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'manual',signal:AbortSignal.timeout(15000)});}catch(error){if(isDelivery(method))throw new TelegramDeliveryError(true);throw new HttpError(502,safeNetworkFailure(error));}
@@ -60,7 +63,7 @@ async function call(token:string,method:string,payload:Data={},checkedStudentSen
   // error_code. Anything else that parses ({}, a result without ok, a 5xx inside or outside the body) may have been sent.
   const body=data&&typeof data==='object'&&!Array.isArray(data)?data:null,code=body?.error_code;
   const refused=!!body&&body.ok===false&&response.status<500&&(code===undefined||Number.isInteger(code)&&(code as number)>=400&&(code as number)<500);
-  throw new TelegramDeliveryError(!refused);
+  throw new TelegramDeliveryError(!refused,refused?Number.isInteger(code)?code as number:response.status:undefined);
  }
  if(!response.ok||!data?.ok){const status=Number.isInteger(data?.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);}
  return data.result;
@@ -183,8 +186,25 @@ export async function linkBot(owner:string){
  * buttons); only an explicit Telegram rejection of that first message allows one text send in its place. An
  * uncertain result (timeout, redirect, unreadable response) is never retried, so nothing is delivered twice.
  */
-export async function sendReply(owner:string,reply:unknown,options:{includeSources?:boolean;links?:boolean;photos?:boolean}={}){
+/**
+ * Rich replies are on unless the deployment sets TELEGRAM_RICH_REPLIES to off, 0, false or no. The switch is read on
+ * every send, so turning it off needs no webhook change; the owner's own "no links and no photos" also keeps a turn plain.
+ */
+const richRepliesEnabled=()=>!/^(?:off|0|false|no)$/i.test((runtime().TELEGRAM_RICH_REPLIES||'').trim());
+/** Telegram refused the rich message itself (bad request) or does not know the method: the same turn may be sent the existing way. */
+const RICH_REFUSED_AS_UNSUPPORTED=[400,404];
+export async function sendReply(owner:string,reply:unknown,options:{includeSources?:boolean;links?:boolean;photos?:boolean;rich?:boolean}={}){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
+ if(options.rich===true&&richRepliesEnabled()){
+  // One rich call per turn. Rendering is pure; if it cannot render this reply, nothing was sent and the existing path runs.
+  let rich:TelegramRichMessage|null=null;try{rich=renderTelegramRich(reply,options);}catch{rich=null;}
+  if(rich){
+   try{await call(token,'sendRichMessage',{chat_id:s.telegramChatId,rich_message:rich});return;}
+   // Accepted, timed out, unreadable or ambiguous: never sent again. A rate limit, a blocked bot or a bad token is
+   // not about the format, so it is reported as it is. Only Telegram's explicit refusal of this message falls back.
+   catch(error){if(!(error instanceof TelegramDeliveryError)||error.uncertain||!RICH_REFUSED_AS_UNSUPPORTED.includes(error.refusal??0))throw error;}
+  }
+ }
  const visual=renderTelegramVisual(reply,options);
  const markup=visual.buttons.length?{reply_markup:{inline_keyboard:[visual.buttons.map(button=>({text:button.text,url:button.url}))]}}:{};
  if(visual.photo&&visual.text.length<=TELEGRAM_CAPTION_UNITS){
@@ -591,7 +611,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
-    const sendStarted=monotonicNow();const allowed=visualPreference(message.text);await sendReply(owner,reply,{includeSources:allowed.links&&asksForSourceLinks(message.text),links:allowed.links,photos:allowed.photos});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
+    const sendStarted=monotonicNow();const allowed=visualPreference(message.text);await sendReply(owner,reply,{includeSources:allowed.links&&asksForSourceLinks(message.text),links:allowed.links,photos:allowed.photos,rich:true});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){
