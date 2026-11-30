@@ -408,6 +408,8 @@ Implemented and verified with webhook and renderer tests against a stubbed Bot A
 | Pinned branch page is the selected read beside duplicates, other paths and any order; closed on 404, 410, redirect, other place. Archived card: no bare link row, store page as labelled source, replaced photo credit dropped | `telegram-rich-replies.test.ts` (v292 Dishoom shape, v292 Franco shape) |
 | Research layout without final reply sources: marked from the search, exact citations offered only when asked, unreturned or altered address never linked, reason trace is one enum value | `telegram-rich-replies.test.ts` (v292 research shape; research citations; unreturned source) |
 | Explicit public-web research ask naming a page is not shopping; retail comparisons still are | `shopping.test.ts` (public-web research ask), `telegram-rich-replies.test.ts` (v292 JPL probe shape) |
+| Explicit public-only scope ("use only the public web", "no personal context"): earlier turns, digest, memory, wiki, sources and mailbox stay out of search and synthesis; mixed asks unchanged | `public-scope.test.ts`, `telegram-rich-replies.test.ts` (v294 public-only scope) | Stubbed transport |
+| Pinned branch beside an estate site named "The King's Cross": one card for the branch, no estate card; a real second venue is still a shortlist | `telegram-rich-replies.test.ts` (v294 Dishoom shape, v294 shortlist regression) | Stubbed transport |
 
 ## Core model routing behavior
 

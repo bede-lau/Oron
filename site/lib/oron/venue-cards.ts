@@ -219,8 +219,16 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
  // venue's name (an estate or area site) is that venue's area, not a rival venue.
  const times=(whole:string,part:string)=>part?whole.split(part).length-1:0;
  for(let index=found.length-1;index>=0;index--){
-  const area=squash(found[index].name);if(!found[index].typed||found.length<2)continue;
-  if(found.some(other=>{if(other===found[index])return false;const venue=squash(other.name),joined=venue.endsWith(area)?venue:venue+area;return joined!==area&&times(asked,joined)>0&&times(asked,area)===times(asked,joined);}))found.splice(index,1);
+  // The area is compared without a leading article: the reply's "The King's Cross branch" is the "King's Cross" the
+  // owner typed after the venue's name, whether or not the owner wrote "the".
+  const area=squash(found[index].name.replace(/^the\s+/i,''));if(area.length<4||!(found[index].typed||asked.includes(area))||found.length<2)continue;
+  if(found.some(other=>{
+   if(other===found[index]||other.host===found[index].host)return false;
+   // A branch whose catalogued page was selected for this question is the venue: a second site named only by that
+   // branch's area is where it is, never a rival to it.
+   if(selected.has(other.host)&&other.branch.some(segment=>segment===area||segment===other.brand+area))return true;
+   const venue=squash(other.name),joined=venue.endsWith(area)?venue:venue+area;return joined!==area&&times(asked,joined)>0&&times(asked,area)===times(asked,joined);
+  }))found.splice(index,1);
  }
  const mixed=found.some(item=>item.typed)&&found.some(item=>!item.typed);
  if(mixed)for(let index=found.length-1;index>=0;index--)if(found[index].typed)found.splice(index,1);
