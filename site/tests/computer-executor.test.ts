@@ -26,7 +26,12 @@ const input = { instruction: 'x', startUrl: START, allowedHosts: ['shop.example'
 const inner = (...steps: unknown[]) => happyScript(steps as never);
 
 test('acceptance: application -> three strict function tools -> built-in computer calls -> mock merchant -> cleanup', async () => {
-  const w = world(happyScript());
+  const script = happyScript();
+  script[script.length - 2] = (_, context) => {
+    assert.deepEqual(w.fixture.alive(), [], 'the VM is gone before the outer model sees the completed task');
+    return [fnCall('destroy_sandbox_vm', { job_id: context.jobId, lease_id: context.leaseId })];
+  };
+  const w = world(script);
   const job = await w.orchestrator.run((await w.start()).id);
   assert.equal(job.status, 'done');
   assert.deepEqual(job.result?.leads, [{ title: PRODUCTS[0].title, price: '£9.50', url: `${ORIGIN}${PRODUCTS[0].path}`, allowed: true, observed: true }]);
@@ -176,7 +181,7 @@ test('timeout and cancel both tear down; teardown has its own clock', async () =
 });
 
 test('cleanup failure stays visible and reconciliation retries it', async () => {
-  const w = world(happyScript(), { fixture: { failDestroy: 2 } });
+  const w = world(happyScript(), { fixture: { failDestroy: 3 } });
   const job = await w.orchestrator.run((await w.start()).id);
   assert.equal(job.status, 'done');
   let lease = await w.orchestrator.leaseFor(job);
