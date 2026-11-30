@@ -36,12 +36,22 @@ type Session = { job: ComputerJob; handoff: HumanHandoff; signal: AbortSignal; s
 export function createHandoff(deps: HandoffDeps) {
   const { store, limits } = deps, now = deps.now ?? Date.now;
   const sessions = new Map<string, Session>();
-  const bounded = async <T>(session: Session, run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    const controller = new AbortController(), abort = () => controller.abort(session.signal.reason);
+  /** A fixed word for why a step ended; never the error's text. */
+  const why = (error: unknown, requester?: AbortSignal) => requester?.aborted ? 'requester_gone' : error instanceof ComputerError && error.code === 'timeout' ? 'timeout' : error instanceof ComputerError && error.code === 'cancelled' ? 'cancelled' : 'error';
+  const bounded = async <T>(session: Session, step: string, run: (signal: AbortSignal) => Promise<T>, requester?: AbortSignal): Promise<T> => {
+    const controller = new AbortController(), abort = () => controller.abort(session.signal.reason), started = now();
+    // Whoever asked has gone: the result (a window address) could not be delivered, so the step is abandoned.
+    const gone = () => controller.abort(new ComputerError(499, 'The request ended before the hand-off step did.', 'requester_gone'));
     const timer = setTimeout(() => controller.abort(new ComputerError(504, 'The hand-off step timed out.', 'timeout')), deps.stepMs);
     session.signal.addEventListener('abort', abort, { once: true });
-    try { return await Promise.race([run(controller.signal), new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }))]); }
-    finally { clearTimeout(timer); session.signal.removeEventListener('abort', abort); }
+    requester?.addEventListener('abort', gone, { once: true });
+    try {
+      if (requester?.aborted) gone();
+      const result = await Promise.race([run(controller.signal), new Promise<never>((_, reject) => { if (controller.signal.aborted) reject(controller.signal.reason); controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }); })]);
+      deps.emit?.('handoff_step', session.job.id, `${step} ok ${now() - started}ms`);
+      return result;
+    } catch (error) { deps.emit?.('handoff_step', session.job.id, `${step} ${session.signal.aborted ? 'cancelled' : why(error, requester)} ${now() - started}ms`); throw error; }
+    finally { clearTimeout(timer); session.signal.removeEventListener('abort', abort); requester?.removeEventListener('abort', gone); }
   };
   const save = async (session: Session, patch: Partial<HandoffState>) => {
     session.state = { ...session.state, ...patch };
@@ -61,7 +71,7 @@ export function createHandoff(deps: HandoffDeps) {
     session.ended = true; if (session.timer) clearTimeout(session.timer);
     sessions.delete(session.job.id);
     // Best effort only: the sandbox is destroyed straight after, whatever happens here.
-    if (session.windowOpen) { session.windowOpen = false; await bounded(session, signal => session.handoff.close(signal)).catch(() => undefined); }
+    if (session.windowOpen) { session.windowOpen = false; await bounded(session, 'close', signal => session.handoff.close(signal)).catch(() => undefined); }
     await save(session, { phase, windowExpiresAt: null, note }).catch(() => undefined);
     session.finish({ phase, projection: session.projection, note });
   }
@@ -91,42 +101,42 @@ export function createHandoff(deps: HandoffDeps) {
     return session;
   }
   const refuse = (phase: HandoffPhase, wanted: string): never => { throw new ComputerError(409, `${wanted} is not available now (the hand-off is ${phase.replace('_', ' ')}).`, 'wrong_phase'); };
-  const openWindow = async (session: Session, window: 'sign_in' | 'checkout', ms: number, expired: string): Promise<HandoffExposure> => {
+  const openWindow = async (session: Session, window: 'sign_in' | 'checkout', ms: number, expired: string, requester?: AbortSignal): Promise<HandoffExposure> => {
     let exposure: HandoffExposure;
     const length = Math.max(0, Math.min(ms, session.state.deadline - now()));
     session.windowOpen = true;
-    try { exposure = await bounded(session, signal => session.handoff.open(window, length, signal)); }
-    catch { if (session.signal.aborted) throw session.signal.reason; await end(session, 'failed', 'The private window could not be opened, so the cloud computer was removed.'); throw new ComputerError(502, 'The private window could not be opened. The cloud computer was removed.', 'handoff_failed'); }
+    try { exposure = await bounded(session, `open_${window}`, signal => session.handoff.open(window, length, signal), requester); if (requester?.aborted) throw new ComputerError(499, 'The request ended before the hand-off step did.', 'requester_gone'); }
+    catch { if (session.signal.aborted) throw session.signal.reason; await end(session, 'failed', requester?.aborted ? 'The request for the private window ended before the window could be returned, so the cloud computer was removed.' : 'The private window could not be opened, so the cloud computer was removed.'); throw new ComputerError(502, 'The private window could not be opened. The cloud computer was removed.', 'handoff_failed'); }
     const windowExpiresAt = arm(session, length, () => void serial(session, () => end(session, window === 'sign_in' ? 'expired' : 'released', expired)));
     await save(session, { phase: window, windowExpiresAt, opens: session.state.opens + 1, checkoutUsed: session.state.checkoutUsed || window === 'checkout', note: window === 'sign_in' ? 'The sign-in window is open. Nothing is captured while you have it.' : 'The checkout window is open. Paying is yours alone.' });
     return { url: exposure.url, expiresAt: Math.min(exposure.expiresAt, windowExpiresAt) };
   };
 
   /** Single use: the owner opens the sign-in window on the job's own sandbox. */
-  const open = async (owner: string, jobId: string) => { const session = await sessionFor(owner, jobId); return serial(session, async () => {
+  const open = async (owner: string, jobId: string, requester?: AbortSignal) => { const session = await sessionFor(owner, jobId); return serial(session, async () => {
     if (session.ended) throw new ComputerError(409, 'That cloud computer has already been released.', 'not_waiting');
     if (session.state.phase !== 'waiting' || session.state.opens > 0) refuse(session.state.phase, 'A second sign-in window');
-    return openWindow(session, 'sign_in', limits.signInMs, 'The sign-in window ran out before you finished.');
+    return openWindow(session, 'sign_in', limits.signInMs, 'The sign-in window ran out before you finished.', requester);
   }); };
   /** The owner says they are done: the window closes, read-only rules come back, and only then is the page read. Repeating it returns the same reading. */
   const resume = async (owner: string, jobId: string) => { const session = await sessionFor(owner, jobId); return serial(session, async () => {
     if (session.ended) throw new ComputerError(409, 'That cloud computer has already been released.', 'not_waiting');
     if (session.state.phase === 'resumed') return { projection: session.projection };
     if (session.state.phase !== 'sign_in') refuse(session.state.phase, 'Reading the page');
-    try { await bounded(session, signal => session.handoff.close(signal)); session.windowOpen = false; }
+    try { await bounded(session, 'close', signal => session.handoff.close(signal)); session.windowOpen = false; }
     catch { if (session.signal.aborted) throw session.signal.reason; session.windowOpen = false; await end(session, 'failed', 'The read-only rules could not be restored, so nothing was read and the cloud computer was removed.'); throw new ComputerError(502, 'The read-only rules could not be restored. Nothing was read and the cloud computer was removed.', 'handoff_failed'); }
     let raw: unknown = null;
-    try { raw = await bounded(session, signal => session.handoff.project(signal)); } catch { if (session.signal.aborted) throw session.signal.reason; raw = null; }
+    try { raw = await bounded(session, 'project', signal => session.handoff.project(signal)); } catch { if (session.signal.aborted) throw session.signal.reason; raw = null; }
     session.projection = readProjection(raw, session.job.input);
     const windowExpiresAt = arm(session, limits.waitMs, () => void serial(session, () => end(session, 'released', 'Released after the wait ran out.')));
     await save(session, { phase: 'resumed', windowExpiresAt, note: session.projection ? 'The product page was read. It is unverified until Shopping checks it.' : 'No product page with a price could be read. Release the cloud computer.' });
     return { projection: session.projection };
   }); };
   /** Optional and single use: the owner goes back into the same sandbox to reach the store's checkout themselves. */
-  const checkout = async (owner: string, jobId: string) => { const session = await sessionFor(owner, jobId); return serial(session, async () => {
+  const checkout = async (owner: string, jobId: string, requester?: AbortSignal) => { const session = await sessionFor(owner, jobId); return serial(session, async () => {
     if (session.ended) throw new ComputerError(409, 'That cloud computer has already been released.', 'not_waiting');
     if (session.state.phase !== 'resumed' || session.state.checkoutUsed || !session.projection) refuse(session.state.phase, 'The checkout window');
-    return openWindow(session, 'checkout', limits.checkoutMs, 'The checkout window ran out.');
+    return openWindow(session, 'checkout', limits.checkoutMs, 'The checkout window ran out.', requester);
   }); };
   /** Ends the hand-off; the orchestrator then destroys the sandbox. Safe to repeat. */
   async function release(owner: string, jobId: string): Promise<void> {

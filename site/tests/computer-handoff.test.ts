@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_HANDOFF, DEFAULT_LIMITS, ComputerError, type HandoffLimits, type Limits } from '../lib/oron/computer/contracts.ts';
+import { DEFAULT_HANDOFF, DEFAULT_LIMITS, HANDOFF_STEP_MS, ComputerError, handoffCallMs, type HandoffLimits, type Limits } from '../lib/oron/computer/contracts.ts';
 import { fixtureProvider, type FixtureOptions } from '../lib/oron/computer/adapters/fixture-provider.ts';
 import { readProjection } from '../lib/oron/computer/handoff.ts';
 import { memoryJobStore } from '../lib/oron/computer/memory-store.ts';
@@ -253,4 +253,51 @@ test('Site entry point: the flag is added only when switched on, marks are owner
   await on.call('handoff-release', { id: job.id });
   for (let i = 0; i < 400 && (await w.store.getJob(job.id))?.status === 'awaiting_owner'; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.deepEqual(w.fixture.alive(), []); assert.equal(w.fixture.created.length, 1);
+});
+
+test('deadlines: the Site waits for a hand-off mark as long as the service may take, ordinary requests stay short, and an abandoned open fails closed', async () => {
+  // The shared contract: every mark outlasts the provider steps it can wait for; nothing else is lengthened.
+  assert.ok(handoffCallMs('open') > HANDOFF_STEP_MS && handoffCallMs('checkout') > HANDOFF_STEP_MS);
+  assert.ok(handoffCallMs('resume') > 2 * HANDOFF_STEP_MS, 'resume closes the window and then reads');
+  assert.ok(handoffCallMs('release') > 3 * HANDOFF_STEP_MS, 'release may wait behind a resume before its own close');
+  const secret = 'd'.repeat(40), env = { COMPUTER_EXECUTOR: 'on', COMPUTER_HANDOFF: 'on', COMPUTER_EXECUTOR_URL: 'https://executor.internal', COMPUTER_EXECUTOR_SECRET: secret };
+  const site = (w: ReturnType<typeof world>, deps: Parameters<typeof computerApi>[1] = {}) => {
+    const handle = createService({ orchestrator: w.orchestrator, secret }), timeouts: { path: string; aborted: () => boolean }[] = [];
+    // Like a real connection: the caller's deadline ends the wait, and the service sees the hang-up through the request's signal.
+    const fetcher = ((url: string, init: RequestInit) => { const signal = init.signal as AbortSignal; timeouts.push({ path: new URL(url).pathname, aborted: () => signal.aborted }); return Promise.race([handle(new Request(url, init) as never), new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))]); }) as typeof fetch;
+    const api = computerApi(env, { fetcher, ...deps });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const call = (action: string, body: unknown, method = 'POST') => api.ownerRequest('owner-1', new Request(`https://oron.test/api/computer/${action}${method === 'GET' ? `?id=${(body as { id: string }).id}` : ''}`, method === 'GET' ? {} : { method, body: JSON.stringify(body) }), action) as Promise<any>;
+    return { call, timeouts };
+  };
+
+  const task = { instruction: discoveryInstruction('cotton bath towel'), startUrl: START, kind: 'shopping_discovery' };
+  const waitFor = async (w: ReturnType<typeof world>, id: string, ready: (job: NonNullable<Awaited<ReturnType<typeof w.store.getJob>>>) => unknown) => { for (let i = 0; i < 600; i++) { const job = await w.store.getJob(id); if (job && ready(job)) return job; await new Promise(resolve => setTimeout(resolve, 5)); } throw new Error('The fixture job did not get there.'); };
+  const ended = (job: { status: string }) => ['done', 'blocked', 'failed', 'cancelled', 'timed_out'].includes(job.status);
+
+  // The live mismatch: an open slower than the ordinary request deadline. The mark has its own deadline, so the single-use address arrives.
+  const slow = world({ fixture: { handoff: { signedIn: SIGNED_IN, openDelayMs: 150 } } }), a = site(slow, { timeoutMs: 40 }), first = (await a.call('start', task)).job;
+  await waitFor(slow, first.id, job => job.handoff?.windowExpiresAt);
+  const opened = await a.call('handoff-open', { id: first.id });
+  assert.match(opened.exposure.url, /^fixture:\/\/private-window\//); assert.equal(opened.job.handoff.phase, 'sign_in');
+  assert.ok(slow.events.some(event => /^handoff_step:open_sign_in ok \d+ms$/.test(event)), 'the step and its time are reported');
+  await a.call('handoff-release', { id: first.id }); await waitFor(slow, first.id, ended); assert.deepEqual(slow.fixture.alive(), []);
+  // An ordinary request to a service that does not answer still ends at the short deadline.
+  const silent = computerApi(env, { timeoutMs: 30, fetcher: ((_: string, init: RequestInit) => new Promise<never>((__, reject) => (init.signal as AbortSignal).addEventListener('abort', () => reject(new Error('aborted')), { once: true }))) as typeof fetch });
+  const began = Date.now();
+  await assert.rejects(silent.ownerRequest('owner-1', new Request('https://oron.test/api/computer/jobs'), 'jobs'), refused('unavailable', 502)); assert.ok(Date.now() - began < 2_000);
+
+  // The Site gives up before the open ends (a too-short deadline stands in for a dropped connection): nobody can receive the
+  // address, so the service abandons the step and removes the computer. A second open is refused; no address was handed out.
+  const dropped = world({ fixture: { handoff: { signedIn: SIGNED_IN, openDelayMs: 150 } } }), b = site(dropped, { handoffTimeoutMs: () => 30 }), second = (await b.call('start', task)).job;
+  await waitFor(dropped, second.id, job => job.handoff?.windowExpiresAt);
+  await assert.rejects(b.call('handoff-open', { id: second.id }), refused('unavailable', 502));
+  const after = await waitFor(dropped, second.id, ended);
+  assert.equal(after.status, 'failed'); assert.equal(after.handoff?.phase, 'failed'); assert.equal(after.handoff?.opens, 0);
+  assert.match(String(after.handoff?.note), /ended before the window could be returned/);
+  assert.deepEqual(dropped.fixture.alive(), []); assert.equal((await dropped.orchestrator.leaseFor(after))?.destroyVerified, true);
+  assert.ok(dropped.events.some(event => /^handoff_step:open_sign_in requester_gone \d+ms$/.test(event)));
+  await assert.rejects(b.call('handoff-open', { id: second.id }), refused('not_waiting', 409));
+  assert.ok(!JSON.stringify(await dropped.store.getJob(second.id)).includes('private-window'), 'the undelivered address is stored nowhere');
+  assert.ok(!dropped.events.join('\n').includes('private-window'), 'and is in no event');
 });

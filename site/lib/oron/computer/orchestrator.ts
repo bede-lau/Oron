@@ -1,7 +1,7 @@
 // Orchestrator: the deterministic authority for a computer job. It decides dispatch, the single lease, TTL, caps,
 // cancellation, teardown and reconciliation. It knows no provider SDK and no OpenAI wire detail.
 import {
-  ComputerError, SandboxCreateError, SCREEN, TERMINAL, leaseIdFor,
+  HANDOFF_STEP_MS, ComputerError, SandboxCreateError, SCREEN, TERMINAL, leaseIdFor,
   type Blocker, type ComputerJob, type HandoffLimits, type Projection, type ComputerLease, type JobResult, type JobStatus, type JobStore, type Limits, type SandboxDriver,
 } from './contracts.ts';
 import { COMPUTER_INSTRUCTIONS, OUTER_INSTRUCTIONS, REPORT_SCHEMA, checkActions, cleanUrl, linkProblem, locationProblem, readReport, validateJobInput, type PolicyConfig, type Report } from './policy.ts';
@@ -30,7 +30,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   const now = deps.now ?? Date.now, newId = deps.newId ?? (() => crypto.randomUUID());
   const emit = (type: string, jobId?: string, leaseId?: string, detail?: string) => { try { deps.onEvent?.({ type, jobId, leaseId, detail }); } catch { /* observers never affect a job */ } };
   const running = new Map<string, AbortController>(), drivers = new Map<string, SandboxDriver>();
-  const handoff = deps.handoff ? createHandoff({ store, limits: deps.handoff, stepMs: limits.teardownMs * 3, now, emit: (type, jobId, detail) => emit(type, jobId, leaseIdFor(jobId), detail) }) : null;
+  const handoff = deps.handoff ? createHandoff({ store, limits: deps.handoff, stepMs: HANDOFF_STEP_MS, now, emit: (type, jobId, detail) => emit(type, jobId, leaseIdFor(jobId), detail) }) : null;
   const handoffExtraMs = (job: ComputerJob) => job.input.handoff && deps.handoff ? deps.handoff.totalMs : 0;
 
   /** Creates the job record. The same owner and key return the same job; nothing external is created here. */
@@ -304,9 +304,9 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   /** Owner marks for a hand-off. Each is fenced to the job's owner; with the feature off they all refuse. */
   const off = (): never => { throw new ComputerError(409, 'Owner sign-in hand-off is switched off here.', 'handoff_unsupported'); };
   const handoffApi = {
-    open: async (owner: string, jobId: string) => handoff ? handoff.open(owner, jobId) : off(),
+    open: async (owner: string, jobId: string, requester?: AbortSignal) => handoff ? handoff.open(owner, jobId, requester) : off(),
     resume: async (owner: string, jobId: string) => handoff ? handoff.resume(owner, jobId) : off(),
-    checkout: async (owner: string, jobId: string) => handoff ? handoff.checkout(owner, jobId) : off(),
+    checkout: async (owner: string, jobId: string, requester?: AbortSignal) => handoff ? handoff.checkout(owner, jobId, requester) : off(),
     release: async (owner: string, jobId: string) => handoff ? handoff.release(owner, jobId) : off(),
   };
   return { submit, run, cancel, get, leaseFor, reconcile, handoff: handoffApi, list: (owner: string) => store.listJobs(owner, 20) };

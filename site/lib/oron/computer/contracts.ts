@@ -128,3 +128,10 @@ export type HandoffPhase = 'waiting' | 'sign_in' | 'resumed' | 'checkout' | 'rel
 export type HandoffState = { phase: HandoffPhase; deadline: number; windowExpiresAt: number | null; opens: number; checkoutUsed: boolean; note: string };
 export type HandoffLimits = { /** Hard limit for the whole hand-off. */ totalMs: number; /** How long the sandbox waits for the owner between steps. */ waitMs: number; signInMs: number; checkoutMs: number };
 export const DEFAULT_HANDOFF: HandoffLimits = { totalMs: 25 * 60_000, waitMs: 5 * 60_000, signInMs: 10 * 60_000, checkoutMs: 10 * 60_000 };
+/** One provider step of a hand-off (open, close, read) is abandoned by the service after this long. */
+export const HANDOFF_STEP_MS = 60_000;
+export type HandoffMark = 'open' | 'resume' | 'checkout' | 'release';
+/** Provider steps a mark may wait for. Release may queue behind a resume in flight (two steps) before its own close. */
+const HANDOFF_MARK_STEPS: Record<HandoffMark, number> = { open: 1, resume: 2, checkout: 1, release: 3 };
+/** How long the Site waits for a hand-off mark: longer than the service can take, so a slow success is never dropped. */
+export const handoffCallMs = (mark: HandoffMark) => HANDOFF_MARK_STEPS[mark] * HANDOFF_STEP_MS + 10_000;

@@ -192,3 +192,11 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 ## 2026-11-30 · Owner Telegram commitment pilot
 
 The first tracked action is a single Gmail invitation → Calendar draft. Use the existing typed interpretation, read-only invitation preflight, action approval and scheduler boundaries. The committed Telegram turn is the conversation anchor. Keep tracking state separate from profile facts, and close it only on verified Calendar evidence for the linked action. Other tracked operations will require their own verifier. Existing transport callbacks and provider authorization remain the source of write authority. Treat an uncertain write as read-only reconciliation work, bound reminders to explicit consent and stop at the event or on cancellation. This entry records the contract before implementation.
+
+## 2026-11-30: Hand-off request deadlines and stage timing
+
+- **Live finding.** On a real E2B job the Site gave up on `handoff-open` after its ordinary 10 s while the service allows a hand-off step 60 s. A slow but successful open would have lost the single-use window address; a release sent next waited behind the open and also timed out.
+- **Decision (recorded before the orchestrator and service edits).** One contract in `contracts.ts`: `HANDOFF_STEP_MS` is the service's bound for one provider step, and `handoffCallMs(mark)` is how long the Site waits for a mark: its provider steps (open 1, resume 2, checkout 1, release 1 plus the two steps of a mark it may queue behind) times the step bound, plus a margin. The orchestrator uses the same constant. Every other signed request keeps 10 s.
+- **Undelivered window.** The service passes the requester's connection state to open and checkout. If the requester has gone before the address can be returned, the step is aborted and the hand-off fails closed: window revoked, sandbox removed. No retry hands out a second address.
+- **Diagnostics.** The E2B adapter reports each hand-off stage (name, ok or a fixed error class, exit code, the sandbox script's own short error word, elapsed ms) through an option set at the composition root. The hand-off policy reports each step the same way. No message text, address, token or password is logged.
+- **Evidence.** Fixture and stand-in tests only. The live provider failure behind the first open is not yet identified.

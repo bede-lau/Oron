@@ -1,6 +1,6 @@
 // Site side of the cloud computer executor: the owner-authenticated entry point. It holds no provider or model key;
 // it signs requests to the executor service. With the feature off every operation reports that and nothing is sent.
-import { ComputerError, type Projection } from './contracts.ts';
+import { ComputerError, handoffCallMs, type HandoffMark, type Projection } from './contracts.ts';
 import { ownerRef, sign, type JobView } from './wire.ts';
 
 export type ComputerEnv = { COMPUTER_EXECUTOR?: string; COMPUTER_EXECUTOR_URL?: string; COMPUTER_EXECUTOR_SECRET?: string; /** `on` asks for an owner sign-in hand-off on shopping searches. The executor service must have it on too. */ COMPUTER_HANDOFF?: string };
@@ -28,17 +28,17 @@ export const discoveryQuery = (instruction: string) => instruction.endsWith(SUFF
 export type LeadVerifier = (owner: string, input: { query: string; site: string; urls: string[] }) => Promise<{ sessionId: string; results: { url: string; ok: boolean; note: string }[] }>;
 /** How a hand-off reading enters ordinary Shopping: as a page the owner opened, judged by Shopping's own reader. */
 export type ProjectionReader = (owner: string, input: { query: string; site: string; projection: Projection }) => Promise<{ sessionId: string; ok: boolean; note: string }>;
-export type ComputerDeps = { fetcher?: typeof fetch; now?: () => number; timeoutMs?: number; verifyLeads?: LeadVerifier; readProjection?: ProjectionReader };
+export type ComputerDeps = { fetcher?: typeof fetch; now?: () => number; /** Ordinary signed requests. */ timeoutMs?: number; /** Hand-off marks; defaults to the shared contract. */ handoffTimeoutMs?: (mark: HandoffMark) => number; verifyLeads?: LeadVerifier; readProjection?: ProjectionReader };
 export function computerApi(env: ComputerEnv, deps: ComputerDeps = {}) {
   const config = computerConfig(env), fetcher = deps.fetcher ?? fetch, now = deps.now ?? Date.now;
-  async function call(method: 'GET' | 'POST', path: string, owner: string, data?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async function call(method: 'GET' | 'POST', path: string, owner: string, data?: Record<string, unknown>, timeoutMs = deps.timeoutMs ?? 10_000): Promise<Record<string, unknown>> {
     if (!config) throw new ComputerError(503, 'The cloud computer is switched off.', 'disabled');
     const ref = await ownerRef(config.secret, owner);
     const target = method === 'GET' ? `${path}${path.includes('?') ? '&' : '?'}owner=${ref}` : path;
     const body = method === 'POST' ? JSON.stringify({ owner: ref, ...data }) : '', timestamp = String(now());
     let response: Response;
     try {
-      response = await fetcher(config.url + target, { method, redirect: 'manual', headers: { 'content-type': 'application/json', 'x-oron-timestamp': timestamp, 'x-oron-signature': await sign(config.secret, timestamp, method, target, body) }, ...(body ? { body } : {}), signal: AbortSignal.timeout(deps.timeoutMs ?? 10_000) });
+      response = await fetcher(config.url + target, { method, redirect: 'manual', headers: { 'content-type': 'application/json', 'x-oron-timestamp': timestamp, 'x-oron-signature': await sign(config.secret, timestamp, method, target, body) }, ...(body ? { body } : {}), signal: AbortSignal.timeout(timeoutMs) });
     } catch { throw new ComputerError(502, 'The cloud computer service could not be reached.', 'unavailable'); }
     const text = (await response.text().catch(() => '')).slice(0, 200_000);
     let parsed: Record<string, unknown> | null = null; try { parsed = JSON.parse(text); } catch { parsed = null; }
@@ -65,7 +65,8 @@ export function computerApi(env: ComputerEnv, deps: ComputerDeps = {}) {
     if (action === 'cancel') return call('POST', '/cancel', owner, { id: String(input.id ?? '') });
     // Owner hand-off marks. The private window address comes back in this one response to the signed-in owner and is kept nowhere.
     const mark = /^handoff-(open|resume|checkout|release)$/.exec(action)?.[1];
-    if (mark) return call('POST', `/handoff/${mark}`, owner, { id: String(input.id ?? '') });
+    // A mark waits as long as the service may take for it (shared contract), so a slow open is never dropped with its single-use address.
+    if (mark) return call('POST', `/handoff/${mark}`, owner, { id: String(input.id ?? '') }, (deps.handoffTimeoutMs ?? handoffCallMs)(mark as HandoffMark));
     if (action === 'handoff-read') {
       // What the provider read after the hand-off is a claim until Shopping's own reader has judged it.
       const job = await get(owner, String(input.id ?? '')), projection = job.result?.projection;

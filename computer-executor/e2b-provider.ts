@@ -44,7 +44,12 @@ export type E2bOptions = {
   tag?: string;
   /** Owner sign-in hand-off. Absent means this adapter offers none. */
   handoff?: E2bHandoff;
+  /** Told about every hand-off stage, for finding a provider hang. Fixed words, numbers and ids only. */
+  onStage?: (stage: HandoffStage) => void;
 };
+/** One provider stage of a hand-off step. `error` is a class of failure and `word` the sandbox script's own short error word:
+ *  never a message, an address, a token or a password. */
+export type HandoffStage = { leaseId: string; sandboxId: string; step: 'open' | 'close' | 'project'; stage: string; ok: boolean; ms: number; error?: string; exitCode?: number; word?: string };
 const DIR = '/home/user/oron';
 const raceAbort = <T>(work: Promise<T>, signal: AbortSignal, onLate?: (value: T) => void): Promise<T> => new Promise((resolve, reject) => {
   if (signal.aborted) { work.then(value => onLate?.(value), () => undefined); return reject(signal.reason); }
@@ -160,36 +165,50 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
       }
       const relay = options.handoff?.relay;
       let revoke: (() => void) | null = null;
-      const step = async (command: string, inner: AbortSignal, timeoutMs = 15_000) => { const result = await raceAbort(desktop.commands.run(command, { timeoutMs, envs: { DISPLAY: desktop.display ?? ':0' } }), inner) as CommandResult; if (result.exitCode !== 0) throw new Error('A hand-off step failed in the sandbox.'); return result.stdout.slice(0, 20_000); };
+      const step = async (command: string, inner: AbortSignal, timeoutMs = 15_000) => { const result = await raceAbort(desktop.commands.run(command, { timeoutMs, envs: { DISPLAY: desktop.display ?? ':0' } }), inner) as CommandResult; if (result.exitCode !== 0) throw Object.assign(new Error('A hand-off step failed in the sandbox.'), { exitCode: result.exitCode, stderr: (result as { stderr?: unknown }).stderr }); return result.stdout.slice(0, 20_000); };
       const sets = (text: string) => { const value = (JSON.parse(text) as { sets?: unknown }).sets; return Array.isArray(value) ? value.join(',') : ''; };
+      /** Times one stage and reports how it ended. The report never carries an error's text. */
+      const staged = async <T>(name: HandoffStage['step'], stage: string, inner: AbortSignal, work: () => Promise<T> | T): Promise<T> => {
+        const started = Date.now(), tell = (rest: Partial<HandoffStage> & { ok: boolean }) => { try { options.onStage?.({ leaseId: spec.leaseId, sandboxId: desktop.sandboxId, step: name, stage, ms: Date.now() - started, ...rest }); } catch { /* observers never affect a hand-off */ } };
+        try { const value = await work(); tell({ ok: true }); return value; }
+        catch (error) {
+          const detail = error as { name?: unknown; exitCode?: unknown; stderr?: unknown } | null;
+          // The sandbox script writes "ErrorClass:short words". Kept only when it is exactly that shape, so no address, number or token can pass.
+          const word = typeof detail?.stderr === 'string' ? /^[A-Za-z]{1,40}:[a-z]{1,20}(?: [a-z]{1,20}){0,3}$/.exec(detail.stderr.trim())?.[0] ?? '' : '';
+          tell({ ok: false, error: inner.aborted ? 'aborted' : typeof detail?.exitCode === 'number' ? 'exit' : String(detail?.name && detail.name !== 'Error' ? detail.name : (error as { constructor?: { name?: unknown } } | null)?.constructor?.name ?? 'Error').replace(/[^A-Za-z]/g, '').slice(0, 40) || 'Error', ...(typeof detail?.exitCode === 'number' ? { exitCode: detail.exitCode } : {}), ...(word ? { word } : {}) });
+          throw error;
+        }
+      };
       // Offered only when everything it needs is present; otherwise the job stops at sign-in as before.
       const handoff: HumanHandoff | undefined = extra && relay && desktop.stream && desktop.updateNetwork && desktop.trafficAccessToken ? {
         async open(window: HandoffWindow, ttlMs: number, inner: AbortSignal) {
           const stream = desktop.stream as NonNullable<Desktop['stream']>;
           // Browser rules first, then the VM's network edge, then the stream: the person never sees a wider network than the window's.
-          if (sets(await step(`python3 ${DIR}/cdp.py gatemode ${window}`, inner, 40_000)) !== window) throw new Error('The window rules could not be switched on.');
-          await raceAbort((desktop.updateNetwork as NonNullable<Desktop['updateNetwork']>)({ allowOut: [host, ...assets, ...extra[window]], denyOut: ['0.0.0.0/0'] }), inner);
-          await raceAbort(stream.start({ requireAuth: true }), inner);
+          const switched = await staged('open', 'gate_mode', inner, () => step(`python3 ${DIR}/cdp.py gatemode ${window}`, inner, 40_000));
+          await staged('open', 'gate_mode_check', inner, () => { if (sets(switched) !== window) throw new Error('The window rules could not be switched on.'); });
+          await staged('open', 'network', inner, () => raceAbort((desktop.updateNetwork as NonNullable<Desktop['updateNetwork']>)({ allowOut: [host, ...assets, ...extra[window]], denyOut: ['0.0.0.0/0'] }), inner));
+          await staged('open', 'stream_start', inner, () => raceAbort(stream.start({ requireAuth: true }), inner));
           // `updateNetwork` replaces outbound rules only (SDK 2.5.0 has no ingress field there), so the private ingress set at creation is untouched.
           // Public ingress stays off: the stream answers only with the sandbox's traffic token, which the relay adds and the owner's browser never sees.
           revoke?.();
-          const issued = relay.issue({ upstream: new URL(stream.getUrl({})).origin, secret: stream.getAuthKey(), headers: { 'e2b-traffic-access-token': desktop.trafficAccessToken as string }, ttlMs });
+          const target = await staged('open', 'stream_address', inner, () => ({ upstream: new URL(stream.getUrl({})).origin, secret: stream.getAuthKey() }));
+          const issued = await staged('open', 'grant', inner, () => relay.issue({ ...target, headers: { 'e2b-traffic-access-token': desktop.trafficAccessToken as string }, ttlMs }));
           revoke = issued.revoke;
           return { url: issued.url, expiresAt: Date.now() + ttlMs };
         },
         async close(inner: AbortSignal) {
           revoke?.(); revoke = null;
-          await raceAbort((desktop.stream as NonNullable<Desktop['stream']>).stop(), inner);
-          await raceAbort((desktop.updateNetwork as NonNullable<Desktop['updateNetwork']>)(readOnly), inner);
-          await step(`python3 ${DIR}/cdp.py gatemode gate`, inner, 40_000);
+          await staged('close', 'stream_stop', inner, () => raceAbort((desktop.stream as NonNullable<Desktop['stream']>).stop(), inner));
+          await staged('close', 'network', inner, () => raceAbort((desktop.updateNetwork as NonNullable<Desktop['updateNetwork']>)(readOnly), inner));
+          await staged('close', 'gate_mode', inner, () => step(`python3 ${DIR}/cdp.py gatemode gate`, inner, 40_000));
           // The same proof as at start: the loaded extension must answer exactly as the read-only gate does.
-          if (!gateVerified(JSON.parse(await step(`python3 ${DIR}/cdp.py gatecheck ${start.origin}`, inner, 40_000)))) throw new Error('The read-only gate could not be verified after the hand-off.');
+          await staged('close', 'gate_check', inner, async () => { if (!gateVerified(JSON.parse(await step(`python3 ${DIR}/cdp.py gatecheck ${start.origin}`, inner, 40_000)))) throw new Error('The read-only gate could not be verified after the hand-off.'); });
         },
         async project(inner: AbortSignal) {
-          const pages = JSON.parse(await step(`python3 ${DIR}/cdp.py location`, inner)).pages;
+          const pages = await staged('project', 'location', inner, async () => JSON.parse(await step(`python3 ${DIR}/cdp.py location`, inner)).pages);
           // One page, on the store's own origin; anything else is not read.
           if (!Array.isArray(pages) || pages.length !== 1 || typeof pages[0] !== 'string' || new URL(pages[0]).origin !== start.origin) return null;
-          return JSON.parse(await step(`python3 ${DIR}/cdp.py project ${DIR}/profile.json`, inner));
+          return staged('project', 'read', inner, async () => JSON.parse(await step(`python3 ${DIR}/cdp.py project ${DIR}/profile.json`, inner)));
         },
       } : undefined;
       return {

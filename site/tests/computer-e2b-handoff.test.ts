@@ -10,7 +10,7 @@ import { gateManifest, windowRules } from '../../computer-executor/vm-files.ts';
    of the adapter's own calls and the relay's access rules, and is not evidence that a real E2B hand-off works. */
 const START = 'https://shop.example/search?q=towel', live = () => new AbortController().signal;
 const GATE_OK = JSON.stringify({ sets: ['gate'], read: [3], write: [1], form: [1], offsite: [1], offsiteData: [1], asset: [1] });
-function fake(options: { gateAfter?: string; token?: string | null; projectPages?: string[] } = {}) {
+function fake(options: { gateAfter?: string; token?: string | null; projectPages?: string[]; gatemodeFails?: { exitCode: number; stderr: string }; networkHangs?: boolean; streamThrows?: Error } = {}) {
   const log: string[] = [], files = new Map<string, string>(), created: Record<string, unknown>[] = [], alive = new Set<string>(); let mode = 'gate';
   class SandboxNotFoundError extends Error {}
   const sdk: DesktopSdk = { SandboxNotFoundError, Sandbox: {
@@ -22,14 +22,15 @@ function fake(options: { gateAfter?: string; token?: string | null; projectPages
         files: { async write(path, data) { files.set(path, data); } },
         commands: { async run(command) {
           const gatemode = command.match(/cdp\.py gatemode (\w+)/);
+          if (gatemode && options.gatemodeFails && gatemode[1] !== 'gate') return { exitCode: options.gatemodeFails.exitCode, stdout: '', stderr: options.gatemodeFails.stderr };
           if (gatemode) { mode = gatemode[1]; log.push(`gatemode:${mode}`); return { exitCode: 0, stdout: JSON.stringify({ sets: [mode] }), stderr: '' }; }
           if (command.includes('cdp.py gatecheck')) { log.push('gatecheck'); return { exitCode: 0, stdout: mode === 'gate' ? options.gateAfter ?? GATE_OK : JSON.stringify({ sets: [mode] }), stderr: '' }; }
           if (command.includes('cdp.py location')) return { exitCode: 0, stdout: JSON.stringify({ pages: options.projectPages ?? ['https://shop.example/p/1'] }), stderr: '' };
           if (command.includes('cdp.py project')) { log.push(`project@${mode}`); return { exitCode: 0, stdout: JSON.stringify({ url: 'https://shop.example/p/1', title: 'Towel', priceText: '£8.99' }), stderr: '' }; }
           return { exitCode: 0, stdout: '', stderr: '' };
         } },
-        stream: { async start(o) { log.push(`stream.start:auth=${o.requireAuth}`); }, async stop() { log.push('stream.stop'); }, getUrl: o => `https://6080-sbx_1.e2b.app/vnc.html?autoconnect=true${o.authKey ? `&password=${o.authKey}` : ''}`, getAuthKey: () => 'vnc-password-value' },
-        async updateNetwork(network) { log.push(`network:${network.allowOut.join(',')}|deny=${network.denyOut.join(',')}`); },
+        stream: { async start(o) { if (options.streamThrows) throw options.streamThrows; log.push(`stream.start:auth=${o.requireAuth}`); }, async stop() { log.push('stream.stop'); }, getUrl: o => `https://6080-sbx_1.e2b.app/vnc.html?autoconnect=true${o.authKey ? `&password=${o.authKey}` : ''}`, getAuthKey: () => 'vnc-password-value' },
+        async updateNetwork(network) { if (options.networkHangs && network.allowOut.length > 2) await new Promise(() => undefined); log.push(`network:${network.allowOut.join(',')}|deny=${network.denyOut.join(',')}`); },
       };
       return desktop;
     },
@@ -151,4 +152,37 @@ test('stream relay: single-use ticket, cookie session, password only in the page
     const short = relay.issue({ upstream: `http://127.0.0.1:${upPort}`, headers: {}, secret: 's', ttlMs: 1_000 });
     clock += 2_000; assert.equal((await fetch(at(new URL(short.url).pathname), { redirect: 'manual' })).status, 404); assert.equal(relay.active(), 0);
   } finally { relay.server.closeAllConnections(); relay.server.close(); upstream.closeAllConnections(); upstream.close(); }
+});
+
+test('e2b hand-off stages (SDK stand-in): each stage is timed and named, a failure names its stage, and no text, address or secret is reported', async () => {
+  const run = async (options: Parameters<typeof fake>[0], act: (driver: Awaited<ReturnType<ReturnType<typeof e2bProvider>['create']>>) => Promise<unknown>) => {
+    const f = fake(options), stages: Record<string, unknown>[] = [];
+    const driver = await e2bProvider({ ...config(f), onStage: stage => stages.push(stage) }).create(spec, live());
+    const outcome = await act(driver).then(() => 'ok', () => 'failed');
+    return { stages, outcome, names: stages.map(stage => `${stage.step}.${stage.stage}:${stage.ok ? 'ok' : stage.error}`) };
+  };
+  const whole = await run({}, async driver => { await driver.handoff?.open('sign_in', 60_000, live()); await driver.handoff?.close(live()); await driver.handoff?.project(live()); });
+  assert.deepEqual(whole.names, ['open.gate_mode:ok', 'open.gate_mode_check:ok', 'open.network:ok', 'open.stream_start:ok', 'open.stream_address:ok', 'open.grant:ok', 'close.stream_stop:ok', 'close.network:ok', 'close.gate_mode:ok', 'close.gate_check:ok', 'project.location:ok', 'project.read:ok']);
+  assert.ok(whole.stages.every(stage => stage.leaseId === 'lease_cj_1' && stage.sandboxId === 'sbx_1' && typeof stage.ms === 'number'));
+  assert.ok(!/vnc-password|traffic-token|ticket|e2b\.app|127\.0\.0\.1|shop\.example/.test(JSON.stringify(whole.stages)), 'no password, token, ticket or address in a stage report');
+
+  // The gate worker's own short error word is kept; the open stops there.
+  const worker = await run({ gatemodeFails: { exitCode: 1, stderr: 'RuntimeError:timeout\n' } }, driver => driver.handoff!.open('sign_in', 60_000, live()));
+  assert.equal(worker.outcome, 'failed'); assert.deepEqual(worker.names, ['open.gate_mode:exit']);
+  assert.deepEqual([worker.stages[0].exitCode, worker.stages[0].word], [1, 'RuntimeError:timeout']);
+  // Anything that is not exactly that shape is dropped whole.
+  const noisy = await run({ gatemodeFails: { exitCode: 1, stderr: 'URLError:https://user:secret-token-123@host/path?key=abc\n' } }, driver => driver.handoff!.open('sign_in', 60_000, live()));
+  assert.deepEqual(noisy.names, ['open.gate_mode:exit']); assert.equal(noisy.stages[0].word, undefined); assert.ok(!/secret|token|host|abc/.test(JSON.stringify(noisy.stages)));
+
+  // A vendor error is reported by class only.
+  class VendorStreamError extends Error {}
+  const stream = await run({ streamThrows: new VendorStreamError('could not start https://6080-sbx_1.e2b.app password=vnc-password-value') }, driver => driver.handoff!.open('sign_in', 60_000, live()));
+  assert.deepEqual(stream.names, ['open.gate_mode:ok', 'open.gate_mode_check:ok', 'open.network:ok', 'open.stream_start:VendorStreamError']);
+  assert.ok(!/password|e2b\.app|could not/.test(JSON.stringify(stream.stages)));
+
+  // A stage that never answers is the one reported when the step is abandoned.
+  const abandon = new AbortController();
+  const hung = await run({ networkHangs: true }, driver => { setTimeout(() => abandon.abort(new Error('step deadline')), 30); return driver.handoff!.open('sign_in', 60_000, abandon.signal); });
+  assert.equal(hung.outcome, 'failed'); assert.deepEqual(hung.names, ['open.gate_mode:ok', 'open.gate_mode_check:ok', 'open.network:aborted']);
+  assert.ok(Number(hung.stages[2].ms) >= 20);
 });

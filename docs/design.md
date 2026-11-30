@@ -322,6 +322,14 @@ Limits (defaults): 5 minutes to open the window, 10 minutes signed-in window, 10
 | Panel: failure, spinner, click-through link, single use, reading, Shopping check, checkout window, release, confirmed removal | yes | real Chromium, local app and D1, fixture executor and a loopback stand-in window (`site/tests/computer-handoff-panel.e2e.mjs`) |
 | Real E2B sandbox, real stream, real model, real Temu sign-in, price and checkout window | adapter and relay present | **no**: needs the owner's E2B key and a run on the owner's machine |
 
+### Hand-off deadlines and stage timing
+
+- One provider step (open, close, read) is abandoned by the service after `HANDOFF_STEP_MS` (60 s). The Site waits for a mark for `handoffCallMs(mark)`: open and checkout 70 s, resume 130 s, release 190 s. Every other signed request keeps 10 s.
+- If the requester has gone before a window address can be returned (open or checkout), the step is abandoned and the hand-off fails closed: window revoked, sandbox removed, nothing stored. There is no retry that hands out a second address.
+- Service log lines, ids and fixed words only: `handoff_step` with `<step> ok|timeout|requester_gone|cancelled|error <ms>ms`, and from the E2B adapter `handoff_stage` with `step`, `stage`, `ok`, `ms`, and on failure `error` (`aborted`, `exit` or the error's class name), `exitCode` and the sandbox script's own `Class:short words`.
+- Stages: open is `gate_mode`, `gate_mode_check`, `network`, `stream_start`, `stream_address`, `grant`; close is `stream_stop`, `network`, `gate_mode`, `gate_check`; read is `location`, `read`. In `gate_mode`, `RuntimeError:timeout` means the gate's service worker was not found and `TimeoutError:timed out` means it did not answer.
+- Verified by `tests/computer-handoff.test.ts` (deadlines) and `tests/computer-e2b-handoff.test.ts` (stages): fixture and SDK stand-in only.
+
 ### Local acceptance (owner's machine)
 
 1. `cd computer-executor && npm ci`. Copy `local.env.example` to `~/.oron/executor.env`, `chmod 600` it and fill it in. The file stays on that machine. Provider keys may stay out of it: `OPENAI_API_KEY` from the shell environment, `E2B_API_KEY` from the environment or the macOS login Keychain (the first run shows a Keychain access prompt).

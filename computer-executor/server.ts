@@ -10,7 +10,7 @@ import { createOrchestrator } from '../site/lib/oron/computer/orchestrator.ts';
 import { createProviderRegistry } from '../site/lib/oron/computer/registry.ts';
 import { createResponsesClient } from '../site/lib/oron/computer/responses-loop.ts';
 import { createService } from '../site/lib/oron/computer/service.ts';
-import { e2bProvider, type DesktopSdk } from './e2b-provider.ts';
+import { e2bProvider, type DesktopSdk, type HandoffStage } from './e2b-provider.ts';
 import { createStreamRelay } from './stream-relay.ts';
 // The same store profiles the Browser Companion reads with: one source for where a store shows its price.
 import { MERCHANTS } from '../site/browser-companion/shopping.mjs';
@@ -28,7 +28,7 @@ const handoffOn = env.COMPUTER_HANDOFF === 'on';
 if (handoffOn && (!env.COMPUTER_HANDOFF_URL || !env.COMPUTER_HANDOFF_SIGNIN_HOSTS)) { console.error('Not starting: COMPUTER_HANDOFF=on needs COMPUTER_HANDOFF_URL and COMPUTER_HANDOFF_SIGNIN_HOSTS.'); process.exit(1); }
 const relay = handoffOn ? createStreamRelay({ publicUrl: String(env.COMPUTER_HANDOFF_URL) }) : null;
 // New providers are registered here and nowhere else.
-const registry = createProviderRegistry([e2bProvider({ sdk: await import('@e2b/desktop') as unknown as DesktopSdk, apiKey: String(env.E2B_API_KEY), assetHosts, ...(relay ? { handoff: { relay, signInHosts: hostMap('COMPUTER_HANDOFF_SIGNIN_HOSTS'), checkoutHosts: hostMap('COMPUTER_HANDOFF_CHECKOUT_HOSTS'), profiles: Object.fromEntries((MERCHANTS as { hosts: string[]; slots: Record<string, string[]> }[]).flatMap(merchant => merchant.hosts.map(host => [host, { slots: merchant.slots }]))) } } : {}) })]);
+const registry = createProviderRegistry([e2bProvider({ sdk: await import('@e2b/desktop') as unknown as DesktopSdk, apiKey: String(env.E2B_API_KEY), assetHosts, ...(relay ? { onStage: (stage: HandoffStage) => console.log(JSON.stringify({ at: new Date().toISOString(), type: 'handoff_stage', ...stage })), handoff: { relay, signInHosts: hostMap('COMPUTER_HANDOFF_SIGNIN_HOSTS'), checkoutHosts: hostMap('COMPUTER_HANDOFF_CHECKOUT_HOSTS'), profiles: Object.fromEntries((MERCHANTS as { hosts: string[]; slots: Record<string, string[]> }[]).flatMap(merchant => merchant.hosts.map(host => [host, { slots: merchant.slots }]))) } } : {}) })]);
 const limits = DEFAULT_LIMITS;
 const orchestrator = createOrchestrator({
   store: memoryJobStore(), registry, provider: 'e2b', policy: { limits, hosts },
@@ -48,7 +48,10 @@ createServer(async (req, res) => {
   for await (const chunk of req) { size += chunk.length; if (size > 16_000) { res.writeHead(413).end(); return; } chunks.push(chunk); }
   const headers = new Headers(); for (const [name, value] of Object.entries(req.headers)) if (typeof value === 'string') headers.set(name, value);
   const method = req.method ?? 'GET';
-  const response = await handle(new Request(`http://executor${req.url ?? '/'}`, { method, headers, ...(method === 'POST' ? { body: Buffer.concat(chunks) } : {}) }));
+  // If the Site hangs up before the answer is written, the handler learns it: an undeliverable window is revoked, not left open.
+  const gone = new AbortController(); res.on('close', () => { if (!res.writableFinished) gone.abort(); });
+  const response = await handle(new Request(`http://executor${req.url ?? '/'}`, { method, headers, signal: gone.signal, ...(method === 'POST' ? { body: Buffer.concat(chunks) } : {}) }));
+  if (gone.signal.aborted) return;
   res.writeHead(response.status, Object.fromEntries(response.headers)); res.end(await response.text());
 }).listen(Number(env.PORT ?? 8787), env.HOST ?? '127.0.0.1', () => console.log(JSON.stringify({ type: 'listening', provider: 'e2b' })));
 relay?.server.listen(Number(env.HANDOFF_PORT ?? 8788), env.HANDOFF_HOST ?? '127.0.0.1', () => console.log(JSON.stringify({ type: 'handoff_relay_listening' })));

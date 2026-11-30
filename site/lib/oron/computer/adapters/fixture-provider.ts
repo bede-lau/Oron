@@ -8,7 +8,7 @@ export type FixtureOptions = {
   /** Fault injection for lifecycle tests. */
   failCreate?: 'before' | 'after_start'; failDestroy?: number; slowDestroyMs?: number; slowActMs?: number; noGuard?: boolean; guardFails?: boolean;
   /** Offers the owner hand-off capability. `signedIn` is what the simulated store shows once a person has signed in; no account exists. */
-  handoff?: { signedIn: Record<string, unknown>; failOpen?: boolean; failClose?: boolean; failProject?: boolean; exposureBase?: string };
+  handoff?: { signedIn: Record<string, unknown>; failOpen?: boolean; failClose?: boolean; failProject?: boolean; exposureBase?: string; /** A slow provider: the open takes this long. */ openDelayMs?: number };
   /** Start every sandbox on the simulated sign-in page, as a store that hides prices from guests does. */
   startAtSignIn?: boolean;
   /** Makes the provider keep listing a destroyed sandbox, for the deletion-evidence test. */
@@ -104,6 +104,7 @@ export function fixtureProvider(options: FixtureOptions): FixtureProvider {
           async open(window: 'sign_in' | 'checkout', ttlMs: number) {
             const current = box();
             if (options.handoff?.failOpen) throw new Error('The fixture stream could not start.');
+            if (options.handoff?.openDelayMs) await new Promise(resolve => setTimeout(resolve, options.handoff?.openDelayMs));
             current.network = window; current.events.push(`open:${window}`);
             // Not a reachable address unless a test supplies a base: there is no real stream behind the fixture.
             return { url: `${options.handoff?.exposureBase ?? 'fixture://private-window'}/${externalId}/${++windows}`, expiresAt: Date.now() + ttlMs };

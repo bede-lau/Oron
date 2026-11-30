@@ -34,9 +34,12 @@ export function createService(options: ServiceOptions) {
       // Owner hand-off marks. The exposure is returned in this one response and kept nowhere.
       if (request.method === 'POST' && path.startsWith('/handoff/')) {
         const id = String(data.id ?? ''), mark = path.slice('/handoff/'.length);
-        const extra = mark === 'open' ? { exposure: await orchestrator.handoff.open(owner, id) } : mark === 'resume' ? await orchestrator.handoff.resume(owner, id) : mark === 'checkout' ? { exposure: await orchestrator.handoff.checkout(owner, id) } : mark === 'release' ? (await orchestrator.handoff.release(owner, id), {}) : null;
+        const extra = mark === 'open' ? { exposure: await orchestrator.handoff.open(owner, id, request.signal) } : mark === 'resume' ? await orchestrator.handoff.resume(owner, id) : mark === 'checkout' ? { exposure: await orchestrator.handoff.checkout(owner, id, request.signal) } : mark === 'release' ? (await orchestrator.handoff.release(owner, id), {}) : null;
         if (!extra) throw new ComputerError(404, 'Not found.', 'not_found');
-        return json(200, { ...extra, job: await view(await orchestrator.get(owner, id)) });
+        const job = await view(await orchestrator.get(owner, id));
+        // A window address nobody is there to receive is revoked with its sandbox rather than left open and unreachable.
+        if ('exposure' in extra && request.signal.aborted) { await orchestrator.handoff.release(owner, id); throw new ComputerError(499, 'The request ended before the window could be returned.', 'requester_gone'); }
+        return json(200, { ...extra, job });
       }
       if (request.method === 'POST' && path === '/reconcile') return json(200, await orchestrator.reconcile());
       throw new ComputerError(404, 'Not found.', 'not_found');
