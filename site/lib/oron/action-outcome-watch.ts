@@ -40,6 +40,7 @@ const invitationIsCurrent = `(json_extract(w.data,'$.inviteCommitmentId') IS NUL
   WHERE t.owner=w.owner AND t.kind='calendar-commitment' AND t.id=json_extract(w.data,'$.inviteCommitmentId')
     AND json_extract(t.data,'$.privacyRevision')=${currentPrivacyRevisionSql('t.owner')}
     AND json_extract(t.data,'$.status') IN ('draft','verified')
+    AND COALESCE(json_extract(t.data,'$.verifiedNotice'),'')<>'stopped'
     AND json_extract(t.data,'$.actionId')=json_extract(w.data,'$.actionId')
     AND json_extract(t.data,'$.actionHash')=json_extract(w.data,'$.payloadHash')
     AND json_extract(t.data,'$.conversationId')=json_extract(w.data,'$.conversationId')

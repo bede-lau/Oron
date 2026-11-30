@@ -626,7 +626,7 @@ test('live v169 regression: a 24-hour "from HH:mm to HH:mm" first message is par
  assert.equal(f.inserted.length,1);assert.equal((f.inserted[0].start as Data).dateTime,'2026-11-03T22:15:00.000Z');assert.equal((f.inserted[0].end as Data).dateTime,'2026-11-03T22:20:00.000Z');assert.equal(f.inserted[0].summary,'Oron Calendar preflight verification 20261102');
 });
 
-for (const mode of ['reminder', 'no reminder', 'legacy', 'stopped', 'relinked', 'expired watch'] as const) {
+for (const mode of ['reminder', 'no reminder', 'legacy', 'stopped', 'relinked', 'expired watch', 'stopped during quiet hours'] as const) {
 test(`tracked invitation follows the exact Calendar receipt through Telegram (${mode})`, async t => {
  const f=fixture(t);
  environment.MODEL_FIRST_ROUTER='true';
@@ -704,6 +704,25 @@ test(`tracked invitation follows the exact Calendar receipt through Telegram (${
  if (mode==='legacy') {
   f.sqlite.prepare("DELETE FROM records WHERE kind='calendar-outcome-watch'").run();
   f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.sharedOutcomeUntil') WHERE kind='calendar-commitment'").run();
+ }
+ if (mode==='stopped during quiet hours') {
+  await saveSettings('owner',{...await settings('owner'),quietHours:{start:'12:00',end:'13:00'}});
+  const quiet=nudgeAt+16*60_000;
+  t.mock.timers.setTime(quiet);
+  await tick(quiet);
+  assert.equal(item().status,'verified','independent readback can finish during quiet hours');
+  assert.equal(item().outcome.id,f.inserted[0].id);
+  assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&String(call.body.text).startsWith('Booked')).length,0);
+  f.router.push(tracked({operation:'stop'}));
+  await deliver(message(208,'Stop following up on that booking'));
+  assert.equal(item().status,'verified','stopping notices preserves the provider outcome');
+  assert.equal(item().verifiedNotice,'stopped');
+  const morning=nudgeAt+61*60_000;
+  t.mock.timers.setTime(morning);
+  await tick(morning);
+  assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&String(call.body.text).startsWith('Booked')).length,0);
+  assert.equal(f.inserted.length,1);
+  return;
  }
  if (mode==='stopped'||mode==='relinked'||mode==='expired watch') {
   if (mode==='stopped') {

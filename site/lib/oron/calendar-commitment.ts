@@ -23,7 +23,7 @@ type Tracking = {
   conversationId: string; originTurnId: string; privacyRevision: number; title: string;
   telegram: TelegramBinding; reminderAt: number | null; expiresAt: number; status: Status; actionId?: string;
   actionHash?: string; source?: EvidenceRef; outcome?: { id: string; url: string };
-  noticeAt?: number; nextCheckAt?: number; verifiedNotice?: 'pending' | 'claimed'; sharedOutcomeUntil?: number;
+  noticeAt?: number; nextCheckAt?: number; verifiedNotice?: 'pending' | 'claimed' | 'stopped'; sharedOutcomeUntil?: number;
 };
 type Result = { summary: string; status: 'needs_input' | 'approval_required' | 'evidence_ready' | 'incomplete'; sources?: EvidenceRef[]; actionIds?: string[]; commitmentId?: string };
 
@@ -116,6 +116,12 @@ export async function handleCalendarCommitment(owner: string, message: string, a
   const action = linked && linked.inviteCommitment?.id === previousId && older?.value.actionHash === await actionHash(linked.payload) ? linked : null;
   if (control && !older) return { summary: 'I couldn’t find a current booking commitment in this chat', status: 'needs_input' };
   if (older?.value.status === 'verified' && control) {
+    if ((control === 'stop' || control === 'cancel') && older.value.verifiedNotice !== 'stopped') {
+      if (!await update(owner, previousId!, older.raw, { ...older.value, verifiedNotice: 'stopped' })) {
+        return { summary: 'The commitment changed. Ask me to check it again', status: 'incomplete', commitmentId: previousId };
+      }
+      return { summary: 'It’s already booked. I’ll stop the updates', status: 'evidence_ready', commitmentId: previousId };
+    }
     return { summary: older.value.outcome ? `Booked “${older.value.title}”` : 'I can’t confirm that booking right now',
       status: older.value.outcome ? 'evidence_ready' : 'incomplete',
       commitmentId: previousId, sources: older.value.source ? [older.value.source] : [] };
