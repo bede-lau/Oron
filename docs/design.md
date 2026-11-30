@@ -322,7 +322,7 @@ Limits (defaults): 5 minutes to open the window, 10 minutes signed-in window, 10
 
 - Public ingress stays off (`allowPublicTraffic: false` at creation). `updateNetwork` on a running sandbox replaces outbound rules only and has no ingress field, so it cannot change that.
 - The desktop stream is noVNC on the sandbox's web port. With ingress private it answers only requests carrying the sandbox's traffic access token as a header, which a browser tab cannot send. `computer-executor/stream-relay.ts` relays it: a single-use ticket becomes an `HttpOnly`, `SameSite=Strict` cookie; the relay serves its own page, which receives the stream password in the page body (never in an address, redirect or history); only noVNC's script files and its one socket are relayed; the socket needs the relay's own `Origin`; upstream redirects are refused; the token is added server-side. Nothing is logged.
-- **Unverified assumptions about real E2B**: that the sandbox object exposes `trafficAccessToken` when ingress is private, that the header name is `e2b-traffic-access-token`, that the template serves noVNC's `/core/rfb.js` and `/websockify`, and that `updateNetwork` takes effect for an already running browser. If any is false the capability is not offered or `open` fails, and the sandbox is destroyed.
+- **Assumptions about real E2B**: that the sandbox object exposes `trafficAccessToken` when ingress is private, that the header name is `e2b-traffic-access-token`, and that the template serves noVNC's client and `/websockify`. The owner's signed-out run on 30 November 2026 (below) opened the window, loaded the client and connected the socket through the relay, which needs all three. That `updateNetwork` takes effect for an already running browser was reported as a successful call in that run; its effect on a running page was not observed separately. If any is false the capability is not offered or `open` fails, and the sandbox is destroyed.
 - Window rules: the browser gate switches between three rule sets (read-only, sign-in, checkout) and the VM network is widened to the same hosts, in that order, and narrowed in the reverse order.
 
 ### Verification matrix (hand-off)
@@ -334,10 +334,11 @@ Limits (defaults): 5 minutes to open the window, 10 minutes signed-in window, 10
 | Reading acceptance rules | yes | offline |
 | Deletion evidence, visible when the provider still lists the sandbox | yes | offline, fixture; E2B against an SDK stand-in |
 | E2B capability: order of gate, network, stream and relay calls; fail closed without configuration or token | yes | SDK stand-in only (`site/tests/computer-e2b-handoff.test.ts`) |
-| Stream relay access rules | yes | local stand-in upstream; not against a real E2B stream or a real noVNC |
+| Stream relay access rules | yes | local stand-in upstream; on real E2B, signed out, by the owner (see live status below) |
 | Gate rule sets and switching; projection with the Temu profile | yes | real local Chromium with a local HTTPS stand-in shop (`site/tests/computer-handoff-gate.e2e.mjs`); not Temu |
 | Panel: failure, spinner, click-through link, single use, reading, Shopping check, checkout window, release, confirmed removal | yes | real Chromium, local app and D1, fixture executor and a loopback stand-in window (`site/tests/computer-handoff-panel.e2e.mjs`) |
-| Real E2B sandbox, real stream, real model, real Temu sign-in, price and checkout window | adapter and relay present | **no**: needs the owner's E2B key and a run on the owner's machine |
+| Real E2B sandbox, real stream and relay, window open, return to read-only, release, exact sandbox absent | yes | **signed out only**, by the owner on the owner's machine at `1c1c07c` (see live status below) |
+| Real Temu sign-in by the owner, signed-in reading, displayed price checked by Shopping, checkout window | adapter and relay present | **no**: needs the owner to sign in during a live run |
 
 ### Hand-off deadlines and stage timing
 
@@ -355,6 +356,13 @@ Limits (defaults): 5 minutes to open the window, 10 minutes signed-in window, 10
 3. In `site/.dev.vars`: `COMPUTER_EXECUTOR=on`, `COMPUTER_HANDOFF=on`, `COMPUTER_EXECUTOR_URL=http://127.0.0.1:8787`, the same `COMPUTER_EXECUTOR_SECRET`, `SITE_ORIGIN=http://127.0.0.1:5173`; then `npm run dev`.
 4. Ask in chat for a cloud computer search on Temu, then use the Shopping panel: get the window, sign in yourself, open the item, resume, check in Shopping, optionally the checkout window, release.
 5. `npm run verify:teardown` asks E2B directly which tagged sandboxes remain (exit 0 when none; `-- --kill` removes leftovers). `-- --lease <lease id>` (the id in the service's `lease_active` line) asks about that one lease.
+
+Live status (30 November 2026, reported by the owner from the owner's machine; nothing here was run by the build agent, whose evidence is fixture and stand-in only):
+
+- **Verified, signed out, at `1c1c07c`** (local Site, signed executor, real E2B desktop): the job stopped for the owner; opening the window returned 200; the private noVNC client and session loaded and the socket connected through the loopback relay; a replayed ticket and an unauthenticated request got 404. After 50 s in the window: stream stop, network restore, gate switch to read-only and its re-verification all succeeded; resume returned 200; the relay address then got 404; release returned 200; the E2B API returned 404 for that exact sandbox.
+- **Also run, signed out**: real model computer turns for the search. Temu showed no results, and one known item was sold out, so there is no live product lead.
+- **Not verified**: the owner's own sign-in in the window, a signed-in reading (the signed-out reading was empty), a live displayed price or its Shopping check, and the checkout window. These need the owner to sign in during a live run; no live price or checkout result is claimed.
+- **Found and fixed on the way** (see docs/decisions.md): the Site's 10 s wait for a 60 s window step, the gate extension's stopped worker on return, and the browser launcher's 15 s command deadline.
 
 Boundary: Oron never signs in, solves a verification, pays or orders. E2B bills sandbox time and OpenAI bills model calls on the owner's accounts. An order is placed only if the owner places it in the checkout window.
 

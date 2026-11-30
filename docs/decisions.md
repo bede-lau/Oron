@@ -233,4 +233,4 @@ Offer the tracked invitation command to the shared turn router for owner Telegra
 
 - **Live finding (from the lead's observer inside the exact VM).** After a job reached the owner stop, the loopback DevTools port refused connections. The launcher was started as a background command with the adapter's default 15 s command deadline; it holds Chrome's install pipe for the browser's lifetime, so ending it ended Chrome.
 - **Decision.** `launch.py` runs with `{ background: true, timeoutMs: 0 }`. Every other sandbox command stays foreground with a deadline. The sandbox lifetime, Oron's cancel and teardown are unchanged; no network rule changed.
-- **Evidence.** `tests/computer-e2b-handoff.test.ts` asserts the launcher's exact options and that no other command is unbounded (SDK stand-in). Not yet confirmed on E2B.
+- **Evidence.** `tests/computer-e2b-handoff.test.ts` asserts the launcher's exact options and that no other command is unbounded (SDK stand-in). Afterwards the owner's signed-out run on real E2B at `1c1c07c` passed window open, return to the read-only gate and release (docs/design.md, live status).

@@ -22,7 +22,7 @@ Owner sign-in hand-off (off unless `COMPUTER_HANDOFF=on`; see `docs/design.md`):
 | `COMPUTER_HANDOFF_SIGNIN_HOSTS` | JSON map of start host to extra hosts reachable only in the owner's windows. A host without an entry gets no hand-off. |
 | `COMPUTER_HANDOFF_CHECKOUT_HOSTS` | Optional JSON map of extra hosts reachable only in the checkout window. |
 
-Local acceptance on your own machine: copy `local.env.example` outside the repository, then `npm run check:local`, `npm run start:local` and afterwards `npm run verify:teardown`. Provider keys may stay out of that file: `OPENAI_API_KEY` is read from the shell environment and `E2B_API_KEY` from the environment or the macOS login Keychain. `npm run verify:teardown -- --lease <lease id>` asks E2B about one job's lease.
+Local acceptance on your own machine: copy `local.env.example` outside the repository, then `npm run check:local`, `npm run start:local` and afterwards `npm run verify:teardown`. Provider keys may stay out of that file: `OPENAI_API_KEY` is read from the shell environment and `E2B_API_KEY` from the environment or the macOS login Keychain. `npm run verify:teardown -- --lease <lease id>` asks E2B about one job's lease. Live status of the hand-off (signed-out window, return and release verified by the owner on real E2B; sign-in, price and checkout not yet) is in `docs/design.md` under Local acceptance.
 
 For Railway, build using this Dockerfile from a root containing this package and `site/lib/oron/computer/`. Set `HOST=0.0.0.0` for Railway routing, use `/health` for the health check, and configure secrets through the provider. Set the Site's `COMPUTER_EXECUTOR`, `COMPUTER_EXECUTOR_URL` and `COMPUTER_EXECUTOR_SECRET` only after signed health and a real fixture job pass.
 
