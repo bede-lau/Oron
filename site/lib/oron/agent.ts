@@ -261,11 +261,24 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(selection.usage));
   return selection;
  };
- const workspaceClarification=(selection:TurnDispatch)=>{
+ const workspaceClarification=(selection:TurnDispatch,tasks:readonly WorkspaceTaskTool[]=[])=>{
   const question=typeof selection.arguments.question==='string'?selection.arguments.question.trim().slice(0,300):'';
   if(!question)throw new HttpError(502,'Oron could not prepare that question. Please try again.');
+  // A clarification is still part of the current review. Retain only the admitted task's code-owned state.
+  const stateKeys:Partial<Record<WorkspaceTaskTool,readonly string[]>>={
+   review_sourced_calendar_event:['attachmentEventReview'],
+   review_personal_commitment:['commitmentProposal'],
+   manage_goal_conversation:['accountabilitySetup','goalCheckin'],
+   prepare_life_admin_request:['lifeAdminPending','lifeAdminAction'],
+  };
+  const details:Data={};
+  for(const key of tasks.flatMap(tool=>stateKeys[tool]??[])){
+   if(previousAssistant?.[key]!==undefined)details[key]=previousAssistant[key];
+  }
+  const contextMessageRefs=Object.keys(details).length&&typeof previousAssistant?.id==='string'
+   ?[{id:previousAssistant.id,conversationId:conversation.id}]:[];
   return saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},
-   completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'workspace_tool_clarification',sourceRevisions:[],anchor:false});
+   completion:{status:'needs_input',checks:[],limitations:[]},details,contextMessageRefs,reason:'workspace_tool_clarification',sourceRevisions:[],anchor:false});
  };
  const workspaceCandidates:WorkspaceTaskTool[]=[];
  if(graphQuestion)workspaceCandidates.push('read_repository_graph');
@@ -277,7 +290,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(priorAdmin||admin)workspaceCandidates.push('prepare_life_admin_request');
  if(goalReply||transition)workspaceCandidates.push('manage_goal_conversation');
  const workspaceSelection=await routeWorkspace(workspaceCandidates);
- if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection);
+ if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
  const allowsWorkspace=(tool:WorkspaceTaskTool)=>!modelFirst||workspaceSelection?.tool===tool;
  // The companion is bounded to the repository selected on the owner's machine.
  if(graphQuestion&&allowsWorkspace('read_repository_graph')){

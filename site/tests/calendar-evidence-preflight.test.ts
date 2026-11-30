@@ -144,11 +144,14 @@ test('workspace model selection gates the commitment review and cannot generate 
  f.router.push({tool:'review_personal_commitment',args:{approved:true}});
  await assert.rejects(ask('owner','confirm commitment',false,undefined,undefined,{deferMemoryJob:true,ownerTelegramText:true}),/invalid workspace tool request/i);
  assert.deepEqual(await listFollowups('owner'),[]);
+ f.router.push({tool:'clarify_request',args:{question:'Do you want to keep that reminder time?'}});
+ assert.equal((await ask('owner','confirm commitment',false,undefined,undefined,{deferMemoryJob:true,ownerTelegramText:true})).reply.summary,'Do you want to keep that reminder time?');
+ assert.deepEqual(await listFollowups('owner'),[]);
  f.router.push({tool:'review_personal_commitment',args:{}});
  assert.match((await ask('owner','confirm commitment',false,undefined,undefined,{deferMemoryJob:true,ownerTelegramText:true})).reply.summary,/Commitment saved/i);
  assert.equal((await listFollowups('owner')).length,1);
  const routerCalls=f.requests.filter(call=>call.url.hostname==='api.openai.com');
- assert.equal(routerCalls.length,4);
+ assert.equal(routerCalls.length,5);
  for(const call of routerCalls)assert.deepEqual(call.body?.tools.map((tool:Data)=>tool.name).sort(),['clarify_request','review_personal_commitment']);
  assert.ok(f.requests.every(call=>call.url.hostname==='api.openai.com'));
 });

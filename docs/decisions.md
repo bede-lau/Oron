@@ -287,3 +287,7 @@ v292 follow-up, second round. (1) Dishoom reproduced: with the reply naming the 
 Extend the shared typed router with a workspace tool registry. Local input and the active conversation may make a capability eligible. The model chooses one admitted tool, asks a question, or replies socially. It cannot supply IDs or approval flags to these tools. The chosen executor validates the original human input and applies the existing source, privacy and approval fences. A missing or invalid decision stops the turn before a connector or write. Explicit transport buttons still use their signed endpoints.
 
 First migrate grouped workspace requests and executable plans, including sourced Calendar reviews, commitments and goals, connected-account draft tools and explicitly requested read-only specialists. Keep the production model and timeout policy. Distinct provider handoffs and public-watch paths retain their existing checks pending their own migration.
+
+## 2026-11-30 · Keep the active review when the router asks a question
+
+A model-generated question can interrupt a running review without ending it. Copy only the pending state for the admitted workspace tools from the current fenced assistant turn and link that turn as a dependency. Preserve the original proposal ID, expiry, source revision and binding. A clarification never approves that review or creates a new one.
