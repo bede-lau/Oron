@@ -334,6 +334,8 @@ An uncertain result gets “I’ll check and let you know” when the watch is s
 
 The webhook regression starts with a natural-language Telegram request, reads scoped Gmail evidence, loses a Calendar write response, then uses the exact verified event in the email draft. It checks that a concurrent workflow lease delays the next review without losing it. A separate approval sends and verifies the email. A cancellation test shows that an already-reviewed workflow draft cannot claim its write once its run is cancelled.
 
+A second webhook regression starts with a private Calendar event and a Google Task that depends on it. The reviewer sees the event's local time and private visibility on the first card. A mismatched provider readback keeps the Task pending. After confirming the event's exact details, Oron presents the Task in its own approval card.
+
 ## Provider-confirmed Telegram outcomes
 
 | Component | Contract | Verification |

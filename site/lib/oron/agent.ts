@@ -80,6 +80,7 @@ import {observeAndProposeBehavior} from './behavior-learning-store';
 import {chooseReplyPreferences,reviewedReplyPreference} from './behavior-semantic';
 import {researchWeb} from './web-research';
 import {maybeRunWorkflowTurn} from './workflow-chat';
+import {requestedActionClauses} from './workflow-contracts';
 import {isSyntheticQaRecord} from './synthetic-qa';
 import {workflowEligible,type Planner} from './workflow-planner';
 import {calendarBookingRequest,routeUserTurn,type TurnDispatch,type TurnScope,type WorkspaceTaskTool} from './turn-router';
@@ -355,6 +356,17 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},
    completion:{status:'needs_input',checks:[],limitations:[]},details,contextMessageRefs,reason:'workspace_tool_clarification',sourceRevisions:[],anchor:false});
  };
+ const reviewedOrder=modelFirst?requestedActionClauses(message).map(clause=>clause.kind):[];
+ if(reviewedOrder.length>=2&&workflowEligible(message,{hasAttachments:attachments.length>0,continuation:false,controlIntent:false,generatedPrompt:options.generatedPrompt===true,linkedResearch:false})){
+  const tools:WorkspaceTaskTool[]=['plan_reviewed_workflow'];
+  const selection=await routeWorkspace(tools);
+  if(selection?.tool==='clarify_request')return workspaceClarification(selection,tools);
+  if(selection?.tool==='plan_reviewed_workflow'){
+   const result=await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:false,continuation:false,linkedResearch:false,stages:[...enteredStages],reviewedOrder});
+   if(result){completed=true;return {...result,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};}
+  }
+  return saveDeterministicAnswer({reply:{summary:'I couldn’t get the whole plan ready. Try again in a bit',sections:[],sources:[],followUp:null},completion:{status:'incomplete',checks:[],limitations:[]},details:{},reason:'reviewed_workflow_unavailable',sourceRevisions:[],anchor:false});
+ }
  const workspaceCandidates:WorkspaceTaskTool[]=[];
  if(graphQuestion)workspaceCandidates.push('read_repository_graph');
  if(hasEventReview)workspaceCandidates.push('review_sourced_calendar_event');

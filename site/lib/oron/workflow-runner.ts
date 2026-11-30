@@ -1,4 +1,5 @@
 import { draftLocation } from './calendar-location';
+import { readWorkflowRequestEvent } from './workflow-request-event';
 import { redactContextRecord } from './credential-guard';
 /**
  * Bounded, durable step runner. The validated plan drives module execution;
@@ -201,6 +202,10 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
       case 'mcp.tool': return read(await bounded(signal => adapters.mcpTool({ connection: input.text('connection') || '', tool: input.text('tool') || '', arguments: input.text('arguments') }, { run, stepId: step.id }, signal)), 'MCP tool', 'Check the record name in the connected service.');
       case 'research.subtask': return read(await bounded(signal => adapters.researchSubtask(input.text('query') || '', { run, stepId: step.id }, signal)), 'Research subtask', 'Narrow the search to one public name or a specific date.');
       case 'links.read': return read(await bounded(signal => adapters.linksRead(input.docs('evidence'), signal)), 'Linked pages', 'Try the original public page or share the passage you want checked.');
+      case 'request.calendar_event': {
+        const event = readWorkflowRequestEvent(run.requestText ?? '', run.requestTimeZone, run.createdAt, now());
+        return event.fields ? { status: 'succeeded', output: event.fields, verified: true } : { status: 'needs_input', detail: event.question };
+      }
       case 'evidence.synthesize': {
         const docs = boundedEvidence(input.docs('evidence'));
         const raw = await bounded(() => adapters.model({ name: 'oron_workflow_synthesis', schema: synthesisSchema, maxOutputTokens: 900, timeoutMs: Math.max(1, Math.min(60_000, remaining())),
@@ -242,7 +247,7 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
     let payload: ActionPayload;
     try {
       const raw = module === 'action.email' ? { kind: 'email', to: input.text('to'), subject: input.text('subject'), body: input.text('body') }
-        : module === 'action.calendar' ? { kind: 'calendar', calendarId: 'primary', title: input.text('title'), start: input.text('start'), end: input.text('end'), timeZone: input.text('timeZone'), description: input.text('description') ?? '', location: input.text('location') ?? '' }
+        : module === 'action.calendar' ? { kind: 'calendar', calendarId: 'primary', title: input.text('title'), start: input.text('start'), end: input.text('end'), timeZone: input.text('timeZone'), description: input.text('description') ?? '', location: input.text('location') ?? '', visibility: input.text('visibility') || undefined }
         : module === 'action.task' ? { kind: 'task', taskListId: '@default', title: input.text('title'), notes: input.text('notes') ?? '', due: input.text('due') ?? null }
         : module === 'action.notion' ? { kind: 'notion', pageId: input.text('pageId'), text: input.text('text') } : null;
       if (!raw) throw new Error('unknown');
@@ -264,7 +269,7 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
     if (state.status !== 'pending') continue;
     const blockers = step.dependsOn.map(dep => run.steps[dep]!);
     if (blockers.some(dep => ['failed', 'blocked', 'needs_input', 'skipped'].includes(dep.status))) { Object.assign(state, { status: 'blocked', detail: 'An earlier required step did not complete.' } satisfies Partial<StepState>); await commit(); continue; }
-    if (blockers.some(dep => dep.status !== 'succeeded')) break;
+    if (blockers.some(dep => dep.status !== 'succeeded' || dep.verified !== true)) break;
     // Sequential execution: an approval/unknown/needs-input pause stops later work.
     if (run.plan.steps.some(other => ['awaiting_approval', 'paused_unknown'].includes(run.steps[other.id]!.status))) break;
     if (remaining() <= 0) break;

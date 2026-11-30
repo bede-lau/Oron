@@ -61,7 +61,9 @@ export function normalizeAction(value:unknown):ActionPayload{
   return {kind:'email',to,subject,body};
  }
  if(x.kind==='calendar'){
-  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay','colorId','meet','literalLocation']);
+  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay','colorId','meet','literalLocation','visibility']);
+  if(x.visibility!==undefined&&x.visibility!=='private')throw new ActionError(400,'Choose private or default event visibility.');
+  const visibility=x.visibility==='private'?{visibility:'private' as const}:{};
   if(x.literalLocation!==undefined&&typeof x.literalLocation!=='boolean')throw new ActionError(400,'Choose whether the location is a venue name.');
   if(x.meet!==undefined&&typeof x.meet!=='boolean')throw new ActionError(400,'Choose whether to add a Google Meet link.');
   if(x.meet===true&&x.allDay===true)throw new ActionError(400,'A Google Meet link needs a timed event.');
@@ -77,13 +79,13 @@ export function normalizeAction(value:unknown):ActionPayload{
    if(typeof x.timeZone!=='string'||!x.timeZone.trim())throw new ActionError(400,'Choose a valid IANA time zone.');
    try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
    if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
-   return {kind:'calendar',calendarId,title,start,end,timeZone,description,location,...named,allDay:true,...color};
+   return {kind:'calendar',calendarId,title,start,end,timeZone,description,location,...named,allDay:true,...color,...visibility};
   }
   const explicit=/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
   if(!explicit.test(start)||!explicit.test(end)||!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end))||Date.parse(end)<=Date.parse(start)||Date.parse(end)-Date.parse(start)>31*86400000)throw new ActionError(400,'Use an end after the start, explicit UTC offsets, and a duration under 31 days.');
   try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
   if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
-  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location,...named,...color,...(x.meet===true?{meet:true as const}:{})};
+  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location,...named,...color,...visibility,...(x.meet===true?{meet:true as const}:{})};
  }
  if(x.kind==='calendar-update'){
   only(x,['kind','calendarId','eventId','title','timeZone','start','end','location','previous','literalLocation']);
