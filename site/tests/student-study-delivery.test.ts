@@ -115,6 +115,22 @@ test('bounded ticks drain due recipients; a removed grant cannot send and a late
  f.set(due+25*60*60_000);const late=await f.tick();assert.equal(late.missed,STUDENT_DELIVERY_LIMITS.perTick+2);assert.equal(late.sent,0);
 });
 
+test('a student who leaves stops due Telegram check-ins while another student receives one',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ assert.equal((await f.control(a,await f.save(a,'Keep this check-in'),'enableTelegram')).status,200);
+ assert.equal((await f.control(b,await f.save(b,'Suppress after leaving'),'enableTelegram')).status,200);
+ const url='/api/student-workspace/self-access';
+ const review=await f.request(b,url,'POST',{operation:'review'});
+ assert.equal(review.status,200);
+ const {token}=await review.json() as {token:string};
+ const leave=await f.request(b,url,'POST',{operation:'leave',token});
+ assert.equal(leave.status,200);
+ f.set(due);
+ assert.equal((await f.tick()).sent,1);
+ assert.equal((await f.tick()).sent,0);
+ assert.deepEqual(f.sends.map(message=>message.chatId),['101']);
+});
+
 
 test('signed private replies check, pause or stop only the current goal which produced the replied-to message',async t=>{
  const f=await setup(t);await f.link(a,101);await f.link(b,202);

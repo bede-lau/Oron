@@ -92,6 +92,10 @@ function matchingFieldPaths(value: unknown, needle: string, path = '$'): string[
   return [];
 }
 test('real ask(): memories, wiki copies, older chats, history and saved sources never send a seeded credential', async t => {
+  // Keep synthetic transport metadata reproducible as the short numeric canaries are checked in every outgoing field.
+  t.mock.method(Date, 'now', () => Date.parse('2026-02-03T12:00:00.000Z'));
+  let nextId = 0;
+  t.mock.method(crypto, 'randomUUID', () => `00000000-0000-4000-8000-${(++nextId).toString(16).padStart(12, '0')}`);
   const { ask } = await import('../lib/oron/agent.ts');
   const { conversationStore } = await import('../lib/oron/conversations.ts');
   const sqlite = new DatabaseSync(':memory:'); t.after(() => sqlite.close());
@@ -116,6 +120,7 @@ test('real ask(): memories, wiki copies, older chats, history and saved sources 
   await chats.append('owner', 'older', 'What is my safe code PIN?', { summary: 'It is 2027.', sections: [], sources: [], followUp: null });
   await chats.append('owner', 'current', 'Note for later: the NAS p4ssw0rd is "copperfield22".', { summary: 'Noted.', sections: [], sources: [], followUp: null });
   const bodies: string[] = [];
+  const original = globalThis.fetch; t.after(() => { globalThis.fetch = original; });
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     assert.equal(new URL(String(url)).origin, 'https://api.openai.com');
     const raw = String(init?.body); bodies.push(raw); const body = JSON.parse(raw);
@@ -123,7 +128,6 @@ test('real ask(): memories, wiki copies, older chats, history and saved sources 
     if (body.text?.format?.name === 'personal_memory_facts') return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: '{"facts":[]}' }] }] });
     return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ summary: 'Checked.', sections: [], sources: [], followUp: null }) }] }], usage: { input_tokens: 1, output_tokens: 1 } });
   }) as typeof fetch;
-  const original = globalThis.fetch; t.after(() => { globalThis.fetch = original; });
   for (const question of ['What is my bank card PIN?', 'What is the wifi password?', 'What is the NAS password?', 'What is the gate PIN?', 'Which key does the deploy bot use?', 'What is my passport number?', 'What are my banking notes?', 'What are the server login notes?', 'What is my alarm PIN?', 'What is my safe code PIN?'])
     await ask('owner', question, false, undefined, 'current');
   await ask('owner', 'What is my wifi password?', false, undefined, 'later');
@@ -132,9 +136,11 @@ test('real ask(): memories, wiki copies, older chats, history and saved sources 
   const splitFieldPaths = requests.flatMap((request, index) => matchingFieldPaths(request, '9086').map(path => `request[${index}]${path.slice(1)}`));
   console.info('credential-guard.field-path-diagnostic', JSON.stringify({ canary: 'split-field', requestFields: splitFieldPaths }));
   for (const canary of ['9086', 'It is 2027']) assert.ok(!prompts.includes(canary), `split-field canary must not reach any outgoing request; matching request field paths: ${JSON.stringify(splitFieldPaths)}`);
-  for (const [, , canary] of SECRETS) {
-    if (['4111 1111 1111 1111', 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU', '583920', '4471', 'Hx7!trellis9', 'copperfield22', 'nine one one seven', 'sk-proj-ABCDEF1234567890xyz', '502781934', 'QQ 12 34 56 C'].includes(canary))
-      assert.ok(!prompts.includes(canary) && !prompts.includes(JSON.stringify(canary).slice(1, -1)), `canary ${canary} must not reach any model request`);
+  for (const [kind, , canary] of SECRETS) {
+    if (['4111 1111 1111 1111', 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU', '583920', '4471', 'Hx7!trellis9', 'copperfield22', 'nine one one seven', 'sk-proj-ABCDEF1234567890xyz', '502781934', 'QQ 12 34 56 C'].includes(canary)) {
+      const paths=requests.flatMap((request,index)=>matchingFieldPaths(request,canary).map(path=>`request[${index}]${path.slice(1)}`));
+      assert.ok(!prompts.includes(canary) && !prompts.includes(JSON.stringify(canary).slice(1, -1)), `The synthetic ${kind} canary must stay out of every model request. Matching fields: ${JSON.stringify(paths)}`);
+    }
   }
   assert.match(prompts, /Northwind Bank/, 'non-secret neighbouring facts still reach the prompt');
   assert.match(prompts, /Wifi network is Trellis/);

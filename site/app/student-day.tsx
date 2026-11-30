@@ -76,7 +76,7 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
  }
  async function changedCommitment(id:string,notice:string){
   if(target?.id===id||stage==='saved'){setStage(undefined);setTarget(undefined);setVersion(undefined);setFields(undefined);setCaptureText('');setText('');}
-  setFeedback(notice);await read();
+  await read();setFeedback(notice);
   document.getElementById('student-day-heading')?.focus();
  }
  const commitments=brief?.commitments??[],activeCommitments=commitments.filter(c=>c.status==='Unfinished'),closed=commitments.filter(c=>c.status!=='Unfinished');
