@@ -11,7 +11,7 @@ import type {ActionRecord} from '../lib/oron/action-types.ts';
  * Gmail account and the live Calendar BEFORE asking "What time on Sun 1 Nov?", never duplicate an
  * accepted invite, and only ever write through the owner-approved action path.
  */
-const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('b'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'false'};
+const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('b'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'false',TELEGRAM_BOT_TOKEN:'12345:fixture-token-not-real-12345',TELEGRAM_WEBHOOK_SECRET:'fixture-webhook-secret'};
 (globalThis as unknown as Data).__oronEvidenceEnv=environment;
 registerHooks({
  resolve(specifier,context,next){
@@ -27,7 +27,9 @@ registerHooks({
  }
 });
 const {ask}=await import('../lib/oron/agent.ts');
-const {seal}=await import('../lib/oron/store.ts');
+const {seal,keySet,settings,saveSettings}=await import('../lib/oron/store.ts');
+const {webhookRequest}=await import('../lib/oron/telegram.ts');
+const {tickScheduled}=await import('../lib/oron/scheduling.ts');
 const {ownerActions}=await import('../lib/oron/actions.ts');
 const {DUPLICATE_IDENTITY_MESSAGE,reservationRecordId}=await import('../lib/oron/actions-store.ts');
 const {renderTelegramReply}=await import('../lib/oron/format.ts');
@@ -35,7 +37,7 @@ const {eventIdentity}=await import('../lib/oron/calendar-evidence.ts');
 const {parseBookingRequest}=await import('../lib/oron/calendar-booking.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
-type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
+type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void;setTime:(now:number)=>void}}};
 type Mail={id:string;subject:string;from:string;body:string;ics?:string;icsAttachment?:boolean;threadId?:string;receivedAt?:number};
 type CalendarEvent={id:string;summary:string;start:string;end:string;location?:string;iCalUID?:string;status?:string;hidden?:boolean};
 // Friday 30 Oct 2026 22:11 Europe/London (GMT): the moment of the live report.
@@ -59,7 +61,7 @@ function fixture(t:Context){
  environment.BUCKET={put:async()=>undefined,get:async()=>null,delete:async()=>undefined,list:async()=>({objects:[],truncated:false})};
  const original=globalThis.fetch;
  t.after(()=>{globalThis.fetch=original;});
- const f={mailbox:[] as Mail[],events:[] as CalendarEvent[],inserted:[] as Data[],requests:[] as {url:URL;method:string;body:Data|null}[],gmailStatus:200,calendarStatus:200,conflictIds:new Set<string>(),queries:[] as string[],calendarLists:0,onCalendarList:null as null|((count:number)=>Promise<void>),router:[] as Data[]};
+ const f={mailbox:[] as Mail[],events:[] as CalendarEvent[],inserted:[] as Data[],requests:[] as {url:URL;method:string;body:Data|null}[],gmailStatus:200,calendarStatus:200,conflictIds:new Set<string>(),queries:[] as string[],calendarLists:0,onCalendarList:null as null|((count:number)=>Promise<void>),router:[] as Data[], telegram:[] as {method:string,body:Data}[], loseWriteResponse:false, readbackStatus:'confirmed'};
  const eventJson=(event:CalendarEvent)=>({id:event.id,status:event.status??'confirmed',summary:event.summary,start:{dateTime:event.start,timeZone:'Europe/London'},end:{dateTime:event.end,timeZone:'Europe/London'},location:event.location??'',iCalUID:event.iCalUID??`${event.id}@google.com`,htmlLink:'https://calendar.google.com/calendar/event?eid='+event.id,eventType:event.iCalUID?'fromGmail':'default'});
  const insertedJson=(body:Data)=>({id:body.id,htmlLink:'https://calendar.google.com/event?eid='+body.id,status:'confirmed',summary:body.summary,start:body.start,end:body.end,location:body.location??'',description:body.description??'',iCalUID:`${body.id}@google.com`});
  globalThis.fetch=async(input,init)=>{
@@ -69,8 +71,14 @@ function fixture(t:Context){
   if(url.hostname==='api.openai.com'){
    const decision=f.router.shift();
    assert.ok(decision,'only explicitly stubbed router calls are permitted');
-   assert.ok(body?.tools?.some((tool:Data)=>tool.name==='prepare_calendar_booking'));
-   return Response.json({output:[{type:'function_call',name:'prepare_calendar_booking',arguments:JSON.stringify(decision)}]});
+   const name=body?.tools?.length===1&&body.tools[0].name==='track_invitation_booking'?'track_invitation_booking':'prepare_calendar_booking';
+   assert.ok(body?.tools?.some((tool:Data)=>tool.name===name));
+   return Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(decision)}]});
+  }
+  if(url.hostname==='api.telegram.org'){
+   const method=url.pathname.split('/').at(-1)!;
+   f.telegram.push({method,body:body!});
+   return Response.json({ok:true,result:method==='sendMessage'?{message_id:f.telegram.length}:true});
   }
   if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/profile')return Response.json({emailAddress:'owner@example.com'});
   if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/messages'){
@@ -97,11 +105,11 @@ function fixture(t:Context){
   }
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='POST'){
    if(f.conflictIds.has(String(body!.id))||f.inserted.some(item=>item.id===body!.id))return Response.json({error:{code:409,message:'The requested identifier already exists.'}},{status:409});
-   f.inserted.push(body!);return Response.json(insertedJson(body!));
+   f.inserted.push(body!);if(f.loseWriteResponse)throw new Error('fixture connection dropped after write');return Response.json(insertedJson(body!));
   }
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events\/[a-v0-9]+$/.test(url.pathname)&&method==='GET'){
    const id=url.pathname.split('/').pop();const own=f.inserted.find(item=>item.id===id);
-   if(own)return Response.json(insertedJson(own));
+   if(own)return Response.json({...insertedJson(own),status:f.readbackStatus});
    const event=f.events.find(item=>item.id===id);
    return event?Response.json({...eventJson(event),description:''}):new Response('{}',{status:404});
   }
@@ -548,4 +556,86 @@ test('live v169 regression: a 24-hour "from HH:mm to HH:mm" first message is par
  await f.approve(action.id);const done=await f.execute(action.id);
  assert.equal(done.status,'succeeded');assert.equal(done.receipt?.verified,true);
  assert.equal(f.inserted.length,1);assert.equal((f.inserted[0].start as Data).dateTime,'2026-11-03T22:15:00.000Z');assert.equal((f.inserted[0].end as Data).dateTime,'2026-11-03T22:20:00.000Z');assert.equal(f.inserted[0].summary,'Oron Calendar preflight verification 20261102');
+});
+
+test('tracked invitation through the private Telegram webhook closes on independent Calendar readback', async t => {
+ const f=fixture(t);
+ await f.connect();
+ await keySet('owner','owner');
+ await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',googleExpires:NOW+3*86_400_000});
+ f.mailbox.push({...ACCEPTANCE,icsAttachment:true},{id:'decoy',subject:'Unrelated receipt',body:'Your library account was updated',from:'Library <library@example.test>'});
+ f.router.push({eventName:'codex hack',reminderDate:'2026-10-31',reminderTime:'12:00'});
+ const pending:Promise<unknown>[]=[];
+ const deliver=async (update:Data) => {
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},body:JSON.stringify(update),
+  }),{waitUntil(promise){pending.push(promise);}});
+  await Promise.allSettled(pending.splice(0));
+  assert.equal(response.status,200,await response.text());
+ };
+ const message=(id:number,text:string,user=456)=>({update_id:id,message:{message_id:id,text,chat:{id:123,type:'private'},from:{id:user}}});
+ const first=message(201,'Remember I need to book the codex hack from my Gmail invite. Check my calendar first and add it for review. Remind me Saturday at noon if still pending.');
+ await deliver(first);
+ await deliver(first);
+ assert.equal(f.actionCount(),1);
+ assert.equal(f.inserted.length,0);
+ const item=()=>JSON.parse((f.sqlite.prepare("SELECT data FROM records WHERE kind='calendar-commitment'").get() as {data:string}).data);
+ assert.equal(item().source.id,ACCEPTANCE.id);
+ assert.equal(item().status,'draft');
+ const review=f.telegram.find(call=>call.method==='sendMessage'&&String(call.body.text).includes('On your primary calendar'));
+ assert.ok(review);
+ assert.match(String(review.body.text),/9 am/);
+ assert.doesNotMatch(String(review.body.text),/Verified account|mail\.google\.com/);
+ const markup=f.telegram.find(call=>call.method==='editMessageReplyMarkup')?.body;
+ assert.ok(markup);
+ const data=markup.reply_markup.inline_keyboard[0][0].callback_data;
+ const callback=(id:number,user:number)=>({update_id:id,callback_query:{id:String(id),from:{id:user},message:{message_id:markup.message_id,chat:{id:123,type:'private'}},data}});
+ await deliver(callback(202,999));
+ assert.equal(f.inserted.length,0);
+ const nudgeAt=Date.UTC(2026,9,31,12);
+ const tick=(now:number)=>tickScheduled('owner',now);
+ t.mock.timers.setTime(nudgeAt);
+ await tick(nudgeAt);
+ await tick(nudgeAt);
+ assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&String(call.body.text).includes('waiting for your approval')).length,1);
+ // Ask for a fresh exact approval card after the 10-minute challenge TTL.
+ const expiredCard=callback(203,456);
+ await deliver(expiredCard);
+ assert.equal(f.inserted.length,0);
+ await deliver(message(204,'/review '+item().actionId));
+ const approveLatest=async (id:number) => {
+  const latest=f.telegram.filter(call=>call.method==='editMessageReplyMarkup').at(-1)!.body;
+  await deliver({update_id:id,callback_query:{id:String(id),from:{id:456},message:{message_id:latest.message_id,chat:{id:123,type:'private'}},data:latest.reply_markup.inline_keyboard[0][0].callback_data}});
+ };
+ f.gmailStatus=403;
+ await approveLatest(205);
+ assert.equal(f.inserted.length,0,'the saved approval cannot override revoked Gmail evidence');
+ f.gmailStatus=200;
+ await deliver(message(206,'/review '+item().actionId));
+ f.loseWriteResponse=true;
+ await approveLatest(207);
+ await approveLatest(207);
+ assert.equal(f.inserted.length,1);
+ assert.equal((await ownerActions().get('owner',item().actionId)).status,'unknown');
+ f.readbackStatus='cancelled';
+ const next=nudgeAt+16*60_000;
+ t.mock.timers.setTime(next);
+ await tick(next);
+ assert.equal(item().status,'draft','cancelled provider events are not receipts');
+ f.readbackStatus='confirmed';
+ const verifiedAt=next+16*60_000;
+ t.mock.timers.setTime(verifiedAt);
+ await tick(verifiedAt);
+ await tick(verifiedAt);
+ await tick(verifiedAt+60_000);
+ assert.equal(item().status,'verified');
+ assert.equal(item().outcome.id,f.inserted[0].id);
+ assert.equal(f.inserted.length,1,'read-only recovery does not send again');
+ assert.equal(f.telegram.filter(call=>call.method==='sendMessage'&&String(call.body.text).startsWith('Booked')).length,1);
+ assert.ok(f.requests.some(call=>call.method==='GET'&&call.url.pathname.endsWith('/events/'+item().outcome.id)));
+ f.router.push({eventName:null,reminderDate:null,reminderTime:null});
+ await deliver(message(208,'Check my booking commitment'));
+ assert.match(String(f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body.text),/^Booked “DevDay Community Hackathon: London”$/);
+ const run=f.sqlite.prepare("SELECT data FROM records WHERE kind='agent-run' ORDER BY updated_at ASC LIMIT 1").get() as {data:string};
+ assert.equal(typeof JSON.parse(run.data).userMessageId,'string');
 });

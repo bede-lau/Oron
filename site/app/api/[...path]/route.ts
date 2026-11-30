@@ -1072,7 +1072,7 @@ async function handle(request:Request){
    if(method==='POST'&&path[2]==='sync')return json(await syncSource(owner,path[1]));
    if(method==='DELETE'&&path[1])return json(await forgetSource(owner,path[1]));
   }
-  if(path[0]==='integrations'&&path[1]==='check'&&method==='POST')return json(await checkIntegrations(owner));
+  if(path[0]==='integrations'&&path[1]==='check'&&method==='POST')return json(await checkIntegrations(owner,{verifyGoogleRefresh:new URL(request.url).searchParams.get('verifyGoogleRefresh')==='1'}));
   if(path[0]==='integrations'&&path[1]==='disconnect'&&method==='POST'){
    const b=await jsonBody(request),s=await settings(owner);
    const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires','googleScopes','googleConnectionId'],github:['githubToken','githubConnectionId'],notion:['notionToken','notionConnectionId'],telegram:['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl']};

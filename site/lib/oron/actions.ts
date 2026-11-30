@@ -88,4 +88,11 @@ async function recheckDuplicate(owner:string,payload:ActionPayload,identity:Even
  if(payload.kind!=='calendar')return {status:'clear' as const};
  return recheckCalendarDuplicate(owner,payload,identity);
 }
-export function ownerActions(){return actionsStore(db(),{connection,recheckAvailability,recheckDuplicate,execute:async(owner,payload,id,c)=>{let tokens;try{tokens=await credentials(owner,payload,c);}catch{throw new ActionProviderError(409,'failed','Connection verification failed before any external write.');}return executeProviderAction(payload,tokens,id);},reconcile:async(owner,payload,id,c,options)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id,options)});}
+async function executionGuard(owner:string,action:import('./action-types').ActionRecord) {
+ if(!action.inviteCommitment) return;
+ const { inviteCommitmentExecutionGuard } = await import('./calendar-commitment');
+ const guard=await inviteCommitmentExecutionGuard(owner,action);
+ if(!guard)throw new ActionError(409,'The invite or commitment changed. Check it again before booking.');
+ return guard;
+}
+export function ownerActions(){return actionsStore(db(),{connection,recheckAvailability,recheckDuplicate,executionGuard,execute:async(owner,payload,id,c)=>{let tokens;try{tokens=await credentials(owner,payload,c);}catch{throw new ActionProviderError(409,'failed','Connection verification failed before any external write.');}return executeProviderAction(payload,tokens,id);},reconcile:async(owner,payload,id,c,options)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id,options)});}

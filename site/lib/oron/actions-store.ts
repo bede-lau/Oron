@@ -27,7 +27,7 @@ function evidenceGuard(owner:string,snapshots?:EvidenceSnapshot[]){
 }
 export class ActionError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 export type ActionConnection={fingerprint:string;accountId?:string;guards:{path:string;value:string}[];target?:{id:string;title:string;url:string;type:'page'|'account'}};
-export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;recheckAvailability?:(owner:string,payload:ActionPayload,check:AvailabilityCheck)=>Promise<AvailabilityRecheck>;now?:()=>number;recheckDuplicate?:(owner:string,payload:ActionPayload,identity:EventIdentity)=>Promise<DuplicateRecheck>};
+export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;recheckAvailability?:(owner:string,payload:ActionPayload,check:AvailabilityCheck)=>Promise<AvailabilityRecheck>;now?:()=>number;executionGuard?:(owner:string,action:ActionRecord)=>Promise<{sql:string;bindings:(string|number)[]}|undefined>;recheckDuplicate?:(owner:string,payload:ActionPayload,identity:EventIdentity)=>Promise<DuplicateRecheck>};
 export type AvailabilityRecheck={status:'free'}|{status:'busy';detail:string}|{status:'unavailable';detail:string};
 export type DuplicateRecheck={status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'ambiguous';detail:string;candidates:{id:string;url:string;title:string}[]}|{status:'unavailable';detail:string};
 export const DUPLICATE_IDENTITY_MESSAGE='An open draft or booked copy of this event already exists. Review that one instead of creating another.';
@@ -197,7 +197,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const cancelled=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? AND json_extract(data,'$.status') IN ('draft','approved')`).bind(JSON.stringify({...data,status:'cancelled',error:SUPERSEDED_MESSAGE,revision:a.revision+1}),now(),owner,a.id,sibling.data).run();
   return !!cancelled.meta.changes;
  }
- async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[];availabilityCheck?:AvailabilityCheck;
+ async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'|'inviteCommitment'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[];availabilityCheck?:AvailabilityCheck;
   /** Owner-scoped canonical event identity: at most one active draft/booking per identity (checked in the same insert). */
   eventIdentity?:EventIdentity;evidenceRefs?:EvidenceRef[];
   /** A caller-owned atomic guard (e.g. a live workflow-run fence), checked in the same insert. */
@@ -379,6 +379,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    if(recheck.status==='unavailable')throw new ActionError(409,recheck.detail);
    if(recheck.status==='busy'){await update(owner,old,{...JSON.parse(old.data),status:'failed',error:recheck.detail,revision:a.revision+1},connection,true);return get(owner,id);}
   }
+  const executionGuard=await deps.executionGuard?.(owner,a);
   // Evidence-backed events: a live duplicate recheck, then the owner-scoped atomic reservation.
   // The reservation row (one per owner + canonical identity) is the cross-action race guard;
   // it binds the exact approved payload hash, target calendar and connection identity.
@@ -402,7 +403,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
     ((json_extract(peer.data,'$.status') IN ('unknown','executing') OR (json_extract(peer.data,'$.status')='succeeded' AND peer.updated_at>?)) AND
       (json_extract(peer.data,'$.contactNameKey')=? OR json_extract(peer.data,'$.contactEmailKey')=?))))`,
     bindings:[owner,id,connection.accountId??'',now()-120_000,now()-600_000,contactKeys.contactNameKey,contactKeys.contactEmailKey]}:undefined;
-  const claimed=await update(owner,old,{...JSON.parse(old.data),...contactKeys,status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true,true,undefined,contactGuard).catch(async error=>{
+  const claimed=await update(owner,old,{...JSON.parse(old.data),...contactKeys,status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true,true,undefined,{sql:(contactGuard?.sql??'')+(executionGuard?.sql??''),bindings:[...(contactGuard?.bindings??[]),...(executionGuard?.bindings??[])]}).catch(async error=>{
    if(contactGuard && !await database.prepare('SELECT 1 AS available WHERE 1=1'+contactGuard.sql).bind(...contactGuard.bindings).first()){
     throw new ActionError(409,'Another contact creation is in progress, or a matching name or email was already submitted. Check its status before trying again.');
    }
