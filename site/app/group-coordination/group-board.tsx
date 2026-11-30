@@ -14,6 +14,7 @@ const calendarReviewPage = "/#student-google-calendar";
 const existingCalendarReview = "You already have an event review in progress. Continue it in your private Google Calendar workspace before starting another.";
 const inputClass = "min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm";
 type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availability" }
+  | { operation:"withdraw-availability-window";start:number;end:number }
   | { operation: "set-meeting-format"; format: MeetingFormat | null }
   | { operation:"set-plan-notices"; enabled:boolean }
   | { operation:"clear-plan-notices" }
@@ -106,7 +107,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
 
   const run = useCallback(async (input?: Operation & { revision: string }) => {
     if (pending.current) return false;
-    requestVersion.current++;
+    const currentRequest=++requestVersion.current;
     pending.current = true;
     setBusy(true);
     setError("");
@@ -130,6 +131,14 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
       if (reason instanceof GroupRequestError && [401, 403, 404].includes(reason.status)) {
         setView(null);
         setError("This group or invitation is no longer available to this account.");
+      } else if (reason instanceof GroupRequestError && reason.status===409 && input?.operation==="withdraw-availability-window") {
+        try {
+          const latest=await requestGroup<GroupView>(path);
+          if(requestVersion.current===currentRequest && "title" in latest)setView(latest);
+          setError("The group changed. Current windows are refreshed. Review them before withdrawing a window.");
+        } catch {
+          setError("The group changed. Refresh the group before choosing a window to withdraw.");
+        }
       } else setError(reason instanceof Error ? reason.message : "I couldn’t refresh the group.");
       return false;
     } finally {
@@ -316,7 +325,15 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
         <ul className="space-y-2 text-sm">
           {view.members.filter(member => member.state === "joined").map(member => <li key={member.actor}>
             <span className="break-all font-medium">{member.actor === actor ? "You" : member.actor}</span>
-            {member.availability?.length ? <ul>{member.availability.map(window => <li key={window.start}>{timeRange(window)}</li>)}</ul> : <span> · No times shared</span>}
+            {member.availability?.length ? <ul>{member.availability.map(window => {
+              const planUsesWindow=member.actor===actor&&!!view.plan&&view.plan.start>=window.start&&view.plan.end<=window.end;
+              return <li key={window.start}>
+                <span>{timeRange(window)}</span>
+                {planUsesWindow&&<p className="text-sm">The current plan uses this window. Withdrawing it will also remove the plan and its votes.</p>}
+                {member.actor===actor&&<Button type="button" variant="ghost" disabled={busy} aria-label={`Withdraw availability window ${timeRange(window)}`}
+                  onClick={()=>void change({operation:"withdraw-availability-window",start:window.start,end:window.end})}>Withdraw this window</Button>}
+              </li>;
+            })}</ul> : <span> · No times shared</span>}
           </li>)}
         </ul>
         {view.members.some(member => member.actor === actor && member.availability?.length) &&
