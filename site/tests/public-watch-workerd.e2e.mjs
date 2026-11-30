@@ -268,12 +268,19 @@ test('compiled student topic discovery uses real OpenAI and verifies a GOV.UK ba
  const key=process.env.OPENAI_API_KEY;
  assert.ok(key,'An existing OpenAI credential is required for this opt-in probe');
  const govt='https://www.gov.uk/student-finance',robots='https://www.gov.uk/robots.txt';
+ const overviewUrls=[govt,govt+'/overview'];
  const query='Find the official GOV.UK undergraduate Student Finance overview for England titled Student finance for undergraduates. Return the overview link, not the separate application instructions page.';
  const calls=[];
- const f=await openWorker(t,address=>{
+ const f=await openWorker(t,async address=>{
   calls.push(new URL(address).pathname);
-  return fetch(address,{redirect:'manual',signal:AbortSignal.timeout(12_000)});
- },[govt,robots],body=>{
+  const response=await fetch(address,{redirect:'manual',signal:AbortSignal.timeout(12_000)});
+  if(overviewUrls.includes(address)){
+   assert.equal(response.status,200);
+   const html=await response.clone().text();
+   assert.equal(html.match(/<link rel="canonical" href="([^"]+)"/i)?.[1],govt);
+  }
+  return response;
+ },[...overviewUrls,robots],body=>{
   assert.equal(body.store,false);
   assert.match(JSON.stringify(body.input),/Student finance for undergraduates/);
   return fetch('https://api.openai.com/v1/responses',{
@@ -282,14 +289,14 @@ test('compiled student topic discovery uses real OpenAI and verifies a GOV.UK ba
   });
  });
  const found=await f.api(a,discoveryPath,{query,consent:'search-public'});
- const source=found.results.find(item=>item.url===govt&&item.watchable);
- assert.ok(source,'The search must cite the exact canonical GOV.UK undergraduate overview');
+ const source=found.results.find(item=>overviewUrls.includes(item.url)&&item.watchable);
+ assert.ok(source,'The search must cite the GOV.UK undergraduate overview');
  assert.deepEqual(calls,[]);
  const review=await f.api(a,watchPath,{operation:'review',url:source.url,hours:6,telegram:false});
  const watch=await f.api(a,watchPath,{operation:'confirm',token:review.token});
  const check=await f.api(a,watchPath,{operation:'checkNow',id:watch.id,version:watch.version,requestId:crypto.randomUUID()});
  assert.equal(check.watch.outcome,'Baseline saved');
- assert.deepEqual(calls,['/robots.txt','/student-finance']);
+ assert.deepEqual(calls,['/robots.txt',new URL(source.url).pathname]);
  assert.deepEqual(await f.api(b,watchPath),{watches:[]});
  assert.deepEqual(f.sends,[]);
 });
