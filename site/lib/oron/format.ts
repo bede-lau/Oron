@@ -12,7 +12,18 @@ export type AssistantReply = {
   calendarLocationCandidate?: { name: string; address: string; url: string };
   /** Verified venue links and photo, attached by code from retrieved evidence, never written by a model. */
   venueCards?: VenueCard[];
+  /** What kind of reply this is, set only by Oron's own code where it produced the reply from a verified read. */
+  display?: ReplyDisplay;
 };
+
+/**
+ * A trusted display marker. It travels with the saved reply (and its replay receipt) and is never accepted from a
+ * model. `calendar_agenda` gives, for each section (day) and item (event), which lines follow the title: a time
+ * line, and a location line that is plain text or a street address.
+ */
+export type ReplyDisplay =
+  | { kind: 'calendar_agenda'; v: 1; events: Array<Array<{ time?: true; place?: 'text' | 'address' }>> }
+  | { kind: 'public_research'; v: 1 };
 
 export type VenueCard = { name: string; website?: string; map?: string; booking?: string; photo?: string; photoBackup?: string;
   /** The venue's own menu page from the search results. Shown only in a rich Telegram reply. */
@@ -156,7 +167,7 @@ function safeHttpUrl(input: string): string {
 export function normalizeAssistantReply(input: unknown): AssistantReply {
   const value = parseInput(input);
   if (!isRecord(value)) throw new TypeError('Assistant reply must be an object');
-  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate', 'venueCards', 'callHandoff', 'computerJobId'], 'reply');
+  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate', 'venueCards', 'callHandoff', 'computerJobId', 'display'], 'reply');
   const summary = boundedText(requireString(value.summary, 'summary'), MAX_SUMMARY, 'summary', true);
   if (!summary) throw new TypeError('summary must not be empty');
   if (!Array.isArray(value.sections)) throw new TypeError('sections must be an array');
@@ -217,9 +228,10 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
     callHandoff={number:call.number as string,expires:call.expires};
   }
   const venueCards = normalizeVenueCards(value.venueCards);
+  const display = normalizeDisplay(value.display, sections);
   const computerJobId = value.computerJobId;
   if (computerJobId !== undefined && (typeof computerJobId !== 'string' || !/^cj_[A-Za-z0-9]{1,80}$/.test(computerJobId))) throw new TypeError('Invalid computer job reference');
-  const reply = { summary, sections, sources, followUp, ...(callHandoff?{callHandoff}:{}), ...(computerJobId ? { computerJobId } : {}), ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}), ...(venueCards.length ? { venueCards } : {}) };
+  const reply = { summary, sections, sources, followUp, ...(callHandoff?{callHandoff}:{}), ...(computerJobId ? { computerJobId } : {}), ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}), ...(venueCards.length ? { venueCards } : {}), ...(display ? { display } : {}) };
   if (estimateRenderedUnits(reply) > MAX_RENDERED_REPLY_UNITS) {
     throw new TypeError(`Assistant reply exceeds the ${MAX_RENDERED_REPLY_UNITS}-unit display limit`);
   }
@@ -233,9 +245,33 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
 export function normalizeModelReply(input: unknown): AssistantReply {
   const reply = normalizeAssistantReply(input);
   delete reply.venueCards;
+  delete reply.display;
   delete reply.callHandoff;
   delete reply.computerJobId;
   return reply;
+}
+
+/** The marker must describe the reply it travels with: one entry per event row, with as many lines as it names. */
+function normalizeDisplay(value: unknown, sections: AssistantReply['sections']): ReplyDisplay | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value) || value.v !== 1) throw new TypeError('display must be a known display marker');
+  if (value.kind === 'public_research') { assertKeys(value, ['kind', 'v'], 'display'); return { kind: 'public_research', v: 1 }; }
+  if (value.kind !== 'calendar_agenda') throw new TypeError('display must be a known display marker');
+  assertKeys(value, ['kind', 'v', 'events'], 'display');
+  if (!Array.isArray(value.events) || value.events.length !== sections.length || !sections.length) throw new TypeError('display.events must have one entry per section');
+  const events = value.events.map((day, index) => {
+    if (!Array.isArray(day) || day.length !== sections[index].items.length) throw new TypeError('display.events must have one entry per item');
+    return day.map((entry, row) => {
+      if (!isRecord(entry)) throw new TypeError('display event must be an object');
+      assertKeys(entry, ['time', 'place'], 'display event');
+      if (entry.time !== undefined && entry.time !== true) throw new TypeError('display event time must be true');
+      if (entry.place !== undefined && entry.place !== 'text' && entry.place !== 'address') throw new TypeError('display event place must be text or address');
+      const lines = sections[index].items[row].split('\n').filter(line => line.trim()).length;
+      if (lines !== 1 + (entry.time ? 1 : 0) + (entry.place ? 1 : 0)) throw new TypeError('display event does not match its row');
+      return { ...(entry.time ? { time: true as const } : {}), ...(entry.place ? { place: entry.place as 'text' | 'address' } : {}) };
+    });
+  });
+  return { kind: 'calendar_agenda', v: 1, events };
 }
 
 function cardUrl(value: unknown, label: string): string | undefined {

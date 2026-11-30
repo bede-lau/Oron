@@ -362,6 +362,35 @@ Follow-up after the first live test (fixtures in the live shapes; live retest pe
 
 Status: implemented and verified with fixtures through the normal webhook (`site/tests/telegram-rich-replies.test.ts`). The four public image URLs were fetched anonymously (JPEG, 200). Not verified: Telegram accepting this payload live, including a URL photo inside a slideshow. No live message has been sent.
 
+## Telegram rich agenda and research replies (batch 2)
+
+Implemented and verified with webhook and renderer tests against a stubbed Bot API. Not verified against live Telegram.
+
+**Selection.** The final Telegram send calls `renderRichReply`. A reply gets a layout only from its `display` marker, which Oron's code attaches where the reply was produced; the owner's wording and model output never select a layout. A reply without a marker, or one a layout cannot fit, takes the existing text path unchanged.
+
+| Reply | Marker attached when | Layout |
+|---|---|---|
+| Calendar agenda | `answerCalendarAgenda` formatted a complete, day-grouped list from a verified read (not a one-line time answer, an empty result, a limited reply, or an authentication or error reply) | Summary, then per day a heading and a list. Each event is its title, its time in bold, and its location, on separate rows, with the formatter's exact wording for all-day, multi-day and time-zone cases |
+| Public research | The answer came from this turn's broad public search, cites only pages that search returned, and is not a venue, action, attachment, source-scoped or scheduled turn | Takeaway first, then each section as a bold title and a native list |
+
+**Agenda privacy.** Only the title, time and location the text path already shows are rendered. Location text is never made a link. A "Directions" link is added only when the owner asks for links and the formatter classified the location as a street address (a street word with a number, or a postcode, and no web address or meeting word). Descriptions, attendees and conference links are never read into the reply.
+
+**Research rules.** One section becomes a two-column compact table only when it has 2 to 6 rows, every row is `label: value`, labels are unique and short, and every value is the same typed kind (money, percentage, number with a unit, year, yes or no). A section over 600 characters, or any section after the third, goes in a collapsed details block with its full text. At least two points are required, otherwise the reply stays text. Links in the text stay plain text.
+
+**Sources.** Omitted by default. When the owner asks for sources or links (and has not declined links), the reply's own validated source list is appended, in order. Nothing is added to it.
+
+**Bounds and delivery.** The same limits as batch 1 (32,768 bytes of text, 500 blocks counting list items, table rows and details). A reply over a limit returns `null` and the complete text path runs. Delivery is the batch 1 path: one `sendRichMessage`, no second send after an accepted, timed out or unreadable result, text fallback only after Telegram's explicit refusal. `TELEGRAM_RICH_REPLIES=off` turns every layout off.
+
+**Telemetry.** `oron.telegram.rich` logs `{layout, outcome}` with fixed words only (`venue`, `agenda`, `research`, `none`; `sent`, `refused`, `legacy`).
+
+| Verified by test | Where |
+|---|---|
+| Exact agenda payload, all-day, multi-day, escaped Unicode, no link without asking, no meeting link, description or attendee | `calendar-agenda-activation.test.ts` RICH-AGENDA-001, 002 |
+| Finite window grouped by day, marker saved with the reply, duplicate update sends once | RICH-AGENDA-003 |
+| Empty day and opt-out stay text; single event; long day complete | RICH-AGENDA-004, 005 |
+| Marker validation, model replies stripped, row shapes, time zone day split, address rule, bounds | `telegram-rich-layouts.test.ts` |
+| Research payload, sources off, on and declined, forged or unverified marker, short answer, opt-out, uncertain and refused delivery | `telegram-rich-replies.test.ts` |
+
 ## Core model routing behavior
 
 | Case | Execution boundary | Regression evidence |

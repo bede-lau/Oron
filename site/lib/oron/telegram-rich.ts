@@ -18,7 +18,12 @@ export type RichBlock=
  |{type:'list';items:RichListItem[]}
  |RichPhotoBlock
  |{type:'slideshow';blocks:RichPhotoBlock[];caption?:RichCaption}
- |{type:'buttons';buttons:{text:string;url:string}[]};
+ |{type:'buttons';buttons:{text:string;url:string}[]}
+ |{type:'table';cells:RichTableCell[][];is_bordered?:true;is_striped?:true;is_compact?:true;caption?:RichText}
+ |{type:'details';summary:RichText;blocks:RichBlock[];is_open?:true}
+ |{type:'divider'};
+/** `RichBlockTableCell` as documented. */
+export type RichTableCell={text?:RichText;is_header?:true;colspan?:number;rowspan?:number;align:'left'|'center'|'right';valign:'top'|'middle'|'bottom'};
 /** Entity detection is always off: every link in the message is one this renderer wrote. */
 export type TelegramRichMessage={blocks:RichBlock[];skip_entity_detection:true};
 /** Telegram's documented limits, with the text budget counted in UTF-8 bytes so it can never be undercounted. */
@@ -40,7 +45,9 @@ export function richMessageSize(blocks:RichBlock[]):{textBytes:number;blocks:num
   else if(block.type==='list')for(const item of block.items){size.blocks++;item.blocks.forEach(visit);}
   else if(block.type==='photo'){size.media++;text(block.caption?.text);}
   else if(block.type==='slideshow'){block.blocks.forEach(visit);text(block.caption?.text);}
-  else for(const button of block.buttons)text(button.text);
+  else if(block.type==='table'){for(const row of block.cells){size.blocks++;for(const cell of row)text(cell.text);}text(block.caption);}
+  else if(block.type==='details'){text(block.summary);block.blocks.forEach(visit);}
+  else if(block.type==='buttons')for(const button of block.buttons)text(button.text);
  };
  blocks.forEach(visit);
  return size;

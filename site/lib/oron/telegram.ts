@@ -1,7 +1,8 @@
 import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
 import {ask} from './agent';
 import {renderTelegramVisual,splitTelegram,TELEGRAM_CAPTION_UNITS} from './format';
-import {renderTelegramRich,type TelegramRichMessage} from './telegram-rich';
+import type {TelegramRichMessage} from './telegram-rich';
+import {renderRichReply} from './telegram-rich-layouts';
 import {visualPreference} from './venue-cards';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
@@ -198,12 +199,15 @@ export async function sendReply(owner:string,reply:unknown,options:{includeSourc
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
  if(options.rich===true&&richRepliesEnabled()){
   // One rich call per turn. Rendering is pure; if it cannot render this reply, nothing was sent and the existing path runs.
-  let rich:TelegramRichMessage|null=null;try{rich=renderTelegramRich(reply,options);}catch{rich=null;}
+  let rich:TelegramRichMessage|null=null,layout='none';try{const rendered=renderRichReply(reply,options);if(rendered){rich=rendered.message;layout=rendered.layout;}}catch{rich=null;}
+  // Which layout a reply took: fixed words only, never text, a name or an address.
+  const report=(outcome:'sent'|'refused'|'legacy')=>{try{console.info('oron.telegram.rich',JSON.stringify({layout,outcome}));}catch{/* Telemetry never changes delivery behaviour. */}};
+  if(!rich)report('legacy');
   if(rich){
-   try{await call(token,'sendRichMessage',{chat_id:s.telegramChatId,rich_message:rich});return;}
+   try{await call(token,'sendRichMessage',{chat_id:s.telegramChatId,rich_message:rich});report('sent');return;}
    // Accepted, timed out, unreadable or ambiguous: never sent again. A rate limit, a blocked bot or a bad token is
    // not about the format, so it is reported as it is. Only Telegram's explicit refusal of this message falls back.
-   catch(error){if(!(error instanceof TelegramDeliveryError)||error.uncertain||!RICH_REFUSED_AS_UNSUPPORTED.includes(error.refusal??0))throw error;}
+   catch(error){if(!(error instanceof TelegramDeliveryError)||error.uncertain||!RICH_REFUSED_AS_UNSUPPORTED.includes(error.refusal??0))throw error;report('refused');}
   }
  }
  const visual=renderTelegramVisual(reply,options);

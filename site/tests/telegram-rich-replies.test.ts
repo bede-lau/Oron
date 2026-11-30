@@ -146,6 +146,8 @@ function assertBlock(block:Data,depth=0):void{
   case 'photo':{keys(block,['type','photo'],['caption']);const photo=block.photo as Data;keys(photo,['type','media']);assert.equal(photo.type,'photo');https(photo.media);assert.equal(new URL(photo.media as string).search,'','no query on a photo');if(block.caption){keys(block.caption as Data,['text'],['credit']);assertRichText((block.caption as Data).text);}break;}
   case 'slideshow':keys(block,['type','blocks'],['caption']);assert.ok((block.blocks as Data[]).length>=2);for(const child of block.blocks as Data[]){assert.equal(child.type,'photo');assertBlock(child,depth+1);}if(block.caption){keys(block.caption as Data,['text'],['credit']);assertRichText((block.caption as Data).text);}break;
   case 'buttons':keys(block,['type','buttons'],['align']);assert.ok((block.buttons as Data[]).length>=1&&(block.buttons as Data[]).length<=8);for(const button of block.buttons as Data[]){keys(button,['text','url']);assert.equal(typeof button.text,'string');https(button.url);}break;
+  case 'table':keys(block,['type','cells'],['is_bordered','is_striped','is_compact','caption']);assert.ok((block.cells as Data[][]).length>=2);for(const row of block.cells as Data[][]){assert.equal(row.length,(block.cells as Data[][])[0].length,'a rectangular table');for(const cell of row){keys(cell,['align','valign'],['text','is_header','colspan','rowspan']);assert.ok(['left','center','right'].includes(cell.align as string)&&['top','middle','bottom'].includes(cell.valign as string));if(cell.text!==undefined)assertRichText(cell.text);if('is_header' in cell)assert.equal(cell.is_header,true);}}break;
+  case 'details':keys(block,['type','summary','blocks'],['is_open']);assertRichText(block.summary);assert.ok((block.blocks as Data[]).length>0);for(const child of block.blocks as Data[])assertBlock(child,depth+1);break;
   default:assert.fail(`unexpected block type ${String(block.type)}`);
  }
 }
@@ -973,4 +975,64 @@ test('v289 Franco shape: a Markdown image whose alt text holds the only full bra
  await handleUpdate(update(191,'Franco Manca Canary Wharf or Pizza Pilgrims Canary Wharf for pizza? Show a real photo of the Franco Manca Canary Wharf branch'));
  const other=JSON.stringify(two.sends()[0].body);
  assert.ok(other.includes('Pizza Pilgrims Canary Wharf')&&other.includes('Neapolitan pizza'),'the other venue keeps its row');
+});
+
+// Batch 2: public research laid out natively, only for an answer built from this turn's public search.
+const SPEC_A='https://www.apple.com/iphone-16/specs/',SPEC_B='https://store.google.com/product/pixel_9_specs';
+const RESEARCH_ASK='Research and compare iPhone 16 vs Pixel 9 price and updates';
+const RESEARCH={summary:'The Pixel 9 is the better buy for most people: cheaper, with a longer update promise',sections:[{title:'Price',items:['iPhone 16: £799','Pixel 9: £699']},{title:'Why',items:['Pixel 9 gets seven years of updates','iPhone 16 has the faster chip “A18” 🚀']},{title:'Background',items:['Both launched in autumn 2024. '+'Supporting detail that runs long. '.repeat(22)+'End of the background']}],sources:[{title:'iPhone 16 specs',url:SPEC_A},{title:'Pixel 9 specs',url:SPEC_B}],followUp:null};
+test('research: takeaway first, a narrow table for typed comparable rows, a native list, long prose collapsed, no sources unless asked',async t=>{
+ const f=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B]});
+ await handleUpdate(update(300,RESEARCH_ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);assert.equal(f.searches(),1,'one search, no extra provider call');const calls=f.modelCalls();
+ const blocks=assertRichRequest(f.sends()[0].body) as Data[],cell=(text:unknown,header=false)=>({text:header?{type:'bold',text}:text,...(header?{is_header:true}:{}),align:'left',valign:'top'});
+ assert.deepEqual(blocks[0],{type:'paragraph',text:RESEARCH.summary});
+ assert.deepEqual(blocks[1],{type:'table',is_compact:true,cells:[[cell('Option',true),cell('Price',true)],[cell('iPhone 16'),cell('£799')],[cell('Pixel 9'),cell('£699')]]});
+ assert.deepEqual(blocks[2],{type:'paragraph',text:{type:'bold',text:'Why'}});
+ assert.deepEqual(blocks[3],{type:'list',items:RESEARCH.sections[1].items.map(text=>({blocks:[{type:'paragraph',text}]}))});
+ assert.deepEqual(blocks[4],{type:'details',summary:{type:'bold',text:'Background'},blocks:[{type:'list',items:[{blocks:[{type:'paragraph',text:RESEARCH.sections[2].items[0]}]}]}]});
+ assert.equal(blocks.length,5);assert.ok(!JSON.stringify(blocks).includes('"url"')&&!JSON.stringify(blocks).includes('apple.com'),'sources omitted by default');
+ // Source links asked: exactly the reply's validated sources, in order.
+ const asked=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B]});
+ await handleUpdate(update(301,RESEARCH_ASK+'. Include source links'));
+ assert.equal(asked.modelCalls(),calls,'the layout costs no model call');
+ const withSources=assertRichRequest(asked.sends()[0].body) as Data[];
+ assert.deepEqual(withSources.slice(5),[{type:'paragraph',text:{type:'bold',text:'Sources'}},{type:'list',items:[{blocks:[{type:'paragraph',text:{type:'url',text:'iPhone 16 specs',url:SPEC_A}}]},{blocks:[{type:'paragraph',text:{type:'url',text:'Pixel 9 specs',url:SPEC_B}}]}]}]);
+ // Links declined: no source list even though sources were named.
+ const declined=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B]});
+ await handleUpdate(update(302,RESEARCH_ASK+' with sources but no links'));
+ assert.ok(!JSON.stringify(declined.sends()[0].body).includes('"url"'));
+});
+
+test('research: no marker without provenance or structure, so the reply stays on the text path',async t=>{
+ // A source the search did not return: not marked.
+ const foreign=fixture(t,{synthesis:{...RESEARCH,sources:[{title:'Elsewhere',url:'https://example.org/unreturned'}]},sources:[SPEC_A,SPEC_B]});
+ await handleUpdate(update(303,RESEARCH_ASK));
+ assert.ok(foreign.sends().every(item=>item.method==='sendMessage'),'unverified source');
+ // A model that writes the marker itself is not believed.
+ const forged=fixture(t,{synthesis:{summary:'Short answer',sections:[{title:'Points',items:['One','Two']}],sources:[],followUp:null,display:{kind:'public_research',v:1}},sources:[SPEC_A]});
+ await handleUpdate(update(304,RESEARCH_ASK));
+ assert.ok(forged.sends().every(item=>item.method==='sendMessage'),'model-supplied marker');
+ // A one-line answer has nothing to lay out.
+ const short=fixture(t,{synthesis:{summary:'The Pixel 9 costs £699',sections:[],sources:[{title:'Pixel 9 specs',url:SPEC_B}],followUp:null},sources:[SPEC_B]});
+ await handleUpdate(update(305,'How much is the Pixel 9?'));
+ assert.deepEqual(short.sends().map(item=>item.method),['sendMessage']);assert.equal(short.sends()[0].body.text,'The Pixel 9 costs £699');
+ // Rich replies switched off: the same research answer goes out as complete text.
+ const off=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B],env:{TELEGRAM_RICH_REPLIES:'off'}});
+ await handleUpdate(update(306,RESEARCH_ASK));
+ assert.ok(off.sends().length>=1&&off.sends().every(item=>item.method==='sendMessage'));
+ const text=off.sends().map(item=>String(item.body.text)).join('\n');
+ for(const part of ['iPhone 16: £799','Pixel 9 gets seven years of updates','Supporting detail that runs long'])assert.ok(text.includes(part),part);
+});
+
+test('research: an uncertain rich delivery is not retried, a definite refusal falls back to the complete text once',async t=>{
+ const timeout=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B],rich:()=>new Response('upstream timeout',{status:504})});
+ await handleUpdate(update(307,RESEARCH_ASK)).catch(()=>undefined);
+ assert.deepEqual(timeout.sends().map(item=>item.method),['sendRichMessage']);assert.equal(timeout.status(307),'uncertain');
+ await handleUpdate(update(307,RESEARCH_ASK)).catch(()=>undefined);
+ assert.equal(timeout.sends().length,1,'a redelivered update sends nothing');assert.equal(timeout.searches(),1);
+ const refused=fixture(t,{synthesis:RESEARCH,sources:[SPEC_A,SPEC_B],rich:()=>Response.json({ok:false,error_code:400,description:'Bad Request: RICH_MESSAGE_INVALID'},{status:400})});
+ await handleUpdate(update(308,RESEARCH_ASK));
+ assert.equal(refused.sends()[0].method,'sendRichMessage');assert.ok(refused.sends().slice(1).length>=1&&refused.sends().slice(1).every(item=>item.method==='sendMessage'));
+ assert.ok(refused.sends().slice(1).map(item=>String(item.body.text)).join('\n').includes('Pixel 9: £699'));
 });
