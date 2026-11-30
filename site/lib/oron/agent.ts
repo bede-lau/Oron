@@ -3,12 +3,12 @@ import {contactCreateRequest,hasContactReadScope} from './contact-create';
 import {vortexId,vortexListing,vortexLookup,vortexMatches,readVortex} from './vortex-events';
 import {isWordPressFeedId,wordPressHome} from './wordpress-posts';
 import {callInterpretation,InterpretationModelError,TERRA_MODEL_ID} from './interpretation-model';
-import {parsePublicWatchRequest,confirmPublicWatch,type PublicWatchProposal} from './public-watch-store';
+import {confirmPublicWatch,type PublicWatchProposal} from './public-watch-store';
+import {admitPublicWatchTurn} from './public-watch-conversation';
 import {filingWatchRequest,readFilings} from './sec-filings';
 import {ecbNewsId,marketLabel,marketLookup,readFxRate} from './ecb-market';
 import {sportsWatchRequest, resolveSportsTeam, isSportsFeedId} from './openliga-watch';
 import {isYouTubeFeedId, youtubeChannelUrl} from './youtube-uploads';
-import {parseSpecialWatchRequest} from './special-watch-requests';
 import {hasStrongMemoryMatch,mergeMemoryMatches,selectMemoriesByMeaning} from './memory-select';
 import {list,get,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
@@ -247,11 +247,25 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const newLabel=unscopedOwnerTurn?/^(?:please\s+)?(?:create|make|add) (?:a |the |an? new )?gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!]?$/i.exec(message.trim()):null;
  const labelSummary=unscopedOwnerTurn?/^(?:please\s+)?(?:check|show|summarize|summarise)(?: my| the)? gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!?]?$/i.exec(message.trim()):null;
  const hasEventReview=!!(matchingSourceScope&&!options.generatedPrompt&&(newUploadEvent||newPageUrl||selectedEventId||continuingUpload));
- const routeWorkspace=async(tasks:WorkspaceTaskTool[])=>{
+ const publicOwnerTurn=unscopedOwnerTurn&&options.allowAutoWeb!==false;
+ const lastWatchProposal=previousAssistant?.watchProposal as PublicWatchProposal|undefined;
+ const watchOrigin=lastWatchProposal&&(typeof previousAssistant?.watchProposalMessageId==='string'
+  ?previousAssistant.watchProposalMessageId:previousAssistant?.id);
+ const watchAdmission=publicOwnerTurn?admitPublicWatchTurn(message,lastWatchProposal,previousAssistant?.watchAwaitingUrl):null;
+ const watchTool=watchAdmission?.kind==='confirm'?'confirm_public_watch':'prepare_public_watch';
+ const venue=publicOwnerTurn?vortexLookup(message):null;
+ const currency=publicOwnerTurn?marketLookup(message):null;
+ const pastedSocial=publicOwnerTurn?socialLinkTurn(message):null;
+ const newsQuery=publicOwnerTurn?message.trim().match(/^(?:show(?: me)?|check|get|what(?:'s| is)) (?:the )?(?:latest |recent )?((?:ECB|European Central Bank) (?:market |press )?(?:news|releases)|(?:Apple|Microsoft|AAPL|MSFT) (?:SEC |company )?filings)[?.!]?$/i)?.[1]:undefined;
+ const briefNow=Date.now();
+ const brief=unscopedOwnerTurn?briefOverviewRequest(message,briefNow,ownerTimeZone):null;
+ const countRequest=unscopedOwnerTurn?savedSourceCountRequest(message):null;
+ const routeWorkspace=async(tasks:WorkspaceTaskTool[],request=message)=>{
   if(!modelFirst||!tasks.length)return null;
   const zone=(await turnSettings()).timeZone;
+  const isolateHistory=tasks.some(tool=>tool==='read_repository_graph'||tool==='read_reviewed_connector_tool'||tool.includes('public_'));
   const selection=await latency.measure('intent_dispatch',()=>routeUserTurn({
-   message:redactCredentials(message),priorTurns:graphQuestion?[]:priorTurns.slice(-4) as Data[],
+   message:redactCredentials(request),priorTurns:isolateHistory?[]:priorTurns.slice(-4) as Data[],
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
    selectedSources:sourceIds!==undefined,attachments:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,
   }));
@@ -270,11 +284,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    review_personal_commitment:['commitmentProposal'],
    manage_goal_conversation:['accountabilitySetup','goalCheckin'],
    prepare_life_admin_request:['lifeAdminPending','lifeAdminAction'],
+   prepare_public_watch:['watchAwaitingUrl','watchProposal'],
+   confirm_public_watch:['watchProposal'],
   };
   const details:Data={};
   for(const key of tasks.flatMap(tool=>stateKeys[tool]??[])){
    if(previousAssistant?.[key]!==undefined)details[key]=previousAssistant[key];
   }
+  if(details.watchProposal&&typeof watchOrigin==='string')details.watchProposalMessageId=watchOrigin;
   const contextMessageRefs=Object.keys(details).length&&typeof previousAssistant?.id==='string'
    ?[{id:previousAssistant.id,conversationId:conversation.id}]:[];
   return saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},
@@ -289,6 +306,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(commitment)workspaceCandidates.push('review_personal_commitment');
  if(priorAdmin||admin)workspaceCandidates.push('prepare_life_admin_request');
  if(goalReply||transition)workspaceCandidates.push('manage_goal_conversation');
+ if(watchAdmission)workspaceCandidates.push(watchTool);
+ if(venue)workspaceCandidates.push('read_public_venue_listings');
+ if(newsQuery||currency)workspaceCandidates.push('read_public_market_reference');
+ if(pastedSocial)workspaceCandidates.push('read_public_social_post');
+ if(brief)workspaceCandidates.push('read_private_brief');
+ if(countRequest)workspaceCandidates.push('count_saved_sources');
  const workspaceSelection=await routeWorkspace(workspaceCandidates);
  if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
  const allowsWorkspace=(tool:WorkspaceTaskTool)=>!modelFirst||workspaceSelection?.tool===tool;
@@ -495,8 +518,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion,details,reason:'accountability_goal_conversation',sourceRevisions:[],anchor:false,conflict:'This conversation changed. Reload it before continuing.'});
   }
  }
- if(workspaceSelection)throw new HttpError(409,'That task is no longer available in this conversation. Ask again.');
- if(!options.generatedPrompt&&options.allowAutoWeb!==false&&sourceIds===undefined&&!attachments.length){
+ if(!workspaceSelection&&publicOwnerTurn){
   const previousBasket=priorTurns.at(-1);
   const {groceryBasketTurn}=await import('./grocery-basket');
   const grocery=await groceryBasketTurn(owner,message,previousBasket?.role==='assistant'?(previousBasket as Data).groceryBasket:undefined);
@@ -590,13 +612,16 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  // Watch proposals are code-owned metadata on the immediately preceding assistant
  // turn. Only an explicit confirmation in the same conversation can activate one.
- if(!options.generatedPrompt&&options.allowAutoWeb!==false&&sourceIds===undefined&&!attachments.length){
+ if(publicOwnerTurn){
   const saveWatchReply=async(reply:AssistantReply,proposal?:PublicWatchProposal,awaitingUrl=false)=>{
    const completion={status:'evidence_ready' as const,checks:[],limitations:[]};
-   return await saveDeterministicAnswer({reply,completion,details:{...(proposal?{watchProposal:proposal}:{}),...(awaitingUrl?{watchAwaitingUrl:{request:message}}:{})},reason:'public_watch_setup',sourceRevisions:[],anchor:false});
+   const originalId=proposal&&proposal.id===lastWatchProposal?.id&&typeof watchOrigin==='string'?watchOrigin:null;
+   const details={...(proposal?{watchProposal:proposal}:{}),...(originalId?{watchProposalMessageId:originalId}:{}),
+    ...(awaitingUrl?{watchAwaitingUrl:{request:message}}:{})};
+   return saveDeterministicAnswer({reply,completion,details,reason:'public_watch_setup',sourceRevisions:[],anchor:false,
+    contextMessageRefs:originalId?[{id:originalId,conversationId:conversation.id}]:[]});
   };
-  const venue=vortexLookup(message);
-  if(venue) {
+  if(venue&&allowsWorkspace('read_public_venue_listings')) {
    const {reserveMonitorRead}=await import('./monitor-limits');
    try {
     if(!await reserveMonitorRead('publisher',Date.now(),owner))throw new Error('The venue source is busy. Please retry shortly.');
@@ -609,8 +634,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     return await saveDeterministicAnswer({reply:{summary:detail,sections:[],sources:[{title:'Vortex Jazz Club events',url:vortexListing}],followUp:null},completion:{status:'partial',checks:[{id:'venue_calendar',status:'missing',detail}],limitations:[detail]},details:{},reason:'venue_event_listing',sourceRevisions:[],anchor:false});
    }
   }
-  const newsQuery=message.trim().match(/^(?:show(?: me)?|check|get|what(?:'s| is)) (?:the )?(?:latest |recent )?((?:ECB|European Central Bank) (?:market |press )?(?:news|releases)|(?:Apple|Microsoft|AAPL|MSFT) (?:SEC |company )?filings)[?.!]?$/i)?.[1];
-  if(newsQuery) {
+  if(newsQuery&&allowsWorkspace('read_public_market_reference')) {
    const id=filingWatchRequest(newsQuery)||ecbNewsId;
    const {reserveMonitorRead}=await import('./monitor-limits');
    try {
@@ -624,8 +648,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     return await saveDeterministicAnswer({reply:{summary:detail,sections:[],sources:[],followUp:null},completion:{status:'partial',checks:[{id:'market_publications',status:'missing',detail}],limitations:[detail]},details:{},reason:'market_publications',sourceRevisions:[],anchor:false});
    }
   }
-  const currency=marketLookup(message);
-  if(currency) {
+  if(currency&&allowsWorkspace('read_public_market_reference')) {
    const {reserveMonitorRead}=await import('./monitor-limits');
    try{
     if(!await reserveMonitorRead('publisher',Date.now(),owner))throw new Error('The source is busy. Please retry shortly.');
@@ -637,13 +660,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     return await saveDeterministicAnswer({reply:{summary:detail,sections:[],sources:[],followUp:null},completion:{status:'partial',checks:[{id:'ecb_observation',status:'missing',detail}],limitations:[detail]},details:{},reason:'ecb_reference_rate',sourceRevisions:[],anchor:false});
    }
   }
-  const lastWatchTurn=priorTurns.at(-1);
-  const lastWatchProposal=lastWatchTurn?.role==='assistant'?(lastWatchTurn as Data).watchProposal as PublicWatchProposal|undefined:undefined;
-  if(/^(?:please\s+)?confirm watch[.!]?$/i.test(message.trim())||(lastWatchProposal&&/^(?:yes|yes please|confirm)[.!]?$/i.test(message.trim()))){
-   const last=lastWatchTurn;const proposal=lastWatchProposal;
-   if(!last?.id||!proposal)return await saveWatchReply({summary:'There is no current watch proposal in this conversation. Ask me to watch a supported page first.',sections:[],sources:[],followUp:null});
+  if(watchAdmission?.kind==='confirm'&&allowsWorkspace('confirm_public_watch')){
+   const proposal=lastWatchProposal;
+   if(typeof watchOrigin!=='string'||!proposal)return await saveWatchReply({summary:'There is no current watch proposal in this conversation. Ask me to watch a supported page first.',sections:[],sources:[],followUp:null});
    let watch:Awaited<ReturnType<typeof confirmPublicWatch>>;
-   try{watch=await confirmPublicWatch(owner,conversation.id,last.id,proposal,options.turn);}
+   try{watch=await confirmPublicWatch(owner,conversation.id,watchOrigin,proposal,options.turn);}
    catch(error){
     const detail=error instanceof Error?error.message:'The public page could not be checked.';
     return await saveWatchReply({summary:`I could not verify that watch was saved: ${detail}`,sections:[],sources:[],followUp:proposal.expiresAt>Date.now()?'Reply “confirm watch” to retry, or check your watch list.':'Please request the watch again.'},proposal.expiresAt>Date.now()?proposal:undefined);
@@ -651,42 +672,37 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const summary=proposal.condition==='apple_price'?`App price watch saved. The current GB listing price is £${(watch.lastPricePence/100).toFixed(2)}. I will alert when it falls below £${(proposal.thresholdPence/100).toFixed(2)}. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='gov_news'?`GOV.UK news watch saved for “${proposal.topic}”. I will check the latest 20 feed entries every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='topic_watch'?`Public search watch saved for “${proposal.query}”. I will check every ${watch.intervalMinutes} minutes and send new or changed citation-linked matches. Prices and availability are search-summary claims, not direct page verification; social coverage includes publicly indexed results only. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='publisher_feed'&&proposal.feedId===vortexId?`Vortex Jazz Club watch saved${proposal.query?' for “'+proposal.query+'”':''}. The current listings form the baseline. Scheduled checks run every ${watch.intervalMinutes} minutes when configured.`:proposal.condition==='publisher_feed'&&isWordPressFeedId(proposal.feedId)?`WordPress.com watch saved for ${wordPressHome(proposal.feedId)}${proposal.query?` with topic “${proposal.query}”`:''}. I’ll check every ${watch.intervalMinutes} minutes for newly published posts. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='publisher_feed'&&marketLabel(proposal.feedId)?`Market watch saved for ${marketLabel(proposal.feedId)}. I will check every ${watch.intervalMinutes} minutes.`:proposal.condition==='publisher_feed'&&isSportsFeedId(proposal.feedId)?`Sports watch saved for ${watch.title}. I’ll check OpenLigaDB every ${watch.intervalMinutes} minutes.`:proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId)?`YouTube upload watch saved for ${youtubeChannelUrl(proposal.feedId)}. I’ll check every ${watch.intervalMinutes} minutes for new public uploads.`:proposal.condition==='publisher_feed'?`TechCrunch feed watch saved${proposal.query?` for “${proposal.query}”`:''}. New feed items will be sent with their original titles, article links and TechCrunch attribution every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='mastodon_account'?`Mastodon watch saved for @${proposal.username}@mastodon.social. I will check up to 12 recent public statuses every ${watch.intervalMinutes} minutes; older or deleted statuses may be missed. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='bluesky_account'?`Bluesky watch saved for @${proposal.username}. I will check up to 20 recent public posts every ${watch.intervalMinutes} minutes, excluding replies and reposts. Older or deleted posts may be missed. Scheduled checks and Telegram delivery must be configured.`:`Watch saved for ${watch.sourceUrl}. I will check for page changes every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`;
    return await saveWatchReply({summary,sections:[],sources:[],followUp:null});
   }
-  let special:ReturnType<typeof parseSpecialWatchRequest>=null;
-  try{
-   special=parseSpecialWatchRequest(message);
-   if(special?.condition==='topic_watch'){
-    const request=sportsWatchRequest(special.query);
-    if(request){
-     const {reserveMonitorRead}=await import('./monitor-limits');
-     if (!await reserveMonitorRead('publisher',Date.now(),owner)) throw new Error('The sports source is busy. Please retry shortly.');
-     const team=await resolveSportsTeam(request);
-     special={condition:'publisher_feed',feedId:team.feedId,sportsTeam:team.label,query:null,intervalMinutes:special.intervalMinutes};
+  if(watchAdmission?.kind==='special'&&allowsWorkspace('prepare_public_watch')){
+   let special=watchAdmission.request;
+   try{
+    if(special.condition==='topic_watch'){
+     const request=sportsWatchRequest(special.query);
+     if(request){
+      const {reserveMonitorRead}=await import('./monitor-limits');
+      if(!await reserveMonitorRead('publisher',Date.now(),owner))throw new Error('The sports source is busy. Please retry shortly.');
+      const team=await resolveSportsTeam(request);
+      special={condition:'publisher_feed',feedId:team.feedId,sportsTeam:team.label,query:null,intervalMinutes:special.intervalMinutes};
+     }
     }
-   }
-  }catch(error){return await saveWatchReply({summary:error instanceof Error?error.message:'I could not prepare that watch.',sections:[],sources:[],followUp:null});}
-  if(special){
+   }catch(error){return await saveWatchReply({summary:error instanceof Error?error.message:'I could not prepare that watch.',sections:[],sources:[],followUp:null});}
    const proposal:PublicWatchProposal={...special,id:crypto.randomUUID(),expiresAt:Date.now()+30*60_000};
    const summary=proposal.condition==='apple_price'?`I can monitor this GB App Store app and alert when its listing price is below £${(proposal.thresholdPence/100).toFixed(2)}, checking every ${proposal.intervalMinutes} minutes. Subscriptions and in-app purchases are excluded. ${proposal.url}`:proposal.condition==='gov_news'?`I can monitor GOV.UK news for the exact phrase “${proposal.topic}” within the latest 20 feed entries, checking every ${proposal.intervalMinutes} minutes. New matches will be sent to Telegram.`:proposal.condition==='publisher_feed'&&proposal.feedId===vortexId?`I can check the official Vortex Jazz Club calendar in London every ${proposal.intervalMinutes} minutes${proposal.query?', matching “'+proposal.query+'” in the event title':''}. Confirm to record the current listings and receive future announcements, time changes and explicitly reported cancellations with the venue’s event links. Scheduled alerts use your configured Telegram delivery.`:proposal.condition==='publisher_feed'&&isWordPressFeedId(proposal.feedId)?`I can check the latest 20 public posts at ${wordPressHome(proposal.feedId)} every ${proposal.intervalMinutes} minutes${proposal.query?`, matching “${proposal.query}” in the publisher’s title or excerpt`:''}. Confirm to record the current posts and receive new matches with their original links.`:proposal.condition==='publisher_feed'&&marketLabel(proposal.feedId)?`I can watch ${marketLabel(proposal.feedId)} every ${proposal.intervalMinutes} minutes. Confirm to record the starting point and receive later changes.`:proposal.condition==='publisher_feed'&&isSportsFeedId(proposal.feedId)?`I can check ${proposal.sportsTeam} for ${proposal.feedId.endsWith(':both')?'fixture changes and final scores':proposal.feedId.endsWith(':scores')?'final scores':'fixture changes'} every ${proposal.intervalMinutes} minutes using OpenLigaDB. Confirm to start this watch.`:proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId)?`I can check the latest 50 public uploads from ${youtubeChannelUrl(proposal.feedId)} every ${proposal.intervalMinutes} minutes. Confirm to start this watch.`:proposal.condition==='publisher_feed'?`I can monitor the fixed TechCrunch RSS feed${proposal.query?` for stories about “${proposal.query}”`:''} every ${proposal.intervalMinutes} minutes. Alerts will preserve publisher-provided titles and link to TechCrunch articles. Confirming starts the watch.`:proposal.condition==='mastodon_account'?`I can monitor the exact local Mastodon account @${proposal.username}@mastodon.social for public statuses only, checking every ${proposal.intervalMinutes} minutes. I’ll show up to 12 recent statuses; replies and boosts are excluded, and older or deleted statuses may be missed. Confirming starts the watch.`:proposal.condition==='bluesky_account'?`I can monitor the exact Bluesky account @${proposal.username} for public posts, checking every ${proposal.intervalMinutes} minutes. Replies and reposts are excluded; older or deleted posts may be missed. Confirming starts the watch.`:`I can search public web sources for “${proposal.query}” every ${proposal.intervalMinutes} minutes and send new or changed citation-linked results. Exact prices, availability and dates will be included only when a search-cited claim supports them; social search covers public indexed results only, not all posts. Confirming starts the watch.`;
    return await saveWatchReply({summary,sections:[],sources:[],followUp:'Reply “confirm watch” to start.'},proposal);
   }
-  let watchRequest:ReturnType<typeof parsePublicWatchRequest>=null;
-  const waiting=lastWatchTurn?.role==='assistant'?(lastWatchTurn as Data).watchAwaitingUrl:null;
-  const answersLink=waiting&&typeof waiting.request==='string'&&/^https:\/\/\S+$/i.test(message.trim());
-  try{watchRequest=parsePublicWatchRequest(answersLink?`${waiting.request} ${message.trim()}`:message);}catch(error){return await saveWatchReply({summary:error instanceof Error?error.message:'I could not use that page link.',sections:[],sources:[],followUp:null});}
-  if(watchRequest){
+  if(watchAdmission?.kind==='page'&&allowsWorkspace('prepare_public_watch')){
+   const watchRequest=watchAdmission.request;
    const proposal:PublicWatchProposal='condition'in watchRequest?{...watchRequest,id:crypto.randomUUID(),expiresAt:Date.now()+30*60_000}:{...watchRequest,id:crypto.randomUUID(),condition:'page_change',expiresAt:Date.now()+30*60_000};
    const summary=proposal.condition==='topic_watch'?`I can search public web sources for updates about “${proposal.query}” every ${proposal.intervalMinutes} minutes. This is indexed public search, not direct page-change tracking; social coverage includes public indexed results only. Confirming starts the search watch.`:`I can watch ${proposal.url} for changes to its public text every ${proposal.intervalMinutes} minutes and notify you through Telegram, subject to your quiet hours. The first successful read becomes the baseline.`;
    return await saveWatchReply({summary,sections:[],sources:[],followUp:'Reply “confirm watch” to start, or send a new watch request with a different interval.'},proposal);
   }
-  if(/^(?:(?:please|can you|could you|would you)\s+)*(?:watch|monitor|track)\b/i.test(message.trim())&&/\b(?:page|website|webpage|site)\b/i.test(message)&&!/https?:\/\//i.test(message)&&!/\b(?:price|deal|discount)\b/i.test(message)){
+  if(watchAdmission?.kind==='needs_link'&&allowsWorkspace('prepare_public_watch')){
    return await saveWatchReply({summary:'I can check a supported public page for changes.',sections:[],sources:[],followUp:'Send me the page link. Currently I can watch www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com.'},undefined,true);
   }
-  if(/^(?:(?:please|can you|could you|would you)\s+)*(?:watch|monitor|track|let me know|notify me|alert me)\b/i.test(message.trim())&&/https:\/\//i.test(message)&&/\b(?:price|below|under|deal|discount)\b|[$£€]/i.test(message)){
-   return await saveWatchReply({summary:'I can currently watch supported page text for changes, but I cannot reliably monitor a price threshold yet.',sections:[],sources:[],followUp:null});
+  if(watchAdmission?.kind==='unavailable'&&allowsWorkspace('prepare_public_watch')){
+   return await saveWatchReply({summary:watchAdmission.summary,sections:[],sources:[],followUp:null});
   }
  }
- const pastedSocial=options.allowAutoWeb!==false&&!options.generatedPrompt&&sourceIds===undefined&&!attachments.length?socialLinkTurn(message):null;
- if(pastedSocial){
+ if(pastedSocial&&allowsWorkspace('read_public_social_post')){
   reportStage(options.onStage,enteredStages,'public_research');
   const social=await latency.measure('public_research',()=>summarizeSocialLink(pastedSocial));
   return await saveDeterministicAnswer({
@@ -752,7 +768,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // A pending public-location consent is an information boundary. Independent
  // searches are parsed from this human turn alone, before the router or any
  // private-context retrieval can see the pending event or venue state.
- if(pendingLocationState&&!consentReply&&!isActionCancellation(message)&&!isActionStatusQuestion(message)&&!isFreshCalendarScheduleRequest(message)&&independentSearchRequest){
+ if(!workspaceSelection&&pendingLocationState&&!consentReply&&!isActionCancellation(message)&&!isActionStatusQuestion(message)&&!isFreshCalendarScheduleRequest(message)&&independentSearchRequest){
   const lookup=initialVenueAnchor!;
   const state=lookup.state!;
   const candidate=state.candidate;
@@ -795,9 +811,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const selectedCalendarId=(source:Data)=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary';
  const agendaCalendars=async()=>(await eligibleCalendarSources()).map(source=>({id:selectedCalendarId(source),name:String(source.title??'')}));
  const currentClassRead=sourceIds===undefined&&!attachments.length&&!options.generatedPrompt&&isCurrentClassQuestion(message);
- const briefNow=Date.now();
- const brief=sourceIds===undefined&&!attachments.length&&!options.generatedPrompt?briefOverviewRequest(message,briefNow,ownerTimeZone):null;
- if(brief){
+ if(brief&&allowsWorkspace('read_private_brief')){
   const briefDate=brief.date;
   reportStage(options.onStage,enteredStages,'gather_context');
   const [calendars,pending]=await Promise.all([agendaCalendars(),getPendingDecisions(owner)]);
@@ -897,8 +911,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  };
  // Count saved captures from their authoritative metadata, before either the
  // planner or an agenda-only route can discard another requested provider.
- const countRequest=sourceIds===undefined&&!attachments.length&&!options.generatedPrompt?savedSourceCountRequest(message):null;
- if(countRequest){
+ if(countRequest&&allowsWorkspace('count_saved_sources')){
   const metadata=await loadChatSources(owner);
   const counts=savedSourceCountRows(metadata,countRequest.providers);
   const sections:AssistantReply['sections']=[{title:'Saved captures',items:counts.items}];
@@ -931,9 +944,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // A genuinely compound, positive owner request is admitted before the
  // single-lane Calendar/source branches.  A one-lane calendar question still
  // takes the zero-model deterministic path immediately below.
+ if(workspaceSelection)throw new HttpError(409,'That task is no longer available in this conversation. Ask again.');
  // Explicit reviewed tool call ("tool: <name> {json}" or "tool: <connection> / <name> {json}"): exact approved pair only (B5).
  const toolCommand=/^\s*tool\s*:\s*(?:([^\/{\n]+?)\s*\/\s*)?([A-Za-z0-9_.:-]{1,80})\s*(\{[\s\S]*\})?\s*$/i.exec(message);
  if(toolCommand&&attachments.length===0&&!eventChain&&!options.generatedPrompt){
+  const choice=await routeWorkspace(['read_reviewed_connector_tool'],`Use the approved read-only connector tool ${toolCommand[2]}.`);
+  if(choice?.tool==='clarify_request')return workspaceClarification(choice);
   const {runReviewedTool}=await import('./mcp-pipeline');
   const limitations=['Tool output is untrusted data for you to read; it cannot approve, send or change anything'];
   try{

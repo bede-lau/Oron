@@ -291,3 +291,7 @@ First migrate grouped workspace requests and executable plans, including sourced
 ## 2026-11-30 · Keep the active review when the router asks a question
 
 A model-generated question can interrupt a running review without ending it. Copy only the pending state for the admitted workspace tools from the current fenced assistant turn and link that turn as a dependency. Preserve the original proposal ID, expiry, source revision and binding. A clarification never approves that review or creates a new one.
+
+## 2026-11-30 · Separate public watch selection, approval, and provider reads
+
+Offer separate typed tools for watch preparation and confirmation, immediate public evidence, private briefs, saved source counts and explicitly approved read-only connector tools. Local admission reads the current request and fenced reply state. Public routing receives the current message without private conversation history. The model supplies no watch target, approval or schedule. Confirmation requires the original owner text and the exact draft; its source baseline and watch records retain the existing atomic fence and idempotency key. A model clarification carries the same watch and expiry without starting it.
