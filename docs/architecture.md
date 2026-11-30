@@ -292,6 +292,8 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 
 ## Tracked Telegram calendar commitments
 
+An ordinary owner commitment can start in typed, unscoped chat in Telegram or on the web. The shared model router selects `capture_personal_commitment` and proposes literal fields from that turn. The handler checks those fields, resolves a single local day and one-off reminder time, and uses the existing private review in chat. An exact confirmation can resume the latest review after a detour. The follow-up write checks that the review still exists, matches the proposal, and is current. It records that review message as evidence. A reminder is optional and delivery leaves the commitment unfinished. The provider-backed invitation path below uses its own evidence and approval rules.
+
 The owner’s typed Telegram request can open a Gmail invitation commitment. The shared turn router offers the tracked Gmail tool alongside ordinary chat, source search and calendar tools. It receives the last valid commitment’s title and status and chooses the operation. The transport contributes the linked owner channel and durable turn, and never calls the Gmail booking provider directly. The commitment service checks the owner’s unquoted authorization and retains one owner-bound record with the original turn, optional reminder, exact Gmail reference, linked action and verified outcome. Gmail invitation resolution, Calendar availability, duplicate prevention, exact approval and provider readback use the existing adapters and action store.
 
 The action store accepts an optional application-level execution witness. For an invitation commitment, the witness requires the original source to still match and the linked commitment to remain active when execution is claimed. The scheduler reads the same action record and reconciles an uncertain result with a Calendar read. The scheduler cannot commit a draft or resend the Calendar write.
@@ -312,7 +314,7 @@ A quoted start-only request retains a typed event for an explicit title and end-
 
 ## Resume a cross-app plan in Telegram
 
-For an explicit sequence of writes, the model can select the reviewed-workflow tool before single-action preparation. The validator requires every requested write in order and links each later write to its predecessor. An exact Calendar request supplies its own title, local interval and visibility through a request-backed step. Source-dependent Calendar requests keep the existing evidence extraction step.
+For an explicit sequence of writes, the model can select the reviewed-workflow tool before single-action preparation. The validator requires every requested write in order and links each later write to its predecessor. An exact Calendar request supplies its own title, local interval and visibility through a request-backed step. This step can verify a shared am or pm in written or spoken time ranges within the same half-day. It preserves explicit private visibility when the request includes a “no-guests” modifier. Source-dependent Calendar requests keep the existing evidence extraction step.
 
 The workflow checks the connected account's required action permissions before asking the planner for a graph. The runner owns verification of each approved action. A planner request for a separate verifier gets bounded feedback to use the action's existing provider readback.
 

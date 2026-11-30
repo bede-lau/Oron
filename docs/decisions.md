@@ -397,3 +397,11 @@ Use the presence of the linked action to distinguish an approved booking from an
 ## 2026-11-30 · Keep the next workflow review until Telegram confirms delivery
 
 A workflow can prepare its next reviewed action after readback while Telegram rejects the card or its button. The existing outcome watch owns a durable handoff keyed to the next draft. Telegram can ask the watch to retry a definite rate-limit rejection before posting. Once Telegram returns a message ID, save the exact button and retry editing that message. A send that may already have reached Telegram is not repeated. If the card or button cannot be confirmed, offer the existing `/review` path once. These transitions preserve the workflow lease, owner pairing, privacy revision, and separate approval step. Existing watches without delivery state start at the normal handoff.
+
+## 2026-11-30 · Capture natural owner commitments through the shared router
+
+Add a typed capture command to the shared model router. The handler checks that every supplied field comes from the current owner message and resolves supported dates and times in code. It reuses the existing private commitment review and confirmation and keeps the exact review message as the save's provenance. Unrelated chat can intervene before an exact confirmation. Expiry, cancellation, deletion and a newer review limit what can be resumed. The original capture command and stored follow-ups remain compatible. No connector data is needed for the model to extract the commitment. A contact lookup in the existing review path remains separately scoped to an authorized Google Contacts connection.
+
+## 2026-11-30 · Keep explicit privacy and exact times in reviewed Calendar plans
+
+The model still selects the reviewed workflow. Its Calendar request reader accepts a compound “no-guests” modifier and preserves an explicit “private” before it. A spoken range like “3 to 3:15 pm” uses the same bounded shared-meridiem rule as “3–3:15 pm”. A request that actually names attendees or requests an invite still needs clarification. The Calendar write keeps the existing exact review and provider readback.

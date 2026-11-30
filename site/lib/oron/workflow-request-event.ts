@@ -8,7 +8,8 @@ export function readWorkflowRequestEvent(request: string, timeZone: string | und
   if (calendar.length !== 1) return { question: 'Which single Calendar event should I use for this plan?' };
   const { text } = calendar[0];
   const outside = stripQuotedData(text);
-  if (/\b(?:invite|guests?|attendees?|all[- ]day|recurr\w*|repeat\w*|remind\w*|availability|if i(?:’m|'m| am) free)\b/i.test(outside.replace(/\b(?:no|without)\s+(?:any\s+)?(?:guests?|attendees?)\b/gi, ''))) {
+  const eventOptions = outside.replace(/\b(?:no|without)[\s\p{Pd}]+(?:any\s+)?(?:guests?|attendees?)\b(?!\s*,?\s*(?:except|other than)\b)/giu, '');
+  if (/\b(?:invite|guests?|attendees?|all[- ]day|recurr\w*|repeat\w*|remind\w*|availability|if i(?:’m|'m| am) free)\b/i.test(eventOptions)) {
     return { question: 'This plan supports one timed Calendar event with no guests. Want to use that here?' };
   }
   const specifiedZone = /\b([A-Za-z_]+\/[A-Za-z_]+)\b/.exec(outside)?.[1]
@@ -19,14 +20,14 @@ export function readWorkflowRequestEvent(request: string, timeZone: string | und
 
   // A shared am/pm applies to both clocks when they increase within the same half-day.
   // Match against masked text, then insert the suffix into the original without changing the title.
-  const shared = /(?<![\d:-])(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*[-–]\s*(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap]m)\b/i.exec(outside);
+  const shared = /(?<![\d:-])((1[0-2]|0?[1-9])(?::([0-5]\d))?)\s*(?:[-–]|\b(?:to|until|till)\b)\s*(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap]m)\b/i.exec(outside);
   let normalized = text;
   if (shared) {
-    const [match, h1, m1, h2, m2, suffix] = shared;
+    const [, firstClock, h1, m1, h2, m2, suffix] = shared;
     if (Number(h1) % 12 * 60 + Number(m1 ?? 0) >= Number(h2) % 12 * 60 + Number(m2 ?? 0)) {
       return { question: 'What are the start and end times, with am or pm for each?' };
     }
-    const separator = shared.index + match.search(/\s*[-–]/);
+    const separator = shared.index + firstClock.length;
     normalized = `${text.slice(0, separator)} ${suffix}${text.slice(separator)}`;
   }
   const initial = emptyEventState(zone);
@@ -43,5 +44,5 @@ export function readWorkflowRequestEvent(request: string, timeZone: string | und
     return { question: 'That time falls inside a clock change. Which start and end times should I use?' };
   }
   return { fields: { title: payload.title, start: payload.start, end: payload.end, timeZone: zone, location: payload.location, description: payload.description,
-    visibility: /\bprivate\s+(?:google\s+)?(?:calendar\s+)?event\b/i.test(outside) ? 'private' : '' } };
+    visibility: /\bprivate\s*,?\s+(?:google\s+)?(?:calendar\s+)?event\b/i.test(eventOptions) ? 'private' : '' } };
 }

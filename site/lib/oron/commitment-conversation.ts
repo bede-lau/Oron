@@ -1,4 +1,6 @@
 import { addLocalDays, localDateTime, validClockTime, validTimeZone, zonedTimeToUtc } from './schedule-time';
+import { parseCalendarDay, parseCalendarRange } from './calendar-agenda-intent';
+import { redactCredentials } from './credential-guard';
 
 export type CommitmentProposal = {
   id: string;
@@ -27,7 +29,7 @@ const PERSON_IN_TASK = /\b(?:to|with)\s+(\p{Lu}[\p{L}'’\-]*(?:\s+\p{Lu}[\p{L}'
 const FORMAT = 'Try “Capture a commitment: Send the slides to Maya by tomorrow. Person: Maya. Remind me today at 18:30.” Dates can be today, tomorrow or YYYY-MM-DD.';
 
 type Transition =
-  | { kind: 'reply'; summary: string; draft?: CommitmentProposal }
+  | { kind: 'reply'; summary: string; draft?: CommitmentProposal; closed?: boolean }
   | { kind: 'confirm'; draft: CommitmentProposal };
 
 function resolveDate(text: string, today: string): string | null {
@@ -86,6 +88,51 @@ function reminderClock(text: string): string | null {
   return `${String(hour).padStart(2, '0')}:${match[2] ?? '00'}`;
 }
 
+type CaptureOptions = { timeZone?: string; telegramReady: boolean; now?: number; detached?: boolean };
+
+/** The router selects the command. Only literal fields from this owner turn can enter the review. */
+export function commitmentFromModel(message: string, fields: Record<string, unknown>, options: CaptureOptions): Transition {
+  const question = (summary: string): Transition => ({ kind: 'reply', summary });
+  const local = message.normalize('NFC').toLowerCase();
+  const literal = (input: unknown, limit: number) => {
+    if (typeof input !== 'string') return null;
+    const value = input.trim();
+    return value.length > 0 && value.length <= limit && !/[\r\n]/.test(value)
+      && value === redactCredentials(value) && local.includes(value.normalize('NFC').toLowerCase()) ? value : null;
+  };
+  const title = literal(fields.task, 240);
+  if (!title || redactCredentials(message) !== message) return question('What should I remember?');
+  if (RECURRING.test(message)) return question('I can set a one-off reminder for this. Which day works?');
+  const person = literal(fields.person, 100);
+  if (fields.person != null && !person) return question('Who is this for?');
+  const zone = literal(fields.timeZone, 80);
+  if (fields.timeZone != null && !validTimeZone(zone)) return question('Which time zone should I use?');
+  const timeZone = validTimeZone(zone) ? zone : validTimeZone(options.timeZone) ? options.timeZone : 'Europe/London';
+  const now = options.now ?? Date.now();
+  const today = localDateTime(now, timeZone).date;
+  const day = (value: unknown) => {
+    const phrase = literal(value, 60);
+    if (!phrase || /\bor\b/i.test(phrase) || parseCalendarRange(phrase, now, timeZone)) return null;
+    const parsed = parseCalendarDay(phrase, now, timeZone);
+    return parsed && 'date' in parsed ? parsed.date : null;
+  };
+  const deadline = day(fields.deadlineDay);
+  if (fields.deadlineDay != null && (!deadline || deadline < today)) return question('Which day is the deadline?');
+  let draft: CommitmentProposal = { id: crypto.randomUUID(), title, person, deadline, timeZone, reminder: null, expiresAt: now + 15 * 60_000 };
+  if (fields.reminderRequested === true) {
+    const date = day(fields.reminderDay);
+    if (!date || date < today) return question('Which day should I remind you?');
+    const time = reminderClock(literal(fields.reminderTime, 25) ?? '');
+    if (!time) draft = { ...draft, pendingReminderDate: date };
+    else {
+      const scheduled = setReminder(draft, date, time, now);
+      if (typeof scheduled === 'string') return question(scheduled);
+      draft = scheduled;
+    }
+  }
+  return { kind: 'reply', summary: reviewCommitment(draft, options.telegramReady), draft };
+}
+
 function parseCommitment(raw: string, defaultZone: string, now: number, naturalReminder?: string): CommitmentProposal | string {
   let text = raw.replace(CAPTURE, '').trim();
   if (!text || text.length > 650) return FORMAT;
@@ -128,19 +175,22 @@ function parseCommitment(raw: string, defaultZone: string, now: number, naturalR
 export function commitmentFromTurn(
   message: string,
   prior: CommitmentProposal | undefined,
-  options: { timeZone?: string; telegramReady: boolean; now?: number },
+  options: CaptureOptions,
 ): Transition | null {
   const text = message.trim();
   const now = options.now ?? Date.now();
-  const draft = prior && prior.expiresAt > now ? prior : undefined;
+  const active = prior && prior.expiresAt > now ? prior : undefined;
   if (CONFIRM.test(text) || CANCEL.test(text)) {
-    if (!draft) return { kind: 'reply', summary: 'There’s no current commitment proposal in this chat. Start with “Capture a commitment: …”' };
-    if (CANCEL.test(text)) return { kind: 'reply', summary: 'Commitment proposal discarded. Nothing was saved.' };
-    if (draft.matchingContacts || draft.pendingReminderDate) return { kind: 'reply', summary: reviewCommitment(draft, options.telegramReady), draft };
-    if (draft.deadline && draft.deadline < localDateTime(now, draft.timeZone).date) return { kind: 'reply', summary: 'The deadline has passed. Send a revised capture request to update it.' };
-    if (draft.reminder && draft.reminder.at <= now) return { kind: 'reply', summary: 'The reminder time has passed. Send a revised capture request with a future time.' };
-    return { kind: 'confirm', draft };
+    if (!active) return { kind: 'reply', summary: 'There’s no current commitment proposal in this chat. Start with “Capture a commitment: …”' };
+    if (CANCEL.test(text)) return { kind: 'reply', summary: 'Commitment proposal discarded. Nothing was saved.', closed: true };
+    if (active.matchingContacts || active.pendingReminderDate) return { kind: 'reply', summary: reviewCommitment(active, options.telegramReady), draft:active };
+    if (active.deadline && active.deadline < localDateTime(now, active.timeZone).date) return { kind: 'reply', summary: 'The deadline has passed. Send a revised capture request to update it.' };
+    if (active.reminder && active.reminder.at <= now) return { kind: 'reply', summary: 'The reminder time has passed. Send a revised capture request with a future time.' };
+    return { kind: 'confirm', draft:active };
   }
+  // Short replies belong to the immediately visible question. Only the named
+  // controls can reopen a commitment after the owner has switched topics.
+  const draft = options.detached ? undefined : active;
   if (draft?.matchingContacts && (/^use contact\b/i.test(text) || /^use typed name[.!]?$/i.test(text))) {
     const selected = /^use contact (\d{1,2})[.!]?$/i.exec(text);
     const choice = selected ? draft.matchingContacts.choices[Number(selected[1])-1] : null;

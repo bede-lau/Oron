@@ -1395,6 +1395,20 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
 });
 }
 
+test('a reviewed Calendar step preserves private visibility and the full spoken time range', async () => {
+ const {readWorkflowRequestEvent}=await import('../lib/oron/workflow-request-event.ts');
+ const now=Date.UTC(2026,10,30,12);
+ const tail='called “Sync — 4 to 5 pm, with Guests” on 17 December 2026 from 3 to 3:15 pm London time.';
+ const result=readWorkflowRequestEvent('First create a private, no-guests Google Calendar event '+tail,'America/New_York',now,now);
+ assert.ok(result.fields);
+ assert.deepEqual([result.fields.title,result.fields.start,result.fields.end,result.fields.visibility],
+  ['Sync — 4 to 5 pm, with Guests','2026-12-17T15:00:00+00:00','2026-12-17T15:15:00+00:00','private']);
+ const attendees=readWorkflowRequestEvent('First create a private Google Calendar event '+tail.replace('time.','time, with no guests except Maya.'),'Europe/London',now,now);
+ assert.match(attendees.question??'',/no guests/);
+ const rollover=readWorkflowRequestEvent('First create a private, no-guests Google Calendar event '+tail.replace('3 to 3:15 pm','11 to 1 pm'),'Europe/London',now,now);
+ assert.match(rollover.question??'',/am or pm for each/);
+});
+
 test('Telegram resumes a private Calendar → Google Task plan through natural follow-ups and both approvals', async t => {
  const start=Date.UTC(2026,10,30,12);
  t.mock.timers.enable({apis:['Date'],now:start});
@@ -1411,7 +1425,7 @@ test('Telegram resumes a private Calendar → Google Task plan through natural f
  await saveSettings('owner',{...saved,timeZone:'America/New_York',telegramChatId:'123',telegramUserId:'456',googleExpires:start+3_600_000,googleScopes:[...saved.googleScopes,'https://www.googleapis.com/auth/tasks']});
  const {webhookRequest}=await import('../lib/oron/telegram.ts');
  const {tickScheduled}=await import('../lib/oron/scheduling.ts');
- const request='Draft a two-step plan for my review. First create a private Google Calendar event called “Oron Cross-app QA 306” on 17 December 2026, 3–3:15 pm London time, with no guests. After that event is verified, draft a Google Task called “Oron Cross-app QA follow-up” in my default list. Stop at the first approval card.';
+ const request='Draft a two-step plan for my review. First create a private, no-guests Google Calendar event called “Oron Cross-app QA 306” on 17 December 2026 from 3 to 3:15 pm London time. After that event is verified, draft a Google Task called “Oron Cross-app QA follow-up” in my default list. Stop at the first approval card.';
  const sequence={...capturePlan,objective:'Review the Calendar event and follow-up task',slots:[],steps:[
   {id:'details',module:'request.calendar_event',version:1,dependsOn:[],required:true,inputs:[]},
   {id:'cal',module:'action.calendar',version:1,dependsOn:['details'],required:true,inputs:['title','start','end','timeZone','description','location','visibility'].map(field=>stepIn(field,'details',field))},
