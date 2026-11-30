@@ -336,6 +336,8 @@ The webhook regression starts with a natural-language Telegram request, reads sc
 
 A second webhook regression starts with a private Calendar event and a Google Task that depends on it. The reviewer sees the event's local time and private visibility on the first card. A mismatched provider readback keeps the Task pending. After confirming the event's exact details, Oron presents the Task in its own approval card.
 
+If a planned action lacks a write permission, name the affected connection and keep both drafts pending until the owner retries with access. If the provider permissions are present, the planner retries an unsupported result within its existing call limit.
+
 ## Provider-confirmed Telegram outcomes
 
 | Component | Contract | Verification |

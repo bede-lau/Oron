@@ -210,8 +210,9 @@ export async function loadEligiblePlannerMessages(owner: string, conversationId:
   };
 }
 
-async function availableCapabilities(owner: string, sources: RecordItem[], selected: string[] | null, requested: string[], allowWeb: boolean) {
+async function availableCapabilities(owner: string, sources: RecordItem[], selected: string[] | null, requested: ActionKind[], allowWeb: boolean) {
   const caps = new Set(['reasoning.synthesize', 'reasoning.extract']);
+  const unavailable: Array<{ kind: ActionKind; reason?: string }> = [];
   const scoped = scopedSources(sources, selected);
   if (scoped.length) caps.add('sources.read');
   const prefs = await settings(owner);
@@ -222,9 +223,23 @@ async function availableCapabilities(owner: string, sources: RecordItem[], selec
   if (!selected && (await (await import('./mcp-pipeline')).reviewedTools(owner)).length) caps.add('mcp.remote.read');
   if (requested.length) {
     const live = await actionCapabilities(owner);
-    for (const kind of requested) if (live[kind as keyof typeof live]?.available) caps.add(`action.${kind}`);
+    for (const kind of requested) {
+      if (live[kind].available) caps.add(`action.${kind}`);
+      else unavailable.push({ kind, reason: live[kind].reason });
+    }
   }
-  return caps;
+  return { caps, unavailable };
+}
+
+const ACTION_CONNECTION_LABEL = { calendar: 'Google Calendar', task: 'Google Tasks', email: 'Gmail sending', notion: 'Notion' };
+
+function workflowAccessMessage(unavailable: Array<{ kind: ActionKind; reason?: string }>) {
+  const [first] = unavailable;
+  if (unavailable.length === 1 && first.reason?.startsWith('Enable Google')) {
+    return `Turn on ${ACTION_CONNECTION_LABEL[first.kind]} access in Drafts, then send this again`;
+  }
+  const names = unavailable.map(item => ACTION_CONNECTION_LABEL[item.kind]).join(' and ');
+  return `I couldn’t verify access to ${names}. Check the connection in Oron, then send this again`;
 }
 
 const PRODUCT_STATUS: Record<string, string> = { pending: 'Not started', running: 'In progress', succeeded: 'Done', failed: 'Could not complete', blocked: 'Skipped because an earlier step did not complete', awaiting_approval: 'Waiting for your approval', paused_unknown: 'Result unknown, checking, not resending', needs_input: 'Needs one detail', skipped: 'Skipped' };
@@ -332,7 +347,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   // Transport turns have their own fenced append. All other requests commit against their original head.
   const headBound = request.identity !== 'turn';
   let run = request.runId ? await getRun(owner, request.runId) : null;
-  let note: { kind: 'needs_input' | 'unsupported' | 'failed'; text: string } | null = null;
+  let note: { kind: 'needs_input' | 'unsupported' | 'failed' | 'blocked_access'; text: string } | null = null;
   // Only the live planning claimant may plan and bind a run; attempts persist before each call.
   let planning = run ? null : await claimPlanning(owner, request.id, 0);
   if (!run && !planning) {
@@ -357,7 +372,8 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   }
   if (!run && planning) {
     const requestedActions = requestedActionKinds(message);
-    const capabilities = await availableCapabilities(owner, allSources, selected, requestedActions, ctx.options.allowAutoWeb !== false);
+    const { caps: capabilities, unavailable } = await availableCapabilities(owner, allSources, selected, requestedActions, ctx.options.allowAutoWeb !== false);
+    if (ctx.reviewedOrder && unavailable.length) note = { kind: 'blocked_access', text: workflowAccessMessage(unavailable) };
     if (ctx.reviewedOrder && capabilities.has('action.calendar')) capabilities.add('reasoning.request_event');
     if (!allowLinkedPageStep(message)) capabilities.delete('links.read');
     const notionTargets = scopedSources(allSources, selected).filter(source => source.provider === 'notion' && typeof source.pageId === 'string').map(source => ({ title: String(source.title || ''), pageId: String(source.pageId) }));
@@ -374,7 +390,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
       const validated = fresh && fresh.revision === decision.lifecycle.revision && fresh.state === 'verified' ? validateWorkflowPlan(instantiateTemplate(decision.template, fresh, decision.slots, message, selected), validation) : null;
       if (validated?.ok) plan = validated.plan;
     }
-    if (!plan) {
+    if (!plan && !note) {
       if (!planner) { await releasePlanning(owner, request.id, planning.fence); return null; }
       const candidate = decision.kind === 'novel' ? null : decision.template;
       const outcome = await planWithModel(planner, { message, family, recentMessages: context.messages, capabilities: [...capabilities], notionTargets, reviewedOrder: ctx.reviewedOrder, mcpTools: capabilities.has('mcp.remote.read') ? (await (await import('./mcp-pipeline')).reviewedTools(owner)).map(t => ({ connection: t.connection, tool: t.tool, description: t.description })) : [], candidate: candidate ? { family: candidate.family, slots: candidate.slots, steps: candidate.steps } : null }, validation, { beforeCall: () => reservePlanningCall(owner, request.id, planning.fence) });
@@ -406,7 +422,10 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   }
 
   const presented = run ? presentRun(run) : null;
-  const reply: AssistantReply = presented?.reply ?? { summary: note?.kind === 'needs_input' ? 'I need one detail before I can plan this. Nothing has been changed.' : `I could not plan this request safely. Nothing has been changed. ${note?.text ?? ''}`.trim().slice(0, 1_200), sections: [], sources: [], followUp: note?.kind === 'needs_input' ? note.text : null };
+  const failure = note?.kind === 'blocked_access' ? note.text
+    : ctx.reviewedOrder ? 'I couldn’t get the whole plan ready. Try again in a bit'
+    : `I could not plan this request safely. Nothing has been changed. ${note?.text ?? ''}`.trim().slice(0, 1_200);
+  const reply: AssistantReply = presented?.reply ?? { summary: note?.kind === 'needs_input' ? 'I need one detail before I can plan this. Nothing has been changed.' : failure, sections: [], sources: [], followUp: note?.kind === 'needs_input' ? note.text : null };
   const completion = presented?.completion ?? { status: note?.kind === 'needs_input' ? 'needs_input' as const : 'incomplete' as const, checks: [{ id: 'workflow_plan', status: 'missing' as const, detail: note?.text ?? 'No validated plan.' }], limitations: note ? [note.text] : [] };
   const actionIds = run?.actionIds ?? [];
   const route = workflowRoute(env, run);
