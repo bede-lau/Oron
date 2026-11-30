@@ -211,6 +211,10 @@ async function handle(request:Request){
    else if(method==='POST'){
     const b=await jsonBody(request);
     if(b?.operation==='review')result=await events.reviewEvent(g,b.readVersion,b.version,b.fields);
+    else if(b?.operation==='review-capture'){
+     if(Object.keys(b).some(k=>!['operation','token','readVersion','version'].includes(k)))throw new HttpError(400,'Review the selected capture without additional event fields.');
+     result=await events.reviewCapture(g,b.readVersion,b.version,b.token);
+    }
     else if(b?.operation==='review-group-plan'){
      if(Object.keys(b).some(k=>!['operation','groupId','groupRevision','planId','readVersion','version'].includes(k)))throw new HttpError(400,'Review the current group plan without additional event fields.');
      result=await events.reviewGroupPlan(g,b.readVersion,b.version,b.groupId,b.groupRevision,b.planId);

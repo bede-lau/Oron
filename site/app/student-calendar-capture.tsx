@@ -21,7 +21,7 @@ async function send(body:object|FormData){
  if(!res.ok){const error=await res.json().catch(()=>null) as {error?:string}|null;throw new CaptureRequestError(res.status,error?.error||'Could not complete the calendar review.');}
  return res;
 }
-export default function StudentCalendarCapture(){
+export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?:boolean}){
  const [mode,setMode]=useState<'file'|'paste'>('file'),[paste,setPaste]=useState(''),[pastedSource,setPastedSource]=useState<string|null>(null);
  const [file,setFile]=useState<File|null>(null),[review,setReview]=useState<CapturePreview|null>(null),[draft,setDraft]=useState<CaptureFields>(empty);
  const [inspection,setInspection]=useState<WorkbookInspection|null>(null),[selection,setSelection]=useState('');
@@ -98,6 +98,30 @@ export default function StudentCalendarCapture(){
   const blob=URL.createObjectURL(bytes),a=document.createElement('a');a.href=blob;a.download='oron-event.ics';a.click();
   setTimeout(()=>URL.revokeObjectURL(blob),30_000);setNotice('Calendar file prepared. Open it in your calendar app to finish importing.');
  }
+ async function reviewForGoogle(){
+  if(!review||!review.fields||!googleEvent||locked.current)return;
+  const current=generation.current;locked.current=true;setBusy(true);setError('');setNotice('');
+  try{
+   const [linkResponse,eventResponse]=await Promise.all([
+    fetch('/api/student-workspace/google-calendar',{cache:'no-store'}),
+    fetch('/api/student-workspace/google-event',{cache:'no-store'}),
+   ]);
+   if(!linkResponse.ok||!eventResponse.ok)throw new Error('Refresh your Google Calendar connection and event review, then try again.');
+   const link=await linkResponse.json() as {phase?:string;version?:string};
+   const event=await eventResponse.json() as {phase?:string;version?:string};
+   if(!stillCurrent(current))return;
+   if(link.phase!=='connected'||!link.version)throw new Error('Connect Google Calendar in your student workspace before reviewing this event. You can still download the .ics file.');
+   if(event.phase==='checking'||['review','oauth','exchange','ready'].includes(event.phase??''))throw new Error('Finish or close the existing Google event review before reviewing a captured event.');
+   const response=await fetch('/api/student-workspace/google-event',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'review-capture',token:review.token,readVersion:link.version,version:event.version??null})});
+   if(!response.ok){const data=await response.json().catch(()=>null) as {error?:string}|null;throw new Error(data?.error||'The capture could not be sent for review. Your .ics download remains available.');}
+   const result=await response.json() as {phase?:string;source?:string};
+   if(!stillCurrent(current))return;
+   if(result.phase!=='review'||result.source!=='capture')throw new Error('Google returned an unexpected event review. Your .ics download remains available.');
+   window.dispatchEvent(new Event('oron-student-google-event-capture-reviewed'));
+   setNotice('Event details are ready in your Google Calendar review. Google will ask for permission only if you choose to authorize it.');
+  }catch(e){if(stillCurrent(current))setError(e instanceof Error?e.message:'Could not review this capture for Google Calendar.');}
+  finally{if(stillCurrent(current)){locked.current=false;setBusy(false);}}
+ }
  async function discard(){
   const current=generation.current,token=review?.token??inspection?.token;
   try{if(token)await send({operation:'discard',token});}
@@ -107,7 +131,7 @@ export default function StudentCalendarCapture(){
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="capture-heading">
   <h2 id="capture-heading" className="text-lg font-semibold">Make a calendar file</h2>
   {deadlineMode&&file?<StudentAssessmentDeadlines file={file} onBack={()=>setDeadlineMode(false)} onComplete={()=>chooseFile(null)}/>:!review?<><fieldset><legend>Event source</legend><label><input type="radio" name="calendar-source" checked={mode==='file'} onChange={()=>switchMode('file')}/> Choose file</label> <label><input type="radio" name="calendar-source" checked={mode==='paste'} onChange={()=>switchMode('paste')}/> Paste notice</label></fieldset>
-  {mode==='paste'?<><label>Class notice or chat excerpt<textarea className="block min-h-32 w-full min-w-0 rounded-md border border-input bg-background p-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" value={paste} maxLength={24000} onChange={e=>changePaste(e.target.value)}/></label><p>Extracting sends this pasted text to OpenAI to find one event. Review the proposed details against the text before downloading. Oron does not save the text or event details.</p><p>Up to 24,000 characters. Your browser holds the review for up to 15 minutes.</p><Button type="button" disabled={!paste.trim()||busy} onClick={()=>void run(extract)}>Extract event for review</Button></>:<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
+  {mode==='paste'?<><label>Class notice or chat excerpt<textarea className="block min-h-32 w-full min-w-0 rounded-md border border-input bg-background p-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" value={paste} maxLength={24000} onChange={e=>changePaste(e.target.value)}/></label><p>Extracting sends this pasted text to OpenAI to find one event. Review the proposed details against the text before downloading. Oron does not save the pasted text.{googleEvent?' If you choose Google review, Oron temporarily stores the reviewed event details in encrypted form to complete the review.':''}</p><p>Up to 24,000 characters. Your browser holds the review for up to 15 minutes.</p><Button type="button" disabled={!paste.trim()||busy} onClick={()=>void run(extract)}>Extract event for review</Button></>:<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
    {workbook?<><p>Inspecting sends this workbook and its filename to Oron. Oron reads visible event rows on its server to prepare your selection. OpenAI receives none of the workbook.</p>
     <p>Use Title, Start and End headers in row 1, with optional TimeZone and Location. Use visible, unmerged cells. In Excel, format Start and End as Text before entering ISO values such as 2027-06-18 or 2027-06-18T14:00. Timed events need a UTC offset or a time zone such as Europe/London. For all-day events, End is the first day after the event.</p>
      {!inspection?<div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void run(extract)}>Inspect workbook</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDeadlineMode(true)}>Make private assessment reminders</Button></div>:<section aria-label="Workbook rows" className="space-y-2">
@@ -120,7 +144,7 @@ export default function StudentCalendarCapture(){
     </section>}
     <p>Up to 1 MiB, 8 sheets, 200 rows per sheet and 32 event rows. Oron processes the workbook in memory and keeps a random review ID and usage counter. Your browser holds the review for up to 15 minutes.</p>
    </>:<><p>Choose one notice or invitation. For PDF, PNG, JPEG, text or CSV, selecting Extract sends its contents to OpenAI under a generic filename to find one event. Oron receives the original filename. Corrections stay within Oron. For an Excel workbook, select an .xlsx file to inspect its event rows within Oron.</p>
-    <p>PDF, PNG, JPEG, text or CSV. Up to 4 MB, with a 24,000-character limit for text and CSV. Oron does not save the file or event details to its database or file storage. Your browser holds the review for up to 15 minutes. Oron records a random review ID and usage counter.</p>
+    <p>PDF, PNG, JPEG, text or CSV. Up to 4 MB, with a 24,000-character limit for text and CSV. Oron does not save the source file. {googleEvent?'If you choose Google review, Oron temporarily stores the reviewed event details in encrypted form to complete the review. ':'Oron does not save event details to its database or file storage. '}Your browser holds the review for up to 15 minutes. Oron records a random review ID and usage counter.</p>
     <Button type="button" disabled={!file||busy} onClick={()=>void run(extract)}>Extract event for review</Button>
    </>}</>}
   </>:<section aria-label="Review event file" className="space-y-3">
@@ -141,6 +165,7 @@ export default function StudentCalendarCapture(){
     <dl><dt>Start</dt><dd>{shown(review.fields.start,review.fields)}</dd><dt>{review.fields.allDay?'End date (exclusive)':'End'}</dt><dd>{shown(review.fields.end,review.fields)}</dd>
      {!review.fields.allDay&&<><dt>Time zone</dt><dd>{review.fields.timeZone}</dd></>}{review.fields.location&&<><dt>Location</dt><dd>{review.fields.location}</dd></>}</dl>
     <Button type="button" variant="outline" disabled={busy} onClick={()=>setEditing(true)}>Edit event details</Button>
+    {googleEvent&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void reviewForGoogle()}>Review for Google Calendar</Button>}
     <Button type="button" disabled={busy} onClick={()=>void run(download)}>Approve and download .ics</Button></>}
    <Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>Discard review</Button>
   </section>}
