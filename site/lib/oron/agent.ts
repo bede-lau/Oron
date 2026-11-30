@@ -164,7 +164,7 @@ function notionSectionTextMatches(content:string,title:string):boolean{
  const pattern=`(?:^| )${[...words.map(escape),lastPattern].join(' ')}(?: |$)`;
  return new RegExp(pattern,'u').test(directSourceTitleKey(content));
 }
-type AskOptions={telegramCommitment?:boolean;ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;voiceDerived?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
+type AskOptions={ownerTelegramText?:boolean;ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;voiceDerived?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
  /** A claimed durable turn. Every write below re-checks its fence; the final append commits its receipt. */
  turn?:TurnFence};
 function reportStage(callback:AskOptions['onStage'],entered:OronAgentStage[],stage:OronAgentStage){entered.push(stage);try{callback?.(stage);}catch{/* UI observers never change assistant behaviour. */}}
@@ -247,29 +247,6 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant').map(shieldCalculation);
  const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
  priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
-
- if (options.telegramCommitment && options.turn && !options.voiceDerived && !attachments.length && sourceIds === undefined) {
-  const { handleCalendarCommitment } = await import('./calendar-commitment');
-  const prefs = await settings(owner);
-  const zone = validTimeZone(prefs.timeZone) ? prefs.timeZone : 'Europe/London';
-  const routed = await latency.measure('intent_dispatch', () => routeUserTurn({
-   message: redactCredentials(message), priorTurns: [], timeZone: zone,
-   webAllowed: false, selectedSources: false, attachments: [], forceTool: 'track_invitation_booking',
-  }));
-  operationModel = routed.model;
-  const previous = [...priorTurns].reverse().find(turn => turn.role === 'assistant' && typeof (turn as Data).calendarCommitmentId === 'string');
-  reportStage(options.onStage, enteredStages, 'gather_context');
-  const tracked = await handleCalendarCommitment(owner, message, routed.arguments, options.turn, (previous as Data | undefined)?.calendarCommitmentId);
-  const sources = (tracked.sources ?? []).map(({ title, url }) => ({ title, url }));
-  const stage = modelStageReceipt('intent_dispatch', routed.model, 'completed', {usage: routed.usage});
-  return await saveDeterministicAnswer({
-   reply: withoutRenderedTerminalPeriod({ summary: tracked.summary, sections: [], sources, followUp: null }),
-   completion: { status: tracked.status, checks: [], limitations: [] },
-   details: tracked.commitmentId ? { calendarCommitmentId: tracked.commitmentId } : {},
-   actionIds: tracked.actionIds, reason: 'calendar_commitment', sourceRevisions: [], anchor: false,
-   modelAccounting: { stages: [stage] },
-  });
- }
 
  // The upload is persisted with the extraction review first. Subsequent drafts can
  // then refer to the original message in the existing action lineage guard.
@@ -500,19 +477,25 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   // A request that names what to buy and which stores to check runs the shopping flow: real product pages are read
   // and the reply names only what those pages showed. Anything else falls through untouched.
   const shoppingApi=(await import('./shopping-api')).shoppingApi(db(),runtime().SITE_ORIGIN||'https://oron.invalid');
-  // Only when the feature is on and the owner explicitly asks for the cloud computer: a read-only discovery job on one
-  // store's own search page. The reply reports the start only; results are unverified leads until Shopping reads the page.
-  if(runtime().COMPUTER_EXECUTOR==='on'){
+  // An explicit owner request can read one public HTTPS page or start a supported Shopping search.
+  if(options.ownerWebChat&&options.turn){
    const computer=await import('./computer/site-api');
    if(computer.asksForCloudComputer(message)){
-    const wanted=(await import('./shopping')).parseShoppingRequest(computer.stripCloudComputerPhrase(message),[shoppingApi.testShop]);
-    const merchant=wanted&&!wanted.storesDefaulted?wanted.merchants.find(item=>item.searchUrl):undefined;
-    if(wanted&&merchant){
-     let summary:string,jobId='';
-     try{const job=await computer.computerApi(runtime()).start(owner,{instruction:computer.discoveryInstruction(wanted.query),startUrl:merchant.searchUrl.replace('{query}',encodeURIComponent(wanted.query)),kind:'shopping_discovery',key:`chat_${conversation.id}_${priorTurns.length}`.replace(/[^A-Za-z0-9_-]/g,'_').slice(0,80)});jobId=job.id;summary=`Started a cloud computer search on ${merchant.name}. It only looks (no sign-in, basket or payment). Follow it in Shopping`;}
-     catch(error){summary=error instanceof Error&&error.name==='ComputerError'?`The cloud computer did not start: ${error.message.replace(/\.$/,'')}`:'The cloud computer did not start';}
-     return saveDeterministicAnswer({reply:normalizeAssistantReply({summary,sections:[],sources:[],followUp:null}),completion:{status:'incomplete',checks:[{id:'computer_job',status:jobId?'satisfied':'missing',detail:jobId?'A cloud computer job was started.':'No cloud computer job was started.'}],limitations:['Anything the cloud computer finds is an unverified lead until Shopping reads the product page.']},details:jobId?{computer:{jobId}}:{},reason:'computer_discovery',sourceRevisions:[],anchor:false,preserveSectionText:true});
+    const {computerReadTask,startComputerRead}=await import('./computer/chat');
+    const task=computerReadTask(message,shoppingApi.testShop);
+    let summary='Give me one public HTTPS link to read or name one supported shop to check',jobId='';
+    if(!computer.computerConfig(runtime()))summary='Computer use is switched off';
+    else if(task)try{
+     jobId=await startComputerRead(owner,options.turn,task,runtime());
+     summary=task.kind==='general'
+      ?`I started reading ${task.siteName}. The result will appear here`
+      :`I started looking on ${task.siteName}. You can follow the search here`;
+    }catch(error){
+     const code=error instanceof Error&&'code' in error?error.code:null;
+     summary=code==='unavailable'||code==='start_unknown'? 'I couldn’t confirm whether the browser started. Check Shopping before trying again' :
+      error instanceof Error&&error.name==='ComputerError'?error.message:'I couldn’t confirm the browser job';
     }
+    return saveDeterministicAnswer({reply:normalizeAssistantReply({summary,sections:[],sources:[],followUp:null,...(jobId?{computerJobId:jobId}:{})}),completion:{status:'incomplete',checks:[{id:'computer_job',status:jobId?'satisfied':'missing',detail:jobId?'A cloud computer job was started.':'A new cloud computer job was not confirmed.'}],limitations:jobId&&task?.kind==='shopping_discovery'?['Shopping checks the product page independently before a result is verified.']:[]},details:jobId?{computer:{jobId}}:{},reason:'computer_discovery',sourceRevisions:[],anchor:false,preserveSectionText:true});
    }
   }
   if((await import('./shopping')).parseShoppingRequest(message,[shoppingApi.testShop])){
@@ -749,7 +732,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // that action has a specific venue lookup already waiting for an answer.
  const explicitVenueLookup=!!initialVenueAnchor&&(!isActionCheckFollowup(message)||!!initialVenueAnchor.state)&&(privacyGatedLocationReply||locationLookupRequested(message,initialVenueAnchor.state,undefined)||pendingVenueContinuation||venueCandidateAnswer||singleCandidateConfirmation||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
  const restrictedVenueLookup=privacyGatedLocationReply||explicitVenueLookup&&(options.allowAutoWeb===false||sourceIds!==undefined);
- const routeInput={message,priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null};
+ const invitationTurn=options.ownerTelegramText&&!options.generatedPrompt&&!options.voiceDerived&&!attachments.length&&sourceIds===undefined?options.turn:undefined;
+ const invitationApi=invitationTurn?await import('./calendar-commitment'):null;
+ const invitationAnchor=invitationApi?priorTurns.findLast(turn=>turn.role==='assistant'&&typeof (turn as Data).calendarCommitmentId==='string'):null;
+ const invitationId=(invitationAnchor as Data|null|undefined)?.calendarCommitmentId as string|undefined;
+ const invitationBooking=invitationApi&&invitationId?await invitationApi.activeInvitationBooking(owner,invitationId,conversation.id):null;
+ const routeInput={message:redactCredentials(message),priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null,allowInvitationBooking:!!invitationTurn,invitationBooking};
  // A pending public-location consent is an information boundary. Independent
  // searches are parsed from this human turn alone, before the router or any
  // private-context retrieval can see the pending event or venue state.
@@ -1051,9 +1039,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  };
  // The router's label is always replaced for a typed source read, so a single unambiguous read with nothing pending
  // skips it: the dispatch below is exactly what the override produces. Anything else keeps the router.
- const routerFreeRead=modelFirst&&!restrictedVenueLookup&&!options.generatedPrompt&&!eventChain&&!initialVenueAnchor&&!activeCalendarEvent&&!hasBookingFollowUp(priorTurns)&&!awaitingOwnerInput(priorTurns as Data[])&&routerFreeSourceRead(message,sourceRead);
+ const routerFreeRead=modelFirst&&!invitationTurn&&!restrictedVenueLookup&&!options.generatedPrompt&&!eventChain&&!initialVenueAnchor&&!activeCalendarEvent&&!hasBookingFollowUp(priorTurns)&&!awaitingOwnerInput(priorTurns as Data[])&&routerFreeSourceRead(message,sourceRead);
  // A whole-message greeting or thanks with nothing pending needs no model: the router would only pick reply_directly.
- const quiet=modelFirst&&!restrictedVenueLookup&&!options.generatedPrompt&&sourceIds===undefined&&attachments.length===0&&!deterministicRead&&!eventChain&&!activeCalendarEvent&&!initialVenueAnchor&&!hasBookingFollowUp(priorTurns)&&!awaitingOwnerInput(priorTurns as Data[]);
+ const quiet=modelFirst&&!invitationTurn&&!restrictedVenueLookup&&!options.generatedPrompt&&sourceIds===undefined&&attachments.length===0&&!deterministicRead&&!eventChain&&!activeCalendarEvent&&!initialVenueAnchor&&!hasBookingFollowUp(priorTurns)&&!awaitingOwnerInput(priorTurns as Data[]);
  const social=quiet?simpleSocialReply(message):null;
  if(social){
   console.info('oron.integration.router_bypass',JSON.stringify({operation:'chat.social_reply',pendingEvent:false}));
@@ -1071,6 +1059,19 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(!deterministicRead&&!explicitVenueLookup)throw error;
    console.info('oron.integration.router_fallback',JSON.stringify({operation:sourceRead?.operation??'calendar.agenda.read',reason:error instanceof HttpError?`router_${error.status}`:'router_error'}));
   }
+ }
+ if(dispatch?.tool==='track_invitation_booking'&&invitationApi&&invitationTurn){
+  routerDiagnostics={router:routerDecision(dispatch)};
+  tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
+  reportStage(options.onStage,enteredStages,'gather_context');
+  const tracked=await invitationApi.handleCalendarCommitment(owner,submittedMessage,dispatch.arguments,invitationTurn,invitationId);
+  return await saveDeterministicAnswer({
+   reply:{summary:tracked.summary,sections:[],sources:(tracked.sources??[]).map(({title,url})=>({title,url})),followUp:null},
+   completion:{status:tracked.status,checks:[],limitations:[]},
+   details:tracked.commitmentId?{calendarCommitmentId:tracked.commitmentId}:{},
+   actionIds:tracked.actionIds,reason:'calendar_commitment',sourceRevisions:[],anchor:false,
+   modelAccounting:{stages:dispatchReceipts},
+  });
  }
  if(dispatch&&deterministicCalendarRead&&dispatch.tool!=='read_calendar_agenda')console.info('oron.integration.router_override',JSON.stringify({operation:'calendar.agenda.read',routed:dispatch.tool}));
  if(dispatch&&sourceRead&&dispatch.tool!=='search_personal_sources'){
