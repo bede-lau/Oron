@@ -233,6 +233,40 @@ function captureFetch(state:{planner:number;writes:number;gmail:number}){
  }) as typeof fetch;
 }
 
+test('a reviewed plan with verified connectors retries a model request for a redundant Calendar verifier',async()=>{
+ const message='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ const reviewedOrder=['calendar','email'] as const;
+ const capabilities=['gmail.read','reasoning.extract','action.calendar','action.email'];
+ const input={message,family:'research-and-capture' as const,recentMessages:[],capabilities,notionTargets:[],candidate:null,reviewedOrder};
+ const result=await planWithModel(async({previousError})=>{
+  if(!previousError)return {status:'ok',output:{status:'unsupported',unsupported:['Calendar event verification']}};
+  assert.match(previousError,/built-in approval and verified readback/);
+  return {status:'ok',output:capturePlan};
+ },input,{message,availableCapabilities:new Set(capabilities),selectedSourceIds:null,requestedActions:reviewedOrder,notionTargets:[],reviewedOrder});
+ assert.equal(result.kind,'plan');
+ assert.equal(result.planningCalls,2);
+});
+
+test('a reviewed plan reports the unavailable Tasks permission before making either draft',async t=>{
+ const {rows}=await captureFixture(t);
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+ const counts={planner:0,writes:0,gmail:0};
+ const delegated=captureFetch(counts);
+ globalThis.fetch=(async(input,init)=>{
+  if(new URL(String(input)).hostname==='api.openai.com'&&JSON.parse(String(init?.body)).tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')){
+   return Response.json({output:[{type:'function_call',name:'plan_reviewed_workflow',arguments:'{}'}]});
+  }
+  return delegated(input,init);
+ }) as typeof fetch;
+ const message='Create a Google Calendar event called “Calendar test” on 17 December 2031, 3–3:15 pm. After that event is verified, draft a Google Task called “Task test” in my default list.';
+ const result=await ask('owner',message,false,undefined,'current');
+ assert.equal(result.reply.summary,'Turn on Google Tasks access in Drafts, then send this again');
+ assert.deepEqual(result.actionIds,[]);
+ assert.equal(rows('workflow-run').length,0);
+ assert.deepEqual(counts,{planner:0,writes:0,gmail:0});
+});
+
 test('ask(): multi-action request makes separate exact drafts; the dependent action receives only the first verified receipt; no approval means no writes',async t=>{
  const {rows,sqlite}=await captureFixture(t);
  const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
