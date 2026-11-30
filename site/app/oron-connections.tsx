@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { SourceStatus } from "@/components/oron/source-status";
 import { GoogleMark } from "@/components/oron/marks";
 import { Form } from "@/components/ui/form";
@@ -144,7 +145,7 @@ export function GoogleConnection({
         <SourceStatus status={googleView.badge} label={googleView.status === "unverified" ? "Not verified" : undefined} />
       </div>
 
-      <p className="field-hint"><a href="/about/privacy" style={{ textDecoration: "underline" }}>How Oron uses Google data</a></p>
+      <p className="field-hint"><Link href="/about/privacy" style={{ textDecoration: "underline" }}>How Oron uses Google data</Link></p>
       {settings.googleClientId && <p className="field-hint google-client-id-status">Configured OAuth client ID: <code>{settings.googleClientId}</code></p>}
 
       {/* Credentials come first: the connect button cannot work without them,

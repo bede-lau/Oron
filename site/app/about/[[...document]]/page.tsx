@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 
 const pages = { overview: "About Oron", privacy: "Privacy policy", terms: "Terms of use" } as const;
@@ -20,7 +21,7 @@ function Overview() {
   return <>
     <p>Oron is a personal assistant for research, notes, and tasks. Its signed-in workspace brings together the sources and services you choose to connect.</p>
     <p>With your permission, Oron can read Gmail, Google Drive and Calendar to answer questions, find relevant context, and prepare tasks. You can enable additional permissions for features such as sending email, adding calendar events, or working with Google Tasks and Contacts.</p>
-    <p><a href="/" style={{ textDecoration: "underline" }}>Open your Oron workspace</a></p>
+    <p><Link href="/" style={{ textDecoration: "underline" }}>Open your Oron workspace</Link></p>
   </>;
 }
 
@@ -54,7 +55,7 @@ export default async function PublicOronDocument({ params }: PageProps) {
     <main style={{ width: "min(100% - 2.5rem, 43rem)", margin: "0 auto", padding: "3rem 0", fontSize: "1rem", lineHeight: 1.65 }}>
       <nav aria-label="About Oron" style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem 1.25rem" }}>
         {([["overview", "/about"], ["privacy", "/about/privacy"], ["terms", "/about/terms"]] as const).map(([key, href]) => (
-          <a key={key} href={href} aria-current={name === key ? "page" : undefined} style={{ textDecoration: "underline" }}>{pages[key]}</a>
+          <Link key={key} href={href} aria-current={name === key ? "page" : undefined} style={{ textDecoration: "underline" }}>{pages[key]}</Link>
         ))}
       </nav>
       <h1 style={{ margin: "1.5rem 0 0.75rem", fontSize: "2rem", fontWeight: 650 }}>{pages[name]}</h1>
