@@ -25,7 +25,7 @@ export default function StudentJournal({socialRead=false,appointments=false,cont
   {watches&&<StudentWatches telegram={telegram} secFilings={secFilings} studyGoals={studyGoals}/>}
   {studyGoals&&<StudentDay telegram={telegram} googleCalendar={googleCalendar}/>}
   {contacts&&<StudentContacts/>}
-  {gmail&&<StudentGoogleCalendar gmail/>}
+  {gmail&&<StudentGoogleCalendar gmail calendarCapture={calendarCapture} canCreate={googleCalendar&&googleEvent}/>}
   {googleCalendar&&<StudentGoogleCalendar canCreate={googleEvent}/>}
   {studyGoals&&<StudentStudyGoals telegram={telegram}/>}
   {healthImport&&<HealthKitReview endpoint="/api/student-workspace/healthkit"/>}

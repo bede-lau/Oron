@@ -2,19 +2,24 @@
 
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
+import type {CapturePreview} from '@/lib/oron/student-calendar-capture';
 import {request} from './oron-shared';
+import StudentCalendarCapture from './student-calendar-capture';
 
 type Link={phase:'disconnected'|'pending'|'review'|'connected'|'stale';version?:string;account?:string};
-type Message={header:{subject:string;from:string;received:string};body:string;checkedAt:number;summaryProof?:string};
+type Message={header:{subject:string;from:string;received:string};body:string;checkedAt:number;summaryProof?:string;calendarProof?:string};
 type Summary={summary:string;checkedAt:number};
+type Operation='start'|'confirm'|'disconnect'|'readContent'|'summarizeContent'|'captureCalendar';
 const url='/api/student-workspace/gmail-content';
 
-export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:{selection:string;metadataVersion:string;selectedHeader:{subject:string;from:string;received:string};onClose:()=>void}){
+export function GmailContent({selection,metadataVersion,selectedHeader,onClose,calendarCapture=false,googleEvent=false}:{selection:string;metadataVersion:string;selectedHeader:{subject:string;from:string;received:string};onClose:()=>void;calendarCapture?:boolean;googleEvent?:boolean}){
  const [link,setLink]=useState<Link>(),[message,setMessage]=useState<Message>(),[consent,setConsent]=useState(false);
- const [busy,setBusy]=useState(false),[error,setError]=useState(''),[disconnecting,setDisconnecting]=useState(false),[summaryConsent,setSummaryConsent]=useState(false),[summary,setSummary]=useState<Summary>();
+ const [pending,setPending]=useState<Operation>(),[error,setError]=useState(''),[disconnecting,setDisconnecting]=useState(false),[summaryConsent,setSummaryConsent]=useState(false),[summary,setSummary]=useState<Summary>();
+ const [calendarReview,setCalendarReview]=useState<CapturePreview>();
+ const busy=!!pending;
  const serial=useRef(0),activeSelection=useRef(selection),abort=useRef<AbortController|null>(null),updates=useRef<BroadcastChannel|null>(null);
  const invalidate=useCallback(()=>{serial.current++;abort.current?.abort();abort.current=null;},[]);
- const clear=useCallback(()=>{invalidate();setMessage(undefined);setConsent(false);setSummaryConsent(false);setSummary(undefined);setBusy(false);setError('');setDisconnecting(false);},[invalidate]);
+ const clear=useCallback(()=>{invalidate();setMessage(undefined);setConsent(false);setSummaryConsent(false);setSummary(undefined);setCalendarReview(undefined);setPending(undefined);setError('');setDisconnecting(false);},[invalidate]);
  const sync=useCallback(async()=>{
   const id=++serial.current;
   try{const value=await request<Link>(url);if(id===serial.current){setLink(value);setError('');}}
@@ -34,9 +39,9 @@ export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:
   document.addEventListener('visibilitychange',visibility);window.addEventListener('hashchange',hash);window.addEventListener('pageshow',pageRestore);
   return()=>{mounted=false;invalidate();updates.current=null;channel?.close();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('hashchange',hash);window.removeEventListener('pageshow',pageRestore);};
  },[selection,metadataVersion,clear,invalidate,sync]);
- async function run(operation:'start'|'confirm'|'disconnect'|'readContent'|'summarizeContent'){
-  const id=++serial.current;setBusy(true);setError('');
-  const controller=operation==='readContent'||operation==='summarizeContent'?new AbortController():null;abort.current=controller;
+ async function run(operation:Operation){
+  const id=++serial.current;setPending(operation);setError('');
+  const controller=operation==='readContent'||operation==='summarizeContent'||operation==='captureCalendar'?new AbortController():null;abort.current=controller;
   const post=<T,>(data:object)=>request<T>(url,{method:'POST',body:JSON.stringify(data),...(controller?{signal:controller.signal}:{})});
   try{
    if(operation==='start'){
@@ -50,12 +55,16 @@ export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:
     if(!summaryConsent||!message?.summaryProof||!link?.version)return;
     const value=await post<Summary>({operation,version:link.version,metadataVersion,selection,summaryProof:message.summaryProof,consent:'summarize'});
     if(id===serial.current&&activeSelection.current===selection&&document.visibilityState!=='hidden'&&link?.phase==='connected')setSummary(value);
+   }else if(operation==='captureCalendar'){
+    if(!calendarCapture||!message?.calendarProof||link?.phase!=='connected')return;
+    const value=await request<CapturePreview>('/api/student-workspace/calendar-capture',{method:'POST',body:JSON.stringify({operation:'captureGmailMessage',calendarProof:message.calendarProof}),signal:controller?.signal});
+    if(id===serial.current&&activeSelection.current===selection&&document.visibilityState!=='hidden')setCalendarReview(value);
    }else{
     const value=await post<Link>({operation,version:link?.version});
     if(id===serial.current){setLink(value);setMessage(undefined);setConsent(false);setDisconnecting(false);updates.current?.postMessage('changed');window.dispatchEvent(new Event('oron-student-gmail-content-changed'));}
    }
   }catch(e){if(id===serial.current)setError(e instanceof Error?e.message:'Could not complete message access.');}
-  finally{if(id===serial.current){abort.current=null;setBusy(false);}}
+  finally{if(id===serial.current){abort.current=null;setPending(undefined);}}
  }
  return <section className="mt-2 grid gap-2" aria-label="Selected Gmail message content">
   {!message&&link?.phase==='disconnected'&&<><p>Google’s permission can read your mailbox. Oron opens only the one message you explicitly choose here. The selected message is shown temporarily and is not saved or sent to a model.</p><Button type="button" variant="outline" disabled={busy} onClick={()=>void run('start')}>Connect to read this message</Button></>}
@@ -75,13 +84,14 @@ export function GmailContent({selection,metadataVersion,selectedHeader,onClose}:
    <p role="status">Oron shows this message here temporarily.</p>
    {message.summaryProof&&<>
     <p>To summarize, Oron sends only this selected message’s plain text to OpenAI. The summary is shown temporarily and is not saved.</p>
-    {busy&&<p role="status" aria-live="polite">Summarizing this selected message…</p>}
+    {pending==='summarizeContent'&&<p role="status" aria-live="polite">Summarizing this selected message…</p>}
     {!summary&&<>
      <label className="flex items-start gap-2"><input type="checkbox" checked={summaryConsent} disabled={busy} onChange={e=>setSummaryConsent(e.target.checked)}/><span>I consent to sending this selected message’s text to OpenAI for a summary now.</span></label>
-     <Button type="button" disabled={busy||!summaryConsent} onClick={()=>void run('summarizeContent')}>{busy?'Summarizing…':'Summarize this message'}</Button>
+     <Button type="button" disabled={busy||!summaryConsent} onClick={()=>void run('summarizeContent')}>{pending==='summarizeContent'?'Summarizing…':'Summarize this message'}</Button>
     </>}
     {summary&&<div aria-label="Selected message summary" className="grid gap-1"><p><strong>Summary:</strong> {summary.summary}</p><p role="status">Source checked <time dateTime={new Date(summary.checkedAt).toISOString()}>{new Date(summary.checkedAt).toLocaleString()}</time></p></div>}
    </>}
+   {calendarCapture&&message.calendarProof&&(!calendarReview?<><p>Oron checks this email for event details. You can fill in anything missing, then choose how to add it to your calendar.</p><Button type="button" variant="outline" disabled={busy} onClick={()=>void run('captureCalendar')}>{pending==='captureCalendar'?'Checking this email…':'Review a calendar event from this email'}</Button></>:<StudentCalendarCapture initialGmailReview={calendarReview} googleEvent={googleEvent} onCloseGmailReview={()=>setCalendarReview(undefined)}/>)}
    <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={()=>{clear();onClose();}}>Close message</Button><Button type="button" variant="outline" onClick={()=>{clear();setDisconnecting(true);}}>Disconnect message access</Button></div>
    {disconnecting&&<div><p>Disconnect this workspace’s message access?</p><Button type="button" disabled={busy} onClick={()=>void run('disconnect')}>Confirm disconnect</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDisconnecting(false)}>Keep access</Button></div>}
   </>}
