@@ -811,5 +811,7 @@ test('second review of the live follow-up: a pictured shortlist venue loses its 
  assert.ok(said.includes('classic French')&&!said.includes('couldn’t find an official photo'),'the venue whose photo is sent');
  assert.ok(said.includes('no verified photo available'),'the venue with no photo');
  const built=buildVenueCards({reply:{summary:'Brasserie Zédel is a good pick',sections:[{title:'Details',items:['Brasserie Zédel: classic French, cheap prix fixe','Walk-ins: usually fine before 6pm']}],sources:[],followUp:null} as never,message:'Is Brasserie Zédel good for dinner? Send a photo',evidence:{urls:[ZEDEL],citations:[{url:ZEDEL,title:TITLES[ZEDEL]}]},places:venuePagePlaces(ZEDEL_PAGE,ZEDEL)});
- assert.equal(built.cards.length,1);assert.equal(built.cards[0].listed,undefined);assert.equal(built.cards[0].photo,ZEDEL_OG);
+ assert.equal(built.cards.length,1);assert.equal(built.cards[0].listed,undefined);assert.equal(built.cards[0].photo,ZEDEL_OG); // A short label that could be a restaurant's name ("Sides") still counts as another venue.
+ const rival=buildVenueCards({reply:{summary:'Sides is the better pick',sections:[{title:'Options',items:['Brasserie Zédel: classic French','Sides: fried chicken']}],sources:[],followUp:null} as never,message:'Is Brasserie Zédel good for dinner? Send a photo',evidence:{urls:[ZEDEL],citations:[{url:ZEDEL,title:TITLES[ZEDEL]}]},places:venuePagePlaces(ZEDEL_PAGE,ZEDEL)});
+ assert.ok(rival.cards.every(card=>card.listed===true));
 });
