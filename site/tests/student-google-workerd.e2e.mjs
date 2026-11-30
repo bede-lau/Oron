@@ -14,6 +14,7 @@ const lanes={
  calendar:{path:base+'/google-calendar',env:'STUDENT_GOOGLE_',project:'771122',scope:'calendar.events.owned.readonly'},
  gmail:{path:base+'/gmail',env:'STUDENT_GMAIL_',project:'661144',scope:'gmail.metadata'},
  gmailContent:{path:base+'/gmail-content',env:'STUDENT_GMAIL_CONTENT_',project:'662244',scope:'gmail.readonly'},
+ gmailDraft:{path:base+'/gmail-provider-draft',env:'STUDENT_GMAIL_DRAFT_WRITE_',project:'663355',scope:'gmail.compose'},
  contacts:{path:base+'/contacts',env:'STUDENT_CONTACTS_',project:'550011',scope:'contacts.readonly'},
  event:{path:base+'/google-event',env:'STUDENT_GOOGLE_WRITE_',project:'881133',scope:'calendar.events.owned'},
 };
@@ -26,6 +27,7 @@ const certsUrl='https://www.googleapis.com/oauth2/v3/certs';
 const userInfo='https://openidconnect.googleapis.com/v1/userinfo';
 const collection='/calendar/v3/calendars/primary/events';
 const inbox='/gmail/v1/users/me/messages';
+const drafts='/gmail/v1/users/me/drafts';
 const draftRelay='https://draft-runtime-fixture.invalid',relaySecret='synthetic-assist-relay-signing-secret-000';
 const fixtureName='Ali Fixture';
 const telegramBot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
@@ -34,7 +36,7 @@ const telegramWebhook=origin+'/api/telegram/webhook';
 const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-20000300004';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -42,6 +44,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const {publicKey,privateKey}=await generateKeyPair('RS256');
  const jwk={...await exportJWK(publicKey),kid:'compiled-fixture-key',alg:'RS256',use:'sig'};
  const roster=JSON.stringify([a,b]),flows=new Map(),tokens=new Map(),events=new Map(),calls=[],unexpected=[];
+ const providerDrafts=new Map();
  const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set(),telegramSends=[],dayReads=[];
  const received=String(Date.now());
  let calendarGate;
@@ -56,12 +59,13 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
   TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
  if(content)bindings.STUDENT_GMAIL_CONTENT_PARTICIPANTS=roster;
+ if(draftWrite)bindings.STUDENT_GMAIL_DRAFT_WRITE_PARTICIPANTS=roster;
  if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
  if(summary)bindings.STUDENT_GMAIL_SUMMARY_MODEL='gpt-6.1-terra';
  if(assist==='runtime')Object.assign(bindings,{ORON_AGENT_RUNTIME_URL:draftRelay,ORON_AGENT_RUNTIME_SECRET:relaySecret});
  else if(assist||summary)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
  const modelRequests=[];
- for(const lane of Object.values(lanes).filter(lane=>content||lane!==lanes.gmailContent))Object.assign(bindings,{
+ for(const lane of Object.values(lanes).filter(lane=>(content||lane!==lanes.gmailContent)&&(draftWrite||lane!==lanes.gmailDraft)))Object.assign(bindings,{
   [lane.env+'PROJECT_NUMBER']:lane.project,[lane.env+'CLIENT_ID']:client(lane),[lane.env+'CLIENT_SECRET']:secret(lane),
  });
  const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:cfg.compatibility_flags,compatibilityDate:cfg.compatibility_date,
@@ -146,11 +150,36 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     const id=await new SignJWT({nonce}).setProtectedHeader({alg:'RS256',kid:jwk.kid}).setIssuer('https://accounts.google.com')
      .setAudience(client(lane)).setSubject(sub).setIssuedAt(now).setExpirationTime(now+300).sign(privateKey);
     return Response.json({access_token:access,token_type:'Bearer',expires_in:3600,id_token:id,scope:grants(lane),
-     ...(lane===lanes.event?{}:{refresh_token:'fixture-refresh-'+crypto.randomUUID()})});
+     ...(lane===lanes.event||lane===lanes.gmailDraft?{}:{refresh_token:'fixture-refresh-'+crypto.randomUUID()})});
    }
    if(url.href===userInfo&&identity){
     calls.push('identity');
     return Response.json({sub:identity.sub});
+   }
+   if(url.origin==='https://gmail.googleapis.com'&&url.pathname===drafts&&request.method==='POST'&&identity?.lane===lanes.gmailDraft){
+    calls.push('gmail-draft-create');
+    assert.equal(request.headers.get('cookie'),null);
+    const result=await request.json(),message=result.message;
+    const mime=Buffer.from(message.raw,'base64url').toString('utf8'),separator=mime.indexOf('\r\n\r\n');
+    assert.ok(separator>0);
+    const headers=mime.slice(0,separator).replace(/\r\n([ \t])/g,'$1').split('\r\n').map(line=>{
+     const index=line.indexOf(':');
+     return {name:line.slice(0,index),value:line.slice(index+1).trimStart()};
+    });
+    const bytes=Buffer.from(mime.slice(separator+4).replace(/\s+/g,''),'base64');
+    const id='fixture-draft-'+crypto.randomUUID();
+    providerDrafts.set(id,{actor:identity.actor,id,message:{id:'message-'+id,threadId:message.threadId,labelIds:['DRAFT'],
+     payload:{mimeType:'text/plain',headers,body:{data:bytes.toString('base64url')}}}});
+    if(blocked.has('gmail-draft-lost-ack'))return new Response(null,{status:502});
+    return Response.json({id});
+   }
+   if(url.origin==='https://gmail.googleapis.com'&&url.pathname.startsWith(drafts+'/')&&request.method==='GET'&&identity?.lane===lanes.gmailContent){
+    calls.push('gmail-draft-readback');
+    assert.equal(url.searchParams.get('format'),'full');
+    const found=providerDrafts.get(url.pathname.split('/').at(-1));
+    if(!found||found.actor!==identity.actor)return Response.json({error:{code:404}},{status:404});
+    const message=blocked.has('gmail-draft-mismatch')?{...found.message,threadId:'unrelated-thread'}:found.message;
+    return Response.json({id:found.id,message});
    }
    if(url.origin==='https://www.googleapis.com'&&url.pathname===collection&&request.method==='POST'&&identity?.lane===lanes.event){
     calls.push('create');
@@ -195,6 +224,13 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     }
     assert.equal(url.pathname,inbox+'/fixture-header');
     assert.equal(url.searchParams.get('format'),'metadata');
+    if(draftWrite&&url.searchParams.get('fields')==='id,threadId,labelIds,internalDate,payload/headers'){
+     calls.push('gmail-draft-source');
+     assert.deepEqual(url.searchParams.getAll('metadataHeaders'),['Subject','From','Reply-To','Message-ID']);
+     return Response.json({id:'fixture-header',threadId:'fixture-thread-'+identity.actor,labelIds:archivedInbox.has(identity.actor)?[]:['INBOX'],internalDate:received,
+      payload:{headers:[{name:'Subject',value:(changedInbox.has(identity.actor)?'Updated header ':'Header ')+identity.actor},
+       {name:'From',value:'example@example.invalid'},{name:'Reply-To',value:'Course team <course@example.invalid>'},{name:'Message-ID',value:'<original-'+identity.actor+'@fixture.invalid>'}]}});
+    }
     return Response.json({id:'fixture-header',labelIds:archivedInbox.has(identity.actor)?[]:['INBOX'],internalDate:received,
      payload:{headers:[{name:'Subject',value:(changedInbox.has(identity.actor)?'Updated header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],body:{data:'fixture mail body excluded'}}});
    }
@@ -313,7 +349,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   assert.equal(review.status,'review');
   assert.equal((await request(actor,path,{operation:'confirm',version:review.version})).status,'linked');
  }
- return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads};
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads};
 }
 
 test('compiled private Telegram calendar consent binds one exact day and suppresses revoked-event delivery',{timeout:45_000},async t=>{
@@ -675,6 +711,100 @@ test('compiled explicit private brief includes current Calendar evidence and sur
  assert.deepEqual(disconnected.googleCalendar,{state:'disconnected'});
  assert.equal(calls(),beforeStale+2);
  assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student Gmail draft copies require exact approval and survive readback uncertainty without a second create',{timeout:45_000},async t=>{
+ const f=await setup(t,{content:true,draftWrite:true}),mail=lanes.gmail.path,draftApi=lanes.gmailDraft.path;
+ const versions={};
+ for(const actor of [a,b]){
+  versions[actor]=await f.connect(actor,lanes.gmail);
+  await f.connect(actor,lanes.gmailContent);
+ }
+ const privateOp=(actor,operation,fields={})=>f.request(actor,mail,{operation,version:versions[actor],...fields});
+ const selection={};
+ for(const actor of [a,b])selection[actor]=(await privateOp(actor,'read',{mode:'recent'})).headers[0].draftSelection;
+ const copy=(actor,operation,revision,expected=200,selected=selection[actor])=>f.request(actor,draftApi,
+  {operation,version:versions[actor],selection:selected,...(revision?{revision}:{})},expected);
+ const save=async(actor,body)=>{
+  const result=await privateOp(actor,'reviewReplyDraft',{selection:selection[actor],body});
+  await privateOp(actor,'confirmReplyDraft',{token:result.token,confirmed:true});
+ };
+ const creates=()=>f.calls.filter(call=>call==='gmail-draft-create').length;
+ const reads=()=>f.calls.filter(call=>call==='gmail-draft-readback').length;
+ const first='I’ll bring the revised slides.\n\nThanks,\nA';
+ await save(a,first);await save(b,'B has a different reply.');
+ assert.equal(creates(),0);
+ const opened=await privateOp(a,'openReplyDraft',{selection:selection[a]});
+ assert.equal(opened.providerDraftEnabled,true);
+ await copy(b,'review',undefined,409,selection[a]);
+ const stale=await copy(a,'review');
+ assert.equal(stale.phase,'review');
+ assert.deepEqual(stale.review,{recipient:'course@example.invalid',subject:'Re: Header '+a,sourceSubject:'Header '+a,
+  threadId:'fixture-thread-'+a,body:first,account:'ubject'});
+ await copy(a,'create',stale.revision,409);
+ await save(a,first+' updated');
+ await copy(a,'authorize',stale.revision,409);
+ const cancelled=await copy(a,'review');assert.notEqual(cancelled.revision,stale.revision);
+ assert.deepEqual(await copy(a,'cancel',cancelled.revision),{phase:'empty'});
+ await copy(a,'create',cancelled.revision,409);
+ const approve=async actor=>{
+  const review=await copy(actor,'review');
+  assert.equal(review.phase,'review');
+  const result=await copy(actor,'authorize',review.revision);
+  const auth=new URL(result.url);
+  assert.equal(auth.searchParams.get('access_type'),'online');
+  await f.request(actor,f.callback(actor,lanes.gmailDraft,result.url),undefined,303);
+  const ready=await copy(actor,'status');
+  assert.equal(ready.phase,'ready');
+  return ready;
+ };
+ const readyA=await approve(a);
+ assert.equal(readyA.review.body,first+' updated');
+ assert.equal(creates(),0,'OAuth exchange does not copy the draft');
+ f.blocked.add('gmail-draft-mismatch');
+ const racing=await Promise.allSettled([copy(a,'create',readyA.revision),copy(a,'create',readyA.revision)]);
+ for(const result of racing){
+  if(result.status==='rejected')assert.match(result.reason.message,/409|connection changed/i);
+ }
+ const pending=racing.find(result=>result.status==='fulfilled'&&result.value.phase==='uncertain')?.value;
+ assert.ok(pending,'one confirmation recorded the outcome');
+ assert.equal(pending.phase,'uncertain');assert.equal(pending.canCheck,true);
+ assert.equal(creates(),1);assert.equal(reads(),1);
+ assert.equal((await copy(a,'create',readyA.revision)).phase,'uncertain');
+ assert.equal(creates(),1);
+ f.blocked.delete('gmail-draft-mismatch');
+ const verified=await copy(a,'check',pending.revision);
+ assert.equal(verified.phase,'verified');assert.ok(verified.draftId);
+ const saved=f.providerDrafts.get(verified.draftId);
+ assert.equal(saved.actor,a);
+ assert.equal(saved.message.threadId,'fixture-thread-'+a);
+ assert.equal(Buffer.from(saved.message.payload.body.data,'base64url').toString().replaceAll('\r\n','\n'),first+' updated');
+ assert.equal(saved.message.payload.headers.find(h=>h.name==='To').value,'course@example.invalid');
+ assert.equal(saved.message.payload.headers.find(h=>h.name==='In-Reply-To').value,'<original-'+a+'@fixture.invalid>');
+ assert.equal(reads(),2);
+ assert.equal((await copy(a,'review')).draftId,verified.draftId);
+ assert.equal(reads(),2);
+ await copy(b,'check',verified.revision,409);
+ const wrongAccount=await copy(b,'review');
+ const differentConsent=await copy(b,'authorize',wrongAccount.revision);
+ await f.request(b,f.callback(a,lanes.gmailDraft,differentConsent.url),undefined,409);
+ assert.equal(creates(),1,'the wrong Google account cannot authorize a draft');
+ const interrupted=await copy(b,'status');
+ assert.equal(interrupted.phase,'oauth');
+ assert.deepEqual(await copy(b,'cancel',interrupted.revision),{phase:'empty'});
+ const readyB=await approve(b);
+ f.blocked.add('gmail-draft-lost-ack');
+ const lost=await copy(b,'create',readyB.revision);
+ assert.equal(lost.phase,'uncertain');assert.equal(lost.canCheck,false);assert.equal(lost.draftId,undefined);
+ await copy(b,'check',lost.revision,409);
+ assert.equal((await copy(b,'create',readyB.revision)).phase,'uncertain');
+ assert.equal((await copy(b,'review')).phase,'uncertain');
+ assert.equal(creates(),2,'each exact mailbox message got one create even after an uncertain response');
+ assert.equal(f.providerDrafts.size,2);assert.equal(reads(),2,'unknown IDs never trigger a whole mailbox search');
+ assert.equal(f.modelRequests.length,0);
+ assert.deepEqual(f.unexpected,[]);
+ const keys=await f.db.prepare('SELECT value FROM keys').all(),records=await f.db.prepare('SELECT data FROM records').all();
+ assert.doesNotMatch(JSON.stringify([keys.results,records.results]),/revised slides|course@example.invalid|B has a different reply|fixture-access-/);
 });
 
 test('compiled student reply drafts save and reopen privately without any mailbox write',{timeout:45_000},async t=>{
