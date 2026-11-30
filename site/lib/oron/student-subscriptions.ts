@@ -98,7 +98,7 @@ export async function reviewSubscriptionReminder(g:StudentGrant,input:Data,now=D
  await reminderAccess(g);
  if(!input||Object.keys(input).some(k=>!['operation','id','version','occurrenceDate','date','time'].includes(k))||!uuid(input.id)||!uuid(input.version)||!validDate(input.occurrenceDate)||!validDate(input.date)||input.date>input.occurrenceDate||typeof input.time!=='string')throw invalid();
  const {item}=await reminderSource(g,input.id,input.version,input.occurrenceDate,now);
- const reminderId=await actionHash(['student-subscription-reminder',g.scope,g.generation,input.id,input.occurrenceDate]);
+ const reminderId=await actionHash(['student-subscription-reminder',g.scope,input.id,input.occurrenceDate]);
  const title='Subscription reminder: '+item.name;
  const goal=await reviewStudyGoal(g,{title,nextStep:title,timeZone:'Europe/London',tone:'gentle',schedule:{type:'once',date:input.date,time:input.time}},now,undefined,undefined,{id:reminderId},true);
  const draft:ReminderDraft={id:input.id,version:input.version,occurrenceDate:input.occurrenceDate,reminderId,goalToken:goal.token,generation:g.generation,expires:now+600000};
@@ -108,7 +108,7 @@ export async function reviewSubscriptionReminder(g:StudentGrant,input:Data,now=D
 export async function confirmSubscriptionReminder(g:StudentGrant,input:Data,now=Date.now()){
  await reminderAccess(g);if(!input||Object.keys(input).some(k=>!['operation','token'].includes(k))||typeof input.token!=='string'||input.token.length>16000)throw invalid();
  let draft:ReminderDraft;try{draft=JSON.parse(await unseal(input.token,reminderContext(g)));}catch{throw conflict();}
- if(!draft||draft.generation!==g.generation||!uuid(draft.id)||!uuid(draft.version)||!validDate(draft.occurrenceDate)||typeof draft.reminderId!=='string'||draft.reminderId!==await actionHash(['student-subscription-reminder',g.scope,g.generation,draft.id,draft.occurrenceDate]))throw conflict();
+ if(!draft||draft.generation!==g.generation||!uuid(draft.id)||!uuid(draft.version)||!validDate(draft.occurrenceDate)||typeof draft.reminderId!=='string'||draft.reminderId!==await actionHash(['student-subscription-reminder',g.scope,draft.id,draft.occurrenceDate]))throw conflict();
  const existing=await get(g.scope,'student-study-goal',draft.reminderId);
  if(existing){const goal=await studyGoalView(g,existing,now);await reminderAccess(g);return {phase:'saved' as const,reminder:savedReminder(goal)};}
  if(draft.expires<=Math.max(now,Date.now()))throw conflict();

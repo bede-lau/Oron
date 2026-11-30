@@ -34,3 +34,15 @@ test('changed source, expired review and atomic source change cannot save a remi
  assert.equal((await call({operation:'confirm-reminder',token:race.token})).status,409);
  assert.equal(Number(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()!.n),0);
 });
+test('re-enrollment cannot create a second reminder for the same occurrence',async t=>{
+ const f=studentFixture();t.after(f.close);Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:'["student-a"]',STUDENT_STUDY_GOAL_PARTICIPANTS:'["student-a"]'});
+ const call=(actor:string,path:string,body?:object)=>f.request(actor,path,body?'POST':'GET',body),id=crypto.randomUUID(),fields={name:'Library',amount:'5',currency:'GBP',billingDate:'2032-01-31',cadence:'monthly'};
+ const draft=await (await call('student-a',endpoint,{operation:'review',action:'add',id,expectedVersion:null,fields})).json() as {token:string};await call('student-a',endpoint,{operation:'confirm',confirmed:true,token:draft.token});
+ const items=await (await call('student-a',endpoint+'?month=2032-02')).json() as {items:{version:string}[]};const request={operation:'review-reminder',id,version:items.items[0].version,occurrenceDate:'2032-02-29',date:'2032-02-28',time:'10:00'};
+ const first=await (await call('student-a',endpoint,request)).json() as {token:string};const original=await (await call('student-a',endpoint,{operation:'confirm-reminder',token:first.token})).json() as {reminder:{id:string;date:string;time:string}};
+ const admin='/api/student-workspace-access';const revoked=await (await call('private-owner',admin,{actor:'student-a',active:false,generation:null})).json() as {participants:{actor:string;generation:string}[]};
+ const generation=revoked.participants.find(p=>p.actor==='student-a')!.generation;assert.equal((await call('private-owner',admin,{actor:'student-a',active:true,generation})).status,200);
+ assert.equal((await call('student-a',endpoint,{operation:'confirm-reminder',token:first.token})).status,409);
+ const fresh=await (await call('student-a',endpoint,{...request,date:'2032-02-27'})).json() as {token:string};const replay=await (await call('student-a',endpoint,{operation:'confirm-reminder',token:fresh.token})).json() as typeof original;
+ assert.deepEqual(replay.reminder,original.reminder);const goals=await (await call('student-a','/api/student-workspace/study-goals')).json() as {goals:unknown[]};assert.equal(goals.goals.length,1);
+});
