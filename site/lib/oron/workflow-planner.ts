@@ -142,6 +142,24 @@ export type PlanOutcome =
   | { kind: 'unsupported'; capabilities: string[]; planningCalls: number }
   | { kind: 'failed'; reason: string; planningCalls: number };
 
+/** A planner can incorrectly insist on fetching pages for a plain search summary.
+ * Recover only this two-step, read-only request, using the same validator as model plans. */
+function recoverSearchSummary(ctx: ValidationContext, unsupported: readonly string[]): WorkflowPlan | null {
+  if (unsupported.length !== 1 || unsupported[0] !== 'links.read' || ctx.availableCapabilities.has('links.read') ||
+      ctx.selectedSourceIds !== null || ctx.requestedActions.length || !explicitPublicQuery(ctx.message)) return null;
+  const match = /^(?:please\s+)?search the web for (.{3,200}?),?\s+(?:and then|then)\s+(?:summari[sz]e|recap)\s+(?:it|its purpose|the (?:result|results|mission|findings|returned search results))(?: in one sentence)?[.!]?\s*(?:(?:use (?:the )?(?:returned )?search (?:results|evidence)(?: directly)?|do not open (?:any )?(?:linked )?pages)[.;!]?\s*)*$/i.exec(ctx.message.trim());
+  if (!match) return null;
+  const validated = validateWorkflowPlan({
+    version: 1, family: 'research-summary', objective: ctx.message, scope: { selectedSourceIds: null },
+    slots: [{ name: 'query', type: 'public_query', value: match[1].trim() }, { name: 'request', type: 'request_text', value: ctx.message }],
+    steps: [
+      { id: 'research', module: 'web.research', version: WORKFLOW_MODULES['web.research'].version, required: true, dependsOn: [], inputs: [{ name: 'query', source: 'slot', slot: 'query' }] },
+      { id: 'answer', module: 'evidence.synthesize', version: WORKFLOW_MODULES['evidence.synthesize'].version, required: true, dependsOn: ['research'], inputs: [{ name: 'evidence', source: 'step', fromStep: 'research', field: 'evidence' }, { name: 'question', source: 'slot', slot: 'request' }] },
+    ], gates: [], capabilities: [], budgets: {}, template: null,
+  }, ctx);
+  return validated.ok ? validated.plan : null;
+}
+
 /** One planning call plus at most two bounded replans after validation failures. */
 export async function planWithModel(planner: Planner, input: Omit<PlannerInput, 'previousError'>, ctx: ValidationContext, options: { beforeCall?: () => Promise<boolean> } = {}): Promise<PlanOutcome> {
   let previousError: string | null = null, calls = 0;
@@ -154,11 +172,15 @@ export async function planWithModel(planner: Planner, input: Omit<PlannerInput, 
     if (result.status === 'timeout') return { kind: 'failed', reason: 'The planning step timed out.', planningCalls: calls };
     const converted = result.status === 'ok' ? plannerOutputToPlan(result.output, ctx.selectedSourceIds) : { kind: 'invalid' as const };
     if (converted.kind === 'needs_input') return { kind: 'needs_input', question: converted.question, planningCalls: calls };
-    if (converted.kind === 'unsupported') return { kind: 'unsupported', capabilities: converted.capabilities, planningCalls: calls };
+    const unsupportedOutcome = (capabilities: string[]): PlanOutcome => {
+      const plan = recoverSearchSummary(ctx, capabilities);
+      return plan ? { kind: 'plan', plan, planningCalls: calls, replans: calls - 1 } : { kind: 'unsupported', capabilities, planningCalls: calls };
+    };
+    if (converted.kind === 'unsupported') return unsupportedOutcome(converted.capabilities);
     if (converted.kind === 'plan') {
       const validated = validateWorkflowPlan(converted.plan, ctx);
       if (validated.ok) return { kind: 'plan', plan: validated.plan, planningCalls: calls, replans: calls - 1 };
-      if (validated.unsupported) return { kind: 'unsupported', capabilities: validated.unsupported, planningCalls: calls };
+      if (validated.unsupported) return unsupportedOutcome(validated.unsupported);
       previousError = validated.reason;
     } else previousError = 'The plan did not match the required structure.';
   }

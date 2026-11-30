@@ -26,6 +26,21 @@ test('linked-page capability follows the requested research depth',()=>{
 });
 
 type Stmt={bind:(...v:SQLInputValue[])=>Stmt;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
+test('a planner demanding unnecessary linked pages can still complete an explicit search summary',async()=>{
+ const message='Search the web for what IANA reserves example.org for, and then summarise its purpose in one sentence.';
+ const capabilities=['web.search','reasoning.synthesize'];
+ const input={message,family:'research-summary' as const,recentMessages:[],capabilities,notionTargets:[],candidate:null};
+ const ctx={message,availableCapabilities:new Set(capabilities),selectedSourceIds:null,requestedActions:[],notionTargets:[]};
+ const planner=async()=>({status:'ok' as const,output:{status:'unsupported',unsupported:['links.read']}});
+ const outcome=await planWithModel(planner,input,ctx);
+ assert.equal(outcome.kind,'plan');
+ if(outcome.kind==='plan'){
+  assert.deepEqual(outcome.plan.steps.map(step=>step.module),['web.research','evidence.synthesize']);
+  assert.equal(outcome.plan.slots.find(slot=>slot.type==='public_query')?.value,'what IANA reserves example.org for');
+ }
+ const scoped=await planWithModel(planner,input,{...ctx,selectedSourceIds:['private-note']});
+ assert.equal(scoped.kind,'unsupported');
+});
 function fixture(t:{after:(fn:()=>void)=>void},learning=true,filename=':memory:'){
  let sqlite=new DatabaseSync(filename);t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
