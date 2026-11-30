@@ -332,6 +332,14 @@ An uncertain result gets “I’ll check and let you know” when the watch is s
 
 The webhook regression starts with a natural-language Telegram request, reads scoped Gmail evidence, loses a Calendar write response, then uses the exact verified event in the email draft. It checks that a concurrent workflow lease delays the next review without losing it. A separate approval sends and verifies the email. A cancellation test shows that an already-reviewed workflow draft cannot claim its write once its run is cancelled.
 
+## Provider-confirmed Telegram outcomes
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Signed approval | The callback validates the exact pending action and arms a watch before execution. An ordinary action can use the shared watch without a workflow run. A Gmail label with no returned ID gets the existing manual status response. | Webhook fixture loses the response to an ordinary email send, claims a duplicate approval once, and preserves the exact action and receipt. |
+| Provider proof | A verifier can only read during reconciliation. A Gmail result must have the expected ID, the sent label and matching reviewed content. A search after a missing send ID must also match the unique execution Message-ID. Existing Calendar, Notion, Tasks and Contacts providers verify their own evidence. | Provider checks and signed webhook reject a Gmail draft and a sent message with the wrong execution marker. The exact sent message verifies without another send. |
+| Private delivery | Only one notification may be claimed. Quiet hours defer delivery, and a changed link or privacy revision prevents it. At the deadline, an inconclusive update replaces silent expiry. The grace window sends only saved outcomes and never starts another provider check. | Signed webhook and scheduler simulate relinking, a repeated tick, and expiry. No confirmed or inconclusive notice is repeated. |
+
 ## Telegram rich restaurant replies
 
 Lifecycle of one owner turn: route and answer as before, build venue cards from the validated reply and search evidence, read at most 3 venue pages in parallel inside one shared 2.5 s grace (existing page limits: 1,048,576 bytes a page, 3 s a request), keep each page's result as it completes, attach cards, then make one final send.
