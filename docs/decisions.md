@@ -365,3 +365,7 @@ An authenticated Luma approval can supersede an older authenticated pending noti
 ## 2026-11-30 · Use Luma registration status instead of organizer reminders
 
 An organizer post can describe another attendee's waitlist, and a reminder can repeat a title and start time. Neither establishes the owner's registration. Disregard those authenticated notification templates for this status check. A newer authenticated notice that explicitly cancels the exact named event supersedes the earlier approval and is cited instead. For an approval whose event link follows quoted correspondence, use the matching link in its attached calendar description.
+
+## 2026-11-30 · Keep the verified existing-entry outcome on later turns
+
+Use the presence of the linked action to distinguish an approved booking from an existing entry verified by a read. The status reply about an existing entry describes what Oron observed and can show the exact Calendar and Gmail links on request. No new provider call is needed to recall the stored outcome.
