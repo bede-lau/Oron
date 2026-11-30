@@ -1303,4 +1303,5 @@ test('cancelling a workflow invalidates the write authority of its already revie
  assert.equal(await cancelWorkflowRun('owner',runId),true);
  await assert.rejects(()=>actions.execute('owner',action.id,approved.revision));
  assert.equal(state.writes,0);
+ assert.equal(f.rows('action').find(candidate=>candidate.id===action.id)?.receipt,undefined);
 });
