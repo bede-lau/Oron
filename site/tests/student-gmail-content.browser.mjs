@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
+import {readFile} from 'node:fs/promises';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import {contentApi,mailApi,googleFixture} from './student-google-calendar-fixture.ts';
@@ -11,11 +12,11 @@ const require=createRequire(import.meta.url);
 let playwright;
 try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
-test('signed students explicitly consent to read and summarize only a selected Gmail message',{timeout:60_000},async t=>{
+test('signed students open, summarize and review a calendar event from only the selected Gmail message',{timeout:60_000},async t=>{
  const entry='/student-gmail-content-fixture.js';
  const built=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'student-gmail-content-browser',resolveId(id){if(id===entry)return '\0student-gmail-content-browser';},
-  load(id){if(id==='\0student-gmail-content-browser')return "import React from 'react';import {createRoot} from 'react-dom/client';import StudentGoogleCalendar from '/app/student-google-calendar.tsx';createRoot(document.getElementById('root')).render(React.createElement(StudentGoogleCalendar,{gmail:true}));";}
+  load(id){if(id==='\0student-gmail-content-browser')return "import React from 'react';import {createRoot} from 'react-dom/client';import StudentGoogleCalendar from '/app/student-google-calendar.tsx';createRoot(document.getElementById('root')).render(React.createElement(StudentGoogleCalendar,{gmail:true,calendarCapture:true}));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const js=(Array.isArray(built)?built[0]:built).output.find(chunk=>chunk.isEntry).code;
  let f,origin;
@@ -35,7 +36,7 @@ test('signed students explicitly consent to read and summarize only a selected G
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  origin='http://localhost:'+server.address().port;f=googleFixture(origin);f.enableMail();f.enableContent();t.after(f.close);
- Object.assign(f.config,{STUDENT_GMAIL_SUMMARY_MODEL:'gpt-6.1-terra',OPENAI_API_KEY:'fixture-summary-key'});
+ Object.assign(f.config,{STUDENT_GMAIL_SUMMARY_MODEL:'gpt-6.1-terra',OPENAI_API_KEY:'fixture-summary-key',STUDENT_CALENDAR_CAPTURE_PARTICIPANTS:'["student-a","student-b"]'});
  const modelRequests=[];let delayedModel;
  const fixtureFetch=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
@@ -72,7 +73,7 @@ test('signed students explicitly consent to read and summarize only a selected G
    const body=req.postData()?req.postDataJSON():undefined;
    const response=await f.request(actor,path,req.method(),body),text=await response.text();
    requests.push({actor,path,body,status:response.status,text});
-   await route.fulfill({status:response.status,contentType:'application/json',body:text}).catch(()=>{});
+   await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:text}).catch(()=>{});
   });
   await page.goto(origin);return {actor,context,page,panel:page.getByRole('region',{name:'Student Gmail Inbox'})};
  }
@@ -139,6 +140,34 @@ test('signed students explicitly consent to read and summarize only a selected G
  assert.deepEqual(Object.keys(summaryCall.body).sort(),['consent','metadataVersion','operation','selection','summaryProof','version']);
  assert.equal(summaryCall.body.summaryProof,readPayload.summaryProof);
 
+ const calendarPath='/api/student-workspace/calendar-capture';
+ assert.ok(readPayload.calendarProof);
+ assert.notEqual(readPayload.calendarProof,readPayload.summaryProof);
+ assert.equal(requests.filter(call=>call.path===calendarPath).length,0);
+ const captureResponse=a.page.waitForResponse(response=>new URL(response.url()).pathname===calendarPath);
+ await contentA.getByRole('button',{name:'Review a calendar event from this email'}).click();
+ assert.equal((await captureResponse).status(),200);
+ const eventReview=contentA.getByRole('region',{name:'Calendar event from Gmail'});
+ await eventReview.getByLabel('Event title').fill('Reviewed study session');
+ await eventReview.getByLabel('Start with UTC offset').fill('2026-12-03T14:00:00+00:00');
+ await eventReview.getByLabel('End with UTC offset').fill('2026-12-03T15:00:00+00:00');
+ await eventReview.getByLabel('Event time zone').fill('Europe/London');
+ const capture=requests.find(call=>call.path===calendarPath);
+ assert.deepEqual(capture.body,{operation:'captureGmailMessage',calendarProof:readPayload.calendarProof});
+ assert.equal(requests.filter(call=>call.path===calendarPath).length,1);
+ assert.equal(modelRequests.length,1,'calendar capture does not send Gmail content to OpenAI');
+ assert.equal(await b.panel.getByRole('region',{name:'Calendar event from Gmail'}).count(),0);
+ await eventReview.getByRole('button',{name:'Review corrected event'}).click();
+ await eventReview.getByText('Reviewed study session',{exact:true}).waitFor();
+ const downloaded=a.page.waitForEvent('download');
+ await eventReview.getByRole('button',{name:'Approve and download .ics'}).click();
+ const eventFile=await downloaded;
+ assert.equal(eventFile.suggestedFilename(),'oron-event.ics');
+ const eventText=await readFile(await eventFile.path(),'utf8');
+ assert.match(eventText,/SUMMARY:Reviewed study session/);
+ assert.doesNotMatch(eventText,/Private message|100000000000001001/);
+ assert.equal(f.inserts.length,0,'an explicit file download does not write to Google Calendar');
+
  const second=await open('student-a','100000000000001001',a.context);
  await second.panel.getByRole('button',{name:'Read Inbox headers'}).click();
  const secondResults=second.panel.getByRole('region',{name:'Inbox results'});
@@ -179,5 +208,16 @@ test('signed students explicitly consent to read and summarize only a selected G
  releaseResolve(Response.json({id:'fixture-late-summary',status:'completed',output:[{type:'message',content:[{type:'output_text',text:'LATE SUMMARY'}]}]}));delayedModel=undefined;await a.page.waitForTimeout(50);
  assert.equal(await resultsA.getByLabel('Message body').count(),0,'message content is cleared after another tab revokes access');
  assert.equal(await resultsA.getByLabel('Selected message summary').count(),0,'a summary that returns after another tab revokes access is discarded');
+ await a.panel.getByRole('button',{name:'Read Inbox headers'}).click();
+ await a.panel.getByRole('button',{name:'Connect Gmail search access'}).click();
+ await a.page.getByRole('link',{name:'Approve synthetic Google account'}).click();
+ await a.panel.getByRole('button',{name:'Confirm Gmail search access'}).click();
+ await a.panel.getByLabel('Gmail search query').fill('Review');
+ await a.panel.getByRole('button',{name:'Search Inbox',exact:true}).click();
+ const searchResults=a.panel.getByRole('region',{name:'Gmail search results'});
+ await searchResults.getByRole('button',{name:'Select this message to read'}).first().click();
+ await searchResults.getByLabel('I consent to Oron reading this selected message now.').check();
+ await searchResults.getByRole('button',{name:'Read this message'}).click();
+ await searchResults.getByRole('button',{name:'Review a calendar event from this email'}).waitFor();
  assert.deepEqual(errors,[]);
 });

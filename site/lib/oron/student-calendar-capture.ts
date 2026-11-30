@@ -5,16 +5,19 @@ import {chatAttachmentMimeType,validateChatAttachments,validateChatAttachmentByt
 import {calendarLines,calendarText,calendarTimestamp} from './calendar-file';
 import {HttpError} from './auth';
 import {db,keyGet,seal,unseal,type Data} from './store';
-import {studentCaptureEnabled,studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
-import {validTimeZone} from './schedule-time';
+import {studentCaptureEnabled,studentGmailContentEnabled,studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentReadBinding} from './student-google-calendar';
+import {localDateTime,validClockTime,validTimeZone} from './schedule-time';
 import {publicEventbriteUrl,readPublicEventSnapshot} from './calendar-event-link';
+import {openStudentGmailCalendarProof,verifyStudentGmailCalendarProof} from './student-gmail-content';
 
 export type CaptureFields={title:string;start:string;end:string;timeZone:string;location:string;allDay:boolean};
-type CaptureSource={name:string;fingerprint:string;sheet?:string;row?:number;url?:string;checkedAt?:number};
+type GmailBinding={version:string;metadataVersion:string};
+type CaptureSource={name:string;fingerprint:string;sheet?:string;row?:number;url?:string;checkedAt?:number;provider?:'gmail'};
 export type WorkbookInspection={kind:'workbook';source:CaptureSource;expires:number;token:string;rows:{sheet:string;row:number;title:string;start:string;end:string;token:string}[]};
 export type CapturePreview={draft?:Partial<CaptureFields>;fields:CaptureFields|null;question:string|null;source:CaptureSource;expires:number;token:string;canCorrect:boolean};
 type DeadlineTicket={kind:'deadline-inspection'|'deadline-row'|'deadline-review';revision:string;expires:number;source:CaptureSource;due?:string;title?:string;reviewId?:string;rows?:{id:string;sheet:string;row:number;source:{name:string;fingerprint:string;sheet:string;row:number};fields:Awaited<ReturnType<typeof import('./student-study-goals').reviewStudyGoal>>['fields'];nextDueAt:number}[]};
-type Ticket=Omit<CapturePreview,'token'|'canCorrect'>&{kind?:'inspection'|'row';selectionRevision?:string;revision:string;eventId:string;stamp:number;readable:boolean};
+type Ticket=Omit<CapturePreview,'token'|'canCorrect'>&{kind?:'inspection'|'row';selectionRevision?:string;revision:string;eventId:string;stamp:number;readable:boolean;gmail?:GmailBinding};
 const types=new Map([['image/jpeg','jpg'],['image/png','png'],['application/pdf','pdf'],['text/plain','txt'],['text/csv','csv']]);
 const currentKey=(g:StudentGrant)=>'student-calendar-capture-review:'+g.scope;
 const aad=(g:StudentGrant)=>JSON.stringify(['student-calendar-file',g.scope,g.generation]);
@@ -63,7 +66,68 @@ async function current(g:StudentGrant,token:unknown){
  const active=await keyGet(currentKey(g));
  if(typeof t.kind==='string'&&t.kind.startsWith('deadline-'))throw stale();
  if(t.expires<=Date.now()||active!==t.revision&&!(t.kind==='row'&&t.selectionRevision===active))throw stale();
+ if(t.gmail){
+  if(!studentGmailContentEnabled(g.actor)||!studentCaptureEnabled(g.actor))throw stale();
+  const [content,metadata]=await Promise.all([
+   studentReadBinding({...g,readService:'gmail-content'},t.gmail.version),
+   studentReadBinding({...g,readService:'gmail'},t.gmail.metadataVersion),
+  ]);
+  if(content.sub!==metadata.sub)throw stale();
+ }
  return t;
+}
+
+function exactGmailEvent(body:string,timeNow:number,subject:string):{fields:CaptureFields|null;question:string|null;draft?:Partial<CaptureFields>}{
+ const question='Check the event details. A complete event needs a title, date, start and end time, and an explicit time zone.';
+ const candidate=subject.trim();
+ const draft=candidate&&candidate!=='(No subject)'&&candidate.length<=200&&!/[\u0000-\u001f\u007f]/u.test(candidate)?{title:candidate}:undefined;
+ if(body.length>12000||new TextEncoder().encode(body).byteLength>24000)return {fields:null,question,...(draft?{draft}:{})};
+ const lines=body.replace(/\r\n?/g,'\n').trim().split('\n').map(line=>line.trim());
+ if(lines.length<3||lines.length>4)return {fields:null,question,...(draft?{draft}:{})};
+ const title=/^Title: ([^\n]{1,200})$/u.exec(lines[0]);
+ const date=/^Date: (\d{4}-\d\d-\d\d)$/u.exec(lines[1]);
+ const time=/^Time: ((?:[01]\d|2[0-3]):[0-5]\d)-((?:[01]\d|2[0-3]):[0-5]\d) ([A-Za-z_]+(?:\/[A-Za-z0-9_+.-]+)+|UTC|GMT)$/u.exec(lines[2]);
+ const location=lines[3]===undefined?'':(/^Location: ([^\n]{0,300})$/u.exec(lines[3])?.[1]??null);
+ if(!title||!date||!time||location===null||/[\u0000-\u001f\u007f]/u.test(title[1]+(location??'')))return {fields:null,question,...(draft?{draft}:{})};
+ const [,startTime,endTime,zone]=time;
+ if(!validTimeZone(zone))return {fields:null,question,...(draft?{draft}:{})};
+ const stamp=Date.parse(date[1]+'T12:00:00Z');
+ if(!Number.isFinite(stamp)||new Date(stamp).toISOString().slice(0,10)!==date[1])return {fields:null,question,...(draft?{draft}:{})};
+ const instant=(clock:string)=>{
+  const [year,month,day]=date[1].split('-').map(Number),[hour,minute]=clock.split(':').map(Number),naive=Date.UTC(year,month-1,day,hour,minute);
+  const candidates=new Set<number>();
+  for(const sample of [naive-172800000,naive,naive+172800000]){
+   const local=localDateTime(sample,zone),[y,m,d]=local.date.split('-').map(Number),[h,min]=local.time.split(':').map(Number);
+   const offset=Date.UTC(y,m-1,d,h,min)-sample,candidate=naive-offset,check=localDateTime(candidate,zone);
+   if(check.date===date[1]&&check.time===clock)candidates.add(candidate);
+  }
+  return candidates.size===1?new Date([...candidates][0]).toISOString():null;
+ };
+ const start=instant(startTime),end=instant(endTime);
+ if(!start||!end||Date.parse(start)<=timeNow||Date.parse(end)<=Date.parse(start))return {fields:null,question,...(draft?{draft}:{})};
+ return {fields:{title:title[1].trim(),start,end,timeZone:zone,location:location.trim(),allDay:false},question:null};
+}
+
+async function captureGmailMessage(g:StudentGrant,input:Data):Promise<CapturePreview>{
+ await permitted(g);
+ if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['operation','calendarProof'].includes(key))||input.operation!=='captureGmailMessage')throw new HttpError(400,'Use the selected Gmail message capture control.');
+ if(!studentGmailContentEnabled(g.actor))throw stale();
+ const previous=await keyGet(currentKey(g)),claims=await openStudentGmailCalendarProof(g,input.calendarProof),now=Date.now();
+ await claimCaptureQuota(g,now);
+ const verified=await verifyStudentGmailCalendarProof(g,claims);
+ await permitted(g);
+ const expires=Math.min(now+15*60_000,verified.expires);
+ if(expires<=now)throw stale();
+ const revision=crypto.randomUUID();await marker(g,previous,revision);
+ const parsed=exactGmailEvent(verified.body,now,verified.header.subject);
+ let fields:CaptureFields|null=parsed.fields;
+ if(fields){try{fields=fieldsOf({...fields,allDay:false});}catch{fields=null;}}
+ const source:CaptureSource={name:`Gmail message · ${verified.header.subject}`.slice(0,520),fingerprint:verified.digest,provider:'gmail'};
+ const gmail={version:verified.version,metadataVersion:verified.metadataVersion};
+ const ticket:Ticket={revision,eventId:crypto.randomUUID(),stamp:now,expires,source,fields,question:fields?null:parsed.question??'Check the proposed event details before saving.',readable:true,gmail,...(fields?{}:parsed.draft?{draft:parsed.draft}:{})};
+ const result=await preview(g,ticket);
+ await permitted(g);await current(g,result.token);
+ return result;
 }
 export async function extractStudentCalendar(g:StudentGrant,form:FormData){
  await permitted(g);
@@ -175,6 +239,7 @@ async function publicEvent(g:StudentGrant,input:Data){
 }
 export async function changeStudentCalendar(g:StudentGrant,input:Data){
  if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a calendar review action.');
+ if(input.operation==='captureGmailMessage')return captureGmailMessage(g,input);
  if(input.operation==='readPublicEvent')return publicEvent(g,input);
  if(['reviewDeadlines','confirmDeadlines','discardDeadlines'].includes(input.operation))return deadlineAction(g,input);
  const t=await current(g,input.token);
@@ -205,18 +270,29 @@ export async function changeStudentCalendar(g:StudentGrant,input:Data){
 }
 
 // Only the reviewed event and opaque identity leave the capture boundary.
-export type CaptureEventSource={kind:'capture';revision:string;digest:string;expires:number};
+export type CaptureEventSource={kind:'capture';revision:string;digest:string;expires:number;gmail?:GmailBinding};
 export async function captureEventForGoogle(g:StudentGrant,token:unknown){
  const t=await current(g,token);
  if(t.kind||!t.readable||!t.fields||t.question)throw stale();
  const fields=fieldsOf(t.fields);
- const identity=JSON.stringify([t.source.fingerprint,t.source.sheet??null,t.source.row??null]);
+ // Keep legacy file/listing IDs and leave connection versions out of event identity.
+ const identity=JSON.stringify(t.gmail?['gmail',t.source.fingerprint]:[t.source.fingerprint,t.source.sheet??null,t.source.row??null]);
  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(identity)));
  const digest=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
- return {fields,source:{kind:'capture' as const,revision:t.revision,digest,expires:t.expires}};
+ return {fields,source:{kind:'capture' as const,revision:t.revision,digest,expires:t.expires,...(t.gmail?{gmail:t.gmail}:{})}};
 }
 export async function assertCaptureEventSource(g:StudentGrant,source:CaptureEventSource){
  await permitted(g);
- if(source.expires<=Date.now()||await keyGet(currentKey(g))!==source.revision)throw stale();
- return {sql:' AND (SELECT value FROM keys WHERE key=?)=? AND ?>?',bindings:[currentKey(g),source.revision,source.expires,Date.now()]};
+ if(source.expires<=Date.now()||!/^([a-f0-9-]{36})$/.test(source.revision)||!/^[a-f0-9]{64}$/.test(source.digest))throw stale();
+ const checks=[{sql:' AND (SELECT value FROM keys WHERE key=?)=? AND ?>?',bindings:[currentKey(g),source.revision,source.expires,Date.now()] as unknown[]}];
+ if(source.gmail){
+  if(!studentGmailContentEnabled(g.actor)||typeof source.gmail.version!=='string'||typeof source.gmail.metadataVersion!=='string')throw stale();
+  const [content,metadata]=await Promise.all([
+   studentReadBinding({...g,readService:'gmail-content'},source.gmail.version),
+   studentReadBinding({...g,readService:'gmail'},source.gmail.metadataVersion),
+  ]);
+  if(content.sub!==metadata.sub)throw stale();
+  checks.push(content,metadata);
+ }
+ return {sql:checks.map(check=>check.sql).join(''),bindings:checks.flatMap(check=>check.bindings)};
 }

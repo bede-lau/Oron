@@ -1,6 +1,8 @@
 # Student roadmap status
 
-Updated 28 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
+Updated 30 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
+
+**F03/F04 · Review a calendar event from Gmail.** A student can open one message from Inbox or search, review the event details and correct them before approving a calendar file or a separate Google Calendar write. The signed browser covered incomplete details, a corrected download and a searched message. The compiled Worker covered exact-source reread, cross-student refusal, a changed body, an independently verified Calendar insertion and a pending write refused after Gmail disconnect. Both paths used synthetic accounts. Live student Gmail and Calendar consent and acceptance remain open.
 
 **Withdraw one exact shared availability window.** Signed compiled tests preserved an agreed plan after an unrelated time was withdrawn and cleared it when its own time was withdrawn. The signed browser exercised merged intervals, stale revision reload and the clear plan impact. Focused delivery checks cancelled obsolete pending proposal and time-change jobs while allowing the current withdrawal. Real participant acceptance remains open.
 

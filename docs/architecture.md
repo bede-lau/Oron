@@ -24,6 +24,8 @@ The student calendar ticket records the sanitized public source, selected fields
 
 The capture ticket supplies exact reviewed fields and a current source witness. The student Google event flow owns the provider approval, one-shot write and independent readback. The original attachment and extraction output stay in the capture boundary. Only the reviewed event fields reach Google.
 
+For Gmail, the student opens one Inbox message and requests capture with a short-lived proof of the checked body. A matching reread produces a proposed or incomplete event. The same review can lead to an approved calendar file or a separate Google Calendar approval. The source revision and both Gmail connection versions fence the pending write. Reconnection keeps the same provider event identity when the source and reviewed fields match.
+
 ## Private workspace support for a study step
 
 The student study-goal component displays user-requested support for one active goal version. The view owns that state. Selecting a goal change enters the existing study-goal review, and the current server revision still governs any save.
