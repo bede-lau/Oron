@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { BookHeart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -9,6 +9,12 @@ import { request } from "./oron-shared";
 import StudentGrowthReminder from "./student-growth-reminder";
 
 type RatedDays = NonNullable<JournalView["overview"]>["evidence"];
+function journalView(value:unknown):value is JournalView {
+  if (!value||typeof value!=="object"||Array.isArray(value)) return false;
+  const row=value as Record<string,unknown>,preferences=row.preferences;
+  return Array.isArray(row.entries)&&typeof row.today==="string"&&/^\d{4}-\d\d-\d\d$/.test(row.today)&&!!preferences&&typeof preferences==="object"&&!Array.isArray(preferences)&&
+    typeof (preferences as Record<string,unknown>).enabled==="boolean"&&typeof (preferences as Record<string,unknown>).overview==="boolean";
+}
 
 function RatedEntries({days,entries,label}:{days:RatedDays;entries:ReadonlyMap<string,JournalEntry>;label:string}) {
   return <details>
@@ -33,12 +39,19 @@ function RatedEntries({days,entries,label}:{days:RatedDays;entries:ReadonlyMap<s
   </details>;
 }
 
-export default function WellbeingJournal({apiPath="/api/journal",growthReminders=false}:{apiPath?:"/api/journal"|"/api/student-workspace/journal";growthReminders?:boolean}={}) {
+type JournalPath = "/api/journal" | "/api/student-workspace/journal";
+
+export default function WellbeingJournal({apiPath="/api/journal",growthReminders=false}:{apiPath?:JournalPath;growthReminders?:boolean}={}) {
+  return <JournalPanel key={apiPath} apiPath={apiPath} growthReminders={growthReminders} />;
+}
+
+function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthReminders:boolean}) {
   const [view, setView] = useState<JournalView | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const createRequest = useRef<string | null>(null);
+  const exportController = useRef<AbortController | null>(null);
   const readVersion = useRef(0);
   const [refresh, setRefresh] = useState(0);
   const [entry, setEntry] = useState<JournalEntry | null>(null);
@@ -52,17 +65,35 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
   const [nextStep, setNextStep] = useState("");
   const [selectedHistoryGoal, setSelectedHistoryGoal] = useState("");
 
+  function applyFreshJournal(next:JournalView,editing=entry) {
+    setView(next);
+    setSelectedHistoryGoal(goal=>goal&&!next.entries.some(item=>item.growthGoal===goal)?"":goal);
+    if (editing&&!next.entries.some(item=>item.id===editing.id)) {
+      setEntry(null);setDate(next.today);setMood("");setNote("");setPrompt("");setGrowthGoal("");setNextStep("");
+    }
+    setGrowthReminderEntry(current=>current&&!next.entries.some(item=>item.id===current.id&&item.revision===current.revision)?null:current);
+  }
+  const applyRead = useEffectEvent((next:JournalView) => {
+    applyFreshJournal(next);
+    setDate(previous => previous || next.today);
+  });
+
+  useEffect(() => () => exportController.current?.abort(), []);
+
   useEffect(() => {
     const controller = new AbortController();
     const version = ++readVersion.current;
     request<JournalView>(apiPath, { signal:controller.signal })
-      .then(next => { if (!controller.signal.aborted && readVersion.current === version) { setView(next); setDate(previous => previous || next.today); } })
+      .then(next => {
+        if (!journalView(next)) throw Error("Journal response changed.");
+        if (!controller.signal.aborted && readVersion.current === version) applyRead(next);
+      })
       .catch(() => { if (!controller.signal.aborted && readVersion.current === version) setError("I couldn’t load your journal."); });
     return () => controller.abort();
   }, [apiPath, refresh]);
 
   async function change(operation: () => Promise<unknown>, message: string, reset = false) {
-    if (busy) return;
+    if (busy || exportController.current) return;
     const version = ++readVersion.current;
     setBusy(true); setError(""); setNotice("");
     try {
@@ -110,15 +141,26 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
     void change(() => request(`${apiPath}/${encodeURIComponent(item.id)}`,{method:"DELETE",body:JSON.stringify({revision:item.revision})}),"Entry removed.",entry?.id===item.id);
   }
 
-  function exportEntries() {
-    if (!view) return;
-    const content = view.entries.map(({ date:day, mood:rating, note:text, prompt:question, growthGoal:goal, nextStep:step }) => ({date:day,rating,note:text,...(question ? {prompt:question} : {}),...(goal ? {growthGoal:goal} : {}),...(goal && step ? {nextStep:step} : {})}));
-    const link = document.createElement("a");
-    const url = URL.createObjectURL(new Blob([JSON.stringify(content,null,2)],{type:"application/json"}));
-    link.href = url;
-    link.download = "oron-journal.json";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url),1000);
+  async function exportEntries() {
+    if (!view || busy || exportController.current) return;
+    const version=++readVersion.current,editing=entry,controller=new AbortController();
+    exportController.current=controller;
+    setBusy(true);setError("");setNotice("");
+    try {
+      const next=await request<JournalView>(apiPath,{signal:controller.signal,cache:"no-store"});
+      if (controller.signal.aborted||readVersion.current!==version) return;
+      if (!journalView(next)) throw Error("Journal response changed.");
+      applyFreshJournal(next,editing);
+      const content=next.entries.map(({date:day,mood:rating,note:text,prompt:question,growthGoal:goal,nextStep:step})=>({date:day,rating,note:text,...(question?{prompt:question}:{}),...(goal?{growthGoal:goal}:{}),...(goal&&step?{nextStep:step}:{})}));
+      const link=document.createElement("a"),url=URL.createObjectURL(new Blob([JSON.stringify(content,null,2)],{type:"application/json"}));
+      link.href=url;link.download="oron-journal.json";link.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setNotice("Current entries exported.");
+    } catch {
+      if (!controller.signal.aborted&&readVersion.current===version) setError("I couldn’t refresh your journal. Nothing was exported.");
+    } finally {
+      if (exportController.current===controller) exportController.current=null;
+      if (!controller.signal.aborted&&readVersion.current===version) setBusy(false);
+    }
   }
 
   const focusEntry = (item: JournalEntry) => {
@@ -251,7 +293,7 @@ export default function WellbeingJournal({apiPath="/api/journal",growthReminders
       </section>}
       {!!view.entries.length && <section aria-label="Saved journal entries">
         <h3>Saved entries</h3>
-        <Button type="button" variant="outline" onClick={exportEntries}>Export entries as JSON</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={()=>void exportEntries()}>Export entries as JSON</Button>
         <ul>{view.entries.map(item=><li key={item.id} id={`oron-journal-entry-${item.id}`} tabIndex={-1}>
           <h4><time dateTime={item.date}>{item.date}</time>{item.mood !== null && ` · Mood ${item.mood}/5`}</h4>
           {item.growthGoal && <p>Growth goal · {item.growthGoal}</p>}

@@ -283,9 +283,9 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('owner','fixture-owner',Date.now()).run();
  if(telegram)await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('settings:fixture-owner',
   JSON.stringify({telegramTransport:'webhook',telegramWebhookUrl:telegramWebhook,telegramChatId:'901',telegramUserId:'901'}),Date.now()).run();
- async function request(actor,path,body,expected=200){
+ async function request(actor,path,body,expected=200,method=body?'POST':'GET'){
   const address=origin+path,form=body instanceof FormData?new Request(address,{method:'POST',body}):null;
-  const res=await worker.dispatchFetch(origin+path,{method:body?'POST':'GET',redirect:'manual',
+  const res=await worker.dispatchFetch(origin+path,{method,redirect:'manual',
    headers:{origin,'content-type':form?form.headers.get('content-type'):'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
    ...(body?{body:form?await form.arrayBuffer():JSON.stringify(body)}:{})});
   assert.match(res.headers.get('cache-control')||'',/no-store/);
@@ -1350,6 +1350,44 @@ test('compiled journal next step becomes one private workspace reminder and stay
  await f.request(b,path,{operation:'confirm',token:stale.token},409);
  assert.deepEqual((await f.request(b,goalPath)).goals,[]);
  assert.equal((await f.request(a,goalPath)).goals.length,1);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled journal withdrawal removes exact evidence and invalidates its unapproved reminder',{timeout:35_000},async t=>{
+ const f=await setup(t,{study:true});
+ const journal='/api/student-workspace/journal';
+ const reminder=journal+'/growth-reminder';
+ const preferences={enabled:true,overview:true};
+ await f.request(a,journal+'/preferences',preferences);
+ await f.request(b,journal+'/preferences',preferences);
+ const {today}=await f.request(a,journal);
+ const yesterday=new Date(Date.parse(today+'T12:00:00Z')-86400_000).toISOString().slice(0,10);
+ const growthGoal='Read for fun';
+ const add=(actor,date,note,nextStep)=>f.request(actor,journal,{date,note,nextStep,growthGoal,mood:3,requestId:crypto.randomUUID()},201);
+ const previous=await add(a,yesterday,'Earlier reflection','Read one page');
+ const current=await add(a,today,'Selected reflection','Try a new book');
+ const peer=await add(b,today,'Separate reflection','Choose one poem');
+ const before=await f.request(a,journal);
+ assert.deepEqual(before.overview.growth[0].evidence.map(item=>item.id),[current.id,previous.id]);
+ const date=(await f.request(a,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon')).date;
+ const review=await f.request(a,reminder,{operation:'review',id:current.id,revision:current.revision,title:current.nextStep,date,time:'12:00',timeZone:'Europe/London'});
+ const remove=(actor,id,revision,status=200)=>f.request(actor,journal+'/'+id,{revision},status,'DELETE');
+ assert.deepEqual(await remove(b,current.id,current.revision),{ok:true});
+ await remove(a,current.id,crypto.randomUUID(),409);
+ assert.deepEqual((await f.request(a,journal)).entries.map(item=>item.id),[current.id,previous.id]);
+ assert.deepEqual(await remove(a,current.id,current.revision),{ok:true});
+ assert.deepEqual(await remove(a,current.id,current.revision),{ok:true});
+ await f.request(a,reminder,{operation:'confirm',token:review.token},409);
+ const fresh=await f.request(a,journal);
+ assert.deepEqual(fresh.entries.map(item=>item.id),[previous.id]);
+ assert.deepEqual(fresh.overview.growth[0].evidence.map(item=>item.id),[previous.id]);
+ assert.equal(fresh.overview.growth[0].nextStep.text,previous.nextStep);
+ assert.doesNotMatch(JSON.stringify(fresh),/Selected reflection|Try a new book|Separate reflection/);
+ const other=await f.request(b,journal);
+ assert.deepEqual(other.entries.map(item=>item.id),[peer.id]);
+ assert.equal(other.overview.growth[0].nextStep.text,peer.nextStep);
+ assert.deepEqual((await f.request(a,'/api/student-workspace/study-goals')).goals,[]);
  assert.deepEqual(f.calls,[]);
  assert.deepEqual(f.unexpected,[]);
 });
