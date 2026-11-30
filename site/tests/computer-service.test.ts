@@ -12,20 +12,69 @@ import { ownerRef, sign } from '../lib/oron/computer/wire.ts';
 import { e2bProvider, type Desktop, type DesktopSdk } from '../../computer-executor/e2b-provider.ts';
 import { gateRules } from '../../computer-executor/vm-files.ts';
 import { ORIGIN, PRODUCTS, START, happyScript, scriptedOpenAI } from './computer-harness.mjs';
+import type { ComputerReadReceipt } from '../lib/oron/computer/verification.ts';
+import { normalizeModelReply } from '../lib/oron/format.ts';
+import { computerReadTask } from '../lib/oron/computer/chat.ts';
+import type { ShopMerchant } from '../lib/oron/shopping.ts';
+
+test('owner chat starts a public read only with one explicit HTTPS link without session data', () => {
+  const merchant = {} as ShopMerchant;
+  const valid = 'Use the cloud computer to read the main heading at https://www.iana.org/domains/reserved';
+  assert.equal(asksForCloudComputer(valid), true);
+  assert.deepEqual(computerReadTask(valid, merchant), {
+    siteName: 'www.iana.org', instruction: 'read the main heading at https://www.iana.org/domains/reserved',
+    startUrl: 'https://www.iana.org/domains/reserved', kind: 'general',
+  });
+  for (const address of ['http://www.iana.org/', 'https://name:password@www.iana.org/', 'https://www.iana.org/?session=1',
+    'https://www.iana.org/#account', 'https://www.iana.org/ https://example.com/']) {
+    assert.equal(computerReadTask(`Use the cloud computer to read ${address}`, merchant), null, address);
+  }
+});
 
 /* Offline: Site entry point -> signed request -> service -> orchestrator -> scripted model -> fixture provider. */
 const SECRET = 'test-secret-test-secret-test-secret-0001';
 const ENV = { COMPUTER_EXECUTOR: 'on', COMPUTER_EXECUTOR_URL: 'https://executor.internal', COMPUTER_EXECUTOR_SECRET: SECRET };
-function stack(steps = happyScript()) {
+function stack(steps = happyScript(), extra: Partial<Parameters<typeof computerApi>[1]> = {}) {
   const openai = scriptedOpenAI(steps), fixture = fixtureProvider({ products: PRODUCTS }), work: Promise<unknown>[] = [], seen: { text(): Promise<string> }[] = [];
   const orchestrator = createOrchestrator({ store: memoryJobStore(), registry: createProviderRegistry([fixture]), provider: 'fixture', policy: { limits: DEFAULT_LIMITS, hosts: ['shop.example'] }, client: createResponsesClient({ apiKey: 'model-key', model: 'm', fetcher: openai.fetcher as typeof fetch, timeoutMs: 1000, requestBytes: 3_500_000, responseBytes: 400_000 }) });
   const service = createService({ orchestrator, secret: SECRET, background: job => { work.push(job); } });
   const fetcher = (async (url: string, init: RequestInit) => { const request = new Request(url, init); seen.push(request.clone() as never); return service(request as never); }) as typeof fetch;
-  const api = computerApi(ENV, { fetcher });
+  const api = computerApi(ENV, { fetcher, ...extra });
   const post = (action: string, body: unknown, owner = 'owner-1') => api.ownerRequest(owner, new Request(`https://oron.test/api/computer/${action}`, { method: 'POST', body: JSON.stringify(body) }), action);
   const read = (action: string, owner = 'owner-1') => api.ownerRequest(owner, new Request(`https://oron.test/api/computer/${action}`), action.split('?')[0]);
   return { api, service, fixture, work, seen, post, read, openai };
 }
+
+test('independent verification checks the visited product once and preserves the first owner receipt', async () => {
+  let reads = 0;
+  const receipts = new Map<string, ComputerReadReceipt>();
+  const url = ORIGIN + PRODUCTS[0].path;
+  const s = stack(happyScript(), {
+    async readProduct(_owner, _site, address) {
+      reads++;
+      assert.equal(address, url);
+      return { observedUrl: address, offer: { url, itemId: 'B0FIXCT2PK', title: PRODUCTS[0].title, price: { amount: 9.50, currency: 'GBP' },
+        options: [], selected: [], priceSource: 'page_slot', checkedAt: 1200 } };
+    },
+    async readReceipt(owner, id) { return receipts.get(owner + id) ?? null; },
+    async saveReceipt(owner, receipt) { receipts.set(owner + receipt.jobId, receipt); return receipt; },
+  });
+  const startInput = { instruction: 'Find a cotton bath towel', startUrl: START, kind: 'shopping_discovery', key: 'receipt-fixture-key' };
+  const start = await s.post('start', startInput) as { job: { id: string } };
+  await Promise.all(s.work);
+  const id = start.job.id;
+  await assert.rejects(s.post('verify-read', { id }, 'owner-2'), /not found/);
+  assert.equal(reads, 0);
+  const first = await s.post('verify-read', { id }) as { receipt: ComputerReadReceipt };
+  assert.deepEqual(first.receipt.checks, [{ state: 'verified', url, title: PRODUCTS[0].title, price: { amount: 9.50, currency: 'GBP' }, selected: [], checkedAt: 1200 }]);
+  assert.deepEqual(await s.post('verify-read', { id }), first);
+  assert.equal(reads, 1);
+
+  const disabled = computerApi({ ...ENV, COMPUTER_EXECUTOR: 'off' }, { fetcher: async () => { throw new Error('Feature off reached the executor'); } });
+  await assert.rejects(disabled.start('owner-1', { startUrl: START, instruction: 'Look', kind: 'shopping_discovery' }), /switched off/);
+  await assert.rejects(disabled.ownerRequest('owner-1', new Request('https://oron.test/verify-read', { method: 'POST', body: JSON.stringify({ id }) }), 'verify-read'), /switched off/);
+  assert.equal(normalizeModelReply({ summary: 'Result', sections: [], sources: [], followUp: null, computerJobId: id }).computerJobId, undefined);
+});
 
 test('owner entry point: start, poll to done, cleanup visible, nothing private in the view', async () => {
   const s = stack();
