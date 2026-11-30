@@ -43,3 +43,21 @@ export function archivedBranchPhoto(siteHost: string, named: (branch: string) =>
   const record = ARCHIVED_BRANCH_PHOTOS.find(entry => entry.site === site && named(entry.branch));
   return record ? { label: record.label, website: record.website, photo: record.photo } : null;
 }
+
+/**
+ * One exact branch whose official page Oron cannot always read (it answers bots with 403, or is larger than the
+ * page cap). The record repeats what that branch's own page declares, checked by hand: its address, its canonical
+ * page, its menu page and its own photo in the brand's pinned image store. It is used only when the owner or the
+ * reply names that exact branch, the brand's own site is in the search results, and the page read gave nothing; a
+ * page that was read and declares a place always wins, and a page that answered "not found" is never replaced.
+ */
+const PINNED_BRANCHES: ReadonlyArray<{ site: string; branch: string; label: string; address: string; website: string; menu: string; photo: string }> = [
+  { site: 'dishoom.com', branch: 'kingscross', label: 'King’s Cross', address: '5 Stable Street, London, N1C 4AB', website: 'https://www.dishoom.com/kings-cross/', menu: 'https://www.dishoom.com/menu/kings-cross-all-day/', photo: 'https://cdn.sanity.io/images/daku84np/production/41b3db5e44ed4caf35ec7d050df139c49d1fc0cd-1200x800.jpg' },
+];
+
+/** `named` is asked about each recorded branch of the site, written with only a-z and 0-9 kept ("kingscross"). */
+export function pinnedBranch(siteHost: string, named: (branch: string) => boolean): { label: string; address: string; website: string; menu: string; photo: string } | null {
+  const site = bareHost(siteHost);
+  const record = PINNED_BRANCHES.find(entry => entry.site === site && named(entry.branch) && isVenueOwnedImage(entry.photo, entry.website));
+  return record ? { label: record.label, address: record.address, website: record.website, menu: record.menu, photo: record.photo } : null;
+}

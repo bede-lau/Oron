@@ -76,7 +76,8 @@ function inline(text:string,cards:VenueCard[],used:Set<VenueCard>,links:boolean)
  return flat(parts);
 }
 
-const photoBlock=(card:VenueCard,label=card.name):RichPhotoBlock=>({type:'photo',photo:{type:'photo',media:card.photo!},caption:{text:label}});
+/** The caption names the venue the photo is of, and says when it is the brand's archived picture of that branch. */
+const photoBlock=(card:VenueCard,label=card.name):RichPhotoBlock=>({type:'photo',photo:{type:'photo',media:card.photo!},caption:{text:card.archived?`${label}, archived official photo`:label}});
 
 /**
  * A venue reply as one rich message, or null to keep the existing path.
@@ -102,8 +103,12 @@ export function renderTelegramRich(input:unknown,options:{includeSources?:boolea
  const used=new Set<VenueCard>();
  const blocks:RichBlock[]=[];
  const lone=shortlist?null:cards[0];
- // In a shortlist only venues the reply visibly names carry a photo or links, in the order the reply names them.
- const shown=shortlist?cards.filter(named).sort((a,b)=>visible.indexOf(a.name.toLocaleLowerCase())-visible.indexOf(b.name.toLocaleLowerCase())):cards;
+ // In a shortlist only venues the reply visibly names carry a photo or links. Their order is the order of the reply's
+ // own list entries (section titles and rows); the summary may rank them differently or shorten a name, so it only
+ // places a venue the list does not have.
+ const entries=reply.sections.flatMap(section=>[section.title,...section.items]).join('\n').toLocaleLowerCase();
+ const position=(card:VenueCard)=>{const name=card.name.toLocaleLowerCase(),listed=entries.indexOf(name);return listed>=0?listed:entries.length+1+visible.indexOf(name);};
+ const shown=shortlist?cards.filter(named).sort((a,b)=>position(a)-position(b)):cards;
  if(shortlist&&!shown.length)return null;
  const text=(value:string)=>inline(value,lone?[]:shown,used,links);
 
@@ -121,7 +126,7 @@ export function renderTelegramRich(input:unknown,options:{includeSources?:boolea
   // Every photo carries its venue's number and name, the same number as in the venue list below. The slideshow
   // repeats the labels in slide order, for clients that show one caption for the whole slideshow.
   const label=(card:VenueCard)=>`${shown.indexOf(card)+1}. ${card.name}`;
-  if(withPhoto.length>=2)blocks.push({type:'slideshow',blocks:withPhoto.map(card=>photoBlock(card,label(card))),caption:{text:withPhoto.map(label).join(' · ')}});
+  if(withPhoto.length>=2)blocks.push({type:'slideshow',blocks:withPhoto.map(card=>photoBlock(card,label(card))),caption:{text:withPhoto.map(card=>card.archived?`${label(card)}, archived official photo`:label(card)).join(' · ')}});
   else if(withPhoto.length===1)blocks.push(photoBlock(withPhoto[0],label(withPhoto[0])));
  }
  for(const section of reply.sections){

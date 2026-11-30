@@ -229,3 +229,7 @@ A photo is sent only when a first-party page for that exact branch declares it a
 ## 2026-11-30 · Resume cross-app plans after an exact Telegram approval
 
 Bind a workflow-created action to its owning run and require that run to remain active when claiming a write. Reuse the existing private outcome watch for a workflow action approved through Telegram. Its scheduled readback uses the action store's provider verifier. A verified result can advance the existing run and surface the next exact review. It cannot approve the next action. Persist the notice claim before Telegram delivery and preserve the original chat and privacy revision. Previously saved WhatsApp watches keep their record identity.
+
+## 2026-11-30 · Pinned exact-branch record and truthful photo text
+
+Live test: the Dishoom King's Cross page answered the Worker with 403 and its other page exceeded the 1 MiB cap, so the branch got no card. Do not raise the cap or widen the image allow list. Pin one record of that exact branch (address, canonical page, menu page, own photo) in the venue evidence adapter and use it only when the branch is named, the brand's site is in the results and the read gave nothing. When Oron sends a verified photo, remove the reply's text and sources about any other picture, and caption an archived photo as archived, so the message never describes media it did not send.
