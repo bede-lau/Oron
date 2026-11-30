@@ -897,5 +897,10 @@ test('review of the v286 fixes: a page with facts of its own is not replaced, an
  const cards=[{name:'Dishoom King’s Cross',website:DISHOOM_KX,photo:DISHOOM_PHOTO,listed:true as const},{name:'The Delaunay',website:DELAUNAY,photo:DELAUNAY_PHOTO,listed:true as const}];
  const rich=renderTelegramRich({...normalizeAssistantReply({summary:'Three picks',sections:[{title:'Shortlist',items:['Dishoom King’s Cross: livelier than The Delaunay','Brasserie Zédel: classic French','The Delaunay: grand European café']}],sources:[],followUp:null}),venueCards:cards})!;
  const show=(rich.blocks as unknown as Data[]).find(block=>block.type==='slideshow')!;
- assert.deepEqual((show.blocks as Data[]).map(block=>plain((block.caption as Data).text)),['1. Dishoom King’s Cross','3. The Delaunay']);
+ assert.deepEqual((show.blocks as Data[]).map(block=>plain((block.caption as Data).text)),['1. Dishoom King’s Cross','3. The Delaunay']); // The first row mentions the third venue: slides and link rows still run 1, 2, 3.
+ const three=[...cards,{name:'Brasserie Zédel',website:ZEDEL,photo:ZEDEL_OG,listed:true as const}];
+ const ordered=renderTelegramRich({...normalizeAssistantReply({summary:'Three picks',sections:[{title:'Shortlist',items:['Dishoom King’s Cross: livelier than The Delaunay','Brasserie Zédel: classic French','The Delaunay: grand European café']}],sources:[],followUp:null}),venueCards:three})!;
+ const slides=(ordered.blocks as unknown as Data[]).find(block=>block.type==='slideshow')!;
+ assert.deepEqual((slides.blocks as Data[]).map(block=>plain((block.caption as Data).text)),['1. Dishoom King’s Cross','2. Brasserie Zédel','3. The Delaunay']);
+ assert.deepEqual(((ordered.blocks as unknown as Data[]).filter(block=>block.type==='list').pop()!.items as Data[]).map(item=>item.value),[1,2,3]);
 });

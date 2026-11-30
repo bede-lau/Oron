@@ -122,6 +122,8 @@ export function renderTelegramRich(input:unknown,options:{includeSources?:boolea
  const places=new Map(shown.map((card,index)=>[card,listRows.length?(listRows.findIndex(entry=>leads(entry,card))+1||listRows.findIndex(entry=>names(entry,card))+1):index+1]));
  const numberOf=(card:VenueCard)=>places.get(card)??0;
  const numbered=[...places.values()].every(place=>place>0)&&new Set(places.values()).size===places.size;
+ // Photos and link rows run in rank order, whichever venue a row happens to mention first.
+ if(numbered)shown.sort((a,b)=>numberOf(a)-numberOf(b));
  const text=(value:string)=>inline(value,lone?[]:shown,used,links);
 
  let summary=rows(reply.summary);
