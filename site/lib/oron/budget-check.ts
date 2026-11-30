@@ -65,7 +65,14 @@ export function budgetCheck(message: string, now: number, zone: string): { reply
     stated.set(key,amount);
   }
   const missing = KEYS.filter(key=>!stated.has(key));
-  if (!currency || missing.length) return needsInput(`Please include ${missing.join(', ')}. Enter zero only if it applies.`);
+  if (!currency) return needsInput(FORMAT);
+  if (missing.length) {
+    const income = stated.get('income');
+    const allocated = [...stated].reduce((sum,[key,amount]) => key === 'income' ? sum : sum + amount, 0);
+    const money = moneyFormatter(currency);
+    const partial = income === undefined ? `${money(allocated)} allocated so far` : `${money(income - allocated)} before ${missing.join(' and ')}`;
+    return needsInput(`${partial}. To finish your ${request[1].toLowerCase()} check, include ${missing.join(' and ')} with the figures you entered.`);
+  }
   const available = stated.get('income')! - stated.get('essentials')! - stated.get('flexible')! - stated.get('savings')!;
   const period = request[1].toLowerCase();
   const money = moneyFormatter(currency);

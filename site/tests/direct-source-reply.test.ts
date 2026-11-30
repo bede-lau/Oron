@@ -17,6 +17,9 @@ test('retains every evidence body and freshness field while excluding history an
  const payload=JSON.parse(built.input[0].content);assert.equal(payload.sources.length,context.length);
  assert.match(built.instructions,/Lead with the answer; don't add an automatic acknowledgement or filler/);
  assert.match(built.instructions,/Use structured items when they help separate distinct facts or steps/);
+ assert.match(built.instructions,/low-risk, reversible choice.*continue without asking/);
+ assert.match(built.instructions,/unknown and suggest a concrete way to check it/);
+ assert.match(built.instructions,/Never turn a suggestion into a fact, permission or external action/);
  assert.match(built.instructions,/Include all details needed to answer the request; don't omit requested facts/);
  assert.doesNotMatch(built.instructions,/“ok, \[short answer\]”|use one shortform where it fits/);
  for(let index=0;index<context.length;index++){assert.equal(payload.sources[index].content,context[index].content);assert.equal(payload.sources[index].capturedAt,context[index].capturedAt);assert.equal(payload.sources[index].freshness,context[index].freshness);assert.equal(payload.sources[index].partial,context[index].partial);assert.equal(payload.sources[index].url,undefined);}

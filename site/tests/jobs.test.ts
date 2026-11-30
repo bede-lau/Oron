@@ -1365,7 +1365,8 @@ test('a budget check calculates exactly from the supplied period and currency wi
  assert.match(over.reply.summary,/€1\.35 over/);
  const missing=await send('Budget check weekly: income £10; essentials £5; flexible £2');
  assert.equal(missing.completion.status,'needs_input');
- assert.match(JSON.stringify(missing.reply),/savings/);
+ assert.match(missing.reply.summary,/£3\.00 before savings/);
+ assert.equal(missing.reply.followUp,null);
  const mixed=await send('Budget check monthly: income £800; essentials €400; flexible £100; savings £0');
  assert.match(mixed.reply.summary,/one currency/i);
  const duplicate=await send('Budget check weekly: income £20; income £40; essentials £10; flexible £5; savings £3');
@@ -1728,7 +1729,8 @@ test('life-admin conversation prepares four editable emails, confirms personal f
     const send=(message:string)=>ask('owner',message,false,undefined,conversation.id,{deferMemoryJob:true});
     let result=await send(instruction);
     if(kind==='refund'){
-      assert.match(result.reply.summary,/which email address/i);
+      assert.match(result.reply.summary,/receipt or order confirmation.*which email address/i);
+      assert.deepEqual(result.actionIds,[]);
       result=await send('returns@example.test');
       assert.match(result.reply.followUp??'',/10:00.*Europe\/London/);
     }

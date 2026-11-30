@@ -135,7 +135,7 @@ test('actual ask preserves pending corrections, then retrieves only the approved
 
 test('actual ask proposes a repeated behavior for review and recalls it only after approval', async t => {
   const { sqlite, putConversation, database } = fixture(t);
-  for (const id of ['habit-first', 'habit-second', 'habit-recall']) putConversation(id);
+  for (const id of ['habit-first', 'habit-second', 'habit-pending', 'habit-recall', 'habit-everyday', 'habit-override', 'habit-scoped', 'habit-forgotten']) putConversation(id);
   sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('settings:owner', JSON.stringify({ memoryLearning: { enabled: true } }), Date.now());
   const received: Data[] = [];
   const originalFetch = globalThis.fetch;
@@ -145,9 +145,15 @@ test('actual ask proposes a repeated behavior for review and recalls it only aft
     if (request.text?.format?.name === 'personal_memory_facts') return modelResponse({ facts: [] });
     const classification = readOnlyClassification(init);
     if (classification) return classification;
-    const { reference } = requestReference(init);
+    if (request.tool_choice === 'required') return Response.json({ output: [{ type: 'function_call', name: 'answer_with_context', arguments: JSON.stringify({ request: 'ordinary question' }) }] });
+    if (request.text?.format?.name === 'oron_memory_select') return modelResponse({ refs: [] });
+    const { body, reference, question } = requestReference(init);
     received.push(reference);
-    return modelResponse({ summary: 'I will follow that preference.', sections: [], sources: [], followUp: null });
+    // The fixture renders only defaults actually delivered to synthesis. The model itself is offline.
+    const concise = reference.memories.some((memory: Data) => memory.replyDefault === 'Keep replies concise');
+    if (concise) assert.match(body.instructions, /current user’s explicit instructions .* take precedence/);
+    const summary = question.includes('in detail') ? 'A detailed explanation.' : concise ? 'Air scatters sunlight.' : 'An ordinary answer.';
+    return modelResponse({ summary, sections: [], sources: [], followUp: null });
   }) as typeof fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
 
@@ -162,12 +168,32 @@ test('actual ask proposes a repeated behavior for review and recalls it only aft
   assert.equal(new Set(proposal.behaviorEvidence.map((item: Data) => item.conversationId)).size, 2);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory'").get()?.count, 0, 'pending behavior does not change active memory');
 
+  const everyday = 'Why does the sky look blue?';
+  const pending = await ask('owner', everyday, false, undefined, 'habit-pending');
+  assert.equal(pending.reply.summary, 'An ordinary answer');
   const approved = await memoryProposalStore(database).approve('owner', row.id);
   assert.equal(approved.memory.origin, 'behavior-correction');
   assert.equal((await filterEligibleAutoMemories('owner', [approved.memory])).length, 1, 'approved habit evidence remains eligible');
   await ask('owner', 'Draft a concise project update with a warm, professional tone.', false, undefined, 'habit-recall');
   assert.ok(received.at(-1)?.memories.some((memory: Data) => memory.title === proposal.title && memory.content === proposal.content), 'approved preference is included for a future writing task');
   assert.match(JSON.stringify(received.at(-1)?.memories), /I prefer concise replies/);
+
+  // Exercise the production typed route as well as the compatibility path above.
+  environment.MODEL_FIRST_ROUTER = 'true';
+  t.after(() => { environment.MODEL_FIRST_ROUTER = 'false'; });
+  const applied = await ask('owner', everyday, false, undefined, 'habit-everyday');
+  assert.equal(applied.reply.summary, 'Air scatters sunlight');
+  const saved = JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get(applied.id)?.data));
+  assert.ok(saved.memoryIds.includes(approved.memory.id), 'an unrelated answer records the exact preference dependency');
+  assert.equal((await ask('owner', 'Explain rainbows in detail.', false, undefined, 'habit-override')).reply.summary, 'A detailed explanation');
+  await ask('owner', everyday, false, [], 'habit-scoped');
+  assert.equal(received.at(-1)?.memories.some((m: Data) => m.replyDefault), false, 'selected-source-only answers do not use a private style memory');
+
+  const { forgetPrivateRecord } = await import('../lib/oron/forget.ts');
+  assert.ok(await forgetPrivateRecord('owner', 'memory', approved.memory.id));
+  assert.equal(sqlite.prepare('SELECT id FROM records WHERE id=?').get(applied.id), undefined, 'Forget removes the dependent answer');
+  assert.equal((await ask('owner', everyday, false, undefined, 'habit-forgotten')).reply.summary, 'An ordinary answer');
+  assert.equal(received.at(-1)?.memories.some((m: Data) => m.replyDefault), false);
 });
 
 test('deterministic calendar follow-ups also feed the reviewed behavior learner', async t => {

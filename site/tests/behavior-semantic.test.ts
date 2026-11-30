@@ -25,6 +25,33 @@ const { memoryProposalStore } = await import('../lib/oron/memory-proposals.ts');
 const { filterEligibleAutoMemories, setMemoryLearning } = await import('../lib/oron/auto-memory.ts');
 const { forgetPrivateRecord } = await import('../lib/oron/forget.ts');
 const { behaviorSuppressionKeys, validateSemanticVerdict, semanticEvidenceMatches, openAiSemanticClassifier, validSemanticIdentity } = await import('../lib/oron/behavior-semantic.ts');
+const { chooseReplyPreferences } = await import('../lib/oron/behavior-semantic.ts');
+
+test('only reviewed global communication defaults apply, with the latest eligible value per family', () => {
+  const memory = (id: string, content: string, updatedAt: number) => ({
+    id, content, updatedAt, reviewed: true, origin: 'behavior-correction',
+    learned: { category: 'preference', reviewedBehavior: true }, behaviorEvidence: [{ quote: content }],
+  });
+  const reviewed = [
+    memory('length-old', 'I prefer concise replies.', 1),
+    memory('length-new', 'I prefer detailed replies.', 3),
+    memory('locale', 'Always use British spelling.', 2),
+    { ...memory('tone', 'I prefer a warm tone.', 4), behaviorSemantic: { family: 'tone', scope: 'all_replies', value: 'warm' } },
+  ];
+  const ignored = [
+    memory('walks', 'I prefer short walks.', 9),
+    memory('email', 'Write short emails.', 9),
+    memory('project', 'Use bullet points for plans.', 9),
+    { id: 'quoted-source-note', content: 'Keep replies concise.', updatedAt: 9, reviewed: true, origin: 'user' },
+    { ...memory('pending', 'Keep replies concise.', 9), reviewed: false },
+    { ...memory('retired', 'Use numbered lists.', 9), status: 'superseded' },
+    { ...memory('edited', 'I prefer short walks.', 9), behaviorEvidence: [{ quote: 'I prefer short replies.' }], behaviorSemantic: { family: 'response_length', scope: 'all_replies', value: 'concise' } },
+  ];
+  assert.deepEqual(chooseReplyPreferences(ignored), []);
+  assert.deepEqual(chooseReplyPreferences([...ignored, ...reviewed]).map(p => [p.memory.id, p.label]), [
+    ['tone', 'Use a warm tone'], ['length-new', 'Give detailed replies'], ['locale', 'Use British spelling'],
+  ]);
+});
 type Statement = { bind: (...values: SQLInputValue[]) => Statement; first: <T = Data>() => Promise<T | null>; all: <T = Data>() => Promise<{ results: T[] }>; run: () => Promise<{ success: true; meta: { changes: number } }> };
 
 function fixture(t: { after: (fn: () => void) => void }, enabled = true) {
