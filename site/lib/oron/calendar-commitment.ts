@@ -116,15 +116,19 @@ export async function handleCalendarCommitment(owner: string, message: string, a
   const action = linked && linked.inviteCommitment?.id === previousId && older?.value.actionHash === await actionHash(linked.payload) ? linked : null;
   if (control && !older) return { summary: 'I couldn’t find a current booking commitment in this chat', status: 'needs_input' };
   if (older?.value.status === 'verified' && control) {
-    if ((control === 'stop' || control === 'cancel') && older.value.verifiedNotice !== 'stopped') {
-      if (!await update(owner, previousId!, older.raw, { ...older.value, verifiedNotice: 'stopped' })) {
+    const tracked = older.value;
+    const alreadyOnCalendar = Boolean(tracked.outcome && !tracked.actionId);
+    if ((control === 'stop' || control === 'cancel') && tracked.verifiedNotice !== 'stopped') {
+      if (!await update(owner, previousId!, older.raw, { ...tracked, verifiedNotice: 'stopped' })) {
         return { summary: 'The commitment changed. Ask me to check it again', status: 'incomplete', commitmentId: previousId };
       }
-      return { summary: 'It’s already booked. I’ll stop the updates', status: 'evidence_ready', commitmentId: previousId };
+      return { summary: alreadyOnCalendar ? 'It was already on your calendar. I’ll stop the updates' : 'It’s already booked. I’ll stop the updates', status: 'evidence_ready', commitmentId: previousId };
     }
-    return { summary: older.value.outcome ? `Booked “${older.value.title}”` : 'I can’t confirm that booking right now',
-      status: older.value.outcome ? 'evidence_ready' : 'incomplete',
-      commitmentId: previousId, sources: older.value.source ? [older.value.source] : [] };
+    const sources: EvidenceRef[] = [];
+    if (tracked.outcome?.url) sources.push({ kind: 'calendar', ...tracked.outcome, title: tracked.title });
+    if (tracked.source) sources.push(tracked.source);
+    const summary = tracked.outcome ? alreadyOnCalendar ? `“${tracked.title}” was already on your calendar` : `Booked “${tracked.title}”` : 'I can’t confirm that booking right now';
+    return { summary, status: tracked.outcome ? 'evidence_ready' : 'incomplete', commitmentId: previousId, sources };
   }
   if (older && control && ['stopped','expired'].includes(older.value.status)) {
     return { summary: 'That commitment is no longer active', status: 'evidence_ready', commitmentId: previousId };

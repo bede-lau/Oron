@@ -301,22 +301,31 @@ test(`Luma registration sent in separate Gmail threads through Telegram (${mode}
  });
  f.events.push(INVITE);
  f.router.push({tool:'track_invitation_booking',args:{operation:'draft',eventName:title,reminderDate:null,reminderTime:null}});
- const work:Promise<unknown>[]=[];
- const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
-  method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
-  body:JSON.stringify({update_id:201,message:{message_id:201,text:`I got accepted for “${title}” by email. Add it to my calendar and include exact sources.`,chat:{id:123,type:'private'},from:{id:456}}}),
- }),{waitUntil(promise){work.push(promise);}});
- await Promise.allSettled(work);
- assert.equal(response.status,200,await response.text());
- const replies=f.telegram.filter(call=>call.method==='sendMessage');
- const delivered=replies.map(call=>String(call.body.text)).join('\n');
- const links=replies.flatMap(call=>Array.isArray(call.body.entities)?call.body.entities:[]).flatMap(entity=>entity.type==='text_link'?[entity.url]:[]);
+ const send=async(id:number,text:string)=>{
+  const work:Promise<unknown>[]=[],offset=f.telegram.length;
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+   body:JSON.stringify({update_id:id,message:{message_id:id,text,chat:{id:123,type:'private'},from:{id:456}}}),
+  }),{waitUntil(promise){work.push(promise);}});
+  await Promise.allSettled(work);
+  assert.equal(response.status,200,await response.text());
+  const replies=f.telegram.slice(offset).filter(call=>call.method==='sendMessage');
+  return { delivered:replies.map(call=>String(call.body.text)).join('\n'),links:replies.flatMap(call=>Array.isArray(call.body.entities)?call.body.entities:[]).flatMap(entity=>entity.type==='text_link'?[entity.url]:[]) };
+ };
+ const {delivered,links}=await send(201,`I got accepted for “${title}” by email. Add it to my calendar and include exact sources.`);
  if(mode==='matching approval'){
   assert.match(delivered,/already on your calendar/i);
   assert.deepEqual(links,[
    'https://calendar.google.com/calendar/event?eid=inv1',
    'https://mail.google.com/mail/u/0/#all/luma-approved',
   ]);
+  for(const [index,askForSources] of [false,true].entries()){
+   f.router.push({tool:'track_invitation_booking',args:{operation:'status',eventName:null,reminderDate:null,reminderTime:null}});
+   const recalled=await send(202+index,'Did that invite make it onto my calendar?'+(askForSources?' Include exact sources.':''));
+   assert.match(recalled.delivered,/was already on your calendar/);
+   assert.ok(recalled.delivered.includes(title));
+   assert.deepEqual(recalled.links,askForSources?links:[]);
+  }
   assert.equal(f.calendarLists,1);
  }else if(mode==='newer cancellation'){
   assert.match(delivered,/Gmail says this event was cancelled/i);
