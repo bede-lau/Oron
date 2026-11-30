@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Public listing capture
+
+The student calendar ticket records the sanitized public source, selected fields and check time. Oron applies the publisher's access rules and reads one bounded Eventbrite response. The numeric listing ID gives equivalent event links one source identity. Google receives only the reviewed calendar fields through the existing approval boundary.
+
 ## Calendar capture to a student Google event
 
 The capture ticket supplies exact reviewed fields and a current source witness. The student Google event flow owns the provider approval, one-shot write and independent readback. The original attachment and extraction output stay in the capture boundary. Only the reviewed event fields reach Google.
@@ -221,6 +225,8 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 The owner’s typed Telegram request can open a Gmail invitation commitment. The shared turn router offers the tracked Gmail tool alongside ordinary chat, source search and calendar tools. It receives the last valid commitment’s title and status and chooses the operation. The transport contributes the linked owner channel and durable turn, and never calls the Gmail booking provider directly. The commitment service checks the owner’s unquoted authorization and retains one owner-bound record with the original turn, optional reminder, exact Gmail reference, linked action and verified outcome. Gmail invitation resolution, Calendar availability, duplicate prevention, exact approval and provider readback use the existing adapters and action store.
 
 The action store accepts an optional application-level execution witness. For an invitation commitment, the witness requires the original source to still match and the linked commitment to remain active when execution is claimed. The scheduler reads the same action record and reconciles an uncertain result with a Calendar read. The scheduler cannot commit a draft or resend the Calendar write.
+
+WhatsApp-sourced meetings use the same Calendar action store and one-use Telegram review callback. The meeting preparer can only create a draft. It binds the checked payload to the exact private source revision and hash. The execution claim checks both and, for retained WhatsApp evidence, the connected account generation. Owner-supplied text has its own source type and label. An uncertain result uses the existing read-only action reconciliation path.
 
 ## Telegram rich restaurant replies
 

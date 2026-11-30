@@ -3,6 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 const environment:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example.test',MODEL_FIRST_ROUTER:'false'};(globalThis as unknown as Data).__oronWorkflowTestEnv=environment;
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-workflow-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-workflow-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-workflow-test:env')return {format:'module',source:'export const env=globalThis.__oronWorkflowTestEnv;export const waitUntil=()=>{};',shortCircuit:true};if(url==='oron-workflow-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};return next(url,context);}});
 const {ask:rawAsk}=await import('../lib/oron/agent.ts');
@@ -13,11 +16,18 @@ const {advanceWorkflowRun}=await import('../lib/oron/workflow-chat.ts');
 const {evaluateTemplate}=await import('../lib/oron/workflow-learning.ts');
 const {disableTemplate,listTemplates,getRun}=await import('../lib/oron/workflow-store.ts');
 const {validateWorkflowPlan,parameterizePlan,requestedActionKinds,WORKFLOW_MODULES}=await import('../lib/oron/workflow-contracts.ts');
-const {routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+const {allowLinkedPageStep,routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+
+test('linked-page capability follows the requested research depth',()=>{
+ assert.equal(allowLinkedPageStep('Search the web for what IANA reserves example.org for, and then summarise its purpose in one sentence.'),false);
+ assert.equal(allowLinkedPageStep('Search the web for the Moon landing and then summarise. Do not open linked pages.'),false);
+ assert.equal(allowLinkedPageStep('Search the web for the Apollo landing and read the original page, then summarise the findings.'),true);
+ assert.equal(allowLinkedPageStep('Search Gmail and follow the link in the invitation.'),true);
+});
 
 type Stmt={bind:(...v:SQLInputValue[])=>Stmt;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
-function fixture(t:{after:(fn:()=>void)=>void},learning=true){
- const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+function fixture(t:{after:(fn:()=>void)=>void},learning=true,filename=':memory:'){
+ let sqlite=new DatabaseSync(filename);t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
  const prepare=(sql:string,values:SQLInputValue[]=[]):Stmt=>({bind:(...b)=>prepare(sql,b),first:async()=>(sqlite.prepare(sql).get(...values) as Data)||null,all:async()=>({results:sqlite.prepare(sql).all(...values) as Data[]}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
  environment.DB={prepare,batch:async(statements:Stmt[])=>{sqlite.exec('BEGIN');try{const r=[];for(const s of statements)r.push(await s.run());sqlite.exec('COMMIT');return r;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
@@ -29,7 +39,7 @@ function fixture(t:{after:(fn:()=>void)=>void},learning=true){
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
  const count=(kind:string)=>Number((sqlite.prepare('SELECT COUNT(*) AS n FROM records WHERE kind=?').get(kind) as Data).n);
  const rows=(kind:string)=>(sqlite.prepare('SELECT id,data FROM records WHERE kind=?').all(kind) as Array<{id:string;data:string}>).map(row=>({id:row.id,...JSON.parse(row.data)}));
- return {sqlite,insert,setSettings,count,rows};
+ return {sqlite,insert,setSettings,count,rows,reopen:()=>{sqlite.close();sqlite=new DatabaseSync(filename);}};
 }
 const out=(value:unknown)=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],usage:{input_tokens:10,output_tokens:10}});
 const classifierNone=()=>Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'c',arguments:JSON.stringify({intent:'none',kind:null})}]});
@@ -860,7 +870,7 @@ test('review 36: an exhausted planning budget makes no extra call after the leas
 function interleaveCommit(t:{after:(fn:()=>void)=>void},beforeClaim:()=>Promise<unknown>|unknown){
  const db=environment.DB as {prepare:(sql:string)=>unknown;batch:(s:unknown[])=>Promise<unknown>};
  const prepare=db.prepare,batch=db.batch;const state={pending:false,fired:false};
- db.prepare=(sql:string)=>{if(sql.includes("'workflow-commit',json_object"))state.pending=true;return prepare(sql);};
+ db.prepare=(sql:string)=>{if(sql.includes("SELECT ?,?,'message',?,updated_at-?"))state.pending=true;return prepare(sql);};
  db.batch=async(statements:unknown[])=>{if(state.pending&&!state.fired){state.fired=true;state.pending=false;await beforeClaim();}state.pending=false;return batch(statements);};
  const restore=()=>{db.prepare=prepare;db.batch=batch;};t.after(restore);return {state,restore};
 }
@@ -877,6 +887,49 @@ test('review 37: simultaneous same-ID callers past the head precheck commit exac
  assert.equal(first.replayed,true,'the losing caller replays');assert.equal(second!.replayed,undefined);
  assert.equal(first.id,second!.id);assert.equal(first.userId,second!.userId);assert.deepEqual(first.reply,second!.reply);
  assert.equal(rows('conversation')[0].messageCount,2,'no count drift');assert.equal(calls.planner,1);
+});
+
+test('overlapping no-ID chat calls save one fingerprinted run and one conversation pair',async t=>{
+ const {count,rows}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ let other:Data|undefined;
+ const hook=interleaveCommit(t,async()=>{other=await ask('owner',message,false,undefined,'current');});
+ const result=await ask('owner',message,false,undefined,'current');
+ assert.ok(hook.state.fired);
+ assert.equal(count('workflow-run'),1);assert.equal(count('message'),2);
+ assert.equal(rows('workflow-request')[0].identity,'fingerprint');
+ assert.equal(result.workflow?.runId,other?.workflow.runId);assert.equal(result.id,other?.id);
+ assert.equal(calls.planner,1);assert.equal(calls.web,1);assert.equal(calls.synth,1);
+});
+
+test('model-first chat recovers a saved multi-step run after reopening the database without a client ID',async t=>{
+ const directory=mkdtempSync(join(tmpdir(),'oron-workflow-'));
+ t.after(()=>rmSync(directory,{recursive:true,force:true}));
+ const {count,rows,reopen}=fixture(t,false,join(directory,'chat.sqlite'));
+ delete environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+ const calls=newCalls(),backend=researchFetch(calls);
+ globalThis.fetch=async(url,init)=>{
+  const body=JSON.parse(String(init?.body));
+  if(body.tools?.some((tool:Data)=>tool.name==='reply_directly'))return Response.json({output:[{type:'function_call',name:'reply_directly',arguments:JSON.stringify({reply:'Sure'})}]});
+  return backend(url,init);
+ };
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ // Stop after all steps commit but before the acknowledgement appears in the chat.
+ const database=environment.DB as {prepare:(sql:string)=>Stmt};
+ const prepare=database.prepare;
+ database.prepare=sql=>{if(sql.includes("SELECT ?,?,'message',?,updated_at-?"))throw new Error('interrupted chat commit');return prepare(sql);};
+ await assert.rejects(ask('owner',message,false,undefined,'current'),/interrupted chat commit/);
+ database.prepare=prepare;
+ const [saved]=rows('workflow-run');assert.equal(saved.status,'succeeded');
+ assert.equal(count('message'),0);assert.equal(count('workflow-template-version'),0);
+ reopen();
+ const answer=await ask('owner',message,false,undefined,'current');
+ assert.equal(answer.workflow?.runId,saved.id);assert.equal(answer.workflow?.status,'succeeded');
+ assert.match(answer.reply.summary,/14 March 2031/);
+ assert.deepEqual(rows('message').filter(row=>row.role==='assistant').map(row=>row.workflowRunId),[saved.id]);
+ assert.equal(count('workflow-request'),1);assert.equal(count('workflow-run'),1);
+ assert.equal(calls.planner,1);assert.equal(calls.web,1);assert.equal(calls.synth,1);assert.deepEqual(calls.other,[]);
 });
 
 test('review 37: an unrelated turn after the precheck and before the commit claim writes no stale pair',async t=>{
@@ -1091,4 +1144,15 @@ test('evidence path: links.read fetches a web citation URL only under the unchan
 test('evidence path: web.research v2 invalidates old research templates; other families keep their versions',()=>{
  assert.equal(WORKFLOW_MODULES['web.research']!.version,2);
  for(const id of ['gmail.search','drive.lookup','sources.search','links.read','evidence.synthesize','action.email','action.calendar','action.task','action.notion'])assert.equal(WORKFLOW_MODULES[id]!.version,1,`${id} is unchanged`);
+});
+
+test('empty public research suggests a better public query and leaves dependent work blocked',async t=>{
+ const run=await plannedRun(t);
+ const result=await runner.executeRun(run as never,baseAdapters({webResearch:async()=>({status:'ok',documents:[]})}),memoryPersistence() as never);
+ const {reply,completion}=chatModule.presentRun(result);
+ assert.match(reply.sections.flatMap(section=>section.items).join(' '),/official name.*year or location/);
+ assert.equal(reply.followUp,null);
+ assert.equal(completion.status,'incomplete');
+ assert.equal(result.steps.answer.status,'blocked');
+ assert.deepEqual(result.actionIds,[]);
 });

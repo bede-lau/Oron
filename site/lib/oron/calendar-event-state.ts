@@ -3,7 +3,7 @@ import type {BookingDraft} from './calendar-booking';
 import {bookingConflictReply,extractExplicitCalendarTitle,isoWithOffset,priorPendingBooking,type BookingTurn} from './calendar-booking';
 import {readIntent,shortDate} from './calendar-availability';
 import {calendarColorIdFor,isCalendarEventColorId,CALENDAR_EVENT_COLORS,CALENDAR_COLOR_WORDS} from './calendar-colors';
-import {parseExplicitCalendarDate,requestsSupportedAction} from './action-preparation';
+import {calendarEndSuggestionForLocalStart,parseExplicitCalendarDate,requestsSupportedAction} from './action-preparation';
 import {isFreshCalendarScheduleRequest,isPausedReadDetour} from './action-continuation';
 import {isHighConfidenceCalendarRead} from './calendar-agenda-intent';
 import {NO_LOCATION_PHRASE,isNoLocationWord,ownerLocation} from './calendar-location';
@@ -282,6 +282,7 @@ export function eventStateQuestion(state:PendingEventState,result:{missing:reado
  const has=(field:EventField)=>result.missing.includes(field as string);
  let ask:string;
  if(ambiguity)ask=ambiguity.ask;
+ else if(result.missing.length===1&&has('end')&&state.date&&state.startTime)ask=calendarEndSuggestionForLocalStart(state.date,state.startTime,state.timeZone);
  else if(result.missing.length===1)ask=has('title')?'What should I call it?':has('date')?'Which day should it be?':has('startTime')?'What time does it start?':'What time should it end?';
  else{
   const parts=[has('title')?'what’s it called':'',has('date')?'which day':'',has('startTime')&&has('end')?'what time does it start and end':has('startTime')?'what time does it start':has('end')?'what time should it end':''].filter(Boolean);

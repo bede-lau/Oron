@@ -240,7 +240,7 @@ test('model-routed end-time follow-up keeps the title when the model returns onl
  const title='Oron QA Dinner Test';
  f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule event "Oron QA Dinner Test" for 11pm on 2026-10-28',title,date:'2026-10-28',startTime:'23:00',endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const started=await ask('owner',`Schedule event "${title}" for 11pm on 2026-10-28`,false,undefined,'current');
- assert.equal(started.reply.summary,'What time should it end?');
+ assert.equal(started.reply.summary,'For a one-hour event, reply “12am” (ending the following day), or give another end time');
  const pending=await get('owner','message',started.id);
  assert.equal(pending!.actionIntent.pendingCalendarAction.title,title);
  f.enqueueModelDecision('prepare_calendar_booking',{request:'12am',title:null,date:null,startTime:null,endTime:'00:00',durationMinutes:null,location:null,description:null,venueSearchQuery:null});
@@ -267,7 +267,7 @@ test('a new named late-night booking cannot inherit a prior dinner title or venu
  const first=`Schedule event "${title}" for 11pm tomorrow`;
  f.enqueueModelDecision('prepare_calendar_booking',{request:first,contextMode:'new_event',title,date:'2026-10-21',startTime:'23:00',endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const clarification=await ask('owner',first,false,undefined,'current');
- assert.equal(clarification.reply.summary,'What time should it end?');
+ assert.equal(clarification.reply.summary,'For a one-hour event, reply “12am” (ending the following day), or give another end time');
  assert.doesNotMatch(clarification.reply.summary,/Kassandra|Yakiniku|replace/i);
  const pending=await get('owner','message',clarification.id);
  assert.equal(pending!.actionIntent.pendingCalendarAction.title,title);
@@ -299,10 +299,10 @@ test('a booking follow-up with no typed end time does not fall back to parsing r
  const title='Oron QA Typed End Time';
  f.enqueueModelDecision('prepare_calendar_booking',{request:`Schedule event "${title}" for 11pm on 2026-10-28`,title,date:'2026-10-28',startTime:'23:00',endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const started=await ask('owner',`Schedule event "${title}" for 11pm on 2026-10-28`,false,undefined,'current');
- assert.equal(started.reply.summary,'What time should it end?');
+ assert.equal(started.reply.summary,'For a one-hour event, reply “12am” (ending the following day), or give another end time');
  f.enqueueModelDecision('prepare_calendar_booking',{request:'12am',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const followup=await ask('owner','12am',false,undefined,'current');
- assert.equal(followup.reply.summary,'What time should it end?');
+ assert.equal(followup.reply.summary,'For a one-hour event, reply “12am” (ending the following day), or give another end time');
  assert.equal(followup.completion.status,'needs_input');
  assert.equal(f.actionCount(),0,'without a typed endTime the executor keeps the pending title and creates no draft');
  const pending=await get('owner','message',followup.id);

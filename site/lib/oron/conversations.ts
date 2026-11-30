@@ -296,7 +296,7 @@ export function conversationStore(database: D1Database) {
       // the recreated default chat) can neither regenerate nor replay deleted work.
       database.prepare(`UPDATE records SET data=json_set(json_remove(data,'$.leaseUntil','$.messageId','$.userMessageId'),'$.status','cancelled','$.errorCode','conversation_deleted','$.finishedAt',?),updated_at=? WHERE owner=? AND kind='${TURN_KIND}' AND json_extract(data,'$.conversationId')=?`).bind(now, now, owner, id),
       // Unapproved drafts derived from this chat's recalled messages go with it.
-      database.prepare("DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND json_type(data,'$.inviteCommitment')='object' AND json_extract(data,'$.status') IN ('draft','approved')").bind(owner, id),
+      database.prepare("DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND (json_type(data,'$.inviteCommitment')='object' OR json_type(data,'$.whatsAppMeeting')='object') AND json_extract(data,'$.status') IN ('draft','approved')").bind(owner, id),
       database.prepare(`DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.status') IN ('draft','approved') AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.contextMessageRefs'),'[]')) ref WHERE json_extract(ref.value,'$.conversationId')=?)`).bind(owner, id),
       bumpPrivacyRevision(owner),
     ];

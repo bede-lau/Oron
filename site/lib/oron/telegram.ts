@@ -309,12 +309,28 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
  try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't confirm where this goes. Check the action in Oron${handoff?`: ${handoff}`:''}`);return;}
  const target=action.target;
  if(!target){await sendActionText(token,chatId,"I couldn't confirm where this goes. Check the action in Oron.");return;}
+ if(action.whatsAppMeeting){
+  const current=await settings(owner);
+  if(chatId!==current.telegramChatId||userId!==current.telegramUserId)return;
+ }
  const text=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'
-  ?renderTelegramCalendarReview(action.payload)+(action.inviteCommitment?'\nOn your primary calendar':'')+(action.availabilityCheck?.allowOverlap?'\n\nYou said this time can overlap other events.':'')
+  ?renderTelegramCalendarReview(action.payload)+(action.inviteCommitment||action.whatsAppMeeting?'\nOn your primary calendar':'')+(action.whatsAppMeeting?.kind==='owner_supplied'?'\nSource: text you provided, unverified against WhatsApp':'')+(action.availabilityCheck?.allowOverlap?'\n\nYou said this time can overlap other events.':'')
   :`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
  await attachActionButton(token,chatId,messageId,challenge.callbackData,'Approve & run');
+}
+
+async function sendWhatsAppMeetingResult(owner:string,token:string,chatId:string,userId:string,booking:import('./whatsapp-meeting-booking').MeetingBookingResult){
+ if(booking.status==='draft_ready'){
+  await sendActionReview(owner,booking.actionId,chatId,userId,token,{pendingOnly:true});
+ }else if(booking.status==='verified'){
+  await sendPlainText(owner,'Booked');
+ }else if(booking.status==='already_exists'){
+  await sendPlainText(owner,`“${booking.title}” is already on your calendar for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}`);
+ }else{
+  await sendPlainText(owner,booking.message);
+ }
 }
 const reviewCommand=/^\/review(?:@\w+)?(?:\s+(\S{1,200}))?$/i;
 /**
@@ -480,15 +496,10 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     const sourceQuery=ownerSourcePending.text;
     const {runWhatsAppMeetingBookingForOwner}=await import('./whatsapp-meeting-booking-provider');
     const booking=await runWhatsAppMeetingBookingForOwner({ownerId:owner,conversationId:ownerSourcePending.conversationId,ownerRequest:ownerSourcePending.ownerRequest,sourceQuery,expectedSource:{id:supplied.id,eventHash:supplied.eventHash,kind:'owner_supplied'},executionId:ownerSourcePending.executionId});
-    const bookingMessage=booking.status==='created_verified'
-     ? `Scheduled “${booking.title}” for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}. The calendar event is verified using owner-supplied text that was not verified against WhatsApp.`
-     : booking.status==='already_exists'
-       ? `“${booking.title}” is already on your calendar for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}. The source was owner-supplied and not verified against WhatsApp.`
-       : booking.message;
     if(booking.status==='needs_clarification'&&booking.followUp&&booking.source){
      const promptMessageId=await sendActionText(token,ownerSourcePending.chatId,booking.message);
      await meetingApi.saveWhatsAppMeetingFollowup(owner,{promptMessageId,chatId:ownerSourcePending.chatId,userId:ownerSourcePending.userId,ownerRequest:ownerSourcePending.ownerRequest,sourceQuery,executionId:ownerSourcePending.executionId,conversationId:ownerSourcePending.conversationId,source:booking.source});
-    }else await sendPlainText(owner,bookingMessage);
+    }else await sendWhatsAppMeetingResult(owner,token,ownerSourcePending.chatId,ownerSourcePending.userId,booking);
    }
    await meetingApi.completeWhatsAppOwnerSourceFollowup(owner,ownerSourcePending);
    replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;meetingFollowupHandled=true;
@@ -497,17 +508,12 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   if(pendingMeeting){
    const {runWhatsAppMeetingBookingForOwner}=await import('./whatsapp-meeting-booking-provider');
    const ownerRequest=`${pendingMeeting.ownerRequest}\nOwner’s exact reply to the requested details: ${message.text}`;
-   const booking=await runWhatsAppMeetingBookingForOwner({ownerId:owner,conversationId:pendingMeeting.conversationId,ownerRequest,sourceQuery:pendingMeeting.sourceQuery,expectedSource:pendingMeeting.source,executionId:pendingMeeting.executionId});
-   const bookingMessage=booking.status==='created_verified'
-    ? `Scheduled “${booking.title}” for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}. The calendar event is verified.`
-    : booking.status==='already_exists'
-      ? `“${booking.title}” is already on your calendar for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}.`
-      : booking.message;
+   const booking=await runWhatsAppMeetingBookingForOwner({ownerId:owner,conversationId:pendingMeeting.conversationId,ownerRequest,ownerClarification:message.text,sourceQuery:pendingMeeting.sourceQuery,expectedSource:pendingMeeting.source,executionId:pendingMeeting.executionId});
    if(!await beginDelivery('WhatsApp meeting clarification'))return;deliveryStarted=true;
    if(booking.status==='needs_clarification'&&booking.followUp&&booking.source){
     const promptMessageId=await sendActionText(token,pendingMeeting.chatId,booking.message);
     await meetingApi.saveWhatsAppMeetingFollowup(owner,{promptMessageId,chatId:pendingMeeting.chatId,userId:pendingMeeting.userId,ownerRequest,sourceQuery:pendingMeeting.sourceQuery,executionId:pendingMeeting.executionId,conversationId:pendingMeeting.conversationId,source:booking.source});
-   }else await sendPlainText(owner,bookingMessage);
+   }else await sendWhatsAppMeetingResult(owner,token,pendingMeeting.chatId,pendingMeeting.userId,booking);
    await meetingApi.completeWhatsAppMeetingFollowup(owner,pendingMeeting);
    replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;meetingFollowupHandled=true;
   }
@@ -574,11 +580,6 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     const conversation=await conversationStore(db()).defaultConversation(owner);
     const {runWhatsAppMeetingBookingForOwner}=await import('./whatsapp-meeting-booking-provider');
     const booking=await runWhatsAppMeetingBookingForOwner({ownerId:owner,conversationId:conversation.id,ownerRequest:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-meeting`});
-    const bookingMessage=booking.status==='created_verified'
-      ? `Scheduled “${booking.title}” for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}. The calendar event is verified.`
-      : booking.status==='already_exists'
-        ? `“${booking.title}” is already on your calendar for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}.`
-        : booking.message;
     if(!await beginDelivery('WhatsApp meeting booking'))return;deliveryStarted=true;
     if(booking.status==='needs_clarification'&&booking.followUp==='owner_message'){
      const promptMessageId=await sendActionText(token,String(message.chat.id),booking.message);
@@ -586,7 +587,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     }else if(booking.status==='needs_clarification'&&booking.followUp&&booking.source){
      const promptMessageId=await sendActionText(token,String(message.chat.id),booking.message);
      await meetingApi.saveWhatsAppMeetingFollowup(owner,{promptMessageId,chatId:String(message.chat.id),userId:String(message.from.id),ownerRequest:message.text,sourceQuery:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-meeting`,conversationId:conversation.id,source:booking.source});
-    }else await sendPlainText(owner,bookingMessage);
+    }else await sendWhatsAppMeetingResult(owner,token,String(message.chat.id),String(message.from.id),booking);
     replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;
    }
    else{const lookup=!voiceDerived&&isWhatsAppAdvisoryLookupCandidate(message.text)?await advisoryApi.requestWhatsAppAdvisoryLookup(owner,message.text,update.update_id):{handled:false as const};

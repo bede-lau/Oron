@@ -43,7 +43,7 @@ const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
 env.DB = { prepare, batch: async (statements: Statement[]) => Promise.all(statements.map(statement => statement.run())) } as unknown as D1Database;
 env.TELEGRAM_BOT_TOKEN = '123456:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM';
 const { admitWhatsAppAdvisory, createOwnerSuppliedHikingAdvisory, drainWhatsAppAdvisories, findRetainedWhatsAppMessages, handleWhatsAppAdvisoryTelegramUpdate, processWhatsAppAdvisory, requestWhatsAppAdvisoryLookup, saveOwnerSuppliedWhatsAppMessage } = await import('../lib/oron/inbox-advisory.ts');
-const { runWhatsAppMeetingBooking } = await import('../lib/oron/whatsapp-meeting-booking.ts');
+const { runWhatsAppMeetingBooking, whatsAppMeetingExecutionGuard } = await import('../lib/oron/whatsapp-meeting-booking.ts');
 const OWNER = 'owner', CHAT = 'chat-1', USER = 'user-1', GENERATION = 'wa-gen-1';
 let sent: Array<{ method: string; payload: Record<string, unknown> }> = [];
 let failNextOwnerSourceMetadataInsert = false;
@@ -186,7 +186,7 @@ test('owner-supplied meeting uses SQLite source/action guards, duplicate and ava
   const sourceRequest = 'Please add Matt’s Project review meeting to my calendar.';
   const event = { title: 'Project review meeting', start: '2026-11-09T12:30:00+00:00', end: '2026-11-09T12:45:00+00:00', timeZone: 'Europe/London', meetingUrl: 'https://zoom.us/j/123456789', titleEvidence: 'Project review meeting', dateEvidence: '9 November 2026', startEvidence: '12:30 pm', endEvidence: '12:45 pm' };
   const answers = [
-    { type: 'predicate', name: 'owner_explicitly_authorized_calendar_write', probability: 0.99 },
+    { type: 'predicate', name: 'owner_requested_calendar_draft', probability: 0.99 },
     { type: 'predicate', name: 'source_has_a_specific_meeting', probability: 0.99 },
   ];
   const counters = { decisions: 0, agents: 0, duplicates: 0, availability: 0 };
@@ -204,7 +204,13 @@ test('owner-supplied meeting uses SQLite source/action guards, duplicate and ava
   const request = { ownerId: OWNER, conversationId: 'meeting-source-test', ownerRequest: sourceRequest, sourceQuery, executionId: 'meeting-owner-source-success' };
   const { actions, writes } = await installRealActionsStore();
   const result = await runWhatsAppMeetingBooking(request, makeDeps(actions) as never);
-  assert.equal(result.status, 'created_verified');
+  assert.equal(result.status, 'draft_ready');
+  if(result.status!=='draft_ready')assert.fail('Expected a reviewable action');
+  assert.equal(writes(), 0, 'only an explicit approval can write');
+  const inspect = actions.inspect as (owner:string,id:string,revision:number)=>Promise<{revision:number}>;
+  const confirm = actions.confirmAndExecute as (owner:string,id:string,revision:number)=>Promise<unknown>;
+  const reviewed=await inspect(OWNER,result.actionId,1);
+  await confirm(OWNER,result.actionId,reviewed.revision);
   assert.equal(writes(), 1);
   const created = sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='action'").get(OWNER) as { data: string };
   const action = JSON.parse(created.data);
@@ -224,22 +230,21 @@ test('owner-supplied meeting uses SQLite source/action guards, duplicate and ava
   assert.equal(busy.status, 'needs_clarification');
   assert.equal(writes(), 1, 'busy owner calendars never create an action');
 
-  const unauthorizedDeps = makeDeps(actions, { decisions: { createDecision: async () => ({ model: 'test', answers: [{ name: 'owner_explicitly_authorized_calendar_write', type: 'predicate', probability: 0.1 }, { name: 'source_has_a_specific_meeting', type: 'predicate', probability: 0.99 }] }) } });
+  const unauthorizedDeps = makeDeps(actions, { decisions: { createDecision: async () => ({ model: 'test', answers: [{ name: 'owner_requested_calendar_draft', type: 'predicate', probability: 0.1 }, { name: 'source_has_a_specific_meeting', type: 'predicate', probability: 0.99 }] }) } });
   const unauthorized = await runWhatsAppMeetingBooking({ ...request, ownerRequest: 'Find Matt’s meeting link only.', executionId: 'meeting-owner-source-no-consent' }, unauthorizedDeps as never);
   assert.equal(unauthorized.status, 'denied');
   assert.equal(writes(), 1, 'finding the link alone never creates a calendar action');
 
-  const invalidation = await installRealActionsStore(async store => {
-    const inspect = store.inspect as (...args: unknown[]) => Promise<unknown>;
-    store.inspect = async (...args: unknown[]) => {
-      const inspected = await inspect(...args);
-      sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',COALESCE(json_extract(data,'$.revision'),0)+1) WHERE owner=? AND kind='source' AND id=?").run(OWNER, retained.evidenceSourceId);
-      return inspected;
-    };
-  });
-  const invalidated = await runWhatsAppMeetingBooking({ ...request, executionId: 'meeting-owner-source-invalidated' }, makeDeps(invalidation.actions) as never);
-  assert.equal(invalidated.status, 'failed');
-  assert.equal(invalidation.writes(), 0, 'a source revision change between inspection and execution blocks the provider');
+  // Prepare a separate action, then change the exact source hash without bumping the revision.
+  // This specifically exercises the extra execution witness, beyond the ordinary revision check.
+  const invalidationDeps=makeDeps(actions,{identity:async()=>({key:'next-identity',source:'title-interval',calendars:['primary']})});
+  const invalidated = await runWhatsAppMeetingBooking({ ...request, executionId: 'meeting-owner-source-invalidated' }, invalidationDeps as never);
+  assert.equal(invalidated.status,'draft_ready');
+  if(invalidated.status!=='draft_ready')assert.fail('Expected a separate draft');
+  const latest=await inspect(OWNER,invalidated.actionId,1);
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.eventHash','changed') WHERE owner=? AND kind='source' AND id=?").run(OWNER,retained.evidenceSourceId);
+  await assert.rejects(()=>confirm(OWNER,invalidated.actionId,latest.revision));
+  assert.equal(writes(),1,'a source hash change between inspection and execution blocks the provider');
 });
 
 test('a retained hiking invitation checks the whole source-backed local day', async () => {
@@ -389,6 +394,7 @@ async function installRealActionsStore(hook?: (store: Record<string, unknown>) =
     reconcile: async () => null,
     recheckAvailability: async () => ({ status: 'free' as const }),
     recheckDuplicate: async () => ({ status: 'clear' as const }),
+    executionGuard: async (owner, action) => action.whatsAppMeeting ? whatsAppMeetingExecutionGuard(owner, action) : undefined,
   });
   const wrapped = { ...actions } as Record<string, unknown>;
   if (hook) await hook(wrapped);
