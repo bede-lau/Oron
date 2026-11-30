@@ -67,7 +67,7 @@ test('two signed students verify distinct independent appointments and a lost re
    const verified=await post<StudentAppointmentReview>(actor,{operation:'check-cancellation',...exact});
    assert.equal(verified.state,'cancelled');assert.equal(verified.cancellation?.state,'verified');assert.equal(verified.receipt,receipt.receipt);
    assert.equal((await post<StudentAppointmentReview>(actor,{operation:'approve-cancellation',...exact})).cancellation?.state,'verified');
-   const independent=await original(origin+'/index.php/api/v1/appointments/'+receipt.receipt,{headers:{Authorization:authorization!}});
+   const independent:Response=await original(origin+'/index.php/api/v1/appointments/'+receipt.receipt,{headers:{Authorization:authorization!}});
    assert.equal(independent.status,404);assert.equal(independent.headers.get('x-oron-isolated-instance'),instance);assert.equal(await independent.text(),'');
    console.log('The pinned provider independently confirmed the exact synthetic appointment was absent.');
   }
