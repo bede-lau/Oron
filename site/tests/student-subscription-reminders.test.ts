@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {env} from 'cloudflare:workers';
+import {studentFixture} from './student-workspace-fixture.ts';
+const endpoint='/api/student-workspace/spending-ledger/subscriptions';
+test('one exact subscription occurrence yields one private reviewed reminder',async t=>{
+ const f=studentFixture();t.after(f.close);Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:'["student-a","student-b"]',STUDENT_STUDY_GOAL_PARTICIPANTS:'["student-a","student-b"]'});
+ const call=(actor:string,path=endpoint,body?:object)=>f.request(actor,path,body?'POST':'GET',body);
+ const id=crypto.randomUUID(),fields={name:'Monthly service',amount:'9.99',currency:'GBP',billingDate:'2032-01-31',cadence:'monthly'};
+ const draft=await (await call('student-a',endpoint,{operation:'review',action:'add',id,expectedVersion:null,fields})).json() as {token:string};
+ assert.equal((await call('student-a',endpoint,{operation:'confirm',confirmed:true,token:draft.token})).status,200);
+ const list=await (await call('student-a',endpoint+'?month=2032-02')).json() as {remindersEnabled:boolean;items:{id:string;version:string}[]};assert.equal(list.remindersEnabled,true);
+ const payload={operation:'review-reminder',id,version:list.items[0].version,occurrenceDate:'2032-02-29',date:'2032-02-28',time:'10:00'};
+ assert.equal((await call('student-b',endpoint,payload)).status,409);
+ const reviewed=await call('student-a',endpoint,payload);assert.equal(reviewed.status,200);const review=await reviewed.json() as {token:string;source:{occurrenceDate:string};reminder:{title:string}};assert.equal(review.source.occurrenceDate,'2032-02-29');
+ const command={operation:'confirm-reminder',token:review.token};const results=await Promise.all([call('student-a',endpoint,command),call('student-a',endpoint,command)]);assert.deepEqual(results.map(r=>r.status),[200,200]);
+ const [a,b]=await Promise.all(results.map(r=>r.json())) as {reminder:{id:string;date:string;time:string;status:string}}[];assert.deepEqual(a,b);assert.equal(a.reminder.date,'2032-02-28');assert.equal(a.reminder.time,'10:00');
+ const again=await (await call('student-a',endpoint,{...payload,date:'2032-02-27'})).json() as {token:string};const saved=await (await call('student-a',endpoint,{operation:'confirm-reminder',token:again.token})).json() as {reminder:typeof a.reminder};assert.deepEqual(saved.reminder,a.reminder);
+ const goals=await (await call('student-a','/api/student-workspace/study-goals')).json() as {goals:{id:string;workspaceOnly?:boolean}[]};assert.equal(goals.goals.length,1);assert.equal(goals.goals[0].workspaceOnly,true);
+});
+test('changed source, expired review and atomic source change cannot save a reminder',async t=>{
+ const f=studentFixture();t.after(f.close);Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:'["student-a"]',STUDENT_STUDY_GOAL_PARTICIPANTS:'["student-a"]'});let now=Date.now();t.mock.method(Date,'now',()=>now);
+ const call=(body?:object,path=endpoint)=>f.request('student-a',path,body?'POST':'GET',body),id=crypto.randomUUID(),fields={name:'Annual',amount:'2.50',currency:'EUR',billingDate:'2032-02-29',cadence:'yearly'};
+ const create=await (await call({operation:'review',action:'add',id,expectedVersion:null,fields})).json() as {token:string};await call({operation:'confirm',confirmed:true,token:create.token});
+ const getVersion=async()=>(await (await call(undefined,endpoint+'?month=2033-02')).json() as {items:{version:string}[]}).items[0].version;
+ let version=await getVersion();const request=()=>({operation:'review-reminder',id,version,occurrenceDate:'2033-02-28',date:'2033-02-27',time:'10:00'});
+ assert.equal((await call({...request(),occurrenceDate:'2033-02-27'})).status,409);assert.equal((await call({...request(),date:'2033-03-01'})).status,400);
+ const stale=await (await call(request())).json() as {token:string};
+ const edit=await (await call({operation:'review',action:'edit',id,expectedVersion:version,fields:{...fields,amount:'3'}})).json() as {token:string};await call({operation:'confirm',confirmed:true,token:edit.token});
+ assert.equal((await call({operation:'confirm-reminder',token:stale.token})).status,409);version=await getVersion();
+ const expired=await (await call(request())).json() as {token:string};now+=600001;assert.equal((await call({operation:'confirm-reminder',token:expired.token})).status,409);
+ const race=await (await call(request())).json() as {token:string};
+ f.onNext('INSERT OR IGNORE INTO records',()=>{f.sqlite.prepare("UPDATE keys SET value='changed' WHERE key GLOB 'student-subscriptions:v1:*'").run();});
+ assert.equal((await call({operation:'confirm-reminder',token:race.token})).status,409);
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()!.n),0);
+});

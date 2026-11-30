@@ -69,7 +69,7 @@ function checkGoalRevision(current:StudentStudyGoal,fields:Fields,now:number){
  if(current.status!=='active')throw new HttpError(409,'Choose an active study goal or upcoming reminder to revise.');
  if(wasReminder&&(!current.nextDueAt||current.nextDueAt<=now))throw new HttpError(409,'Choose an upcoming active reminder to reschedule.');
 }
-export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),target?:ReminderTarget,commitment?:PrivateCommitment,origin?:{id:string;gmailSource:string},workspaceOnly=false):Promise<StudyGoalReview>{
+export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),target?:ReminderTarget,commitment?:PrivateCommitment,origin?:{id:string;gmailSource?:string},workspaceOnly=false):Promise<StudyGoalReview>{
  requireGoalAccess(grant);
  if(typeof input.timeZone!=='string' || !input.timeZone.trim())throw new HttpError(400,'Choose a time zone for your check-in.');
  const fields=validateScheduledGoalFields(input,input.timeZone);
@@ -100,7 +100,7 @@ export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now
   if(!binding)throw new HttpError(409,'Link your private Telegram chat first or choose the workspace.');
   channelVersion=binding.version;
  }
- const proposal:Proposal={...(workspaceOnly?{workspaceOnly:true}:{}),id:origin?.id??crypto.randomUUID(),...(origin?{gmailOrigin:origin.gmailSource}:{}),fields,commitment,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
+ const proposal:Proposal={...(workspaceOnly?{workspaceOnly:true}:{}),id:origin?.id??crypto.randomUUID(),...(origin?.gmailSource?{gmailOrigin:origin.gmailSource}:{}),fields,commitment,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
  return {fields,nextDueAt,token:await seal(JSON.stringify(proposal),aad(grant,'review')),...(target?{telegram:!!channelVersion}:{})};
 }
 export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number,validateOrigin?:()=>Promise<void>){
