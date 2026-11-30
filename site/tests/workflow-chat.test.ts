@@ -1172,7 +1172,8 @@ test('empty public research suggests a better public query and leaves dependent 
  assert.deepEqual(result.actionIds,[]);
 });
 
-test('Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback', async t => {
+for (const mode of ['normal', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting'] as const) {
+test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (${mode})`, async t => {
  const start=Date.UTC(2031,3,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -1189,6 +1190,8 @@ test('Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  const {tickScheduled}=await import('../lib/oron/scheduling.ts');
  const delegated=captureFetch({planner:0,writes:0,gmail:0});
  const telegram:{method:string;body:Data}[]=[];
+ const emailMessages:number[]=[], emailEdits:Data[]=[];
+ let emailPosts=0;
  const calendar:Data[]=[];
  const mail:Data[]=[];
  const request='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
@@ -1196,12 +1199,42 @@ test('Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
   const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
+  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='reopen_action_review')){
+   return Response.json({output:[{type:'function_call',name:'reopen_action_review',arguments:'{}'}]});
+  }
   if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='reply_directly')){
    routerCalls++;
    return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify({request,kind:'email'})}]});
   }
   if(url.hostname==='api.telegram.org'){
    const name=url.pathname.split('/').at(-1)!;
+   const limited=()=>Response.json({ok:false,error_code:429,parameters:{retry_after:120}},{status:429});
+   if(name==='sendMessage'&&String(body?.text).startsWith('Review Email')){
+    emailPosts++;
+    if(mode==='post rate limited'&&emailPosts===1)return limited();
+    emailMessages.push(telegram.length+1);
+    if(mode==='post response lost'&&emailPosts===1){
+     telegram.push({method:name,body:body!});
+     throw new Error('fixture lost Telegram send response after delivery');
+    }
+   }
+   if(name==='editMessageReplyMarkup'&&emailMessages.includes(body?.message_id)){
+    emailEdits.push(body!);
+    if(emailEdits.length===1&&mode!=='post response lost'&&mode!=='posting interrupted'){
+     const watch=f.rows('calendar-outcome-watch')[0];
+     assert.equal(watch.review.stage,'button','the exact button is saved before its first edit');
+     assert.equal(watch.review.button.messageId,body?.message_id);
+     assert.ok(watch.nextCheckAt<watch.review.button.expiresAt,'a worker restart can recover before the button expires');
+    }
+    if(emailEdits.length===1&&(mode==='button rate limited'||mode==='relinked while waiting'))return limited();
+    if(mode==='button response lost'){
+     if(emailEdits.length===1){
+      telegram.push({method:name,body:body!});
+      throw new Error('fixture lost Telegram edit response after applying the keyboard');
+     }
+     return Response.json({ok:false,error_code:400,description:'Bad Request: message is not modified'},{status:400});
+    }
+   }
    telegram.push({method:name,body:body!});
    return Response.json({ok:true,result:name==='sendMessage'?{message_id:telegram.length}:true});
   }
@@ -1269,15 +1302,55 @@ test('Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  assert.equal(calGets,2);
  assert.equal(buttons('Approve & run').length,1,'a concurrent workflow lease delays the next review, without losing it');
  const resumedAt=verifiedAt+WORKFLOW_LIMITS.leaseMs+1000;
+ if(mode==='posting interrupted'){
+  t.mock.timers.setTime(resumedAt);
+  await advanceWorkflowRun('owner',runId);
+  const interrupted=f.rows('action').find(a=>a.payload.kind==='email');
+  assert.ok(interrupted);
+  // The preceding worker lost its process after recording the send attempt.
+  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.review',json(?),'$.leaseUntil',?) WHERE kind='calendar-outcome-watch'")
+   .run(JSON.stringify({actionId:interrupted.id,stage:'posting'}),resumedAt-1);
+ }
  await tickAt(resumedAt);
  await tickAt(resumedAt);
  assert.equal(calGets,2,'the workflow retry uses the already verified receipt');
- assert.equal(buttons('Approve & run').length,2,'the verified receipt opens the next exact Telegram review once');
  const email=f.rows('action').find(a=>a.payload.kind==='email')!;
  assert.equal(email.status,'draft');
  assert.equal(email.payload.body,'https://calendar.google.com/event?eid='+calendar[0].id);
  assert.equal(mail.length,0);
- const emailApproval=callback(703,buttons('Approve & run')[1].body);
+ if(mode==='relinked while waiting'){
+  assert.equal(emailMessages.length,1);
+  assert.equal(emailEdits.length,1);
+  await saveSettings('owner',{...await settings('owner'),telegramChatId:'987',telegramUserId:'654'});
+  await tickAt(resumedAt+120_000);
+  assert.deepEqual([calendar.length,mail.length,emailMessages.length,emailEdits.length],[1,0,1,1]);
+  assert.equal(f.rows('action').find(a=>a.id===email.id).status,'draft');
+  assert.equal(buttons('Approve & run').length,1,'the prior pairing cannot attach or approve a pending review');
+  return;
+ }
+ if(mode==='post rate limited'||mode==='button rate limited'||mode==='button response lost'){
+  const nextAt=resumedAt+(mode==='button response lost'?60_000:120_000);
+  await tickAt(nextAt-1);
+  assert.equal(emailPosts,1,'no additional card is sent during backoff');
+  assert.equal(emailEdits.length,mode==='post rate limited'?0:1);
+  await tickAt(nextAt);
+  await tickAt(nextAt);
+  if(mode==='button rate limited'||mode==='button response lost'){
+   assert.equal(emailEdits.length,2);
+   assert.deepEqual(emailEdits[0],emailEdits[1],'the original message and exact approval button are reused');
+  }
+ }
+ if(mode==='post response lost'||mode==='posting interrupted'){
+  await tickAt(resumedAt+16*60_000);
+  assert.equal(emailPosts,mode==='post response lost'?1:0,'a possibly delivered review is never reposted automatically');
+  assert.equal(buttons('Approve & run').length,1);
+  assert.equal(sendTexts().filter(text=>text.includes('Send /review to open it')).length,1);
+  await deliver({update_id:703,message:{message_id:703,chat,from,text:`/review ${email.id}`}});
+ }
+ assert.equal(buttons('Approve & run').length,2,'the verified receipt opens the next exact Telegram review once');
+ assert.equal(emailMessages.length,mode==='post response lost'?2:1,'every automatic recovery keeps one accepted card');
+ assert.equal(mail.length,0,'only the second approval can send the email');
+ const emailApproval=callback(704,buttons('Approve & run')[1].body);
  await deliver(emailApproval);
  await deliver(emailApproval);
  assert.deepEqual([calendar.length,mail.length],[1,1]);
@@ -1286,6 +1359,7 @@ test('Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  assert.equal(sendTexts().filter(text=>text==='Booked').length,1);
  assert.equal(sendTexts().filter(text=>text==='Sent').length,1);
 });
+}
 
 test('cancelling a workflow invalidates the write authority of its already reviewed draft',async t=>{
  const f=await captureFixture(t);
