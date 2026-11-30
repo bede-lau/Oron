@@ -23,7 +23,7 @@ type Tracking = {
   conversationId: string; originTurnId: string; privacyRevision: number; title: string;
   telegram: TelegramBinding; reminderAt: number | null; expiresAt: number; status: Status; actionId?: string;
   actionHash?: string; source?: EvidenceRef; outcome?: { id: string; url: string };
-  noticeAt?: number; nextCheckAt?: number; verifiedNotice?: 'pending' | 'claimed';
+  noticeAt?: number; nextCheckAt?: number; verifiedNotice?: 'pending' | 'claimed' | 'stopped'; sharedOutcomeUntil?: number;
 };
 type Result = { summary: string; status: 'needs_input' | 'approval_required' | 'evidence_ready' | 'incomplete'; sources?: EvidenceRef[]; actionIds?: string[]; commitmentId?: string };
 
@@ -52,6 +52,21 @@ async function update(owner: string, id: string, raw: string, next: Tracking) {
     WHERE owner=? AND id=? AND kind=? AND data=?
     AND json_extract(item.data,'$.privacyRevision')=${currentPrivacyRevisionSql('item.owner')}`)
     .bind(JSON.stringify(next), Date.now(), owner, id, KIND, raw).run()).meta.changes;
+}
+
+/** Attach the action store's exact verified receipt to the original sourced commitment. */
+export async function recordTrackedInvitationOutcome(owner: string, action: ActionRecord, id: string, now: number) {
+  const receipt = action.receipt;
+  if (action.inviteCommitment?.id !== id || action.payload.kind !== 'calendar' || action.status !== 'succeeded'
+    || receipt?.provider !== 'calendar' || !receipt.verified) return false;
+  const tracked = await current(owner, id);
+  if (!tracked || tracked.value.conversationId !== action.conversationId || tracked.value.actionId !== action.id
+    || tracked.value.actionHash !== await actionHash(action.payload)) return false;
+  if (tracked.value.status === 'verified') return tracked.value.outcome?.id === receipt.externalId;
+  if (tracked.value.status !== 'draft') return false;
+  return update(owner, id, tracked.raw, {
+    ...tracked.value, status: 'verified', nextCheckAt: now, outcome: { id: receipt.externalId, url: receipt.url },
+  });
 }
 
 function activeSummary(tracking: Tracking, action: ActionRecord | null) {
@@ -101,6 +116,12 @@ export async function handleCalendarCommitment(owner: string, message: string, a
   const action = linked && linked.inviteCommitment?.id === previousId && older?.value.actionHash === await actionHash(linked.payload) ? linked : null;
   if (control && !older) return { summary: 'I couldn’t find a current booking commitment in this chat', status: 'needs_input' };
   if (older?.value.status === 'verified' && control) {
+    if ((control === 'stop' || control === 'cancel') && older.value.verifiedNotice !== 'stopped') {
+      if (!await update(owner, previousId!, older.raw, { ...older.value, verifiedNotice: 'stopped' })) {
+        return { summary: 'The commitment changed. Ask me to check it again', status: 'incomplete', commitmentId: previousId };
+      }
+      return { summary: 'It’s already booked. I’ll stop the updates', status: 'evidence_ready', commitmentId: previousId };
+    }
     return { summary: older.value.outcome ? `Booked “${older.value.title}”` : 'I can’t confirm that booking right now',
       status: older.value.outcome ? 'evidence_ready' : 'incomplete',
       commitmentId: previousId, sources: older.value.source ? [older.value.source] : [] };
@@ -235,18 +256,26 @@ export async function checkCalendarCommitments(owner: string, now: number, zone:
     }
     let action = old.actionId ? await ownerActions().get(owner, old.actionId).catch(() => null) : null;
     if (action && (action.payload.kind !== 'calendar' || action.inviteCommitment?.id !== id || old.actionHash !== await actionHash(action.payload))) action = null;
-    let reconciled = false;
     const next = { ...old, nextCheckAt: now + VERIFY_INTERVAL };
-    // A fresh in-progress write may still settle itself. Never issue another write.
-    if (action?.status === 'unknown' || (action?.status === 'executing' && now - (action.executionStartedAt ?? action.updatedAt) >= VERIFY_INTERVAL)) {
+    const uncertain = action?.status === 'executing' || action?.status === 'unknown';
+    if (uncertain && old.sharedOutcomeUntil !== undefined && now < old.sharedOutcomeUntil) {
+      // The shared watch owns this approved action's readback and notice even after the event starts.
+      await update(owner, id, tracked.raw, next);
+      continue;
+    }
+    // Legacy approved invitations keep their existing recovery during rollout.
+    let reconciled = false;
+    if (old.sharedOutcomeUntil === undefined && (action?.status === 'unknown'
+      || action?.status === 'executing' && now - (action.executionStartedAt ?? action.updatedAt) >= VERIFY_INTERVAL)) {
       try { action = await ownerActions().reconcile(owner, action.id); reconciled = action.status === 'succeeded'; } catch { /* Keep the unresolved status until the next check. */ }
     }
     if (action?.status === 'succeeded' && action.receipt?.verified && action.receipt.provider === 'calendar') {
-      await update(owner, id, tracked.raw, { ...next, status: 'verified', nextCheckAt: now, ...(reconciled && old.reminderAt ? { verifiedNotice: 'pending' } : {}), outcome: { id: action.receipt.externalId, url: action.receipt.url } });
+      await update(owner, id, tracked.raw, { ...next, status: 'verified', nextCheckAt: now, ...(reconciled ? { verifiedNotice: 'pending' } : {}), outcome: { id: action.receipt.externalId, url: action.receipt.url } });
       continue;
     }
-    if (action?.status === 'cancelled' || now >= old.expiresAt) {
-      await update(owner, id, tracked.raw, { ...next, status: action?.status === 'cancelled' ? 'stopped' : 'expired' });
+    const stopped = action?.status === 'cancelled' || action?.status === 'failed';
+    if (stopped || now >= old.expiresAt) {
+      await update(owner, id, tracked.raw, { ...next, status: stopped ? 'stopped' : 'expired' });
       continue;
     }
     const due = old.noticeAt === undefined ? old.reminderAt : old.noticeAt + DAY;

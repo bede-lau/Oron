@@ -22,7 +22,7 @@ type Watch = {
   actionId: string; conversationId: string; payloadHash: string; telegram: Pair;
   nextCheckAt: number; expiresAt: number; privacyRevision: number;
   noticePending?: boolean; observedUncertain?: boolean;
-  workflowRunId?: string; leaseUntil?: number;
+  workflowRunId?: string; leaseUntil?: number; inviteCommitmentId?: string;
 };
 type Row = { id: string; data: string };
 type Delivery = { text: (text: string, pair: Pair) => Promise<void>; review: (id: string, pair: Pair) => Promise<void> };
@@ -33,10 +33,24 @@ const pairMatches = (owner: string, pair: string) => `EXISTS (
     AND json_extract(k.value,'$.telegramChatId')=json_extract(${pair},'$.chatId')
     AND json_extract(k.value,'$.telegramUserId')=json_extract(${pair},'$.userId')
 )`;
+const invitationIsCurrent = `(json_extract(w.data,'$.inviteCommitmentId') IS NULL OR EXISTS (
+  SELECT 1 FROM records t JOIN records run ON run.owner=t.owner AND run.kind='agent-run'
+    AND run.id=json_extract(t.data,'$.originTurnId') AND json_extract(run.data,'$.status')='succeeded'
+    JOIN records message ON message.owner=t.owner AND message.kind='message' AND message.id=json_extract(run.data,'$.userMessageId')
+  WHERE t.owner=w.owner AND t.kind='calendar-commitment' AND t.id=json_extract(w.data,'$.inviteCommitmentId')
+    AND json_extract(t.data,'$.privacyRevision')=${currentPrivacyRevisionSql('t.owner')}
+    AND json_extract(t.data,'$.status') IN ('draft','verified')
+    AND COALESCE(json_extract(t.data,'$.verifiedNotice'),'')<>'stopped'
+    AND json_extract(t.data,'$.actionId')=json_extract(w.data,'$.actionId')
+    AND json_extract(t.data,'$.actionHash')=json_extract(w.data,'$.payloadHash')
+    AND json_extract(t.data,'$.conversationId')=json_extract(w.data,'$.conversationId')
+    AND json_extract(t.data,'$.telegram.chatId')=json_extract(w.data,'$.telegram.chatId')
+    AND json_extract(t.data,'$.telegram.userId')=json_extract(w.data,'$.telegram.userId')
+))`;
 const isCurrent = `json_extract(w.data,'$.privacyRevision')=${currentPrivacyRevisionSql('w.owner')}
   AND ${pairMatches('w.owner', "json_extract(w.data,'$.telegram')")}
   AND EXISTS (SELECT 1 FROM records c WHERE c.owner=w.owner AND c.kind='conversation'
-    AND c.id=json_extract(w.data,'$.conversationId'))`;
+    AND c.id=json_extract(w.data,'$.conversationId')) AND ${invitationIsCurrent}`;
 
 export function canCheckActionOutcome(action: ActionRecord) {
   // A Gmail label doesn't have an execution marker. Only its returned provider ID is proof.
@@ -44,21 +58,35 @@ export function canCheckActionOutcome(action: ActionRecord) {
 }
 
 export async function armActionOutcomeWatch(owner: string, action: ActionRecord, telegram: Pair, workflowRunId?: string) {
-  if (action.inviteCommitment || !action.conversationId) return false;
+  if (!action.conversationId) return false;
   const now = Date.now();
+  const expiresAt = now + LIFETIME;
   const payloadHash = await actionHash(action.payload);
-  const result = await db().prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
-    SELECT ?,a.owner,?,json_set(?,'$.privacyRevision',${currentPrivacyRevisionSql('a.owner')}),?,?
-    FROM records a WHERE a.owner=? AND a.kind='action' AND a.id=? AND json_extract(a.data,'$.revision')=?
+  const inviteCommitmentId = action.inviteCommitment?.id;
+  const database = db();
+  const insert = database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
+    SELECT w.id,a.owner,?,json_set(w.data,'$.privacyRevision',${currentPrivacyRevisionSql('a.owner')}),?,?
+    FROM records a JOIN (SELECT ? AS id, ? AS data, ? AS owner) w ON w.owner=a.owner
+    WHERE a.kind='action' AND a.id=? AND json_extract(a.data,'$.revision')=?
       AND json_extract(a.data,'$.status') IN ('draft','approved')
       AND EXISTS (SELECT 1 FROM records c WHERE c.owner=a.owner AND c.kind='conversation'
         AND c.id=json_extract(a.data,'$.conversationId'))
-      AND ${pairMatches('a.owner', '?')}
-    ON CONFLICT(id) DO NOTHING`).bind(watchId(action.id), KIND, JSON.stringify({
-    actionId: action.id, conversationId: action.conversationId, payloadHash, telegram, workflowRunId,
-    nextCheckAt: now + INTERVAL, expiresAt: now + LIFETIME, noticePending: true,
-  }), now, now, owner, action.id, action.revision, JSON.stringify(telegram), JSON.stringify(telegram)).run();
-  return !!result.meta.changes;
+      AND ${pairMatches('a.owner', "json_extract(w.data,'$.telegram')")} AND ${invitationIsCurrent}
+    ON CONFLICT(id) DO NOTHING`).bind(KIND, now, now, watchId(action.id), JSON.stringify({
+    actionId: action.id, conversationId: action.conversationId, payloadHash, telegram, workflowRunId, inviteCommitmentId,
+    nextCheckAt: now + INTERVAL, expiresAt, noticePending: true,
+  }), owner, action.id, action.revision);
+  if (!inviteCommitmentId) return !!(await insert.run()).meta.changes;
+  // Move receipt ownership and arm the watch in one transaction. A failed arm
+  // leaves pre-existing invitation tracking eligible for its legacy recovery.
+  const handoff = database.prepare(`UPDATE records AS t SET data=json_set(data,'$.sharedOutcomeUntil',(
+      SELECT json_extract(w.data,'$.expiresAt')+? FROM records w WHERE w.id=? AND w.owner=t.owner AND w.kind=?
+    )),updated_at=? WHERE t.owner=? AND t.kind='calendar-commitment' AND t.id=?
+    AND EXISTS (SELECT 1 FROM records w WHERE w.owner=t.owner AND w.id=? AND w.kind=?
+      AND json_extract(w.data,'$.inviteCommitmentId')=t.id AND json_extract(w.data,'$.payloadHash')=? AND ${isCurrent})`)
+    .bind(DELIVERY_GRACE, watchId(action.id), KIND, now, owner, inviteCommitmentId, watchId(action.id), KIND, payloadHash);
+  const [, tracked] = await database.batch([insert, handoff]);
+  return !!tracked.meta.changes;
 }
 
 export async function stopActionOutcomeWatch(owner: string, actionId: string) {
@@ -124,13 +152,17 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
   }
   if (canReconcile) action = await actions.reconcile(owner, action.id);
   if (action.status !== 'succeeded' || !action.receipt?.verified || action.receipt.provider !== receiptProvider[action.payload.kind]) return;
+  if (watch.inviteCommitmentId) {
+    const { recordTrackedInvitationOutcome } = await import('./calendar-commitment');
+    if (!await recordTrackedInvitationOutcome(owner, action, watch.inviteCommitmentId, now)) return;
+  }
   if (quiet && (claimed.noticePending || watch.workflowRunId)) return;
   if (claimed.noticePending) {
     // Consume the notice before calling Telegram. Uncertain delivery does not cause a duplicate.
     claimed.noticePending = false;
     current = await replace(owner, current, claimed, now);
     if (!current) return;
-    const summary = action.whatsAppMeeting && action.payload.kind === 'calendar'
+    const summary = (action.inviteCommitment || action.whatsAppMeeting) && action.payload.kind === 'calendar'
       ? `Booked “${action.payload.title}”` : actionStatusReply(action).summary;
     await delivery.text(summary, watch.telegram).catch(() => undefined);
   }
