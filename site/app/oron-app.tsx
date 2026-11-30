@@ -1557,6 +1557,14 @@ function Chat({
   }, [onError, onNavigate]);
 
   const lastAssistantId = localMessages.findLast(message => message.role !== "user")?.id;
+  const actionReviewMessages = useMemo(() => {
+    const latest = new Map<string, string>();
+    for (const item of localMessages) {
+      if (item.role === "user" || !item.actionIds?.length || !readReply(item.content)) continue;
+      for (const actionId of item.actionIds) latest.set(actionId, item.id);
+    }
+    return latest;
+  }, [localMessages]);
   const renderedMessages = useMemo(() => localMessages.map((item, index) => {
     const stamp = formatStamp(item.createdAt);
     const reply = readReply(item.content);
@@ -1583,7 +1591,7 @@ function Chat({
           </Bubble>
           {item.role !== "user" && reply && <>
             {item.compositionParentId&&<Link href="/compositions">Review combined task</Link>}
-            {item.actionIds?.map(id => <ChatActionCard actionId={id} key={id} />)}
+            {[...new Set(item.actionIds)].filter(id => actionReviewMessages.get(id) === item.id).map(id => <ChatActionCard actionId={id} key={id} />)}
             {reply.computerJobId && <ComputerJobCard key={reply.computerJobId} jobId={reply.computerJobId} />}
             {item.id===lastAssistantId && reply.callHandoff && <ReviewedCallLink {...reply.callHandoff} />}
             <ExactSources sources={reply.sources || []} />
@@ -1599,7 +1607,7 @@ function Chat({
         </MessageContent>
       </ChatMessage>
     );
-  }), [applySuggestion, copyAnswer, correctAnswerMemory, effectiveSelectedAnswer, lastAssistantId, localMessages, prepareAnswerFollowUp, sending, state.user.name]);
+  }), [actionReviewMessages, applySuggestion, copyAnswer, correctAnswerMemory, effectiveSelectedAnswer, lastAssistantId, localMessages, prepareAnswerFollowUp, sending, state.user.name]);
 
   const empty = localMessages.length === 0;
   const chatTitle = currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron";

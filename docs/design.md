@@ -332,6 +332,8 @@ The current path supports one Gmail-backed Calendar create at a time. The owner 
 
 The owner can ask where a plan got to or ask to see the pending approval after an unrelated turn. Show one short status and include exact receipt links only when requested in Telegram. If several plans match, ask which one. Reopening reuses the pending action and starts a fresh approval review. A status read never writes to a provider.
 
+In the web transcript, place one live review card for an action under its latest reply. The earlier messages retain their text. Moving the card avoids leaving a second approval button active after the owner cancels from the latest review.
+
 An uncertain result gets “I’ll check and let you know” when the watch is saved. The worker checks the same provider execution and keeps each next draft behind a new approval. After verifying the first write, it reports the short outcome and opens the next review in the original linked chat. The review expires normally and can be reopened with `/review`. Scheduled messages respect quiet hours.
 
 The webhook regression starts with a natural-language Telegram request, reads scoped Gmail evidence, loses a Calendar write response, then uses the exact verified event in the email draft. It checks that a concurrent workflow lease delays the next review without losing it. A separate approval sends and verifies the email. A cancellation test shows that an already-reviewed workflow draft cannot claim its write once its run is cancelled.
