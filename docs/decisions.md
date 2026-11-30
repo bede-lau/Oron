@@ -375,3 +375,7 @@ An organizer post can describe another attendee's waitlist, and a reminder can r
 ## 2026-11-30 · Keep the verified existing-entry outcome on later turns
 
 Use the presence of the linked action to distinguish an approved booking from an existing entry verified by a read. The status reply about an existing entry describes what Oron observed and can show the exact Calendar and Gmail links on request. No new provider call is needed to recall the stored outcome.
+
+## 2026-11-30 · Keep the next workflow review until Telegram confirms delivery
+
+A workflow can prepare its next reviewed action after readback while Telegram rejects the card or its button. The existing outcome watch owns a durable handoff keyed to the next draft. Telegram can ask the watch to retry a definite rate-limit rejection before posting. Once Telegram returns a message ID, save the exact button and retry editing that message. A send that may already have reached Telegram is not repeated. If the card or button cannot be confirmed, offer the existing `/review` path once. These transitions preserve the workflow lease, owner pairing, privacy revision, and separate approval step. Existing watches without delivery state start at the normal handoff.

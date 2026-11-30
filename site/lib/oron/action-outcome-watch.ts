@@ -11,21 +11,33 @@ const KIND = 'calendar-outcome-watch';
 const INTERVAL = 15 * 60_000;
 const WORKFLOW_RETRY = 60_000;
 const LEASE = 45_000;
+const REVIEW_POST_LEASE = 90_000;
 const LIFETIME = 7 * 86_400_000;
 const DELIVERY_GRACE = 86_400_000;
+const REVIEW_RECOVERY_TEXT = 'Couldn’t confirm the next review. Send /review to open it';
 const receiptProvider = {
   calendar: 'calendar', 'calendar-update': 'calendar', email: 'gmail', task: 'tasks',
   notion: 'notion', contact: 'contacts', 'gmail-label': 'gmail',
 } satisfies Record<ActionRecord['payload']['kind'], ActionProviderReceipt['provider']>;
 type Pair = { chatId: string; userId: string };
+export type OutcomeReviewButton = { messageId: number; callbackData: string; expiresAt: number };
+export type OutcomeReviewResult = { status: 'done' | 'uncertain' } | { status: 'retry'; delayMs?: number };
+type PendingReview = { actionId: string } & (
+  { stage: 'queued' | 'posting' } | { stage: 'button'; button: OutcomeReviewButton }
+);
 type Watch = {
   actionId: string; conversationId: string; payloadHash: string; telegram: Pair;
   nextCheckAt: number; expiresAt: number; privacyRevision: number;
   noticePending?: boolean; observedUncertain?: boolean;
   workflowRunId?: string; leaseUntil?: number; inviteCommitmentId?: string;
+  review?: PendingReview;
 };
 type Row = { id: string; data: string };
-type Delivery = { text: (text: string, pair: Pair) => Promise<void>; review: (id: string, pair: Pair) => Promise<void> };
+export type OutcomeReviewDelivery = {
+  post: (id: string, pair: Pair, saveButton: (button: OutcomeReviewButton) => Promise<boolean>) => Promise<OutcomeReviewResult>;
+  attach: (id: string, pair: Pair, button: OutcomeReviewButton) => Promise<OutcomeReviewResult>;
+};
+type Delivery = { text: (text: string, pair: Pair) => Promise<void>; review: OutcomeReviewDelivery };
 
 const watchId = (actionId: string) => 'calendar-outcome:' + actionId;
 const pairMatches = (owner: string, pair: string) => `EXISTS (
@@ -123,6 +135,43 @@ async function nextReview(owner: string, runId: string, conversationId: string, 
   return { next: steps.slice(after + 1).find(step => step?.status === 'awaiting_approval')?.actionId };
 }
 
+async function finishReview(owner: string, row: Row, watch: Watch, id: string, now: number, delivery: Delivery) {
+  let current = row;
+  let pending = watch.review;
+  if (pending && pending.actionId !== id) { await consume(owner, row); return; }
+  let result: OutcomeReviewResult = { status: 'uncertain' };
+  if (!pending || pending.stage === 'queued') {
+    // A crash after the POST can leave its result unknown. Mark it before any text is sent.
+    pending = { actionId: id, stage: 'posting' };
+    const postLease = Date.now() + REVIEW_POST_LEASE;
+    const posting = await replace(owner, current, { ...watch, review: pending, leaseUntil: postLease, nextCheckAt: postLease }, now);
+    if (!posting) return;
+    current = posting;
+    result = await delivery.review.post(id, watch.telegram, async button => {
+      const saved: PendingReview = { actionId: id, stage: 'button', button };
+      const savedAt = Date.now(), attachLease = savedAt + LEASE;
+      const updated = await replace(owner, current, { ...watch, review: saved, leaseUntil: attachLease, nextCheckAt: attachLease }, savedAt);
+      if (!updated) return false;
+      current = updated;
+      pending = saved;
+      return true;
+    });
+  }
+  // The text is now known to exist. Edits address just that message and reuse its exact callback.
+  if (pending?.stage === 'button') {
+    result = pending.button.expiresAt > Date.now() ? await delivery.review.attach(id, watch.telegram, pending.button) : { status: 'uncertain' };
+  }
+  if (result.status === 'retry') {
+    const retryAt = Math.min(watch.expiresAt, Date.now() + Math.max(WORKFLOW_RETRY, result.delayMs ?? 0));
+    await replace(owner, current, {
+      ...watch, review: pending?.stage === 'button' ? pending : { actionId: id, stage: 'queued' },
+      nextCheckAt: retryAt, leaseUntil: 0,
+    }, now);
+  } else if (await consume(owner, current) && result.status === 'uncertain') {
+    await delivery.text(REVIEW_RECOVERY_TEXT, watch.telegram);
+  }
+}
+
 async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, delivery: Delivery, replyAlreadySent = false) {
   const watch = JSON.parse(row.data) as Watch;
   if ((watch.leaseUntil ?? 0) > now) return;
@@ -166,13 +215,19 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
       ? `Booked “${action.payload.title}”` : actionStatusReply(action).summary;
     await delivery.text(summary, watch.telegram).catch(() => undefined);
   }
-  if (!watch.workflowRunId || expired) { await consume(owner, current); return; }
+  if (!watch.workflowRunId || expired) {
+    if (await consume(owner, current) && expired && watch.review) {
+      await delivery.text(REVIEW_RECOVERY_TEXT, watch.telegram);
+    }
+    return;
+  }
   const followOn = await nextReview(owner, watch.workflowRunId, watch.conversationId, action.id);
   if (followOn.retry) {
     await replace(owner, current, { ...claimed, nextCheckAt: now + WORKFLOW_RETRY, leaseUntil: 0 }, now);
     return;
   }
-  if (await consume(owner, current) && followOn.next) await delivery.review(followOn.next, watch.telegram);
+  if (followOn.next) await finishReview(owner, current, claimed, followOn.next, now, delivery);
+  else await consume(owner, current);
 }
 
 export async function continueActionOutcomeWatch(owner: string, actionId: string, delivery: Delivery) {
