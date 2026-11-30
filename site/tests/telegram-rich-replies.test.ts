@@ -118,11 +118,11 @@ function fixture(t:Context,options:Options){
   }
   other.push(url.href);throw new Error('Unexpected request '+url.href);
  };
- const traces:Data[]=[];const info=console.info;console.info=(...values:unknown[])=>{if(values[0]==='oron.venue_visual')traces.push(JSON.parse(String(values[1])) as Data);};t.after(()=>{console.info=info;});
+ const traces:Data[]=[],research:string[]=[];const info=console.info;console.info=(...values:unknown[])=>{if(values[0]==='oron.venue_visual')traces.push(JSON.parse(String(values[1])) as Data);if(values[0]==='oron.research_layout')research.push(String(values[1]));};t.after(()=>{console.info=info;});
  const sends=()=>telegram.filter(item=>/^send(?:Message|Photo|RichMessage)$/.test(item.method));
  const status=(id:number)=>(sqlite.prepare('SELECT status FROM telegram_updates WHERE id=?').get(id) as {status:string}|undefined)?.status;
  const actionCount=()=>(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n;
- return {telegram,sends,pageRequests,other,traces,status,actionCount,searches:()=>searches,modelCalls:()=>models};
+ return {telegram,sends,pageRequests,other,traces,research,status,actionCount,searches:()=>searches,modelCalls:()=>models};
 }
 const update=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
 
@@ -549,18 +549,20 @@ test('the deployment switch: TELEGRAM_RICH_REPLIES=off keeps the photo/text path
 });
 
 /* ---------- Everything else stays on its existing path ---------- */
-test('greetings, non-venue answers, scheduled and notification sends never use a rich message',async t=>{
+test('greetings, scheduled and notification sends never use a rich message; a public web answer never shows an unreturned source',async t=>{
  const f=fixture(t,{synthesis:{summary:'Three things today',sections:[{title:'Agenda',items:['Standup\n09:30\nRoom 2','Lunch with Sam\n12:30']}],sources:[{title:'Calendar',url:'https://calendar.google.com/'}],followUp:null},sources:['https://www.bbc.co.uk/news'],router:input=>/news/.test(input)?null:{name:'reply_directly',arguments:{reply:'hey'}}});
  await handleUpdate(update(80,'hi'));
  assert.deepEqual(f.sends().map(item=>item.method),['sendMessage']);assert.equal(f.modelCalls(),1,'a greeting is one router call');assert.equal(f.searches(),0);assert.deepEqual(f.pageRequests,[]);
  await handleUpdate(update(81,'what is on the news today'));
- assert.deepEqual(f.sends().map(item=>item.method),['sendMessage','sendMessage'],'a structured non-venue answer keeps the text path');
+ // A structured public web answer is laid out natively from the search itself; a source the search did not return is never shown.
+ assert.deepEqual(f.sends().map(item=>item.method),['sendMessage','sendRichMessage']);
+ assert.ok(!JSON.stringify(f.sends()[1].body).includes('calendar.google.com'),'an unreturned source is not offered');
  // Scheduled jobs and check-ins call sendReply without the rich option, and notifications use plain text.
  const card={name:'Dishoom King’s Cross',website:DISHOOM_KX,photo:DISHOOM_PHOTO,map:'https://www.google.com/maps/search/?api=1&query=Dishoom'};
  await sendReply('owner',{summary:'Dishoom King’s Cross is booked for tonight',sections:[],sources:[],followUp:null,venueCards:[card]});
  await sendPlainText('owner','Reminder: dinner at 7');
  assert.deepEqual(f.sends().slice(2).map(item=>item.method),['sendPhoto','sendMessage']);
- assert.ok(!f.telegram.some(item=>item.method==='sendRichMessage'));
+ assert.ok(!f.sends().slice(2).some(item=>item.method==='sendRichMessage'));
  // The existing renderer is unchanged for one venue, and never shows a listed venue's photo or buttons.
  const lone=renderTelegramVisual({summary:'Dishoom King’s Cross is good',sections:[],sources:[],followUp:null,venueCards:[card]});
  assert.equal(lone.photo,DISHOOM_PHOTO);assert.deepEqual(lone.buttons.map(button=>button.text),['Map']);
@@ -1004,15 +1006,22 @@ test('research: takeaway first, a narrow table for typed comparable rows, a nati
  assert.ok(!JSON.stringify(declined.sends()[0].body).includes('"url"'));
 });
 
-test('research: no marker without provenance or structure, so the reply stays on the text path',async t=>{
- // A source the search did not return: not marked.
+test('research: an unreturned source is never offered, a forged marker or a one-line answer stays on the text path',async t=>{
+ // A source the search did not return is never offered: the layout stands on the search itself, and only the
+ // search's own citations can be linked.
  const foreign=fixture(t,{synthesis:{...RESEARCH,sources:[{title:'Elsewhere',url:'https://example.org/unreturned'}]},sources:[SPEC_A,SPEC_B]});
- await handleUpdate(update(303,RESEARCH_ASK));
- assert.ok(foreign.sends().every(item=>item.method==='sendMessage'),'unverified source');
- // A model that writes the marker itself is not believed.
- const forged=fixture(t,{synthesis:{summary:'Short answer',sections:[{title:'Points',items:['One','Two']}],sources:[],followUp:null,display:{kind:'public_research',v:1}},sources:[SPEC_A]});
- await handleUpdate(update(304,RESEARCH_ASK));
- assert.ok(forged.sends().every(item=>item.method==='sendMessage'),'model-supplied marker');
+ await handleUpdate(update(303,RESEARCH_ASK+'. Include source links'));
+ assert.deepEqual(foreign.sends().map(item=>item.method),['sendRichMessage']);
+ const offered=JSON.stringify(foreign.sends()[0].body);
+ assert.ok(!offered.includes('example.org')&&!offered.includes('Elsewhere'),'unverified source is not listed');
+ assert.deepEqual([...offered.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]).sort(),[SPEC_A,SPEC_B].sort());
+ // A model that writes the marker itself is not believed: its own list of pages is discarded, and what can be
+ // linked is still only what the search returned.
+ const forged=fixture(t,{synthesis:{summary:'Short answer',sections:[{title:'Points',items:['One','Two']}],sources:[],followUp:null,display:{kind:'public_research',v:1,sources:[{title:'Forged',url:'https://forged.example.net/page'}]}},sources:[SPEC_A]});
+ await handleUpdate(update(304,RESEARCH_ASK+'. Include source links'));
+ const forgedBody=JSON.stringify(forged.sends().map(item=>item.body));
+ assert.ok(!forgedBody.includes('forged.example.net')&&!forgedBody.includes('Forged'),'model-supplied marker');
+ assert.ok([...forgedBody.matchAll(/"url":"([^"]+)"/g)].every(match=>match[1]===SPEC_A));
  // A one-line answer has nothing to lay out.
  const short=fixture(t,{synthesis:{summary:'The Pixel 9 costs £699',sections:[],sources:[{title:'Pixel 9 specs',url:SPEC_B}],followUp:null},sources:[SPEC_B]});
  await handleUpdate(update(305,'How much is the Pixel 9?'));
@@ -1040,13 +1049,16 @@ test('research: an uncertain rich delivery is not retried, a definite refusal fa
 test('research citations: exact source identity, readable labels, clickable only when asked and verified; plain text stays classic',async t=>{
  const QUERY='https://shop.example.com/compare?model=pixel-9&region=uk',OTHER='https://shop.example.com/compare?model=pixel-9&region=us';
  const reply=(sourceUrl:string)=>({summary:'The Pixel 9 is cheaper in the UK',sections:[{title:'Why',items:[`UK price is £699 per [the shop listing](${QUERY})`,`Raw cite ${QUERY}.`,'Unverified claim from https://rumours.example.net/leak?id=7 and [a forum](https://forum.example.org/t/1)']}],sources:[{title:'Shop comparison',url:sourceUrl}],followUp:null});
- // The reply cites the same path with a different query from the one the search returned: never marked.
- const altered=fixture(t,{synthesis:reply(OTHER),sources:[QUERY]});
- await handleUpdate(update(320,RESEARCH_ASK));
- assert.ok(altered.sends().every(item=>item.method==='sendMessage'),'an altered query is not the verified page');
- const port=fixture(t,{synthesis:reply(QUERY.replace('shop.example.com','shop.example.com:8443')),sources:[QUERY]});
- await handleUpdate(update(321,RESEARCH_ASK));
- assert.ok(port.sends().every(item=>item.method==='sendMessage'),'another port is not the verified page');
+ // The reply cites the same path with a different query or port from the one the search returned: that address
+ // is never approved, even with links asked for. Only the exact returned page can be linked.
+ for(const [id,wrong] of [[320,OTHER],[321,QUERY.replace('shop.example.com','shop.example.com:8443')]] as const){
+  const altered=fixture(t,{synthesis:reply(wrong),sources:[QUERY]});
+  await handleUpdate(update(id,RESEARCH_ASK+'. Include source links'));
+  assert.deepEqual(altered.sends().map(item=>item.method),['sendRichMessage']);
+  const sent=JSON.stringify(altered.sends()[0].body);
+  assert.ok(!sent.includes('region=us')&&!sent.includes(':8443'),'an altered query or port is not the verified page');
+  assert.ok([...sent.matchAll(/"url":"([^"]+)"/g)].every(match=>match[1]===QUERY),'only the exact returned address');
+ }
  // Default: readable labels, no address and nothing clickable.
  const plain=fixture(t,{synthesis:reply(QUERY),sources:[QUERY]});
  await handleUpdate(update(322,RESEARCH_ASK));
@@ -1081,4 +1093,108 @@ test('research layout is not used when the turn put a private note in context',a
  await environment.DB.prepare('INSERT INTO records VALUES (?,?,?,?,1,1)').bind('note','owner','source',JSON.stringify({provider:'notion',title:'iPhone 16 vs Pixel 9 price and updates',content:'Research and compare iPhone 16 vs Pixel 9 price and updates: my budget is £700',status:'ready',revision:1})).run();
  await handleUpdate(update(330,RESEARCH_ASK));
  assert.ok(f.sends().length>=1&&f.sends().every(item=>item.method==='sendMessage'),'a turn with private context keeps the ordinary reply');
+});
+
+test('v292 Dishoom shape: search returned the branch page beside an estate page and other paths on the same site; the catalogued page is the one read, and one rich message carries the branch photo',async t=>{
+ const empty=padded('<!DOCTYPE html><html><head><title>Dishoom</title></head><body><div id="app"></div></body></html>',833_565);
+ const reply={summary:'Yes, Dishoom King’s Cross is a good dinner pick: Bombay comfort food in a big Victorian transit shed',sections:[{title:'Details',items:[`![Dishoom King’s Cross](${DISHOOM_PHOTO})`,'Official website: https://www.dishoom.com/kings-cross/','Menu: https://www.dishoom.com/menu/kings-cross-all-day/','Address: 5 Stable Street, London N1C 4AB']}],sources:[],followUp:null};
+ const bare='https://dishoom.com/kings-cross',tagged='https://www.dishoom.com/kings-cross/?utm_source=google',story='https://www.dishoom.com/kings-cross/story/',other='https://www.dishoom.com/covent-garden/';
+ const every=(page:unknown)=>Object.fromEntries([DISHOOM_KX,bare,tagged,story,other,DISHOOM_MENU,DISHOOM_HOME].map(url=>[url,page]));
+ for(const [id,sources] of [
+  [340,[KX_ESTATE,DISHOOM_KX,story]],
+  [341,[KX_ESTATE,bare,DISHOOM_KX,DISHOOM_MENU]],
+  [342,[tagged,KX_ESTATE,DISHOOM_KX]],
+  [343,[story,DISHOOM_HOME,KX_ESTATE,bare]],
+  [344,[other,KX_ESTATE,tagged,DISHOOM_MENU]],
+ ] as const){
+  const f=fixture(t,{synthesis:reply,sources:[...sources],pages:every(empty) as never});
+  await handleUpdate(update(id,LIVE_DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],`case ${id}: one rich message`);
+  const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks),body=JSON.stringify(f.sends()[0].body);
+  assert.deepEqual(found.photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]],`case ${id}: the branch’s own photo, inline`);
+  assert.deepEqual(found.buttons.map(([label,url])=>[label,url.split('?')[0]]),[['Website',DISHOOM_KX],['Map','https://www.google.com/maps/search/'],['Menu',DISHOOM_MENU]],`case ${id}`);
+  assert.ok(!body.includes('![')&&body.split(DISHOOM_PHOTO).length===2,`case ${id}: the photo address appears once, as the photo`);
+  assert.deepEqual(f.pageRequests,[DISHOOM_KX],`case ${id}: one read, of the catalogued branch page`);
+  assert.equal(f.traces[0].state,'card_pinned_branch');assert.equal(f.traces[0].pageSource,'catalog');assert.equal(f.traces[0].page,'unsupported_or_empty');
+  assert.equal(f.searches(),1);
+ }
+ // The reply names the branch loosely ("Dishoom in King's Cross", "Dishoom's King's Cross branch") and cites its canonical page.
+ for(const [id,summary] of [[350,'Yes, Dishoom in King’s Cross is a good dinner pick'],[351,'Yes, Dishoom’s King’s Cross branch is a good dinner pick'],[352,'Yes, it’s a good dinner pick']] as const){
+  // The picture's alt text does not name the branch either: only the wording above and the canonical link do.
+  const f=fixture(t,{synthesis:{...reply,summary,sections:[{title:'Details',items:[`![Restaurant interior](${DISHOOM_PHOTO})`,...reply.sections[0].items.slice(1)]}]},sources:[KX_ESTATE,DISHOOM_KX,DISHOOM_MENU],pages:every(empty) as never});
+  await handleUpdate(update(id,LIVE_DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],`case ${id}: one rich message`);
+  const found=targets(assertRichRequest(f.sends()[0].body)),body=JSON.stringify(f.sends()[0].body);
+  assert.deepEqual(found.photos.map(([,url])=>url),[DISHOOM_PHOTO],`case ${id}: the branch’s own photo, inline`);
+  assert.deepEqual(found.buttons.map(([label,url])=>[label,url.split('?')[0]]),[['Website',DISHOOM_KX],['Map','https://www.google.com/maps/search/'],['Menu',DISHOOM_MENU]],`case ${id}`);
+  assert.ok(!body.includes('![')&&body.split(DISHOOM_PHOTO).length===2,`case ${id}`);
+  assert.equal(f.traces[0].state,'card_pinned_branch');assert.equal(f.traces[0].pageSource,'catalog');
+ }
+ // Still closed with those same results: the catalogued page not found or gone, redirected, or declaring another place.
+ for(const [id,page] of [[345,{status:404}],[346,{status:410}],[347,{redirect:DISHOOM_HOME}],[348,dishoomBranch(DISHOOM_KX,'Covent Garden','12 Upper St Martin’s Lane','WC2H 9FB',DISHOOM_PHOTO)]] as const){
+  const closed=fixture(t,{synthesis:{...reply,sections:[]},sources:[KX_ESTATE,bare,DISHOOM_KX,story],pages:{...every(empty),[DISHOOM_KX]:page} as never});
+  await handleUpdate(update(id,LIVE_DISHOOM_ASK));
+  assert.equal(closed.sends().length,1,`case ${id}`);
+  assert.ok(!JSON.stringify(closed.sends()[0].body).includes(DISHOOM_PHOTO),`case ${id}: no pinned photo`);
+  assert.notEqual(closed.traces[0].state,'card_pinned_branch');
+ }
+});
+
+test('v292 Franco shape: no bare ": link" row for the parent-company store page, and no credit for a photo that was replaced',async t=>{
+ const THEFORK='https://cdn.thefork.com/tf-lab/image/upload/w_664,h_374/restaurant/franco-manca-canary-wharf/entrance.jpg',TORIDOLL='https://stores.toridoll.com/fm0029',GUIDE='https://www.timeout.com/london/restaurants/franco-manca';
+ const reply={summary:'Franco Manca at Crossrail Place, with a branch photo and verified official store page',sections:[{title:'Franco Manca, Canary Wharf',items:[`![Franco Manca Canary Wharf entrance](${THEFORK})`,'Address: Crossrail Place, London E14 5AR',`Verified official store page: ${TORIDOLL}`,'Worth going: yes for quick, cheap sourdough pizza from about £9']}],sources:[{title:'TheFork branch photo',url:'https://www.thefork.co.uk/restaurant/franco-manca-canary-wharf-r1'},{title:'Time Out on Franco Manca',url:GUIDE}],followUp:null};
+ const plain=fixture(t,{synthesis:reply,sources:[FM_CW,FM_HOME,TORIDOLL,GUIDE],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(360,LIVE_FM_ASK.replace(' Include source links','')));
+ assert.deepEqual(plain.sends().map(item=>item.method),['sendRichMessage']);
+ const body=JSON.stringify(plain.sends()[0].body);
+ assert.deepEqual(targets(assertRichRequest(plain.sends()[0].body)).photos,[['Franco Manca Canary Wharf, archived official photo',FM_PHOTO]]);
+ assert.ok(!body.includes('toridoll')&&!body.includes('": ')&&!/"(?:[-•]\s*)?:\s/.test(body),'no bare punctuation row, no link without sources asked');
+ assert.ok(!body.includes('TheFork')&&!body.includes('Sources'),'sources stay off by default');
+ assert.ok(body.includes('Crossrail Place, London E14 5AR')&&body.includes('about £9'),'facts kept');
+ // Sources asked: the store page is a labelled source, the replaced photo's credit is gone, the unrelated source stays.
+ const asked=fixture(t,{synthesis:reply,sources:[FM_CW,FM_HOME,TORIDOLL,GUIDE],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(361,LIVE_FM_ASK));
+ const linked=JSON.stringify(asked.sends()[0].body);
+ assert.ok(linked.includes('Store page (stores.toridoll.com)')&&linked.includes(TORIDOLL),'labelled store page source');
+ assert.ok(linked.includes('Time Out on Franco Manca')&&!linked.includes('TheFork'),'media-only credit dropped, other source kept');
+ assert.ok(!linked.includes(FM_CW)&&!/official (?:store|branch) page/i.test(linked),'the dead branch page is neither linked nor vouched for'); // A store row whose address cannot be parsed never stops the reply: it is still sent once, with the photo.
+ const broken=fixture(t,{synthesis:{...reply,sections:[{title:'Franco Manca, Canary Wharf',items:['Address: Crossrail Place, London E14 5AR','Verified official store page: https://:80']}]},sources:[FM_CW,FM_HOME,GUIDE],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(362,LIVE_FM_ASK));
+ assert.deepEqual(broken.sends().map(item=>item.method),['sendRichMessage']);
+ assert.ok(JSON.stringify(broken.sends()[0].body).includes('Crossrail Place, London E14 5AR'));
+});
+
+test('v292 research shape: the final reply kept no sources, the public search evidence still earns the layout and its exact citations when asked',async t=>{
+ const EARTH='https://science.nasa.gov/earth/facts/',MARS='https://science.nasa.gov/mars/facts/?utm_source=openai';
+ const NASA_ASK='Research the public web and compare Earth and Mars using NASA figures. Start with a one-sentence takeaway. In a section titled Mean radius, use exactly two rows. Then add a Details section explaining mean versus equatorial radius';
+ const answer={summary:'Earth is nearly twice as wide as Mars',sections:[{title:'Mean radius',items:['Earth: 6,371 km','Mars: 3,389.5 km']},{title:'Details',items:['Mean radius averages the whole body, while the equatorial radius is measured at the bulge (see https://rumours.example.net/radius). '+'A spinning planet is wider at its equator. '.repeat(14)+'That is why the two figures differ']}],sources:[],followUp:null};
+ // Default: native layout, no source list and no address.
+ const plain=fixture(t,{synthesis:answer,sources:[EARTH,MARS]});
+ await handleUpdate(update(370,NASA_ASK));
+ assert.deepEqual(plain.sends().map(item=>item.method),['sendRichMessage']);
+ const body=JSON.stringify(assertRichRequest(plain.sends()[0].body));
+ assert.ok(body.includes('6,371 km')&&body.includes('3,389.5 km')&&body.includes('That is why the two figures differ'),'full content');
+ assert.ok(!body.includes('http')&&!body.includes('"url"')&&!body.includes('Sources'),'no links by default');
+ assert.deepEqual(plain.research,['{"reason":"marked"}']);
+ // Links asked: exactly the search's own citations, query intact, and never the address only the model wrote.
+ const asked=fixture(t,{synthesis:answer,sources:[EARTH,MARS]});
+ await handleUpdate(update(371,NASA_ASK+'. Include links to your official NASA sources'));
+ assert.deepEqual(asked.sends().map(item=>item.method),['sendRichMessage']);
+ const linked=JSON.stringify(assertRichRequest(asked.sends()[0].body));
+ assert.deepEqual([...linked.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]).sort(),[EARTH,MARS].sort());
+ assert.ok(!linked.includes('rumours.example.net/radius'),'an unverified address is never clickable or shown');
+ assert.deepEqual(asked.research,['{"reason":"marked"}'],'the trace carries one enum value: no content or address');
+});
+
+test('v292 JPL probe shape: an explicit public-web research ask naming a page is research, not shopping, and its exact source can be linked',async t=>{
+ const JPL='https://ssd.jpl.nasa.gov/planets/phys_par.html';
+ const ASK=`New topic. Use only the public web for this question. Read NASA JPL’s ${JPL} and compare the mean radii of Jupiter and Saturn. Use a section titled Mean radius with exactly two rows. Include the exact NASA source link`;
+ const answer={summary:'Jupiter is about a fifth wider than Saturn',sections:[{title:'Mean radius',items:['Jupiter: 69,911 km','Saturn: 58,232 km']}],sources:[{title:'Planetary Physical Parameters',url:JPL}],followUp:null};
+ const f=fixture(t,{synthesis:answer,sources:[JPL],pages:{[JPL]:'<html><head><title>Planetary Physical Parameters</title></head><body><p>Jupiter mean radius 69911 km. Saturn mean radius 58232 km.</p></body></html>'}});
+ await handleUpdate(update(380,ASK));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ const body=JSON.stringify(assertRichRequest(f.sends()[0].body));
+ assert.ok(body.includes('69,911 km')&&body.includes('58,232 km')&&!/product page/i.test(body));
+ assert.deepEqual([...new Set([...body.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]))],[JPL],'only the exact grounded source');
+ assert.deepEqual(f.research,['{"reason":"marked"}']);
 });

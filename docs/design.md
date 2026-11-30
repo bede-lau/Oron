@@ -379,7 +379,7 @@ Implemented and verified with webhook and renderer tests against a stubbed Bot A
 | Reply | Marker attached when | Layout |
 |---|---|---|
 | Calendar agenda | `answerCalendarAgenda` formatted a complete, day-grouped list from a verified read (not a one-line time answer, an empty result, a limited reply, or an authentication or error reply) | Summary, then per day a heading and a list. Each event is its title, its time in bold, and its location, on separate rows, with the formatter's exact wording for all-day, multi-day and time-zone cases |
-| Public research | The answer came from this turn's broad public search, cites only pages that search returned, and is not a venue, action, attachment, source-scoped or scheduled turn | Takeaway first, then each section as a bold title and a native list |
+| Public research | The answer came from this turn's broad public search, and is not a venue, action, attachment, source-scoped or scheduled turn | Takeaway first, then each section as a bold title and a native list |
 
 **Agenda privacy.** Only the title, time and location the text path already shows are rendered. Location text is never made a link. A "Directions" link is added only when the owner asks for links and the formatter classified the location as a street address (a street word with a number, or a postcode, and no web address or meeting word). Descriptions, attendees and conference links are never read into the reply.
 
@@ -387,7 +387,7 @@ Implemented and verified with webhook and renderer tests against a stubbed Bot A
 
 **Sources.** Omitted by default. When the owner asks for sources or links (and has not declined links), the reply's own validated source list is appended, in order. Nothing is added to it.
 
-**Exact source identity.** A research reply is marked only when every one of its sources is exactly an address the search returned: scheme, host, port, path and query all equal (fragment ignored). The same path with a changed query or port is a different page and leaves the reply on the text path. A turn that put any private source in context is never marked.
+**Exact source identity.** The research marker lists the only pages the layout may link: the reply's sources that are exactly an address the search returned (scheme, host, port, path and query) or, when none remain, the search's own citations. A changed query or port is a different page and is never linked. The layout itself no longer depends on the model's citations (v292).
 
 **Addresses inside research text.** The rich body never shows a raw address or Markdown link. A Markdown link keeps its label; a bare address becomes the matching source's title, or the site name when it matches none. A label is clickable only when the owner asked for links and the address is exactly one of the reply's verified sources. Asking for no links (including "no meeting links") is not a request for links.
 
@@ -404,7 +404,10 @@ Implemented and verified with webhook and renderer tests against a stubbed Bot A
 | Empty day and opt-out stay text; single event; long day complete | RICH-AGENDA-004, 005 |
 | Marker validation, model replies stripped, row shapes, time zone day split, address rule, bounds | `telegram-rich-layouts.test.ts` |
 | Research payload, sources off, on and declined, forged or unverified marker, short answer, opt-out, uncertain and refused delivery | `telegram-rich-replies.test.ts` |
-| Altered query or port never marked; raw address and Markdown link become labels; clickable only when asked and exact; plain text stays classic; private-source turn stays text | `telegram-rich-replies.test.ts` (research citations, private note), RICH-AGENDA-006 |
+| Altered query or port never linked; raw address and Markdown link become labels; clickable only when asked and exact; plain text stays classic; private-source turn stays text | `telegram-rich-replies.test.ts` (research citations, private note), RICH-AGENDA-006 |
+| Pinned branch page is the selected read beside duplicates, other paths and any order; closed on 404, 410, redirect, other place. Archived card: no bare link row, store page as labelled source, replaced photo credit dropped | `telegram-rich-replies.test.ts` (v292 Dishoom shape, v292 Franco shape) |
+| Research layout without final reply sources: marked from the search, exact citations offered only when asked, unreturned or altered address never linked, reason trace is one enum value | `telegram-rich-replies.test.ts` (v292 research shape; research citations; unreturned source) |
+| Explicit public-web research ask naming a page is not shopping; retail comparisons still are | `shopping.test.ts` (public-web research ask), `telegram-rich-replies.test.ts` (v292 JPL probe shape) |
 
 ## Core model routing behavior
 
@@ -427,3 +430,11 @@ The model-off setting is the local fixture and rollback path. Processor failures
 | Record a goal update | Offer the tool only for the bound check-in and require actual progress text in the existing handler. | Separate goal-store checks cover the check-in’s existing apply guards. |
 
 Explicit slash commands and signed buttons retain their checked transport endpoints. A text reply to a pending WhatsApp invitation is eligible for typed model selection only in the linked private chat. An exact time reply checks the selected calendars and creates a source-bound draft. The signed review is the separate approval step. A duplicate reply, a copied button, a changed account or a forgotten source cannot create an event. An unconfirmed write is checked by readback, and only a verified result sends the private booking confirmation. Failure to obtain a valid model decision for a registered task produces one short clarification and leaves the prompt and provider unchanged.
+
+## Workspace tool selection
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Admission | Explicit workspace requests and bound replies are detected from the owner's text and current conversation. No connector runs during admission. | Chat commitment regression inspects offered tools and verifies the clarification and review create no reminder. |
+| Shared router | Workspace tools are offered only when registered for the turn. Each has an empty argument object. A clarification preserves the admitted active review and its original version, expiry and source. | A forged model approval field is rejected. A later exact owner reply resumes the same review with no early save. General and Telegram tools retain independent scopes. |
+| Execution | The selected tool passes the original request to its existing handler. The review, idempotency and source fences remain authoritative. | Tests cover confirmation from the exact owner message, ordinary Gmail and Calendar behavior, and the existing cross-app and composition flows. |

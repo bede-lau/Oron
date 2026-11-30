@@ -208,3 +208,9 @@ test('"cotton feel" or "cotton-like" alone is not material evidence on any store
  const other=read(url,product('Cotton Feel Bath Towel','Soft bath towel made from 100% polyester microfibre'));
  assert.equal(assessOffer(other,request).status,'unsuitable');
 });
+
+test('an explicit public-web research ask is not shopping; a retail comparison still is',()=>{
+ for(const message of ['New topic. Use only the public web for this question. Read NASA JPL’s https://ssd.jpl.nasa.gov/planets/phys_par.html and compare the mean radii of Jupiter and Saturn. Include the exact NASA source link','Research the public web and compare Earth and Mars from science.nasa.gov'])assert.equal(parseShoppingRequest(message),null,message);
+ // Buying intent, a price or a known store keeps the request on shopping, public-web wording or not.
+ for(const message of ['Compare bath towels on amazon.co.uk and temu.com','Using the public web, compare bath towel prices on argos.co.uk and dunelm.com','Use only the public web and compare bath towels on Amazon and Temu'])assert.ok(parseShoppingRequest(message),message);
+});
