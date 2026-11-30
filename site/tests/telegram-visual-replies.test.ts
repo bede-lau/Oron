@@ -438,7 +438,7 @@ test('visualPreference separates photo and link opt-outs',()=>{
   ['cheap ramen in Canary Wharf, send a picture, don’t include any urls or buttons',{links:false,photos:true}],
   ['cheap ramen in Canary Wharf without sources or photos',{links:false,photos:false}],
   ['cheap ramen in Canary Wharf, no photos, links or buttons',{links:false,photos:false}],
-  ['cheap ramen in Canary Wharf with a photo, text only',{links:false,photos:false}],
+  ['cheap ramen in Canary Wharf with a photo, text only',{links:false,photos:false,plain:true}],
  ];
  for(const [message,expected] of cases)assert.deepEqual(visualPreference(message),expected,message);
 });

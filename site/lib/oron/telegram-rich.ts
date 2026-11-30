@@ -103,7 +103,7 @@ export function renderTelegramRich(input:unknown,options:{includeSources?:boolea
  const shortlist=cards.length>1||cards.some(card=>card.listed);
  const pictured=photos&&cards.some(card=>card.photo);
  if(!links&&!pictured)return null;
- const reply:AssistantReply=withoutRedundantVenueMarkup(normalized,cards,!links,pictured);
+ const reply:AssistantReply=withoutRedundantVenueMarkup(normalized,cards,!links,pictured,[],!shortlist);
  const rows=(value:string)=>value.split('\n').map(row=>row.trim()).filter(Boolean);
  const visible=[reply.summary,...reply.sections.flatMap(section=>[section.title,...section.items]),reply.followUp??''].join('\n').toLocaleLowerCase();
  const named=(card:VenueCard)=>visible.includes(card.name.toLocaleLowerCase());

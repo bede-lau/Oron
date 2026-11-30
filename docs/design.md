@@ -379,6 +379,12 @@ Implemented and verified with webhook and renderer tests against a stubbed Bot A
 
 **Sources.** Omitted by default. When the owner asks for sources or links (and has not declined links), the reply's own validated source list is appended, in order. Nothing is added to it.
 
+**Exact source identity.** A research reply is marked only when every one of its sources is exactly an address the search returned: scheme, host, port, path and query all equal (fragment ignored). The same path with a changed query or port is a different page and leaves the reply on the text path. A turn that put any private source in context is never marked.
+
+**Addresses inside research text.** The rich body never shows a raw address or Markdown link. A Markdown link keeps its label; a bare address becomes the matching source's title, or the site name when it matches none. A label is clickable only when the owner asked for links and the address is exactly one of the reply's verified sources. Asking for no links (including "no meeting links") is not a request for links.
+
+**Plain text.** "Plain text" or "text only" sends the classic `sendMessage` for every layout. "No links" stays eligible for a rich layout with nothing clickable.
+
 **Bounds and delivery.** The same limits as batch 1 (32,768 bytes of text, 500 blocks counting list items, table rows and details). A reply over a limit returns `null` and the complete text path runs. Delivery is the batch 1 path: one `sendRichMessage`, no second send after an accepted, timed out or unreadable result, text fallback only after Telegram's explicit refusal. `TELEGRAM_RICH_REPLIES=off` turns every layout off.
 
 **Telemetry.** `oron.telegram.rich` logs `{layout, outcome}` with fixed words only (`venue`, `agenda`, `research`, `none`; `sent`, `refused`, `legacy`).
@@ -390,6 +396,7 @@ Implemented and verified with webhook and renderer tests against a stubbed Bot A
 | Empty day and opt-out stay text; single event; long day complete | RICH-AGENDA-004, 005 |
 | Marker validation, model replies stripped, row shapes, time zone day split, address rule, bounds | `telegram-rich-layouts.test.ts` |
 | Research payload, sources off, on and declined, forged or unverified marker, short answer, opt-out, uncertain and refused delivery | `telegram-rich-replies.test.ts` |
+| Altered query or port never marked; raw address and Markdown link become labels; clickable only when asked and exact; plain text stays classic; private-source turn stays text | `telegram-rich-replies.test.ts` (research citations, private note), RICH-AGENDA-006 |
 
 ## Core model routing behavior
 

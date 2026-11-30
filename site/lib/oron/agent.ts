@@ -59,6 +59,7 @@ const VENUE_VISUAL_GRACE_MS=2500;
 import {assertOperation,operationFor,sourceProviderFor} from './integration-operations';
 import {readCalendarAgenda} from './calendar-agenda';
 import {formatCalendarAgendaReply,type AgendaRowShape} from './calendar-agenda-reply';
+import {exactPublicUrl} from './telegram-rich-layouts';
 import {currentClassReply,isCurrentClassQuestion} from './calendar-class';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
 import {bookingConflictReply,describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,latestBookingConflict,looksLikeBookingRequest,parseBookingRequest,priorPendingBooking,isoWithOffset,slotLabel,type BookingSlot,type PendingBooking,type BookingPlan} from './calendar-booking';
@@ -2337,9 +2338,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  // Public research the router sent to the web, answered from that search: every source the reply cites is one the
  // search returned, and the reply has sections to lay out. Marked here, where the evidence is, never from wording.
- if(webEvidence&&route.web&&broadPublicSearch&&!venueCardsWanted&&!reply.venueCards?.length&&!preparedAction&&!actionClarification&&sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&reply.sections.length>0&&reply.sources.length>0){
+ // A turn that put any private source, memory or mail in context is not public research and is not marked.
+ if(webEvidence&&route.web&&broadPublicSearch&&!venueCardsWanted&&!reply.venueCards?.length&&!preparedAction&&!actionClarification&&sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&contextSourceIds.length===0&&reply.sections.length>0&&reply.sources.length>0){
   try{
-   const page=(value:string)=>{try{const url=new URL(value);return `${url.hostname.replace(/^www\./,'')}${url.pathname.replace(/\/+$/,'')}`;}catch{return '';}};
+   // The exact address: scheme, host, port, path and query. A changed query or port is a different page.
+   const page=exactPublicUrl;
    const returned=new Set([...webEvidence.urls,...(webEvidence.searchSourceUrls??[]),...(webEvidence.citations??[]).map(citation=>citation.url)].map(page).filter(Boolean));
    if(reply.sources.every(source=>returned.has(page(source.url))))reply=normalizeAssistantReply({...reply,display:{kind:'public_research',v:1}});
   }catch{/* layout is optional: the text reply stands */}

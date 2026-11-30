@@ -39,8 +39,10 @@ const DECLINED=new RegExp(`${DECLINE}(${ANY_WORD}(?:\\s*(?:,|or|and|nor|&)\\s*(?
  * every clickable link, the Sources footer and buttons, and still allows a photo only when one was expressly asked
  * for; "text only" turns both off.
  */
-export function visualPreference(message:string):{links:boolean;photos:boolean}{
- if(/\b(?:text|words)\s+only\b|\bjust\s+(?:the\s+)?(?:text|name|names)\b|\bplain\s+text\b/i.test(message))return {links:false,photos:false};
+export function visualPreference(message:string):{links:boolean;photos:boolean;plain?:true}{
+ // "Plain text" or "text only" asks for an ordinary message, not only for one without links: `plain` says so.
+ if(/\b(?:text|words)\s+only\b|\bplain\s+text\b/i.test(message))return {links:false,photos:false,plain:true};
+ if(/\bjust\s+(?:the\s+)?(?:text|name|names)\b/i.test(message))return {links:false,photos:false};
  let links=true,photos=true,rest=message;
  for(const match of message.matchAll(DECLINED)){
   if(new RegExp(`\\b${LINK_WORD}\\b`,'i').test(match[1]))links=false;
@@ -163,7 +165,9 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   return asked.includes(whole)&&count(asked,brand)===count(asked,whole)&&(said.includes(whole)||text.includes(page.replace(/^https:\/\/(?:www\.)?/,'').replace(/\/$/,'')));
  })){
   const url=new URL(website),key=url.hostname.replace(/^www\./,''),host=hosts.get(key)??{brand:hostBrand(url.hostname),pages:[],titles:[]};hosts.set(key,host);
-  if(!host.pages.some(page=>page.href===url.href)){host.pages.unshift(url);catalogPage??=url.href;}
+  // Search may already have returned this page, with or without "www" or a trailing slash: it is not added twice.
+  const same=(page:URL)=>page.hostname.replace(/^www\./,'')===key&&page.pathname.replace(/\/+$/,'')===url.pathname.replace(/\/+$/,'')&&page.search===url.search;
+  if(!host.pages.some(same)){host.pages.unshift(url);catalogPage??=url.href;}
  }
  const messageWords=tokens(message);
  const cards:VenueCard[]=[];let readUrl:string|null=null;const found:{name:string;brand:string;website:string;page:URL|null;host:string;typed:boolean;branch:string[];booking?:string;menu?:string}[]=[];

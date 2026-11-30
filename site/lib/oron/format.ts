@@ -374,7 +374,7 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
  * those on the venue's own host, are folded into plain words so the linked name and the native photo stand alone.
  * Every other word, number and link is kept, and the original is returned if the venue's name would be lost.
  */
-export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false, everyPicture = false, dead: readonly string[] = []): AssistantReply {
+export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false, everyPicture = false, dead: readonly string[] = [], headed = false): AssistantReply {
   // Only what the card already carries is redundant: its exact website, map, booking and photo addresses, and any
   // other image file on a host whose photo is sent natively. A menu or any other page on the venue's site stays.
   const key = (value: string) => { try { const url = new URL(value); if (dead.length) for (const name of [...url.searchParams.keys()]) if (TRACKING_PARAM.test(name)) url.searchParams.delete(name); return /^https?:$/.test(url.protocol) ? `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}` : ''; } catch { return ''; } };
@@ -425,8 +425,9 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
     // A sentence that ended with the removed link keeps Oron's usual ending: no trailing full stop.
     return next.replace(/(?<![.\d])\.$/u, '').replace(/(\d)\.$/u, '$1');
   };
-  // What the owner reads: picture markup's alt text is not shown as a name, so a name only there is not one to keep.
-  const all = (value: AssistantReply) => [value.summary, ...value.sections.flatMap(section => section.items), value.followUp ?? ''].join('\n').replace(/!\[[^\]\n]{0,200}\](?:\([^)\n]{0,2100}\))?/g, ' ').toLocaleLowerCase();
+  // What the owner reads. Where the message has its own venue heading (`headed`, the rich card), picture markup's alt
+  // text is not a name to keep. The classic path has no heading and still needs the name in its text.
+  const all = (value: AssistantReply) => [value.summary, ...value.sections.flatMap(section => section.items), value.followUp ?? ''].join('\n').replace(headed ? /!\[[^\]\n]{0,200}\](?:\([^)\n]{0,2100}\))?/g : /(?!)/g, ' ').toLocaleLowerCase();
   const build = (): AssistantReply | null => {
     const summary = tidy(reply.summary);
     // Titles are left as written, except that a page known to be dead is never left clickable in one.

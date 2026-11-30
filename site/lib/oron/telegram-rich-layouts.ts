@@ -17,6 +17,34 @@ const fits=(blocks:RichBlock[]):TelegramRichMessage|null=>{
  return size.textBytes>TELEGRAM_RICH_LIMITS.textBytes||size.blocks>TELEGRAM_RICH_LIMITS.blocks||size.media>TELEGRAM_RICH_LIMITS.media?null:{blocks,skip_entity_detection:true};
 };
 const webUrl=(value:string):string|null=>{try{const url=new URL(value);return /^https?:$/.test(url.protocol)&&!url.username&&!url.password?url.href:null;}catch{return null;}};
+/** One page's exact identity: scheme, host, port, path and query (no fragment, no credentials). Empty when not a web address. */
+export function exactPublicUrl(value:string):string{try{const url=new URL(value.trim());if(!/^https?:$/.test(url.protocol)||url.username||url.password)return '';url.hash='';return url.href;}catch{return '';}}
+/**
+ * Research prose with its web addresses made readable. A Markdown link keeps its label; a bare address becomes the
+ * cited source's title, or just the site name when it is not one of the reply's verified sources. A label is
+ * clickable only when the owner asked for links and the address is exactly a verified source.
+ */
+function citedText(text:string,reply:AssistantReply,clickable:boolean):RichText{
+ const verified=new Map(reply.sources.map(source=>[exactPublicUrl(source.url),source.title] as const).filter(([url])=>url));
+ const site=(value:string)=>{try{return new URL(value).hostname.replace(/^www\./,'');}catch{return '';}};
+ const parts:RichText[]=[];let last=0;
+ const LINK=/\[([^\]\n]{1,200})\]\(\s*<?(https?:\/\/[^\s)>]{1,2000})>?\s*\)|<?(https?:\/\/[^\s<>()\[\]]{1,2000})>?/gi;
+ for(const match of text.matchAll(LINK)){
+  let address=match[2]??match[3],tail='';
+  if(!match[2]){const trimmed=address.replace(/[.,;:!?]+$/,'');tail=address.slice(trimmed.length);address=trimmed;}
+  const exact=exactPublicUrl(address),title=verified.get(exact);
+  const label=match[2]&&!/^https?:\/\//i.test(match[1].trim())?match[1].trim():title??site(address);
+  parts.push(text.slice(last,match.index));
+  if(label)parts.push(clickable&&title!==undefined?richLink(label,exact):label);
+  parts.push(tail);last=match.index+match[0].length;
+ }
+ if(!parts.length)return text;
+ parts.push(text.slice(last));
+ // Neighbouring plain pieces are one string, so the text reads (and is measured) as written.
+ const kept:RichText[]=[];
+ for(const part of parts){if(part==='')continue;const before=kept[kept.length-1];if(typeof part==='string'&&typeof before==='string')kept[kept.length-1]=before+part;else kept.push(part);}
+ return kept.length===1?kept[0]:kept;
+}
 /** The reply's own source list, shown only when the owner asked for source links. */
 function sourceBlocks(reply:AssistantReply,options:RichLayoutOptions):RichBlock[]{
  if(options.includeSources!==true||options.links===false||!reply.sources.length)return [];
@@ -84,12 +112,13 @@ const RESEARCH_LIMITS=Object.freeze({openSections:3,openChars:600});
 export function renderRichResearch(reply:AssistantReply,options:RichLayoutOptions={}):TelegramRichMessage|null{
  // Enough structure to lay out: at least two points. A one-line answer stays ordinary text.
  if(reply.display?.kind!=='public_research'||reply.venueCards?.length||reply.sections.reduce((total,section)=>total+section.items.length,0)<2)return null;
- const blocks:RichBlock[]=rows(reply.summary).map(row=>richParagraph(row));
+ const clickable=options.includeSources===true&&options.links!==false,prose=(row:string)=>richParagraph(citedText(row,reply,clickable));
+ const blocks:RichBlock[]=rows(reply.summary).map(prose);
  let tabled=false;
  reply.sections.forEach((section,index)=>{
   const table=tabled?null:comparableTable(section);
   if(table){tabled=true;blocks.push(table);return;}
-  const items:RichListItem[]=section.items.map(item=>({blocks:rows(item).map(row=>richParagraph(row))})).filter(item=>item.blocks.length>0);
+  const items:RichListItem[]=section.items.map(item=>({blocks:rows(item).map(prose)})).filter(item=>item.blocks.length>0);
   if(!items.length)return;
   const list:RichBlock={type:'list',items};
   const long=index>=RESEARCH_LIMITS.openSections||section.items.reduce((total,item)=>total+item.length,0)>RESEARCH_LIMITS.openChars;
@@ -97,7 +126,7 @@ export function renderRichResearch(reply:AssistantReply,options:RichLayoutOption
   if(long)blocks.push({type:'details',summary:title,blocks:[list]});
   else{if(!sameReplyText(section.title,reply.summary))blocks.push(richParagraph(title));blocks.push(list);}
  });
- if(reply.followUp&&!sameReplyText(reply.summary,reply.followUp))for(const row of rows(reply.followUp))blocks.push(richParagraph(row));
+ if(reply.followUp&&!sameReplyText(reply.summary,reply.followUp))for(const row of rows(reply.followUp))blocks.push(prose(row));
  blocks.push(...sourceBlocks(reply,options));
  return fits(blocks);
 }

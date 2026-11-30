@@ -76,7 +76,8 @@ test('research layout: a table only for typed comparable rows of one kind, detai
  // Nothing is cut: every item is somewhere in the message, and links in text are never made clickable.
  const sections=[{title:'Notes',items:['See https://a.example/x for more','Second point <b>bold?</b> “quoted” 你好 🚀']},{title:'More',items:['w'.repeat(700)]}];
  const body=JSON.stringify(renderRichResearch(research(sections)));
- for(const item of sections.flatMap(section=>section.items))assert.ok(body.includes(JSON.stringify(item).slice(1,-1)),item.slice(0,30));
+ for(const item of sections.flatMap(section=>section.items).slice(1))assert.ok(body.includes(JSON.stringify(item).slice(1,-1)),item.slice(0,30));
+ assert.ok(body.includes('See A for more')&&!body.includes('http'),'a cited address reads as its source title');
  assert.ok(!body.includes('"type":"url"'));
  assert.ok(JSON.stringify(renderRichResearch(research(sections),{includeSources:true})).includes('"url":"https://a.example/x"'));
  assert.ok(!JSON.stringify(renderRichResearch(research(sections),{includeSources:true,links:false})).includes('"type":"url"'));

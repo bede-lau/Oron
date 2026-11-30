@@ -1036,3 +1036,49 @@ test('research: an uncertain rich delivery is not retried, a definite refusal fa
  assert.equal(refused.sends()[0].method,'sendRichMessage');assert.ok(refused.sends().slice(1).length>=1&&refused.sends().slice(1).every(item=>item.method==='sendMessage'));
  assert.ok(refused.sends().slice(1).map(item=>String(item.body.text)).join('\n').includes('Pixel 9: £699'));
 });
+
+test('research citations: exact source identity, readable labels, clickable only when asked and verified; plain text stays classic',async t=>{
+ const QUERY='https://shop.example.com/compare?model=pixel-9&region=uk',OTHER='https://shop.example.com/compare?model=pixel-9&region=us';
+ const reply=(sourceUrl:string)=>({summary:'The Pixel 9 is cheaper in the UK',sections:[{title:'Why',items:[`UK price is £699 per [the shop listing](${QUERY})`,`Raw cite ${QUERY}.`,'Unverified claim from https://rumours.example.net/leak?id=7 and [a forum](https://forum.example.org/t/1)']}],sources:[{title:'Shop comparison',url:sourceUrl}],followUp:null});
+ // The reply cites the same path with a different query from the one the search returned: never marked.
+ const altered=fixture(t,{synthesis:reply(OTHER),sources:[QUERY]});
+ await handleUpdate(update(320,RESEARCH_ASK));
+ assert.ok(altered.sends().every(item=>item.method==='sendMessage'),'an altered query is not the verified page');
+ const port=fixture(t,{synthesis:reply(QUERY.replace('shop.example.com','shop.example.com:8443')),sources:[QUERY]});
+ await handleUpdate(update(321,RESEARCH_ASK));
+ assert.ok(port.sends().every(item=>item.method==='sendMessage'),'another port is not the verified page');
+ // Default: readable labels, no address and nothing clickable.
+ const plain=fixture(t,{synthesis:reply(QUERY),sources:[QUERY]});
+ await handleUpdate(update(322,RESEARCH_ASK));
+ const body=JSON.stringify(assertRichRequest(plain.sends()[0].body));
+ assert.ok(!body.includes('http')&&!body.includes('"url"')&&!body.includes(']('),'no raw address, Markdown or link by default');
+ for(const kept of ['UK price is £699 per the shop listing','Raw cite Shop comparison','Unverified claim from rumours.example.net and a forum'])assert.ok(body.includes(kept),kept);
+ // Links declined: the same, still a rich message.
+ const none=fixture(t,{synthesis:reply(QUERY),sources:[QUERY]});
+ await handleUpdate(update(323,RESEARCH_ASK+', no links'));
+ assert.deepEqual(none.sends().map(item=>item.method),['sendRichMessage']);
+ assert.ok(!JSON.stringify(none.sends()[0].body).includes('http'));
+ // Links asked: only the exact verified source is clickable, with its exact query.
+ const asked=fixture(t,{synthesis:reply(QUERY),sources:[QUERY]});
+ await handleUpdate(update(324,RESEARCH_ASK+'. Include source links'));
+ const linked=JSON.stringify(assertRichRequest(asked.sends()[0].body));
+ const urls=[...linked.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]);
+ assert.ok(urls.length>=2&&urls.every(url=>url===QUERY),'only the exact verified address');
+ assert.ok(!linked.includes('rumours.example.net/leak')&&!linked.includes('forum.example.org/t'),'an unverified citation is never an address');
+ // "Plain text" is an ordinary message; nothing rich is sent.
+ const text=fixture(t,{synthesis:reply(QUERY),sources:[QUERY]});
+ await handleUpdate(update(325,RESEARCH_ASK+', plain text'));
+ assert.ok(text.sends().length>=1&&text.sends().every(item=>item.method==='sendMessage'));
+ // The Dishoom branch page returned by search without its trailing slash is still read once.
+ const slash=fixture(t,{synthesis:{summary:'Yes, Dishoom King’s Cross is a good dinner pick',sections:[],sources:[],followUp:null},sources:[DISHOOM_KX.replace(/\/$/,'')],pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE,[DISHOOM_KX.replace(/\/$/,'')]:DISHOOM_KX_PAGE}});
+ await handleUpdate(update(326,LIVE_DISHOOM_ASK));
+ assert.deepEqual(targets(assertRichRequest(slash.sends()[0].body)).photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]]);
+});
+
+test('research layout is not used when the turn put a private note in context',async t=>{
+ const QUERY='https://shop.example.com/compare?model=pixel-9';
+ const f=fixture(t,{synthesis:{summary:'The Pixel 9 is cheaper',sections:[{title:'Why',items:['Pixel 9 costs £699','iPhone 16 costs £799']}],sources:[{title:'Shop comparison',url:QUERY}],followUp:null},sources:[QUERY],router:input=>({name:'search_personal_sources',arguments:{query:input.slice(0,200)}})});
+ await environment.DB.prepare('INSERT INTO records VALUES (?,?,?,?,1,1)').bind('note','owner','source',JSON.stringify({provider:'notion',title:'iPhone 16 vs Pixel 9 price and updates',content:'Research and compare iPhone 16 vs Pixel 9 price and updates: my budget is £700',status:'ready',revision:1})).run();
+ await handleUpdate(update(330,RESEARCH_ASK));
+ assert.ok(f.sends().length>=1&&f.sends().every(item=>item.method==='sendMessage'),'a turn with private context keeps the ordinary reply');
+});

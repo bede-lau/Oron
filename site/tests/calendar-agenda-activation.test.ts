@@ -683,3 +683,14 @@ test('RICH-AGENDA-005 a long day is complete: every event appears once, in conti
  }
  assert.equal(f.telegram.methods.filter(method=>method==='sendRichMessage').length+(f.telegram.rich.length?0:1),1);
 });
+
+test('RICH-AGENDA-006 "plain text" stays an ordinary message; "no links" and "no meeting links" stay rich with no link at all',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});f.calendar.items=RICH_DAY;
+ await handleUpdate(telegramMessage(70,EXACT+' in plain text'));
+ assert.equal(f.telegram.rich.length,0);assert.deepEqual(f.telegram.methods.filter(method=>method!=='sendChatAction'),['sendMessage']);
+ assert.ok(f.telegram.sent[0].includes('Team standup\n  9–9:30 am'));
+ await handleUpdate(telegramMessage(71,EXACT+', no links'));
+ await handleUpdate(telegramMessage(72,EXACT+', no meeting links'));
+ assert.equal(f.telegram.rich.length,2);
+ for(const message of f.telegram.rich)assert.ok(!JSON.stringify(message).includes('"url"')&&!JSON.stringify(message).includes('Directions'),'declining links never adds one');
+});
