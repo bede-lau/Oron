@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Move a verified test appointment
+
+A move review references the signed student's existing booking and a newly available slot. The provider write uses the existing receipt ID. The unchanged booking claim and proposed interval both remain reserved from the first attempt until exact readback. Verification changes the confirmed time and frees the original interval. A read of the original time during uncertainty leaves both claims in place.
+
 ## Public listing capture
 
 The student calendar ticket records the sanitized public source, selected fields and check time. Oron applies the publisher's access rules and reads one bounded Eventbrite response. The numeric listing ID gives equivalent event links one source identity. Google receives only the reviewed calendar fields through the existing approval boundary.

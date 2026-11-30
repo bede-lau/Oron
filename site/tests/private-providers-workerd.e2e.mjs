@@ -179,6 +179,83 @@ test('compiled isolated appointment bridge verifies one attempted booking after 
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled appointment move verifies the same receipt after a lost update and holds both slots while uncertain',{timeout:40_000},async t=>{
+ const providerRows=new Map(),posts=[],updates=[];
+ let providerBeforeMove,blockUpdatedReceipt=false;
+ const response=(body,status=200)=>Response.json(body,{status,headers:{'x-oron-isolated-instance':bridge.instance}});
+ const f=await openWorker(t,async(req,url)=>{
+  if(url.origin!==bridge.origin)return;
+  if(url.pathname==='/.well-known/oron-appointment-sandbox'){
+   assert.equal(req.headers.has('authorization'),false);
+   return new Response(null,{status:204,headers:{'x-oron-isolated-instance':bridge.instance}});
+  }
+  assert.equal(req.headers.get('authorization'),bridge.authorization);
+  const path=url.pathname.slice('/index.php/api/v1/'.length);
+  if(path==='services/1')return response({id:1,name:'Study skills session',price:0,duration:30,attendantsNumber:1});
+  if(path==='providers/2')return response({id:2,firstName:'Fixture',lastName:'Tutor',timezone:'UTC',services:[1]});
+  if(path==='customers/31')return response({id:31,firstName:'Fixture',lastName:'Student A'});
+  if(path==='customers/32')return response({id:32,firstName:'Fixture',lastName:'Student B'});
+  if(path==='availabilities')return response(['10:00','11:00','12:00']);
+  if(path==='appointments'&&req.method==='POST'){
+   const body=await req.json(),id=101+posts.length;
+   providerRows.set(id,{...body,id});posts.push(id);
+   return response(providerRows.get(id),201);
+  }
+  if(/^appointments\/\d+$/.test(path)){
+   const item=providerRows.get(Number(path.split('/')[1]));
+   if(req.method==='PUT'){
+    assert.equal(item.id,101);
+    const changes=await req.json();updates.push(changes);
+    for(const key of ['id','serviceId','providerId','customerId','status','notes'])if(key in changes)assert.equal(changes[key],item[key]);
+    assert.equal(Object.keys(changes).some(key=>!['id','serviceId','providerId','customerId','status','notes','start','end'].includes(key)),false);
+    providerBeforeMove=item;
+    providerRows.set(item.id,{...item,...changes});
+    blockUpdatedReceipt=true;
+    return redirect(providerRows.get(item.id));
+   }
+   assert.equal(req.method,'GET');
+   return response(blockUpdatedReceipt&&item.id===101?providerBeforeMove:item);
+  }
+  return undefined;
+ });
+ const date=new Date(Date.now()+3*86_400_000).toISOString().slice(0,10);
+ const req=(actor,input,status)=>f.api(actor,appointments,input,status);
+ async function draft(actor,time){return req(actor,{operation:'review',date,time});}
+ const original=await draft(a,'10:00');
+ const booking={id:original.id,revision:original.revision};
+ const confirmed=await req(a,{operation:'approve',...booking});
+ assert.equal(confirmed.state,'confirmed');
+ assert.equal(confirmed.receipt,101);
+ const move=await req(a,{operation:'review-reschedule',...booking,date,time:'11:00'});
+ assert.equal(move.reschedule.state,'draft');
+ assert.equal(move.reschedule.previous.start,date+' 10:00:00');
+ assert.equal(move.reschedule.quote.start,date+' 11:00:00');
+ assert.equal(updates.length,0);
+ const command={...booking,rescheduleVersion:move.reschedule.version};
+ await req(b,{operation:'approve-reschedule',...command},409);
+ const unknown=await req(a,{operation:'approve-reschedule',...command});
+ assert.equal(unknown.reschedule.state,'unknown');
+ assert.equal((await req(a,{operation:'approve-reschedule',...command})).reschedule.state,'unknown');
+ assert.equal((await req(a,{operation:'check-reschedule',...command})).reschedule.state,'unknown');
+ for(const time of ['10:00','11:00']){
+  const conflicting=await draft(b,time);
+  const result=await req(b,{operation:'approve',id:conflicting.id,revision:conflicting.revision});
+  assert.equal(result.state,'failed');
+ }
+ assert.deepEqual(posts,[101]);assert.equal(updates.length,1);
+ blockUpdatedReceipt=false;
+ const moved=await req(a,{operation:'check-reschedule',...command});
+ assert.equal(moved.reschedule.state,'verified');
+ assert.equal(moved.quote.start,date+' 11:00:00');
+ assert.equal(moved.receipt,101);
+ assert.equal(updates.length,1);
+ const reopened=await draft(a,'10:00');
+ assert.notEqual(reopened.id,original.id);
+ assert.equal((await req(a,{operation:'approve',id:reopened.id,revision:reopened.revision})).receipt,102);
+ assert.deepEqual(posts,[101,102]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled direct voice transport requires consent and typed approval after redirect recovery',{timeout:35_000},async t=>{
  const files={ogg:await readFile(new URL('./fixtures/student-capture/reminder.ogg',import.meta.url)),
   m4a:await readFile(new URL('./fixtures/student-capture/reminder.m4a',import.meta.url))};

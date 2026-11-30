@@ -13,9 +13,12 @@ const appImage='alextselegidis/easyappointments:1.6.1@sha256:6d3a927dc16db118270
 const password=randomBytes(24).toString('hex');
 const created=[];
 const students=process.argv.includes('--students');
+const reschedule=students&&process.argv.includes('--reschedule');
+const preserve=process.argv.includes('--preserve-fixture');
+const containerLifetime=preserve?[]:['--rm'];
 const instance=randomUUID(),fixtureBearer='Bearer '+randomBytes(24).toString('hex');
 const localAuth='Basic '+Buffer.from('administrator:administrator').toString('base64');
-const customerIds=[];
+const customerIds=[],appointmentReceipts=new Set();
 function execute(program,args,{input,env,inherit=false}={}) {
   return new Promise((resolve,reject)=>{
     const child=spawn(program,args,{cwd:root,env:{...process.env,...env},stdio:inherit?'inherit':['pipe','pipe','pipe']});
@@ -30,15 +33,15 @@ let server;
 try {
   if(students){await docker(['image','inspect',dbImage]);await docker(['image','inspect',appImage]);}
   await docker(['network','create','--internal',name]);
-  created.push(['network','rm',name]);
-  await docker(['run','--rm','-d','--name',database,'--network',name,'--network-alias','mysql','-e','MYSQL_ROOT_PASSWORD','-e','MYSQL_DATABASE=easyappointments',dbImage],{env:{MYSQL_ROOT_PASSWORD:password}});
+  if(!preserve)created.push(['network','rm',name]);
+  await docker(['run',...containerLifetime,'-d','--name',database,'--network',name,'--network-alias','mysql','-e','MYSQL_ROOT_PASSWORD','-e','MYSQL_DATABASE=easyappointments',dbImage],{env:{MYSQL_ROOT_PASSWORD:password}});
   created.push(['stop',database]);
   let ready=false;
   for(let i=0;i<90;i++){
     try { await docker(['exec',database,'sh','-c','MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot easyappointments -e "SELECT 1"']);ready=true;break; } catch { await wait(1000); }
   }
   if(!ready)throw new Error('The disposable database did not start.');
-  await docker(['run','--rm','-d','--name',application,'--network',name,'-e','BASE_URL=http://127.0.0.1','-e','DB_HOST=mysql','-e','DB_NAME=easyappointments','-e','DB_USERNAME=root','-e','DB_PASSWORD',appImage],{env:{DB_PASSWORD:password}});
+  await docker(['run',...containerLifetime,'-d','--name',application,'--network',name,'-e','BASE_URL=http://127.0.0.1','-e','DB_HOST=mysql','-e','DB_NAME=easyappointments','-e','DB_USERNAME=root','-e','DB_PASSWORD',appImage],{env:{DB_PASSWORD:password}});
   created.push(['stop',application]);
   await docker(['exec',application,'php','/var/www/html/index.php','console','install']);
   if(students){
@@ -58,17 +61,24 @@ try {
         if(req.url==='/.well-known/oron-appointment-sandbox'&&req.method==='GET'&&!req.headers.authorization){res.writeHead(204,{'x-oron-isolated-instance':instance}).end();return;}
         if(req.headers.authorization!==fixtureBearer){res.writeHead(401).end();return;}
         const path=req.url?.split('?')[0]??'';
-        const permitted=req.method==='POST'?path==='/index.php/api/v1/appointments':
-          /^\/index\.php\/api\/v1\/(?:services\/1|providers\/2|availabilities|appointments(?:\/[1-9]\d*)?)$/.test(path)||customerIds.some(id=>path==='/index.php/api/v1/customers/'+id);
-        if(!permitted){res.writeHead(404).end();return;}
+        const permittedGet=req.method==='GET'&&(/^\/index\.php\/api\/v1\/(?:services\/1|providers\/2|availabilities|appointments(?:\/[1-9]\d*)?)$/.test(path)||customerIds.some(id=>path==='/index.php/api/v1/customers/'+id));
+        const permittedPost=req.method==='POST'&&path==='/index.php/api/v1/appointments';
+        const permittedMove=reschedule&&req.method==='PUT'&&appointmentReceipts.has(req.url);
+        if(!permittedGet&&!permittedPost&&!permittedMove){res.writeHead(404).end();return;}
       }
-      if(!req.url?.startsWith('/index.php/api/v1/') || !['GET','POST'].includes(req.method)) {res.writeHead(404).end();return;}
+      if(!req.url?.startsWith('/index.php/api/v1/') || !['GET','POST',...(reschedule?['PUT']:[])].includes(req.method)) {res.writeHead(404).end();return;}
       const body=[];for await(const chunk of req)body.push(chunk);
       const args=['exec','-i',application,'curl','--max-time','10','-sS','-X',req.method,'-H','Content-Type: application/json','-H','Authorization: '+(students?localAuth:req.headers.authorization??''),'-w','\n%{http_code}'];
       if(body.length)args.push('--data-binary','@-');
       const result=await docker([...args,'http://127.0.0.1'+req.url],{input:Buffer.concat(body)});
       const separator=result.lastIndexOf(10);
-      res.writeHead(Number(result.subarray(separator+1).toString()),{'content-type':'application/json',...(students?{'x-oron-isolated-instance':instance}:{})}).end(result.subarray(0,separator));
+      const status=Number(result.subarray(separator+1).toString()),payload=result.subarray(0,separator);
+      if(reschedule&&req.method==='POST'&&status===201){
+        const id=JSON.parse(payload).id;
+        if(!Number.isSafeInteger(id)||id<1)throw Error('Invalid fixture appointment receipt.');
+        appointmentReceipts.add('/index.php/api/v1/appointments/'+id);
+      }
+      res.writeHead(status,{'content-type':'application/json',...(students?{'x-oron-isolated-instance':instance}:{})}).end(payload);
     } catch {res.writeHead(502).end();}
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
@@ -77,6 +87,7 @@ try {
     await execute(process.execPath,['--experimental-loader','./tests/node-loader.mjs','--test','tests/student-appointment-docker.test.ts'],{inherit:true,env:{
       ORON_STUDENT_APPOINTMENT_DOCKER:'disposable-fixture',ORON_STUDENT_APPOINTMENT_ORIGIN:origin,ORON_STUDENT_APPOINTMENT_INSTANCE:instance,
       ORON_STUDENT_APPOINTMENT_AUTH:fixtureBearer,ORON_STUDENT_APPOINTMENT_CUSTOMERS:JSON.stringify(customerIds),
+      ORON_STUDENT_APPOINTMENT_MOVE:reschedule?'true':'false',
     }});
   }else for(const dropReply of [false,true]){
     console.log(dropReply ? 'Testing recovery after a lost booking response' : 'Testing provider confirmation');
@@ -87,4 +98,5 @@ try {
 } finally {
   if(server)await new Promise(resolve=>server.close(resolve));
   for(const args of created.reverse())await docker(args).catch(error=>console.error(error.message));
+  if(preserve)console.log('Test containers and network retained under '+name);
 }
