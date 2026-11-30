@@ -1534,6 +1534,8 @@ test('Telegram closes a captured commitment only after both separately approved 
  assert.ok(telegram.some(call=>call.name==='sendMessage'&&String(call.body.text).includes('Private event')));
  await say(792,'Do not mark my commitment “'+commitmentTitle+'” done when the plan “Oron Cross-app QA 306” is verified.');
  assert.equal((await readCommitment()).commitment.completionPlan,undefined,'a model-selected link cannot override the owner’s wording');
+ await say(798,link.replace('” done','” as pending'));
+ assert.equal((await readCommitment()).commitment.completionPlan,undefined,'marking as pending is not consent to complete');
  await say(793,link.replace('Oron Cross-app QA 306','Oron Cross-app QA'));
  assert.equal((await readCommitment()).commitment.completionPlan,undefined,'the model cannot substitute a plan title');
  await say(796,link.replace('my commitment','the commitment').replace('Oron Cross-app QA 306','Oron Cross-app QA'));

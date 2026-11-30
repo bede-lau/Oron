@@ -11,6 +11,7 @@ import { db, get, runtime, settings, type Data, type RecordItem } from './store'
 import { putUnderTurn } from './turns';
 import { conversationStore } from './conversations';
 import { HttpError } from './auth';
+import { isOverloadError } from './d1-errors';
 import type { AssistantReply } from './format';
 import { isSourceEligible, provenanceIds, rankKnowledgeRecords, scopeKnowledgeContext } from './knowledge';
 import { loadChatSources } from './retrieval';
@@ -279,7 +280,9 @@ export async function advanceWorkflowRun(owner: string, runId: string, options: 
     if (run.status === 'succeeded' && run.actionIds.length) {
       const {settleCommitmentOutcomes}=await import('./commitment-outcome');
       // The scheduled pass also covers a crash between the terminal save and this write.
-      await settleCommitmentOutcomes(owner, Date.now(), run.id).catch(() => undefined);
+      await settleCommitmentOutcomes(owner, Date.now(), run.id).catch(error => {
+        if (isOverloadError(error)) throw error;
+      });
     }
     return await getRun(owner, run.id) ?? run;
   } catch (error) {

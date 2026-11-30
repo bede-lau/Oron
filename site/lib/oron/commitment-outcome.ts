@@ -26,7 +26,9 @@ function namedTitle(message: string, role: 'plan' | 'commitment', value: unknown
   const literal = [...titles].flatMap(match => match.slice(1).filter(Boolean));
   if (literal.length) return literal.length === 1 && literal[0].normalize('NFC').toLowerCase() === title.normalize('NFC').toLowerCase() ? literal[0] : null;
   const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(String.raw`\b${role}\s+(?:(?:to|called|named|titled)\s+)?(${escaped})(?=\s|\p{P}|$)`, 'iu')
+  const next = role === 'commitment' ? String.raw`(?:as\s+)?(?:done|complete|finished|closed|doing|going)\b`
+    : String.raw`(?:(?:is|gets|was|has been)\s+)?verified\b`;
+  return new RegExp(String.raw`\b${role}\s+(?:(?:to|called|named|titled)\s+)?(${escaped})(?=\s*(?:[.,!?;]|$)|\s+${next})`, 'iu')
     .exec(stripQuotedData(message))?.[1] ?? null;
 }
 
@@ -34,8 +36,10 @@ function namedTitle(message: string, role: 'plan' | 'commitment', value: unknown
 // question or quoted text cannot set the condition.
 function explicitlyCompletesWhenVerified(message: string) {
   const directive = stripQuotedData(message).replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
-  return /^(?:(?:please|could you|can you|would you|i want you to)\s+)*(?:mark|complete|close)\b/i.test(directive)
-    && /\bcommitment\b.+\b(?:when|once|after)\b.+\bplan\b.+\b(?:verified|verification)\b/i.test(directive)
+  const command = /^(?:(?:please|could you|can you|would you|i want you to)\s+)*(mark|complete|close)\b/i.exec(directive);
+  const condition = /\b(?:when|once|after)\b.+\bplan\b.+\b(?:verified|verification)\b/i.exec(directive);
+  return !!command && !!condition && /\bcommitment\b/i.test(directive.slice(0, condition.index))
+    && (command[1].toLowerCase() !== 'mark' || /\b(?:done|complete|finished|closed)(?:\s+for me)?\s*$/i.test(directive.slice(0, condition.index)))
     && !/\b(?:don't|do not|not|never|unless|if|maybe|example|rather than|instead of)\b/i.test(directive);
 }
 
@@ -140,11 +144,12 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
 /** Close only committed links with current, byte-matched workflow and provider evidence. */
 export async function settleCommitmentOutcomes(owner: string, now = Date.now(), runId: string | null = null) {
   const rows = await db().prepare(`SELECT f.id FROM records f JOIN records run ON run.owner=f.owner AND run.kind='workflow-run'
-    AND run.id=json_extract(f.data,'$.commitment.completionPlan.runId')
-    WHERE f.owner=? AND f.kind='followup' AND json_extract(f.data,'$.status') IN ('active','snoozed')
-      AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking'
-      AND json_extract(run.data,'$.status')='succeeded'
-      AND json_extract(run.data,'$.privacyRevision')=${currentPrivacyRevisionSql('run.owner')}
+    AND run.id=CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.completionPlan.runId') END
+    WHERE f.owner=? AND f.kind='followup'
+      AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.status') IN ('active','snoozed')
+        AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking' ELSE 0 END
+      AND CASE WHEN json_valid(run.data) THEN json_extract(run.data,'$.status')='succeeded'
+        AND json_extract(run.data,'$.privacyRevision')=${currentPrivacyRevisionSql('run.owner')} ELSE 0 END
       AND (? IS NULL OR run.id=?) ORDER BY f.updated_at,f.id LIMIT 4`).bind(owner, runId, runId).all<{id:string}>();
   for (const { id } of rows.results ?? []) {
     const item = await get(owner, 'followup', id);
