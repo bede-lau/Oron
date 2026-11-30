@@ -1,6 +1,7 @@
 "use client";
 
 import {useCallback,useEffect,useRef,useState} from 'react';
+import type {LedgerEntry} from '@/lib/oron/spending-ledger';
 
 const endpoint='/api/student-workspace/spending-ledger/subscriptions';
 const currencies=['GBP','EUR','USD','JPY','KWD'] as const;
@@ -8,7 +9,8 @@ type Currency=typeof currencies[number];
 type Cadence='monthly'|'yearly';
 type Subscription={id:string;version:string;status:'active'|'stopped';name:string;amountMinor:number;currency:Currency;billingDate:string;cadence:Cadence};
 type Occurrence={id:string;date:string;name:string;currency:Currency;amountMinor:number};
-type View={month:string;asOf:string;items:Subscription[];occurrences:Occurrence[];totals:{currency:Currency;amountMinor:number}[];remindersEnabled?:boolean};
+type RecordableOccurrence=Occurrence&{version:string};
+type View={month:string;asOf:string;items:Subscription[];occurrences:Occurrence[];recordableOccurrences?:RecordableOccurrence[];totals:{currency:Currency;amountMinor:number}[];remindersEnabled?:boolean};
 type Fields={name:string;amount:string;currency:Currency;billingDate:string;cadence:Cadence};
 type Review={action:'add'|'edit'|'stop';item:Subscription;token:string};
 type RenewalSource={name:string;amountMinor:number;currency:Currency;occurrenceDate:string};
@@ -17,6 +19,9 @@ type SavedRenewal={id:string;title:string;date:string;time:string;timeZone:'Euro
 type RenewalReview={phase:'review';token:string;source:RenewalSource;reminder:RenewalSchedule};
 type RenewalResponse={phase:'saved';reminder:SavedRenewal};
 type RenewalDraft={occurrence:Occurrence;version:string;date:string;time:string;review?:RenewalReview;uncertain?:boolean};
+type ExpenseSource={name:string;amountMinor:number;currency:Currency;occurrenceDate:string};
+type ExpenseReview={phase:'review';token:string;entryId:string;source:ExpenseSource;entry:{date:string;amountMinor:number;currency:Currency;category:string}};
+type ExpenseDraft={occurrence:RecordableOccurrence;date:string;amount:string;category:string;review?:ExpenseReview;receipt?:LedgerEntry;uncertain?:boolean};
 class SubscriptionError extends Error{constructor(readonly status:number,message:string){super(message);}}
 async function api<T>(month:string,body?:object,signal?:AbortSignal):Promise<T>{
  const response=await fetch(endpoint+(body?'':'?month='+encodeURIComponent(month)),{method:body?'POST':'GET',cache:'no-store',headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal});
@@ -26,9 +31,10 @@ async function api<T>(month:string,body?:object,signal?:AbortSignal):Promise<T>{
  return data as T;
 }
 function amount(minor:number,currency:Currency){
- const digits=currency==='JPY'?0:currency==='KWD'?3:2;
+ const digits=digitsFor(currency);
  return (minor/10**digits).toFixed(digits)+' '+currency;
 }
+function digitsFor(currency:Currency){return currency==='JPY'?0:currency==='KWD'?3:2;}
 function fieldsFrom(item:Subscription):Fields{
  const digits=item.currency==='JPY'?0:item.currency==='KWD'?3:2;
  return {name:item.name,amount:(item.amountMinor/10**digits).toFixed(digits),currency:item.currency,billingDate:item.billingDate,cadence:item.cadence};
@@ -36,12 +42,14 @@ function fieldsFrom(item:Subscription):Fields{
 const blank=():Fields=>({name:'',amount:'',currency:'GBP',billingDate:'',cadence:'monthly'});
 const monthName=(month:string)=>new Intl.DateTimeFormat(undefined,{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(month+'-01T00:00:00Z'));
 
-export default function StudentSubscriptions({month}:{month:string}){
+export default function StudentSubscriptions({month,onEntrySaved}:{month:string;onEntrySaved?:(entry:LedgerEntry)=>void}){
  const [view,setView]=useState<View|null>(null),[fields,setFields]=useState<Fields>(blank),[editing,setEditing]=useState<Subscription|null>(null);
  const [review,setReview]=useState<Review|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[uncertain,setUncertain]=useState(false);
  const [renewal,setRenewal]=useState<RenewalDraft|null>(null),[savedRenewal,setSavedRenewal]=useState<SavedRenewal|null>(null),[renewalBusy,setRenewalBusy]=useState(false),[renewalError,setRenewalError]=useState('');
+ const [expense,setExpense]=useState<ExpenseDraft|null>(null),[expenseBusy,setExpenseBusy]=useState(false),[expenseError,setExpenseError]=useState('');
  const sequence=useRef(0),retryUsed=useRef(false),active=month!=='';
  const renewalLock=useRef(false);
+ const expenseLock=useRef(false);
  const mounted=useRef(false);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;}},[]);
  const refresh=useCallback(async(signal?:AbortSignal)=>{
@@ -103,10 +111,65 @@ export default function StudentSubscriptions({month}:{month:string}){
   finally{setBusy(false);}
  }
  function startRenewal(occurrence:Occurrence){
-  if(busy||renewalBusy||review)return;
+  if(busy||renewalBusy||expenseBusy||review||expense)return;
   const item=view?.items.find(candidate=>candidate.id===occurrence.id&&candidate.status==='active');
   if(!item)return;
   setSavedRenewal(null);setRenewalError('');setRenewal({occurrence,version:item.version,date:occurrence.date,time:''});
+ }
+ function startExpense(occurrence:RecordableOccurrence){
+  if(busy||renewalBusy||expenseBusy||review||renewal||expense)return;
+  setExpenseError('');setExpense({occurrence,date:occurrence.date,amount:(occurrence.amountMinor/10**digitsFor(occurrence.currency)).toFixed(digitsFor(occurrence.currency)),category:occurrence.name});
+ }
+ async function readExpenseReceipt(entryId:string){
+  const response=await fetch('/api/student-workspace/spending-ledger',{cache:'no-store'});
+  const data=await response.json().catch(()=>null) as {entries?:LedgerEntry[]}|null;
+  if(!response.ok||!data||!Array.isArray(data.entries))throw new Error('Could not check the ledger receipt.');
+  return data.entries.find(entry=>entry.id===entryId);
+ }
+ async function prepareExpense(){
+  if(!expense||expenseBusy||expenseLock.current)return;
+  const requestSequence=sequence.current,draft=expense;expenseLock.current=true;setExpenseBusy(true);setExpenseError('');setError('');
+  try{
+   const result=await api<ExpenseReview>(month,{operation:'reviewExpense',id:draft.occurrence.id,version:draft.occurrence.version,occurrenceDate:draft.occurrence.date,date:draft.date,amount:draft.amount,category:draft.category});
+   if(!mounted.current||sequence.current!==requestSequence)return;
+   const existing=await readExpenseReceipt(result.entryId);
+   if(!mounted.current||sequence.current!==requestSequence)return;
+   if(existing){setExpense({...draft,receipt:existing,review:undefined});onEntrySaved?.(existing);}
+   else setExpense({...draft,review:result,uncertain:false});
+  }catch(failure){if(mounted.current&&sequence.current===requestSequence)setExpenseError(failure instanceof Error?failure.message:'Could not review this recorded expense.');}
+  finally{expenseLock.current=false;if(mounted.current&&sequence.current===requestSequence)setExpenseBusy(false);}
+ }
+ async function checkExpenseStatus(){
+  const draft=expense,review=draft?.review;
+  if(!draft||!review||expenseBusy||expenseLock.current)return;
+  const requestSequence=sequence.current;expenseLock.current=true;setExpenseBusy(true);setExpenseError('');
+  try{
+   const saved=await readExpenseReceipt(review.entryId);
+   if(!mounted.current||sequence.current!==requestSequence)return;
+   if(saved){setExpense({...draft,receipt:saved,review:undefined,uncertain:false});onEntrySaved?.(saved);}
+   else setExpenseError('The ledger does not show this expense yet. Review it again before saving.');
+  }catch(failure){if(mounted.current&&sequence.current===requestSequence)setExpenseError(failure instanceof Error?failure.message:'Could not check the ledger receipt.');}
+  finally{expenseLock.current=false;if(mounted.current&&sequence.current===requestSequence)setExpenseBusy(false);}
+ }
+ async function confirmExpense(){
+  const draft=expense,review=draft?.review;
+  if(!draft||!review||draft.uncertain||expenseBusy||expenseLock.current)return;
+  const requestSequence=sequence.current;expenseLock.current=true;setExpenseBusy(true);setExpenseError('');
+  try{
+   const response=await api<{phase:'saved';entry:LedgerEntry}>(month,{operation:'confirmExpense',token:review.token});
+   if(!mounted.current||sequence.current!==requestSequence)return;
+   if(response.phase==='saved'&&response.entry?.id===review.entryId){setExpense({...draft,receipt:response.entry,review:undefined,uncertain:false});onEntrySaved?.(response.entry);}
+   else throw new Error('The save response could not be confirmed.');
+  }catch{
+   if(!mounted.current||sequence.current!==requestSequence)return;
+   try{
+    const saved=await readExpenseReceipt(review.entryId);
+    if(!mounted.current||sequence.current!==requestSequence)return;
+    if(saved){setExpense({...draft,receipt:saved,review:undefined,uncertain:false});onEntrySaved?.(saved);return;}
+   }catch{}
+   setExpense(current=>current?{...current,uncertain:true}:current);
+   setExpenseError('The save response is unclear. Check the ledger status before continuing.');
+  }finally{expenseLock.current=false;if(mounted.current&&sequence.current===requestSequence)setExpenseBusy(false);}
  }
  async function prepareRenewal(){
   if(!renewal||renewalBusy||renewalLock.current)return;
@@ -157,10 +220,44 @@ export default function StudentSubscriptions({month}:{month:string}){
       const subscription=view.items.find(candidate=>candidate.id===item.id&&candidate.status==='active');
       return <li key={item.id+'-'+item.date+'-'+index}>
        <time dateTime={item.date}>{item.date}</time> · {item.name} · {amount(item.amountMinor,item.currency)}
-       {view.remindersEnabled===true&&subscription&&<button type="button" disabled={busy||renewalBusy||!!review||!!renewal} onClick={()=>startRenewal(item)}>Set private renewal reminder for {item.name} on {item.date}</button>}
+       {view.remindersEnabled===true&&subscription&&<button type="button" disabled={busy||renewalBusy||expenseBusy||!!review||!!renewal||!!expense} onClick={()=>startRenewal(item)}>Set private renewal reminder for {item.name} on {item.date}</button>}
       </li>;
      })}</ul>}
     </section>
+    {!!view.recordableOccurrences?.length&&<section aria-label="Bills ready to record">
+     <h6>Bills ready to record</h6><p>These forecast dates have arrived. Recording a bill adds your reported charge to the manual ledger; it does not verify a payment.</p>
+     <ul>{view.recordableOccurrences.map(item=><li key={item.id+'-'+item.date}>
+      <time dateTime={item.date}>{item.date}</time> · {item.name} · Forecast {amount(item.amountMinor,item.currency)}
+      <button type="button" disabled={busy||renewalBusy||expenseBusy||!!review||!!renewal||!!expense} onClick={()=>startExpense(item)}>Record paid expense for {item.name} on {item.date}</button>
+     </li>)}</ul>
+    </section>}
+    {expense?.receipt?<section aria-label="Recorded subscription expense">
+     <h6>{expense.receipt.basis==='recorded'&&expense.receipt.kind==='expense'?'Student-confirmed recorded expense':'Linked subscription ledger entry'}</h6>
+     <p>Forecast · {expense.occurrence.name} · {amount(expense.occurrence.amountMinor,expense.occurrence.currency)} · {expense.occurrence.date}</p>
+     <p>Ledger entry · {expense.receipt.date} · {amount(expense.receipt.amountMinor,expense.receipt.currency)} · {expense.receipt.basis} {expense.receipt.kind} · {expense.receipt.category}</p>
+     <p>{expense.receipt.basis==='recorded'&&expense.receipt.kind==='expense'?'This is your report of the charge, not a bank-verified payment.':'This linked ledger entry has since been corrected. These are its current details.'}</p>
+     <button type="button" disabled={expenseBusy} onClick={()=>setExpense(null)}>Done</button>
+    </section>:expense?.review?<section aria-label="Review subscription expense">
+     <h6>Review recorded expense</h6>
+     <p>Forecast occurrence · {expense.review.source.name} · {amount(expense.review.source.amountMinor,expense.review.source.currency)} · {expense.review.source.occurrenceDate}</p>
+     <p>Ledger entry · {expense.review.entry.date} · {amount(expense.review.entry.amountMinor,expense.review.entry.currency)} · recorded expense · {expense.review.entry.category}</p>
+     <p>This saves the amount you report in your private ledger.</p>
+     {expenseError&&<p role="alert">{expenseError}</p>}
+     <button type="button" disabled={expenseBusy||expense.uncertain} onClick={()=>void confirmExpense()}>Confirm recorded expense</button>
+     {expense.uncertain&&<button type="button" disabled={expenseBusy} onClick={()=>void checkExpenseStatus()}>Check ledger status</button>}
+     <button type="button" disabled={expenseBusy} onClick={()=>{setExpense({...expense,review:undefined,uncertain:false});setExpenseError('');}}>Edit recorded details</button>
+     <button type="button" disabled={expenseBusy} onClick={()=>{setExpense(null);setExpenseError('');}}>Cancel</button>
+    </section>:expense?<form aria-label="Record subscription expense" onSubmit={event=>{event.preventDefault();void prepareExpense();}}>
+     <h6>Record a subscription expense</h6>
+     <p>Forecast occurrence · {expense.occurrence.name} · {amount(expense.occurrence.amountMinor,expense.occurrence.currency)} · {expense.occurrence.date}</p>
+     <label>Recorded date <input required type="date" max={view.asOf} value={expense.date} disabled={expenseBusy} onChange={event=>setExpense({...expense,date:event.target.value,review:undefined,uncertain:false})}/></label>
+     <label>Recorded amount ({expense.occurrence.currency}) <input required inputMode="decimal" value={expense.amount} disabled={expenseBusy} onChange={event=>setExpense({...expense,amount:event.target.value,review:undefined,uncertain:false})}/></label>
+     <label>Category <input maxLength={60} value={expense.category} disabled={expenseBusy} onChange={event=>setExpense({...expense,category:event.target.value,review:undefined,uncertain:false})}/></label>
+     <p>The ledger entry stays in {expense.occurrence.currency}. Adjust date or amount to match your reported charge.</p>
+     {expenseError&&<p role="alert">{expenseError}</p>}
+     <button type="submit" disabled={expenseBusy}>Review recorded expense</button>
+     <button type="button" disabled={expenseBusy} onClick={()=>{setExpense(null);setExpenseError('');}}>Cancel</button>
+    </form>:null}
     {savedRenewal&&<section aria-label="Saved private renewal reminder">
      <h6>Private renewal reminder saved</h6>
      <p><strong>{savedRenewal.title}</strong></p>

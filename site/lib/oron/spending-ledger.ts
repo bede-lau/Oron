@@ -10,7 +10,9 @@ type Basis='recorded'|'estimated';
 type Operation='add'|'edit'|'forget';
 type Fields={date:string;amountMinor:number;currency:LedgerCurrency;kind:Kind;basis:Basis;category:string};
 export type LedgerEntry=Fields&{id:string;version:string};
-type StoredEntry=LedgerEntry&{lastReview:string};
+type SubscriptionOccurrence={id:string;occurrenceDate:string};
+type SubscriptionSource=SubscriptionOccurrence&{version:string};
+type StoredEntry=LedgerEntry&{lastReview:string;subscriptionSource?:SubscriptionSource};
 type Removed={id:string;review:string;until:number};
 type Contents={entries:StoredEntry[];removed:Removed[]};
 type Draft={operation:Operation;id:string;expectedVersion:string|null;fields:Fields|null};
@@ -35,6 +37,11 @@ function approvalScope(owner:string,student?:StudentGrant){
 const maxEntries=500;
 const reviewMs=15*60_000;
 
+export function ledgerCategory(value:unknown):string{
+  if(typeof value!=='string'||value.trim().length>60||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(value))throw fail('Keep the optional category under 61 plain-text characters.');
+  return value.trim();
+}
+
 function validated(body:unknown):Draft {
   const input=object(body);
   if(!uuid(input.id)||!['add','edit','forget'].includes(String(input.operation)))throw fail('Choose an entry to add, edit or forget.');
@@ -49,8 +56,7 @@ function validated(body:unknown):Draft {
   const amountMinor=parseLedgerMinor(amount,scale);
   if(amountMinor===null)throw fail('Choose a positive amount with up to '+scale+' decimal places for '+code+'.');
   if(kind!=='expense'&&kind!=='income'||basis!=='recorded'&&basis!=='estimated')throw fail('Choose expense or income and recorded or estimated.');
-  if(typeof category!=='string'||category.trim().length>60||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(category))throw fail('Keep the optional category under 61 plain-text characters.');
-  return {...base,fields:{date,currency:code,amountMinor,kind,basis,category:category.trim()}};
+  return {...base,fields:{date,currency:code,amountMinor,kind,basis,category:ledgerCategory(category)}};
 }
 async function read(owner:string,student?:StudentGrant) {
   await currentLedger(owner,student);
@@ -73,14 +79,60 @@ export async function studentBillSource(grant:StudentGrant,id:string,version:str
   const {date,amountMinor,currency,kind,basis,category}=entry;
   return {entry:{id,version,date,amountMinor,currency,kind,basis,category},guard:{sql:' AND (SELECT value FROM keys WHERE key=?) IS ?',bindings:[key(grant.scope),raw]}};
 }
+function publicEntry({id,version,date,amountMinor,currency,kind,basis,category}:StoredEntry):LedgerEntry {
+  return {id,version,date,amountMinor,currency,kind,basis,category};
+}
 function view(contents:Contents) {
-  const entries:LedgerEntry[]=contents.entries.map(({id,version,date,amountMinor,currency,kind,basis,category})=>({id,version,date,amountMinor,currency,kind,basis,category}));
+  const entries=contents.entries.map(publicEntry);
   entries.sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
   return {entries,totals:ledgerCurrencyTotals(entries),currencies};
 }
 export type SpendingLedger=ReturnType<typeof view>;
 export async function spendingLedger(owner:string,student?:StudentGrant):Promise<SpendingLedger> {
   const {value}=await read(owner,student);await currentLedger(owner,student);return view(value);
+}
+function sameOccurrence(entry:StoredEntry,source:SubscriptionOccurrence){
+  return entry.subscriptionSource?.id===source.id&&entry.subscriptionSource.occurrenceDate===source.occurrenceDate;
+}
+export async function subscriptionExpenseReceipt(grant:StudentGrant,id:string,source:SubscriptionOccurrence){
+  const {value}=await read(grant.scope,grant);
+  const entry=value.entries.find(item=>item.id===id&&sameOccurrence(item,source));
+  await currentLedger(grant.scope,grant);
+  return entry?publicEntry(entry):null;
+}
+export async function recordSubscriptionExpense(grant:StudentGrant,input:{
+  id:string;date:string;amountMinor:number;currency:LedgerCurrency;category:string;
+  source:SubscriptionSource;expires:number;guard:{sql:string;bindings:(string|null)[]};
+},now=Date.now()):Promise<LedgerEntry>{
+  const scope=grant.scope,access=studentMutationGuard(grant);
+  for(let attempt=0;attempt<4;attempt++){
+    const {raw,value}=await read(scope,grant);
+    const existing=value.entries.find(entry=>entry.id===input.id);
+    if(existing){
+      if(!sameOccurrence(existing,input.source))throw conflict();
+      await currentLedger(scope,grant);
+      return publicEntry(existing);
+    }
+    const at=Math.max(now,Date.now());
+    if(at>=input.expires||value.removed.some(entry=>entry.id===input.id&&entry.until>at))throw conflict();
+    if(value.entries.length>=maxEntries)throw fail('The ledger supports up to 500 entries.');
+    const entry:StoredEntry={
+      id:input.id,version:crypto.randomUUID(),lastReview:crypto.randomUUID(),
+      date:input.date,amountMinor:input.amountMinor,currency:input.currency,
+      kind:'expense',basis:'recorded',category:input.category,subscriptionSource:input.source,
+    };
+    value.entries.push(entry);
+    const encrypted=await seal(JSON.stringify(value),binding(scope,'entries'));
+    await currentLedger(scope,grant);
+    if(Math.max(now,Date.now())>=input.expires)throw conflict();
+    const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1'+access.sql+input.guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE keys.value IS ?')
+     .bind(key(scope),encrypted,at,...access.bindings,...input.guard.bindings,raw).run();
+    if(result.meta.changes){
+      await currentLedger(scope,grant);
+      return publicEntry(entry);
+    }
+  }
+  throw conflict();
 }
 export async function reviewSpending(owner:string,body:unknown,now=Date.now(),student?:StudentGrant):Promise<LedgerReview> {
   const draft=validated(body),{value}=await read(owner,student);
@@ -115,7 +167,7 @@ export async function confirmSpending(owner:string,body:unknown,now=Date.now(),s
         value.entries.splice(index,1);
         // Only the identifier survives while older approval tokens could still be replayed.
         value.removed.push({id:approval.id,review:approval.reviewId,until:now+reviewMs});
-      }else if(approval.operation==='edit'&&approval.fields)value.entries[index]={...approval.fields,id:approval.id,version:crypto.randomUUID(),lastReview:approval.reviewId};
+      }else if(approval.operation==='edit'&&approval.fields)value.entries[index]={...entry,...approval.fields,id:approval.id,version:crypto.randomUUID(),lastReview:approval.reviewId};
       else throw conflict();
     }
     const encrypted=await seal(JSON.stringify(value),binding(owner,'entries'));

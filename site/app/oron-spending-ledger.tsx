@@ -101,6 +101,13 @@ function LedgerPanel({endpoint,telegram}:{endpoint:LedgerEndpoint;telegram:boole
   const totals=month?ledgerCurrencyTotals(entries):ledger?.totals??[];
   const categories=month?ledgerExpenseCategories(entries):[];
   const choosePeriod=(value:string)=>{setMonth(value);setMonthChoice(value);setMonthChoiceError('');};
+  const mergeSubscriptionExpense=(entry:LedgerEntry)=>setLedger(current=>{
+    if(!current)return current;
+    const existing=current.entries.find(item=>item.id===entry.id);
+    if(existing&&existing.version!==entry.version)return current;
+    const entries=[...current.entries.filter(item=>item.id!==entry.id),entry].sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
+    return {...current,entries,totals:ledgerCurrencyTotals(entries)};
+  });
   const applyMonthChoice=()=>{
     const value=monthChoice.trim();
     if(!value){choosePeriod('');return;}
@@ -172,7 +179,7 @@ function LedgerPanel({endpoint,telegram}:{endpoint:LedgerEndpoint;telegram:boole
         {editing && <button type="button" disabled={busy} onClick={reset}>Cancel edit</button>}
       </form>}
       {endpoint==='/api/student-workspace/spending-ledger'&&<StudentBillReminders ledger={ledger} telegram={telegram}/>}
-      {endpoint==='/api/student-workspace/spending-ledger'&&<StudentSubscriptions key={'subscriptions-'+month} month={month}/>}
+      {endpoint==='/api/student-workspace/spending-ledger'&&<StudentSubscriptions key={'subscriptions-'+month} month={month} onEntrySaved={mergeSubscriptionExpense}/>}
       <section aria-label="Ledger entries"><h4>Entries</h4>{entries.length===0?<p>{month?"No entries for this month.":"No entries yet."}</p>:<ul>{entries.map(e=><li key={e.id}>
         {e.date} · {amount(e.amountMinor,e.currency,ledger)} · {e.basis} {e.kind}{e.category&&' · '+e.category}
         <button type="button" disabled={busy||!!review} onClick={()=>choose(e)}>Edit</button>
