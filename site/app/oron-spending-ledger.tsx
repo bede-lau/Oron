@@ -129,7 +129,7 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',tel
         {editing && <button type="button" disabled={busy} onClick={reset}>Cancel edit</button>}
       </form>}
       {endpoint==='/api/student-workspace/spending-ledger'&&<StudentBillReminders ledger={ledger} telegram={telegram}/>}
-      {endpoint==='/api/student-workspace/spending-ledger'&&<StudentSubscriptions key={month} month={month}/>}
+      {endpoint==='/api/student-workspace/spending-ledger'&&<StudentSubscriptions key={'subscriptions-'+month} month={month}/>}
       <section aria-label="Ledger entries"><h4>Entries</h4>{entries.length===0?<p>{month?"No entries for this month.":"No entries yet."}</p>:<ul>{entries.map(e=><li key={e.id}>
         {e.date} · {amount(e.amountMinor,e.currency,ledger)} · {e.basis} {e.kind}{e.category&&' · '+e.category}
         <button type="button" disabled={busy||!!review} onClick={()=>choose(e)}>Edit</button>
