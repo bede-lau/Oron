@@ -125,6 +125,47 @@ function fixture(t:Context){
 }
 const providerId=async(action:ActionRecord)=>'a'+(await sha256('calendar-identity:'+action.eventIdentity!.key)).slice(0,40);
 
+test('workspace model selection gates the commitment review and cannot generate approval',async t=>{
+ const f=fixture(t);
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+ const {listFollowups}=await import('../lib/oron/followups.ts');
+ await saveSettings('owner',{telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London'});
+ const message='Capture a commitment: Send the slides to Maya by 2026-11-01. Person: Maya. Remind me tomorrow at 18:30.';
+ f.router.push({tool:'clarify_request',args:{question:'Is Maya the recipient?'}});
+ const asked=await ask('owner',message,false,undefined,undefined,{deferMemoryJob:true,ownerTelegramText:true});
+ assert.equal(asked.reply.summary,'Is Maya the recipient?');
+ assert.deepEqual(await listFollowups('owner'),[]);
+ f.router.push({tool:'review_personal_commitment',args:{}});
+ const reviewed=await ask('owner',message,false,undefined,undefined,{deferMemoryJob:true,ownerTelegramText:true});
+ assert.match(reviewed.reply.summary,/Send the slides to Maya/i);
+ assert.match(reviewed.reply.summary,/confirm commitment/);
+ assert.deepEqual(await listFollowups('owner'),[]);
+ f.router.push({tool:'review_personal_commitment',args:{approved:true}});
+ await assert.rejects(ask('owner','confirm commitment',false,undefined,undefined,{deferMemoryJob:true,ownerTelegramText:true}),/invalid workspace tool request/i);
+ assert.deepEqual(await listFollowups('owner'),[]);
+ f.router.push({tool:'review_personal_commitment',args:{}});
+ assert.match((await ask('owner','confirm commitment',false,undefined,undefined,{deferMemoryJob:true,ownerTelegramText:true})).reply.summary,/Commitment saved/i);
+ assert.equal((await listFollowups('owner')).length,1);
+ const routerCalls=f.requests.filter(call=>call.url.hostname==='api.openai.com');
+ assert.equal(routerCalls.length,4);
+ for(const call of routerCalls)assert.deepEqual(call.body?.tools.map((tool:Data)=>tool.name).sort(),['clarify_request','review_personal_commitment']);
+ assert.ok(f.requests.every(call=>call.url.hostname==='api.openai.com'));
+});
+
+test('the workspace router can stop a multi-source plan before reserving children or reading providers',async t=>{
+ const f=fixture(t);
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+ f.router.push({tool:'clarify_request',args:{question:'Which Atlas project should I check?'}});
+ const message='Read Gmail for Atlas, Google Drive file "Launch Plan", Notion page "Project Log", GitHub issue, check my calendar on 3 January 2030 and vault. Search the web for Atlas public launch date.';
+ const result=await ask('owner',message,false,undefined,undefined,{ownerTelegramText:true,deferMemoryJob:true});
+ assert.equal(result.reply.summary,'Which Atlas project should I check?');
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='composition-parent'").get()?.n,0);
+ assert.equal(f.requests.length,1);
+ assert.deepEqual(f.requests[0]?.body?.tools.map((tool:Data)=>tool.name).sort(),['clarify_request','run_cross_app_plan']);
+});
+
 test('live failure: acceptance email + accepted invite => confirmed as already on the calendar, zero drafts, zero writes, zero model calls',async t=>{
  const f=fixture(t);await f.connect();f.mailbox.push(ACCEPTANCE);f.events.push(INVITE);
  const result=await ask('owner',LIVE);

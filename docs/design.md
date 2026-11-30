@@ -430,3 +430,11 @@ The model-off setting is the local fixture and rollback path. Processor failures
 | Record a goal update | Offer the tool only for the bound check-in and require actual progress text in the existing handler. | Separate goal-store checks cover the check-in’s existing apply guards. |
 
 Explicit slash commands and signed buttons retain their checked transport endpoints. A text reply to a pending WhatsApp invitation is eligible for typed model selection only in the linked private chat. An exact time reply checks the selected calendars and creates a source-bound draft. The signed review is the separate approval step. A duplicate reply, a copied button, a changed account or a forgotten source cannot create an event. An unconfirmed write is checked by readback, and only a verified result sends the private booking confirmation. Failure to obtain a valid model decision for a registered task produces one short clarification and leaves the prompt and provider unchanged.
+
+## Workspace tool selection
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Admission | Explicit workspace requests and bound replies are detected from the owner's text and current conversation. No connector runs during admission. | Chat commitment regression inspects offered tools and verifies the clarification and review create no reminder. |
+| Shared router | Workspace tools are offered only when registered for the turn. Each has an empty argument object. The model chooses one or asks for clarification. | A forged model approval field is rejected by the router. General and Telegram tools retain independent scopes. |
+| Execution | The selected tool passes the original request to its existing handler. The review, idempotency and source fences remain authoritative. | Tests cover confirmation from the exact owner message, ordinary Gmail and Calendar behavior, and the existing cross-app and composition flows. |
