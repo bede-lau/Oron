@@ -11,13 +11,32 @@ import {ownerActions} from './actions';
 import {ActionError,actionHash} from './actions-store';
 import {actionStatusReply} from './action-replies';
 import type {ActionPayload,ActionRecord} from './action-types';
+import type {OutcomeReviewButton,OutcomeReviewDelivery} from './action-outcome-watch';
 import {calendarColorLabel} from './calendar-colors';
 import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate,matchTelegramReviewCommand} from './telegram-natural-language';
 import type {TelegramTaskTool} from './turn-router';
-export class TelegramDeliveryError extends HttpError {uncertain:boolean;
+export class TelegramDeliveryError extends HttpError {
+ uncertain:boolean;
  /** Telegram's own error code, set only for its explicit refusal. */
- refusal?:number;constructor(uncertain:boolean,refusal?:number){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;if(!uncertain&&refusal!==undefined)this.refusal=refusal;}}
-class TelegramRequestError extends HttpError {telegramStatus:number;constructor(telegramStatus:number){super(502,'Telegram could not complete that request. Check the bot token and connection.');this.telegramStatus=telegramStatus;}}
+ refusal?:number;
+ retryAfterMs?:number;
+ constructor(uncertain:boolean,refusal?:number,retryAfterMs?:number){
+  super(502,'Telegram could not complete delivery.');
+  this.uncertain=uncertain;
+  if(!uncertain){this.refusal=refusal;this.retryAfterMs=retryAfterMs;}
+ }
+}
+class TelegramRequestError extends HttpError {
+ telegramStatus:number;
+ retryAfterMs?:number;
+ alreadyApplied:boolean;
+ constructor(telegramStatus:number,retryAfterMs?:number,alreadyApplied=false){
+  super(502,'Telegram could not complete that request. Check the bot token and connection.');
+  this.telegramStatus=telegramStatus;
+  this.retryAfterMs=retryAfterMs;
+  this.alreadyApplied=alreadyApplied;
+ }
+}
 type NetworkErrorDetails={name?:unknown;code?:unknown;message?:unknown;cause?:unknown};
 /** Only fixed categories and explicitly allowed metadata may cross the private transport boundary. */
 function safeNetworkFailure(error:unknown){
@@ -55,6 +74,8 @@ async function call(token:string,method:string,payload:Data={},checkedStudentSen
  // Never follow a credential-bearing URL. A redirect cannot confirm whether a send completed.
  if(response.status>=300&&response.status<400){if(isDelivery(method))throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unexpected redirect. No redirected request was sent.');}
  let data:Data;try{data=await response.json() as Data;}catch{if(isDelivery(method))throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
+ const seconds=data?.ok===false?data.parameters?.retry_after:undefined;
+ const retryAfterMs=Number.isSafeInteger(seconds)&&seconds>0?Math.min(seconds,7*86400)*1000:undefined;
  if(isDelivery(method)){
   if(response.ok&&data&&typeof data==='object'&&data.ok===true)return data.result;
   if(checkedStudentSend){
@@ -65,9 +86,14 @@ async function call(token:string,method:string,payload:Data={},checkedStudentSen
   // error_code. Anything else that parses ({}, a result without ok, a 5xx inside or outside the body) may have been sent.
   const body=data&&typeof data==='object'&&!Array.isArray(data)?data:null,code=body?.error_code;
   const refused=!!body&&body.ok===false&&response.status<500&&(code===undefined||Number.isInteger(code)&&(code as number)>=400&&(code as number)<500);
-  throw new TelegramDeliveryError(!refused,refused?Number.isInteger(code)?code as number:response.status:undefined);
+  throw new TelegramDeliveryError(!refused,refused?Number.isInteger(code)?code as number:response.status:undefined,refused?retryAfterMs:undefined);
  }
- if(!response.ok||!data?.ok){const status=Number.isInteger(data?.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);}
+ if(!response.ok||!data?.ok){
+  const status=Number.isInteger(data?.error_code)?data.error_code:response.status;
+  const alreadyApplied=method==='editMessageReplyMarkup'&&response.status===400&&status===400&&data?.ok===false
+   &&typeof data.description==='string'&&/^Bad Request: message is not modified\b/i.test(data.description);
+  throw new TelegramRequestError(status,retryAfterMs,alreadyApplied);
+ }
  return data.result;
 }
 async function resolveToken(owner:string,currentSettings?:Data){
@@ -293,7 +319,7 @@ async function makeActionChallenge(owner:string,action:ActionRecord,target:Teleg
  const challenge:TelegramActionChallenge={kind,owner,actionId:action.id,revision:action.revision,payloadHash:await actionHash(action.payload),targetHash:await actionHash(target),chatId,userId,messageId,expiresAt:Date.now()+actionChallengeLifetimeMs};
  const value=JSON.stringify(challenge),stored=await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(challengePrefix+challengeId,value,Date.now()).run();
  if(!stored.meta.changes)throw new HttpError(503,'A Telegram review could not be prepared.');
- return {callbackData:`oa:${challengeId}`,value};
+ return {callbackData:`oa:${challengeId}`,value,expiresAt:challenge.expiresAt};
 }
 async function sendActionText(token:string,chatId:string,text:string){
  const parts=splitTelegram({text,entities:[]});let last:Data|null=null,sent=0;
@@ -304,9 +330,17 @@ async function sendActionText(token:string,chatId:string,text:string){
 async function attachActionButton(token:string,chatId:string,messageId:number,callbackData:string,label:string){
  await call(token,'editMessageReplyMarkup',{chat_id:chatId,message_id:messageId,reply_markup:{inline_keyboard:[[{text:label,callback_data:callbackData}]]}});
 }
-async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string,options:{pendingOnly?:boolean;checkPair?:boolean}={}){
+async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string,options:{pendingOnly?:boolean;checkPair?:boolean;saveButton?:(button:OutcomeReviewButton)=>Promise<boolean>}={}){
  let action:ActionRecord;
- try{action=await ownerActions().get(owner,actionId);}catch{if(options.pendingOnly)return;await sendActionText(token,chatId,'That draft’s gone. Open Oron to check it.');return;}
+ try{action=await ownerActions().get(owner,actionId);}catch(error){
+  if(options.saveButton&&!(error instanceof ActionError&&error.status===404))throw error;
+  if(options.pendingOnly)return;
+  await sendActionText(token,chatId,'That draft’s gone. Open Oron to check it.');return;
+ }
+ if(options.checkPair){
+  const current=await settings(owner);
+  if(chatId!==current.telegramChatId||userId!==current.telegramUserId)return;
+ }
  // Status replies keep action IDs for the web receipt, not a second Telegram message.
  if(options.pendingOnly&&!['draft','approved'].includes(action.status))return;
  const handoff=safeSiteReviewUrl(action.id);
@@ -324,6 +358,7 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
   :`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
+ if(options.saveButton){await options.saveButton({messageId,callbackData:challenge.callbackData,expiresAt:challenge.expiresAt});return;}
  await attachActionButton(token,chatId,messageId,challenge.callbackData,'Approve & run');
 }
 
@@ -331,6 +366,46 @@ export async function sendLinkedActionReview(owner:string,actionId:string,pair:{
  const current=await settings(owner);
  if(current.telegramChatId!==pair.chatId||current.telegramUserId!==pair.userId)return;
  await sendActionReview(owner,actionId,pair.chatId,pair.userId,await resolveToken(owner,current),{pendingOnly:true,checkPair:true});
+}
+
+export function linkedActionReviewDelivery(owner:string):OutcomeReviewDelivery{
+ return {
+  async post(id,pair,saveButton){
+   try{
+    const current=await settings(owner);
+    if(current.telegramChatId!==pair.chatId||current.telegramUserId!==pair.userId)return {status:'done'};
+    await sendActionReview(owner,id,pair.chatId,pair.userId,await resolveToken(owner,current),{pendingOnly:true,checkPair:true,saveButton});
+    return {status:'done'};
+   }catch(error){
+    if(error instanceof TelegramDeliveryError&&!error.uncertain&&error.refusal===429)return {status:'retry',delayMs:error.retryAfterMs};
+    return {status:'uncertain'};
+   }
+  },
+  async attach(id,pair,button){
+   const challengeId=actionCallbackPattern.exec(button.callbackData)?.[1];
+   const raw=challengeId?await keyGet(challengePrefix+challengeId):null;
+   if(!raw)return {status:'uncertain'};
+   const challenge=JSON.parse(raw) as TelegramActionChallenge;
+   if(challenge.kind!=='confirm'||challenge.owner!==owner||challenge.actionId!==id||challenge.chatId!==pair.chatId
+    ||challenge.userId!==pair.userId||challenge.messageId!==button.messageId||challenge.expiresAt<=Date.now())return {status:'uncertain'};
+   const action=await ownerActions().get(owner,id);
+   if(action.status!=='draft'&&action.status!=='approved')return {status:'done'};
+   if(action.revision!==challenge.revision)return {status:'uncertain'};
+   const current=await settings(owner);
+   if(current.telegramChatId!==pair.chatId||current.telegramUserId!==pair.userId)return {status:'done'};
+   try{
+    await attachActionButton(await resolveToken(owner,current),pair.chatId,button.messageId,button.callbackData,'Approve & run');
+    return {status:'done'};
+   }catch(error){
+    if(error instanceof TelegramRequestError){
+     if(error.alreadyApplied)return {status:'done'};
+     if(error.telegramStatus===429)return {status:'retry',delayMs:error.retryAfterMs};
+     if(error.telegramStatus>=400&&error.telegramStatus<500)return {status:'uncertain'};
+    }
+    return {status:'retry'};
+   }
+  },
+ };
 }
 
 async function sendWhatsAppMeetingResult(owner:string,token:string,chatId:string,userId:string,booking:import('./whatsapp-meeting-booking').MeetingBookingResult){
@@ -463,7 +538,7 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  await sendActionOutcome(owner,updated,chatId,userId,token,armed&&canCheck);
  if(workflowRunId&&finished&&updated.receipt?.verified){
   await watch.continueActionOutcomeWatch(owner,updated.id,{
-   text:(text,pair)=>sendPlainText(owner,text,pair),review:(id,pair)=>sendLinkedActionReview(owner,id,pair),
+   text:(text,pair)=>sendPlainText(owner,text,pair),review:linkedActionReviewDelivery(owner),
   }).catch(()=>undefined);
  }
  return 'sending' as const;
