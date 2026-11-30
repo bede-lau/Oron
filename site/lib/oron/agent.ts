@@ -1141,7 +1141,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    }
   }catch(error){
    if(!(error instanceof HttpError)||error.status<500||!(eventChain||initialVenueAnchor||freshBooking))throw error;
-   return saveCalendarRoutingNotice(eventChain||initialVenueAnchor
+   const readDetour=standaloneRequest||scope&&('personalSource' in scope||'calendar' in scope&&scope.calendar==='agenda');
+   return saveCalendarRoutingNotice(readDetour?'Couldn’t check that just now. Try it again':eventChain||initialVenueAnchor
     ?'Couldn’t use that reply just now. Try it again and I’ll keep your Calendar draft waiting'
     :'Couldn’t start that Calendar draft just now. Try sending it again','calendar_routing_retry');
   }
