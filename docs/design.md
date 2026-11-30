@@ -322,6 +322,12 @@ The current path supports one Gmail-backed Calendar create at a time. The owner 
 | Telegram review | All meeting entry points present the same local-time approval card. The owner must tap its one-use button before Oron writes to Calendar. An unknown result can be checked without resending it. | Webhook fixture verifies zero writes before approval, wrong sender, repeated approvals and a single provider receipt. |
 | Background confirmation | After a Telegram approval, an uncertain result stays open for read-only checks for seven days. A confirmed event gets one short message in the original private chat, outside quiet hours. | Webhook and scheduler fixture loses the write response, rejects a cancelled event, independently verifies the matching event, respects a changed chat link and sends one notice. |
 
+## Cross-app Telegram continuation
+
+An uncertain result gets “I’ll check and let you know” when the watch is saved. The worker checks the same provider execution and keeps each next draft behind a new approval. After verifying the first write, it reports the short outcome and opens the next review in the original linked chat. The review expires normally and can be reopened with `/review`. Scheduled messages respect quiet hours.
+
+The webhook regression starts with a natural-language Telegram request, reads scoped Gmail evidence, loses a Calendar write response, then uses the exact verified event in the email draft. It checks that a concurrent workflow lease delays the next review without losing it. A separate approval sends and verifies the email. A cancellation test shows that an already-reviewed workflow draft cannot claim its write once its run is cancelled.
+
 ## Telegram rich restaurant replies
 
 Lifecycle of one owner turn: route and answer as before, build venue cards from the validated reply and search evidence, read at most 3 venue pages in parallel inside one shared 2.5 s grace (existing page limits: 1,048,576 bytes a page, 3 s a request), keep each page's result as it completes, attach cards, then make one final send.

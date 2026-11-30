@@ -197,7 +197,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const cancelled=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? AND json_extract(data,'$.status') IN ('draft','approved')`).bind(JSON.stringify({...data,status:'cancelled',error:SUPERSEDED_MESSAGE,revision:a.revision+1}),now(),owner,a.id,sibling.data).run();
   return !!cancelled.meta.changes;
  }
- async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'|'inviteCommitment'|'whatsAppMeeting'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[];availabilityCheck?:AvailabilityCheck;
+ async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'|'inviteCommitment'|'whatsAppMeeting'|'workflowRunId'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[];availabilityCheck?:AvailabilityCheck;
   /** Owner-scoped canonical event identity: at most one active draft/booking per identity (checked in the same insert). */
   eventIdentity?:EventIdentity;evidenceRefs?:EvidenceRef[];
   /** A caller-owned atomic guard (e.g. a live workflow-run fence), checked in the same insert. */

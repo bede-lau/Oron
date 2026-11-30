@@ -15,7 +15,7 @@ const {conversationStore}=await import('../lib/oron/conversations.ts');
 const {advanceWorkflowRun}=await import('../lib/oron/workflow-chat.ts');
 const {evaluateTemplate}=await import('../lib/oron/workflow-learning.ts');
 const {disableTemplate,listTemplates,getRun}=await import('../lib/oron/workflow-store.ts');
-const {validateWorkflowPlan,parameterizePlan,requestedActionKinds,WORKFLOW_MODULES}=await import('../lib/oron/workflow-contracts.ts');
+const {validateWorkflowPlan,parameterizePlan,requestedActionKinds,WORKFLOW_MODULES,WORKFLOW_LIMITS}=await import('../lib/oron/workflow-contracts.ts');
 const {allowLinkedPageStep,routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
 
 test('linked-page capability follows the requested research depth',()=>{
@@ -1170,4 +1170,138 @@ test('empty public research suggests a better public query and leaves dependent 
  assert.equal(completion.status,'incomplete');
  assert.equal(result.steps.answer.status,'blocked');
  assert.deepEqual(result.actionIds,[]);
+});
+
+test('Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback', async t => {
+ const start=Date.UTC(2031,3,1,12);
+ t.mock.timers.enable({apis:['Date'],now:start});
+ const f=await captureFixture(t);
+ const prior={token:environment.TELEGRAM_BOT_TOKEN,secret:environment.TELEGRAM_WEBHOOK_SECRET,router:environment.MODEL_FIRST_ROUTER};
+ environment.MODEL_FIRST_ROUTER='true';
+ environment.TELEGRAM_BOT_TOKEN='12345:synthetic_workflow_bot_token_12345';
+ environment.TELEGRAM_WEBHOOK_SECRET='synthetic-workflow-hook';
+ t.after(()=>{environment.TELEGRAM_BOT_TOKEN=prior.token;environment.TELEGRAM_WEBHOOK_SECRET=prior.secret;environment.MODEL_FIRST_ROUTER=prior.router;});
+ f.sqlite.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
+ const {keySet,saveSettings,settings}=await import('../lib/oron/store.ts');
+ await keySet('owner','owner');
+ await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',googleExpires:start+3_600_000});
+ const {webhookRequest}=await import('../lib/oron/telegram.ts');
+ const {tickScheduled}=await import('../lib/oron/scheduling.ts');
+ const delegated=captureFetch({planner:0,writes:0,gmail:0});
+ const telegram:{method:string;body:Data}[]=[];
+ const calendar:Data[]=[];
+ const mail:Data[]=[];
+ const request='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ let calendarVisible=false,calGets=0,routerCalls=0;
+ globalThis.fetch=(async(input,init)=>{
+  const url=new URL(String(input)),method=init?.method??'GET';
+  const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
+  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='reply_directly')){
+   routerCalls++;
+   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify({request,kind:'email'})}]});
+  }
+  if(url.hostname==='api.telegram.org'){
+   const name=url.pathname.split('/').at(-1)!;
+   telegram.push({method:name,body:body!});
+   return Response.json({ok:true,result:name==='sendMessage'?{message_id:telegram.length}:true});
+  }
+  const eventBase='/calendar/v3/calendars/primary/events';
+  if(url.hostname==='www.googleapis.com'){
+   if(url.pathname===eventBase&&method==='POST'){calendar.push(body!);throw new Error('fixture lost Calendar response');}
+   if(calendar.length&&url.pathname===eventBase+'/'+calendar[0].id&&method==='GET'){
+    calGets++;
+    if(!calendarVisible)return new Response('{}',{status:404});
+    const event=calendar[0];
+    return Response.json({...event,status:'confirmed',htmlLink:'https://calendar.google.com/event?eid='+event.id});
+   }
+  }
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/messages/send'&&method==='POST'){
+   const raw=Buffer.from(body!.raw,'base64url').toString('utf8');
+   const [header,plain]=raw.split('\r\n\r\n');
+   mail.push({headers:header.split('\r\n').map(line=>({name:line.split(': ')[0],value:line.slice(line.indexOf(': ')+2)})),
+    body:{data:Buffer.from(plain).toString('base64url')},mimeType:'text/plain'});
+   return Response.json({id:'sent-expo'});
+  }
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/messages/sent-expo'){
+   return Response.json({id:'sent-expo',labelIds:['SENT'],payload:mail[0]});
+  }
+  return delegated(input,init);
+ }) as typeof fetch;
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example.test/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'synthetic-workflow-hook'},body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+ };
+ const chat={id:123,type:'private'};
+ const from={id:456};
+ const buttons=(label:string)=>telegram.filter(call=>call.method==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0][0].text===label);
+ const callback=(id:number,card:Data)=>({update_id:id,callback_query:{id:String(id),from,message:{message_id:card.message_id,chat},data:card.reply_markup.inline_keyboard[0][0].callback_data}});
+ const sendTexts=()=>telegram.filter(call=>call.method==='sendMessage').map(call=>String(call.body.text));
+ await deliver({update_id:701,message:{message_id:701,chat,from,text:request}});
+ assert.equal(routerCalls,1);
+ const runId=f.rows('workflow-run')[0]?.id as string|undefined;
+ assert.ok(runId);
+ assert.deepEqual(f.rows('action').map(a=>[a.payload.kind,a.status,a.workflowRunId]),[['calendar','draft',runId]]);
+ assert.equal(buttons('Approve & run').length,1);
+ assert.deepEqual([calendar.length,mail.length],[0,0]);
+ const approval=callback(702,buttons('Approve & run')[0].body);
+ await deliver(approval);
+ await deliver(approval);
+ assert.equal(calGets,0);
+ assert.equal(f.rows('action')[0].status,'unknown');
+ assert.equal(f.rows('action').length,1);
+ assert.deepEqual([calendar.length,mail.length],[1,0]);
+ const tickAt=async(now:number)=>{t.mock.timers.setTime(now);await tickScheduled('owner',now);};
+ assert.ok(sendTexts().includes('I’ll check and let you know'));
+ await tickAt(start+16*60_000);
+ assert.equal(calGets,1);
+ assert.equal(buttons('Approve & run').length,1,'a missing Calendar readback does not prepare the email');
+ assert.equal((await advanceWorkflowRun('owner',runId))?.status,'paused_unknown');
+ calendarVisible=true;
+ const verifiedAt=start+32*60_000;
+ const {claimRun}=await import('../lib/oron/workflow-store.ts');
+ t.mock.timers.setTime(verifiedAt);
+ assert.ok(await claimRun('owner',runId,verifiedAt),'the ordinary workflow scheduler owns the run lease');
+ await tickAt(verifiedAt);
+ assert.equal(calGets,2);
+ assert.equal(buttons('Approve & run').length,1,'a concurrent workflow lease delays the next review, without losing it');
+ const resumedAt=verifiedAt+WORKFLOW_LIMITS.leaseMs+1000;
+ await tickAt(resumedAt);
+ await tickAt(resumedAt);
+ assert.equal(calGets,2,'the workflow retry uses the already verified receipt');
+ assert.equal(buttons('Approve & run').length,2,'the verified receipt opens the next exact Telegram review once');
+ const email=f.rows('action').find(a=>a.payload.kind==='email')!;
+ assert.equal(email.status,'draft');
+ assert.equal(email.payload.body,'https://calendar.google.com/event?eid='+calendar[0].id);
+ assert.equal(mail.length,0);
+ const emailApproval=callback(703,buttons('Approve & run')[1].body);
+ await deliver(emailApproval);
+ await deliver(emailApproval);
+ assert.deepEqual([calendar.length,mail.length],[1,1]);
+ assert.equal(f.rows('action').find(a=>a.id===email.id).receipt?.verified,true);
+ assert.equal((await getRun('owner',runId))?.status,'succeeded');
+ assert.equal(sendTexts().filter(text=>text==='Booked').length,1);
+ assert.equal(sendTexts().filter(text=>text==='Sent').length,1);
+});
+
+test('cancelling a workflow invalidates the write authority of its already reviewed draft',async t=>{
+ const f=await captureFixture(t);
+ const state={planner:0,writes:0,gmail:0};
+ globalThis.fetch=captureFetch(state);
+ const result=await ask('owner','Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.',false,undefined,'current');
+ const runId=result.workflow?.runId;
+ assert.ok(runId);
+ const {ownerActions}=await import('../lib/oron/actions.ts');
+ const {cancelWorkflowRun}=await import('../lib/oron/workflow-chat.ts');
+ const actions=ownerActions();
+ const action=await actions.get('owner',result.actionIds[0]);
+ const reviewed=await actions.inspect('owner',action.id,action.revision);
+ const approved=await actions.approve('owner',action.id,reviewed.revision);
+ assert.equal(await cancelWorkflowRun('owner',runId),true);
+ await assert.rejects(()=>actions.execute('owner',action.id,approved.revision));
+ assert.equal(state.writes,0);
+ assert.equal(f.rows('action').find(candidate=>candidate.id===action.id)?.receipt,undefined);
 });

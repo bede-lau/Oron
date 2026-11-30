@@ -225,3 +225,7 @@ Render eligible restaurant replies as typed `InputRichMessage` blocks built by a
 ## 2026-11-30 · Venue photo provenance
 
 A photo is sent only when a first-party page for that exact branch declares it and it sits on the venue's own host, or on an exact owner path pinned in code (Dishoom's Sanity project). There is no general CDN allow list. Franco Manca Canary Wharf's branch page now answers 404, so one first-party image linked by the archived official branch page is pinned, used only after a completed 404 or 410 and an explicit request for that branch's photo, without a branch link or any claim that it is open. Pages known to be 404 or 410 are never shown as links; the stored search evidence is left as is.
+
+## 2026-11-30 · Resume cross-app plans after an exact Telegram approval
+
+Bind a workflow-created action to its owning run and require that run to remain active when claiming a write. Reuse the existing private outcome watch for a workflow action approved through Telegram. Its scheduled readback uses the action store's provider verifier. A verified result can advance the existing run and surface the next exact review. It cannot approve the next action. Persist the notice claim before Telegram delivery and preserve the original chat and privacy revision. Previously saved WhatsApp watches keep their record identity.
