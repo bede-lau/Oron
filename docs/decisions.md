@@ -200,6 +200,12 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 
 - Use a pinned Playwright E2B template in the signed executor to give each job a new VM without introducing a separate public browser gateway. Explicit owner requests can read one approved HTTPS origin. Model observations on shopping jobs still require the independent product reader.
 
+## 30 November · Include a bounded Gmail Inbox read in Your day
+
+The brief displays up to three recent Inbox senders, subjects and received times after an explicit click. Reuse the existing metadata grant with an exact connection check before and after retrieval. Roundcube uses a distinct header-listing action and Nextcloud Mail offers a concise dashboard overview. Gmail’s Inbox listing supplies the latest IDs. The brief projects metadata through the existing verifier and keeps no saved copy. [Roundcube message listing](https://github.com/roundcube/roundcubemail/blob/master/program/actions/mail/list.php) · [Nextcloud Mail](https://github.com/nextcloud/mail/blob/main/CHANGELOG.md) · [Gmail message list](https://developers.google.com/workspace/gmail/api/guides/list-messages)
+
+The private Inbox preview clears when the connection changes, the tab goes into the background or a previous page is restored. Calendar and local items keep their existing state. The same release changes an unreliable Telegram venue test to hold the slow page until the response is sent. It preserves the slow-page fallback checks and leaves the runtime grace time in place.
+
 ## 30 November · Bring a consented Telegram voice commitment into the private composer
 
 A student can explicitly permit one voice note for OpenAI transcription. The short-lived permission state binds the encrypted transcript to the current student and exact private Telegram connection. Telegram states when a draft is ready. The student chooses to load the editable text in Your day before invoking the existing commitment review. The voice flow uses the separation of transcription and interpretation documented by Home Assistant. The existing commitment review keeps deadlines and follow-ups distinct, as in Vikunja’s Task and TaskReminder models. [Home Assistant Assist pipeline](https://github.com/home-assistant/developers.home-assistant/blob/master/docs/voice/pipelines/index.md) · [Vikunja tasks model](https://github.com/go-vikunja/vikunja/blob/main/pkg/models/tasks.go)

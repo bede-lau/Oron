@@ -26,7 +26,7 @@ export default function StudentJournal({scope,socialRead=false,appointments=fals
    {telegram&&<StudentTelegram/>}
    {socialRead&&<StudentSocialRead/>}
    {watches&&<StudentWatches telegram={telegram} secFilings={secFilings} studyGoals={studyGoals}/>}
-   {studyGoals&&<StudentDay telegram={telegram} googleCalendar={googleCalendar}/>}
+   {studyGoals&&<StudentDay telegram={telegram} googleCalendar={googleCalendar} gmail={gmail}/>}
    {contacts&&<StudentContacts/>}
    {gmail&&<StudentGoogleCalendar gmail calendarCapture={calendarCapture} canCreate={googleCalendar&&googleEvent}/>}
    {googleCalendar&&<StudentGoogleCalendar canCreate={googleEvent}/>}

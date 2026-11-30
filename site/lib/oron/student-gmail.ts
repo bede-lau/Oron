@@ -1,7 +1,7 @@
 import {decodeMailHeader} from './mail-header';
 import {HttpError} from './auth';
-import {withStudentReadToken} from './student-google-calendar';
-import {studentStudyEnabled,studentGmailContentEnabled,type StudentGrant} from './student-workspace';
+import {studentGoogleStatus,withStudentReadToken} from './student-google-calendar';
+import {studentStudyEnabled,studentGmailContentEnabled,studentGmailEnabled,type StudentGrant} from './student-workspace';
 import {hash} from './student-google-provider';
 import {seal,unseal} from './store';
 import {singleGmailAddress,validGmailReplyTarget} from './student-gmail-draft-provider';
@@ -23,6 +23,7 @@ async function gmailGet(url:URL,access:string,mayDisappear=false){
 }
 
 export type MailHeader={subject:string;from:string;received:string};
+export type StudentGmailDayBrief={state:'not-enabled'}|{state:'disconnected'}|{state:'unavailable'}|{state:'checked';checkedAt:number;partial:boolean;headers:MailHeader[]};
 type HeaderPick={id:string;version:string;generation:string|null;digest:string;expires:number};
 const context=(g:StudentGrant,purpose:'study'|'draft'|'content'='study')=>g.scope+':gmail-header-pick'+(purpose==='study'?'':':'+purpose);
 const stale=()=>new HttpError(409,'The selected Inbox message or connection changed. Read the Inbox again.');
@@ -68,35 +69,56 @@ export async function projectGmailSearchHeader(grant:StudentGrant,version:unknow
  return {header:{...result.header,resultKey,...(selection?{selection}:{}),draftSelection,...(contentSelection?{contentSelection}:{})}};
 }
 
-export async function studentInbox(grant:StudentGrant,version:unknown,mode:unknown,subject:unknown){
- if(mode!=='recent'&&mode!=='subject'||mode==='subject'&&(typeof subject!=='string'||!subject.trim()||subject.length>500)||mode==='recent'&&subject!==undefined)
-  throw new HttpError(400,'Choose Inbox headers or enter an exact subject of up to 500 characters.');
- const exact=mode==='subject'?normalize(subject as string):null;
+type InboxHeader={id:string;header:MailHeader;digest:string};
+async function readInboxHeaders<T extends MailHeader>(grant:StudentGrant,version:unknown,exact:string|null,maximum:3|typeof limit,project:(row:InboxHeader)=>T|Promise<T>){
  return withStudentReadToken({...grant,readService:'gmail'},version,async(access,stillConnected)=>{
-  const url=new URL(collection);url.search=new URLSearchParams({labelIds:'INBOX',includeSpamTrash:'false',maxResults:String(limit),fields:'messages(id),nextPageToken'}).toString();
+  const url=new URL(collection);url.search=new URLSearchParams({labelIds:'INBOX',includeSpamTrash:'false',maxResults:String(maximum),fields:'messages(id),nextPageToken'}).toString();
   const page=await gmailGet(url,access);
   if(!page||page.messages!==undefined&&!Array.isArray(page.messages))throw unavailable();
   const items=(page.messages??[]) as {id?:unknown}[],ids=new Set<string>();
-  for(const item of items.slice(0,limit)){
+  for(const item of items.slice(0,maximum)){
    if(typeof item?.id!=='string'||!/^[-a-zA-Z0-9_]{1,128}$/.test(item.id))throw unavailable();
    ids.add(item.id);
   }
-  const list=[...ids],headers:(MailHeader&{selection?:string;draftSelection?:string;contentSelection?:string})[]=[];let skipped=0;
+  const list=[...ids],headers:T[]=[];let skipped=0;
   for(let i=0;i<list.length;i+=3){
    await stillConnected();
    const batch=list.slice(i,i+3);
    for(const [j,result] of (await Promise.all(batch.map(id=>message(access,id,exact)))).entries()){
-    if(result.header){
-     const selection=studentStudyEnabled(grant.actor)?await seal(JSON.stringify({id:batch[j],version,generation:grant.generation,digest:result.digest,expires:Date.now()+600000}),context(grant)):undefined;
-     const draftSelection=await seal(JSON.stringify({id:batch[j],version,generation:grant.generation,digest:result.digest,expires:Date.now()+600000}),context(grant,'draft'));
-     const contentSelection=studentGmailContentEnabled(grant.actor)?await seal(JSON.stringify({id:batch[j],version,generation:grant.generation,digest:result.digest,expires:Date.now()+600000}),context(grant,'content')):undefined;
-     headers.push({...result.header,...(selection?{selection}:{}),draftSelection,...(contentSelection?{contentSelection}:{})});
-    }
+    if(result.header&&result.digest)headers.push(await project({id:batch[j],header:result.header,digest:result.digest}));
     if(result.skipped)skipped++;
    }
   }
   headers.sort((a,b)=>b.received.localeCompare(a.received));
-  return {headers,checked:list.length-skipped,skipped,more:!!page.nextPageToken||items.length>limit};
+  return {headers,checked:list.length-skipped,skipped,more:!!page.nextPageToken||items.length>maximum};
+ });
+}
+
+export async function studentGmailDayBrief(grant:StudentGrant):Promise<StudentGmailDayBrief>{
+ if(!studentGmailEnabled(grant.actor))return {state:'not-enabled'};
+ const gmail={...grant,readService:'gmail' as const};
+ try{
+  const status=await studentGoogleStatus(gmail);
+  if(status.phase==='stale')return {state:'unavailable'};
+  if(status.phase!=='connected')return {state:'disconnected'};
+  const result=await readInboxHeaders(grant,status.version,null,3,row=>row.header);
+  const current=await studentGoogleStatus(gmail);
+  if(!studentGmailEnabled(grant.actor))return {state:'not-enabled'};
+  if(current.phase!=='connected'||current.version!==status.version)return {state:'unavailable'};
+  return {state:'checked',checkedAt:Date.now(),partial:result.more||result.skipped>0,headers:result.headers};
+ }catch{return {state:'unavailable'};}
+}
+
+export async function studentInbox(grant:StudentGrant,version:unknown,mode:unknown,subject:unknown){
+ if(mode!=='recent'&&mode!=='subject'||mode==='subject'&&(typeof subject!=='string'||!subject.trim()||subject.length>500)||mode==='recent'&&subject!==undefined)
+  throw new HttpError(400,'Choose Inbox headers or enter an exact subject of up to 500 characters.');
+ const exact=mode==='subject'?normalize(subject as string):null;
+ return readInboxHeaders(grant,version,exact,limit,async row=>{
+  const pick=JSON.stringify({id:row.id,version,generation:grant.generation,digest:row.digest,expires:Date.now()+600000});
+  const selection=studentStudyEnabled(grant.actor)?await seal(pick,context(grant)):undefined;
+  const draftSelection=await seal(pick,context(grant,'draft'));
+  const contentSelection=studentGmailContentEnabled(grant.actor)?await seal(pick,context(grant,'content')):undefined;
+  return {...row.header,...(selection?{selection}:{}),draftSelection,...(contentSelection?{contentSelection}:{})};
  });
 }
 

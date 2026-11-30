@@ -87,7 +87,7 @@ export function googleFixture(origin='http://localhost'){
    }
    mailCalls.push(url.href);
    if(url.pathname===base){
-    if(q.get('labelIds')!=='INBOX'||q.get('maxResults')!=='12'||q.get('fields')!=='messages(id),nextPageToken'||q.get('includeSpamTrash')!=='false'||q.size!==4)throw new Error('Unexpected Inbox list query');
+    if(q.get('labelIds')!=='INBOX'||!['3','12'].includes(q.get('maxResults')??'')||q.get('fields')!=='messages(id),nextPageToken'||q.get('includeSpamTrash')!=='false'||q.size!==4)throw new Error('Unexpected Inbox list query');
     if(onInbox)await onInbox();
     return Response.json({messages:Array.from({length:12},(_,i)=>({id:'m'+i})),nextPageToken:'second-page'});
    }
