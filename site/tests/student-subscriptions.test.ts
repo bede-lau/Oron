@@ -41,3 +41,19 @@ test('annual leap anchor, currencies, revision race and revoked review stay priv
  assert.equal((await confirm(pending)).status,404);
  const raw=f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-subscriptions:v1:*'").get();assert.doesNotMatch(String(raw?.value),/"Annual"|"EUR"/);
 });
+test('concurrent distinct reviews preserve currency precision and reject invalid controls',async t=>{
+ const f=studentFixture();t.after(f.close);Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:JSON.stringify(['student-a'])});
+ const call=(body?:object,path=endpoint)=>f.request('student-a',path,body?'POST':'GET',body);
+ const fields={name:'Service',amount:'1',currency:'GBP',billingDate:'2032-01-31',cadence:'monthly'};
+ for(const patch of [{amount:'0'},{amount:'1.0',currency:'JPY'},{amount:'1.0001',currency:'KWD'},{name:'Bad\u202ename'},{billingDate:'2032-02-30'},{cadence:'weekly'}]){
+  assert.equal((await call({operation:'review',action:'add',id:crypto.randomUUID(),expectedVersion:null,fields:{...fields,...patch}})).status,400);
+ }
+ const drafts=await Promise.all([{...fields,name:'Yen',amount:'2000',currency:'JPY'},{...fields,name:'Dinar',amount:'0.005',currency:'KWD'}].map(async item=>{
+  const response=await call({operation:'review',action:'add',id:crypto.randomUUID(),expectedVersion:null,fields:item});assert.equal(response.status,200);return (await response.json() as {token:string}).token;
+ }));
+ const confirms=await Promise.all(drafts.map(token=>call({operation:'confirm',confirmed:true,token})));
+ assert.deepEqual(confirms.map(r=>r.status),[200,200]);
+ const result=await (await call(undefined,endpoint+'?month=2032-02')).json() as {items:unknown[];totals:unknown[]};
+ assert.equal(result.items.length,2);assert.deepEqual(result.totals,[{currency:'JPY',amountMinor:2000},{currency:'KWD',amountMinor:5}]);
+ assert.equal((await call({operation:'confirm',confirmed:false,token:drafts[0]})).status,400);
+});
