@@ -356,3 +356,14 @@ Follow-up after the first live test (fixtures in the live shapes; live retest pe
 - **Captions:** every photo is captioned with its venue. The pinned Franco Manca photo is captioned "archived official photo".
 
 Status: implemented and verified with fixtures through the normal webhook (`site/tests/telegram-rich-replies.test.ts`). The four public image URLs were fetched anonymously (JPEG, 200). Not verified: Telegram accepting this payload live, including a URL photo inside a slideshow. No live message has been sent.
+
+## Core model routing behavior
+
+| Case | Execution boundary | Regression evidence |
+| --- | --- | --- |
+| Greeting or thanks | Use the model's short reply. No personal provider read. | Ordinary and pending-question greetings call the router once. |
+| Explicit named source | Offer one scoped personal-source read or one clarification. A selected read stays within the owner's source. | Gmail, Drive, Notion, GitHub and vault tests keep exact scopes and evidence. Invalid tool selections do not touch the source or a pending event. |
+| Calendar agenda, current class and conflict details | The selected Calendar tool reads the owner’s exact calendar and date or interval. A model clarification causes no read. | Telegram and web fixtures verify request order, named calendars, local dates, current class and paused drafts. |
+| Exact booking and accepted overlap | Choose the booking tool before preparation. Code checks the human's exact event fields, interval and availability to draft it for review. | Telegram runs current and legacy conflict records. A differing model title and links cannot change the reviewed event. |
+
+The model-off setting is the local fixture and rollback path. Processor failures in normal model-first mode return a retryable error before providers are called.
