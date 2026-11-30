@@ -2378,16 +2378,26 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(card?.photo&&!visualPreference(message).photos)venueTrace.state='photo_declined';
   }catch{venueTrace.state='error';/* visuals are optional: the text reply stands */}
  }
- // Public research the router sent to the web, answered from that search: every source the reply cites is one the
- // search returned, and the reply has sections to lay out. Marked here, where the evidence is, never from wording.
- // A turn that put any private source, memory or mail in context is not public research and is not marked.
- if(webEvidence&&route.web&&broadPublicSearch&&!venueCardsWanted&&!reply.venueCards?.length&&!preparedAction&&!actionClarification&&sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&contextSourceIds.length===0&&ranked.length===0&&rankedMemories.length===0&&rankedWiki.length===0&&reply.sections.length>0&&reply.sources.length>0){
-  try{
+ // Public research the router sent to the web, answered from that search, with sections to lay out. Marked here,
+ // where the evidence is, never from wording. A turn that put any private source, memory or mail in context is not
+ // public research and is not marked. The marker lists the only pages the layout may link: the reply's own sources
+ // that are exactly pages the search returned or, when the reply kept none, the search's own citations for the
+ // answer. Search leads that were not cited are never attached.
+ if(route.web){
+  const reason=!webEvidence?'no_web_evidence':!broadPublicSearch?'not_broad_search':venueCardsWanted||reply.venueCards?.length?'venue':preparedAction||actionClarification?'action':sourceIds!==undefined||attachments.length>0?'scoped_input':options.generatedPrompt?'generated':contextSourceIds.length||ranked.length||rankedMemories.length||rankedWiki.length?'private_context':!reply.sections.length?'no_sections':'marked';
+  let marked=false;
+  if(reason==='marked'&&webEvidence)try{
    // The exact address: scheme, host, port, path and query. A changed query or port is a different page.
-   const page=exactPublicUrl;
-   const returned=new Set([...webEvidence.urls,...(webEvidence.searchSourceUrls??[]),...(webEvidence.citations??[]).map(citation=>citation.url)].map(page).filter(Boolean));
-   if(reply.sources.every(source=>returned.has(page(source.url))))reply=normalizeAssistantReply({...reply,display:{kind:'public_research',v:1}});
+   const returned=new Map<string,string>();
+   for(const url of [...(webEvidence.citations??[]).map(citation=>citation.url),...webEvidence.urls,...(webEvidence.searchSourceUrls??[])]){const id=exactPublicUrl(url);if(id&&!returned.has(id))returned.set(id,url);}
+   const seen=new Set<string>(),sources:{title:string;url:string}[]=[];
+   const add=(title:string,url:string)=>{const id=exactPublicUrl(url);if(id&&returned.has(id)&&!seen.has(id)&&title.trim()&&sources.length<8){seen.add(id);sources.push({title:title.trim().slice(0,200),url:id});}};
+   for(const source of reply.sources)add(source.title,source.url);
+   if(!sources.length)for(const citation of webEvidence.citations??[])add(citation.title,citation.url);
+   reply=normalizeAssistantReply({...reply,display:{kind:'public_research',v:1,sources}});marked=true;
   }catch{/* layout is optional: the text reply stands */}
+  // Which gate decided, and nothing else: no wording, no address.
+  try{console.info('oron.research_layout',JSON.stringify({reason:reason==='marked'&&!marked?'error':reason}));}catch{/* Telemetry must never affect the answer. */}
  }
  if(venueCardsWanted||isVenueDiscoveryRequest(message))try{console.info('oron.venue_visual',JSON.stringify(venueTrace));}catch{/* Telemetry must never affect the answer. */}
  const assessedCompletion=assessTaskCompletion(reply,{mailboxRequested:taskPlan.sourceStrategy.providers.includes('gmail'),mailboxStatus:gmailSearch.status,mailboxMatches:gmailSearch.documents.length,linksRequested:linkedResearchRequested,pagesRead:linkedEvidence?.pages.filter(p=>p.content.trim()).length||0,linkFailures:linkedEvidence?.trace.filter(t=>t.outcome==='failed'||t.outcome==='skipped').length||0,linkedUrls:linkedEvidence?.pages.filter(p=>p.content.trim()).map(p=>p.url),requiredTargetUrls:linkedResearchRequested&&/\b(?:model|config(?:uration)?)\b/i.test(taskPlan.topic.join(' ')+' '+message)?evidenceAssessment.urls:undefined,targetValues:evidenceAssessment.identifiers,externalActionRequested:!readOnlyActionCandidate&&requestsUnavailableAction(message)});

@@ -19,13 +19,15 @@ const fits=(blocks:RichBlock[]):TelegramRichMessage|null=>{
 const webUrl=(value:string):string|null=>{try{const url=new URL(value);return /^https?:$/.test(url.protocol)&&!url.username&&!url.password?url.href:null;}catch{return null;}};
 /** One page's exact identity: scheme, host, port, path and query (no fragment, no credentials). Empty when not a web address. */
 export function exactPublicUrl(value:string):string{try{const url=new URL(value.trim());if(!/^https?:$/.test(url.protocol)||url.username||url.password)return '';url.hash='';return url.href;}catch{return '';}}
+/** The pages a reply may link: for public research, the ones its marker lists (exact pages the search returned). */
+const verifiedSources=(reply:AssistantReply)=>reply.display?.kind==='public_research'&&reply.display.sources?reply.display.sources:reply.sources;
 /**
  * Research prose with its web addresses made readable. A Markdown link keeps its label; a bare address becomes the
  * cited source's title, or just the site name when it is not one of the reply's verified sources. A label is
  * clickable only when the owner asked for links and the address is exactly a verified source.
  */
 function citedText(text:string,reply:AssistantReply,clickable:boolean):RichText{
- const verified=new Map(reply.sources.map(source=>[exactPublicUrl(source.url),source.title] as const).filter(([url])=>url));
+ const verified=new Map(verifiedSources(reply).map(source=>[exactPublicUrl(source.url),source.title] as const).filter(([url])=>url));
  const site=(value:string)=>{try{return new URL(value).hostname.replace(/^www\./,'');}catch{return '';}};
  const parts:RichText[]=[];let last=0;
  const LINK=/\[([^\]\n]{1,200})\]\(\s*<?(https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\)){1,2000})>?\s*\)|<?(https?:\/\/(?:[^\s<>()\[\]]|\([^\s<>()\[\]]*\)){1,2000})>?/gi;
@@ -47,8 +49,9 @@ function citedText(text:string,reply:AssistantReply,clickable:boolean):RichText{
 }
 /** The reply's own source list, shown only when the owner asked for source links. */
 function sourceBlocks(reply:AssistantReply,options:RichLayoutOptions):RichBlock[]{
- if(options.includeSources!==true||options.links===false||!reply.sources.length)return [];
- return [richParagraph(richBold('Sources')),{type:'list',items:reply.sources.map(source=>{const url=webUrl(source.url);return {blocks:[richParagraph(url?richLink(source.title,url):source.title)]};})}];
+ const sources=verifiedSources(reply);
+ if(options.includeSources!==true||options.links===false||!sources.length)return [];
+ return [richParagraph(richBold('Sources')),{type:'list',items:sources.map(source=>{const url=webUrl(source.url);return {blocks:[richParagraph(url?richLink(source.title,url):source.title)]};})}];
 }
 const directions=(address:string)=>`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address).replace(/%20/g,'+')}`;
 

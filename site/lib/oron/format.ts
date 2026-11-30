@@ -23,7 +23,7 @@ export type AssistantReply = {
  */
 export type ReplyDisplay =
   | { kind: 'calendar_agenda'; v: 1; events: Array<Array<{ time?: true; place?: 'text' | 'address' }>> }
-  | { kind: 'public_research'; v: 1 };
+  | { kind: 'public_research'; v: 1; sources?: { title: string; url: string }[] };
 
 export type VenueCard = { name: string; website?: string; map?: string; booking?: string; photo?: string; photoBackup?: string;
   /** The venue's own menu page from the search results. Shown only in a rich Telegram reply. */
@@ -255,7 +255,18 @@ export function normalizeModelReply(input: unknown): AssistantReply {
 function normalizeDisplay(value: unknown, sections: AssistantReply['sections']): ReplyDisplay | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value) || value.v !== 1) throw new TypeError('display must be a known display marker');
-  if (value.kind === 'public_research') { assertKeys(value, ['kind', 'v'], 'display'); return { kind: 'public_research', v: 1 }; }
+  if (value.kind === 'public_research') {
+    assertKeys(value, ['kind', 'v', 'sources'], 'display');
+    if (value.sources === undefined) return { kind: 'public_research', v: 1 };
+    // The pages this turn's public search returned, by exact address: the only ones the layout may link.
+    if (!Array.isArray(value.sources) || value.sources.length > 8) throw new Error('display.sources is invalid');
+    return { kind: 'public_research', v: 1, sources: value.sources.map((source: unknown) => {
+      if (!isRecord(source) || typeof source.title !== 'string' || typeof source.url !== 'string' || !source.title.trim() || source.title.length > 200 || source.url.length > 2000) throw new Error('display.sources is invalid');
+      let url: URL; try { url = new URL(source.url); } catch { throw new Error('display.sources is invalid'); }
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw new Error('display.sources is invalid');
+      return { title: source.title.trim(), url: url.href };
+    }) };
+  }
   if (value.kind !== 'calendar_agenda') throw new TypeError('display must be a known display marker');
   assertKeys(value, ['kind', 'v', 'events'], 'display');
   if (!Array.isArray(value.events) || value.events.length !== sections.length || !sections.length) throw new TypeError('display.events must have one entry per section');
@@ -406,8 +417,13 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   // The one venue's branch page is gone and its archived photo is sent: the text does not vouch for that page.
   const archivedOnly = everyPicture && cards.length === 1 && !cards[0].listed && cards[0].archived === true;
   const PAGE_CLAIM = /(?:,?\s+(?:and|with|plus)\s+(?:(?:a|an|its|the)\s+)?|\s*\(\s*)?\b(?:verified\s+)?official\s+(?:store|branch|restaurant|location)\s+(?:page|web\s?site|site|link)\b(?:\s+verified\b)?\s*\)?/gi;
+  // A row that is only such a claim and one address ("Verified official store page: https://...") would be left as
+  // bare punctuation and a link. The row goes, and the address is kept as a plainly labelled source instead.
+  const CLAIM_ROW = /^\s*(?:[-*•]\s*)?(?:verified\s+)?official\s+(?:store|branch|restaurant|location)\s+(?:page|web\s?site|site|link)\s*[:\-–]\s*<?(https?:\/\/[^\s<>()\[\]]{1,2000}?)>?[.,;]?\s*$/i;
+  const storePages: string[] = [];
   const tidy = (given: string): string => {
-    const raw = archivedOnly ? given.replace(PAGE_CLAIM, '').replace(/[ \t]{2,}/g, ' ').trim() : given;
+    const rows = archivedOnly ? given.split('\n').filter(row => { const url = CLAIM_ROW.exec(row)?.[1]; if (!url) return true; try { new URL(url); } catch { return true; } if (!own(url) && !storePages.includes(url)) storePages.push(url); return false; }).join('\n') : given;
+    const raw = archivedOnly ? rows.replace(PAGE_CLAIM, '').replace(/[ \t]{2,}/g, ' ').trim() : given;
     // In a shortlist only a row that names a venue whose photo is sent loses its picture talk.
     const text = pictureTalk ? withoutPictureTalk(raw) : listTalk ? raw.split('\n').map(row => pictured.some(name => row.toLocaleLowerCase().includes(name)) ? withoutPictureTalk(row) : row).filter(Boolean).join('\n') : raw;
     if (!/https?:\/\/|\]\(|!\[/i.test(text)) return text;
@@ -437,7 +453,8 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
     // A summary that was only a dead link has nothing left to say but that.
     if (!summary) return dead.length ? { ...reply, summary: 'That page is no longer available', sections, followUp } : null;
     // Sources for a picture that is not the one sent are not listed.
-    const sources = pictureTalk ? reply.sources.filter(source => { try { const url = new URL(source.url); return !/(?:^|\.)wikimedia\.org$/i.test(url.hostname) && !/\.(?:jpe?g|png|webp|gif|avif|svg)$/i.test(url.pathname) && !/^(?:photos?|images?|pictures?)\b/i.test(source.title.trim()); } catch { return true; } }) : reply.sources;
+    const sources = pictureTalk ? reply.sources.filter(source => { try { const url = new URL(source.url); return !/(?:^|\.)wikimedia\.org$/i.test(url.hostname) && !/\.(?:jpe?g|png|webp|gif|avif|svg)$/i.test(url.pathname) && !/^(?:photos?|images?|pictures?)\b/i.test(source.title.trim()) && !(/\b(?:photos?|images?|pictures?)\s*$/i.test(source.title.trim()) && !venueHosts.has(url.hostname.replace(/^www\./, ''))); } catch { return true; } }) : [...reply.sources];
+    for (const url of storePages) if (!sources.some(source => key(source.url) === key(url))) sources.push({ title: `Store page (${new URL(url).hostname.replace(/^www\./, '')})`, url });
     const next = { ...reply, summary, sections, followUp, sources };
     return cards.every(card => !all(reply).includes(card.name.toLocaleLowerCase()) || all(next).includes(card.name.toLocaleLowerCase())) ? next : null;
   };

@@ -101,6 +101,13 @@ export function parsePack(text:string):number|null{
  return Number.isInteger(count)&&count>0&&count<=500?count:null;
 }
 const BUY_VERB=/\b(?:find|buy|shop(?:ping)? for|get(?: me)?|look(?:ing)? for|search(?: for)?|compare|order|purchase|source|i need|i want|i'd like|help me (?:buy|find|get|pick|choose))\b/i;
+/**
+ * An explicit ask to research on the public web ("use only the public web", "research the public web"). With no
+ * word about buying, a price or a store, "compare" there is a research verb and a page's address is a source to
+ * read, not a merchant. A retail comparison names a price, a purchase or a known store and is unaffected.
+ */
+const PUBLIC_RESEARCH=/\b(?:(?:use|using|search|from|on)\s+(?:only\s+|just\s+)?the\s+public\s+web|public\s+web\s+only|research\s+(?:on\s+)?the\s+public\s+web)\b/i;
+const BUYING=/\b(?:buy(?:ing)?|shop(?:ping)?|purchase|order(?:ing)?|pric(?:e|es|ed|ing)|cost(?:s|ing)?|cheap(?:er|est)?|deals?|discounts?|basket|checkout|delivery|in stock)\b|[£$€]\s?\d/i;
 const STRONG_BUY=/\b(?:buy|shop(?:ping)? for|purchase)\b/i;
 /** With no store named, the message has to open as a shopping instruction. */
 const LEAD=/^(?:(?:hey|hi|ok|okay|please|oron|can you|could you|would you)[, ]+)*(?:buy|shop(?:ping)? for|purchase|order|find(?: me)?|get me|look(?:ing)? for|i(?:'m| am) looking for|search for|i (?:need|want|would like|'d like) to buy|help me (?:buy|find|shop for))\b/i;
@@ -140,6 +147,7 @@ const requestKey=(want:ShopWant,currency:string)=>[[...want.product].sort().join
 export function parseShoppingRequest(message:string,extra:ShopMerchant[]=[],options:{/** The Shopping page: the text is a product description, no buying verb or store needed. */assume?:boolean}={}):ShopRequest|null{
  const raw=clean(message);if(raw.length<8||raw.length>600||/[\r\n]/.test(message.trim()))return null;
  if(!options.assume&&(!BUY_VERB.test(raw)||OTHER_WORK.test(raw)||QUESTION.test(raw)))return null;
+ if(!options.assume&&PUBLIC_RESEARCH.test(raw)&&!BUYING.test(raw)&&!KNOWN_STORES.some(store=>store.aliases.test(raw))&&!extra.some(merchant=>lower(raw).includes(lower(merchant.name))))return null;
  const merchants:ShopMerchant[]=[];let rest=raw,storesDefaulted=false;
  const add=(merchant:ShopMerchant|null)=>{if(merchant&&!merchants.some(item=>item.id===merchant.id)&&merchants.length<4)merchants.push(merchant);};
  for(const merchant of extra){const pattern=new RegExp(`\\b${merchant.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`,'i');if(pattern.test(rest)){add(merchant);rest=rest.replace(pattern,' @store ');}}
