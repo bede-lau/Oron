@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Watch the official TechCrunch feed
+
+The student feed selector and private Telegram review pin TechCrunch to its official HTTPS RSS endpoint. The shared student watch flow reviews destination and schedule before confirmation. The publisher reader validates the feed and its article origins. The first qualified read seeds the private baseline. A later dated article qualifies only if it is newer than the previous baseline and unknown by both identifier and normalized URL. A failed read preserves the baseline. Delivery, quiet hours, revision guards and receipt deduplication use the existing student watch states.
+
 ## Recover the current group after an interrupted membership reply
 
 Join, decline and leave still use the exact signed group revision. The board can show a current invitation, member view, closed access or an unresolved check. After an ambiguous mutation response, remove the old view and ask for the current signed state once. A fresh invitation or member response becomes current. A definitive denial closes access. A second unavailable response leaves the retry action as a membership read. The existing group data and applicable notices remain governed by the server’s membership revision.

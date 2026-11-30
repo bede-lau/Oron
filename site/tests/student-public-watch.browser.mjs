@@ -44,9 +44,16 @@ test('two Chromium students review independent public watches, pause, resume and
  const {atomChannel,atomEntry,atomFeed,atomResponse}=await import('./youtube-atom-fixture.ts');
  let xml=atomFeed([]),tubeSeverity=10,wpPosts=[];
  const blogHome='https://terrytao.wordpress.com/';
+ const techCrunchFeed='https://techcrunch.com/feed/',techCrunchStory='https://techcrunch.com/2026/11/26/fixture-campus-search/';
+ let techCrunchReads=0,newHeadline=false;
  const variantHome='https://swishbasketball.co.uk/products/nike-fixture',variantUrl=variantHome+'?variant=12345';let price='65.00';
  const priorFetch=globalThis.fetch;
  globalThis.fetch=async(target,init)=>{
+  if(String(target)===techCrunchFeed){
+   techCrunchReads++;
+   const item=newHeadline?`<item><guid>campus-search</guid><title>Campus search launches</title><link>${techCrunchStory}</link><pubDate>${new Date(now-60_000).toUTCString()}</pubDate></item>`:'';
+   return new Response(`<rss version="2.0"><channel><title>TechCrunch</title>${item}</channel></rss>`,{headers:{'content-type':'application/rss+xml'}});
+  }
   if(String(target)==='https://swishbasketball.co.uk/api/2026-10/graphql.json'){
    return Response.json({data:{localization:{country:{isoCode:'GB'}},node:{__typename:'ProductVariant',id:'gid://shopify/ProductVariant/12345',selectedOptions:[{name:'UK Shoe Size',value:'9'}],availableForSale:true,currentlyNotInStock:false,price:{amount:price,currencyCode:'GBP'},product:{id:'gid://shopify/Product/4321',handle:'nike-fixture',title:'Nike Fixture Basketball Shoe',onlineStoreUrl:variantHome,productType:'Footwear - Mens'}}}},{headers:{date:new Date(now).toUTCString()}});
   }
@@ -156,8 +163,28 @@ test('two Chromium students review independent public watches, pause, resume and
  price='54.99';now+=3600_000;await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();await priceCard.getByText(/Price crossed your target/).waitFor();
  assert.equal(await priceCard.getByRole('link',{name:/£54.99 GBP in stock/}).getAttribute('href'),variantUrl);
  await b.reload();assert.equal(await b.getByRole('article',{name:variantUrl}).count(),0);await priceCard.getByRole('button',{name:'Stop watch'}).click();await priceCard.getByText(/stopped ·/).waitFor();
+ await a.getByLabel('Watch source').selectOption('techcrunch-news');
+ await a.getByLabel('Check frequency').selectOption('1');
+ assert.equal(await a.getByLabel('Public page URL').count(),0);
+ await a.getByRole('button',{name:'Review TechCrunch news watch'}).click();
+ const newsReview=a.getByRole('region',{name:'Review TechCrunch news watch'});
+ assert.equal(await newsReview.getByRole('link',{name:techCrunchFeed}).getAttribute('href'),techCrunchFeed);
+ await newsReview.getByText(/first successful check/).waitFor();
+ await newsReview.getByRole('button',{name:'Confirm watch'}).click();
+ const techCrunch=a.getByRole('article',{name:'TechCrunch news'});
+ await techCrunch.getByText('Awaiting first check').waitFor();assert.equal(techCrunchReads,0);
+ await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
+ await techCrunch.getByText('Baseline saved',{exact:true}).waitFor();assert.equal(techCrunchReads,1);
+ now+=3600_000;newHeadline=true;await tickStudentWatches('private-owner',now);
+ await a.getByRole('button',{name:'Refresh watch status'}).click();
+ const headline=techCrunch.getByRole('list',{name:'Latest TechCrunch headlines'}).getByRole('link',{name:'Campus search launches'});
+ assert.equal(await headline.getAttribute('href'),techCrunchStory);
+ await techCrunch.getByRole('button',{name:'Pause watch'}).click();await techCrunch.getByText(/paused ·/).waitFor();
+ await b.reload();assert.equal(await b.getByRole('article',{name:'TechCrunch news'}).count(),0);
  now=Date.parse('2026-11-27T00:00:00Z');await b.getByRole('button',{name:'Refresh watch status'}).click();
  const ended=b.getByRole('article',{name:other});await ended.getByText(/expired ·/).waitFor();await ended.getByText(/Last verified read/).waitFor();
  assert.equal(await ended.getByRole('button').count(),0);assert.equal(await a.getByRole('article',{name:other}).count(),0);
+ await tickStudentWatches('private-owner',now);
+ assert.equal(techCrunchReads,2,'the paused publisher watch did not read the source again');
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.deepEqual(errors,[]);
 });
