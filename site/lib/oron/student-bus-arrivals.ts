@@ -1,14 +1,11 @@
 import {HttpError} from './auth';
-import {claimMonitorFetch,releaseMonitorFetch,reserveMonitorRead} from './monitor-limits';
-import {readBounded} from './public-page-watch';
 import {seal,unseal} from './store';
+import {readStudentTfL,studentTfLApi} from './student-tfl-read';
 import {studentBusArrivalsEnabled,studentGrantCurrent,type StudentGrant} from './student-workspace';
 
 type Row=Record<string,unknown>;
 type Stop={name:string;indicator:string;towards:string};
 type Ticket=({kind:'place';id:string}|{kind:'stop';id:string;stop:Stop})&{expires:number};
-const api='https://api.tfl.gov.uk';
-const leaseKey='provider:tfl';
 const purpose=(g:StudentGrant)=>JSON.stringify(['student-bus-arrivals-v1',g.scope,g.generation]);
 const unavailable=()=>new HttpError(404,'Student bus arrivals are unavailable.');
 const stale=()=>new HttpError(409,'This bus selection expired or changed. Search again.');
@@ -45,29 +42,7 @@ async function open(g:StudentGrant,value:unknown):Promise<Ticket>{
 
 async function readTfL(g:StudentGrant,path:string,signal?:AbortSignal){
  const allowed=()=>current(g,signal);
- if(!await allowed())throw unavailable();
- const lease=await claimMonitorFetch(leaseKey,Date.now(),30_000);
- if(!lease){if(!await allowed())throw unavailable();throw upstream();}
- try{
-  if(!await allowed())throw unavailable();
-  if(!await reserveMonitorRead('tfl',Date.now(),g.scope))throw new HttpError(429,'Too many TfL checks. Try again in a minute.');
-  if(!await allowed())throw unavailable();
-  try{
-   const timeout=AbortSignal.timeout(7000);
-   const response=await fetch(api+path,{method:'GET',credentials:'omit',redirect:'manual',cache:'no-store',
-    headers:{Accept:'application/json'},signal:signal?AbortSignal.any([signal,timeout]):timeout});
-   if(!response.ok||!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type')??'')){
-    await response.body?.cancel().catch(()=>{});
-    throw upstream();
-   }
-   const data:unknown=JSON.parse(await readBounded(response,512_000));
-   if(!await allowed())throw unavailable();
-   return data;
-  }catch{
-   if(!await allowed())throw unavailable();
-   throw upstream();
-  }
- }finally{await releaseMonitorFetch(leaseKey,lease);}
+ return readStudentTfL({grant:g,allowed,unavailable,upstream,signal},path);
 }
 function stopTree(root:unknown):Row[]{
  const rows:Row[]=[];
@@ -149,5 +124,5 @@ export async function studentBusArrivals(g:StudentGrant,input:unknown,signal?:Ab
  }).sort((a,b)=>a.expectedAt-b.expectedAt).slice(0,6);
  if(!await current(g,signal))throw unavailable();
  if(selected.expires<=Date.now())throw stale();
- return {stop:selected.stop,arrivals,checkedAt,source:api+path};
+ return {stop:selected.stop,arrivals,checkedAt,source:studentTfLApi+path};
 }

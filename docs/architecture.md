@@ -116,6 +116,10 @@ The signed student day API composes the existing workspace brief with a delibera
 
 The Inbox page mounts a private reply editor for one deliberately selected header. A dedicated handler at the existing signed student Gmail endpoint owns draft review and storage. It uses the current Gmail read binding, the purpose-bound header verifier and the student workspace write guard. Draft text is held in the student workspace with the existing encryption. Gmail's existing metadata adapter owns all external requests. This handler adds no Gmail write, send, background job or model call.
 
+## Exact TfL Cycle Hire read
+
+A student in the existing TfL travel cohort can search for a dock, then check a selected result. The search seals the exact public dock identity and title for five minutes in the student’s scope. The shared TfL transport bounds outbound calls and size and refuses redirects. The check verifies the exact returned dock, common source time, valid inventory and closed status before returning. The browser maintains an independent selection and drops late results after an edit. The provider report and Oron check have separate timestamps.
+
 ## Recent Inbox in Your day
 
 The signed day route accepts one explicit Gmail check. It resolves the student's current metadata grant, makes one Inbox list call and at most three verified metadata reads, and projects only sender, subject and received time. The provider connection fence also covers the existing Inbox picker generation. The browser preview has its own read state and drops results when the Gmail connection changes. The local day and Google Calendar projection stay independent.
