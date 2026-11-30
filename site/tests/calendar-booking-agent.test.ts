@@ -304,7 +304,10 @@ test('a typed name and end correction revises the same shown draft after a model
  assert.deepEqual(after.payload,{...before.payload,title:'Oron Midnight QA'});
  const selectable=f.routingRequests.at(-1)!.tools.map((tool:Data)=>tool.name);
  assert.deepEqual(selectable.sort(),['amend_calendar_draft','clarify_request']);
- assert.equal(JSON.parse(f.routingRequests.at(-1)!.input).message,followUp);
+ const modelInput=JSON.parse(f.routingRequests.at(-1)!.input);
+ assert.deepEqual(modelInput,{message:followUp,recentTurns:[],attachments:[],activeCalendarDraft:{reviewStatus:'unapproved'}});
+ assert.match(f.routingRequests.at(-1)!.instructions,/already matched the current unapproved Calendar draft/);
+ assert.doesNotMatch(JSON.stringify(modelInput),/Oron Route QA|2026-12-17/);
  assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0);
  f.busy.push({start:'2026-12-18T00:30:00.000Z',end:'2026-12-18T01:00:00.000Z'});
  f.enqueueModelDecision('amend_calendar_draft',{});

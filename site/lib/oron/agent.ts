@@ -299,14 +299,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    read_public_appointment_slots:!!appointment,
   };
  }
- const routeWorkspace=async(tasks:WorkspaceTaskTool[],request=message,isolated=false)=>{
+ const routeWorkspace=async(tasks:WorkspaceTaskTool[],request=message,isolated=false,activeCalendarDraft?:Data)=>{
   if(!modelFirst||!tasks.length)return null;
   const zone=tasks.includes('read_separate_public_question')?'UTC':(await turnSettings()).timeZone;
   const isolateHistory=isolated||tasks.some(tool=>tool==='read_repository_graph'||tool==='read_reviewed_connector_tool'||tool.includes('public_'));
   const selection=await latency.measure('intent_dispatch',()=>routeUserTurn({
    message:redactCredentials(request),priorTurns:isolateHistory?[]:priorTurns.slice(-4) as Data[],
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
-   selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,
+   selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,activeCalendarDraft,
   }));
   workspaceStage=modelStageReceipt('intent_dispatch',selection.model,'completed',{usage:(selection.attempts||1)>1?undefined:selection.usage});
   operationModel=selection.model;
@@ -1113,8 +1113,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   });
   if(action?.payload.kind==='calendar'){
    const payload=action.payload;
+   const boundReview=canEditVenue(action,conversation.id,anchor.state);
    let selected:TurnDispatch|null;
-   try{selected=await routeWorkspace(['amend_calendar_draft'],message,true);}
+   // Only the existence of the bound review is needed for the model decision.
+   try{selected=await routeWorkspace(['amend_calendar_draft'],message,true,boundReview?{reviewStatus:'unapproved'}:undefined);}
    catch(error){
     if(!(error instanceof HttpError)||error.status<500)throw error;
     dispatchReceipts.push(modelStageReceipt('intent_dispatch',error instanceof InterpretationModelError?error.model:TERRA_MODEL_ID,'failed'));
@@ -1123,7 +1125,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(selected?.tool==='clarify_request')return saveCalendarRoutingNotice(String(selected.arguments.question).trim().slice(0,300),'model_selected_clarification');
    if(selected?.tool==='amend_calendar_draft'){
     const noEdit=(summary:string)=>saveCalendarRoutingNotice(summary,'calendar_draft_amendment_needs_review');
-    if(!canEditVenue(action,conversation.id,anchor.state)||action.inviteCommitment||action.whatsAppMeeting||action.workflowRunId)return noEdit('Open the original review to change that draft');
+    if(!boundReview||action.inviteCommitment||action.whatsAppMeeting||action.workflowRunId)return noEdit('Open the original review to change that draft');
     if(anchor.state&&anchor.state.status!=='resolved')return noEdit('Finish the location check first, then send the title change again');
     let end=payload.end;
     if(draftEdit.endTime){
