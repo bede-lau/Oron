@@ -213,3 +213,115 @@ test('students use independent Chromium sessions to propose, agree, download a p
   await notices(mira).waitFor({state:'detached'});
   assert.deepEqual(errors, []);
 });
+
+test('ambiguous group membership writes stay closed until a signed status read resolves access', {timeout:45_000}, async t => {
+  const f=await studentTelegramFixture();t.after(f.close);
+  f.allow(['sam','mira','lee']);f.allowGoals([]);f.allowDelivery([]);
+  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'[]'});
+  const fixture={request:(actor,id,body)=>f.request(actor,'/api/group-coordination'+(id?'/'+id:''),body?'POST':'GET',body)};
+  const create=async(title,participant)=>{
+    const group=await (await fixture.request('sam','',{title})).json();
+    const invited=await fixture.request('sam',group.id,{operation:'invite',participant,revision:group.revision});
+    assert.equal(invited.status,200);return group.id;
+  };
+  const joinedGroup=await create('Join and leave recovery','mira');
+  const declinedGroup=await create('Decline recovery','lee');
+  const malformedGroup=await create('Malformed membership response','lee');
+  const entry='/group-membership-recovery.js';
+  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
+    name:'group-membership-recovery-entry',resolveId(id){if(id===entry)return '\0group-membership-recovery-entry';},
+    load(id){if(id==='\0group-membership-recovery-entry')return `import React from 'react';import {createRoot} from 'react-dom/client';import {GroupBoard} from '/app/group-coordination/group-board.tsx';const groupId=document.body.dataset.group;const actor=document.body.dataset.actor;const initial=await(await fetch('/api/group-coordination/'+encodeURIComponent(groupId))).json();createRoot(document.getElementById('root')).render(React.createElement(GroupBoard,{initial,actor}));`;},
+  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
+  const output=Array.isArray(bundle)?bundle[0].output:bundle.output;
+  const script=output.find(chunk=>chunk.type==='chunk'&&chunk.isEntry).code;
+  const browser=await browserLibrary.chromium.launch({headless:true});t.after(()=>browser.close());
+  const errors=[],writes=[],requests=[],sends=f.sends;
+  async function open(actor,groupId){
+    const context=await browser.newContext();const page=await context.newPage();
+    const state={loseAck:null,wrongOutcomeAck:null,failStatusGets:0,statusFailuresAfterAck:1};
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.route('**/group-test',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><body data-actor="${actor}" data-group="${groupId}"><div id="root"></div><script type="module" src="${entry}"></script></body>`}));
+    await page.route('**'+entry,route=>route.fulfill({contentType:'application/javascript',body:script}));
+    await page.route('**/api/group-coordination/*',async route=>{
+      const request=route.request(),url=new URL(request.url()),body=request.method()==='POST'?request.postDataJSON():undefined;
+      if(!url.pathname.endsWith('/'+groupId))throw Error('Unexpected group route '+url.pathname);
+      requests.push({actor,groupId,method:request.method()});
+      if(body)writes.push({actor,groupId,operation:body.operation});
+      if(!body&&state.failStatusGets>0){state.failStatusGets--;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Synthetic status outage"}'});}
+      const response=await fixture.request(actor,groupId,body);
+      if(body&&state.wrongOutcomeAck===body.operation){state.wrongOutcomeAck=null;state.failStatusGets=state.statusFailuresAfterAck;const result=await response.json();return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...result,access:'declined'})});}
+      if(body&&state.loseAck===body.operation){state.loseAck=null;state.failStatusGets=state.statusFailuresAfterAck;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Synthetic lost acknowledgement"}'});}
+      await route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});
+    });
+    await page.goto('http://group.example.test/group-test');
+    await page.getByRole('heading').first().waitFor();
+    return {context,page,state};
+  }
+  const mira=await open('mira',joinedGroup);
+  mira.state.loseAck='join';mira.state.statusFailuresAfterAck=2;
+  await mira.page.getByRole('button',{name:'Join group',exact:true}).click();
+  const uncertainCopy='We couldn’t confirm that change. Check the current group status.';
+  await mira.page.getByRole('alert').getByText(uncertainCopy).waitFor();
+  await mira.page.getByRole('button',{name:'Refresh group status',exact:true}).waitFor();
+  assert.equal(await mira.page.getByRole('button',{name:'Join group',exact:true}).count(),0);
+  assert.equal(await mira.page.getByRole('button',{name:'Decline invitation',exact:true}).count(),0);
+  assert.deepEqual((await mira.page.getByRole('button').allTextContents()).map(value=>value.trim()),['Refresh group status']);
+  const uncertainGets=requests.filter(request=>request.actor==='mira'&&request.groupId===joinedGroup&&request.method==='GET').length;
+  const focusFetches=await mira.page.evaluate(()=>{let count=0;const original=window.fetch;window.fetch=(...args)=>{count++;return original(...args)};window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));return count;});
+  assert.equal(focusFetches,0,'focus and visibility changes must not trigger membership writes or automatic polling while uncertain');
+  assert.equal(requests.filter(request=>request.actor==='mira'&&request.groupId===joinedGroup&&request.method==='GET').length,uncertainGets);
+  assert.equal(writes.filter(write=>write.actor==='mira'&&write.groupId===joinedGroup&&write.operation==='join').length,1);
+  assert.deepEqual(writes.filter(write=>write.actor==='mira'&&write.groupId===joinedGroup).map(write=>write.operation),['join']);
+  await mira.page.getByRole('button',{name:'Refresh group status',exact:true}).click();
+  await mira.page.getByRole('alert').getByText(uncertainCopy).waitFor();
+  assert.equal(writes.filter(write=>write.actor==='mira'&&write.groupId===joinedGroup&&write.operation==='join').length,1,'a failed status read never retries join');
+  await mira.page.getByRole('button',{name:'Refresh group status',exact:true}).click();
+  await mira.page.getByRole('region',{name:'Group availability'}).waitFor();
+  assert.equal(await mira.page.getByRole('button',{name:'Leave group',exact:true}).count(),1);
+  assert.equal(await mira.page.getByRole('button',{name:'Join group',exact:true}).count(),0);
+  await mira.page.reload();
+  await mira.page.getByRole('button',{name:'Leave group',exact:true}).waitFor();
+  const owner=await open('sam',joinedGroup);
+  await owner.page.getByRole('region',{name:'Group access'}).getByText('mira · Joined',{exact:true}).waitFor();
+
+  mira.state.loseAck='leave';mira.state.failStatusGets=0;mira.state.statusFailuresAfterAck=1;
+  await mira.page.getByRole('button',{name:'Leave group',exact:true}).click();
+  await mira.page.getByRole('alert').getByText(uncertainCopy).waitFor();
+  await mira.page.getByRole('button',{name:'Refresh group status',exact:true}).waitFor();
+  assert.equal(await mira.page.getByRole('button',{name:'Leave group',exact:true}).count(),0);
+  assert.equal(writes.filter(write=>write.actor==='mira'&&write.groupId===joinedGroup&&write.operation==='leave').length,1);
+  assert.equal((await fixture.request('mira',joinedGroup)).status,404,'the committed leave removes participant access');
+  await mira.page.getByRole('button',{name:'Refresh group status',exact:true}).click();
+  await mira.page.getByRole('alert').getByText(/no longer available to this account/i).waitFor();
+  await mira.page.getByRole('button',{name:'Refresh group status',exact:true}).waitFor({state:'detached'});
+  assert.equal(await mira.page.getByRole('region',{name:'Group availability'}).count(),0);
+  await owner.page.getByRole('button',{name:'Refresh group'}).click();
+  await owner.page.getByRole('region',{name:'Group access'}).getByText('mira · Joined',{exact:true}).waitFor({state:'detached'});
+
+  const lee=await open('lee',declinedGroup);
+  lee.state.loseAck='decline';
+  await lee.page.getByRole('button',{name:'Decline invitation',exact:true}).click();
+  await lee.page.getByRole('alert').getByText(uncertainCopy).waitFor();
+  await lee.page.getByRole('button',{name:'Refresh group status',exact:true}).click();
+  await lee.page.getByRole('alert').getByText(/no longer available to this account/i).waitFor();
+  await lee.page.getByRole('button',{name:'Refresh group status',exact:true}).waitFor({state:'detached'});
+  assert.equal(await lee.page.getByRole('button',{name:'Join group',exact:true}).count(),0);
+  assert.equal(await lee.page.getByRole('button',{name:'Decline invitation',exact:true}).count(),0);
+  assert.equal(writes.filter(write=>write.actor==='lee'&&write.groupId===declinedGroup&&write.operation==='decline').length,1);
+  assert.equal((await fixture.request('lee',declinedGroup)).status,404,'the committed decline removes invitation access');
+  const ownerAfterDecline=await fixture.request('sam',declinedGroup);
+  assert.equal(ownerAfterDecline.status,200);assert.equal((await ownerAfterDecline.json()).members.some(member=>member.actor==='lee'),false);
+
+  const malformed=await open('lee',malformedGroup);
+  malformed.state.wrongOutcomeAck='join';
+  await malformed.page.getByRole('button',{name:'Join group',exact:true}).click();
+  await malformed.page.getByRole('alert').getByText(uncertainCopy).waitFor();
+  assert.equal(await malformed.page.getByRole('button',{name:'Join group',exact:true}).count(),0);
+  await malformed.page.getByRole('button',{name:'Refresh group status',exact:true}).click();
+  await malformed.page.getByRole('region',{name:'Group availability'}).waitFor();
+  assert.equal(writes.filter(write=>write.actor==='lee'&&write.groupId===malformedGroup&&write.operation==='join').length,1,'a mismatched 200 response reconciles with GET without repeating join');
+  assert.equal((await fixture.request('lee',malformedGroup)).status,200);
+  assert.deepEqual(sends,[],'membership recovery must not contact anyone');
+  assert.deepEqual(errors,[]);
+  await Promise.all([mira.context.close(),owner.context.close(),lee.context.close(),malformed.context.close()]);
+});
