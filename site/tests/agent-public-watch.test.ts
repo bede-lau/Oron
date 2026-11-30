@@ -124,7 +124,15 @@ test('model selection prepares a public watch, keeps its exact review through cl
   assert.equal(count(),1);
   await run('typed-watch-confirm','confirm watch');
   assert.equal(count(),1);
-  assert.equal(calls,4);
+  choices.push({expected:'prepare_public_watch',tool:'clarify_request',args:{question:'Which page should I watch?'}});
+  const waiting=await run('typed-watch-needs-link','Watch this page for changes every day');
+  assert.equal(waiting.kind,'completed');
+  choices.push({expected:'prepare_public_watch',tool:'prepare_public_watch',args:{}});
+  const byLink=await run('typed-watch-link','https://www.gov.uk/example');
+  assert.ok(byLink.kind==='completed');
+  assert.match(byLink.result.reply.followUp??'',/confirm watch/i);
+  assert.equal(count(),1,'supplying a requested link only makes a draft');
+  assert.equal(calls,6);
 });
 
 test('student shopping chat asks for UK size and returns only the verified size-specific merchant handoff', {concurrency:false},async t=>{

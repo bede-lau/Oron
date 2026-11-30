@@ -294,6 +294,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(details.watchProposal&&typeof watchOrigin==='string')details.watchProposalMessageId=watchOrigin;
   const contextMessageRefs=Object.keys(details).length&&typeof previousAssistant?.id==='string'
    ?[{id:previousAssistant.id,conversationId:conversation.id}]:[];
+  if(tasks.includes('prepare_public_watch')&&watchAdmission?.kind==='needs_link'){
+   details.watchAwaitingUrl={request:message};
+  }
   return saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},
    completion:{status:'needs_input',checks:[],limitations:[]},details,contextMessageRefs,reason:'workspace_tool_clarification',sourceRevisions:[],anchor:false});
  };
