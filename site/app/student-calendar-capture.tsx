@@ -9,6 +9,10 @@ import StudentAssessmentDeadlines from './student-assessment-deadlines';
 const endpoint='/api/student-workspace/calendar-capture';
 const workbookMime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const empty:CaptureFields={title:'',start:'',end:'',timeZone:'',location:'',allDay:false};
+function safePublicEventUrl(value:unknown){
+ if(typeof value!=='string')return null;
+ try{const url=new URL(value),host=url.hostname.toLowerCase();if(url.protocol!=='https:'||url.username||url.password||url.port||url.search||url.hash||!['eventbrite.com','www.eventbrite.com','eventbrite.co.uk','www.eventbrite.co.uk'].includes(host)||!url.pathname.startsWith('/e/'))return null;return url.href;}catch{return null;}
+}
 function shown(value:string,fields:CaptureFields){
  return fields.allDay?value:new Intl.DateTimeFormat(undefined,{dateStyle:'long',timeStyle:'long',timeZone:fields.timeZone}).format(new Date(value));
 }
@@ -22,7 +26,7 @@ async function send(body:object|FormData){
  return res;
 }
 export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?:boolean}){
- const [mode,setMode]=useState<'file'|'paste'>('file'),[paste,setPaste]=useState(''),[pastedSource,setPastedSource]=useState<string|null>(null);
+ const [mode,setMode]=useState<'file'|'paste'|'link'>('file'),[paste,setPaste]=useState(''),[pastedSource,setPastedSource]=useState<string|null>(null),[publicEventUrl,setPublicEventUrl]=useState(''),[publicTimeZone,setPublicTimeZone]=useState('UTC');
  const [file,setFile]=useState<File|null>(null),[review,setReview]=useState<CapturePreview|null>(null),[draft,setDraft]=useState<CaptureFields>(empty);
  const [inspection,setInspection]=useState<WorkbookInspection|null>(null),[selection,setSelection]=useState('');
  const [deadlineMode,setDeadlineMode]=useState(false);
@@ -56,8 +60,10 @@ export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?
   if(!next&&fileInput.current)fileInput.current.value='';
   focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setSelection('');setInspection(null);setReview(null);setDraft(empty);setEditing(false);setPastedSource(null);setSourceTimes(null);setDeadlineMode(false);setError('');setNotice('');
  }
- function switchMode(next:'file'|'paste'){chooseFile(null);setPaste('');setMode(next);}
+ function switchSourceMode(next:'file'|'paste'|'link'){chooseFile(null);setPaste('');setMode(next);}
  function changePaste(value:string){chooseFile(null);setPaste(value);}
+ function changePublicUrl(value:string){chooseFile(null);setPublicEventUrl(value);}
+ function changePublicTimeZone(value:string){chooseFile(null);setPublicTimeZone(value);}
  function display(next:CapturePreview){
   setReview(next);setDraft(next.fields??{...empty,...next.draft});setEditing(!next.fields&&next.canCorrect);
  }
@@ -70,6 +76,17 @@ export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?
   if(!stillCurrent(current))return;
   if(workbook){focusAfter.current={origin,stage:'rows'};setInspection(result as WorkbookInspection);setSelection('');}
   else {focusAfter.current={origin,stage:'event'};setPastedSource(text);display(result as CapturePreview);}
+ }
+ async function readPublicEvent(){
+  const url=publicEventUrl.trim(),timeZone=publicTimeZone.trim();
+  if(!url)return;
+  try{new Intl.DateTimeFormat(undefined,{timeZone});}catch{throw new Error('Enter a valid time zone such as UTC or Europe/London.');}
+  const origin=document.activeElement,current=generation.current;
+  let next:CapturePreview;
+  try{next=await (await send({operation:'readPublicEvent',url,consent:true,timeZone})).json() as CapturePreview;}
+  catch(e){if(e instanceof CaptureRequestError&&e.status===400)throw new Error('Use the public Eventbrite event listing link without tracking or ticket information.');if(e instanceof CaptureRequestError&&[404,502].includes(e.status))throw new Error('Could not read that public listing. Check the Eventbrite link and try again.');throw e;}
+  if(!stillCurrent(current))return;
+  focusAfter.current={origin,stage:'event'};setFile(null);setInspection(null);setSelection('');setPastedSource(null);setSourceTimes(null);display(next);
  }
  async function selectRow(){
   const item=selection===''?undefined:inspection?.rows[Number(selection)];
@@ -128,10 +145,12 @@ export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?
   catch(e){if(!(e instanceof CaptureRequestError)||e.status!==409)throw e;}
   if(stillCurrent(current)){chooseFile(null);setReview(null);setDraft(empty);setEditing(false);}
  }
+ const publicSource=review?.source,publicSourceUrl=safePublicEventUrl(publicSource?.url);
+ const publicCheckedAt=typeof publicSource?.checkedAt==='number'&&Number.isFinite(publicSource.checkedAt)?publicSource.checkedAt:null;
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="capture-heading">
   <h2 id="capture-heading" className="text-lg font-semibold">Make a calendar file</h2>
-  {deadlineMode&&file?<StudentAssessmentDeadlines file={file} onBack={()=>setDeadlineMode(false)} onComplete={()=>chooseFile(null)}/>:!review?<><fieldset><legend>Event source</legend><label><input type="radio" name="calendar-source" checked={mode==='file'} onChange={()=>switchMode('file')}/> Choose file</label> <label><input type="radio" name="calendar-source" checked={mode==='paste'} onChange={()=>switchMode('paste')}/> Paste notice</label></fieldset>
-  {mode==='paste'?<><label>Class notice or chat excerpt<textarea className="block min-h-32 w-full min-w-0 rounded-md border border-input bg-background p-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" value={paste} maxLength={24000} onChange={e=>changePaste(e.target.value)}/></label><p>Extracting sends this pasted text to OpenAI to find one event. Review the proposed details against the text before downloading. Oron does not save the pasted text.{googleEvent?' If you choose Google review, Oron temporarily stores the reviewed event details in encrypted form to complete the review.':''}</p><p>Up to 24,000 characters. Your browser holds the review for up to 15 minutes.</p><Button type="button" disabled={!paste.trim()||busy} onClick={()=>void run(extract)}>Extract event for review</Button></>:<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
+  {deadlineMode&&file?<StudentAssessmentDeadlines file={file} onBack={()=>setDeadlineMode(false)} onComplete={()=>chooseFile(null)}/>:!review?<><fieldset><legend>Event source</legend><label><input type="radio" name="calendar-source" checked={mode==='file'} onChange={()=>switchSourceMode('file')}/> Choose file</label> <label><input type="radio" name="calendar-source" checked={mode==='paste'} onChange={()=>switchSourceMode('paste')}/> Paste notice</label> <label><input type="radio" name="calendar-source" checked={mode==='link'} onChange={()=>switchSourceMode('link')}/> Public event link</label></fieldset>
+  {mode==='link'?<section aria-label="Public Eventbrite event link" className="space-y-2"><label>Public Eventbrite event URL<input type="url" maxLength={2048} value={publicEventUrl} disabled={busy} onChange={e=>changePublicUrl(e.target.value)} placeholder="https://www.eventbrite.co.uk/e/event-name-tickets-123456"/></label><label>Time zone for display<input required maxLength={80} value={publicTimeZone} disabled={busy} onChange={e=>changePublicTimeZone(e.target.value)}/></label><p>Check a public Eventbrite listing to review the details available at that time. Oron uses a listing snapshot for this review. Choose the time zone for the preview. Use the listing link without tracking or ticket information. This reads the public listing; it does not open ticket or checkout pages or guess the venue time zone.</p><Button type="button" disabled={!publicEventUrl.trim()||busy} onClick={()=>void run(readPublicEvent)}>Check public Eventbrite listing</Button></section>:mode==='paste'?<><label>Class notice or chat excerpt<textarea className="block min-h-32 w-full min-w-0 rounded-md border border-input bg-background p-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" value={paste} maxLength={24000} onChange={e=>changePaste(e.target.value)}/></label><p>Extracting sends this pasted text to OpenAI to find one event. Review the proposed details against the text before downloading. Oron does not save the pasted text.{googleEvent?' If you choose Google review, Oron temporarily stores the reviewed event details in encrypted form to complete the review.':''}</p><p>Up to 24,000 characters. Your browser holds the review for up to 15 minutes.</p><Button type="button" disabled={!paste.trim()||busy} onClick={()=>void run(extract)}>Extract event for review</Button></>:<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
    {workbook?<><p>Inspecting sends this workbook and its filename to Oron. Oron reads visible event rows on its server to prepare your selection. OpenAI receives none of the workbook.</p>
     <p>Use Title, Start and End headers in row 1, with optional TimeZone and Location. Use visible, unmerged cells. In Excel, format Start and End as Text before entering ISO values such as 2027-06-18 or 2027-06-18T14:00. Timed events need a UTC offset or a time zone such as Europe/London. For all-day events, End is the first day after the event.</p>
      {!inspection?<div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void run(extract)}>Inspect workbook</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setDeadlineMode(true)}>Make private assessment reminders</Button></div>:<section aria-label="Workbook rows" className="space-y-2">
@@ -149,6 +168,7 @@ export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?
    </>}</>}
   </>:<section aria-label="Review event file" className="space-y-3">
    <h3 ref={eventHeading} tabIndex={-1}>Review the event</h3><p>Source {review.source.name} · fingerprint {review.source.fingerprint.slice(0,12)}{review.source.sheet&&<> · {review.source.sheet} · Row {review.source.row}</>}</p>
+   {publicSourceUrl&&publicCheckedAt!==null&&<section aria-label="Public source snapshot"><p>Public Eventbrite snapshot checked {new Date(publicCheckedAt).toLocaleString()}</p><a href={publicSourceUrl} target="_blank" rel="noopener noreferrer">Open public Eventbrite listing</a></section>}
    {pastedSource!==null&&<section aria-label="Pasted notice"><h4 className="font-semibold">Pasted notice</h4><pre className="whitespace-pre-wrap break-words">{pastedSource}</pre><Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>Edit pasted notice</Button></section>}
    {sourceTimes&&<p>Source start {sourceTimes.start||'missing'} · Source end {sourceTimes.end||'missing'}</p>}
    <p>Review expires at {new Date(review.expires).toLocaleTimeString()}. Import the file yourself after downloading.</p>

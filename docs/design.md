@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Review an event from a public link
+
+Choose Public event link → enter the listing and display time zone → check the listing → review the timestamped snapshot → download the calendar file or open the separate Google approval. Changing the source replaces the capture review. An unavailable listing leaves the student at the link form so they can correct or retry it.
+
 ## Reviewed capture to Google Calendar
 
 Complete source review → open a separate Google event review → approve the same account → create once → check the exact event. Discarding or replacing the source before the write invalidates the review. A later source change cannot erase an unresolved provider result. The student can still download the calendar file.
