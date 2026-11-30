@@ -339,3 +339,5 @@ Paired `/review`, `/form` and `/start` messages use the Telegram selector. The s
 ## 2026-11-30 · Distinguish a title correction from a new Calendar event
 
 Keep a parsed, quoted start-only request in dialogue state when its end is missing. Let the model select the operation and use the owner’s literal correction to validate the end or title. A text request to rename a draft already shown uses the same action ID and advances its revision under the action-store guard. A named cancellation matches the owner’s original title against open drafts in the same conversation and compares the revision at write time. Calls that already completed on a provider retain their receipt history.
+
+The first live amendment asked for the date and whether the owner meant a new event. Supply the model with a flag after Oron has matched the current unapproved review. The action ID, prior title, date and history remain local. The selector still chooses the tool, and the handler still checks the reviewed action and revision.

@@ -345,7 +345,7 @@ The webhook regression starts with a natural-language Telegram request, reads sc
 | Turn | Result | Regression evidence |
 | --- | --- | --- |
 | Start-only request and “12am, call it …” | Ask for the end first. Keep the prior date and start, and show the exact new title and next-day end for approval. | Fixture supplies a guessed end on the first turn and a mislabeled start on the follow-up. One draft and zero Calendar writes. |
-| Correct the title on a draft already shown | Revise that draft. Check for overlap if the requested end changes. The revised review needs fresh approval. | A malformed model response leaves the review waiting. A valid retry revises the same ID. An overlapping end leaves the existing revision intact. |
+| Correct the title on a draft already shown | Revise that draft without asking for its original date or title. Check for overlap if the requested end changes. The revised review needs fresh approval. | The selection input contains the current request and a matched-review flag. The earlier title, date, identifier and chat history stay out of the request. A malformed response or overlap leaves the existing revision intact. |
 | Cancel a draft by title | Cancel only one matching open draft in the same conversation. A stale or ambiguous title leads to a short response. | After an unrelated reply, the old title matches no draft and the new title cancels the exact action. |
 
 ## Telegram rich restaurant replies
