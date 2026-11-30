@@ -223,8 +223,10 @@ function typingWhileSlow(token:string,chatId:string,delayMs=1200){
  let timer:ReturnType<typeof setTimeout>|null=setTimeout(()=>{timer=null;void call(token,'sendChatAction',{chat_id:chatId,action:'typing'}).catch(()=>undefined);},delayMs);
  return ()=>{if(timer){clearTimeout(timer);timer=null;}};
 }
-export async function sendPlainText(owner:string,text:string){
- const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
+export async function sendPlainText(owner:string,text:string,binding?:{chatId:string;userId:string}){
+ const s=await settings(owner);
+ if(binding&&(s.telegramChatId!==binding.chatId||s.telegramUserId!==binding.userId))throw new HttpError(409,'The linked Telegram chat changed.');
+if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
  const safe=text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,' ').trim().slice(0,12000);
  if(!safe)throw new TypeError('Telegram message is empty.');
  let sent=0;for(const part of splitTelegram({text:safe,entities:[]})){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
@@ -308,7 +310,7 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
  const target=action.target;
  if(!target){await sendActionText(token,chatId,"I couldn't confirm where this goes. Check the action in Oron.");return;}
  const text=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'
-  ?renderTelegramCalendarReview(action.payload)+(action.availabilityCheck?.allowOverlap?'\n\nYou said this time can overlap other events.':'')
+  ?renderTelegramCalendarReview(action.payload)+(action.inviteCommitment?'\nOn your primary calendar':'')+(action.availabilityCheck?.allowOverlap?'\n\nYou said this time can overlap other events.':'')
   :`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
@@ -587,7 +589,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     }else await sendPlainText(owner,bookingMessage);
     replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;
    }
-   else if(!voiceDerived&&isInvitationCalendarWriteCandidate(message.text)){
+   else if(!voiceDerived&&isInvitationCalendarWriteCandidate(message.text)&&!(await import('./calendar-commitment')).calendarCommitmentCandidate(message.text)){
     const conversation=await conversationStore(db()).defaultConversation(owner);
     const {runEmailInvitationBookingForOwner}=await import('./email-invitation-provider');
     const booking=await runEmailInvitationBookingForOwner({ownerId:owner,conversationId:conversation.id,ownerRequest:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}`});
@@ -607,7 +609,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       await meetingApi.saveWhatsAppOwnerSourceFollowup(owner,{promptMessageId,chatId:String(message.chat.id),userId:String(message.from.id),purpose:'hiking',ownerRequest:message.text,sourceQuery:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-hiking`,conversationId:conversation.id,senderName});
      }else await sendPlainText(owner,lookup.message||'I couldn’t find a recent WhatsApp invitation advisory to match that request.');
      replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;}
-    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',voiceDerived,deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
+    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',voiceDerived,telegramCommitment:!voiceDerived&&(await import('./calendar-commitment')).calendarCommitmentCandidate(message.text),deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.
     // Completed and replayed outcomes both carry the original user-message ID, so

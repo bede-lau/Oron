@@ -55,7 +55,7 @@ async function check(
 }
 
 /** Verifies saved credentials with provider identity/scope endpoints only. */
-export async function checkIntegrations(owner: string): Promise<{ checkedAt: string; integrations: IntegrationCheck[] }> {
+export async function checkIntegrations(owner: string, options: { verifyGoogleRefresh?: boolean } = {}): Promise<{ checkedAt: string; integrations: IntegrationCheck[] }> {
   const [config, sources] = await Promise.all([settings(owner), list(owner, "source", 100)]);
   const jobs: Promise<IntegrationCheck>[] = [];
 
@@ -85,7 +85,7 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
 
   if (config.googleAccessToken) {
     jobs.push(check("google", async () => {
-      const accessToken = await googleToken(owner);
+      const accessToken = await googleToken(owner, undefined, { forceRefresh: options.verifyGoogleRefresh === true });
       const client = new GoogleClient(accessToken);
       const names = ["gmail", "drive", "calendar"] as const;
       const outcomes = await Promise.allSettled(names.map(name => client.verifyAccess(name)));
@@ -95,7 +95,9 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
         if (outcome.status === "fulfilled") working.push(names[index]);
         else if (sourceFailureKind(outcome.reason) === "revoked") await invalidateCheckedGoogleSources(owner,config,[names[index]],safeFailure(outcome.reason,"Google access was revoked."));
       }
-      if (working.length === names.length) return "Gmail, Drive and Calendar read access are working.";
+      if (working.length === names.length) return options.verifyGoogleRefresh
+        ? "Google access refreshed successfully. Gmail, Drive and Calendar read access are working."
+        : "Gmail, Drive and Calendar read access are working.";
       return {status:"needs_attention",detail:working.length ? `Partial access: ${working.join(", ")} works. Reconnect Google to restore missing permissions.` : "Google read access could not be verified. Reconnect or try again after a temporary outage."};
     }, "Could not verify Google access.",async error=>{if(sourceFailureKind(error)==="revoked")await invalidateCheckedGoogleSources(owner,config,["gmail","drive","calendar"],safeFailure(error,"Google access was revoked."));}));
   } else {

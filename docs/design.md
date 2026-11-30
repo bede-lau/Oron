@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Support after a missed study step
+
+Choose a support action → see a tone-appropriate response → close it or choose an explicit goal revision. Opening support makes no server request. A different goal version ends the current support view. Editing the next step uses the same review and save as a scheduled goal change.
+
 ## Student subscription forecast lifecycle
 
 Add, edit or stop → review exact schedule → confirm → update one private schedule. Changing the ledger period selects a month for the upcoming forecast. A bill that falls past the end of a shorter month moves to that month's last day. The following occurrence starts from the original billing day again. Stop removes future projections while keeping the stopped schedule in Oron.
@@ -256,3 +260,14 @@ Cancel marks the job, aborts the in-flight model request and driver call through
 A fixture run is fixture evidence. It is never counted as a real cloud VM run or a signed-in result; a missing provider, model or account credential is reported with its prerequisites.
 
 This table is updated in the same branch as the code. A row is **verified** only with the name of the test or run that observed it.
+
+## Owner Telegram invitation commitment
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Telegram and turn router | Admit explicit owner tracking requests and scoped status, retry and stop controls. The typed route extracts a literal invitation name and an explicitly requested local reminder time. Normal turn replay retains one result. | Real webhook handler with injected Telegram and model responses. |
+| Commitment and source preflight | Save a bounded pending commitment separate from personal facts; link the exact authorized Gmail reference and matched Calendar action. Stop if the source or slot cannot be established. | One matching invite and decoy, no pre-approval POST, exact local time, connection revocation. |
+| Approval and action | The original approval message, version and owner remain bound. Recheck invitation evidence and active tracking at the final execution claim. One stable event identity prevents a duplicate write. | Wrong owner, expired card, revoked evidence, replayed callback, lost provider response. |
+| Scheduled follow-up | Check the bound Calendar action for completion, read back an uncertain outcome, and stop reminders after a verified outcome or cancellation. Deliver at most one reminder in the first requested slot and every 24 hours while it remains relevant. Respect quiet hours and the original linked Telegram account. | Scheduled delivery code with simulated time, duplicate wake, cancelled readback and exact successful readback. |
+
+The first slice supports a single Gmail-backed Calendar create. The owner can use “Check my booking commitment”, “Retry my booking commitment” or “Cancel my booking commitment” in the same Telegram conversation. An unverified Calendar result stays open for read-only reconciliation. The action and source references stay available in the private app. Daily reminders end when the event starts, and an unchecked request expires after 30 days. Deleting the original chat removes the tracking row and unexecuted draft.

@@ -76,6 +76,40 @@ test("Telegram without a token remains disconnected without provider requests", 
   assert.deepEqual(methods, []);
 });
 
+test("a Google refresh verification exchanges the saved refresh token even when access is still current", async t => {
+  fixture(t);
+  testEnv.TOKEN_ENCRYPTION_KEY = btoa("g".repeat(32));
+  testEnv.GOOGLE_CLIENT_ID = "fixture-google-client";
+  testEnv.GOOGLE_CLIENT_SECRET = "fixture-google-secret";
+  await saveSettings("owner", {
+    googleAccessToken: await seal("current-access", "owner"),
+    googleRefreshToken: await seal("saved-refresh", "owner"),
+    googleExpires: Date.now() + 3_600_000,
+    googleConnectionId: "current-connection",
+  });
+  let refreshed = 0;
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.href === "https://oauth2.googleapis.com/token") {
+      refreshed++;
+      const body = new URLSearchParams(String(init?.body));
+      assert.equal(body.get("grant_type"), "refresh_token");
+      assert.equal(body.get("refresh_token"), "saved-refresh");
+      return Response.json({ access_token: "refreshed-access", expires_in: 3600 });
+    }
+    assert.ok(["https://gmail.googleapis.com", "https://www.googleapis.com"].includes(url.origin));
+    assert.equal(new Headers(init?.headers).get("authorization"), refreshed ? "Bearer refreshed-access" : "Bearer current-access");
+    return Response.json({ kind: "verified" });
+  }) as typeof fetch;
+  const basic = (await checkIntegrations("owner")).integrations.find(item => item.provider === "google");
+  assert.equal(basic?.status, "connected");
+  assert.equal(refreshed, 0);
+  const checked = (await checkIntegrations("owner", { verifyGoogleRefresh: true })).integrations.find(item => item.provider === "google");
+  assert.equal(checked?.status, "connected");
+  assert.match(checked.detail, /Google access refreshed successfully/);
+  assert.equal(refreshed, 1);
+});
+
 test("Google health distinguishes missing client credentials from missing consent without leaking credentials", async t => {
   const { sqlite, methods } = fixture(t);
   const google = async () => (await checkIntegrations("owner")).integrations.find(item => item.provider === "google")!;
