@@ -323,3 +323,9 @@ Use the typed workspace router for shopping, travel, calling, appointment and sa
 Calendar venue follow-ups now offer a dedicated workspace tool. Its selector gets only a neutral description of the operation. The tool runs against the owner’s original reply and the exact pending draft. A separate public search first checks its proposed query against that private draft and sends the standalone query under UTC, without draft data, history or attachments. Use the same typed tool registry and keep field validation, consent, evidence and draft updates with the handlers. A rejected selection leaves the active draft available for another turn.
 
 The UK provider handler supplies the exact form of its input question after either a model clarification or a missing field. The reply carries only the provider operation and a short expiry, so a bare barcode can resume the lookup without a new request. The public result still requires an exact dated UK observation from the provider.
+
+## 2026-11-30 · Keep Calendar routing retries attached to the same event
+
+An incompatible booking decision is checked by a second model call using the same typed registry. A likely reply to an active event offers booking or clarification. An unrelated question gets only eligible read and reply tools and does not see saved Calendar fields or history in this retry. If the router is unavailable or returns an invalid choice, Oron sends a short retry notice and keeps the original event anchor. Provider work requires a valid choice. The owner’s explicit title, including “call it” and “name it”, wins over returned model text, and a reply with dates or times keeps the saved title.
+
+Paired `/review`, `/form` and `/start` messages use the Telegram selector. The selector receives a neutral description for review and form commands. The exact action identifier or form URL stays with the original command. The owner’s signed callback remains the authorization for a reviewed action.

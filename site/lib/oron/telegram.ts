@@ -12,7 +12,7 @@ import {ActionError,actionHash} from './actions-store';
 import {actionStatusReply} from './action-replies';
 import type {ActionPayload,ActionRecord} from './action-types';
 import {calendarColorLabel} from './calendar-colors';
-import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate} from './telegram-natural-language';
+import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate,matchTelegramReviewCommand} from './telegram-natural-language';
 import type {TelegramTaskTool} from './turn-router';
 export class TelegramDeliveryError extends HttpError {uncertain:boolean;
  /** Telegram's own error code, set only for its explicit refusal. */
@@ -344,7 +344,6 @@ async function sendWhatsAppMeetingResult(owner:string,token:string,chatId:string
   await sendPlainText(owner,booking.message);
  }
 }
-const reviewCommand=/^\/review(?:@\w+)?(?:\s+(\S{1,200}))?$/i;
 /**
  * Owner-only recovery after a stale or expired approval card: re-present the SAME
  * saved pending draft with a fresh exact challenge. No new draft, no provider write,
@@ -383,7 +382,7 @@ async function telegramDiningDeps(token:string,owner:string,first?:{text:string;
   },guestName:async()=>'',checkGoogleReceipt:async(account:string,request:import('./dining').DiningRequest,location:'mail'|'trash')=>(await import('./google-dining')).checkGoogleDiningReceipt(account,request,location)};
 }
 async function reviewPendingAction(owner:string,token:string,chatId:string,userId:string,text:string){
- const requested=reviewCommand.exec(text.trim())?.[1];
+ const requested=matchTelegramReviewCommand(text)?.[1];
  const pending=(await ownerActions().list(owner)).filter(action=>action.status==='draft'||action.status==='approved');
  const chosen=requested?pending.filter(action=>action.id===requested):pending;
  if(!chosen.length){await sendActionText(token,chatId,requested?'That draft’s no longer waiting. Send /review to see the current drafts.':'Nothing’s waiting for review.');return;}
@@ -614,7 +613,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     const forms=await import('./telegram-forms');
     await forms.replyTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
    }
-   else if(!voiceDerived&&(allows('start_form_review')||/^\/form(?:@\w+)?(?:\s|$)/i.test(message.text.trim()))&&(await import('./telegram-forms')).isFormRequest(message.text)){
+   else if(!voiceDerived&&allows('start_form_review')&&(await import('./telegram-forms')).isFormRequest(message.text)){
     if(!await beginDelivery('form draft'))return;deliveryStarted=true;
     const forms=await import('./telegram-forms');
     await forms.startTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id),forms.formRequestUrl(message.text.trim()));
@@ -628,8 +627,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     const started=await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,owner,diningFirst??undefined),owner,String(message.chat.id),String(message.from.id),message.text);
     if(!started)await sendActionText(token,String(message.chat.id),'Which restaurant should I check for a table?');
    }
-   else if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
-   else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}
+   else if(!voiceDerived&&allows('reopen_action_review')&&matchTelegramReviewCommand(message.text)){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
+   else if(!voiceDerived&&allows('show_telegram_start')&&message.text.trim()==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}
    else if(!voiceDerived&&allows('prepare_whatsapp_meeting')&&isWhatsAppMeetingBookingCandidate(message.text)){
     const conversation=await conversationStore(db()).defaultConversation(owner);
     const {runWhatsAppMeetingBookingForOwner}=await import('./whatsapp-meeting-booking-provider');

@@ -8,15 +8,17 @@ const RT24='Oron routing test RT24. What is 14 + 35? Reply with just the number.
 const NOW=Date.UTC(2026,10,24,10,0);
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(o:{apis:'Date'[];now:number})=>void}}};
 const nulls={title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,colour:null,venueSearchQuery:null};
+const bookingTools=['clarify_request','prepare_calendar_booking'];
+const readTools=['answer_with_context','check_calendar_availability','clarify_request','read_calendar_agenda','reply_directly','search_personal_sources','search_public_web'];
 
 function setup(context:Context){
  context.mock.timers.enable({apis:['Date'],now:NOW});
- const routed:{forced:boolean;tools:string[]}[]=[],answers:Data[]=[],answer={text:'49'};
+ const routed:{tools:string[];input:Data}[]=[],answers:Data[]=[],answer={text:'49'};
  const provider=(async(_input:RequestInfo|URL,init?:RequestInit)=>{
   const body=JSON.parse(String(init?.body)) as Data;
   if(body.tool_choice==='required'){
    const tools=(body.tools as Data[]).map(tool=>String(tool.name));
-   routed.push({forced:tools.length===1,tools});
+   routed.push({tools,input:JSON.parse(body.input)});
    const decision=fixture.decisions.shift();assert.ok(decision,'each router call needs a fixture decision');
    if(decision.name==='router_http_error')return new Response('{}',{status:Number(decision.arguments.status)});
    assert.ok(tools.includes(decision.name),`router fixture ${decision.name} must be an offered tool`);
@@ -52,13 +54,11 @@ test('RT24: an unrelated Telegram question is answered while a Calendar title an
  const h=setup(context as unknown as Context);await h.fixture.connect();
  const pending=await h.openClarification();
  h.fixture.enqueue('answer_with_context',{request:RT24,needsCalculation:true});
- // Base behaviour: the label is discarded and the turn is force re-routed to the booking tool.
- h.fixture.enqueue('prepare_calendar_booking',{request:RT24,contextMode:'continue_event',...nulls});
  const result=await h.telegram(RT24);
  assert.equal(result.reply.summary,'49',JSON.stringify(result.reply));
  assert.notEqual(result.reply.summary,pending.reply.summary);
  assert.doesNotMatch(result.reply.summary,/called|what time|which day/i);
- assert.ok(!h.routed.some(call=>call.forced&&call.tools[0]==='prepare_calendar_booking'),'no forced booking re-route for a standalone request');
+ assert.equal(h.routed.length,2,'an already-correct decision needs no retry');
  assert.equal(h.actions(),0);assert.equal(h.writes(),0);
 });
 
@@ -66,6 +66,7 @@ test('RT24: a stale continue_event booking label or a direct reply never re-asks
  const h=setup(context as unknown as Context);await h.fixture.connect();
  const pending=await h.openClarification();
  h.fixture.enqueue('prepare_calendar_booking',{request:RT24,contextMode:'continue_event',...nulls});
+ h.fixture.enqueue('answer_with_context',{request:RT24,needsCalculation:true});
  const mislabelled=await h.telegram(RT24);
  assert.equal(mislabelled.reply.summary,'49',JSON.stringify(mislabelled.reply));
  h.fixture.enqueue('reply_directly',{reply:'49'});
@@ -74,10 +75,14 @@ test('RT24: a stale continue_event booking label or a direct reply never re-asks
  assert.notEqual(direct.reply.summary,pending.reply.summary);
  // A field-less "new event" label must not open a second clarification either.
  h.fixture.enqueue('prepare_calendar_booking',{request:RT24,contextMode:'new_event',...nulls});
+ h.fixture.enqueue('answer_with_context',{request:RT24,needsCalculation:true});
  const relabelled=await h.telegram(RT24);
  assert.equal(relabelled.reply.summary,'49',JSON.stringify(relabelled.reply));
- assert.equal(h.routed.length,4,'one router call per turn, none forced');
- assert.ok(h.routed.every(call=>!call.forced));
+ assert.equal(h.routed.length,6,'only the two misclassified turns are re-routed');
+ for(const index of [2,5]){
+  assert.deepEqual(h.routed[index].tools.toSorted(),readTools);
+  assert.deepEqual(h.routed[index].input,{message:RT24,recentTurns:[],attachments:[]});
+ }
  assert.equal(h.fixture.decisions.length,0);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
 });
 
@@ -93,7 +98,7 @@ test('the paused Calendar clarification resumes after RT24 and still needs appro
  const time=await h.telegram('7pm to 8pm');
  assert.equal(time.completion.status,'needs_input',JSON.stringify(time.reply));
  assert.match(time.reply.summary,/from 7pm to 8pm\. What should I call it\?$/,JSON.stringify(time.reply));
- assert.ok(h.routed.at(-1)?.forced,'a real follow-up is still re-routed to the booking tool');
+ assert.deepEqual(h.routed.at(-1)?.tools.toSorted(),bookingTools,'the follow-up offers booking or clarification');
  h.fixture.enqueue('prepare_calendar_booking',{request:'Dinner with Sam',contextMode:'continue_event',...nulls,title:'Dinner with Sam'});
  const drafted=await h.telegram('Dinner with Sam');
  assert.doesNotMatch(drafted.reply.summary,/^49$/);
@@ -133,10 +138,11 @@ test('a self-contained question that only shares a generic word with the event i
  const tokyo='What time is it in Tokyo?';
  h.answer.text='It is 7pm in Tokyo';
  h.fixture.enqueue('prepare_calendar_booking',{request:tokyo,contextMode:'continue_event',...nulls});
+ h.fixture.enqueue('answer_with_context',{request:tokyo});
  const result=await h.telegram(tokyo);
  assert.equal(result.reply.summary,'It is 7pm in Tokyo',JSON.stringify(result.reply));
  assert.notEqual(result.reply.summary,pending.reply.summary);
- assert.ok(h.routed.every(call=>!call.forced));
+ assert.deepEqual(h.routed.at(-1)?.tools.toSorted(),readTools);
  assert.equal(h.fixture.assistant()?.pausedEvent?.v,1);
  assert.equal(h.fixture.decisions.length,0);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
 });
@@ -150,7 +156,7 @@ test('a contextual question that supplies slot values still continues the event'
  const result=await h.telegram(followUp);
  assert.equal(result.completion.status,'needs_input',JSON.stringify(result.reply));
  assert.match(result.reply.summary,/3am or 3pm/,JSON.stringify(result.reply));
- assert.ok(h.routed.at(-1)?.forced,'the mislabelled follow-up is re-routed to the booking tool');
+ assert.deepEqual(h.routed.at(-1)?.tools.toSorted(),bookingTools,'the mislabelled follow-up offers booking or clarification');
  assert.equal(h.fixture.assistant()?.actionIntent?.status,'needs_input');
  assert.equal(h.answers.length,0);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
 });
@@ -178,6 +184,7 @@ test('an older pending-booking turn does not absorb a standalone request, with o
  h.fixture.insert('legacy-user','message',{conversationId:'telegram-default',role:'user',content:request},NOW-120_000);
  h.fixture.insert('legacy-assistant','message',{conversationId:'telegram-default',role:'assistant',content:{summary:question},completion:{status:'needs_input'},booking:{pending:true,request,slot:null,options:[],title:'Dinner with Sam',location:null,description:null,omitted:[],missing:'time'}},NOW-60_000);
  h.fixture.enqueue('prepare_calendar_booking',{request:RT24,contextMode:'continue_event',...nulls});
+ h.fixture.enqueue('answer_with_context',{request:RT24});
  const routed=await h.telegram(RT24);
  assert.equal(routed.reply.summary,'49',JSON.stringify(routed.reply));
  h.fixture.sqlite.prepare("DELETE FROM records WHERE kind='message' AND id NOT IN ('legacy-user','legacy-assistant')").run();
@@ -185,5 +192,43 @@ test('an older pending-booking turn does not absorb a standalone request, with o
  env.MODEL_FIRST_ROUTER='false';(context as unknown as Context).after(()=>{env.MODEL_FIRST_ROUTER=previous;});
  const unrouted=await h.telegram(RT24);
  assert.equal(unrouted.reply.summary,'49',JSON.stringify(unrouted.reply));
- assert.equal(h.routed.length,1);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
+ assert.equal(h.routed.length,2);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
+});
+
+test('failed booking re-selection sends a retry and a later owner reply resumes the same event',async context=>{
+ const h=setup(context as unknown as Context);await h.fixture.connect();
+ const pending=await h.openClarification();
+ const followUp='7pm to 8pm, call it Dinner QA';
+ h.fixture.enqueue('reply_directly',{reply:'sure'});
+ h.fixture.enqueue('router_http_error',{status:503});
+ h.fixture.enqueue('router_http_error',{status:503});
+ const retry=await h.telegram(followUp);
+ assert.equal(retry.completion.status,'needs_input');
+ assert.equal(retry.route.reason,'calendar_routing_retry');
+ assert.match(retry.reply.summary,/try it again/i);
+ assert.equal(h.fixture.assistant()?.pausedEvent?.eventTurnId,pending.id);
+ assert.equal(h.actions(),0);
+ assert.equal(h.fixture.requests.filter(request=>request.url.includes('www.googleapis.com')).length,0);
+ const stages=h.fixture.assistant()?.modelAccounting?.stages as {stage:string;status:string}[];
+ assert.deepEqual(stages.map(stage=>[stage.stage,stage.status]),[['intent_dispatch','completed'],['intent_dispatch','failed']]);
+ h.fixture.enqueue('prepare_calendar_booking',{request:followUp,contextMode:'continue_event',...nulls,startTime:'19:00',endTime:'20:00',title:'Wrong model title'});
+ const resumed=await h.telegram(followUp);
+ assert.equal(resumed.completion.status,'approval_required');
+ assert.equal(h.actions(),1);
+ const {data}=h.fixture.sqlite.prepare("SELECT data FROM records WHERE kind='action'").get() as {data:string};
+ assert.match(data,/Dinner QA/);assert.match(data,/2026-11-25T19:00/);assert.doesNotMatch(data,/Wrong model title/);
+ assert.equal(h.writes(),0);
+});
+
+test('a model-selected clarification can pause a Calendar event without rewriting it',async context=>{
+ const h=setup(context as unknown as Context);await h.fixture.connect();
+ const pending=await h.openClarification();
+ const followUp='7pm to 8pm, call it Dinner QA';
+ h.fixture.enqueue('reply_directly',{reply:'sure'});
+ h.fixture.enqueue('clarify_request',{question:'Can you send the time again?'});
+ const clarification=await h.telegram(followUp);
+ assert.equal(clarification.reply.summary,'Can you send the time again?');
+ assert.equal(h.fixture.assistant()?.pausedEvent?.eventTurnId,pending.id);
+ assert.equal(h.actions(),0);assert.equal(h.writes(),0);
+ assert.equal(h.answers.length,0);
 });
