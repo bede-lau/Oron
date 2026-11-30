@@ -256,11 +256,11 @@ test('compiled appointment move verifies the same receipt after a lost update an
  assert.deepEqual(f.unexpected,[]);
 });
 
-test('compiled direct voice transport requires consent and typed approval after redirect recovery',{timeout:35_000},async t=>{
+test('compiled voice transport separates one-use reminder consent from private commitment review',{timeout:35_000},async t=>{
  const files={ogg:await readFile(new URL('./fixtures/student-capture/reminder.ogg',import.meta.url)),
   m4a:await readFile(new URL('./fixtures/student-capture/reminder.m4a',import.meta.url))};
  const messages=[],calls=[];
- let rejected=true;
+ let rejected=true,transcript='Remind me to pack the index card';
  const f=await openWorker(t,async(req,url)=>{
   if(url.origin==='https://api.telegram.org'){
    const method=url.pathname.split('/').at(-1);
@@ -284,12 +284,11 @@ test('compiled direct voice transport requires consent and typed approval after 
    assert.equal(req.headers.get('authorization'),'Bearer '+voiceCredential);
    const form=await req.formData(),file=form.get('file'),ext=file.name.split('.').at(-1);
    assert.deepEqual(Buffer.from(await file.arrayBuffer()),files[ext]);calls.push(ext);
-   const transcript={text:'Remind me to pack the index card'};
-   return rejected?redirect(transcript):Response.json(transcript);
+   return rejected?redirect({text:transcript}):Response.json({text:transcript});
   }
   return undefined;
  });
- const voice=id=>f.update(101,{voice:{file_id:id,file_unique_id:'unique_'+id,file_size:files[id].length,duration:4,mime_type:id==='ogg'?'audio/ogg':'audio/x-m4a'}});
+ const voice=(id,chat=101)=>f.update(chat,{voice:{file_id:id,file_unique_id:'unique_'+id,file_size:files[id].length,duration:4,mime_type:id==='ogg'?'audio/ogg':'audio/x-m4a'}});
  const say=async(chat,text)=>{await f.hook(f.update(chat,{text}));return messages.at(-1).text;};
  const brief=actor=>f.api(actor,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon');
  await f.link(a,101);await f.link(b,202);
@@ -311,6 +310,24 @@ test('compiled direct voice transport requires consent and typed approval after 
  assert.match(await say(101,'confirm reminder'),/Saved.*index card/);
  assert.equal((await brief(a)).reminders.length,1);
  assert.equal((await brief(b)).reminders.length,0);
- assert.deepEqual(calls,['ogg','m4a']);
+ transcript='I promised Noor I would bring the poster by tomorrow at 4pm.';
+ const readyAt=messages.length;
+ await say(202,'voice commitment');await f.hook(voice('ogg',202));
+ assert.match(messages.at(-1).text,/voice commitment is ready for review in Your day/);
+ const day='/api/student-workspace/day',load={operation:'load-voice-commitment'};
+ await f.api(a,day,load,409);
+ assert.deepEqual(await f.api(b,day,load),{text:transcript});
+ assert.deepEqual((await brief(b)).commitments,[]);
+ const candidate=await f.api(b,day,{text:transcript,timeZone:'Europe/London'});
+ assert.equal(candidate.stage,'pending');assert.equal(candidate.commitmentFields.person,'Noor');assert.equal(candidate.commitmentFields.time,'16:00');
+ const review=await f.api(b,day,{operation:'review-commitment',fields:candidate.commitmentFields,version:candidate.version});
+ assert.equal(review.stage,'review');assert.deepEqual((await brief(b)).commitments,[]);
+ const approve={text:'confirm reminder',version:review.version};
+ await f.api(a,day,approve,409);await f.api(b,day,approve);await f.api(b,day,approve);
+ assert.deepEqual((await brief(a)).commitments,[]);
+ assert.deepEqual((await brief(b)).commitments.map(c=>[c.fields.person,c.fields.time,c.status]),[['Noor','16:00','Unfinished']]);
+ assert.deepEqual((await brief(b)).reminders,[]);
+ assert.doesNotMatch(JSON.stringify(messages.slice(readyAt)),/Noor|poster|tomorrow|4pm/);
+ assert.deepEqual(calls,['ogg','m4a','ogg']);
  assert.deepEqual(f.unexpected,[]);
 });

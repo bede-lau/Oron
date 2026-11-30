@@ -116,6 +116,10 @@ The signed student day API composes the existing workspace brief with a delibera
 
 The Inbox page mounts a private reply editor for one deliberately selected header. A dedicated handler at the existing signed student Gmail endpoint owns draft review and storage. It uses the current Gmail read binding, the purpose-bound header verifier and the student workspace write guard. Draft text is held in the student workspace with the existing encryption. Gmail's existing metadata adapter owns all external requests. This handler adds no Gmail write, send, background job or model call.
 
+## Private voice commitment input
+
+The existing voice permission is purpose-bound to a reminder or a commitment. The Telegram webhook accepts a fresh, linked one-note grant and uses the existing bounded transcription adapter. Recognized commitment text is sealed in the same temporary permission state. The webhook response gives readiness only. The signed Your day endpoint checks the live scope and binding around decrypting that exact candidate. It makes no provider request or change to the typed draft. A deliberate browser action fills an empty composer, while concurrent user edits take precedence. The existing capture, review and private save handle the rest.
+
 ## Student commitment timing
 
 An encrypted private commitment binds the reviewed deadline to the task and person. Its optional follow-up is a separate occurrence, reusing the one-time reminder queue only when the student chose a time. The unchanged record type projects previous combined times for older data. The existing student scope, generation and exact revision guard every save and lifecycle action. Follow-ups stay in the private workspace. The deadline drives the commitment's overdue state.
