@@ -18,6 +18,14 @@ const readCues: Record<string, RegExp> = {
 
 export function readCapabilitiesRequested(message: string) { return Object.entries(readCues).filter(([, cue]) => cue.test(message)).map(([name]) => name); }
 
+/** Keep a plain web summary on search evidence. Fetching linked pages is a distinct step. */
+export function allowLinkedPageStep(message: string): boolean {
+  if (/\b(?:do not|don't|don’t|without|never)\s+(?:open|read|follow|visit|fetch)(?:ing)?\s+(?:(?:any|the|linked|source|public)\s+)*(?:links?|pages?|urls?|sites?)\b/i.test(message)) return false;
+  const reads = readCapabilitiesRequested(message);
+  if (reads.length !== 1 || reads[0] !== 'web' || !/\b(?:summari[sz]e|summary|recap)\b/i.test(message)) return true;
+  return /\b(?:open|follow|read|fetch|visit|inspect|verify|quote|extract)\b.{0,60}\b(?:links?|pages?|urls?|sites?|articles?|quotations?|sources?)\b/i.test(message);
+}
+
 /**
  * Cheap gate: only nontrivial requests that combine reads and supported writes,
  * several reads, several writes, or an explicit multi-step sequence.

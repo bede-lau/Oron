@@ -16,7 +16,14 @@ const {advanceWorkflowRun}=await import('../lib/oron/workflow-chat.ts');
 const {evaluateTemplate}=await import('../lib/oron/workflow-learning.ts');
 const {disableTemplate,listTemplates,getRun}=await import('../lib/oron/workflow-store.ts');
 const {validateWorkflowPlan,parameterizePlan,requestedActionKinds,WORKFLOW_MODULES}=await import('../lib/oron/workflow-contracts.ts');
-const {routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+const {allowLinkedPageStep,routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+
+test('linked-page capability follows the requested research depth',()=>{
+ assert.equal(allowLinkedPageStep('Search the web for what IANA reserves example.org for, and then summarise its purpose in one sentence.'),false);
+ assert.equal(allowLinkedPageStep('Search the web for the Moon landing and then summarise. Do not open linked pages.'),false);
+ assert.equal(allowLinkedPageStep('Search the web for the Apollo landing and read the original page, then summarise the findings.'),true);
+ assert.equal(allowLinkedPageStep('Search Gmail and follow the link in the invitation.'),true);
+});
 
 type Stmt={bind:(...v:SQLInputValue[])=>Stmt;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 function fixture(t:{after:(fn:()=>void)=>void},learning=true,filename=':memory:'){
