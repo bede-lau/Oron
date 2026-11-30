@@ -187,3 +187,7 @@ The first tracked action is a single Gmail invitation → Calendar draft. Use th
 ## 2026-11-30 · Shared model dispatch for Gmail invitation commitments
 
 Offer the tracked invitation command to the shared turn router for owner Telegram text. Remove the Gmail-specific keyword gate and direct provider write from Telegram. The model chooses a typed operation and can use the last valid commitment’s title and status. The commitment handler validates authority and source evidence after selection. The action service still requires an exact approval callback for a Calendar write. This also protects ordinary “add it to my calendar” phrasing without requiring the user to request tracking. Existing records and action receipts need no migration. Other specialized transport routes migrate independently.
+
+## 2026-11-30 · Review WhatsApp-sourced Calendar meetings
+
+Reuse the shared Calendar draft, approval challenge and provider receipt. Treat the model's interpretation as a request to prepare a draft. The final execution claim checks the original evidence and, for a retained WhatsApp message, the connected account generation. Exact owner clarifications can replace the checked interval without changing the linked source. The existing read-only status check handles an unknown result. Previously verified receipts stay readable and require no migration.

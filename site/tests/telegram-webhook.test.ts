@@ -9,6 +9,7 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'cloudflare:workers') return { url: 'data:text/javascript,export const env=globalThis.__oronWebhookTestEnv; export const waitUntil=(promise)=>{ void promise; }', shortCircuit: true };
     if (specifier === './agent' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,export const ask=(...args)=>globalThis.__oronWebhookAsk(...args)', shortCircuit: true };
+    if (specifier === './actions' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,export const ownerActions=()=>globalThis.__oronWebhookActions', shortCircuit: true };
     if (specifier === './inbox-advisory' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const handleWhatsAppAdvisoryTelegramUpdate=(...args)=>globalThis.__oronTelegramAdvisoryUpdate(...args); export const requestWhatsAppAdvisoryLookup=(...args)=>globalThis.__oronTelegramAdvisoryLookup(...args); export const saveOwnerSuppliedWhatsAppMessage=(...args)=>globalThis.__oronTelegramOwnerSourceSaveMessage(...args); export const createOwnerSuppliedHikingAdvisory=(...args)=>globalThis.__oronTelegramOwnerHiking(...args);'), shortCircuit: true };
     if (specifier === './whatsapp-meeting-booking' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const claimWhatsAppMeetingFollowup=(...args)=>globalThis.__oronTelegramMeetingClaim(...args); export const saveWhatsAppMeetingFollowup=(...args)=>globalThis.__oronTelegramMeetingSave(...args); export const completeWhatsAppMeetingFollowup=(...args)=>globalThis.__oronTelegramMeetingComplete(...args); export const claimWhatsAppOwnerSourceFollowup=(...args)=>globalThis.__oronTelegramOwnerSourceClaim(...args); export const saveWhatsAppOwnerSourceFollowup=(...args)=>globalThis.__oronTelegramOwnerSourceSave(...args); export const completeWhatsAppOwnerSourceFollowup=(...args)=>globalThis.__oronTelegramOwnerSourceComplete(...args);'), shortCircuit: true };
     if (specifier === './whatsapp-meeting-booking-provider' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const runWhatsAppMeetingBookingForOwner=(...args)=>globalThis.__oronTelegramMeetingRun(...args);'), shortCircuit: true };
@@ -55,6 +56,8 @@ let lastAskArguments: unknown[] = [];
 let sentTokens: string[] = [];
 let sentChats: unknown[] = [];
 let sentPayloads: Array<Record<string, unknown>> = [];
+let reviewMarkups: Array<Record<string, unknown>> = [];
+let calendarWrites = 0;
 let telegramPerformanceLogs: string[] = [];
 let advisoryUpdateCalls: unknown[][] = [];
 let advisoryLookupCalls: unknown[][] = [];
@@ -117,6 +120,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (method === 'deleteWebhook') { webhookDeletes++; webhookUrl = ''; return Response.json({ ok: true, result: true }); }
   if (method === 'sendMessage') { sends++; sentTokens.push(url.pathname.split('/')[1].replace(/^bot/, '')); sentChats.push(body.chat_id); sentPayloads.push(body); if(sendMode==='network')throw new Error('fixture network reset'); return Response.json({ ok: true, result: { message_id: sends } }); }
   if (method === 'getMe') return Response.json({ ok: true, result: { username: 'oron_test_bot' } });
+  if (method === 'editMessageReplyMarkup') { reviewMarkups.push(body); return Response.json({ ok: true, result: true }); }
+  if (method === 'answerCallbackQuery') return Response.json({ ok: true, result: true });
   throw new Error(`Unexpected Telegram method ${method}`);
 }) as typeof fetch;
 
@@ -157,6 +162,8 @@ async function fixture() {
   sentTokens = [];
   sentChats = [];
   sentPayloads = [];
+  reviewMarkups = [];
+  calendarWrites = 0;
   telegramPerformanceLogs = [];
   advisoryUpdateCalls = [];
   advisoryLookupCalls = [];
@@ -173,7 +180,23 @@ async function fixture() {
   askImpl = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
   await keySet('owner', owner);
   await saveSettings(owner, { telegramChatId: 'chat-1', telegramUserId: 'user-1' });
+  const { actionsStore } = await import('../lib/oron/actions-store.ts');
+  const target = { id:'owner@example.test', title:'owner@example.test', url:'https://calendar.google.com/', type:'account' as const };
+  (globalThis as Record<string,unknown>).__oronWebhookActions=actionsStore(database as unknown as D1Database,{
+    connection:async()=>({fingerprint:'fixture-google',target,guards:[]}),
+    execute:async(_owner,_payload,externalId)=>{calendarWrites++;return {provider:'calendar',externalId,url:'https://calendar.google.com/',verified:true,detail:'Booked'};},
+    reconcile:async()=>null,
+  });
   return database;
+}
+
+async function meetingReview(database:FixtureDb,title:string,ownerSupplied=false){
+ const { actionHash, normalizeAction } = await import('../lib/oron/actions-store.ts');
+ const id='fixture-wa-action-'+title;
+ const payload=normalizeAction({kind:'calendar',calendarId:'primary',title,start:'2026-11-18T14:00:00Z',end:'2026-11-18T15:00:00Z',timeZone:'Europe/London',location:'https://zoom.us/j/123456789',description:''});
+ const context=ownerSupplied?{whatsAppMeeting:{sourceId:'supplied-source',kind:'owner_supplied',revision:1,eventHash:'fixture-hash',payloadHash:await actionHash(payload)}}:{};
+ database.sqlite.prepare("INSERT INTO records VALUES (?,?,'action',?,?,?)").run(id,owner,JSON.stringify({status:'draft',revision:1,payload,...context}),Date.now(),Date.now());
+ return {status:'draft_ready',actionId:id};
 }
 
 function request(update: unknown, suppliedSecret = secret) {
@@ -442,21 +465,22 @@ test('routine Telegram chat stays on the general path and a non-owner cannot tri
 
 test('WhatsApp meeting missing-time prompt is bound to its exact Telegram reply and resumed idempotently', async () => {
   const database = await fixture();
+  await saveSettings(owner,{...await settings(owner),telegramChatId:'123',telegramUserId:'456'});
   const context = { waitUntil() {} };
   const source = { id:'retained-1',eventHash:'hash-1',accountGeneration:'generation-1' };
   const original = 'Find the meeting link Matt sent on WhatsApp and schedule the meeting';
   meetingBookingResults = [
     { status:'needs_clarification',followUp:'event_details',source,message:'The message is missing an exact time. Reply to this message with the date and time range.' },
-    { status:'created_verified',title:'Matt planning call',start:'2026-11-18T14:00:00Z',end:'2026-11-18T15:00:00Z',timeZone:'Europe/London' },
+    await meetingReview(database,'Matt planning call'),
   ];
-  const first = { update_id:68,message:{text:original,chat:{id:'chat-1',type:'private'},from:{id:'user-1',is_bot:false} } };
+  const first = { update_id:68,message:{text:original,chat:{id:123,type:'private'},from:{id:456,is_bot:false} } };
   try {
     assert.equal((await webhookRequest(request(first),context)).status,200);
     assert.equal(meetingBookingCalls.length,1);
     const saved = [...meetingFollowups.values()][0];
     assert.equal(saved.ownerRequest,original);
     assert.equal(saved.source && (saved.source as Record<string,unknown>).eventHash,'hash-1');
-    const reply = { update_id:69,message:{text:'18 November 2026, 2pm to 3pm',chat:{id:'chat-1',type:'private'},from:{id:'user-1',is_bot:false},reply_to_message:{message_id:Number(saved.promptMessageId)} } };
+    const reply = { update_id:69,message:{text:'18 November 2026, 2pm to 3pm',chat:{id:123,type:'private'},from:{id:456,is_bot:false},reply_to_message:{message_id:Number(saved.promptMessageId)} } };
     assert.equal((await webhookRequest(request(reply),context)).status,200);
     assert.equal(meetingBookingCalls.length,2);
     const [followupRequest] = meetingBookingCalls[1] as [Record<string,unknown>];
@@ -467,6 +491,17 @@ test('WhatsApp meeting missing-time prompt is bound to its exact Telegram reply 
     assert.equal(askCalls,0);
     assert.equal(sends,2);
     assert.equal(completedMeetingFollowups.length,1);
+    assert.equal(calendarWrites,0,'the exact reply prepares the draft and never books');
+    const card=reviewMarkups.at(-1)!;
+    const button=(card.reply_markup as {inline_keyboard:{text:string;callback_data:string}[][]}).inline_keyboard[0][0];
+    assert.equal(button.text,'Approve & run');
+    const callback=(id:number,user:number)=>({update_id:id,callback_query:{id:String(id),from:{id:user},message:{message_id:card.message_id,chat:{id:123,type:'private'}},data:button.callback_data}});
+    await webhookRequest(request(callback(6901,789)),context);
+    assert.equal(calendarWrites,0);
+    await webhookRequest(request(callback(6902,456)),context);
+    await webhookRequest(request(callback(6903,456)),context);
+    assert.equal(calendarWrites,1);
+    assert.equal(String(sentPayloads.at(-1)?.text),'Booked');
   } finally { database.close(); }
 });
 
@@ -476,7 +511,7 @@ test('missing WhatsApp source accepts only the owner’s direct reply as explici
   const original = 'Find Matt’s meeting link from WhatsApp and schedule the meeting';
   meetingBookingResults = [
     { status:'needs_clarification',followUp:'owner_message',message:'I could not verify a matching WhatsApp message. Reply directly here with the exact message text; I will label it as owner-supplied and unverified.' },
-    { status:'created_verified',title:'Oron TEST Matt meeting',start:'2026-11-09T12:30:00Z',end:'2026-11-09T12:45:00Z',timeZone:'Europe/London' },
+    await meetingReview(database,'Oron TEST Matt meeting',true),
   ];
   const first = { update_id:70,message:{text:original,chat:{id:'chat-1',type:'private'},from:{id:'user-1',is_bot:false} } };
   try {
@@ -498,7 +533,9 @@ test('missing WhatsApp source accepts only the owner’s direct reply as explici
     assert.equal(bookingRequest.sourceQuery,reply.message.text);
     assert.deepEqual(bookingRequest.expectedSource,{id:'owner-supplied-1',eventHash:'owner-hash-1',kind:'owner_supplied'});
     assert.equal(bookingRequest.executionId,`telegram:${token.split(':')[0]}:${first.update_id}:whatsapp-meeting`);
-    assert.match(String(sentPayloads.at(-1)?.text),/owner-supplied text that was not verified against WhatsApp/i);
+    assert.match(String(sentPayloads.at(-1)?.text),/text you provided, unverified against WhatsApp/i);
+    assert.equal(reviewMarkups.length,1);
+    assert.equal(calendarWrites,0);
     assert.equal(completedOwnerSourceFollowups.length,1);
   } finally { database.close(); }
 });
