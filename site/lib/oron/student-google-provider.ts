@@ -1,4 +1,4 @@
-import {base64url,createRemoteJWKSet,jwtVerify} from 'jose';
+import {base64url,createRemoteJWKSet,customFetch,jwtVerify} from 'jose';
 import {HttpError} from './auth';
 import {runtime} from './store';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
@@ -7,7 +7,8 @@ const calendarScope='https://www.googleapis.com/auth/calendar.events.owned.reado
 const createScope='https://www.googleapis.com/auth/calendar.events.owned';
 const gmailMetadataScope='https://www.googleapis.com/auth/gmail.metadata';
 export const callbackPath='/api/student-workspace/google-calendar/callback';
-const googleKeys=createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
+const googleJwksUrl=new URL('https://www.googleapis.com/oauth2/v3/certs');
+const googleKeys=createRemoteJWKSet(googleJwksUrl);
 const providerFailure=()=>new HttpError(502,'Google is temporarily unavailable. Try again.');
 const rejected=()=>new HttpError(409,'Google could not verify this connection. Connect again.');
 export const clientProject=(id:string)=>/^(\d+)(?:-|\.apps\.googleusercontent\.com$)/.exec(id)?.[1];
@@ -52,9 +53,16 @@ export async function authorizeUrl(c:Configuration,state:string,nonce:string,ver
   include_granted_scopes:'false',scope:['openid',c.scope].join(' '),state,nonce,code_challenge:await hash(verifier),code_challenge_method:'S256'}).toString();
  return url.href;
 }
-async function providerJson(url:string|URL,init:RequestInit){
+function boundedSignal(signal?:AbortSignal){
+ return signal?AbortSignal.any([signal,AbortSignal.timeout(10000)]):AbortSignal.timeout(10000);
+}
+function googleKeysFor(signal?:AbortSignal){
+ if(!signal)return googleKeys;
+ return createRemoteJWKSet(googleJwksUrl,{[customFetch]:(url,init)=>fetch(url,{...init,signal:boundedSignal(signal)})});
+}
+async function providerJson(url:string|URL,init:RequestInit,signal?:AbortSignal){
  let response:Response;
- try{response=await fetch(url,{...init,cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});}catch{throw providerFailure();}
+ try{response=await fetch(url,{...init,cache:'no-store',redirect:'manual',signal:boundedSignal(signal)});}catch{throw providerFailure();}
  if(response.status>=300&&response.status<400){await response.body?.cancel();throw providerFailure();}
  if(!response.ok){
   if(response.status===401||response.status===403)throw rejected();
@@ -64,9 +72,9 @@ async function providerJson(url:string|URL,init:RequestInit){
  try{return await response.json() as Record<string,unknown>;}catch{throw providerFailure();}
 }
 export type Credentials={sub:string;access:string;refresh:string;expires:number};
-async function exchange(c:Configuration,params:Record<string,string>,previous?:Credentials,nonce?:string):Promise<Credentials>{
+async function exchange(c:Configuration,params:Record<string,string>,previous?:Credentials,nonce?:string,signal?:AbortSignal):Promise<Credentials>{
  const body=new URLSearchParams({client_id:c.client,client_secret:c.secret,...params});
- const response=await providerJson('https://oauth2.googleapis.com/token',{method:'POST',body});
+ const response=await providerJson('https://oauth2.googleapis.com/token',{method:'POST',body},signal);
  if(!previous||response.scope!==undefined){
   const scopes=['openid',c.scope];
   const grants=new Set(typeof response.scope==='string'?response.scope.trim().split(/\s+/):[]);
@@ -78,38 +86,64 @@ async function exchange(c:Configuration,params:Record<string,string>,previous?:C
  if(!previous||response.id_token!==undefined){
   try{
    if(typeof response.id_token!=='string')throw rejected();
-   const {payload}=await jwtVerify(response.id_token,googleKeys,{algorithms:['RS256'],issuer:['https://accounts.google.com','accounts.google.com'],audience:c.client,requiredClaims:['exp','iat','sub'],maxTokenAge:'10m'});
+   const {payload}=await jwtVerify(response.id_token,googleKeysFor(signal),{algorithms:['RS256'],issuer:['https://accounts.google.com','accounts.google.com'],audience:c.client,requiredClaims:['exp','iat','sub'],maxTokenAge:'10m'});
    if(payload.aud!==c.client||payload.azp!==undefined&&payload.azp!==c.client||nonce!==undefined&&payload.nonce!==nonce||typeof payload.sub!=='string'||!/^[-A-Za-z0-9._]{1,255}$/.test(payload.sub)||sub&&sub!==payload.sub)throw rejected();
    sub=payload.sub;
   }catch{throw rejected();}
  }
- const identity=await providerJson('https://openidconnect.googleapis.com/v1/userinfo',{headers:{Authorization:'Bearer '+access}});
+ const identity=await providerJson('https://openidconnect.googleapis.com/v1/userinfo',{headers:{Authorization:'Bearer '+access}},signal);
  if(!sub||identity.sub!==sub)throw rejected();
  return {sub,access,refresh,expires:Date.now()+Math.min(lifetime,3600)*1000};
 }
 export const authorizeCode=(c:Configuration,code:string,verifier:string,nonce:string)=>exchange(c,{code,code_verifier:verifier,redirect_uri:c.redirect,grant_type:'authorization_code'},undefined,nonce);
-export const renewTokens=(c:Configuration,tokens:Credentials)=>exchange(c,{refresh_token:tokens.refresh,grant_type:'refresh_token'},tokens);
+export const renewTokens=(c:Configuration,tokens:Credentials,signal?:AbortSignal)=>exchange(c,{refresh_token:tokens.refresh,grant_type:'refresh_token'},tokens,undefined,signal);
 
-export async function readPrimaryCalendar(access:string,day:unknown,zone:unknown,expectedDate?:unknown){
+function primaryCalendarWindow(day:unknown,zone:unknown,expectedDate?:unknown){
  if((day!=='today'&&day!=='tomorrow')||typeof zone!=='string'||!validTimeZone(zone))throw new HttpError(400,'Choose today or tomorrow and a valid time zone.');
  const selectedDate=(now:number)=>{const today=localDateTime(now,zone).date;return day==='today'?today:addLocalDays(today,1);};
  const date=selectedDate(Date.now());
  const staleDate=()=>new HttpError(409,'The selected day changed. Refresh your day brief and try again.');
  if(expectedDate!==undefined&&date!==expectedDate)throw staleDate();
  const start=zonedTimeToUtc(date,'00:00',zone),end=zonedTimeToUtc(addLocalDays(date,1),'00:00',zone);
+ return {date,start,end,zone,selectedDate,staleDate};
+}
+function primaryCalendarUrl(window:ReturnType<typeof primaryCalendarWindow>,fields:string){
  const url=new URL('https://www.googleapis.com/calendar/v3/calendars/primary/events');
- url.search=new URLSearchParams({timeMin:new Date(start).toISOString(),timeMax:new Date(end).toISOString(),timeZone:zone,singleEvents:'true',orderBy:'startTime',showDeleted:'false',maxResults:'50',fields:'nextPageToken,items(summary,status,start(date,dateTime),end(date,dateTime))'}).toString();
- const result=await providerJson(url,{headers:{Authorization:'Bearer '+access}});
+ url.search=new URLSearchParams({timeMin:new Date(window.start).toISOString(),timeMax:new Date(window.end).toISOString(),timeZone:window.zone,singleEvents:'true',orderBy:'startTime',showDeleted:'false',maxResults:'50',fields}).toString();
+ return url;
+}
+function calendarItems(result:Record<string,unknown>,window:ReturnType<typeof primaryCalendarWindow>){
  if(!Array.isArray(result.items))throw providerFailure();
+ const items=result.items.slice(0,50).flatMap(item=>{
+  if(!item||typeof item!=='object'||(item as {status?:unknown}).status==='cancelled')return [];
+  const event=item as {start?:{date?:unknown;dateTime?:unknown};end?:{date?:unknown;dateTime?:unknown}};
+  const starts=Date.parse(event.start?.dateTime as string),ends=Date.parse(event.end?.dateTime as string);
+  const allDay=typeof event.start?.date==='string'&&event.start.date<=window.date&&typeof event.end?.date==='string'&&event.end.date>window.date;
+  if(allDay)return [{item,allDay:true}];
+  return Number.isFinite(starts)&&Number.isFinite(ends)&&starts<window.end&&ends>window.start?[{item,allDay:false}]:[];
+ });
+ return {items,partial:!!result.nextPageToken||result.items.length>50};
+}
+export async function readPrimaryCalendar(access:string,day:unknown,zone:unknown,expectedDate?:unknown,signal?:AbortSignal){
+ const window=primaryCalendarWindow(day,zone,expectedDate);
+ const result=await providerJson(primaryCalendarUrl(window,'nextPageToken,items(summary,status,start(date,dateTime),end(date,dateTime))'),{headers:{Authorization:'Bearer '+access}},signal);
+ const parsed=calendarItems(result,window);
  const events:{title:string;time:string}[]=[];
- for(const item of result.items.slice(0,50)){
-  if(!item||item.status==='cancelled')continue;
-  const title=typeof item.summary==='string'&&item.summary.trim()?item.summary.trim().slice(0,200):'Busy';
-  const starts=Date.parse(item.start?.dateTime),ends=Date.parse(item.end?.dateTime);
-  if(typeof item.start?.date==='string'&&item.start.date<=date&&typeof item.end?.date==='string'&&item.end.date>date)events.push({title,time:'All day'});
-  else if(Number.isFinite(starts)&&Number.isFinite(ends)&&starts<end&&ends>start)events.push({title,time:starts<start?'Ongoing':localDateTime(starts,zone).time});
+ for(const {item,allDay} of parsed.items){
+  const event=item as {summary?:unknown;start?:{dateTime?:unknown}};
+  const title=typeof event.summary==='string'&&event.summary.trim()?event.summary.trim().slice(0,200):'Busy';
+  const starts=Date.parse(event.start?.dateTime as string);
+  if(allDay)events.push({title,time:'All day'});
+  else if(Number.isFinite(starts))events.push({title,time:starts<window.start?'Ongoing':localDateTime(starts,window.zone).time});
  }
  const checkedAt=Date.now();
- if(expectedDate!==undefined&&selectedDate(checkedAt)!==date)throw staleDate();
- return {date,zone,checkedAt,events,partial:!!result.nextPageToken||result.items.length>50};
+ if(expectedDate!==undefined&&window.selectedDate(checkedAt)!==window.date)throw window.staleDate();
+ return {date:window.date,zone:window.zone,checkedAt,events,partial:parsed.partial};
+}
+export async function countPrimaryCalendar(access:string,day:unknown,zone:unknown,expectedDate:unknown,signal:AbortSignal){
+ const window=primaryCalendarWindow(day,zone,expectedDate);
+ const result=await providerJson(primaryCalendarUrl(window,'nextPageToken,items(status,start(date,dateTime),end(date,dateTime))'),{headers:{Authorization:'Bearer '+access}},signal);
+ const parsed=calendarItems(result,window),count=parsed.items.length,checkedAt=Date.now();
+ if(window.selectedDate(checkedAt)!==window.date)throw window.staleDate();
+ return {date:window.date,checkedAt,count,partial:parsed.partial};
 }

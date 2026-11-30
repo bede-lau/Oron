@@ -1,7 +1,7 @@
 import {HttpError} from './auth';
 import {db,keyGet,seal,unseal} from './store';
 import {studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
-import {authorizeCode,authorizeUrl,clientProject,hash,randomSecret,readPrimaryCalendar,renewTokens,studentGoogleConfiguration,type Credentials,type ReadService} from './student-google-provider';
+import {authorizeCode,authorizeUrl,clientProject,countPrimaryCalendar,hash,randomSecret,readPrimaryCalendar,renewTokens,studentGoogleConfiguration,type Credentials,type ReadService} from './student-google-provider';
 
 type Pending={state:string;nonce:string;verifier:string};
 type Phase='oauth'|'exchange'|'review'|'connected';
@@ -124,7 +124,7 @@ export async function studentReadBinding(g:ReadGrant,version:unknown){
  const {sub}=await contents<Credentials>(g,entry);await exact(g,s,witness);
  return {sub,sql:" AND EXISTS(SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.phase')='connected' AND json_extract(value,'$.version')=? AND json_extract(value,'$.generation') IS ? AND json_extract(value,'$.config')=?)",bindings:[prefix(g)+g.scope,entry.version,g.generation,witness]};
 }
-export async function withStudentReadToken<T>(g:ReadGrant,version:unknown,read:(access:string,stillConnected:()=>Promise<void>)=>Promise<T>){
+export async function withStudentReadToken<T>(g:ReadGrant,version:unknown,read:(access:string,stillConnected:()=>Promise<void>)=>Promise<T>,signal?:AbortSignal){
  const {config,witness}=await configured(g);let s=await snapshot(g);
  if(!s.entry||s.entry.phase!=='connected'||s.entry.version!==version||!matches(s.entry,g,witness))throw changed();
  let tokens=await contents<Credentials>(g,s.entry);await exact(g,s,witness);
@@ -134,7 +134,7 @@ export async function withStudentReadToken<T>(g:ReadGrant,version:unknown,read:(
   await replace(g,s,claim);
   const claimed={entry:claim,raw:JSON.stringify(claim)};
   try{
-   await exact(g,claimed,witness);tokens=await renewTokens(config,tokens);await exact(g,claimed,witness);
+   await exact(g,claimed,witness);tokens=await renewTokens(config,tokens,signal);await exact(g,claimed,witness);
    const next={...s.entry,sealed:await encrypted(g,tokens)};delete next.refreshUntil;
    await replace(g,claimed,next);s={raw:JSON.stringify(next),entry:next};
   }catch(error){
@@ -147,4 +147,5 @@ export async function withStudentReadToken<T>(g:ReadGrant,version:unknown,read:(
  return result;
 }
 export const studentGoogleDay=(g:ReadGrant,version:unknown,day:unknown,zone:unknown,expectedDate?:unknown)=>withStudentReadToken(g,version,access=>readPrimaryCalendar(access,day,zone,expectedDate));
+export const studentGoogleDayCount=(g:StudentGrant,version:unknown,day:unknown,zone:unknown,expectedDate:unknown,signal:AbortSignal)=>withStudentReadToken(g,version,access=>countPrimaryCalendar(access,day,zone,expectedDate,signal),signal);
 export const purgeStudentGoogleReviews=(now:number)=>db().prepare("DELETE FROM keys WHERE (key GLOB 'student-google-calendar:*' OR key GLOB 'student-gmail:*' OR key GLOB 'student-gmail-content:*' OR key GLOB 'student-contacts:*') AND json_extract(value,'$.until')<=?").bind(now).run();

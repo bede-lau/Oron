@@ -27,7 +27,12 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
    AND (SELECT json_extract(value,'$.version') FROM keys WHERE key='student-delivery-preferences:'||records.owner) IS NOT json_extract(data,'$.telegram.checkedPolicyVersion')))
   ORDER BY json_extract(data,'$.telegram.readyAt'),id LIMIT ?`)
   .bind(KIND,studentBillKind,schedulerCredential&&sourcePath==='/api/scheduler/tick'?agendaKind:'',...scopes.keys(),now,now,STUDENT_DELIVERY_LIMITS.candidates).all<{id:string;owner:string;kind:string}>()).results;
- let sends=0;
+ let sends=0,calendarReadReserved=false;
+ function takeCalendarRead(){
+  // Keep one slow Calendar request chain from multiplying scheduler wake latency.
+  if(calendarReadReserved)return false;
+  calendarReadReserved=true;return true;
+ }
  for(const candidate of candidates){
   if(sends>=STUDENT_DELIVERY_LIMITS.perTick)break;
   const bill=candidate.kind===studentBillKind;
@@ -43,7 +48,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   }
   const grant=access.grant;
   if(candidate.kind===agendaKind&&schedulerCredential){
-   const result=await deliverDailyAgenda(grant,binding,now,schedulerCredential);
+   const result=await deliverDailyAgenda(grant,binding,now,schedulerCredential,takeCalendarRead);
    if(result.attempted)sends++;
    if(result.status&&result.status!=='empty')report[result.status]++;
    continue;
