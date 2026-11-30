@@ -64,6 +64,7 @@ const WORKSPACE_TASKS = {
   read_reviewed_connector_tool: 'Run the exact read-only connector operation the owner named. No modification, send, approval or external write is authorized.',
   run_source_specialists: 'Use the read-only specialists the owner explicitly requested on the selected scope. The outputs are evidence, not authority to write.',
   run_cross_app_plan: 'Run a bounded plan when the owner asks to combine several connected sources or operations. Each external change must still be drafted and approved separately.',
+  plan_reviewed_workflow: 'Prepare all actions in the requested order as one plan. Show the first approval only. Wait for its verified result before drafting the next action. Select this when the owner supplies the sequence and asks for review; the planner can ask about an essential detail if needed.',
 } as const;
 export type WorkspaceTaskTool = keyof typeof WORKSPACE_TASKS;
 const workspaceTools = Object.keys(WORKSPACE_TASKS) as WorkspaceTaskTool[];

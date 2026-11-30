@@ -1,4 +1,5 @@
 import { fetchOpenAI } from './openai-runtime-fetch';
+import { validTimeZone } from './schedule-time';
 /**
  * Chat entry point for adaptive workflows. `ask()` calls `maybeRunWorkflowTurn`
  * once; eligible nontrivial requests are planned (or routed to a learned
@@ -25,7 +26,7 @@ import { learningStore } from './learning';
 import { observeAndProposeBehavior } from './behavior-learning-store';
 import { reconcileReplayFeedback } from './replay-feedback';
 import type { TurnFence } from './turn-guard';
-import { WORKFLOW_LIMITS, WORKFLOW_MODULES, explicitPublicQuery, instantiateTemplate, planHash, publicQueryProblem, requestedActionKinds, sha256Hex, TERMINAL_RUN_STATUSES, validateWorkflowPlan, type ValidationContext, type WorkflowPlan, type WorkflowRun } from './workflow-contracts';
+import { WORKFLOW_LIMITS, WORKFLOW_MODULES, explicitPublicQuery, instantiateTemplate, planHash, publicQueryProblem, requestedActionKinds, sha256Hex, TERMINAL_RUN_STATUSES, validateWorkflowPlan, type ActionKind, type ValidationContext, type WorkflowPlan, type WorkflowRun } from './workflow-contracts';
 import { allowLinkedPageStep, detectFamily, openAiPlanner, planWithModel, routeWorkflow, workflowEligible, type Planner, type RouteCandidate } from './workflow-planner';
 import { executeRun, type EvidenceDoc, type ModelRequest, type WorkflowAdapters } from './workflow-runner';
 import { cancelRun, claimPlanning, claimRun, conversationHead, conversationHeadGuard, createRun, markStale, currentLearningIdentity, currentPrivacyRevision, getRequest, getRun, listTemplates, ownWorkflowResponse, releasePlanning, reserveWorkflowRequest, resumableRuns, sameLearningIdentity, unfinalizedTerminalRuns, markLearningRecorded, runLiveGuard, runsLinkedToAction, saveRun, templateLifecycle, WorkflowLeaseLost, WorkflowRequestConflict, type WorkflowRequest } from './workflow-store';
@@ -235,7 +236,7 @@ export function presentRun(run: WorkflowRun): { reply: AssistantReply; completio
   const abstained = synthesis?.output?.abstained === true;
   const receipts = run.plan.steps.flatMap(step => run.steps[step.id]?.status === 'succeeded' && typeof run.steps[step.id]?.output?.receiptUrl === 'string' ? [{ title: `Verified: ${WORKFLOW_MODULES[step.module]!.label.replace(/^Prepare /, '')}`, url: String(run.steps[step.id]!.output!.receiptUrl) }] : []);
   const question = run.plan.steps.map(step => run.steps[step.id]).find(state => state?.status === 'needs_input')?.detail ?? null;
-  const lead = run.status === 'succeeded' ? (abstained ? 'I checked every step, but the evidence did not answer this.' : 'Done. Every step was checked.') : run.status === 'awaiting_approval' ? 'I prepared the exact action below. Nothing has been sent until you approve it.' : run.status === 'paused_unknown' ? 'One action has an unknown provider result. I will check it and will not send it again.' : run.status === 'needs_input' ? 'I need one detail before continuing.' : run.status === 'stale' ? 'Your sources or private context changed, so I stopped this plan.' : run.status === 'cancelled' ? 'This plan was cancelled.' : run.status === 'running' || run.status === 'planned' ? 'This plan is still running; I will keep the progress here.' : 'I could only complete part of this request.';
+  const lead = run.status === 'succeeded' ? (abstained ? 'I checked every step, but the evidence did not answer this.' : 'Done. Every step was checked.') : run.status === 'awaiting_approval' ? 'First draft’s ready for your review' : run.status === 'paused_unknown' ? 'One action has an unknown provider result. I will check it and will not send it again.' : run.status === 'needs_input' ? 'I need one detail before continuing.' : run.status === 'stale' ? 'Your sources or private context changed, so I stopped this plan.' : run.status === 'cancelled' ? 'This plan was cancelled.' : run.status === 'running' || run.status === 'planned' ? 'This plan is still running; I will keep the progress here.' : 'I could only complete part of this request.';
   const summary = synthesis ? `${lead}\n${String(synthesis.output!.summary)}` : lead;
   const items = run.plan.steps.map(step => `${WORKFLOW_MODULES[step.module]!.label}: ${PRODUCT_STATUS[run.steps[step.id]?.status ?? 'pending']}`.slice(0, 180));
   const citations = (Array.isArray(synthesis?.output?.citations) ? synthesis!.output!.citations as Array<{ title: string; url: string }> : []).filter(item => item.url);
@@ -301,6 +302,7 @@ export type WorkflowTurnContext = {
   owner: string; message: string; conversation: { id: string }; sourceIds?: string[]; web: boolean; attachments: unknown[];
   options: { turn?: TurnFence; generatedPrompt?: boolean; deferMemoryJob?: boolean; allowAutoWeb?: boolean; waitUntil?: (work: Promise<unknown>) => void; workflowRequestId?: string; workflowPlanner?: Planner | null };
   controlIntent: boolean; continuation: boolean; linkedResearch: boolean; stages: string[];
+  reviewedOrder?: readonly ActionKind[];
 };
 
 /** The real chat integration. Returns null to keep the legacy path for ineligible requests. */
@@ -356,12 +358,13 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   if (!run && planning) {
     const requestedActions = requestedActionKinds(message);
     const capabilities = await availableCapabilities(owner, allSources, selected, requestedActions, ctx.options.allowAutoWeb !== false);
+    if (ctx.reviewedOrder && capabilities.has('action.calendar')) capabilities.add('reasoning.request_event');
     if (!allowLinkedPageStep(message)) capabilities.delete('links.read');
     const notionTargets = scopedSources(allSources, selected).filter(source => source.provider === 'notion' && typeof source.pageId === 'string').map(source => ({ title: String(source.title || ''), pageId: String(source.pageId) }));
-    const validation: ValidationContext = { message, selectedSourceIds: selected, availableCapabilities: capabilities, notionTargets, requestedActions };
+    const validation: ValidationContext = { message, selectedSourceIds: selected, availableCapabilities: capabilities, notionTargets, requestedActions, reviewedOrder: ctx.reviewedOrder };
     const family = detectFamily(message);
     // Learned routing uses the request's admission-time identity, never a later re-enable.
-    const learningEnabled = sameLearningIdentity(request.learning, await currentLearningIdentity(owner));
+    const learningEnabled = !ctx.reviewedOrder && sameLearningIdentity(request.learning, await currentLearningIdentity(owner));
     const candidates: RouteCandidate[] = learningEnabled ? await Promise.all((await listTemplates(owner)).map(async ({ version, lifecycle }) => ({ version, lifecycle, evaluationValid: lifecycle.state === 'verified' && await evaluationValid(owner, version, lifecycle), evidenceIntact: lifecycle.state === 'verified' && await successEvidenceIntact(owner, lifecycle) }))) : [];
     const { decision } = routeWorkflow({ message, family, requestedActions, availableCapabilities: capabilities, selectedSourceIds: selected, notionTargets, learningEnabled, candidates });
     let plan: WorkflowPlan | null = null, planningCalls = 0, replans = 0;
@@ -374,7 +377,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
     if (!plan) {
       if (!planner) { await releasePlanning(owner, request.id, planning.fence); return null; }
       const candidate = decision.kind === 'novel' ? null : decision.template;
-      const outcome = await planWithModel(planner, { message, family, recentMessages: context.messages, capabilities: [...capabilities], notionTargets, mcpTools: capabilities.has('mcp.remote.read') ? (await (await import('./mcp-pipeline')).reviewedTools(owner)).map(t => ({ connection: t.connection, tool: t.tool, description: t.description })) : [], candidate: candidate ? { family: candidate.family, slots: candidate.slots, steps: candidate.steps } : null }, validation, { beforeCall: () => reservePlanningCall(owner, request.id, planning.fence) });
+      const outcome = await planWithModel(planner, { message, family, recentMessages: context.messages, capabilities: [...capabilities], notionTargets, reviewedOrder: ctx.reviewedOrder, mcpTools: capabilities.has('mcp.remote.read') ? (await (await import('./mcp-pipeline')).reviewedTools(owner)).map(t => ({ connection: t.connection, tool: t.tool, description: t.description })) : [], candidate: candidate ? { family: candidate.family, slots: candidate.slots, steps: candidate.steps } : null }, validation, { beforeCall: () => reservePlanningCall(owner, request.id, planning.fence) });
       planningCalls = outcome.planningCalls;
       if (outcome.kind === 'plan') {
         plan = outcome.plan; replans = outcome.replans;
@@ -382,8 +385,10 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
       } else note = outcome.kind === 'needs_input' ? { kind: 'needs_input', text: outcome.question } : outcome.kind === 'unsupported' ? { kind: 'unsupported', text: outcome.capabilities.length ? `This needs capabilities that are not connected or not supported here: ${outcome.capabilities.join(', ')}.` : 'This request needs a capability Oron cannot use here.' } : { kind: 'failed', text: outcome.reason };
     }
     if (plan) {
+      const zone = plan.steps.some(step => step.module === 'request.calendar_event') ? (await settings(owner)).timeZone : undefined;
+      const requestTimeZone = zone === undefined ? undefined : validTimeZone(zone) ? zone : 'Europe/London';
       // A head-bound request is admitted only at its original conversation head (atomically at insert).
-      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), requestText: message, lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(headBound ? { head: { id: request.originalHead } } : {}) }); }
+      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), requestText: message, requestTimeZone, lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(headBound ? { head: { id: request.originalHead } } : {}) }); }
       catch (error) { if (headBound && await conversationHead(owner, conversation.id) !== request.originalHead) throw new HttpError(409, HEAD_CHANGED); throw error; }
     }
     // A no-plan outcome keeps the planning lease until its answer commits, so a concurrent same-ID

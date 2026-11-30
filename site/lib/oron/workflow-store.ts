@@ -119,7 +119,7 @@ export async function getRun(owner: string, id: string): Promise<WorkflowRun | n
 /** Create the single run for a reservation (idempotent); binds the reservation to it. */
 export async function createRun(owner: string, input: { requestId: string; conversationId: string; plan: WorkflowPlan; planHash: string; lineage: WorkflowRun['lineage']; privacyRevision: number; planningCalls: number; replans: number; realWorld: boolean; planningFence: number | null;
   /** The request's admission-time learning identity (copied, never refreshed); absent => learning-ineligible. */
-  learning?: WorkflowLearningIdentity; /** When set, the conversation head must still be exactly this message. */ head?: { id: string | null }; requestText?: string }): Promise<WorkflowRun> {
+  learning?: WorkflowLearningIdentity; /** When set, the conversation head must still be exactly this message. */ head?: { id: string | null }; requestText?: string; requestTimeZone?: string }): Promise<WorkflowRun> {
   const id = `wfrun-${await sha256Hex(`${owner}\u0000${input.requestId}`)}`;
   const now = Date.now(), learning = { enabled: input.learning?.enabled === true, generation: Number(input.learning?.generation) || 0 };
   const run: Omit<WorkflowRun, 'createdAt' | 'updatedAt'> = {
@@ -127,6 +127,7 @@ export async function createRun(owner: string, input: { requestId: string; conve
     privacyRevision: input.privacyRevision, status: 'planned', steps: Object.fromEntries(input.plan.steps.map(step => [step.id, { status: 'pending', attempts: 0 }])),
     actionIds: [], lineage: input.lineage, budget: { invocations: 0, planningCalls: input.planningCalls, replans: input.replans }, lease: { fence: 0, until: 0 },
     realWorld: input.realWorld, limitations: [], learning, ...(input.head ? { headBinding: { id: input.head.id } } : {}), ...(typeof input.requestText === 'string' ? { requestText: input.requestText.slice(0, 4_000) } : {}),
+    ...(input.requestTimeZone ? { requestTimeZone: input.requestTimeZone } : {}),
   };
   // Atomic template admission: the exact immutable artifact and the routed lifecycle revision/state
   // must still hold at insert, so a concurrent disable/promotion/downgrade refuses a stale route.
