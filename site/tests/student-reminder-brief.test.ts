@@ -42,6 +42,67 @@ test('independent sessions review, correct, confirm and dismiss an encrypted one
  assert.equal(f.sends.length,0);
 });
 
+test('an exact person-bearing web reminder can be deliberately converted into a reviewed private commitment',async t=>{
+ const f=await setup(t);
+ const phrase='Remind me to ask Maya about the group project tomorrow';
+ const start=await f.call(one,{text:phrase,timeZone:'Europe/London'});
+ assert.equal(start.status,200);assert.equal(start.data.stage,'pending');assert.deepEqual(start.data.reminderCommitment,{person:'Maya',date:'2026-11-26',time:'',timeZone:'Europe/London'});
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n,0,'capture is not a saved reminder or commitment');
+
+ const peer=await f.call(two,{operation:'review-reminder-as-commitment',version:start.data.version});assert.equal(peer.status,409);
+ const converted=await f.call(one,{operation:'review-reminder-as-commitment',version:start.data.version});
+ assert.equal(converted.status,200);assert.equal(converted.data.stage,'pending');assert.equal(converted.data.captureText,phrase);
+ assert.equal(converted.data.commitmentFields?.task,'ask Maya about the group project');assert.equal(converted.data.commitmentFields?.person,'Maya');assert.equal(converted.data.commitmentFields?.personState,'named');
+ assert.equal(converted.data.commitmentFields?.date,'2026-11-26');assert.equal(converted.data.commitmentFields?.time,'');assert.equal(converted.data.commitmentFields?.timeZone,'Europe/London');
+ assert.equal((await f.call(one,{text:'confirm reminder',version:converted.data.version})).data.stage,'pending','an unfilled time remains a review, never a write');
+ const reviewed=await f.call(one,{operation:'review-commitment',version:converted.data.version,fields:{...converted.data.commitmentFields,time:'16:00',followUp:null}});
+ assert.equal(reviewed.data.stage,'review');assert.equal((await f.call(one,{text:'confirm reminder',version:reviewed.data.version})).data.stage,'saved');
+ const saved=(await f.brief(one,'tomorrow','Europe/London')).data;
+ assert.deepEqual(saved.commitments?.map(item=>[item.fields.task,item.fields.person,item.status]),[['ask Maya about the group project','Maya','Unfinished']]);
+ assert.equal(saved.reminders?.length,0,'the commitment has no unapproved or duplicate reminder');
+
+ const ordinary=await f.call(one,{text:'Remind me to pack my notes tomorrow',timeZone:'Europe/London'});
+ assert.equal(ordinary.data.reminderCommitment,undefined);
+ assert.equal((await f.call(one,{operation:'review-reminder-as-commitment',version:ordinary.data.version})).status,409,'ordinary reminders cannot be silently retyped as commitments');
+ const ordinaryReview=await f.call(one,{text:'Remind me to pack my notes tomorrow at 16:00',timeZone:'Europe/London'});
+ assert.equal(ordinaryReview.data.stage,'review');assert.equal((await f.call(one,{text:'confirm reminder',version:ordinaryReview.data.version})).data.stage,'saved');
+ const reschedule=await f.call(one,{text:'Move reminder “pack my notes” to 17:00',timeZone:'Europe/London'});
+ assert.equal(reschedule.data.stage,'review');assert.equal((await f.call(one,{operation:'review-reminder-as-commitment',version:reschedule.data.version})).status,409,'a current ordinary reschedule cannot change record kind');
+ const expired=await f.call(one,{text:phrase,timeZone:'Europe/London'});
+ f.set('2026-11-25T12:11:00Z');
+ assert.equal((await f.call(one,{operation:'review-reminder-as-commitment',version:start.data.version})).status,409,'old conversion receipts cannot be replayed after the reviewed commitment advanced');
+ f.set('2026-11-25T12:22:00Z');
+ assert.equal((await f.call(one,{operation:'review-reminder-as-commitment',version:expired.data.version})).status,409,'expired candidate cannot become a commitment');
+
+ const racing=await f.call(one,{text:'Remind me to ask Maya about the lab report tomorrow at 18:00',timeZone:'Europe/London'});
+ assert.equal(racing.data.stage,'review');assert.deepEqual(racing.data.reminderCommitment,{person:'Maya',date:'2026-11-26',time:'18:00',timeZone:'Europe/London'});
+ const beforeRace=f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n as number;
+ const [ordinaryConfirm,convertRace]=await Promise.all([
+  f.call(one,{text:'confirm reminder',version:racing.data.version}),
+  f.call(one,{operation:'review-reminder-as-commitment',version:racing.data.version}),
+ ]);
+ assert.ok(ordinaryConfirm.status===409||convertRace.status===409,'exactly one competing intent may claim the current ordinary review');
+ const afterRace=f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n as number;
+ assert.ok(afterRace-beforeRace<=1,'a racing conversion and ordinary confirmation cannot create two records');
+
+ const convertWins=await f.call(one,{text:'Remind me to ask Maya about the green notebook tomorrow at 18:30',timeZone:'Europe/London'});
+ assert.equal(convertWins.data.stage,'review');const beforeConvertWins=f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n as number;
+ assert.equal((await f.call(one,{operation:'review-reminder-as-commitment',version:convertWins.data.version})).data.stage,'pending');
+ assert.equal((await f.call(one,{text:'confirm reminder',version:convertWins.data.version})).status,409,'conversion claims the named ordinary review before its old confirmation can write');
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n,beforeConvertWins,'conversion itself creates no durable reminder');
+
+ const stranded=await f.call(one,{text:'Remind me to ask Maya about the blue notebook tomorrow at 19:00',timeZone:'Europe/London'});
+ assert.equal(stranded.data.stage,'review');const beforeStranded=f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n as number;
+ f.onNext('INSERT INTO keys(key,value,updated_at) SELECT',()=>{throw new Error('synthetic cursor-clear outage');});
+ assert.equal((await f.call(one,{text:'confirm reminder',version:stranded.data.version})).status,500);
+ assert.equal((await f.call(one,{operation:'review-reminder-as-commitment',version:stranded.data.version})).status,409,'a committed ordinary reminder fences the old un-cleared cursor');
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n,beforeStranded+1,'the failed cursor clear cannot create a second durable row');
+
+ await f.link(one,101);
+ assert.match(await f.say(101,phrase),/What time.*ask Maya about the group project/i,'the existing Telegram reminder channel stays a normal one-off reminder');
+ assert.ok(!f.sends.some(item=>item.chatId==='202'));
+});
+
 test('verified Telegram reminder asks for a time, corrects, sends once, supports exact dismissal and gives private help',async t=>{
  const f=await setup(t);await f.link(one,101);await f.link(two,202);
  assert.match(await f.say(101,'Remind me to return my teal workbook today'),/What time.*return my teal workbook/);

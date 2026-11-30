@@ -31,16 +31,16 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
  const brief=loadedBrief?.selection===day+'|'+zone&&loadedBrief.timeZone===zone?loadedBrief:null;
  const [version,setVersion]=useState<string>(),[stage,setStage]=useState<StudentDayResult['stage']>();
  const [fields,setFields]=useState<CommitmentFields>(),[captureText,setCaptureText]=useState('');
+ const [reminderCandidate,setReminderCandidate]=useState<NonNullable<StudentDayResult['reminderCommitment']>&{version:string;captureText:string}>();
  const [target,setTarget]=useState<{id:string;version:string;workspaceOnly?:true}>();
  const [notify,setNotify]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [voiceLoading,setVoiceLoading]=useState(false),[voiceError,setVoiceError]=useState(''),[voiceSource,setVoiceSource]=useState(false);
  const readVersion=useRef(0),briefGeneration=useRef(0);
- const composerRevision=useRef(0),voiceFocus=useRef(false),composerInput=useRef<HTMLInputElement>(null);
+ const composerRevision=useRef(0),voiceFocus=useRef(false),commitmentFocus=useRef(false),composerInput=useRef<HTMLInputElement>(null),commitmentFieldsRoot=useRef<HTMLDivElement>(null);
  useLayoutEffect(()=>{
-  if(!voiceFocus.current)return;
-  voiceFocus.current=false;composerInput.current?.focus();
-  const end=composerInput.current?.value.length??0;composerInput.current?.setSelectionRange(end,end);
- },[text]);
+  if(voiceFocus.current){voiceFocus.current=false;composerInput.current?.focus();const end=composerInput.current?.value.length??0;composerInput.current?.setSelectionRange(end,end);}
+  if(commitmentFocus.current){commitmentFocus.current=false;commitmentFieldsRoot.current?.querySelector('input')?.focus();}
+ },[text,fields]);
  const read=useCallback((signal?:AbortSignal)=>{
   briefGeneration.current++;
   const selected=++readVersion.current;
@@ -89,11 +89,27 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
   try{
    const result=await post(corrected?{operation:'review-commitment',version,fields:corrected}:{text:message,version,timeZone:zone,notifyTelegram:notify&&!target?.workspaceOnly,target:target?{id:target.id,version:target.version}:undefined});
    setFields(result.commitmentFields);setCaptureText(result.captureText??'');
+   const originalRequest=/^(?:please\s+)?remind me to\b/i.test(message.trim())?message:'';
+   setReminderCandidate(result.reminderCommitment&&result.version?{...result.reminderCommitment,version:result.version,captureText:originalRequest}:undefined);
    setFeedback(result.message);setText('');
    if(result.stage){setVersion(result.version);setStage(result.stage);}
    if(result.stage==='saved'||result.stage==='cancelled'){setVersion(undefined);setTarget(undefined);setVoiceSource(false);await read();}
   }catch(e){setError(e instanceof Error?e.message:'Could not update your reminder.');}
   finally{setBusy(false);}
+ }
+ async function reviewReminderAsCommitment(){
+  const candidate=reminderCandidate;if(!candidate||busy)return;
+  setBusy(true);setError('');
+  try{
+   const result=await post({operation:'review-reminder-as-commitment',version:candidate.version});
+   if(!result.version||!result.commitmentFields)throw new Error('The commitment review was incomplete. Start the reminder review again.');
+   setVersion(result.version);setStage(result.stage);setFields(result.commitmentFields);setCaptureText(result.captureText??candidate.captureText);
+   setReminderCandidate(undefined);setText('');setNotify(false);setFeedback(result.message);commitmentFocus.current=true;
+  }catch(reason){
+   setReminderCandidate(undefined);setVersion(undefined);setStage(undefined);setFields(undefined);setCaptureText('');setNotify(false);
+   setText(candidate.captureText);setFeedback(candidate.captureText?'':'Enter the full reminder again to retry the commitment review.');
+   setError(reason instanceof Error?reason.message:'Could not open the commitment review.');
+  }finally{setBusy(false);}
  }
  async function dismiss(id:string,v:string){
   setBusy(true);setError('');
@@ -141,12 +157,18 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
    {voiceError&&<p role="alert">{voiceError}</p>}
   </section>}
   <form className="grid gap-2" onSubmit={e=>{e.preventDefault();if(fields)void send('review commitment',fields);else void send(text);}}>
-   {fields?<StudentCommitmentFields fields={fields} source={captureText} disabled={busy} change={next=>{setFields(next);setStage('pending');setFeedback('Review your changes before saving.');}}/>:<>
-    <label>One-time reminder or commitment<input ref={composerInput} required maxLength={600} value={text} onChange={e=>{composerRevision.current++;setText(e.target.value);if(!e.target.value.trim())setVoiceSource(false);}} placeholder="I promised Maya I’d send the slides by tomorrow at 4pm"/></label>
+   {fields?<div ref={commitmentFieldsRoot}><StudentCommitmentFields fields={fields} source={captureText} disabled={busy} change={next=>{setFields(next);setStage('pending');setFeedback('Review your changes before saving.');}}/></div>:<>
+    <label>One-time reminder or commitment<input ref={composerInput} required maxLength={600} value={text} onChange={e=>{composerRevision.current++;setText(e.target.value);setReminderCandidate(undefined);if(!e.target.value.trim())setVoiceSource(false);}} placeholder="I promised Maya I’d send the slides by tomorrow at 4pm"/></label>
     <p>Start with “Remind me to”, “I promised”, or “Capture a commitment:”.</p></>}
    {target?.workspaceOnly?<p>This reminder stays in your workspace.</p>:telegram&&!fields&&!startsStudentCommitment(text)&&<label><input type="checkbox" checked={notify} disabled={stage==='review'||stage==='pending'} onChange={e=>setNotify(e.target.checked)}/> Send this reminder to my linked Telegram chat</label>}
    {(!fields||stage!=='review')&&<Button type="submit" disabled={busy||(fields?fields.personState==='unresolved':!text.trim())}>{fields?'Review commitment':stage==='pending'||stage==='review'?'Update reminder review':startsStudentCommitment(text)?'Review commitment':'Review reminder'}</Button>}
   </form>
+  {reminderCandidate&&<section aria-label="Private commitment option" className="space-y-2">
+   <h3>Possible private commitment</h3>
+   <dl><div><dt>Person mentioned</dt><dd>{reminderCandidate.person}</dd></div><div><dt>Proposed date</dt><dd>{reminderCandidate.date}</dd></div>
+    <div><dt>Proposed time</dt><dd>{reminderCandidate.time||'Choose a time before saving'}</dd></div><div><dt>Time zone</dt><dd>{reminderCandidate.timeZone}</dd></div></dl>
+   <Button type="button" variant="outline" disabled={busy} onClick={()=>void reviewReminderAsCommitment()}>Review as a private commitment</Button>
+  </section>}
   {feedback&&<p className="whitespace-pre-line" role="status">{feedback}</p>}
   {(stage==='review'||stage==='pending')&&<div className="flex gap-2">
    {stage==='review'&&<Button type="button" disabled={busy} onClick={()=>void send('confirm reminder')}>{fields?'Save private commitment':'Confirm reminder'}</Button>}

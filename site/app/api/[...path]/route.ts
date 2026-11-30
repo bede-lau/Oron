@@ -622,6 +622,9 @@ async function handle(request:Request){
     }else if(input?.operation==='review-commitment'){
      if(!input.fields || typeof input.fields!=='object'||Array.isArray(input.fields))throw new HttpError(400,'Review the current commitment fields.');
      data=await studentDayTurn(access.grant,'review commitment',{version:typeof input.version==='string'?input.version:undefined,commitmentFields:input.fields});
+    }else if(input?.operation==='review-reminder-as-commitment'){
+     if(Object.keys(input).length!==2||typeof input.version!=='string'||!input.version||input.version.length>100)throw new HttpError(400,'Choose the current reminder review.');
+     data=await studentDayTurn(access.grant,'review reminder as commitment',{version:input.version,reviewReminderAsCommitment:true});
     }else if(input?.operation==='dismiss'){
      const {changeStudyGoal}=await import('@/lib/oron/student-study-goals');
      data=await changeStudyGoal(access.grant,{operation:'dismiss',id:input.id,version:input.version});
