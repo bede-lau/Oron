@@ -5,6 +5,7 @@ import StudentSecFilings from './student-sec-filings';
 import StudentTubeTimetable from './student-tube-timetable';
 import StudentTubeLineStatus from './student-tube-line-status';
 import StudentBusArrivals from './student-bus-arrivals';
+import StudentCycleHire from './student-cycle-hire';
 import StudentGroceries from './student-groceries';
 import StudentShoeComparison from './student-shoe-comparison';
 import SpendingLedgerPanel from './oron-spending-ledger';
@@ -36,6 +37,7 @@ export default function StudentJournal({scope,socialRead=false,appointments=fals
    {tubeStatus&&<StudentTubeLineStatus/>}
    {tube&&<StudentTubeTimetable/>}
    {busArrivals&&<StudentBusArrivals/>}
+   {busArrivals&&<StudentCycleHire/>}
    {appointments&&<StudentAppointments/>}
    {grocery&&<StudentGroceries/>}
    {shoeComparison&&<StudentShoeComparison/>}

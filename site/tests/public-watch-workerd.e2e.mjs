@@ -49,7 +49,7 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
   modules,modulesRoot:compiled,compatibilityFlags:config.compatibility_flags,compatibilityDate:config.compatibility_date,
   d1Databases:['DB'],log:new Log(LogLevel.WARN),
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,41).toString('base64'),
-   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_PUBLIC_WATCH_PARTICIPANTS:roster,
+   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_PUBLIC_WATCH_PARTICIPANTS:roster,STUDENT_BUS_ARRIVALS_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',...(openAI?{OPENAI_API_KEY:'synthetic-search-provider-key'}:{}),
    ...(topicWatches?{STUDENT_TOPIC_WATCHES_ENABLED:'true'}:{})},
@@ -122,6 +122,35 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
  async function result(actor){return (await api(actor,watchPath)).watches[0];}
  return {worker,db,sends,unexpected,api,link,save,result};
 }
+
+test('compiled cycle hire makes one scoped exact read and keeps the reported and checked times distinct',{timeout:45_000},async t=>{
+ const path='/api/student-workspace/cycle-hire',root='https://api.tfl.gov.uk';
+ const dock={id:'BikePoints_154',commonName:'Waterloo Station 3, Waterloo'},search=root+'/BikePoint/Search?query=Waterloo',detail=root+'/BikePoint/'+dock.id;
+ const reads=[],reported=Date.now()-54*60_000,modified=new Date(reported).toISOString();
+ let locked=false,redirect=false;
+ const f=await openWorker(t,async address=>{
+  reads.push(address);
+  if(address===search)return Response.json([dock,{id:'BikePoints_113',commonName:'A separate dock'}]);
+  if(redirect)return new Response(null,{status:302,headers:{location:'https://redirect.invalid/dock'}});
+  const properties={Installed:'true',Locked:String(locked),NbBikes:'0',NbEmptyDocks:'31',NbDocks:'35'};
+  return Response.json({...dock,additionalProperties:Object.entries(properties).map(([key,value])=>({key,value,modified}))});
+ },[search,detail]);
+ await f.api('outside-roster',path,{operation:'search',query:'Waterloo'},404);
+ assert.deepEqual(reads,[]);
+ const found=await f.api(a,path,{operation:'search',query:'Waterloo'});
+ assert.deepEqual(found.docks.map(item=>item.name),[dock.commonName,'A separate dock']);
+ const input={operation:'availability',token:found.docks[0].token};
+ await f.api(b,path,input,409);
+ const result=await f.api(a,path,input);
+ assert.equal(result.state,'reported');assert.equal(result.name,dock.commonName);assert.equal(result.source,detail);
+ assert.equal(result.reportedAt,reported);assert.ok(result.checkedAt>reported);
+ assert.deepEqual([result.bikes,result.freeDocks],[0,31]);
+ locked=true;const closed=await f.api(a,path,input);
+ assert.equal(closed.state,'closed');assert.equal(closed.bikes,undefined);assert.equal(closed.freeDocks,undefined);
+ redirect=true;await f.api(a,path,input,503);
+ assert.deepEqual(reads,[search,detail,detail,detail]);
+ assert.deepEqual(f.unexpected,[]);assert.deepEqual(f.sends,[]);
+});
 
 test('compiled official concert selection saves one exact private reminder and refuses a changed listing',{timeout:45_000},async t=>{
  const path='/api/student-workspace/vortex-reminders';

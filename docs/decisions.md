@@ -200,6 +200,12 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 
 - Use a pinned Playwright E2B template in the signed executor to give each job a new VM without introducing a separate public browser gateway. Explicit owner requests can read one approved HTTPS origin. Model observations on shopping jobs still require the independent product reader.
 
+## 30 November · Read availability at an exact London Cycle Hire dock
+
+Use the direct TfL BikePoint reader and its exact dock identifiers and timestamped operating state. PyBikes and CityBikes offer a common model across systems. TfL’s exact detail provides both the official identity and the property update time. Its parallel occupancy endpoint confirmed the same counts without the property update timestamp. [TfL Unified API](https://api.tfl.gov.uk/swagger/docs/v1) · [CityBikes and PyBikes](https://github.com/citybikes/pybikes)
+
+Reuse the existing student TfL enrollment and shared bus read budget. Bind a selected dock to the current student and expiry. Show provider update time separately from check time. If the total exceeds bikes plus free spaces, use the provider’s reported counts. TfL documents this discrepancy for broken docks. A closed dock has a separate state. Save no place, dock or inventory data.
+
 ## 30 November · Include a bounded Gmail Inbox read in Your day
 
 The brief displays up to three recent Inbox senders, subjects and received times after an explicit click. Reuse the existing metadata grant with an exact connection check before and after retrieval. Roundcube uses a distinct header-listing action and Nextcloud Mail offers a concise dashboard overview. Gmail’s Inbox listing supplies the latest IDs. The brief projects metadata through the existing verifier and keeps no saved copy. [Roundcube message listing](https://github.com/roundcube/roundcubemail/blob/master/program/actions/mail/list.php) · [Nextcloud Mail](https://github.com/nextcloud/mail/blob/main/CHANGELOG.md) · [Gmail message list](https://developers.google.com/workspace/gmail/api/guides/list-messages)
