@@ -29,7 +29,7 @@ export default function StudentJournal({socialRead=false,appointments=false,cont
   {googleCalendar&&<StudentGoogleCalendar canCreate={googleEvent}/>}
   {studyGoals&&<StudentStudyGoals telegram={telegram}/>}
   {healthImport&&<HealthKitReview endpoint="/api/student-workspace/healthkit"/>}
-  {calendarCapture&&<StudentCalendarCapture/>}
+  {calendarCapture&&<StudentCalendarCapture googleEvent={googleCalendar&&googleEvent}/>}
   {tubeStatus&&<StudentTubeLineStatus/>}
   {tube&&<StudentTubeTimetable/>}
   {appointments&&<StudentAppointments/>}
