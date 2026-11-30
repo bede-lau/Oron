@@ -1243,7 +1243,7 @@ test('v294 public-only scope: "use only the public web" answers from the current
  const ASK=`New topic. Use only the public web for this question. Read NASA JPL’s ${JPL} and compare the mean radii of Jupiter and Saturn. Use a section titled Mean radius with exactly two rows. Include the exact NASA source link`;
  const answer={summary:'Jupiter is about a fifth wider than Saturn',sections:[{title:'Mean radius',items:['Jupiter: 69,911 km','Saturn: 58,232 km']}],sources:[{title:'Planetary Physical Parameters',url:JPL}],followUp:null};
  let personal=true;
- const f=fixture(t,{synthesis:answer,sources:[JPL],pages:{[JPL]:'<html><head><title>Planetary Physical Parameters</title></head><body><p>Jupiter mean radius 69911 km. Saturn mean radius 58232 km.</p></body></html>'},router:input=>personal?{name:'search_personal_sources',arguments:{query:input.slice(0,200)}}:null});
+ const f=fixture(t,{synthesis:answer,sources:[JPL],pages:{[JPL]:'<html><head><title>Planetary Physical Parameters</title></head><body><p>Jupiter mean radius 69911 km. Saturn mean radius 58232 km.</p></body></html>'},router:input=>personal?{name:'search_personal_sources',arguments:{query:input.slice(0,200)}}:{name:'search_public_web',arguments:{query:'SECRET-REWRITE Jupiter and Saturn mean radii for the telescope budget'}}});
  await environment.DB.prepare('INSERT INTO records VALUES (?,?,?,?,1,1)').bind('note','owner','source',JSON.stringify({provider:'notion',title:'Jupiter and Saturn telescope budget',content:'SECRET-NOTE my telescope budget for Jupiter and Saturn is £700',status:'ready',revision:1})).run();
  await environment.DB.prepare('INSERT INTO records VALUES (?,?,?,?,1,1)').bind('memory-1','owner','memory',JSON.stringify({title:'Jupiter and Saturn mean radii preference',content:'SECRET-MEMORY prefers Jupiter and Saturn mean radii in miles',origin:'manual',reviewed:true,status:'active'})).run();
  // Two earlier turns that used the private note, so the thread carries private provenance.
@@ -1262,7 +1262,8 @@ test('v294 public-only scope: "use only the public web" answers from the current
  assert.equal(f.research.at(-1),'{"reason":"marked"}');
  // The existing turn router still sees recent turns to tell a read from an action; search and synthesis do not.
  const work=bodies.filter(text=>!((JSON.parse(text) as Data).tools as Data[]|undefined)?.some(tool=>tool.name==='search_public_web'));
- assert.ok(work.length>=2&&work.some(text=>text.includes('web_search'))&&work.every(text=>!/SECRET-|telescope budget/.test(text)),'neither the public search nor the synthesis carries the note, the memory or the earlier turns');
+ assert.ok(work.length>=2&&work.some(text=>text.includes('web_search'))&&work.every(text=>!/SECRET-|telescope budget/.test(text)),'neither the public search nor the synthesis carries the note, the memory or the earlier turns, nor the router’s rewritten query');
+ assert.ok(work.every(text=>text.includes('Use only the public web for this question')),'each works from the owner’s own request');
  assert.equal(f.other.length,gmail,'no private provider request');
  // A mixed ask keeps its ordinary path: the earlier turns stay in context and the layout is not used.
  await handleUpdate(update(413,`Use the public web and my telescope budget note: compare the mean radii of Jupiter and Saturn from ${JPL}`));

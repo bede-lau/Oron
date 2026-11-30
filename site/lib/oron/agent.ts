@@ -2050,7 +2050,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Every memory this answer may rely on (ranked prompt memories and history references), at its original revision.
  const validatedMemories=[...new Map([...allMemories,...referencedMemories].map(memory=>[memory.id,memory])).values()];
  const eligibleTurnIds=new Set(scoped.history.map(m=>m.id));
- const taskPlan=resolveTaskPlan({latestUserMessage:requestText,recentTurns:(retrieveKnowledge&&sourceIds===undefined?thread?.messages||[]:[]).filter(m=>allowedTurnRole(m.role)&&eligibleTurnIds.has(m.id)).map(m=>({role:m.role as 'user'|'assistant',content:typeof m.content==='string'?m.content:JSON.stringify(m.content),sourceIds:m.sourceIds,gmailMessageIds:m.gmailMessageIds}))});
+ // Under the public-only scope the plan, the search and the synthesis start from the owner's own words: the router's
+ // rewritten query was written with earlier turns in view.
+ const taskPlan=resolveTaskPlan({latestUserMessage:publicOnly?message:requestText,recentTurns:(retrieveKnowledge&&!publicOnly&&sourceIds===undefined?thread?.messages||[]:[]).filter(m=>allowedTurnRole(m.role)&&eligibleTurnIds.has(m.id)).map(m=>({role:m.role as 'user'|'assistant',content:typeof m.content==='string'?m.content:JSON.stringify(m.content),sourceIds:m.sourceIds,gmailMessageIds:m.gmailMessageIds}))});
  const retrievalQuestion=sourceIds===undefined&&taskPlan.sourceStrategy.mode==='requery'&&taskPlan.inheritedContext?'Search my Gmail for this active topic: '+taskPlan.sourceStrategy.queryTerms.join(' ')+'. Current request: '+requestText:requestText;
  const legacyMailboxOnly=(/\b(?:gmail|e-?mails?|inbox|mailbox)\b/i.test(message)||taskPlan.sourceStrategy.providers.includes('gmail'))&&!/\b(?:remember|memories|preferences|my preference|about me)\b/i.test(message)&&!/\b(?:from|using|check|search|and|with|compare)\s+(?:my\s+|the\s+)?(?:notion|(?:google\s+)?drive|obsidian|calendar|github|wiki)\b/i.test(message);
  const mailboxOnly=sourceIds===undefined&&(dispatch||sourceRead?typedProviders?.size===1&&typedProviders.has('gmail'):legacyMailboxOnly);
@@ -2204,7 +2206,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   ?`Find public restaurants whose proper business name matches ${JSON.stringify(pendingCalendarReview.proposedLocation||message)}; treat it as a name, not a cuisine or restaurant type. Do not assume a city. Return only exact-name matches with exact addresses and official source URLs. If one likely match exists, label it as likely and ask whether the user means that one. Do not include restaurants that only serve this cuisine or claim to see the user's screen.`
   :pendingCalendarResearch&&activeContinuation?.kind==='research'
    ?pendingCalendarLookupQuestion
-   :requestText;
+   :publicOnly?message:requestText;
  const broadPublicSearch=route.web&&!pendingCalendarDraft&&!pendingCalendarResearch&&!publicDiscoveryUsed;
  try{if(route.web){reportStage(options.onStage,enteredStages,'public_research');webEvidence=await latency.measure('public_research',()=>researchWeb(publicResearchQuestion,undefined,undefined,{},broadPublicSearch?{goal:'broad_public_search'}:undefined));}}catch(error){await recordFailure('public_research_failed');throw error;}
  if(publicDiscoveryUsed){route.web=true;route.maxToolCalls=3;route.reason+='; public_resource_discovery';}
