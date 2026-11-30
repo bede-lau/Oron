@@ -8,9 +8,15 @@ type Currency=typeof currencies[number];
 type Cadence='monthly'|'yearly';
 type Subscription={id:string;version:string;status:'active'|'stopped';name:string;amountMinor:number;currency:Currency;billingDate:string;cadence:Cadence};
 type Occurrence={id:string;date:string;name:string;currency:Currency;amountMinor:number};
-type View={month:string;asOf:string;items:Subscription[];occurrences:Occurrence[];totals:{currency:Currency;amountMinor:number}[]};
+type View={month:string;asOf:string;items:Subscription[];occurrences:Occurrence[];totals:{currency:Currency;amountMinor:number}[];remindersEnabled?:boolean};
 type Fields={name:string;amount:string;currency:Currency;billingDate:string;cadence:Cadence};
 type Review={action:'add'|'edit'|'stop';item:Subscription;token:string};
+type RenewalSource={name:string;amountMinor:number;currency:Currency;occurrenceDate:string};
+type RenewalSchedule={title:string;date:string;time:string;timeZone:'Europe/London'};
+type SavedRenewal={id:string;title:string;date:string;time:string;timeZone:'Europe/London';status:string};
+type RenewalReview={phase:'review';token:string;source:RenewalSource;reminder:RenewalSchedule};
+type RenewalResponse={phase:'saved';reminder:SavedRenewal};
+type RenewalDraft={occurrence:Occurrence;version:string;date:string;time:string;review?:RenewalReview;uncertain?:boolean};
 class SubscriptionError extends Error{constructor(readonly status:number,message:string){super(message);}}
 async function api<T>(month:string,body?:object,signal?:AbortSignal):Promise<T>{
  const response=await fetch(endpoint+(body?'':'?month='+encodeURIComponent(month)),{method:body?'POST':'GET',cache:'no-store',headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal});
@@ -33,7 +39,11 @@ const monthName=(month:string)=>new Intl.DateTimeFormat(undefined,{month:'long',
 export default function StudentSubscriptions({month}:{month:string}){
  const [view,setView]=useState<View|null>(null),[fields,setFields]=useState<Fields>(blank),[editing,setEditing]=useState<Subscription|null>(null);
  const [review,setReview]=useState<Review|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[uncertain,setUncertain]=useState(false);
+ const [renewal,setRenewal]=useState<RenewalDraft|null>(null),[savedRenewal,setSavedRenewal]=useState<SavedRenewal|null>(null),[renewalBusy,setRenewalBusy]=useState(false),[renewalError,setRenewalError]=useState('');
  const sequence=useRef(0),retryUsed=useRef(false),active=month!=='';
+ const renewalLock=useRef(false);
+ const mounted=useRef(false);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;}},[]);
  const refresh=useCallback(async(signal?:AbortSignal)=>{
   if(!active)return;
   const current=++sequence.current;setBusy(true);setError('');
@@ -92,6 +102,45 @@ export default function StudentSubscriptions({month}:{month:string}){
   }catch(failure){setError(failure instanceof Error?failure.message:'Could not check saved subscriptions.');}
   finally{setBusy(false);}
  }
+ function startRenewal(occurrence:Occurrence){
+  if(busy||renewalBusy||review)return;
+  const item=view?.items.find(candidate=>candidate.id===occurrence.id&&candidate.status==='active');
+  if(!item)return;
+  setSavedRenewal(null);setRenewalError('');setRenewal({occurrence,version:item.version,date:occurrence.date,time:''});
+ }
+ async function prepareRenewal(){
+  if(!renewal||renewalBusy||renewalLock.current)return;
+  const requestedMonth=month,requestSequence=sequence.current;
+  renewalLock.current=true;setRenewalBusy(true);setRenewalError('');setError('');
+  try{
+   const result=await api<RenewalReview>(requestedMonth,{operation:'review-reminder',id:renewal.occurrence.id,version:renewal.version,occurrenceDate:renewal.occurrence.date,date:renewal.date,time:renewal.time});
+   if(!mounted.current||sequence.current!==requestSequence)return;
+   setRenewal({...renewal,review:result,uncertain:false});
+  }catch(failure){
+   if(!mounted.current||sequence.current!==requestSequence)return;
+   if(failure instanceof SubscriptionError&&failure.status===409){setRenewal(null);await refresh();setNotice('That forecast changed. Current details are refreshed, so choose the occurrence again.');}
+   else setRenewalError(failure instanceof Error?failure.message:'Could not prepare this private reminder. Check the date and time, then review it again.');
+  }finally{renewalLock.current=false;if(mounted.current&&sequence.current===requestSequence)setRenewalBusy(false);}
+ }
+ async function confirmRenewal(){
+  if(!renewal?.review||renewalBusy||renewalLock.current)return;
+  const requestedMonth=month,requestSequence=sequence.current;
+  renewalLock.current=true;setRenewalBusy(true);setRenewalError('');
+  try{
+   const result=await api<RenewalResponse>(requestedMonth,{operation:'confirm-reminder',token:renewal.review.token});
+   if(!mounted.current||sequence.current!==requestSequence)return;
+   if(result.phase!=='saved')throw new Error('The saved reminder response was incomplete. Retry the same confirmation to check its schedule.');
+   setSavedRenewal(result.reminder);setRenewal(null);
+  }catch(failure){
+   if(!mounted.current||sequence.current!==requestSequence)return;
+   if(failure instanceof SubscriptionError&&failure.status===409){setRenewal(null);await refresh();setNotice('The forecast changed before this reminder was saved. Current details are refreshed. Review a reminder again.');}
+   else if(failure instanceof SubscriptionError&&failure.status<500)setRenewalError(failure.message);
+   else{
+    setRenewalError('The confirmation response is unclear. Retry the same confirmation to check the saved schedule.');
+    setRenewal(current=>current?{...current,uncertain:true}:current);
+   }
+  }finally{renewalLock.current=false;if(mounted.current&&sequence.current===requestSequence)setRenewalBusy(false);}
+ }
  const startEdit=(item:Subscription)=>{setEditing(item);setFields(fieldsFrom(item));setReview(null);setError('');setNotice('');setUncertain(false);retryUsed.current=false;};
  return <section aria-label="Student subscriptions">
   <h4>Recurring subscriptions</h4>
@@ -100,13 +149,41 @@ export default function StudentSubscriptions({month}:{month:string}){
    <h5>Forecast for {monthName(month)}</h5>
    <p>Monthly charges keep their original billing day, clamped to the last day of shorter months. Yearly charges keep their original month and day, including leap year adjustments. Past due dates are not projected again.</p>
    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-   <div><button type="button" disabled={busy} onClick={()=>void refresh()}>Refresh subscriptions</button></div>
+   <div><button type="button" disabled={busy||renewalBusy} onClick={()=>{setRenewal(null);setRenewalError('');void refresh();}}>Refresh subscriptions</button></div>
    {view&&<>
     <section aria-label="Subscription forecast by currency"><h6>Expected bills by currency</h6>
      {view.totals.length===0?<p>No subscription bills are forecast for this month.</p>:<ul>{view.totals.map(total=><li key={total.currency}><strong>{total.currency}</strong> · {amount(total.amountMinor,total.currency)}</li>)}</ul>}
-     {view.occurrences.length>0&&<ul aria-label="Expected subscription bills">{view.occurrences.map((item,index)=><li key={item.id+'-'+item.date+'-'+index}><time dateTime={item.date}>{item.date}</time> · {item.name} · {amount(item.amountMinor,item.currency)}</li>)}</ul>}
+     {view.occurrences.length>0&&<ul aria-label="Expected subscription bills">{view.occurrences.map((item,index)=>{
+      const subscription=view.items.find(candidate=>candidate.id===item.id&&candidate.status==='active');
+      return <li key={item.id+'-'+item.date+'-'+index}>
+       <time dateTime={item.date}>{item.date}</time> · {item.name} · {amount(item.amountMinor,item.currency)}
+       {view.remindersEnabled===true&&subscription&&<button type="button" disabled={busy||renewalBusy||!!review||!!renewal} onClick={()=>startRenewal(item)}>Set private renewal reminder for {item.name} on {item.date}</button>}
+      </li>;
+     })}</ul>}
     </section>
-    {review?<section aria-label="Review subscription change">
+    {savedRenewal&&<section aria-label="Saved private renewal reminder">
+     <h6>Private renewal reminder saved</h6>
+     <p><strong>{savedRenewal.title}</strong></p>
+     <p><time dateTime={savedRenewal.date}>{savedRenewal.date}</time> at {savedRenewal.time} · {savedRenewal.timeZone} · Status: {savedRenewal.status}</p>
+    </section>}
+    {renewal?.review?<section aria-label="Review private renewal reminder">
+     <h6>Review private renewal reminder</h6>
+     <p>Expected listed bill · {renewal.review.source.name} · {amount(renewal.review.source.amountMinor,renewal.review.source.currency)} · {renewal.review.source.occurrenceDate}</p>
+     <p>Reminder · {renewal.review.reminder.title} · <time dateTime={renewal.review.reminder.date}>{renewal.review.reminder.date}</time> at {renewal.review.reminder.time} · {renewal.review.reminder.timeZone}</p>
+     <p>This saves a private snapshot in your student workspace.</p>
+     {renewalError&&<p role="alert">{renewalError}</p>}
+     <button type="button" disabled={renewalBusy} onClick={()=>void confirmRenewal()}>{renewal.uncertain?'Retry same confirmation':'Save private reminder'}</button>
+     <button type="button" disabled={renewalBusy} onClick={()=>{setRenewal(null);setRenewalError('');}}>Back</button>
+    </section>:renewal?<form aria-label="Private renewal reminder details" onSubmit={event=>{event.preventDefault();void prepareRenewal();}}>
+     <h6>Choose a private renewal reminder</h6>
+     <p>Expected bill · {renewal.occurrence.name} · {amount(renewal.occurrence.amountMinor,renewal.occurrence.currency)} · {renewal.occurrence.date}</p>
+     <label>Reminder date <input required type="date" max={renewal.occurrence.date} value={renewal.date} disabled={renewalBusy} onChange={event=>setRenewal({...renewal,date:event.target.value})}/></label>
+     <label>Reminder time (London) <input required type="time" value={renewal.time} disabled={renewalBusy} onChange={event=>setRenewal({...renewal,time:event.target.value})}/></label>
+     <p>Time zone: Europe/London. This reminder stays in your student workspace.</p>
+     {renewalError&&<p role="alert">{renewalError}</p>}
+     <button type="submit" disabled={renewalBusy||!renewal.time}>Review private reminder</button>
+     <button type="button" disabled={renewalBusy} onClick={()=>{setRenewal(null);setRenewalError('');}}>Cancel</button>
+    </form>:review?<section aria-label="Review subscription change">
      <h6>{review.action==='add'?'Review new subscription':review.action==='edit'?'Review subscription change':'Review stopping subscription'}</h6>
      <p>{review.action==='stop'?review.item.name+' · '+amount(review.item.amountMinor,review.item.currency)+' · '+review.item.cadence+' · first bill '+review.item.billingDate:review.item.name+' · '+amount(review.item.amountMinor,review.item.currency)+' · '+review.item.cadence+' · billing day '+review.item.billingDate}</p>
      {review.action==='stop'&&<p>Stopping this subscription changes only Oron&apos;s future forecasts. It does not cancel the subscription with the merchant, and past ledger entries stay as they are.</p>}
@@ -125,7 +202,7 @@ export default function StudentSubscriptions({month}:{month:string}){
     </form>}
     <section aria-label="Saved subscriptions"><h6>Saved subscriptions</h6>{view.items.length===0?<p>No subscriptions saved yet.</p>:<ul>{view.items.map(item=><li key={item.id}>
      <strong>{item.name}</strong> · {amount(item.amountMinor,item.currency)} · {item.cadence} · first bill {item.billingDate} · {item.status==='active'?'Active':'Stopped'}
-     {item.status==='active'&&<><button type="button" disabled={busy||!!review} onClick={()=>startEdit(item)}>Edit</button><button type="button" disabled={busy||!!review} onClick={()=>void prepare('stop',item)}>Stop</button></>}
+     {item.status==='active'&&<><button type="button" disabled={busy||renewalBusy||!!review||!!renewal} onClick={()=>startEdit(item)}>Edit</button><button type="button" disabled={busy||renewalBusy||!!review||!!renewal} onClick={()=>void prepare('stop',item)}>Stop</button></>}
     </li>)}</ul>}</section>
    </>}
   </>}
