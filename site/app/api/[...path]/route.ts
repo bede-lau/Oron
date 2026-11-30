@@ -225,6 +225,15 @@ async function handle(request:Request){
    if(!studentEventEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar event creation is unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/self-access'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student')throw new HttpError(404,'This student workspace is unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use the student workspace access controls.');
+   const {studentWorkspaceSelfLeave}=await import('@/lib/oron/student-workspace-self-leave');
+   return json(await studentWorkspaceSelfLeave(access.grant,await jsonBody(request)));
+  }
   if(path[0]==='student-workspace'&&path[1]==='gmail-provider-draft'){
    const actor=(await authenticatedRequest(request)).userId;
    const {studentWorkspace,studentGrantCurrent,studentGmailDraftWriteEnabled}=await import('@/lib/oron/student-workspace');

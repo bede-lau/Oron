@@ -713,6 +713,24 @@ test('compiled explicit private brief includes current Calendar evidence and sur
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled signed self-leave disconnects one student and restoration requires a fresh connection',{timeout:45_000},async t=>{
+ const f=await setup(t),self=base+'/self-access',admin='/api/student-workspace-access',owner='fixture-owner';
+ await f.connect(a,lanes.gmail);await f.connect(b,lanes.gmail);
+ const review=await f.request(a,self,{operation:'review'});
+ assert.equal(review.status,'review');
+ assert.equal((await f.request(a,lanes.gmail.path)).phase,'connected');
+ await f.request(b,self,{operation:'leave',token:review.token},409);
+ assert.deepEqual(await f.request(a,self,{operation:'leave',token:review.token}),{status:'left'});
+ await f.request(a,lanes.gmail.path,undefined,404);
+ assert.equal((await f.request(b,lanes.gmail.path)).phase,'connected');
+ const state=(await f.request(owner,admin)).participants.find(item=>item.actor===a);
+ assert.equal(state.active,false);
+ await f.request(owner,admin,{actor:a,active:true,generation:state.generation});
+ assert.equal((await f.request(a,lanes.gmail.path)).phase,'disconnected');
+ await f.request(a,self,{operation:'leave',token:review.token},409);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled student Gmail draft copies require exact approval and survive readback uncertainty without a second create',{timeout:45_000},async t=>{
  const f=await setup(t,{content:true,draftWrite:true}),mail=lanes.gmail.path,draftApi=lanes.gmailDraft.path;
  const versions={};
