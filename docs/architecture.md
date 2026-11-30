@@ -261,3 +261,7 @@ Delivery rule: a rich send is a delivery. Legacy photo or text fallback happens 
 ## Core conversation dispatch
 
 The shared turn router selects one typed operation for social replies, explicit personal-source reads, Calendar agenda and class reads, and exact Calendar drafts. For an explicit scope, the request builder offers the matching operation and a clarification. The selected source, exact date window, exact booking fields and approval authority are checked independently in code. Compound requests keep their normal workflow and tool options. Specialized chat paths that have yet to migrate retain their existing entry points.
+
+## Telegram task dispatch
+
+The private owner bot offers scoped tools for form reviews, dining checks, WhatsApp lookup and meeting evidence, and goal check-in replies. The router sees the owner’s current text and the names of eligible tools. Prompt admission reads only metadata for the same paired chat and user. It never claims a prompt or requests a provider. The selected handler receives the original message, including its authenticated reply identity, and owns the exact validation and review rules. A relink during inference prevents dispatch and delivery.
