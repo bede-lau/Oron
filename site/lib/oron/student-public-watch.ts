@@ -1,6 +1,6 @@
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
-import {observeStudentFeed,studentChannelId,studentFeedCoverage,studentFeedLabel,studentFeedNames,studentFeedUrl,type StudentFeedChange,type StudentFeedSource} from './student-watch-feeds';
+import {observeStudentFeed,studentBlogHome,studentChannelId,studentFeedCoverage,studentFeedLabel,studentFeedNames,studentFeedUrl,verifyStudentWordPress,type StudentFeedChange,type StudentFeedSource,type StudentWordPressBinding} from './student-watch-feeds';
 import {concertFilterHash,concertPhrase,concertStillUpcoming,pendingConcerts,type ConcertListing} from './student-vortex-watch';
 import {priceTarget,ukShoeSize,verifiedTerms,type PriceTerms} from './retail-variants';
 import {gbp,priceDescription,studentVariant} from './student-price-watch';
@@ -24,7 +24,7 @@ function receiptText(receipt:Transport){
  return receipt.status==='sent'?'Sent · Telegram message '+receipt.messageId:receipt.status==='not-sent'?'Not sent':'Uncertain';
 }
 export const studentWatchCoverage='Visible text at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com. Public HTTPS links without query parameters only.';
-type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string;priceFailures?:number;concertFailures?:number};
+type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string;priceFailures?:number;concertFailures?:number;blogFailures?:number};
 type WatchEnd={date:string;zone:string;at:number};
 type ReceiptView={at:number;zone:string;outcome:string};
 const beforeEndSql="(json_extract(data,'$.endAt') IS NULL OR json_extract(data,'$.endAt')>?)";
@@ -40,7 +40,7 @@ function watchEnd(input:Data,now:number):WatchEnd|undefined{
  return {date,zone,at};
 }
 const hasEnded=(row:RecordItem,at:number)=>row.endAt!=null&&row.endAt<=at;
-type Settings={query?:string;phrase?:string;end?:WatchEnd;url:string;hours:number;channel:string|null;source?:StudentFeedSource;terms?:PriceTerms};
+type Settings={query?:string;phrase?:string;end?:WatchEnd;url:string;hours:number;channel:string|null;source?:StudentFeedSource;terms?:PriceTerms;blog?:StudentWordPressBinding};
 type SavedSettings=Settings&{secBinding?:string};
 type Proposal=SavedSettings&{id:string;generation:string|null;expires:number;via:string|null};
 type Gate={sql:string;bindings:(string|number|null)[]};
@@ -54,7 +54,17 @@ function readFailureReason(error:unknown){
  if(message==='This site does not allow this page to be monitored.')return 'The publisher disallows monitoring this page.';
  if(message==='The site’s monitoring rules could not be checked.')return 'The publisher’s monitoring rules were unavailable.';
  if(message==='The public page is blocked by a verification challenge.')return 'The publisher requires browser verification.';
+ if(blogIdentityChanged(error))return 'WordPress.com no longer matches the reviewed publisher.';
  return 'The reader could not verify this source.';
+}
+function blogIdentityChanged(error:unknown){
+ return error instanceof Error&&['The WordPress.com blog identity changed. Confirm a new watch.','The WordPress.com publisher address changed.'].includes(error.message);
+}
+function verifiedBlog(settings:Settings){
+ const blog=settings.blog;
+ if(settings.source!=='wordpress-posts')return blog===undefined;
+ return blog===undefined?settings.url===studentBlogHome:!!blog&&Number.isSafeInteger(blog.siteId)&&blog.siteId>0&&
+  typeof blog.title==='string'&&blog.title.trim().length>0&&blog.title.length<=140&&!/[\u0000-\u001f\u007f]/u.test(blog.title);
 }
 type ManualReceipt={requestId:string;requestedAt:number;completedAt:number|null;state:'checking'|'checked'|'unavailable'|'interrupted';outcome:string};
 type ManualClaim=ManualReceipt&{baseVersion:string};
@@ -73,7 +83,7 @@ function manualEligibleAt(row:RecordItem,hours:number){
  return Math.max(cooldown,retry??0);
 }
 type ReadHistory={failureReason:string|null;verifiedAt:number|null;failureAt:number|null;consecutiveFailures:number;checkingSince:number|null};
-export type StudentWatchView=ReadHistory&{query?:string;manualCheck?:ManualReceipt;manualEligibleAt?:number;phrase?:string;deliveryReceipt?:ReceiptView;previousReceipts?:ReceiptView[];end?:WatchEnd;terms?:PriceTerms;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
+export type StudentWatchView=ReadHistory&{query?:string;manualCheck?:ManualReceipt;manualEligibleAt?:number;phrase?:string;deliveryReceipt?:ReceiptView;previousReceipts?:ReceiptView[];end?:WatchEnd;terms?:PriceTerms;blog?:StudentWordPressBinding;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
 const aad=(g:StudentGrant)=>g.scope+':public-watch';
 const newsContext=(g:StudentGrant,id:string)=>aad(g)+id+':articles';
 async function newsOf(g:StudentGrant,id:string,sealed?:string):Promise<StudentFeedChange[]>{
@@ -97,6 +107,7 @@ async function configOf(g:StudentGrant,row:RecordItem):Promise<SavedSettings>{
  if((cfg.end?.at??null)!==(row.endAt??null))throw changed();
  if(cfg.source==='vortex-concerts'&&concertPhrase(cfg.phrase)!==cfg.phrase)throw changed();
  if(cfg.source==='retail-price'&&!verifiedTerms(cfg.terms))throw changed();
+ if(!verifiedBlog(cfg))throw changed();
  if((!canonical&&!topic) || canonical!==cfg.url || !intervals(cfg.source).includes(cfg.hours) || !(cfg.channel===null||typeof cfg.channel==='string'))throw changed();
  return cfg;
 }
@@ -121,7 +132,7 @@ async function view(g:StudentGrant,row:RecordItem,now=Date.now()):Promise<Studen
   const news=cfg.source&&active?await newsOf(g,row.id,row.news):[];
   if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding))return {...base,source:cfg.source,url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,status:base.status==='active'?'paused':base.status,outcome:secWatchChanged,nextAt:null,pending:null,news:[]};
   const manual=active?manualReceipt(row,now):undefined;
-  return {...base,...(manual?{manualCheck:manual}:{}),...(active&&row.status==='active'?{manualEligibleAt:manualEligibleAt(row,cfg.hours)}:{}),...(cfg.phrase&&active?{phrase:cfg.phrase}:{}),...(cfg.query&&active?{query:cfg.query}:{}),...(cfg.end?{end:cfg.end}:{}),...(cfg.terms?{terms:cfg.terms}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news}: {})};
+  return {...base,...(manual?{manualCheck:manual}:{}),...(active&&row.status==='active'?{manualEligibleAt:manualEligibleAt(row,cfg.hours)}:{}),...(cfg.phrase&&active?{phrase:cfg.phrase}:{}),...(cfg.query&&active?{query:cfg.query}:{}),...(cfg.end?{end:cfg.end}:{}),...(cfg.terms?{terms:cfg.terms}:{}),...(cfg.blog?{blog:cfg.blog}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news}: {})};
  }catch{return {...base,url:'',hours:0,telegram:false,status:'unavailable',outcome:'Saved page settings could not be read.',pending:null,nextAt:null};}
 }
 export async function studentWatches(g:StudentGrant){
@@ -136,6 +147,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  const concert=input.source==='vortex-concerts';
  if(concert&&Object.keys(input).some(k=>!['operation','source','url','hours','telegram','endDate','endZone','phrase'].includes(k)))throw new HttpError(400,'Choose one venue watch and an optional title phrase.');
  if(!concert&&input.phrase!==undefined)throw new HttpError(400,'Title phrases apply only to Vortex Jazz Club listings.');
+ if(input.source==='wordpress-posts'&&Object.keys(input).some(k=>!['operation','source','url','hours','telegram','endDate','endZone'].includes(k)))throw new HttpError(400,'Review one public WordPress.com blog.');
  const phrase=concert?concertPhrase(input.phrase):undefined;
  const sec=input.source==='sec-filings'?await secWatchPermission(g):null;
  if(sec&&Object.keys(input).some(key=>!['operation','source','url','hours','telegram','endDate','endZone'].includes(key)))throw new HttpError(400,'Review one exact SEC issuer and notification destination.');
@@ -148,7 +160,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
   if(!verified&&concert)throw new HttpError(400,'Choose the official Vortex Jazz Club calendar.');
   if(!verified&&input.source==='sec-filings')throw new HttpError(400,'Choose Apple (AAPL) or Microsoft (MSFT).');
   if(!verified&&input.source==='retail-price')throw new HttpError(400,'Paste a SwiSh Basketball UK product link with its selected numeric variant.');
-  if(!verified&&input.source==='wordpress-posts')throw new HttpError(400,'Choose Terence Tao’s public WordPress.com blog.');
+  if(!verified&&input.source==='wordpress-posts')throw new HttpError(400,'Enter a public HTTPS WordPress.com blog home page or feed link.');
   if(!verified&&input.source==='tfl-line')throw new HttpError(400,'Choose one exact London Underground line.');
   if(!verified)throw input.source==='youtube-uploads'?new HttpError(400,'Enter an exact YouTube channel ID starting with UC or its https://www.youtube.com/channel/ URL.'):supportError();
   url=verified;
@@ -157,6 +169,11 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  const channel=input.telegram?await studentDeliveryBinding(g):null;
  if(input.telegram&&!channel)throw new HttpError(409,'Connect your private Telegram first, or choose workspace updates.');
  let terms:PriceTerms|undefined,priceAtReview='';
+ let blog:StudentWordPressBinding|undefined;
+ if(input.source==='wordpress-posts'&&url!==studentBlogHome){
+  try{blog=await verifyStudentWordPress(g,url);}
+  catch{await access(g);throw new HttpError(409,'WordPress.com could not verify this public blog at the entered address.');}
+ }
  if(input.source==='retail-price'){
   const targetPence=priceTarget(input.target);
   if(input.region!=='GB'||input.currency!=='GBP'||!ukShoeSize(input.size)||!targetPence)throw new HttpError(400,'Choose a UK shoe size and a positive GBP item-price target for the GB store.');
@@ -164,7 +181,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
   terms={title:quote.title,productId:quote.productId,size:input.size,targetPence};
   priceAtReview=' '+priceDescription(terms)+'. '+(quote.available?'In stock at '+gbp(quote.pence)+' GBP':'This size is unavailable')+' at '+new Date(quote.observed).toISOString().slice(0,16).replace('T',' ')+' UTC.';
  }
- const cfg:Settings={url,...(topic?{query:input.query.trim()}:{}),...(phrase?{phrase}:{}),...(end?{end}:{}),...(terms?{terms}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
+ const cfg:Settings={url,...(topic?{query:input.query.trim()}:{}),...(phrase?{phrase}:{}),...(end?{end}:{}),...(terms?{terms}:{}),...(blog?{blog}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
  const proposal:Proposal={...cfg,...(sec?{secBinding:sec.binding}:{}),id:crypto.randomUUID(),generation:g.generation,via:via?.version??null,expires:now+600_000};
  return {...cfg,coverage:cfg.source?studentFeedCoverage[cfg.source]+priceAtReview:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
 }
@@ -172,6 +189,7 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  await access(g);let p:Proposal;
  try{if(typeof token!=='string'||token.length>8000)throw changed();p=JSON.parse(await unseal(token,aad(g)+':review'));}catch{throw changed();}
  if(p.source==='public-topic'&&!studentTopicWatchesEnabled())throw changed();
+ if(!verifiedBlog(p))throw changed();
  if(p.generation!==g.generation||p.via!==(via?.version??null))throw changed();
  const sec=p.source==='sec-filings'?await savedSecWatchPermission(g,p.secBinding):null;
  if(p.source==='sec-filings'&&!sec)throw new HttpError(409,secWatchChanged);
@@ -182,7 +200,7 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  if(p.channel&&channel?.version!==p.channel)throw changed();
  const permission=gate(g,via??channel??undefined);
  if(reviewFence){permission.sql+=reviewFence.sql;permission.bindings.push(...reviewFence.bindings);}
- const cfg:SavedSettings={url:p.url,...(p.query?{query:p.query}:{}),...(p.phrase?{phrase:p.phrase}:{}),...(sec?{secBinding:sec.binding}:{}),...(p.end?{end:p.end}:{}),...(p.terms?{terms:p.terms}:{}),hours:p.hours,channel:p.channel,...(p.source?{source:p.source}:{})};
+ const cfg:SavedSettings={url:p.url,...(p.query?{query:p.query}:{}),...(p.phrase?{phrase:p.phrase}:{}),...(sec?{secBinding:sec.binding}:{}),...(p.end?{end:p.end}:{}),...(p.terms?{terms:p.terms}:{}),...(p.blog?{blog:p.blog}:{}),hours:p.hours,channel:p.channel,...(p.source?{source:p.source}:{})};
  const config=await seal(JSON.stringify(cfg),aad(g)+p.id);
  const sourceHash=p.source==='public-topic'?await digest(JSON.stringify([g.scope,p.source,p.query])):p.source==='vortex-concerts'?await concertFilterHash(g.scope,p.phrase):await digest(JSON.stringify(p.source?[g.scope,p.url,p.source]:[g.scope,p.url]));
  const data={config,sourceHash,...(p.source==='public-topic'?{lane:'public-topic'}:{}),...(p.end?{endAt:p.end.at}:{}),version:crypto.randomUUID(),generation:g.generation,status:'active',nextAt:now,baseline:null,outcome:'Awaiting first check',checkedAt:null,changedAt:null,alert:'None'};
@@ -322,7 +340,7 @@ type TickReport={checked:number;changes:number;sent:number;failed:number};
 async function pauseSecWatch(g:StudentGrant,row:RecordItem,now:number){
  await edit(g,row,{...dataOf(row),version:crypto.randomUUID(),status:'paused',nextAt:null,checkingSince:null,pending:null,baseline:null,news:undefined,outcome:secWatchChanged,alert:'Monitoring paused'},now);
 }
-async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:number,report:TickReport,priceObservation?:StudentFeedChange,concertsVerified=false){
+async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:number,report:TickReport,priceObservation?:StudentFeedChange,concertsVerified=false,blogVerified=false){
  const pending=row.pending as PendingChange|null;
  if(!pending||hasEnded(row,Math.max(now,Date.now())))return;
  const sec=cfg.source==='sec-filings'?await savedSecWatchPermission(g,cfg.secBinding):null;
@@ -344,9 +362,8 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
   }
   return;
  }
- // Quiet release can be due before the ordinary price poll. Only this invocation's successful
- // merchant read can authorize a send; stored crossing evidence alone is historical.
- if((cfg.source==='retail-price'&&!priceObservation)||(cfg.source==='vortex-concerts'&&!concertsVerified)){
+ // Pending changes for these sources require a verified read before release.
+ if((cfg.source==='retail-price'&&!priceObservation)||(cfg.source==='vortex-concerts'&&!concertsVerified)||(cfg.blog&&!blogVerified)){
   await readWatch(g,row,cfg,now,report,{channel,policy:policy.guard});return;
  }
  // Claim before external I/O. An interrupted or ambiguous provider send cannot replay this group of changes.
@@ -424,7 +441,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
    const context=aad(g)+row.id+':news-baseline';
    const previous=original.baseline?await unseal(original.baseline,context):null;
    if(hasEnded(row,Date.now()))return;
-   const result:{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean}=cfg.source==='public-topic'?await (await import('./student-topic-observation')).observeStudentTopic(g.scope,cfg.query!,previous,row.createdAt,now,async()=>{if(!studentTopicWatchesEnabled()||!studentWatchEnabled(g.actor)||!await studentGrantCurrent(g))return false;const current=await get(g.scope,KIND,row.id);return studentTopicWatchesEnabled()&&studentWatchEnabled(g.actor)&&!!current&&current.version===reading.version&&current.status==='active'&&!hasEnded(current,Date.now());}):await observeStudentFeed(g,cfg.source,cfg.url,previous,now,cfg.terms,cfg.secBinding,cfg.phrase);
+   const result:{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean}=cfg.source==='public-topic'?await (await import('./student-topic-observation')).observeStudentTopic(g.scope,cfg.query!,previous,row.createdAt,now,async()=>{if(!studentTopicWatchesEnabled()||!studentWatchEnabled(g.actor)||!await studentGrantCurrent(g))return false;const current=await get(g.scope,KIND,row.id);return studentTopicWatchesEnabled()&&studentWatchEnabled(g.actor)&&!!current&&current.version===reading.version&&current.status==='active'&&!hasEnded(current,Date.now());}):await observeStudentFeed(g,cfg.source,cfg.url,previous,now,cfg.terms,cfg.secBinding,cfg.phrase,cfg.blog);
    listings=result.listings;
    if(cfg.source==='retail-price'&&result.latest?.[0]?.kind!=='Observed')throw Error('Missing fresh variant observation.');
    observed=await seal(result.baseline,context);news=result.changes;latest=result.latest??news;suppressPending=!!result.suppressPending;
@@ -443,14 +460,16 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
    failed.manual={...manual,state:'unavailable',completedAt:ended,outcome:failed.outcome};
    await edit(g,claimed,failed,ended);report.failed++;return;
   }
-  if((cfg.source==='retail-price'||cfg.source==='vortex-concerts')&&original.pending){
+  if((cfg.source==='retail-price'||cfg.source==='vortex-concerts'||cfg.blog)&&original.pending){
    const pending=original.pending;
    const concert=cfg.source==='vortex-concerts';
-   const failureField=concert?'concertFailures':'priceFailures';
+   const failureField=cfg.blog?'blogFailures':concert?'concertFailures':'priceFailures';
    const failures=(pending[failureField]??0)+(deliveryRecheck||pending.releaseAt<=now?1:0);
+   const changedPublisher=!!cfg.blog&&blogIdentityChanged(error);
    // Both scheduler deadlines must advance during an outage, including legacy overdue pending rows.
-   failed.pending=failures>=3?null:{...pending,[failureField]:failures,releaseAt:deliveryRecheck?retryAt:Math.max(retryAt,pending.releaseAt)};
-   failed.alert=concert?(failed.pending?'Waiting for verified listings':'Listing alert expired after three unsuccessful release checks'):(failed.pending?'Waiting for a verified price':'Price alert expired after three unsuccessful release checks');
+   failed.pending=failures>=3||changedPublisher?null:{...pending,[failureField]:failures,releaseAt:deliveryRecheck?retryAt:Math.max(retryAt,pending.releaseAt)};
+   failed.alert=cfg.blog?(changedPublisher?'Publisher changed; pending alert cleared':failed.pending?'Waiting to verify the blog publisher':'Blog alert expired after three unsuccessful release checks'):
+    concert?(failed.pending?'Waiting for verified listings':'Listing alert expired after three unsuccessful release checks'):(failed.pending?'Waiting for a verified price':'Price alert expired after three unsuccessful release checks');
    if(!failed.pending)failed.nextAt=now+cfg.hours*3_600_000;
    else if(deliveryRecheck)failed.nextAt=Math.max(row.nextAt,retryAt);
    await edit(g,claimed,failed,now);
@@ -486,7 +505,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
  if(!await edit(g,claimed,next,now))return;
  if(manual)return;
  report.checked++;if(different)report.changes++;
- await dispatchPending(g,{...row,...next},cfg,now,report,cfg.source==='retail-price'?latest?.[0]:undefined,!!listings);
+ await dispatchPending(g,{...row,...next},cfg,now,report,cfg.source==='retail-price'?latest?.[0]:undefined,!!listings,!!cfg.blog);
 }
 type CheckResult={kind:ManualReceipt['state']|'cooldown';watch:StudentWatchView;retryAt:number|null};
 export async function checkStudentWatchNow(g:StudentGrant,input:Data):Promise<CheckResult>{
@@ -604,7 +623,8 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  if(!capture&&!tube&&!deal&&!topic)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
  let review:StudentWatchReview;
  const target=topic?topic[1]:deal?deal[1]:tube?tube[1]:capture![1].replace(/^YouTube channel\s+/i,'');
- const source=topic?{source:'public-topic',query:topic[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:studentFeedUrl('wordpress-posts',target)||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts'}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
+ const wordpress=studentFeedUrl('wordpress-posts',target);
+ const source=topic?{source:'public-topic',query:topic[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
   /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)?{source:'youtube-uploads',url:target}:{url:target};
  const hours=topic?(topic[3]?24:/^(?:one|1)$/i.test(topic[2])?1:/^(?:six|6)$/i.test(topic[2])?6:24):deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
  try{review=await reviewStudentWatch(g,{...source,hours,...(through?{endDate:through[1],endZone:through[2]}:{}),telegram:topic?/\band (?:alert|notify) me here$/i.test(message):deal?!!deal[5]:!!(tube??capture)![3]},binding,at);}

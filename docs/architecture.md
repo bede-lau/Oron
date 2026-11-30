@@ -46,6 +46,10 @@ The student study-goal component displays user-requested support for one active 
 
 The student ledger routes a separate recurring schedule resource. An encrypted, student-scoped collection stores approved user-entered schedules and receipts for exact retries. The month projection is read-only. Compute occurrences directly from the original date and return integer totals by billed currency. The ledger keeps its own records and totals independently.
 
+## Selected WordPress.com watch
+
+The workspace or private Telegram review resolves the selected homepage or feed to an exact canonical HTTPS origin. A scope-checked and bounded publisher request verifies the WordPress.com numeric site ID. Confirmation seals the ID with the approved cadence and destination for the existing watch scheduler. A verified first observation sets a silent baseline. A new public post can queue a private alert with the original link. Quiet-hour release requires a current publisher check, with bounded retries for temporary failures. An identity or origin change clears the pending alert and preserves the prior baseline. The legacy fixed Tao watch uses its established site ID.
+
 ## Private Telegram watch controls
 
 The Telegram update router supplies a verified private binding and native reply metadata. The watch module resolves a single current successful receipt in that student's scope, checks the exact saved Telegram connection, and applies pause, resume, snooze or stop through the ordinary watch mutation. The write verifies the same receipt, student, connection and watch version. The scheduler still reads the same watch state.

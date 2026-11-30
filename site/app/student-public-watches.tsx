@@ -10,6 +10,9 @@ import StudentVortexReminder from './student-vortex-reminder';
 
 const path='/api/student-workspace/watches';
 type Source=NonNullable<StudentWatchReview['source']>|'page';
+type WordPressBlog={siteId:number;title:string};
+type BlogReview=StudentWatchReview&{blog?:WordPressBlog};
+type BlogWatch=StudentWatchView&{blog?:WordPressBlog};
 const reviewNames:Record<Source,string>={'public-topic':'Review topic watch','vortex-concerts':'Review concert watch','sec-filings':'Review filing watch',page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
 const filingIssuers={
  AAPL:{name:'Apple (AAPL)',cik:'0000320193'},
@@ -23,6 +26,7 @@ function venueWatchName(phrase?:string){return 'Vortex Jazz Club · '+(phrase?'T
 function venueRowName(row:StudentWatchView){return row.status==='revoked'?'Revoked Vortex Jazz Club watch':venueWatchName(row.phrase);}
 function verifiesChannel(source:Source){return source==='sec-filings'||source==='vortex-concerts'||source==='public-topic';}
 const topicName=(row:StudentWatchView)=>row.query||'Public topic watch';
+function wordpressBlogName(value:BlogReview|BlogWatch){return value.blog?.title||(value.url==='https://terrytao.wordpress.com/'?'Terence Tao’s blog':'WordPress.com blog');}
 const filedDay=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'UTC'});
 const tubeName=(url:string)=>tubeLines[exactTubeLine(url)!]+' line status';
 const watchTimeText=(date:Date)=>date.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
@@ -118,7 +122,7 @@ function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:Student
  </form>;
 }
 export default function StudentWatches({telegram=false,secFilings=false,studyGoals=false}:{telegram?:boolean;secFilings?:boolean;studyGoals?:boolean}){
- const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
+ const [rows,setRows]=useState<BlogWatch[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
  const [endDate,setEndDate]=useState(''),[endZone,setEndZone]=useState('Europe/London');
  const [size,setSize]=useState(''),[target,setTarget]=useState('');
  const [source,setSource]=useState<Source>('page');
@@ -137,7 +141,7 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    .catch(()=>{if(!controller.signal.aborted)setLinkedChannel(false);});
   return ()=>controller.abort();
  },[source,secFilings,telegram]);
- const [review,setReview]=useState<StudentWatchReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [review,setReview]=useState<BlogReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [notice,setNotice]=useState<{id:string;message:string;origin:Element|null}|null>(null);
  useEffect(()=>{
   if(notice&&(document.activeElement===document.body||document.activeElement===notice.origin))document.getElementById(articleId(notice.id))?.focus();
@@ -154,7 +158,7 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
  const selectSource=(next:Source)=>{
   if(next!==source&&(verifiesChannel(next)||verifiesChannel(source))){setLinkedChannel(false);setNotify(false);}
   if(next==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);
-  setSource(next);setUrl('');setPhrase('');setWatchTopic('');
+  setSource(next);setUrl(next==='wordpress-posts'?'https://terrytao.wordpress.com/':'');setPhrase('');setWatchTopic('');
  };
  const monitorSearchedTopic=()=>{
   if(!topicWatches||!topic.trim()||review||busy)return;
@@ -231,13 +235,13 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
   {error&&<p role="alert">{error}</p>}
   <p role="status" className="sr-only">{notice?.message}</p>
   {review?<section aria-label={reviewNames[review.source??'page']}>
-   <h3>Review your watch</h3>{review.source==='public-topic'?<p>{review.query}</p>:<>{review.source&&<p>{review.source==='vortex-concerts'?venueWatchName(review.phrase):review.source==='sec-filings'?filingWatchName(review.url):review.source==='retail-price'?'SwiSh UK price watch':review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p></>}<p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
+   <h3>Review your watch</h3>{review.source==='public-topic'?<p>{review.query}</p>:review.source==='wordpress-posts'?<><p>{wordpressBlogName(review)} · verified WordPress.com blog</p><p>Canonical blog URL: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:<>{review.source&&<p>{review.source==='vortex-concerts'?venueWatchName(review.phrase):review.source==='sec-filings'?filingWatchName(review.url):review.source==='retail-price'?'SwiSh UK price watch':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p></>}<p>{review.coverage}</p>{review.source==='wordpress-posts'&&<p>Only this verified blog is monitored.</p>}<p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
    {review.end&&<p>Watch through {review.end.date} in {review.end.zone}. Checks and alerts stop at <time dateTime={new Date(review.end.at).toISOString()}>{new Date(review.end.at).toISOString()}</time>.</p>}
    <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
    <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});if(review.source==='public-topic')setNotify(false);setReview(null);setUrl('');setPhrase('');setWatchTopic('');setEndDate('');await refresh();})}>Confirm watch</Button>
    <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Edit watch review</Button>
-  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();const context=source==='public-topic'?{query:watchTopic.trim()}:source==='vortex-concerts'?{phrase:phrase.trim()}:['slc-news','wordpress-posts'].includes(source)?{}:{url};void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...context,hours,telegram:canNotify&&notify,...(endDate?{endDate,endZone}:{})})));}}>
-   <label>Watch source<select value={source} onChange={e=>selectSource(e.target.value as Source)}><option value="page">Public page text</option>{(topicWatches||source==='public-topic')&&<option value="public-topic" disabled={!topicWatches}>Public topic</option>}<option value="vortex-concerts">Vortex Jazz Club concerts (London)</option>{secFilings&&<option value="sec-filings">SEC company filings</option>}<option value="retail-price">SwiSh UK men’s basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">What’s new by Terence Tao (WordPress.com)</option><option value="tfl-line">TfL Tube line status</option></select></label>
+  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();const context=source==='public-topic'?{query:watchTopic.trim()}:source==='vortex-concerts'?{phrase:phrase.trim()}:source==='wordpress-posts'?{url}:source==='slc-news'?{}:{url};void act(async()=>setReview(await post<BlogReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...context,hours,telegram:canNotify&&notify,...(endDate?{endDate,endZone}:{})})));}}>
+   <label>Watch source<select value={source} onChange={e=>selectSource(e.target.value as Source)}><option value="page">Public page text</option>{(topicWatches||source==='public-topic')&&<option value="public-topic" disabled={!topicWatches}>Public topic</option>}<option value="vortex-concerts">Vortex Jazz Club concerts (London)</option>{secFilings&&<option value="sec-filings">SEC company filings</option>}<option value="retail-price">SwiSh UK men’s basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">WordPress.com blog posts</option><option value="tfl-line">TfL Tube line status</option></select></label>
    {source==='public-topic'&&<><label>Public topic to monitor<input ref={watchTopicInput} required minLength={3} maxLength={200} value={watchTopic} onChange={e=>setWatchTopic(e.target.value)} placeholder="Free pop-ups in London"/></label><p>Oron sends this public topic to the search provider at the selected interval. Use the public terms you want it to look for.</p></>}
    {source==='vortex-concerts'&&<>
     <label>Artist or title words (optional)<input value={phrase} maxLength={80} aria-describedby="vortex-watch-coverage" onChange={e=>setPhrase(e.target.value)}/></label>
@@ -257,6 +261,7 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    </>}
    {source==='tfl-line'&&<label>Tube line<select aria-label="Tube line" required value={url} onChange={e=>setUrl(e.target.value)}><option value="">Choose a line</option>{Object.entries(tubeLines).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
    {source==='youtube-uploads'&&<label>YouTube channel URL or ID<input required value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://www.youtube.com/channel/UC…"/></label>}
+   {source==='wordpress-posts'&&<><label>Public WordPress.com blog homepage or feed URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://NAME.wordpress.com/"/></label><p>Enter a public HTTPS homepage or feed on NAME.wordpress.com. Terence Tao’s blog is prefilled; replace the URL to choose another blog. Only this verified blog’s latest public posts are monitored.</p></>}
    {source==='page'&&<><label>Public page URL<input ref={publicPageUrlInput} required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
     <p>Use a public HTTPS link without a query string at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com.</p></>}
    <label>Check frequency<select aria-label="Check frequency" value={hours} onChange={e=>setHours(Number(e.target.value))}>{(source==='tfl-line'?[5/60,0.25,1]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
@@ -268,8 +273,9 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    <Button type="submit" disabled={busy||(source==='public-topic'&&!topicWatches)}>{reviewNames[source]}</Button>
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
-  {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.source==='public-topic'?topicName(row):row.source==='vortex-concerts'?venueRowName(row):row.url}>
-    {row.source==='public-topic'?<h3>{topicName(row)}</h3>:row.url?<a href={row.url} target="_blank" rel="noreferrer">{row.source==='vortex-concerts'?venueRowName(row):row.source==='sec-filings'?filingWatchName(row.url):row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a>:<h3>Unavailable watch</h3>}
+  {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.source==='public-topic'?topicName(row):row.source==='vortex-concerts'?venueRowName(row):row.source==='wordpress-posts'?wordpressBlogName(row):row.url}>
+    {row.source==='public-topic'?<h3>{topicName(row)}</h3>:row.url?<a href={row.url} target="_blank" rel="noreferrer">{row.source==='vortex-concerts'?venueRowName(row):row.source==='sec-filings'?filingWatchName(row.url):row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?wordpressBlogName(row):row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a>:<h3>Unavailable watch</h3>}
+   {row.source==='wordpress-posts'&&<p>Only public posts from this WordPress.com blog are monitored.</p>}
    {(row.url||row.source==='public-topic')&&<p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p>}
    {row.end&&<p>Watch through {row.end.date} in {row.end.zone}. Cutoff <time dateTime={new Date(row.end.at).toISOString()}>{new Date(row.end.at).toISOString()}</time>.</p>}
    <p>{row.outcome}</p>
