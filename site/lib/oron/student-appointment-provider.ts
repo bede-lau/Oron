@@ -6,7 +6,7 @@ import {runtime} from './store';
 import {studentAppointmentsEnabled,studentGrantCurrent,type StudentGrant} from './student-workspace';
 
 type Binding={actor:string;generation:string|null;customerId:number};
-type Settings={mode:'isolated-loopback-v1';origin:string;instance:string;authorization:string;merchant:string;terms:string;providerId:number;serviceId:number;bindings:Binding[]};
+type Settings={mode:'isolated-loopback-v1';origin:string;instance:string;authorization:string;merchant:string;terms:string;providerId:number;serviceId:number;bindings:Binding[];allowCancellation?:boolean};
 export type AppointmentContext={g:StudentGrant;settings:Settings;raw:string;customerId:number;fingerprint:string};
 export const appointmentChanged=()=>new HttpError(409,'The appointment connection or review changed. Refresh your appointments.');
 export const appointmentDenied=()=>new HttpError(404,'Student test appointments unavailable.');
@@ -24,7 +24,7 @@ export async function appointmentContext(g:StudentGrant):Promise<AppointmentCont
   const c:Settings=JSON.parse(raw);
   if(c.mode!=='isolated-loopback-v1'||!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(c.origin)||new URL(c.origin).origin!==c.origin||!separate()||
    !/^[a-zA-Z0-9_-]{16,80}$/.test(c.instance)||!/^Bearer [a-zA-Z0-9._-]{16,300}$/.test(c.authorization)||
-   !label(c.merchant)||!label(c.terms,300)||!positive(c.serviceId)||!positive(c.providerId)||!Array.isArray(c.bindings)||!c.bindings.length||c.bindings.length>64)return null;
+   !label(c.merchant)||!label(c.terms,300)||!positive(c.serviceId)||!positive(c.providerId)||c.allowCancellation!==undefined&&typeof c.allowCancellation!=='boolean'||!Array.isArray(c.bindings)||!c.bindings.length||c.bindings.length>64)return null;
   const actors=new Set(),customers=new Set();
   for(const b of c.bindings){
    if(!b||typeof b.actor!=='string'||!/^[a-zA-Z0-9_:.-]{1,160}$/.test(b.actor)||b.actor===g.owner||!positive(b.customerId)||actors.has(b.actor)||customers.has(b.customerId)||
@@ -99,4 +99,42 @@ export async function appointmentUpdate(c:AppointmentContext,id:number,body:obje
  const r=await fetch(c.settings.origin+'/index.php/api/v1/appointments/'+id,{method:'PUT',redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json',Authorization:c.settings.authorization,'Content-Type':'application/json'},body:JSON.stringify(body)});
  if(r.status!==200||r.headers.get('x-oron-isolated-instance')!==c.settings.instance||!/^application\/json\b/i.test(r.headers.get('content-type')??'')){await r.body?.cancel();throw appointmentUnavailable();}
  const result=JSON.parse(await readBounded(r,96_000));await permit(c);return result;
+}
+export const appointmentCancellationEnabled=(c:AppointmentContext)=>c.settings.allowCancellation===true;
+const cancellationRefused=(r:Response)=>[400,403,405,409,422].includes(r.status)&&r.headers.get('x-oron-isolated-instance')!==null&&/^application\/json\b/i.test(r.headers.get('content-type')??'');
+const appointmentPath=(id:number)=>'appointments/'+id;
+export async function appointmentDelete(c:AppointmentContext,id:number,beforeWrite:()=>Promise<void>):Promise<'accepted'|'refused'>{
+ if(!appointmentCancellationEnabled(c)||!positive(id))throw appointmentChanged();
+ await permit(c);await beforeWrite();if(!currentSettings(c))throw appointmentChanged();
+ let r:Response;
+ try{r=await fetch(c.settings.origin+'/index.php/api/v1/'+appointmentPath(id),{method:'DELETE',redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json',Authorization:c.settings.authorization}});}
+ catch{throw appointmentUnavailable();}
+ if(r.status>=300&&r.status<400){await r.body?.cancel();throw appointmentUnavailable();}
+ const branded=r.headers.get('x-oron-isolated-instance')===c.settings.instance;
+ if(r.status===204&&branded){await r.body?.cancel();await permit(c);return 'accepted';}
+ if(cancellationRefused(r)&&branded){
+  try{const body=JSON.parse(await readBounded(r,8_000));if(!body||typeof body!=='object'||Array.isArray(body)||(body as {success?:unknown}).success!==false)throw appointmentUnavailable();}
+  catch(error){if(error instanceof HttpError)throw error;throw appointmentUnavailable();}
+  await permit(c);return 'refused';
+ }
+ await r.body?.cancel();throw appointmentUnavailable();
+}
+export async function appointmentAfterCancellation(c:AppointmentContext,id:number,fields:string):Promise<{kind:'absent'}|{kind:'present';appointment:unknown}>{
+ if(!positive(id)||!/^[-a-zA-Z0-9_,]{1,240}$/.test(fields))throw appointmentChanged();
+ await permit(c);
+ let r:Response;
+ try{r=await fetch(c.settings.origin+'/index.php/api/v1/'+appointmentPath(id)+'?fields='+encodeURIComponent(fields),{method:'GET',redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json',Authorization:c.settings.authorization}});}
+ catch{throw appointmentUnavailable();}
+ if(r.status>=300&&r.status<400){await r.body?.cancel();throw appointmentUnavailable();}
+ if(r.headers.get('x-oron-isolated-instance')!==c.settings.instance){await r.body?.cancel();throw appointmentUnavailable();}
+ if(r.status===404){
+  let body:string;
+  try{body=r.body?await readBounded(r,128):'';}catch{throw appointmentUnavailable();}
+  if(body!=='')throw appointmentUnavailable();
+  await permit(c);return {kind:'absent'};
+ }
+ if(r.status!==200||!/^application\/json\b/i.test(r.headers.get('content-type')??'')){await r.body?.cancel();throw appointmentUnavailable();}
+ let appointment:unknown;
+ try{appointment=JSON.parse(await readBounded(r,96_000));}catch{throw appointmentUnavailable();}
+ await permit(c);return {kind:'present',appointment};
 }
