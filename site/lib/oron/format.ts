@@ -336,11 +336,11 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
  * those on the venue's own host, are folded into plain words so the linked name and the native photo stand alone.
  * Every other word, number and link is kept, and the original is returned if the venue's name would be lost.
  */
-export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false, everyPicture = false): AssistantReply {
+export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false, everyPicture = false, dead: readonly string[] = []): AssistantReply {
   // Only what the card already carries is redundant: its exact website, map, booking and photo addresses, and any
   // other image file on a host whose photo is sent natively. A menu or any other page on the venue's site stays.
   const key = (value: string) => { try { const url = new URL(value); return /^https?:$/.test(url.protocol) ? `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}` : ''; } catch { return ''; } };
-  const exact = new Set(cards.flatMap(card => [card.website, card.map, card.booking, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(key));
+  const exact = new Set([...cards.flatMap(card => [card.website, card.map, card.booking, card.photo, card.photoBackup]), ...dead].filter((url): url is string => !!url).map(key));
   const photoHosts = new Set(cards.map(card => card.photo).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
   // The owner declined links: Telegram would make any raw URL clickable, so every URL on a card venue's own site goes.
   const venueHosts = new Set(cards.flatMap(card => [card.website, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
@@ -370,6 +370,18 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   const next = { ...reply, summary, sections, followUp };
   const all = (value: AssistantReply) => [value.summary, ...value.sections.flatMap(section => section.items), value.followUp ?? ''].join('\n').toLocaleLowerCase();
   return cards.every(card => !all(reply).includes(card.name.toLocaleLowerCase()) || all(next).includes(card.name.toLocaleLowerCase())) ? next : reply;
+}
+
+/**
+ * Pages that answered "not found" or "gone" when Oron read them are never offered as links: they are taken out of
+ * the reply's text and its source list. The search evidence kept with the turn still records that they were returned.
+ */
+export function withoutDeadLinks(reply: AssistantReply, dead: readonly string[]): AssistantReply {
+  if (!dead.length) return reply;
+  const page = (value: string) => { try { const url = new URL(value); return `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}`; } catch { return ''; } };
+  const gone = new Set(dead.map(page).filter(Boolean));
+  const folded = withoutRedundantVenueMarkup(reply, [], false, false, dead);
+  return { ...folded, sources: folded.sources.filter(source => !gone.has(page(source.url))) };
 }
 
 type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string; skip?: number }>; separatorBefore?: string };

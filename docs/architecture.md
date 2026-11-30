@@ -221,3 +221,17 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 The owner’s typed Telegram request can open a Gmail invitation commitment. The shared turn router offers the tracked Gmail tool alongside ordinary chat, source search and calendar tools. It receives the last valid commitment’s title and status and chooses the operation. The transport contributes the linked owner channel and durable turn, and never calls the Gmail booking provider directly. The commitment service checks the owner’s unquoted authorization and retains one owner-bound record with the original turn, optional reminder, exact Gmail reference, linked action and verified outcome. Gmail invitation resolution, Calendar availability, duplicate prevention, exact approval and provider readback use the existing adapters and action store.
 
 The action store accepts an optional application-level execution witness. For an invitation commitment, the witness requires the original source to still match and the linked commitment to remain active when execution is claimed. The scheduler reads the same action record and reconciles an uncertain result with a Calendar read. The scheduler cannot commit a draft or resend the Calendar write.
+
+## Telegram rich restaurant replies
+
+Three modules, each behind its own contract. None calls a model.
+
+| Module | Role | Contract |
+| --- | --- | --- |
+| `site/lib/oron/venue-cards.ts`, `venue-public-page.ts`, `venue-media.ts` | Venue evidence | Turns a validated reply plus search evidence into `VenueCard[]`. A card needs a search-returned first-party page that declares one food place, one address and the requested area. A photo URL must be on the venue's own host or an exact pinned owner path. Menu pages are menu links only, never a branch or landing page. A page that answered 404 or 410 is removed from cards, reply text and the source list. |
+| `site/lib/oron/telegram-rich.ts` | Renderer (strategy) | `renderTelegramRich(reply, options)` is pure: validated reply and cards in, typed `InputRichMessage` blocks or `null` out. No network, no clock, no model. `null` means the reply is not a rich one and the existing renderer handles it. |
+| `site/lib/oron/telegram.ts` `sendReply` | Transport (adapter) | Sends one `sendRichMessage` only when the caller passes `rich: true`. The webhook's final owner reply is the only such caller. |
+
+Separation: the turn router, approvals, workflow confirmations, scheduled jobs, notifications and the web UI do not import the renderer and never pass `rich: true`, so they stay on their existing send path. A later reply kind (agenda, research) is a new renderer strategy returning the same block type; it does not edit the router, the approval path or the transport rules.
+
+Delivery rule: a rich send is a delivery. Legacy photo or text fallback happens only after Telegram explicitly refuses the request (400 or 404). A timeout, redirect, unreadable or incomplete response, 5xx, 401, 403, 429 or a replayed update never causes a second send.

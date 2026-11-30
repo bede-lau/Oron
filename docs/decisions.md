@@ -189,3 +189,11 @@ The first tracked action is a single Gmail invitation → Calendar draft. Use th
 ## 2026-11-30 · Shared model dispatch for Gmail invitation commitments
 
 Offer the tracked invitation command to the shared turn router for owner Telegram text. Remove the Gmail-specific keyword gate and direct provider write from Telegram. The model chooses a typed operation and can use the last valid commitment’s title and status. The commitment handler validates authority and source evidence after selection. The action service still requires an exact approval callback for a Calendar write. This also protects ordinary “add it to my calendar” phrasing without requiring the user to request tracking. Existing records and action receipts need no migration. Other specialized transport routes migrate independently.
+
+## 2026-11-30 · Typed Telegram rich adapter for restaurant replies
+
+Render eligible restaurant replies as typed `InputRichMessage` blocks built by a pure function over validated reply and venue data. Do not ask a model to format Telegram output and do not add an HTML widget or web view: both would put unverified links, photos or buttons in front of the owner. Only the webhook's final owner reply opts in; jobs, approvals and notifications keep the existing send. Fall back to the existing photo or text send only when Telegram explicitly refuses the request, because any other outcome may already have been delivered.
+
+## 2026-11-30 · Venue photo provenance
+
+A photo is sent only when a first-party page for that exact branch declares it and it sits on the venue's own host, or on an exact owner path pinned in code (Dishoom's Sanity project). There is no general CDN allow list. Franco Manca Canary Wharf's branch page now answers 404, so one first-party image linked by the archived official branch page is pinned, used only after a completed 404 or 410 and an explicit request for that branch's photo, without a branch link or any claim that it is open. Pages known to be 404 or 410 are never shown as links; the stored search evidence is left as is.

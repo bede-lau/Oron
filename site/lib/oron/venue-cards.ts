@@ -64,7 +64,7 @@ const REVIEW_SITE=/(?:^|\.)(?:google\.[a-z.]+|yelp\.[a-z.]+|tripadvisor\.[a-z.]+
 const SECOND_LEVEL=new Set(['co','com','org','net','ac','gov']);
 const TRADE=/^(?:restaurants?|kitchen|bar|cafe|dining|group|uk|london|official)?$/;
 /** Path words that name a kind of page, not a branch. */
-const GENERIC_SEGMENT=/^(?:restaurants?|locations?|venues?|branches|stores?|find-?us|our-?restaurants|menus?|food|drinks?|about|contact|home|index|en|en-gb|uk|gb|london|book(?:ing|ings)?|reserv(?:e|ations?)|tables?|visit|eat|sites?)$/i;
+const GENERIC_SEGMENT=/^(?:restaurants?|locations?|venues?|branches|stores?|find-?us|our-?restaurants|menus?|our-?menus?|food-?menus?|food|drinks?|about|contact|home|index|en|en-gb|uk|gb|london|book(?:ing|ings)?|reserv(?:e|ations?)|tables?|visit|eat|sites?)$/i;
 const BOOKING_SEGMENT=/^(?:book(?:-?a-?table|ing|ings|-?now)?|reserv(?:e|ations?)(?:-?a-?table)?|tables?)$/i;
 /** A path word that introduces a list of branches: "/restaurants/canary-wharf". */
 const BRANCH_LIST_SEGMENT=/^(?:restaurants?|locations?|venues?|branches|stores?|find-?us|our-?restaurants|sites?)$/i;
@@ -81,15 +81,24 @@ const GENERIC_AREA_WORD=/^(?:the|circus|square|street|road|lane|avenue|station|p
  * whole. "near Piccadilly Circus" is about distance from a landmark, so one distinctive word of it ("piccadilly") is
  * enough; a shared generic word ("circus") never is. No area asked: nothing to contradict.
  */
-function areaAgrees(message:string,name:string,evidence:string):boolean{
- const match=/\b(in|near|around|by|within)\s+((?:the\s+)?\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,3})/u.exec(message);
- if(!match)return true;
- const phrase=match[2].replace(/^the\s+/i,''),area=squash(phrase);
- if(area.length<3||area===squash(name))return true;
- if(squash(evidence).includes(area))return true;
- if(/^in$/i.test(match[1]))return false;
- const words=new Set(spaced(evidence).split(' '));
- return spaced(phrase).split(' ').some(word=>word.length>=4&&!GENERIC_AREA_WORD.test(word)&&words.has(word));
+const AREA_PHRASE=/\b(in|near|around|by|within)\s+((?:the\s+)?\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,3})/gu;
+function areaAgrees(message:string,name:string,evidence:string,others:string[]=[]):boolean{
+ const own=squash(name),rivals=others.map(squash).filter(other=>other&&other!==own);
+ // Area phrases, leaving out ones that are really a venue's name ("near Dishoom").
+ const phrases=[...message.matchAll(AREA_PHRASE)].map(match=>({at:match.index,within:/^in$/i.test(match[1]),phrase:match[2].replace(/^the\s+/i,'')})).filter(item=>{const area=squash(item.phrase);return area.length>=3&&area!==own&&!rivals.some(rival=>area===rival||area.startsWith(rival));});
+ if(!phrases.length)return true;
+ const words=new Set(spaced(evidence).split(' ')),flat=squash(evidence);
+ const agrees=(item:typeof phrases[number])=>flat.includes(squash(item.phrase))||!item.within&&spaced(item.phrase).split(' ').some(word=>word.length>=4&&!GENERIC_AREA_WORD.test(word)&&words.has(word));
+ if(phrases.length===1)return agrees(phrases[0]);
+ // Several areas ("A in X and B in Y"): an area written straight after a venue's name, before the next venue, is
+ // that venue's. A venue is held to its own area; a venue with none must match an area that is no other venue's.
+ const same=(value:string)=>value.replace(/’/g,"'").toLocaleLowerCase(),text=same(message);
+ const spans=[name,...others.filter(other=>squash(other)!==own)].map(venue=>({venue,at:text.length===message.length?text.indexOf(same(venue)):-1})).filter(span=>span.at>=0).sort((a,b)=>a.at-b.at);
+ const owner=(item:typeof phrases[number])=>{let found:string|null=null;for(const span of spans)if(span.at<item.at)found=span.venue;return found;};
+ const mine=phrases.filter(item=>owner(item)===name);
+ if(mine.length)return mine.some(agrees);
+ const free=phrases.filter(item=>owner(item)===null);
+ return free.length?free.some(agrees):spans.some(span=>span.venue===name);
 }
 /** The registrable name of a host: "marugame" for www.marugame.co.uk. */
 function hostBrand(hostname:string):string{
@@ -168,7 +177,7 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   const page=distinct.length===1&&confirmed(wanted[0])?wanted[0]:null;
   if(distinct.length===1&&!page&&!host.pages.some(url=>segmentsOf(url).length===0))continue;
   // Without the branch page, the link is the site's home page or a general page, and only if search returned it.
-  const home=host.pages.find(url=>segmentsOf(url).length===0)??host.pages.find(url=>branchSegments(url).length===0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment)));
+  const home=host.pages.find(url=>segmentsOf(url).length===0)??host.pages.find(url=>branchSegments(url).length===0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment)||MENU_SEGMENT.test(segment)));
   if(!page&&!home)continue;
   const website=(page??home!).href;
   // "Book" is a booking page for this venue: on its own site, or a platform page whose path names it (and the branch asked about).
@@ -236,7 +245,7 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
     let outcome:VenueCardState|null=null;
     if(declared.length&&!place)outcome='place_ambiguous';
     else if(place&&firstParty&&place.self!==true)outcome='place_not_first_party';
-    else if(place&&firstParty&&!areaAgrees(message,item.name,`${place.name} ${place.address} ${place.about??''}`))outcome='area_mismatch';
+    else if(place&&firstParty&&!areaAgrees(message,item.name,`${place.name} ${place.address} ${place.about??''}`,found.map(entry=>entry.name)))outcome='area_mismatch';
     else if(place&&(multi||item.typed||unnamed)&&place.food!==true)outcome='not_food_place';
     else if(place){
      outcome=place.photo?'card_with_photo':'card_no_photo';
@@ -263,7 +272,9 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   // The reply never writes the verified name out ("Yes, it's a good pick"): the caller leads with it.
   if(unnamed&&card.map&&!visible.includes(item.name.toLocaleLowerCase()))lead=item.name;
   if(item.typed&&!confirmedPlace)continue;
-  if(multi)card.listed=true;
+  // Any reply that is not about exactly one place (a shortlist, or one pick beside a venue the owner named): the
+  // card is one entry of it, never the whole reply's heading, photo or buttons.
+  if(!single)card.listed=true;
   cards.push(card);
  }
  if(multi&&cards.length)state=readUrls.length&&input.places===undefined?'page_needed':cards.some(card=>card.photo)?'shortlist_with_photos':'shortlist_text';

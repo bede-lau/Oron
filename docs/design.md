@@ -296,3 +296,23 @@ This table is updated in the same branch as the code. A row is **verified** only
 | Scheduled follow-up | Check the bound Calendar action for completion, read back an uncertain outcome, and stop reminders after a verified outcome or cancellation. Deliver at most one reminder in the first requested slot and every 24 hours while it remains relevant. Respect quiet hours and the original linked Telegram account. | Scheduled delivery code with simulated time, duplicate wake, cancelled readback and exact successful readback. |
 
 The current path supports one Gmail-backed Calendar create at a time. The owner can ask in ordinary language whether an invite was booked, request another lookup or stop following up in the same Telegram conversation. Negative or quoted wording cannot authorize a state change. An unverified Calendar result stays open for read-only reconciliation. The action and source references stay available in the private app. Daily reminders end when the event starts, and an unchecked request expires after 30 days. Deleting the original chat removes the tracking row and unexecuted draft.
+
+## Telegram rich restaurant replies
+
+Lifecycle of one owner turn: route and answer as before, build venue cards from the validated reply and search evidence, read at most 3 venue pages in parallel inside one shared 2.5 s grace (existing page limits: 1,048,576 bytes a page, 3 s a request), keep each page's result as it completes, attach cards, then make one final send.
+
+- **Extension seam:** `renderTelegramRich` returns typed blocks or `null`. A new reply kind adds a renderer; `sendReply` and the callers are unchanged.
+- **Shapes:** one verified venue gets a heading, vetted photo, the reason and Website, Map, Menu, Book link buttons (Book is a link, never an action). Anything else, including one verified pick beside a venue the owner named, is a list entry with its name linked in place. A slideshow needs two or more photos of distinct visible venues, with numbered captions in slide order.
+- **Opt-outs:** "no links" removes links and buttons, "no photos" removes photos, both together use the plain renderer. Source links appear only when asked for. `TELEGRAM_RICH_REPLIES=off` (also `0`, `false`, `no`) turns rich sends off without a webhook change; unset means on.
+- **Areas:** with several areas in one request, a venue is held to the area written after its own name. Another venue's area never qualifies it.
+- **Dead pages:** a page that completed with 404 or 410 is not linked in the text, buttons or sources. The search evidence stored with the turn is unchanged. A timeout is not treated as dead.
+- **Fallback and replay:** see the delivery rule in architecture.md. Photos are fetched by Telegram, not by Oron.
+
+| Evidence | Source | Result |
+| --- | --- | --- |
+| Dishoom King's Cross | Branch page JSON-LD (name, 5 Stable Street) and its Sanity image on the pinned `daku84np/production` path, no query | Photo and links |
+| Franco Manca Canary Wharf | Branch page completes 404; pinned first-party `Canary-Wharf-moodboard-3.jpg`, linked by the archived official branch page | Photo and brand home link only when that branch's photo is asked for; no branch link, no map, no claim about opening |
+| Brasserie Zédel, The Delaunay | Home page JSON-LD and same-page image | Photo and links |
+| Sibling branch, brand-only page, redirect, several addresses, foreign or query-bearing image | Rejected | Name link or plain text |
+
+Status: implemented and verified with fixtures through the normal webhook (`site/tests/telegram-rich-replies.test.ts`). The four public image URLs were fetched anonymously (JPEG, 200). Not verified: Telegram accepting this payload live, including a URL photo inside a slideshow. No live message has been sent.

@@ -12,7 +12,7 @@ import {parseSpecialWatchRequest} from './special-watch-requests';
 import {selectMemoriesOnLexicalMiss} from './memory-select';
 import {list,get,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
-import {normalizeAssistantReply,normalizeModelReply,ASSISTANT_REPLY_LIMITS as replyLimits,type AssistantReply} from './format';
+import {normalizeAssistantReply,normalizeModelReply,withoutDeadLinks,ASSISTANT_REPLY_LIMITS as replyLimits,type AssistantReply} from './format';
 import {withoutRenderedTerminalPeriod} from './final-text';
 import {HttpError} from './auth';
 import {buildKnowledgeContext,CHAT_CONTEXT_LIMITS,rankKnowledgeRecords,scopeKnowledgeContext,provenanceIds,isSourceEligible} from './knowledge';
@@ -2324,6 +2324,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(status)?status:'other',pageMs:Date.now()-began,pageBytes:bytes,pages:sites.length,pagesDone:finished.length});
     // Only a page that completed with "not found" or "gone" counts as gone: never a timeout or an unknown failure.
     const gone=sites.filter((_site,index)=>/^http_(?:404|410)$/.test(reads[index]?.status??''));
+    // A page that answered "not found" is never offered as a link: out of the text and the source list.
+    if(gone.length)reply=withoutDeadLinks(reply,gone);
     if(places.length||gone.length){
      const second=buildVenueCards({reply,message,evidence,places,gone});venueCards=second.cards;
      if(places.length||second.cards.some(card=>card.photo)){venueTrace.state=second.state;if(second.lead&&venueCards.length===1)reply={...reply,summary:`${second.lead}\n${reply.summary}`};}

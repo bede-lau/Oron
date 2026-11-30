@@ -26,7 +26,7 @@ registerHooks({
  }
 });
 const {handleUpdate,sendReply,sendPlainText}=await import('../lib/oron/telegram.ts');
-const {normalizeAssistantReply,normalizeModelReply,renderTelegramVisual}=await import('../lib/oron/format.ts');
+const {normalizeAssistantReply,normalizeModelReply,renderTelegramVisual,withoutDeadLinks}=await import('../lib/oron/format.ts');
 const {renderTelegramRich,richMessageSize,TELEGRAM_RICH_LIMITS}=await import('../lib/oron/telegram-rich.ts');
 const {venuePagePlaces,safeVenuePhoto,VENUE_PAGE_LIMITS}=await import('../lib/oron/venue-public-page.ts');
 const {buildVenueCards,VENUE_READ_LIMIT}=await import('../lib/oron/venue-cards.ts');
@@ -580,4 +580,67 @@ test('buildVenueCards: a shortlist is first-party only, capped, and each card is
  // The sibling's declared place never stands in for the branch asked about.
  const sibling=buildVenueCards({reply:bothReply as never,message:BOTH_ASK,evidence,places:venuePagePlaces(dishoomBranch(DISHOOM_CG,'Covent Garden','12 Upper St Martin’s Lane','WC2H 9FB',DISHOOM_PHOTO),DISHOOM_CG),gone:[]});
  assert.deepEqual(sibling.cards,[]);
+});
+
+/* ---------- Review findings on 67a0ab0 ---------- */
+test('one pick beside a venue the owner named is one entry of a comparison: no heading, no buttons, name linked in place',async t=>{
+ const reply={summary:'Dishoom King’s Cross is the busier choice. If you want somewhere calmer, The Delaunay is the better pick for a long dinner',sections:[],sources:[],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[DISHOOM_HOME,DELAUNAY],pages:{[DISHOOM_HOME]:DISHOOM_HOME_PAGE,[DELAUNAY]:DELAUNAY_PAGE}});
+ await handleUpdate(update(90,'Is Dishoom good for a long dinner, or is there a better restaurant? Send links'));
+ assert.equal(f.sends().length,1);
+ if(f.sends()[0].method==='sendRichMessage'){
+  const blocks=assertRichRequest(f.sends()[0].body);
+  assert.ok(!blocks.some(block=>block.type==='heading'||block.type==='buttons'||block.type==='photo'),'one supported venue of a comparison never becomes the whole reply');
+  assert.deepEqual(targets(blocks).links.filter(([label])=>label==='The Delaunay'),[['The Delaunay',DELAUNAY]]);
+  assert.ok(texts(blocks).join('\n').includes('Dishoom King’s Cross is the busier choice'));
+ }else{assert.equal(f.sends()[0].method,'sendMessage');assert.equal(f.sends()[0].body.reply_markup,undefined);}
+ const evidence={urls:[DISHOOM_HOME,DELAUNAY],citations:[{url:DISHOOM_HOME,title:TITLES[DISHOOM_HOME]},{url:DELAUNAY,title:TITLES[DELAUNAY]}]};
+ const built=buildVenueCards({reply:reply as never,message:'Is Dishoom good for a long dinner, or is there a better restaurant? Send links',evidence});
+ assert.deepEqual(built.cards,[{name:'The Delaunay',website:DELAUNAY,listed:true}]);
+ const rich=renderTelegramRich({...reply,venueCards:built.cards})!;
+ assert.deepEqual((rich.blocks as unknown as Data[]).map(block=>block.type),['paragraph','list']);
+});
+
+test('a branch page that answered 404 is not clickable anywhere: not in the text, not under Sources, in either send path',async t=>{
+ const synthesis={summary:`Franco Manca Canary Wharf is a solid, cheap sourdough pizza stop. Branch page: ${FM_CW}`,sections:[{title:'Links',items:[`Official website: ${FM_CW}`,'Review: https://www.timeout.com/london/restaurants/franco-manca']}],sources:[{title:'Pizzeria in Canary Wharf | Franco Manca',url:FM_CW},{title:'Time Out',url:'https://www.timeout.com/london/restaurants/franco-manca'}],followUp:null};
+ const sources=[FM_CW,FM_HOME,'https://www.timeout.com/london/restaurants/franco-manca'];
+ for(const [id,env] of [[91,{}],[92,{TELEGRAM_RICH_REPLIES:'off'}]] as const){
+  const f=fixture(t,{synthesis,sources,pages:{[FM_HOME]:'<html></html>'},env});
+  await handleUpdate(update(id,FM_ASK+', with source links'));
+  assert.equal(f.sends().length,1);const body=JSON.stringify(f.sends()[0].body);
+  assert.ok(!body.includes('/restaurants/canary-wharf'),'the dead page is gone from text, links and sources');
+  assert.ok(body.includes('timeout.com/london/restaurants/franco-manca'),'a live source is kept');
+  assert.ok(body.includes('moodboard-3.jpg'));
+  if(f.sends()[0].method==='sendRichMessage')assert.ok(targets(assertRichRequest(f.sends()[0].body)).links.some(([label])=>label==='Time Out'));
+ }
+ const kept=withoutDeadLinks(normalizeAssistantReply({summary:`Branch pages\n${FM_SOHO}\n${FM_CW}`,sections:[],sources:[{title:'Soho',url:FM_SOHO},{title:'CW',url:FM_CW.replace(/\/$/,'')}],followUp:null}),[FM_CW]);
+ assert.equal(kept.summary,`Branch pages\n${FM_SOHO}`,'only the dead page is removed');assert.deepEqual(kept.sources,[{title:'Soho',url:FM_SOHO}]);
+});
+
+test('each venue of a comparison is held to its own area, and a sibling branch never passes on another venue’s area',()=>{
+ const reply={summary:'Two good picks',sections:[{title:'Picks',items:['Dishoom: Bombay comfort food','The Delaunay: grand European café']}],sources:[],followUp:null} as never;
+ const evidence={urls:[DISHOOM_KX,DISHOOM_HOME,DELAUNAY],citations:[DISHOOM_KX,DISHOOM_HOME,DELAUNAY].map(url=>({url,title:TITLES[url]}))};
+ const places=[...venuePagePlaces(DISHOOM_KX_PAGE,DISHOOM_KX),...venuePagePlaces(DELAUNAY_PAGE,DELAUNAY)];
+ const both=buildVenueCards({reply,message:'Compare Dishoom in King’s Cross and The Delaunay in Covent Garden, with photos',evidence,places});
+ assert.deepEqual(both.cards.map(card=>[card.name,card.photo,!!card.map]),[['Dishoom',DISHOOM_PHOTO,true],['The Delaunay',DELAUNAY_PHOTO,true]],'the second venue is checked against its own area, not the first');
+ // The areas swapped: neither page confirms the area written after its own name, so neither gets a photo or a map.
+ const swapped=buildVenueCards({reply,message:'Compare Dishoom in Covent Garden and The Delaunay in King’s Cross, with photos',evidence:{urls:[DISHOOM_KX,DISHOOM_HOME,DELAUNAY],citations:evidence.citations},places});
+ assert.deepEqual(swapped.cards.filter(card=>card.photo||card.map),[],'King’s Cross on the Dishoom page does not satisfy "Dishoom in Covent Garden" because the other venue was asked about King’s Cross');
+ // One area for the whole request still applies to every venue.
+ const one=buildVenueCards({reply,message:'Compare Dishoom and The Delaunay in Covent Garden, with photos',evidence,places});
+ assert.deepEqual(one.cards.filter(card=>card.photo).map(card=>card.name),['The Delaunay']);
+});
+
+test('a menu page is never a branch or a landing page, and gives the venue its Menu link',async t=>{
+ const MENUS='https://www.brasseriezedel.com/our-menus/';
+ const reply={summary:'Brasserie Zédel is a good pick for classic French food, with a cheap prix fixe',sections:[],sources:[],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[ZEDEL,MENUS],pages:{[ZEDEL]:ZEDEL_PAGE}});
+ await handleUpdate(update(93,'Is Brasserie Zédel good for dinner? Send its official link, menu and a photo'));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ const found=targets(assertRichRequest(f.sends()[0].body));
+ assert.deepEqual(found.buttons.map(([label,url])=>[label,url.split('?')[0]]),[['Website',ZEDEL],['Map','https://www.google.com/maps/search/'],['Menu',MENUS]]);
+ assert.deepEqual(f.pageRequests,[ZEDEL],'the home page is read, not the menu page');
+ // Only the menu page in the results: it is not used as the venue's landing page or read as its branch.
+ const only=buildVenueCards({reply:reply as never,message:'Is Brasserie Zédel good for dinner? Send its official link, menu and a photo',evidence:{urls:[MENUS],citations:[{url:MENUS,title:'Our Menus | Brasserie Zédel'}]}});
+ assert.deepEqual(only.cards,[]);assert.deepEqual(only.readUrls,[]);
 });

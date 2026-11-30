@@ -269,26 +269,26 @@ test('chain and branch rules are unchanged: a head-office home page is never rea
  const reply={summary:'Brasserie Zédel is the one I’d pick',sections:[],sources:[],followUp:null};
  const home={url:HOME,name:'Brasserie Zédel',address:'20 Sherwood St, London, W1F 7ED',photo:OG_HOME,photoBackup:DEAD,food:true,self:true,about:'Soho, London, UK A Parisian brasserie in Piccadilly'};
  const cards=(message:string,urls:string[],places=[home])=>buildVenueCards({reply,message,evidence:{urls},places}).cards;
- assert.deepEqual(cards(UNNAMED,SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,map:MAP,photo:OG_HOME,photoBackup:DEAD}]);
+ assert.deepEqual(cards(UNNAMED,SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,menu:NAV[2],map:MAP,photo:OG_HOME,photoBackup:DEAD}]);
  // The owner asked about another area than the one the page describes: link only.
- assert.deepEqual(cards('recommend a brasserie in Shoreditch, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
+ assert.deepEqual(cards('recommend a brasserie in Shoreditch, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,menu:NAV[2]}]);
  // The live probe: the page says "Piccadilly", never "Piccadilly Circus". Nearness to a landmark needs one distinctive shared word.
- assert.deepEqual(cards('recommend a brasserie near Piccadilly Circus, with its official link and a photo if available',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,map:MAP,photo:OG_HOME,photoBackup:DEAD}]);
+ assert.deepEqual(cards('recommend a brasserie near Piccadilly Circus, with its official link and a photo if available',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,menu:NAV[2],map:MAP,photo:OG_HOME,photoBackup:DEAD}]);
  // A generic shared word ("Circus") is not the same area, and "in" still needs the whole area: link only.
- assert.deepEqual(cards('recommend a brasserie near Oxford Circus, with a photo',SOURCES,[{...home,about:'A brasserie by Piccadilly Circus'}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
- assert.deepEqual(cards('recommend a brasserie near Canary Wharf, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
- assert.deepEqual(cards('recommend a brasserie in Piccadilly Gardens, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
+ assert.deepEqual(cards('recommend a brasserie near Oxford Circus, with a photo',SOURCES,[{...home,about:'A brasserie by Piccadilly Circus'}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,menu:NAV[2]}]);
+ assert.deepEqual(cards('recommend a brasserie near Canary Wharf, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,menu:NAV[2]}]);
+ assert.deepEqual(cards('recommend a brasserie in Piccadilly Gardens, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,menu:NAV[2]}]);
  // The owner named the venue, perhaps with a branch: a lone home page whose place is not the site's own is no evidence for it.
  assert.deepEqual(cards('Brasserie Zédel Manchester, send a photo',[HOME],[{...home,self:false}]),[]);
  // A typed name beside another recommendation gets no card, and the other place is linked without a photo: the owner may have asked about the typed one.
  const PADELLA='https://www.padella.co/';
- assert.deepEqual(buildVenueCards({reply:{summary:'Padella is the better cheap dinner, a short walk from Brasserie Zédel',sections:[],sources:[],followUp:null},message:'Brasserie Zédel area cheap dinner, send a photo',evidence:{urls:[...SOURCES,PADELLA]},places:[{url:PADELLA,name:'Padella',address:'6 Southwark St, London, SE1 1TQ',photo:'https://www.padella.co/images/pasta.jpg',food:true}]}).cards,[{name:'Padella',website:PADELLA}]);
+ assert.deepEqual(buildVenueCards({reply:{summary:'Padella is the better cheap dinner, a short walk from Brasserie Zédel',sections:[],sources:[],followUp:null},message:'Brasserie Zédel area cheap dinner, send a photo',evidence:{urls:[...SOURCES,PADELLA]},places:[{url:PADELLA,name:'Padella',address:'6 Southwark St, London, SE1 1TQ',photo:'https://www.padella.co/images/pasta.jpg',food:true}]}).cards,[{name:'Padella',website:PADELLA,listed:true}]);
  // The place does not give the site root or this page as its own address: a home page beside other pages is not trusted.
- assert.deepEqual(cards(UNNAMED,SOURCES,[{...home,self:false}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
+ assert.deepEqual(cards(UNNAMED,SOURCES,[{...home,self:false}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,menu:NAV[2]}]);
  // A branch list on the site: the home page is not read at all.
  assert.equal(buildVenueCards({reply,message:UNNAMED,evidence:{urls:[HOME,'https://www.brasseriezedel.com/restaurants/manchester']}}).readUrl,null);
  // Two different addresses declared: ambiguous, link only.
- assert.deepEqual(cards(UNNAMED,SOURCES,[home,{...home,address:'1 Other Street, London, E1 1AA'}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
+ assert.deepEqual(cards(UNNAMED,SOURCES,[home,{...home,address:'1 Other Street, London, E1 1AA'}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,menu:NAV[2]}]);
 });
 
 test('photo and link preferences still win, including "don’t include a photo"',async t=>{
