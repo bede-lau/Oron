@@ -171,3 +171,7 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 - **Leases.** One new lease per job, deterministic lease ID, provider TTL, teardown in `finally` with its own timeout, visible cleanup failures, reconciliation after a crash.
 - **Shopping scope.** Read-only discovery and hand-off links verified by the existing shopping reader. The owner-reviewed basket and payment boundary is unchanged.
 - **Default.** Off. With the gate off, chat and shopping behave as before.
+
+## 2026-11-30 · Owner Telegram commitment pilot
+
+The first tracked action is a single Gmail invitation → Calendar draft. Use the existing typed interpretation, read-only invitation preflight, action approval and scheduler boundaries. The committed Telegram turn is the conversation anchor. Keep tracking state separate from profile facts, and close it only on verified Calendar evidence for the linked action. Other tracked operations will require their own verifier. Existing transport callbacks and provider authorization remain the source of write authority. Treat an uncertain write as read-only reconciliation work, bound reminders to explicit consent and stop at the event or on cancellation. This entry records the contract before implementation.

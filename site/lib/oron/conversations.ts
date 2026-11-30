@@ -286,7 +286,7 @@ export function conversationStore(database: D1Database) {
       database.prepare("DELETE FROM records WHERE owner=? AND kind='memory-proposal' AND (json_extract(data,'$.conversationId')=? OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.behaviorEvidence'),'[]')) e WHERE json_extract(e.value,'$.conversationId')=?))").bind(owner,id,id),
       // Content-free semantic-habit claims anchored to this chat, and its workflow requests/runs.
       database.prepare("DELETE FROM records WHERE owner=? AND kind='behavior-semantic-claim' AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.anchors'),'[]')) a WHERE json_extract(a.value,'$.conversationId')=?)").bind(owner, id),
-      database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('workflow-request','workflow-run','outcome-outbox') AND json_extract(data,'$.conversationId')=?").bind(owner, id),
+      database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('workflow-request','workflow-run','outcome-outbox','calendar-commitment') AND json_extract(data,'$.conversationId')=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='continuation-summary' AND json_extract(data,'$.conversationId')=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id),
@@ -296,6 +296,7 @@ export function conversationStore(database: D1Database) {
       // the recreated default chat) can neither regenerate nor replay deleted work.
       database.prepare(`UPDATE records SET data=json_set(json_remove(data,'$.leaseUntil','$.messageId','$.userMessageId'),'$.status','cancelled','$.errorCode','conversation_deleted','$.finishedAt',?),updated_at=? WHERE owner=? AND kind='${TURN_KIND}' AND json_extract(data,'$.conversationId')=?`).bind(now, now, owner, id),
       // Unapproved drafts derived from this chat's recalled messages go with it.
+      database.prepare("DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND json_type(data,'$.inviteCommitment')='object' AND json_extract(data,'$.status') IN ('draft','approved')").bind(owner, id),
       database.prepare(`DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.status') IN ('draft','approved') AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.contextMessageRefs'),'[]')) ref WHERE json_extract(ref.value,'$.conversationId')=?)`).bind(owner, id),
       bumpPrivacyRevision(owner),
     ];
