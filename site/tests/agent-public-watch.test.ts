@@ -80,6 +80,61 @@ test('safe Instagram and retailer URLs become explicit confirmed topic watches w
   }
 });
 
+test('model selection prepares a public watch, keeps its exact review through clarification, and cannot approve it', {concurrency:false},async t=>{
+  const {run,sqlite}=fixture(t);
+  const {conversationStore}=await import('../lib/oron/conversations.ts');
+  const {db}=await import('../lib/oron/store.ts');
+  await conversationStore(db()).append('owner','current','PRIVATE_FIXTURE_ONLY: draft a confidential note',
+    {summary:'Draft note ready for review',sections:[],sources:[],followUp:null},{deferMemoryJob:true});
+  environment.MODEL_FIRST_ROUTER='true';
+  t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+  const choices:Array<{expected:string;tool:string;args:Data}>=[];
+  let calls=0;
+  globalThis.fetch=async(input,init)=>{
+    assert.equal(new URL(String(input)).hostname,'api.openai.com','the deferred watch cannot fetch the public target before scheduling');
+    const choice=choices.shift();
+    assert.ok(choice);
+    calls++;
+    const body=JSON.parse(String(init?.body));
+    assert.deepEqual(JSON.parse(body.input).recentTurns,[]);
+    assert.doesNotMatch(body.input,/PRIVATE_FIXTURE_ONLY/);
+    assert.deepEqual(body.tools.map((tool:Data)=>tool.name).sort(),['clarify_request',choice.expected].sort());
+    return Response.json({output:[{type:'function_call',name:choice.tool,arguments:JSON.stringify(choice.args)}]});
+  };
+  const request='Watch https://www.nike.com/gb/w/new-shoes for Nike shoe price drops weekly';
+  const count=()=>sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n;
+  choices.push({expected:'prepare_public_watch',tool:'confirm_public_watch',args:{}});
+  await assert.rejects(ask('owner',request,false,undefined,'current',{deferMemoryJob:true}),/choose one tool/i);
+  assert.equal(count(),0);
+  choices.push({expected:'prepare_public_watch',tool:'prepare_public_watch',args:{}});
+  const prepared=await run('typed-watch-proposal',request);
+  assert.equal(prepared.kind,'completed');
+  assert.equal(count(),0);
+  const original=sqlite.prepare("SELECT id,data FROM records WHERE kind='message' AND json_extract(data,'$.watchProposal') IS NOT NULL").get()!;
+  assert.ok(original.id);
+  choices.push({expected:'confirm_public_watch',tool:'clarify_request',args:{question:'Start this weekly watch?'}});
+  const question=await run('typed-watch-clarify','confirm watch');
+  assert.ok(question.kind==='completed');
+  assert.equal(question.result.reply.summary,'Start this weekly watch?');
+  assert.equal(count(),0);
+  const copied=sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.watchProposalMessageId')=?").get(original.id as string);
+  assert.deepEqual(JSON.parse(String(copied?.data)).watchProposal,JSON.parse(String(original.data)).watchProposal);
+  choices.push({expected:'confirm_public_watch',tool:'confirm_public_watch',args:{}});
+  assert.equal((await run('typed-watch-confirm','confirm watch')).kind,'completed');
+  assert.equal(count(),1);
+  await run('typed-watch-confirm','confirm watch');
+  assert.equal(count(),1);
+  choices.push({expected:'prepare_public_watch',tool:'clarify_request',args:{question:'Which page should I watch?'}});
+  const waiting=await run('typed-watch-needs-link','Watch this page for changes every day');
+  assert.equal(waiting.kind,'completed');
+  choices.push({expected:'prepare_public_watch',tool:'prepare_public_watch',args:{}});
+  const byLink=await run('typed-watch-link','https://www.gov.uk/example');
+  assert.ok(byLink.kind==='completed');
+  assert.match(byLink.result.reply.followUp??'',/confirm watch/i);
+  assert.equal(count(),1,'supplying a requested link only makes a draft');
+  assert.equal(calls,6);
+});
+
 test('student shopping chat asks for UK size and returns only the verified size-specific merchant handoff', {concurrency:false},async t=>{
   const {run,sqlite}=fixture(t);
   let requests=0;
