@@ -61,3 +61,8 @@ export function pinnedBranch(siteHost: string, named: (branch: string) => boolea
   const record = PINNED_BRANCHES.find(entry => entry.site === site && named(entry.branch) && isVenueOwnedImage(entry.photo, entry.website));
   return record ? { label: record.label, address: record.address, website: record.website, menu: record.menu, photo: record.photo } : null;
 }
+
+/** The canonical pages of the pinned branches `named` accepts: Oron may read one as that branch's official page. */
+export function pinnedBranchPages(named: (site: string, branch: string, website: string) => boolean): string[] {
+  return PINNED_BRANCHES.filter(entry => named(entry.site, entry.branch, entry.website)).map(entry => entry.website);
+}

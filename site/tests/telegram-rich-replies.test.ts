@@ -912,3 +912,45 @@ test('a clause that carries a price or a time is kept even when it also has a ph
  assert.ok(said.includes('£19.75')&&said.includes('11:30am'),'the price and the time stay');
  assert.ok(!said.includes('generic image'),'a clause that is only about the picture still goes');
 });
+
+test('v289 Dishoom shape: search never returned the branch page, so the catalogued canonical page is read, and the pinned branch stands in when it is empty',async t=>{
+ const empty=padded('<!DOCTYPE html><html><head><title>Dishoom</title></head><body><div id="app"></div></body></html>',833_565);
+ const reply={summary:'Yes, Dishoom King’s Cross is a good dinner pick: Bombay comfort food in a big Victorian transit shed',sections:[{title:'Details',items:['![Dishoom King’s Cross](https://upload.wikimedia.org/wikipedia/commons/1/1a/Dishoom_Kings_Cross.jpg)','Official website: https://www.dishoom.com/kings-cross/','Menu: https://www.dishoom.com/menu/kings-cross-all-day/','Address: 5 Stable Street, London N1C 4AB']}],sources:[],followUp:null};
+ for(const [id,sources,pages] of [
+  [170,[DISHOOM_MENU,KX_ESTATE],{[DISHOOM_KX]:empty,[DISHOOM_MENU]:empty}],
+  [171,[KX_ESTATE],{[DISHOOM_KX]:empty}],
+  [172,[DISHOOM_HOME,'https://www.dishoom.com/journal/kings-cross-story/'],{[DISHOOM_KX]:{status:403},[DISHOOM_HOME]:DISHOOM_HOME_PAGE}],
+ ] as const){
+  const f=fixture(t,{synthesis:reply,sources:[...sources],pages:pages as never});
+  await handleUpdate(update(id,LIVE_DISHOOM_ASK));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],`case ${id}`);
+  const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks),body=JSON.stringify(f.sends()[0].body);
+  assert.deepEqual(found.photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]],`case ${id}: the branch’s own photo`);
+  assert.deepEqual(found.buttons.map(([label,url])=>[label,url.split('?')[0]]),[['Website',DISHOOM_KX],['Map','https://www.google.com/maps/search/'],['Menu',DISHOOM_MENU]],`case ${id}`);
+  assert.ok(!body.includes('wikimedia')&&!body.includes('!['),`case ${id}: no raw external image`);
+  assert.deepEqual(f.pageRequests,[DISHOOM_KX],`case ${id}: one read, of the catalogued branch page`);
+  assert.equal(f.traces[0].state,'card_pinned_branch');assert.equal(f.traces[0].pageSource,'catalog');
+ }
+ // The catalogued page is read and declares the branch itself: the live page wins, as for any venue.
+ const live=fixture(t,{synthesis:reply,sources:[KX_ESTATE],pages:{[DISHOOM_KX]:DISHOOM_KX_PAGE}});
+ await handleUpdate(update(173,LIVE_DISHOOM_ASK));
+ assert.equal(live.traces[0].state,'card_with_photo');assert.deepEqual(targets(assertRichRequest(live.sends()[0].body)).photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]]);
+ // Guards: another place declared, a redirect, a 404, no photo asked, another branch named, the reply about another branch.
+ for(const [id,ask,text,pages] of [
+  [174,LIVE_DISHOOM_ASK,reply.summary,{[DISHOOM_KX]:dishoomBranch(DISHOOM_KX,'Covent Garden','12 Upper St Martin’s Lane','WC2H 9FB',DISHOOM_PHOTO)}],
+  [175,LIVE_DISHOOM_ASK,reply.summary,{[DISHOOM_KX]:{redirect:DISHOOM_HOME},[DISHOOM_HOME]:empty}],
+  [176,LIVE_DISHOOM_ASK,reply.summary,{[DISHOOM_KX]:{status:404}}],
+  [177,'Would you recommend Dishoom King’s Cross for dinner? Keep it short.',reply.summary,{[DISHOOM_KX]:empty}],
+  [178,'Dishoom King’s Cross or Dishoom Covent Garden for dinner? Show a real photo.',reply.summary,{[DISHOOM_KX]:empty}],
+  [179,LIVE_DISHOOM_ASK,'Dishoom Covent Garden is the better dinner pick',{[DISHOOM_KX]:empty}],
+ ] as const){
+  const closed=fixture(t,{synthesis:{summary:text,sections:[],sources:[],followUp:null},sources:[KX_ESTATE],pages:pages as never});
+  await handleUpdate(update(id,ask));
+  assert.equal(closed.sends().length,1,`case ${id}`);
+  assert.ok(!JSON.stringify(closed.sends()[0].body).includes(DISHOOM_PHOTO),`case ${id}: no pinned photo`);
+ }
+ // Photos declined: the catalogued page is still the branch's page, but no photo is sent.
+ const declined=fixture(t,{synthesis:reply,sources:[KX_ESTATE],pages:{[DISHOOM_KX]:empty}});
+ await handleUpdate(update(180,LIVE_DISHOOM_ASK+' Actually no photos'));
+ assert.ok(!JSON.stringify(declined.sends()[0].body).includes('cdn.sanity.io'));
+});

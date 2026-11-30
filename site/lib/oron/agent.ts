@@ -2285,7 +2285,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  reply=withoutRenderedTerminalPeriod(reply);
  // Which gate a venue visual stopped at: fixed words, counts and milliseconds only, never owner text or an address.
- const venueTrace:{state:string;candidates?:number;typed?:boolean;page?:string;pages?:number;pagesDone?:number;pageMs?:number;pageBytes?:number;pageKind?:string;photos?:number;photo?:boolean;backup?:boolean;map?:boolean}={state:'not_eligible'};
+ const venueTrace:{state:string;candidates?:number;typed?:boolean;page?:string;pages?:number;pagesDone?:number;pageMs?:number;pageBytes?:number;pageKind?:string;pageSource?:string;photos?:number;photo?:boolean;backup?:boolean;map?:boolean}={state:'not_eligible'};
  if(venueCardsWanted&&webEvidence&&!preparedAction&&!actionClarification){
   try{
    const evidence={urls:webEvidence.urls,searchSourceUrls:webEvidence.searchSourceUrls,citations:webEvidence.citations};
@@ -2313,7 +2313,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     clearTimeout(timer);
     const reads=[...done],finished=reads.filter((item):item is Read=>!!item);
     const places=finished.flatMap(item=>item.places),bytes=finished.reduce((sum,item)=>sum+item.bytes,0),status=reads[0]?.status??'grace_timeout';
-    Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(status)?status:'other',pageMs:Date.now()-began,pageBytes:bytes,pages:sites.length,pagesDone:finished.length,pageKind:(()=>{try{return new URL(sites[0]).pathname.replace(/\/+$/,'')?'page':'home';}catch{return 'other';}})()});
+    Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(status)?status:'other',pageMs:Date.now()-began,pageBytes:bytes,pages:sites.length,pagesDone:finished.length,pageKind:(()=>{try{return new URL(sites[0]).pathname.replace(/\/+$/,'')?'page':'home';}catch{return 'other';}})(),pageSource:first.catalog?'catalog':'search'});
     // Only a page that completed with "not found" or "gone" counts as gone: never a timeout or an unknown failure.
     const gone=sites.filter((_site,index)=>/^http_(?:404|410)$/.test(reads[index]?.status??''));
     // A page that answered "not found" is never offered as a link: out of the text and the source list.
