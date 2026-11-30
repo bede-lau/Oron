@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## A private reminder for a forecasted renewal
+
+The subscription engine derives the exact occurrence. A reminder review binds its date and source version to the student's chosen time. The guarded confirmation checks the current source. One saved reminder identity represents one subscription and renewal date, including after re-enrollment. The saved schedule is a private snapshot.
+
 ## Move a verified test appointment
 
 A move review references the signed student's existing booking and a newly available slot. The provider write uses the existing receipt ID. The unchanged booking claim and proposed interval both remain reserved from the first attempt until exact readback. Verification changes the confirmed time and frees the original interval. A read of the original time during uncertainty leaves both claims in place.
