@@ -26,6 +26,10 @@ The capture ticket supplies exact reviewed fields and a current source witness. 
 
 For Gmail, the student opens one Inbox message and requests capture with a short-lived proof of the checked body. A matching reread produces a proposed or incomplete event. The same review can lead to an approved calendar file or a separate Google Calendar approval. The source revision and both Gmail connection versions fence the pending write. Reconnection keeps the same provider event identity when the source and reviewed fields match.
 
+## London bus arrivals
+
+Student search produces an expiring location ticket. Choosing the location produces tickets for the exact physical stops returned by TfL. Choosing one stop retrieves up to six future predictions and a source link. Each request uses the shared TfL rate limits and checks student access before retrieval and before returning results. Expiry returns the student to search. A location or direction change clears the view and discards late results.
+
 ## Private workspace support for a study step
 
 The student study-goal component displays user-requested support for one active goal version. The view owns that state. Selecting a goal change enters the existing study-goal review, and the current server revision still governs any save.

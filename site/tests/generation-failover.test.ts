@@ -103,11 +103,27 @@ test('with failover disabled the chat path is unchanged; enabled, a private turn
 });
 
 
-test('a slow primary reserves a real timeout window for the backup and revocation stops a queued backup',async t=>{
+test('a slow primary reserves a timeout window for the backup and revocation stops a queued backup',async t=>{
  const {sqlite}=fixture(t);await saveSettings('owner',{generationFailover:{enabled:true,fallbackDataRoutes:['public']}});
- const began=Date.now();let attempts=0;
- const result=await generateWithFailover({...base,deadlineMs:6500,dataRoute:'public',fetchImpl:(async(_url,init)=>{attempts++;if(attempts===1)return await new Promise<Response>((_,reject)=>init?.signal?.addEventListener('abort',()=>reject(init.signal?.reason),{once:true}));return Response.json(modelJson('backup'));}) as typeof fetch});
- assert.equal(result.failedOver,true);assert.equal(result.receipts[0].failure,'timeout');assert.equal(attempts,2);assert.ok(Date.now()-began<6500,'the backup still has time');
+ let now=Date.now(),attempts=0;
+ const windows:number[]=[];
+ const timeout=t.mock.method(AbortSignal,'timeout',(ms:number)=>{
+  windows.push(ms);
+  const controller=new AbortController();
+  if(windows.length===1)queueMicrotask(()=>{
+   now+=ms;
+   controller.abort(new DOMException('Primary timed out','TimeoutError'));
+  });
+  return controller.signal;
+ });
+ const result=await generateWithFailover({...base,deadlineMs:6500,now:()=>now,dataRoute:'public',fetchImpl:async(_url,init)=>{
+  attempts++;
+  if(attempts===1)return await new Promise<Response>((_,reject)=>init?.signal?.addEventListener('abort',()=>reject(init.signal?.reason),{once:true}));
+  return Response.json(modelJson('backup'));
+ }});
+ timeout.mock.restore();
+ assert.equal(result.failedOver,true);assert.equal(result.receipts[0].failure,'timeout');assert.equal(attempts,2);
+ assert.deepEqual(windows,[3250,3250],'the backup receives the remainder of the shared deadline');
  sqlite.prepare("DELETE FROM keys WHERE key LIKE 'provider-cooldown:%'").run();attempts=0;
  await assert.rejects(generateWithFailover({...base,dataRoute:'public',fetchImpl:(async()=>{attempts++;await saveSettings('owner',{generationFailover:{enabled:false,fallbackDataRoutes:['public']}});return new Response('busy',{status:503});}) as typeof fetch}));
  assert.equal(attempts,1,'permission is rechecked before dispatching a backup');
