@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Manual student subscription forecasts
+
+The student ledger routes a separate recurring schedule resource. An encrypted, student-scoped collection stores approved user-entered schedules and receipts for exact retries. The month projection is read-only. Compute occurrences directly from the original date and return integer totals by billed currency. The ledger keeps its own records and totals independently.
+
 ## Private Telegram watch controls
 
 The Telegram update router supplies a verified private binding and native reply metadata. The watch module resolves a single current successful receipt in that student's scope, checks the exact saved Telegram connection, and applies pause, resume, snooze or stop through the ordinary watch mutation. The write verifies the same receipt, student, connection and watch version. The scheduler still reads the same watch state.
