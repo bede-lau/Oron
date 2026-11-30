@@ -353,7 +353,16 @@ async function handle(request:Request){
    const ledger=await import('@/lib/oron/spending-ledger');
    const {scope}=access.grant;
    let report;
-   if(path[2]==='bills'){
+   if(path[2]==='subscriptions'){
+    const subscriptions=await import('@/lib/oron/student-subscriptions');
+    if(method==='GET')report=await subscriptions.studentSubscriptions(access.grant,new URL(request.url).searchParams.get('month'));
+    else if(method==='POST'){
+     const input=await jsonBody(request);
+     if(input?.operation==='review')report=await subscriptions.reviewSubscription(access.grant,input);
+     else if(input?.operation==='confirm')report=await subscriptions.confirmSubscription(access.grant,input);
+     else throw new HttpError(400,'Review the subscription first.');
+    }else throw new HttpError(405,'Use the private subscription controls.');
+   }else if(path[2]==='bills'){
     const bills=await import('@/lib/oron/student-bill-reminders');
     if(method==='GET'){const checkedAt=Date.now();report={checkedAt,reminders:await bills.studentBills(access.grant,checkedAt)};}
     else if(method==='POST'){

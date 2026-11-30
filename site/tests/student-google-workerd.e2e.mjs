@@ -32,7 +32,7 @@ const telegramBot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
 const telegramSecret='synthetic-calendar-telegram-webhook';
 const telegramWebhook=origin+'/api/telegram/webhook';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -48,6 +48,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   STUDENT_GOOGLE_EVENT_PARTICIPANTS:roster,STUDENT_GMAIL_PARTICIPANTS:roster,STUDENT_CONTACTS_PARTICIPANTS:roster,
   OWNER_GOOGLE_PROJECT_NUMBER:'991133'};
  if(study||telegram)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
+ if(ledger)bindings.STUDENT_LEDGER_PARTICIPANTS=roster;
  if(groups)bindings.GROUP_COORDINATION_PREVIEW='true';
  if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
   TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
@@ -799,6 +800,58 @@ test('compiled shared task release leaves the agreed plan and membership intact'
  const other=await f.request(a,path);
  assert.deepEqual(other.tasks,released.tasks);
  assert.equal(other.plan.agreed,true);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student subscription forecast keeps recurring estimates separate from recorded spending',{timeout:30_000},async t=>{
+ const f=await setup(t,{ledger:true});
+ const ledger='/api/student-workspace/spending-ledger',path=ledger+'/subscriptions';
+ const year=new Date().getUTCFullYear()+1,february=year+'-02',march=year+'-03';
+ const read=(actor,month=february)=>f.request(actor,path+'?month='+month);
+ const initial=await read(a);
+ assert.match(initial.asOf,/^\d{4}-\d{2}-\d{2}$/);
+ assert.deepEqual(initial.items,[]);
+ const expense=await f.request(a,ledger+'/review',{operation:'add',id:crypto.randomUUID(),expectedVersion:null,
+  fields:{date:initial.asOf,amount:'15.00',currency:'GBP',kind:'expense',basis:'recorded',category:'Books'}});
+ const actual=await f.request(a,ledger+'/confirm',{confirmed:true,token:expense.token});
+ const review=(actor,action,id,expectedVersion,fields)=>f.request(actor,path,{operation:'review',action,id,expectedVersion,...(fields?{fields}:{})});
+ const confirm=(actor,token,status=200)=>f.request(actor,path,{operation:'confirm',confirmed:true,token},status);
+ const monthly={name:'Fixture monthly subscription',amount:'9.99',currency:'GBP',billingDate:year+'-01-31',cadence:'monthly'};
+ let lastLeap=year;
+ while(new Date(Date.UTC(lastLeap,1,29)).getUTCMonth()!==1)lastLeap--;
+ const annual={name:'Fixture yearly subscription',amount:'24',currency:'EUR',billingDate:lastLeap+'-02-29',cadence:'yearly'};
+ const ids=[crypto.randomUUID(),crypto.randomUUID()];
+ const first=await review(a,'add',ids[0],null,monthly);
+ assert.equal(first.item.amountMinor,999);
+ assert.deepEqual((await read(a)).items,[]);
+ await confirm(b,first.token,409);
+ assert.deepEqual(await Promise.all([confirm(a,first.token),confirm(a,first.token)]),[{saved:true},{saved:true}]);
+ await confirm(a,(await review(a,'add',ids[1],null,annual)).token);
+ const forecast=await read(a);
+ const lastDay=new Date(Date.UTC(year,2,0)).toISOString().slice(0,10);
+ assert.equal(forecast.items.length,2);
+ assert.deepEqual(forecast.occurrences.map(o=>o.date),[lastDay,lastDay]);
+ assert.deepEqual(forecast.totals,[{currency:'EUR',amountMinor:2400},{currency:'GBP',amountMinor:999}]);
+ assert.deepEqual((await read(a,march)).occurrences.map(o=>o.date),[year+'-03-31']);
+ assert.deepEqual((await read(a,'2000-02')).occurrences,[]);
+ assert.deepEqual((await read(b)).items,[]);
+ await f.request('fixture-owner',path,undefined,404);
+ const original=forecast.items.find(i=>i.id===ids[0]);
+ const oldStop=await review(a,'stop',original.id,original.version);
+ const edited=await review(a,'edit',original.id,original.version,{...monthly,amount:'11.49'});
+ await confirm(a,edited.token);
+ await confirm(a,oldStop.token,409);
+ const changed=await read(a,march);
+ assert.deepEqual(changed.totals,[{currency:'GBP',amountMinor:1149}]);
+ const updated=changed.items.find(i=>i.id===ids[0]);
+ const stop=await review(a,'stop',updated.id,updated.version);
+ await confirm(a,stop.token);
+ const stopped=await read(a,march);
+ assert.deepEqual(stopped.totals,[]);
+ assert.equal(stopped.items.find(i=>i.id===ids[0]).status,'stopped');
+ assert.deepEqual(await f.request(a,ledger),actual);
+ assert.deepEqual((await f.request(a,ledger+'/bills')).reminders,[]);
  assert.deepEqual(f.calls,[]);
  assert.deepEqual(f.unexpected,[]);
 });
