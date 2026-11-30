@@ -2299,9 +2299,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     const sites=first.readUrls,began=Date.now();
     type Read={places:VenuePagePlace[];status:string;bytes:number;blocked:boolean};
     // The page itself gave no place: it was refused, too large, too slow, or it loaded with nothing declared (a
-    // client-rendered page). Never a page that answered "not found", was not HTML, or sent the read somewhere else.
+    // client-rendered page). Never a page that answered "not found", was not HTML, sent the read somewhere else, or
+    // gave any fact of its own (it may describe the place in a form the place reader does not take).
     const samePage=(a:string,b:string)=>{try{const x=new URL(a),y=new URL(b);return x.hostname.replace(/^www\./,'')===y.hostname.replace(/^www\./,'')&&x.pathname.replace(/\/+$/,'')===y.pathname.replace(/\/+$/,'');}catch{return false;}};
-    const usablePage=(site:string,pages:{url:string;finalUrl?:string;status:string}[])=>pages.length>0&&pages.every(page=>!page.finalUrl||!samePage(page.url,site)||samePage(page.finalUrl,site))&&!pages.some(page=>/^(?:redirect_limit|blocked_redirect|blocked_url|unsupported_content|request_limit|not_attempted|http_(?:404|410))$/.test(page.status));
+    const usablePage=(site:string,pages:{url:string;finalUrl?:string;status:string}[])=>pages.length>0&&pages.every(page=>!page.finalUrl||!samePage(page.url,site)||samePage(page.finalUrl,site))&&!pages.some(page=>/^(?:retrieved|redirect_limit|blocked_redirect|blocked_url|unsupported_content|request_limit|not_attempted|http_(?:404|410))$/.test(page.status));
     const readOne=(site:string):Promise<Read>=>import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>({places:result.pages.flatMap(page=>page.places??[]),status:result.pages[0]?.status??'not_attempted',bytes:result.bytes,blocked:usablePage(site,result.pages)}),()=>({places:[] as VenuePagePlace[],status:'unavailable',bytes:0,blocked:true}));
     // Each page's result is kept as it completes. At the shared deadline the finished ones are used and the rest
     // count as timed out, so one slow site never costs another venue its verified photo.

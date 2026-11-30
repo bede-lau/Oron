@@ -885,3 +885,17 @@ test('v286 shortlist shape: a text-only venue in the middle keeps its place, so 
  const last=(loose.blocks as unknown as Data[]).filter(block=>block.type==='list').pop()!;
  assert.ok((last.items as Data[]).every(item=>item.value===undefined&&item.type===undefined));
 });
+
+test('review of the v286 fixes: a page with facts of its own is not replaced, and an entry that mentions another venue keeps both ranks',async t=>{
+ // The branch page gives facts (a Place the place reader does not take) but no restaurant: no pinned stand-in.
+ const page=head(DISHOOM_KX,{'og:title':'Dishoom | King’s Cross'},[{'@context':'https://schema.org','@type':'Place',name:'Dishoom King’s Cross branch',address:{'@type':'PostalAddress',streetAddress:'1 Other Street',addressLocality:'London',postalCode:'N1 9AA'},telephone:'+44 20 7420 9321',openingHours:'Mo-Su 08:00-23:00'}]);
+ const reply={summary:'Yes, Dishoom King’s Cross is a good dinner pick',sections:[],sources:[],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[DISHOOM_KX],pages:{[DISHOOM_KX]:page}});
+ await handleUpdate(update(160,LIVE_DISHOOM_ASK));
+ assert.equal(f.sends().length,1);
+ assert.equal(f.traces[0].page,'retrieved');assert.ok(!JSON.stringify(f.sends()[0].body).includes(DISHOOM_PHOTO));
+ const cards=[{name:'Dishoom King’s Cross',website:DISHOOM_KX,photo:DISHOOM_PHOTO,listed:true as const},{name:'The Delaunay',website:DELAUNAY,photo:DELAUNAY_PHOTO,listed:true as const}];
+ const rich=renderTelegramRich({...normalizeAssistantReply({summary:'Three picks',sections:[{title:'Shortlist',items:['Dishoom King’s Cross: livelier than The Delaunay','Brasserie Zédel: classic French','The Delaunay: grand European café']}],sources:[],followUp:null}),venueCards:cards})!;
+ const show=(rich.blocks as unknown as Data[]).find(block=>block.type==='slideshow')!;
+ assert.deepEqual((show.blocks as Data[]).map(block=>plain((block.caption as Data).text)),['1. Dishoom King’s Cross','3. The Delaunay']);
+});

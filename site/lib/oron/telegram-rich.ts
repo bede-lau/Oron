@@ -114,10 +114,12 @@ export function renderTelegramRich(input:unknown,options:{includeSources?:boolea
  // section titles), so a venue with no card in the middle leaves a gap: 1 and 3. With no list in the reply the
  // venues are numbered in order. When a venue's place cannot be found, no numbers are shown at all.
  const names=(value:string,card:VenueCard)=>value.toLocaleLowerCase().includes(card.name.toLocaleLowerCase());
+ // A row is a venue's own entry when it starts with the name; a row that only mentions it (a comparison) is second choice.
+ const leads=(value:string,card:VenueCard)=>value.replace(/^[\s\d.)*•\-–]+/,'').toLocaleLowerCase().startsWith(card.name.toLocaleLowerCase());
  const best=reply.sections.map(section=>({rows:section.items,hits:shown.filter(card=>section.items.some(item=>names(item,card))).length})).sort((a,b)=>b.hits-a.hits)[0];
  const titles=reply.sections.map(section=>section.title);
  const listRows=best&&best.hits>0?best.rows:shown.some(card=>titles.some(title=>names(title,card)))?titles:[];
- const places=new Map(shown.map((card,index)=>[card,listRows.length?listRows.findIndex(entry=>names(entry,card))+1:index+1]));
+ const places=new Map(shown.map((card,index)=>[card,listRows.length?(listRows.findIndex(entry=>leads(entry,card))+1||listRows.findIndex(entry=>names(entry,card))+1):index+1]));
  const numberOf=(card:VenueCard)=>places.get(card)??0;
  const numbered=[...places.values()].every(place=>place>0)&&new Set(places.values()).size===places.size;
  const text=(value:string)=>inline(value,lone?[]:shown,used,links);
