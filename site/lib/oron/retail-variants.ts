@@ -155,6 +155,10 @@ async function clothing(request:Request,fetcher:typeof fetch) {
   return choices;
 }
 
+export function isRetailVariantTurn(message:string,pending?:string){
+ return parse(message,pending)!==null;
+}
+
 export async function retailVariants(message:string,pending?:string,fetcher=fetch,now=Date.now(),reserve?:()=>Promise<boolean>):Promise<Result|null> {
   const request=parse(message,pending);
   if(!request||'reply' in request)return request;

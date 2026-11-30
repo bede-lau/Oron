@@ -83,12 +83,19 @@ async function readForm(fetcher:typeof fetch,body?:URLSearchParams) {
   return readBounded(response,500_000);
 }
 
+const demoAsk=/^(?:(?:please|can you) )?(?:check|find|show|compare)(?: me)? (?:a |the )?(?:HotelDruid (?:hotel )?demo(?: availability| hotel availability| room availability)?|(?:hotel|room) availability (?:in|at|using) (?:the )?HotelDruid demo)\b/i;
+const propertyAsk=/^(?:(?:please|can you) )?(?:check|find|show|compare)(?: me)? (?:hotel availability|(?:a |available )?rooms?|(?:a |available )?hotel) (at|in) (.{2,180})$/i;
+const demoFollowup=/^(?:from )?\d{4}-\d\d-\d\d\b/;
+export function isHotelAvailabilityTurn(message:string,pendingDemo:boolean){
+ const text=message.trim().replace(/[.!?]$/,'');
+ return demoAsk.test(text)||pendingDemo&&demoFollowup.test(text)||propertyAsk.test(text);
+}
+
 export async function hotelAvailability(message:string,pendingDemo=false,fetcher=fetch,now=Date.now(),reserve?:()=>Promise<boolean>):Promise<Result|null> {
   const text=message.trim().replace(/[.!?]$/,'');
-  const demoAsk=/^(?:(?:please|can you) )?(?:check|find|show|compare)(?: me)? (?:a |the )?(?:HotelDruid (?:hotel )?demo(?: availability| hotel availability| room availability)?|(?:hotel|room) availability (?:in|at|using) (?:the )?HotelDruid demo)\b/i;
   const isDemo=demoAsk.test(text);
-  if(!isDemo&&!(pendingDemo&&/^(?:from )?\d{4}-\d\d-\d\d\b/.test(text))) {
-    const look=/^(?:(?:please|can you) )?(?:check|find|show|compare)(?: me)? (?:hotel availability|(?:a |available )?rooms?|(?:a |available )?hotel) (at|in) (.{2,180})$/i.exec(text);
+  if(!isDemo&&!(pendingDemo&&demoFollowup.test(text))) {
+    const look=propertyAsk.exec(text);
     if(!look)return null;
     const [target,...constraints]=look[2].split(/\s+(?=from\b|on\b|for\b|under\b|between\b|\d{4}-\d\d-\d\d\b)/i);
     const normalized=target.toLowerCase().replace(/[’'()]/g,'').replace(/\s+/g,' ').trim();

@@ -86,19 +86,32 @@ function rail(request:string,now:number):Result{
   return result('Use National Rail to check this journey and choose a fare.','needs_input',[railPage],[match[1]+' to '+match[2],date+' after '+match[4]+' (Europe/London)','Confirm passengers and railcards in the planner. Availability and fare are unverified.'],'Requested journey');
 }
 
-export async function ukTravelShopping(message:string,pending:Need|undefined,now=Date.now()):Promise<Result|null>{
+function ukRequest(message:string,pending:Need|undefined):[Need,string]|null{
   const text=message.trim().replace(/[.!?]$/,'');
   const tubeMatch=/^(?:(?:show|check|find|when are) (?:me )?(?:the )?)?(?:next |upcoming )?(?:london )?tube (?:trains|arrivals|departures)(?: (?:at|from) (.+))?$/i.exec(text);
   const groceryMatch=/^(?:(?:check|compare|show|find) (?:me )?(?:the )?)?(?:observed )?(?:uk )?grocery prices?(?: (?:for|of) (?:barcode )?(.+))?$/i.exec(text);
   const railMatch=/^(?:(?:find|plan|check|book) (?:me )?(?:a |the )?)?(?:uk )?train (?:home|journey)(?: (.+))?$/i.exec(text);
-  try {
-    if(tubeMatch)return await tube(tubeMatch[1]??'',now);
-    if(groceryMatch)return await grocery(groceryMatch[1]??'',now);
-    if(railMatch)return rail(railMatch[1]??'',now);
-    if(pending==='grocery' && /^\d{8,14}$/.test(text)) return await grocery(text,now);
-    const stationAnswer=pending==='tube' && /^station:\s*(.+)$/i.exec(text);
-    if(stationAnswer)return await tube(stationAnswer[1],now);
-    if(pending==='rail' && /\bto\b/i.test(text))return rail(text,now);
-  } catch {return result('I couldn’t verify that information with the provider.','incomplete');}
+  if(tubeMatch)return ['tube',tubeMatch[1]??''];
+  if(groceryMatch)return ['grocery',groceryMatch[1]??''];
+  if(railMatch)return ['rail',railMatch[1]??''];
+  if(pending==='grocery'&&/^\d{8,14}$/.test(text))return ['grocery',text];
+  const stationAnswer=pending==='tube'&&/^station:\s*(.+)$/i.exec(text);
+  if(stationAnswer)return ['tube',stationAnswer[1]];
+  if(pending==='rail'&&/\bto\b/i.test(text))return ['rail',text];
   return null;
+}
+
+export function isUkTravelShoppingTurn(message:string,pending?:Need){
+  return !!ukRequest(message,pending);
+}
+
+export async function ukTravelShopping(message:string,pending:Need|undefined,now=Date.now()):Promise<Result|null>{
+  const request=ukRequest(message,pending);
+  if(!request)return null;
+  const [kind,query]=request;
+  try {
+    if(kind==='tube')return await tube(query,now);
+    if(kind==='grocery')return await grocery(query,now);
+    return rail(query,now);
+  } catch {return result('I couldn’t verify that information with the provider.','incomplete');}
 }
