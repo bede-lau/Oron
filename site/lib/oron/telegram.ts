@@ -446,8 +446,8 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  const workflowRunId=action.workflowRunId??(action.conversationId&&!action.inviteCommitment&&!action.whatsAppMeeting
   ? (await (await import('./workflow-store')).runsLinkedToAction(owner,action.id).catch(()=>[])).find(run=>run.conversationId===action.conversationId)?.id
   : undefined);
- const watch=action.inviteCommitment?null:await import('./action-outcome-watch');
- const armed=watch&&challenge.kind==='confirm'&&await watch.armActionOutcomeWatch(owner,action,{chatId,userId},workflowRunId).catch(()=>false);
+ const watch=await import('./action-outcome-watch');
+ const armed=challenge.kind==='confirm'&&await watch.armActionOutcomeWatch(owner,action,{chatId,userId},workflowRunId).catch(()=>false);
  let updated:ActionRecord;
  try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
  catch(error){
@@ -458,10 +458,10 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
   }
  }
  const finished=updated.status==='succeeded';
- const canCheck=watch?.canCheckActionOutcome(updated)??false;
- if(watch&&(!canCheck||['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId)))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
- await sendActionOutcome(owner,updated,chatId,userId,token,!!armed&&canCheck);
- if(watch&&workflowRunId&&finished&&updated.receipt?.verified){
+ const canCheck=watch.canCheckActionOutcome(updated);
+ if(!canCheck||['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
+ await sendActionOutcome(owner,updated,chatId,userId,token,armed&&canCheck);
+ if(workflowRunId&&finished&&updated.receipt?.verified){
   await watch.continueActionOutcomeWatch(owner,updated.id,{
    text:(text,pair)=>sendPlainText(owner,text,pair),review:(id,pair)=>sendLinkedActionReview(owner,id,pair),
   }).catch(()=>undefined);
