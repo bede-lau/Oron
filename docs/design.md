@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Review reflections for a growth goal
+
+Choose a saved goal → read its available dated entries, newest first → open one original reflection or clear the selection. The filter uses the current signed student's journal view. It stays private and works without weekly-report consent. Editing a reflection or pausing the journal clears the current selection.
+
 ## Reschedule a test appointment
 
 Select a verified booking → choose an available time → review old and new details → confirm once → verify the existing receipt. During uncertainty the student can check the receipt again. A changed or expired review keeps the current booking visible. A verified update shows the new time and frees the old slot.
