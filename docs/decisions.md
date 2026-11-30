@@ -323,3 +323,9 @@ Revalidate the exact origin and site ID on every observation and before releasin
 ## 2026-11-30 · Select handoff tools before provider work
 
 Use the typed workspace router for shopping, travel, calling, appointment and sandbox handoffs. Local admission uses the same request grammar as the handler. The model chooses an offered tool without supplying a destination, identity or approval, and a clarification retains the original review state and expiry. Phone and ride details stay local during selection. Shop discovery remains read-only, and sandbox and production actions keep their existing approval boundaries. Calendar venue follow-ups and their independent public-search detours still use their existing consent-bound routes.
+
+## 2026-11-30 · Route venue reviews and exact provider follow-ups
+
+Calendar venue follow-ups now offer a dedicated workspace tool. Its selector gets only a neutral description of the operation. The tool runs against the owner’s original reply and the exact pending draft. A separate public search first checks its proposed query against that private draft and sends the standalone query under UTC, without draft data, history or attachments. Use the same typed tool registry and keep field validation, consent, evidence and draft updates with the handlers. A rejected selection leaves the active draft available for another turn.
+
+The UK provider handler supplies the exact form of its input question after either a model clarification or a missing field. The reply carries only the provider operation and a short expiry, so a bare barcode can resume the lookup without a new request. The public result still requires an exact dated UK observation from the provider.

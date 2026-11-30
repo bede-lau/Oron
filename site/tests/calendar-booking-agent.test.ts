@@ -180,7 +180,7 @@ function calendarPayload(payload:ActionPayload):CalendarAction{
  return payload;
 }
 
-test('every chat turn except a bare greeting or thanks is model-routed first, and a pending booking retains its title and venue in the approval-gated Calendar tool',async t=>{
+test('every tested chat turn is model-routed and the booking retains its title and exact venue through review',async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
  f.enqueueModelDecision('reply_directly',{reply:'ok, anytime'});
  const social=await ask('owner','haha nice one');
@@ -200,7 +200,7 @@ test('every chat turn except a bare greeting or thanks is model-routed first, an
  assert.match(drafted.reply.summary,/Is that the right one/);
  const action=await ownerActions().get('owner',drafted.actionIds[0]);
  assert.deepEqual(action.payload,{kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
- f.enqueueModelDecision('reply_directly',{reply:'Yes, that’s the one'});
+ f.enqueueModelDecision('continue_calendar_venue_review',{});
  const confirmed=await ask('owner','yes, that’s the one',false,undefined,started.conversation.id);
  assert.equal(confirmed.completion.status,'approval_required');
  assert.equal(f.modelCalls(),6);assert.equal(f.routingRequests.length,4);
@@ -208,11 +208,15 @@ test('every chat turn except a bare greeting or thanks is model-routed first, an
  assert.deepEqual(confirmedAction.payload,{kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',timeZone:'Europe/London',description:'',location:'Yakiniku London, 12 Yakiniku Street, London W1A 1AA'});
  assert.equal(confirmedAction.status,'draft');
  assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'model selection and venue confirmation cannot bypass owner approval');
- for(const request of f.routingRequests){
+ for(const [index,request] of f.routingRequests.entries()){
   assert.equal(request.tool_choice,'required');assert.equal(request.parallel_tool_calls,false);
-  assert.equal(request.model,'gpt-6.1-terra');assert.ok(Array.isArray(request.tools)&&request.tools.some((tool:Data)=>tool.name==='prepare_calendar_booking'));
+  assert.equal(request.model,'gpt-6.1-terra');
+  assert.ok(Array.isArray(request.tools)&&request.tools.some((tool:Data)=>tool.name===(index===3?'continue_calendar_venue_review':'prepare_calendar_booking')));
  }
  assert.ok(JSON.stringify(f.routingRequests[2].input).includes('pendingBooking'),'the model sees the saved pending booking before it decides the next tool');
+ const venueInput=JSON.parse(f.routingRequests[3].input);
+ assert.deepEqual(venueInput.recentTurns,[]);
+ assert.doesNotMatch(JSON.stringify(venueInput),/Kassandra|Yakiniku|2026-10-23/);
 });
 
 test('a bare greeting while a booking is waiting for details is not answered deterministically, and the booking continues',async t=>{

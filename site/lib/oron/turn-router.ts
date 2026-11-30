@@ -53,6 +53,8 @@ const WORKSPACE_TASKS = {
   read_hotel_availability: 'Use the requested public availability source or prepare the original property handoff. It does not make a reservation.',
   read_retail_variants: 'Check the supported retailer for the requested size, variant or item-price range. This is a read-only comparison.',
   read_public_transport_or_groceries: 'Check the requested public transport or grocery information, or use the answer to the current station, journey or barcode question.',
+  continue_calendar_venue_review: 'Use the owner’s original request or reply to continue the exact Calendar venue review. The selected tool checks what the owner authorized and asks for any missing place, consent or choice. It cannot approve a Calendar write.',
+  read_separate_public_question: 'Research this verified standalone public question. Use only the provided public query. Continue the current private task separately.',
   read_public_appointment_slots: 'Read the available times from the exact public appointment link the owner supplied. This does not book an appointment.',
   read_saved_contacts: 'Read only the owner’s named Google Contacts entry. Use the original request to decide which fields are needed.',
   calculate_owner_budget: 'Calculate the budget using only the owner’s supplied figures. This tool cannot access a bank or move money.',

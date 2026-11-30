@@ -13,6 +13,15 @@ const list=(value:unknown):Obj[]=>Array.isArray(value) ? value.map(obj) : [];
 const transport='https://api.tfl.gov.uk';
 const prices='https://prices.openfoodfacts.org';
 const railPage={title:'National Rail Journey Planner',url:'https://www.nationalrail.co.uk/journey-planner/'};
+const prompts:Record<Need,string>={
+  tube:'Which Tube station? Reply “Station: Waterloo”, for example.',
+  grocery:'What’s the product barcode? Send the digits from the pack.',
+  rail:'Which stations, day and departure time? Try “London Euston to Manchester Piccadilly tomorrow at 09:00”.',
+};
+
+export function ukTravelShoppingPrompt(kind:Need){
+  return prompts[kind];
+}
 
 async function fetchJson(url:string):Promise<unknown>{
   const response=await fetch(url,{headers:{Accept:'application/json','User-Agent':'Oron/1.0 (public transport and grocery price lookup)'},redirect:'manual',signal:AbortSignal.timeout(6500)});
@@ -21,7 +30,7 @@ async function fetchJson(url:string):Promise<unknown>{
 }
 
 async function tube(station:string,now:number):Promise<Result>{
-  if(!/^[\p{L}\d][\p{L}\d &'’.()-]{1,65}$/u.test(station))return result('Which London Underground station should I check? Reply “Station: Waterloo”, for example.','needs_input',[],[],'','tube');
+  if(!/^[\p{L}\d][\p{L}\d &'’.()-]{1,65}$/u.test(station))return result(prompts.tube,'needs_input',[],[],'','tube');
   const query=new URLSearchParams({modes:'tube',maxResults:'8'});
   const search=obj(await fetchJson(transport+'/StopPoint/Search/'+encodeURIComponent(station)+'?'+query));
   const hits=list(search.matches).filter(x=>str(x.id,16) && Array.isArray(x.modes) && x.modes.includes('tube'));
@@ -58,7 +67,7 @@ async function tube(station:string,now:number):Promise<Result>{
 }
 
 async function grocery(barcode:string,now:number):Promise<Result>{
-  if(!/^(?:\d{8}|\d{12,14})$/.test(barcode))return result('Which product barcode should I check for dated UK grocery prices?','needs_input',[],[],'','grocery');
+  if(!validBarcode.test(barcode))return result(prompts.grocery,'needs_input',[],[],'','grocery');
   const query=new URLSearchParams({product_code:barcode,currency:'GBP',location__osm_address_country_code:'GB',size:'15',order_by:'-date'});
   const data=obj(await fetchJson(prices+'/api/v1/prices?'+query));
   if(!Array.isArray(data.items))return result('Open Prices returned an unreadable price list.','incomplete');
@@ -78,13 +87,15 @@ async function grocery(barcode:string,now:number):Promise<Result>{
 
 function rail(request:string,now:number):Result{
   const match=/^(?:from )?([\p{L} &'’.-]{2,55}) to ([\p{L} &'’.-]{2,55}?) (?:on )?(today|tomorrow|\d{4}-\d\d-\d\d) (?:at |after )?(\d\d:\d\d)$/iu.exec(request);
-  if(!match || /\b(?:home|here|there)\b/i.test(match[1]+' '+match[2]) || !validClockTime(match[4]))return result('Which stations, day and departure time? For example, “London Euston to Manchester Piccadilly tomorrow at 09:00”.','needs_input',[],[],'','rail');
+  if(!match || /\b(?:home|here|there)\b/i.test(match[1]+' '+match[2]) || !validClockTime(match[4]))return result(prompts.rail,'needs_input',[],[],'','rail');
   const {date:today,time:clock}=localDateTime(now,'Europe/London');
   const date=match[3].toLowerCase()==='today'?today:match[3].toLowerCase()==='tomorrow'?addLocalDays(today,1):match[3];
   const ts=Date.parse(date+'T00:00:00Z');
   if(!Number.isFinite(ts)|| new Date(ts).toISOString().slice(0,10)!==date || date<today || (date===today&&match[4]<clock))return result('Choose a future departure date and time in the UK.','needs_input',[],[],'','rail');
   return result('Use National Rail to check this journey and choose a fare.','needs_input',[railPage],[match[1]+' to '+match[2],date+' after '+match[4]+' (Europe/London)','Confirm passengers and railcards in the planner. Availability and fare are unverified.'],'Requested journey');
 }
+
+const validBarcode=/^(?:\d{8}|\d{12,14})$/;
 
 function ukRequest(message:string,pending:Need|undefined):[Need,string]|null{
   const text=message.trim().replace(/[.!?]$/,'');
@@ -94,15 +105,15 @@ function ukRequest(message:string,pending:Need|undefined):[Need,string]|null{
   if(tubeMatch)return ['tube',tubeMatch[1]??''];
   if(groceryMatch)return ['grocery',groceryMatch[1]??''];
   if(railMatch)return ['rail',railMatch[1]??''];
-  if(pending==='grocery'&&/^\d{8,14}$/.test(text))return ['grocery',text];
+  if(pending==='grocery'&&/^(?:barcode\s*:?\s*)?\d{8,14}$/i.test(text))return ['grocery',text.replace(/^barcode\s*:?\s*/i,'')];
   const stationAnswer=pending==='tube'&&/^station:\s*(.+)$/i.exec(text);
   if(stationAnswer)return ['tube',stationAnswer[1]];
   if(pending==='rail'&&/\bto\b/i.test(text))return ['rail',text];
   return null;
 }
 
-export function isUkTravelShoppingTurn(message:string,pending?:Need){
-  return !!ukRequest(message,pending);
+export function ukTravelShoppingNeed(message:string,pending?:Need){
+  return ukRequest(message,pending)?.[0];
 }
 
 export async function ukTravelShopping(message:string,pending:Need|undefined,now=Date.now()):Promise<Result|null>{

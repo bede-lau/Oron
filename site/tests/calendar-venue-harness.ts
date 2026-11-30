@@ -37,6 +37,7 @@ export function venueFixture(context:Context,provider?:typeof fetch,publicProvid
  environment.BUCKET={put:async()=>undefined,get:async()=>null,delete:async()=>undefined,list:async()=>({objects:[],truncated:false})};
  const original=globalThis.fetch;context.after(()=>{globalThis.fetch=original;});
  const requests:{url:string;method:string;body:Data|null}[]=[],decisions:{name:string;arguments:Data}[]=[],selections:Data[]=[],webResults:Data[]=[];
+ const boundDecisions:{name:string;arguments:Data}[]=[];
  const models:Data[]=[];
  const publicPages=new Map<string,(input:RequestInfo|URL,init?:RequestInit)=>Response|Promise<Response>>();
  const publicRequests:{url:string;init:RequestInit|undefined}[]=[];
@@ -71,7 +72,21 @@ export function venueFixture(context:Context,provider?:typeof fetch,publicProvid
    });
    return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({addressClaims,...(selections.shift()||{status:'found',...candidate,question:null})})}]}]});
   }
-  const decision=decisions.shift();assert.ok(decision,'each production router call needs a fixture decision');
+  const offered=(body?.tools||[]) as {name?:string}[];
+  const bounded=offered.find(tool=>tool.name==='continue_calendar_venue_review'||tool.name==='read_separate_public_question');
+  let decision=decisions.shift();
+  if(bounded?.name){
+   assert.deepEqual(offered.map(tool=>tool.name).sort(),[bounded.name,'clarify_request'].sort());
+   const input=JSON.parse(body!.input);
+   assert.deepEqual(Object.keys(input).sort(),['attachments','message','recentTurns']);
+   assert.deepEqual(input.attachments,[]);
+   assert.deepEqual(input.recentTurns,[]);
+   if(bounded.name==='continue_calendar_venue_review')assert.equal(input.message,'The owner asked to continue or replied to the active Calendar venue review.');
+   // Previous venue fixtures queued the general router answer. A bounded venue
+   // turn uses its own tool, while new tests can script an actual bounded failure.
+   decision=boundDecisions.shift()??{name:bounded.name,arguments:{}};
+  }
+  assert.ok(decision,'each production router call needs a fixture decision');
   if(decision.name==='router_http_error')return new Response('{}',{status:Number(decision.arguments.status)});
   return Response.json({output:[{type:'function_call',name:decision.name,arguments:JSON.stringify(decision.arguments)}],usage:{input_tokens:10,output_tokens:10}});
  };
@@ -92,5 +107,6 @@ export function venueFixture(context:Context,provider?:typeof fetch,publicProvid
   insert('current-assistant','message',{conversationId:'venue-conversation',role:'assistant',content:{summary:'Draft ready'},completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:action.id},actionIds:[action.id]},base+3);
   return action;
  };
- return {sqlite,requests,decisions,selections,webResults,models,publicPages,publicRequests,insert,connect,enqueue,assistant,seedDraft};
+ const enqueueBound=(name:string,args:Data={})=>boundDecisions.push({name,arguments:args});
+ return {sqlite,requests,decisions,selections,webResults,models,publicPages,publicRequests,insert,connect,enqueue,enqueueBound,assistant,seedDraft};
 }

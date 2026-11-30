@@ -262,6 +262,10 @@ The action store accepts an optional application-level execution witness. For an
 
 WhatsApp-sourced meetings and the earlier invitation advisory use the same Calendar action store and one-use Telegram review callback. Replying with a time checks availability and creates a draft. It binds the exact payload to the private source revision and hash. The execution claim checks both and, for retained WhatsApp evidence, the connected account generation. Forgetting the retained message revokes the evidence even after the draft has discarded the message ciphertext. Owner-supplied text has its own source type and label. An exact Telegram approval also arms a private outcome watcher. The scheduled worker claims each due watch before calling the existing read-only action reconciliation path. The action record remains the authoritative receipt. A verified notice returns to the original linked Telegram pair.
 
+## Scoped venue and provider turns
+
+The workspace tool registry also covers existing-draft venue reviews and public searches during those reviews. The private venue selector receives a neutral operation description. The independent selector receives only the checked public question. The venue handler owns its draft revision, consent and candidate selection, and the separate search can only read public evidence. Neither selector can alter an event. The UK transport and grocery handler owns its input contract, keeps an expiring continuation marker in the conversation and verifies provider evidence using the original reply.
+
 ## Resume a cross-app plan in Telegram
 
 A workflow-created draft stores its run ID. The action store enforces that the same run and step are active when it claims the exact approved write. The shared Telegram watch follows the saved action receipt and delegates readback to its provider adapter. A verified result advances the existing workflow under its own lease. Each subsequent write gets a fresh review in the original chat. The workflow and action stores remain authoritative for progress and receipts.
