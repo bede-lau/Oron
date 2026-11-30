@@ -258,6 +258,11 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
    assert.match(res.headers.get('location')||'',/^\/#student-/);
    return;
   }
+  if(res.headers.get('content-type')?.startsWith('text/calendar')){
+   assert.equal(res.status,expected);
+   assert.match(res.headers.get('content-disposition')||'',/attachment.*oron-event\.ics/);
+   return res.text();
+  }
   const data=await res.json();
   assert.equal(res.status,expected,JSON.stringify({status:res.status,error:data.error}));
   return data;
