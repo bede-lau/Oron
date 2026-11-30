@@ -1198,3 +1198,77 @@ test('v292 JPL probe shape: an explicit public-web research ask naming a page is
  assert.deepEqual([...new Set([...body.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]))],[JPL],'only the exact grounded source');
  assert.deepEqual(f.research,['{"reason":"marked"}']);
 });
+
+test('v294 Dishoom shape: the estate site comes first and the reply says "The King’s Cross branch"; the catalogued branch is the one venue, and a real second venue is still a shortlist',async t=>{
+ const empty=padded('<!DOCTYPE html><html><head><title>Dishoom</title></head><body><div id="app"></div></body></html>',833_565);
+ const ESTATE_PHOTO='https://www.kingscross.co.uk/media/Dishoom-Kings-Cross-1.jpg';
+ const reply={summary:'Yes, it’s a lively pick for dinner. The King’s Cross branch is at 5 Stable Street, London N1C 4AB',sections:[{title:'Dishoom King’s Cross',items:[`Official website: ${DISHOOM_KX}`,`Menu: ${DISHOOM_MENU}`,`![Dishoom at King’s Cross](${ESTATE_PHOTO})`]}],sources:[],followUp:null};
+ const pages={[DISHOOM_KX]:empty,[DISHOOM_MENU]:empty,[DISHOOM_HOME]:empty,[KX_ESTATE]:head(KX_ESTATE,{'og:title':'Dishoom | The King’s Cross','og:image':ESTATE_PHOTO},[])};
+ for(const [id,sources,ask] of [
+  [400,[KX_ESTATE,DISHOOM_KX,DISHOOM_MENU],LIVE_DISHOOM_ASK],
+  [401,[KX_ESTATE,'https://www.kingscross.co.uk/',DISHOOM_MENU,DISHOOM_KX],LIVE_DISHOOM_ASK],
+  [402,[KX_ESTATE,DISHOOM_KX,DISHOOM_MENU],LIVE_DISHOOM_ASK.replace('Dishoom King’s Cross','Dishoom, King’s Cross,')],
+ ] as const){
+  const f=fixture(t,{synthesis:reply,sources:[...sources],pages:pages as never});
+  await handleUpdate(update(id,ask));
+  assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage'],`case ${id}: one rich message`);
+  const found=targets(assertRichRequest(f.sends()[0].body)),body=JSON.stringify(f.sends()[0].body);
+  assert.deepEqual(found.photos,[['Dishoom King’s Cross',DISHOOM_PHOTO]],`case ${id}: the branch’s own photo`);
+  assert.deepEqual(found.buttons.map(([label,url])=>[label,url.split('?')[0]]),[['Website',DISHOOM_KX],['Map','https://www.google.com/maps/search/'],['Menu',DISHOOM_MENU]],`case ${id}`);
+  assert.ok(!body.includes('![')&&!body.includes('kingscross.co.uk')&&!/The King’s Cross: /.test(body),`case ${id}: no estate card, link or picture`);
+  assert.deepEqual(f.pageRequests,[DISHOOM_KX],`case ${id}: one read, of the catalogued branch page`);
+  assert.equal(f.traces[0].state,'card_pinned_branch');assert.equal(f.traces[0].pageSource,'catalog');
+ }
+ // Still closed: the catalogued page is gone, or the question names a second Dishoom branch.
+ const gone=fixture(t,{synthesis:reply,sources:[KX_ESTATE,DISHOOM_KX,DISHOOM_MENU],pages:{...pages,[DISHOOM_KX]:{status:404}} as never});
+ await handleUpdate(update(403,LIVE_DISHOOM_ASK));
+ assert.ok(!JSON.stringify(gone.sends()).includes(DISHOOM_PHOTO));assert.notEqual(gone.traces[0].state,'card_pinned_branch');
+ const two=fixture(t,{synthesis:reply,sources:[KX_ESTATE,DISHOOM_KX,DISHOOM_CG],pages:pages as never});
+ await handleUpdate(update(404,'Dishoom King’s Cross or Dishoom Covent Garden for dinner? Show a photo of the branch'));
+ assert.notEqual(two.traces[0].state,'card_pinned_branch');
+});
+
+test('v294 shortlist regression: a real second venue beside the pinned branch keeps its own entry, and an area written with "The" is still only the area',()=>{
+ const reply={summary:'Two good dinner picks',sections:[{title:'Picks',items:[`Dishoom King’s Cross: Bombay comfort food. ${DISHOOM_KX}`,`The Delaunay: grand European cafe. ${DELAUNAY}`]}],sources:[],followUp:null};
+ const message='Compare Dishoom King’s Cross and The Delaunay for dinner, with a photo of each and their websites';
+ const evidence={urls:[KX_ESTATE,DISHOOM_KX,DELAUNAY],citations:[[KX_ESTATE,'Dishoom | The King’s Cross'],[DISHOOM_KX,TITLES[DISHOOM_KX]],[DELAUNAY,TITLES[DELAUNAY]]].map(([url,title])=>({url,title}))};
+ const first=buildVenueCards({reply:reply as never,message,evidence});
+ assert.deepEqual(first.readUrls,[DISHOOM_KX,DELAUNAY]);
+ const built=buildVenueCards({reply:reply as never,message,evidence,places:[...venuePagePlaces(DISHOOM_KX_PAGE,DISHOOM_KX),...venuePagePlaces(DELAUNAY_PAGE,DELAUNAY)]});
+ assert.deepEqual(built.cards.map(card=>[card.name,card.website,card.listed]),[['Dishoom King’s Cross',DISHOOM_KX,true],['The Delaunay',DELAUNAY,true]]);
+});
+
+test('v294 public-only scope: "use only the public web" answers from the current request alone, with earlier private turns and memory left out',async t=>{
+ const JPL='https://ssd.jpl.nasa.gov/planets/phys_par.html';
+ const ASK=`New topic. Use only the public web for this question. Read NASA JPL’s ${JPL} and compare the mean radii of Jupiter and Saturn. Use a section titled Mean radius with exactly two rows. Include the exact NASA source link`;
+ const answer={summary:'Jupiter is about a fifth wider than Saturn',sections:[{title:'Mean radius',items:['Jupiter: 69,911 km','Saturn: 58,232 km']}],sources:[{title:'Planetary Physical Parameters',url:JPL}],followUp:null};
+ let personal=true;
+ const f=fixture(t,{synthesis:answer,sources:[JPL],pages:{[JPL]:'<html><head><title>Planetary Physical Parameters</title></head><body><p>Jupiter mean radius 69911 km. Saturn mean radius 58232 km.</p></body></html>'},router:input=>personal?{name:'search_personal_sources',arguments:{query:input.slice(0,200)}}:{name:'search_public_web',arguments:{query:'SECRET-REWRITE Jupiter and Saturn mean radii for the telescope budget'}}});
+ await environment.DB.prepare('INSERT INTO records VALUES (?,?,?,?,1,1)').bind('note','owner','source',JSON.stringify({provider:'notion',title:'Jupiter and Saturn telescope budget',content:'SECRET-NOTE my telescope budget for Jupiter and Saturn is £700',status:'ready',revision:1})).run();
+ await environment.DB.prepare('INSERT INTO records VALUES (?,?,?,?,1,1)').bind('memory-1','owner','memory',JSON.stringify({title:'Jupiter and Saturn mean radii preference',content:'SECRET-MEMORY prefers Jupiter and Saturn mean radii in miles',origin:'manual',reviewed:true,status:'active'})).run();
+ // Two earlier turns that used the private note, so the thread carries private provenance.
+ await handleUpdate(update(410,'What is my telescope budget for Jupiter and Saturn?'));
+ await handleUpdate(update(411,'And what did my Jupiter and Saturn telescope budget note say?'));
+ personal=false;
+ const before=f.sends().length;const bodies:string[]=[];const inner=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{if(new URL(String(input)).hostname==='api.openai.com'&&typeof init?.body==='string')bodies.push(init.body);return inner(input,init);};
+ const gmail=f.other.length;
+ await handleUpdate(update(412,ASK));
+ const sent=f.sends().slice(before);
+ assert.deepEqual(sent.map(item=>item.method),['sendRichMessage']);
+ const body=JSON.stringify(assertRichRequest(sent[0].body));
+ assert.ok(body.includes('69,911 km')&&body.includes('58,232 km'));
+ assert.deepEqual([...new Set([...body.matchAll(/"url":"([^"]+)"/g)].map(match=>match[1]))],[JPL],'only the exact NASA source');
+ assert.equal(f.research.at(-1),'{"reason":"marked"}');
+ // The existing turn router still sees recent turns to tell a read from an action; search and synthesis do not.
+ const work=bodies.filter(text=>!((JSON.parse(text) as Data).tools as Data[]|undefined)?.some(tool=>tool.name==='search_public_web'));
+ assert.ok(work.length>=2&&work.some(text=>text.includes('web_search'))&&work.every(text=>!/SECRET-|telescope budget/.test(text)),'neither the public search nor the synthesis carries the note, the memory or the earlier turns, nor the router’s rewritten query');
+ assert.ok(work.every(text=>text.includes('Use only the public web for this question')),'each works from the owner’s own request');
+ assert.equal(f.other.length,gmail,'no private provider request');
+ // A mixed ask keeps its ordinary path: the earlier turns stay in context and the layout is not used.
+ await handleUpdate(update(413,`Use the public web and my telescope budget note: compare the mean radii of Jupiter and Saturn from ${JPL}`));
+ assert.notEqual(f.research.at(-1),'{"reason":"marked"}');
+ // A declined note beside a positive private ask is mixed too.
+ await handleUpdate(update(414,`Use only the public web. Don’t use my notes but check my inbox. Compare the mean radii of Jupiter and Saturn from ${JPL}`));
+ assert.notEqual(f.research.at(-1),'{"reason":"marked"}');
+});
