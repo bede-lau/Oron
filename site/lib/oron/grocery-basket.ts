@@ -79,18 +79,31 @@ function parse(text:string):Selection|null{
  return s.lines.length?s:null;
 }
 const confirm=/^(?:prepare (?:the |my )?(?:grocery )?basket link|confirm grocery basket)[.!]?$/i;
-export async function groceryBasketTurn(owner:string,message:string,previous?:State,now=Date.now(),beforeRead?:()=>Promise<boolean>):Promise<Result|null>{
- const entered=Date.now(),clock=()=>now+Math.max(0,Date.now()-entered);
- const text=message.trim(),fresh=previous&&now<previous.expires?previous:undefined;
+const cancelBasket=/^(?:cancel (?:grocery )?basket|never mind)[.!]?$/i;
+function groceryCommand(text:string){
  const cue=/^(?:(?:can you |could you |please )*(?:(?:prepare|make|build|review|start)(?: me)?\s+)?(?:a |my |the )?(?:(?:hodmedod['’]?s|uk)\s+)?grocery basket)\b\s*(?:[:;,]|with\b|of\b|for\b)?\s*/i.exec(text);
  const direct=/^(?:buy|get|find)(?: me)?\s+([^?!]{1,220})\s+(?:at|from)\s+hodmedod['’]?s(?: wholefoods)?[.!?]?$/i.exec(text);
  const named=/^(?:(?:please|can you|could you)\s+)*(?:buy|get|order)(?: me)?\s+(.+)$/i.exec(text);
  const natural=named&&/\b(?:jumbo oats|speckled green lentils|yellow split peas|split yellow peas|carlin peas)\b/i.test(named[1])?named:null;
- const approval=confirm.test(text);
+ return {cue,direct,natural,approval:confirm.test(text)};
+}
+
+export function isGroceryBasketTurn(message:string,previous?:State,now=Date.now()){
+ const text=message.trim(),{cue,direct,natural,approval}=groceryCommand(text);
+ if(cue||direct||natural||approval)return true;
+ if(!previous||previous.expires<=now)return false;
+ const lines=previous.selection.lines;
+ return cancelBasket.test(text)||!!(size(text)&&lines.filter(line=>!line.pack).length===1)||(!lines.length&&!!parse(text));
+}
+
+export async function groceryBasketTurn(owner:string,message:string,previous?:State,now=Date.now(),beforeRead?:()=>Promise<boolean>):Promise<Result|null>{
+ const entered=Date.now(),clock=()=>now+Math.max(0,Date.now()-entered);
+ const text=message.trim(),fresh=previous&&now<previous.expires?previous:undefined;
+ const {cue,direct,natural,approval}=groceryCommand(text);
  if(!cue&&!direct&&!natural&&!approval&&!fresh)return null;
  if((cue||direct||natural)&&/\b(?:deliver(?:ed|y)?|shipping|postage|arrive|collect|allerg(?:en|y)|gluten[- ]free|nut[- ]free)\b/i.test(text))return answer('I can verify the listed packs and item subtotal. For delivery, collection or dietary requirements, check directly with the retailer before choosing items.');
  if((cue||natural)&&/\b(?:from|at)\s+(?!most\b|hodmedod[’']?s\b)[a-z]/i.test(text))return answer('This grocery basket supports Hodmedod’s UK shop. To choose it, request a grocery basket with the products and pack sizes.');
- if(!cue&&!direct&&!natural&&fresh&&/^(?:cancel (?:grocery )?basket|never mind)[.!]?$/i.test(text))return answer('Grocery basket review cancelled.','evidence_ready');
+ if(!cue&&!direct&&!natural&&fresh&&cancelBasket.test(text))return answer('Grocery basket review cancelled.','evidence_ready');
  if(approval&&!fresh?.offers)return answer('Start a fresh grocery basket review before preparing a shop link.');
  let selection=approval?fresh!.selection:cue?parse(text.slice(cue[0].length)):direct?parse(direct[1]):natural?parse(natural[1]):null;
  if(!cue&&!direct&&!natural&&!approval&&fresh){
