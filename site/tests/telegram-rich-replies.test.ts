@@ -778,3 +778,28 @@ test('live shortlist shape: slides and numbers follow the list entries, not the 
  assert.deepEqual(partSlides,[['Brasserie Zédel',ZEDEL_OG],['The Delaunay',DELAUNAY_PHOTO]]);
  assert.ok(!JSON.stringify(part.sends()[0].body).includes(DISHOOM_PHOTO),'the King’s Cross photo is never used for another branch');
 });
+
+test('review of the live follow-up: the pinned branch is the one the reply is about, a fact beside a photo caveat stays, and two named rows are a comparison',()=>{
+ const reply=(summary:string,sections:{title:string;items:string[]}[]=[])=>({summary,sections,sources:[],followUp:null}) as never;
+ const evidence={urls:[DISHOOM_KX],citations:[{url:DISHOOM_KX,title:TITLES[DISHOOM_KX]}]};
+ // The question names both branches, the reply recommends Covent Garden, and only the King's Cross page was found.
+ const wrong=buildVenueCards({reply:reply('Dishoom Covent Garden is the better pick for a long dinner'),message:'Dishoom Covent Garden or Dishoom King’s Cross for dinner? Send a photo',evidence,places:[],unavailable:[DISHOOM_KX]});
+ assert.deepEqual(wrong.cards.filter(card=>card.photo||card.map||card.menu),[]);
+ // Two branches asked about: no pinned stand-in for either, whichever the reply picks.
+ const both=buildVenueCards({reply:reply('Dishoom King’s Cross is the better pick'),message:'Dishoom Covent Garden or Dishoom King’s Cross for dinner? Send a photo',evidence,places:[],unavailable:[DISHOOM_KX]});
+ assert.deepEqual(both.cards.filter(card=>card.photo),[]);
+ // One branch asked about, and the reply also uses the bare brand name: still that branch.
+ const right=buildVenueCards({reply:reply('Dishoom King’s Cross is a good pick. Dishoom is known for its bacon naan'),message:'Is Dishoom King’s Cross good for dinner? Send a photo',evidence,places:[],unavailable:[DISHOOM_KX]});
+ assert.equal(right.cards[0]?.photo,DISHOOM_PHOTO);
+ // One pictured venue: the photo caveat goes, the fact in the same sentence stays.
+ const card={name:'Brasserie Zédel',website:ZEDEL,photo:ZEDEL_OG};
+ const mixed=renderTelegramRich({...normalizeAssistantReply({summary:'Brasserie Zédel has a cheap prix fixe, but I couldn’t find an official photo. Book ahead at weekends',sections:[],sources:[],followUp:null}),venueCards:[card]})!;
+ const said=JSON.stringify(mixed.blocks);
+ assert.ok(said.includes('Brasserie Zédel has a cheap prix fixe')&&said.includes('Book ahead at weekends')&&!said.includes('official photo'));
+ // A shortlist: a caveat about a venue with no photo is kept as written.
+ const list=renderTelegramRich({...normalizeAssistantReply({summary:'Two picks',sections:[{title:'Picks',items:['Brasserie Zédel: classic French','Padella: fresh pasta, no verified photo available']}],sources:[],followUp:null}),venueCards:[{...card,listed:true}]})!;
+ assert.ok(JSON.stringify(list.blocks).includes('no verified photo available'));
+ // Two rows that each name a venue are a comparison, even when only one venue has official evidence.
+ const two=buildVenueCards({reply:reply('Pizza Pilgrims is the better pick',[{title:'Options',items:['Franco Manca Canary Wharf: cheap sourdough','Pizza Pilgrims: better crust']}]),message:'Is Franco Manca Canary Wharf good, with a photo of that branch?',evidence:{urls:[FM_CW,FM_HOME]},places:[],gone:[FM_CW]});
+ assert.ok(two.cards.length>0&&two.cards.every(card=>card.listed===true));
+});

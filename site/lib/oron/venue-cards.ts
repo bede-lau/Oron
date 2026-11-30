@@ -207,10 +207,8 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
  if(mixed)for(let index=found.length-1;index>=0;index--)if(found[index].typed)found.splice(index,1);
  // Buttons and a photo are for a reply about exactly one place: the owner asked for one, one venue is supported,
  // it is named in the summary, and the reply is not a list of several titled entries.
- // A row labelled with a detail of one place ("Address: ...", "Why go: ...") or with the one venue's own name is not
- // another venue.
- const ownName=found.length===1?squash(found[0].name):'';
- const detailRow=(item:string)=>{const label=squash(/^([^\n]{2,80}?)(?::|\s[-–]\s)/.exec(item)?.[1]??'');return DETAIL_LABEL.test(label)||!!ownName&&label.length>=4&&(label.includes(ownName)||ownName.includes(label));};
+ // A row labelled with a detail of one place ("Address: ...", "Why go: ...") is not another venue.
+ const detailRow=(item:string)=>DETAIL_LABEL.test(squash(/^([^\n]{2,80}?)(?::|\s[-–]\s)/.exec(item)?.[1]??''));
  const listed=reply.sections.reduce((count,section)=>count+(section.items.length>1?section.items.filter(item=>!LINK_ROW.test(item.trim())&&/^[^\n]{2,80}?(?::|\s[-–]\s)/.test(item)&&!detailRow(item.trim())).length:0),0);
  // The summary may lead with "it" and leave the name to a link row or to the owner's own words: the card is then
  // allowed only on the same first-party evidence a named venue needs, and the renderer writes the verified name in.
@@ -281,7 +279,10 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
     // The branch page could not be read (refused, too large, timed out) and declared nothing: the pinned record of
     // that exact branch, when the owner or the reply names it and no other branch page was chosen.
     if(!card.map&&!declared.length&&unavailable.has(readable)&&!gone.has(readable)){
-     const record=pinnedBranch(item.host,branch=>(asked.includes(item.brand+branch)||said.includes(item.brand+branch))&&(item.branch.length===0||item.branch.some(segment=>segment===branch||segment===item.brand+branch)));
+     // The branch is the one asked about and answered: the reply names it whenever it names the brand at all, and
+     // the owner named no other branch of the brand (every mention of the brand in the question is this branch).
+     const about=(branch:string)=>(said.includes(item.brand)?said.includes(item.brand+branch):asked.includes(item.brand+branch))&&times(asked,item.brand)===times(asked,item.brand+branch);
+     const record=pinnedBranch(item.host,branch=>about(branch)&&(item.branch.length===0||item.branch.some(segment=>segment===branch||segment===item.brand+branch)));
      const map=record?`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.brand===squash(item.name)?`${item.name} ${record.label}`:item.name}, ${record.address}`).replace(/%20/g,'+')}`:'';
      if(record&&safeVenueUrl(map)&&!gone.has(record.website)){
       const full=withBranch(item.name,record.label);
