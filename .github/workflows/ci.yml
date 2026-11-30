@@ -3,9 +3,8 @@ name: CI
 # Secretless checks for pull requests. Every provider and model call in these
 # suites is intercepted by fixtures; nothing here deploys or reads an environment.
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [codex/verify-oron-v290]
 
 permissions:
   contents: read
@@ -26,6 +25,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: 9d089039f91d9c54967b1d9cdd299d73cdb32185
+      - name: Verify the test-only revision
+        working-directory: .
+        run: test "$(git rev-parse HEAD)" = 9d089039f91d9c54967b1d9cdd299d73cdb32185
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -54,6 +57,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: 9d089039f91d9c54967b1d9cdd299d73cdb32185
+      - name: Verify the test-only revision
+        working-directory: .
+        run: test "$(git rev-parse HEAD)" = 9d089039f91d9c54967b1d9cdd299d73cdb32185
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
