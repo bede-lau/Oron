@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {env} from 'cloudflare:workers';
 import {studentFixture} from './student-workspace-fixture.ts';
+import type {SpendingLedger} from '../lib/oron/spending-ledger.ts';
+import type {studentSubscriptions} from '../lib/oron/student-subscriptions.ts';
 const endpoint='/api/student-workspace/spending-ledger/subscriptions';
 test('private reviewed subscriptions forecast anchored dates with isolation, retry and stale changes',async t=>{
  const f=studentFixture();t.after(f.close);Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
@@ -56,4 +58,69 @@ test('concurrent distinct reviews preserve currency precision and reject invalid
  const result=await (await call(undefined,endpoint+'?month=2032-02')).json() as {items:unknown[];totals:unknown[]};
  assert.equal(result.items.length,2);assert.deepEqual(result.totals,[{currency:'JPY',amountMinor:2000},{currency:'KWD',amountMinor:5}]);
  assert.equal((await call({operation:'confirm',confirmed:false,token:drafts[0]})).status,400);
+});
+
+test('recording a subscription expense binds the exact forecast and creates one editable private ledger entry',async t=>{
+ const f=studentFixture();t.after(f.close);
+ t.mock.method(Date,'now',()=>Date.parse('2026-11-30T10:00:00Z'));
+ const a='student-a',b='student-b',ledger='/api/student-workspace/spending-ledger';
+ Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:JSON.stringify([a,b])});
+ const call=(actor:string,path=endpoint,body?:object)=>f.request(actor,path,body?'POST':'GET',body);
+ const tokenOf=async(response:Response)=>{assert.equal(response.status,200);return (await response.json() as {token:string}).token;};
+ const id=crypto.randomUUID(),fields={name:'Monthly student tools',amount:'9.99',currency:'GBP',billingDate:'2026-10-31',cadence:'monthly'};
+ const addToken=await tokenOf(await call(a,endpoint,{operation:'review',action:'add',id,expectedVersion:null,fields}));
+ assert.equal((await call(a,endpoint,{operation:'confirm',confirmed:true,token:addToken})).status,200);
+ const forecast=async(actor:string,month:string)=>await (await call(actor,endpoint+'?month='+month)).json() as Awaited<ReturnType<typeof studentSubscriptions>>;
+ const current=async(actor:string)=>await (await call(actor,ledger)).json() as SpendingLedger;
+ const initial=await forecast(a,'2026-11');
+ const draft={operation:'reviewExpense',id,version:initial.items[0].version,occurrenceDate:'2026-10-31',date:'2026-11-28',amount:'10.25',category:'Study tools'};
+ assert.equal(initial.occurrences[0].date,'2026-11-30');
+ assert.deepEqual((await forecast(a,'2026-10')).totals,[]);
+ assert.equal((await call(b,endpoint,draft)).status,409);
+ for(const form of [{...draft,date:'2026-12-01'},{...draft,amount:'-10'},{...draft,category:'Invalid\u202e'},{...draft,currency:'USD'},{...draft,occurrenceDate:'2026-10-30'}])
+  assert.ok([400,409].includes((await call(a,endpoint,form)).status));
+ const preview=await call(a,endpoint,draft);assert.equal(preview.status,200);
+ const reviewed=await preview.json() as {token:string;entryId:string};
+ assert.match(reviewed.entryId,/^[a-f0-9-]{36}$/);
+ assert.deepEqual((await current(a)).entries,[]);
+ const reviewAgain=await tokenOf(await call(a,endpoint,draft));
+ assert.equal((await call(b,endpoint,{operation:'confirmExpense',token:reviewed.token})).status,409);
+ const approvals=await Promise.all([reviewed.token,reviewAgain].map(token=>call(a,endpoint,{operation:'confirmExpense',token})));
+ assert.deepEqual(approvals.map(r=>r.status),[200,200]);
+ const after=await current(a);
+ assert.equal(after.entries.length,1);
+ const [paid]=after.entries;
+ assert.deepEqual([paid.id,paid.amountMinor,paid.currency,paid.basis,paid.kind,paid.date,paid.category],
+  [reviewed.entryId,1025,'GBP','recorded','expense','2026-11-28','Study tools']);
+ assert.deepEqual((await current(b)).entries,[]);
+ assert.deepEqual((await forecast(a,'2026-12')).totals,[{currency:'GBP',amountMinor:999}]);
+
+ const staleToken=await tokenOf(await call(a,endpoint,{...draft,occurrenceDate:'2026-11-30'}));
+ const updateToken=await tokenOf(await call(a,endpoint,{operation:'review',action:'edit',id,expectedVersion:draft.version,fields:{...fields,amount:'11'}}));
+ assert.equal((await call(a,endpoint,{operation:'confirm',confirmed:true,token:updateToken})).status,200);
+ assert.equal((await call(a,endpoint,{operation:'confirmExpense',token:staleToken})).status,409);
+ assert.equal((await call(a,endpoint,{operation:'confirmExpense',token:reviewed.token})).status,200,'the committed receipt is readable after the source changes');
+ assert.equal((await current(a)).entries.length,1);
+ assert.deepEqual((await forecast(a,'2026-12')).totals,[{currency:'GBP',amountMinor:1100}]);
+ const currentVersion=(await forecast(a,'2026-11')).items[0].version;
+ const again=await tokenOf(await call(a,endpoint,{...draft,version:currentVersion,amount:'12'}));
+ const duplicate=await call(a,endpoint,{operation:'confirmExpense',token:again});
+ assert.equal(duplicate.status,200);
+ assert.deepEqual((await duplicate.json() as {entry:SpendingLedger['entries'][number]}).entry,paid);
+ assert.equal((await current(a)).entries.length,1);
+ const adjust=await tokenOf(await call(a,ledger+'/review',{operation:'edit',id:paid.id,expectedVersion:paid.version,
+  fields:{date:paid.date,amount:'10.50',kind:'expense',basis:'recorded',currency:'GBP',category:'Corrected tools'}}));
+ assert.equal((await call(a,ledger+'/confirm',{confirmed:true,token:adjust})).status,200);
+ const [corrected]=(await current(a)).entries;
+ const correctedReceipt=await call(a,endpoint,{operation:'confirmExpense',token:again});
+ assert.equal(correctedReceipt.status,200);
+ assert.deepEqual((await correctedReceipt.json() as {entry:SpendingLedger['entries'][number]}).entry,corrected);
+ const forget=await tokenOf(await call(a,ledger+'/review',{operation:'forget',id:paid.id,expectedVersion:corrected.version}));
+ assert.equal((await call(a,ledger+'/confirm',{confirmed:true,token:forget})).status,200);
+ assert.equal((await call(a,endpoint,{operation:'confirmExpense',token:again})).status,409);
+ assert.deepEqual((await current(a)).entries,[]);
+ const revokedToken=await tokenOf(await call(a,endpoint,{...draft,version:currentVersion,occurrenceDate:'2026-11-30'}));
+ assert.equal((await call('private-owner','/api/student-workspace-access',{actor:a,active:false,generation:null})).status,200);
+ assert.equal((await call(a,endpoint,{operation:'confirmExpense',token:revokedToken})).status,404);
+ assert.equal((await current(b)).entries.length,0);
 });

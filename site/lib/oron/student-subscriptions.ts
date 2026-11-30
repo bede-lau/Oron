@@ -5,6 +5,7 @@ import {db,get,keyGet,seal,unseal,type Data} from './store';
 import {actionHash} from './actions-store';
 import {confirmStudyGoal,reviewStudyGoal,studyGoalView,type StudentStudyGoal} from './student-study-goals';
 import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {ledgerCategory,recordSubscriptionExpense,subscriptionExpenseReceipt} from './spending-ledger';
 
 const scales={GBP:2,EUR:2,USD:2,JPY:0,KWD:3} as const;
 type Currency=keyof typeof scales;
@@ -78,8 +79,62 @@ export async function studentSubscriptions(g:StudentGrant,month:string|null,now=
   totals.set(item.currency,(totals.get(item.currency)??0)+item.amountMinor);
   return [{id:item.id,date,name:item.name,currency:item.currency,amountMinor:item.amountMinor}];
  }).sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name));
+ const recordableOccurrences=items.flatMap(item=>{
+  const date=occurrence(item,period);
+  return date&&date<=asOf?[{id:item.id,version:item.version,date,name:item.name,currency:item.currency,amountMinor:item.amountMinor}]:[];
+ }).sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name));
  await access(g);
- return {month:period,asOf,remindersEnabled:studentStudyEnabled(g.actor),items:items.map(publicItem),occurrences,totals:[...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,amountMinor])=>({currency,amountMinor}))};
+ return {month:period,asOf,remindersEnabled:studentStudyEnabled(g.actor),items:items.map(publicItem),occurrences,recordableOccurrences,totals:[...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,amountMinor])=>({currency,amountMinor}))};
+}
+
+type ExpenseDraft={
+ id:string;version:string;occurrenceDate:string;date:string;amountMinor:number;currency:Currency;
+ category:string;entryId:string;generation:string|null;expires:number;
+};
+const expenseContext=(g:StudentGrant)=>context(g)+'/expense/'+(g.generation??'initial');
+async function expenseId(g:StudentGrant,id:string,date:string){
+ const hash=await actionHash(['student-subscription-expense',g.scope,id,date]);
+ return hash.slice(0,8)+'-'+hash.slice(8,12)+'-4'+hash.slice(13,16)+'-8'+hash.slice(17,20)+'-'+hash.slice(20,32);
+}
+async function expenseSource(g:StudentGrant,id:string,version:string,date:string,now:number){
+ const snapshot=await read(g);
+ const item=snapshot.items.find(entry=>entry.id===id);
+ if(!item||item.version!==version||occurrence(item,date.slice(0,7))!==date||date>localDateTime(now,'Europe/London').date)throw conflict();
+ return {item,raw:snapshot.raw};
+}
+export async function reviewExpense(g:StudentGrant,input:Data,now=Date.now()){
+ await access(g);
+ if(!input||Object.keys(input).some(key=>!['operation','id','version','occurrenceDate','date','amount','category'].includes(key))
+  ||!uuid(input.id)||!uuid(input.version)||!validDate(input.occurrenceDate)||!validDate(input.date)
+  ||input.date>localDateTime(now,'Europe/London').date||typeof input.amount!=='string')throw invalid();
+ const category=ledgerCategory(input.category);
+ const {item}=await expenseSource(g,input.id,input.version,input.occurrenceDate,now);
+ const amountMinor=parseLedgerMinor(input.amount,scales[item.currency]);
+ if(amountMinor===null)throw invalid();
+ const entryId=await expenseId(g,item.id,input.occurrenceDate);
+ const entry={date:input.date,amountMinor,currency:item.currency,category};
+ const draft:ExpenseDraft={...entry,id:item.id,version:item.version,occurrenceDate:input.occurrenceDate,entryId,generation:g.generation,expires:now+600_000};
+ const token=await seal(JSON.stringify(draft),expenseContext(g));
+ await access(g);
+ return {phase:'review' as const,token,entryId,source:{name:item.name,amountMinor:item.amountMinor,currency:item.currency,occurrenceDate:input.occurrenceDate},entry};
+}
+export async function confirmExpense(g:StudentGrant,input:Data,now=Date.now()){
+ await access(g);
+ if(!input||Object.keys(input).some(key=>!['operation','token'].includes(key))||typeof input.token!=='string'||input.token.length>5000)throw invalid();
+ let draft:ExpenseDraft;
+ try{draft=JSON.parse(await unseal(input.token,expenseContext(g)));}catch{throw conflict();}
+ if(!draft||draft.generation!==g.generation||!Number.isFinite(draft.expires)||draft.entryId!==await expenseId(g,draft.id,draft.occurrenceDate))throw conflict();
+ const lineage={id:draft.id,version:draft.version,occurrenceDate:draft.occurrenceDate};
+ const existing=await subscriptionExpenseReceipt(g,draft.entryId,lineage);
+ if(existing)return {phase:'saved' as const,entry:existing};
+ const at=Math.max(now,Date.now());
+ if(draft.expires<=at)throw conflict();
+ const source=await expenseSource(g,draft.id,draft.version,draft.occurrenceDate,at);
+ const entry=await recordSubscriptionExpense(g,{
+  id:draft.entryId,date:draft.date,amountMinor:draft.amountMinor,currency:draft.currency,category:draft.category,
+  source:lineage,expires:draft.expires,guard:{sql:' AND (SELECT value FROM keys WHERE key=?) IS ?',bindings:[key(g),source.raw]},
+ },now);
+ return {phase:'saved' as const,entry};
 }
 
 type ReminderDraft={id:string;version:string;occurrenceDate:string;reminderId:string;goalToken:string;generation:string|null;expires:number};

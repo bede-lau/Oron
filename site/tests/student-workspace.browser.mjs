@@ -78,7 +78,10 @@ test('two independent students use private journals and an owner withdraws and r
  async function save(page,note){
   await page.getByRole('button',{name:'Enable journal'}).click();
   await page.getByLabel('Reflection',{exact:true}).fill(note);
+  const response=page.waitForResponse(res=>res.url().endsWith('/api/student-workspace/journal')&&res.request().method()==='POST');
   await page.getByRole('button',{name:'Save entry'}).click();
+  const saved=await response;
+  assert.equal(saved.status(),201,await saved.text());
   await page.getByRole('region',{name:'Saved journal entries'}).getByText(note,{exact:true}).waitFor();
  }
  assert.equal(await a.getByRole('heading',{name:'Study goals',exact:true}).count(),0);
@@ -139,6 +142,8 @@ test('two independent students use private journals and an owner withdraws and r
  const after=await (await f.request('student-a','/api/student-workspace/study-goals')).json();
  assert.equal(after.goals.find(g=>g.id===original.id).nextDueAt,original.nextDueAt+1800000);
  clock.mock.restore();
+ // The previous reload used the later check-in date. Read the journal again at the restored time.
+ await a.reload();
  await a.getByRole('article',{name:'Algebra practice'}).getByRole('button',{name:'Stop goal'}).click();
  await a.getByRole('article',{name:'Algebra practice'}).getByText('Stopped',{exact:true}).waitFor();
  await save(a,'A quiet afternoon');await save(b,'B study group');

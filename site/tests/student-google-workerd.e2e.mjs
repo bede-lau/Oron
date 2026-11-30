@@ -1260,6 +1260,36 @@ test('compiled student subscription forecast keeps recurring estimates separate 
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled subscription review records one student-reported expense and can read its receipt',{timeout:35_000},async t=>{
+ const f=await setup(t,{ledger:true});
+ const ledger='/api/student-workspace/spending-ledger',path=ledger+'/subscriptions';
+ const {asOf}=await f.request(a,path);
+ const id=crypto.randomUUID(),fields={name:'Fixture campus tools',amount:'9.99',currency:'GBP',billingDate:asOf,cadence:'monthly'};
+ const plan=await f.request(a,path,{operation:'review',action:'add',id,expectedVersion:null,fields});
+ await f.request(a,path,{operation:'confirm',confirmed:true,token:plan.token});
+ const before=await f.request(a,path),[renewal]=before.items;
+ assert.equal(before.recordableOccurrences[0].date,asOf);
+ const input={operation:'reviewExpense',id,version:renewal.version,occurrenceDate:asOf,date:asOf,amount:'10.25',category:'Student tools'};
+ const review=await f.request(a,path,input);
+ assert.equal(review.source.occurrenceDate,asOf);
+ assert.equal(review.source.amountMinor,999);assert.equal(review.entry.amountMinor,1025);
+ assert.deepEqual((await f.request(a,ledger)).entries,[]);
+ const confirm={operation:'confirmExpense',token:review.token};
+ await f.request(b,path,confirm,409);
+ await f.request(a,path,confirm);
+ const saved=await f.request(a,ledger);
+ assert.deepEqual(saved.entries.map(item=>[item.id,item.amountMinor,item.basis,item.kind]),[[review.entryId,1025,'recorded','expense']]);
+ assert.doesNotMatch(JSON.stringify(saved),/subscriptionSource|occurrenceDate|Fixture campus tools/);
+ const changed=await f.request(a,path,{operation:'review',action:'edit',id,expectedVersion:renewal.version,fields:{...fields,amount:'11.49'}});
+ await f.request(a,path,{operation:'confirm',confirmed:true,token:changed.token});
+ const known=await f.request(a,path,confirm);
+ assert.equal(known.entry.id,review.entryId);
+ assert.deepEqual(await f.request(a,ledger),saved);
+ assert.deepEqual((await f.request(a,path)).totals,[{currency:'GBP',amountMinor:1149}]);
+ assert.deepEqual((await f.request(b,ledger)).entries,[]);
+ assert.deepEqual(f.calls,[]);assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled subscription renewal saves one private reminder for the exact forecast date',{timeout:35_000},async t=>{
  const f=await setup(t,{ledger:true,telegram:true});
  const ledger='/api/student-workspace/spending-ledger',path=ledger+'/subscriptions',goals='/api/student-workspace/study-goals';
