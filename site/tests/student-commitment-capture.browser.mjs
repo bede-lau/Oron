@@ -12,6 +12,8 @@ try{playwright=require('playwright');}catch{playwright=require(join(process.env.
 test('two independent Chromium sessions review, correct and reopen a private named commitment',async t=>{
  const f=studentFixture();t.after(f.close);f.allowGoals(['student-a','student-b']);
  const external=[],reviewVersions=[];t.mock.method(globalThis,'fetch',async target=>{external.push(String(target));throw Error('Unexpected provider request');});
+ let holdForgetReload=false;
+ const forgetReloadStarted=Promise.withResolvers(),releaseForgetReload=Promise.withResolvers();
  const entry='/commitment.js',bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'commitment-ui',resolveId(id){if(id===entry)return '\0commitment';},load(id){if(id==='\0commitment')return "import React from 'react';import {createRoot} from 'react-dom/client';import Day from '/app/student-day.tsx';createRoot(document.querySelector('main')).render(React.createElement(Day,{telegram:true}));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
@@ -25,6 +27,9 @@ test('two independent Chromium sessions review, correct and reopen a private nam
    const req=r.request(),url=new URL(req.url()),body=req.method()==='GET'?undefined:req.postDataJSON(),res=await f.request(actor,url.pathname+url.search,req.method(),body);
    if(actor==='student-a'&&body?.operation==='review-commitment'){const data=await res.clone().json();if(data.version)reviewVersions.push(data.version);}
    let responseBody=await res.text();
+   if(actor==='student-a'&&req.method()==='GET'&&url.pathname==='/api/student-workspace/day'&&holdForgetReload){
+    holdForgetReload=false;forgetReloadStarted.resolve();await releaseForgetReload.promise;
+   }
    if(actor==='student-b'&&req.method()==='GET'&&url.pathname==='/api/student-workspace/day'){
     const snapshot=JSON.parse(responseBody),date=new Date(Date.now()+5*86400000).toISOString().slice(0,10);
     snapshot.commitments=[...(snapshot.commitments??[]),{id:'legacy-fixture',version:'legacy-v1',status:'Unfinished',deadlineAt:Date.now()+5*86400000,overdue:false,fields:{task:'Legacy commitment',person:'',personState:'none',date,time:'12:00',timeZone:'Europe/London'}}];
@@ -91,7 +96,11 @@ test('two independent Chromium sessions review, correct and reopen a private nam
  await a.getByText(/Mina Example.*Completed/).waitFor();
  await a.getByRole('button',{name:'Forget commitment',exact:true}).click();await a.getByRole('button',{name:'Back',exact:true}).click();
  await a.getByRole('button',{name:'Forget commitment',exact:true}).click();
+ holdForgetReload=true;
  await a.getByRole('button',{name:'Confirm forget commitment'}).click();
+ await forgetReloadStarted.promise;
+ try{assert.equal(await a.getByRole('status').filter({hasText:'Commitment forgotten.'}).count(),0);}
+ finally{releaseForgetReload.resolve();}
  await a.getByRole('status').filter({hasText:'Commitment forgotten.'}).waitFor();
  assert.equal(await a.getByText(/Mina Example/).count(),0);
  await a.reload();await a.getByLabel('One-time reminder or commitment').waitFor();assert.equal(await a.getByText(/Ava Example|Mina Example|bring the slides/i).count(),0);
