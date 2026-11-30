@@ -355,3 +355,7 @@ Use the shared Telegram outcome watch for new signed Gmail invitation approvals.
 ## 2026-11-30 · Link authenticated Luma notices across Gmail threads
 
 An authenticated Luma approval can supersede an older authenticated pending notice in a different Gmail thread when the first event links and exact titles agree and the approval includes a complete calendar attachment. A newer pending notice, an unverified sender or a different link leaves the registration unresolved. Use the exact Gmail approval as evidence and still check Calendar before offering a draft.
+
+## 2026-11-30 · Use Luma registration status instead of organizer reminders
+
+An organizer post can describe another attendee's waitlist, and a reminder can repeat a title and start time. Neither establishes the owner's registration. Disregard those authenticated notification templates for this status check. A newer authenticated notice that explicitly cancels the exact named event supersedes the earlier approval and is cited instead. For an approval whose event link follows quoted correspondence, use the matching link in its attached calendar description.

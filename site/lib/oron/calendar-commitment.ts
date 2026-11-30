@@ -185,8 +185,8 @@ export async function handleCalendarCommitment(owner: string, message: string, a
     }
   }
   if (found.kind !== 'evidence' || !found.guard) {
-    return answer(found.kind === 'ambiguous' || found.kind === 'pending_registration' ? found.question
-      : 'I saved it, but couldn’t confirm one matching Gmail invite and calendar slot. Ask me to retry once you have the exact invite', 'needs_input');
+    if (found.kind === 'ambiguous' || found.kind === 'pending_registration') return answer(found.question, 'needs_input', found.refs);
+    return answer('I saved it, but couldn’t confirm one matching Gmail invite and calendar slot. Ask me to retry once you have the exact invite', 'needs_input');
   }
   if (found.draft.start <= now) return answer('I found the invite, but its start time has already passed', 'needs_input', found.refs);
   if (reminderAt && reminderAt >= found.draft.start) return answer('The reminder is after the event starts. Choose an earlier time', 'needs_input', found.refs);

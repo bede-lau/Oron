@@ -269,7 +269,7 @@ test('a later relevant pending message stops an older confirmation, while a late
  assert.equal(f.inserted.length,0,'drafting still requires explicit approval');
 });
 
-for(const mode of ['matching approval','different Luma event','unverified sender','newer pending notice','missing calendar attachment'] as const){
+for(const mode of ['matching approval','different Luma event','unverified sender','newer pending notice','missing calendar attachment','newer cancellation'] as const){
 test(`Luma registration sent in separate Gmail threads through Telegram (${mode})`,async t=>{
  const f=fixture(t);await f.connect();await keySet('owner','owner');
  const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';
@@ -279,15 +279,25 @@ test(`Luma registration sent in separate Gmail threads through Telegram (${mode}
  const authenticated=(domain:string)=>`mx.google.com; dkim=pass header.i=@amazonses.com; dkim=pass header.i=@${domain} header.s=test; spf=pass (${'fixture '.repeat(50)}); dmarc=pass (p=REJECT) header.from=${domain}`;
  const older=NOW-2*3_600_000,newer=NOW-3_600_000;
  const time='Sunday, November 1\n9:00 AM - 7:30 PM GMT';
+ const eventLink=`https://lu.ma/${mode==='different Luma event'?'another-event':'fixture-event'}?test=1`;
+ const calendarAttachment=ICS.replace('END:VEVENT',`DESCRIPTION:Event page\\n${eventLink}\r\nEND:VEVENT`);
+ const lumaAnnouncement={from:'Organizer <organizer@user.luma-mail.com>',authentication:authenticated('user.luma-mail.com'),receivedAt:newer+2};
  f.mailbox.push({
+  ...lumaAnnouncement,id:'luma-announcement',subject:`New message in ${title}`,
+  body:mode==='newer cancellation'?`The event is cancelled.\n${title}`:`Check your team’s registration. Some group members have not yet been confirmed.\n${title}\n${time}`,
+ },{
+  ...lumaAnnouncement,id:'luma-reminder',subject:`⏰ ${title} is starting in 1 hour`,body:`Thanks for registering.\n${title}\n${time}`,
+ },{
+  ...lumaAnnouncement,id:'luma-info',subject:'Action needed before the workshop',body:`Anyone who registered for ${title} should bring their ID.\n${time}`,
+ },{
   id:'luma-pending',subject:`Registration pending approval for ${title}`,from:'Event team <team@calendar.luma-mail.com>',
   authentication:authenticated('calendar.luma-mail.com'),receivedAt:mode==='newer pending notice'?newer+1:older,
   body:`You are pending approval for\n${title}\nhttps://luma.com/fixture-event\n${time}\nhttps://luma.com/london`,
  },{
   id:'luma-approved',subject:`Registration approved for ${title}`,from:'Organizer <organizer@user.luma-mail.com>',
   authentication:authenticated(mode==='unverified sender'?'unrelated.example':'user.luma-mail.com'),receivedAt:newer,
-  body:`You've got a spot at\n${title}\nhttps://lu.ma/${mode==='different Luma event'?'another-event':'fixture-event'}?test=1\n${time}\nhttps://luma.com/london`,
-  ...(mode==='missing calendar attachment'?{}:{ics:ICS,icsAttachment:true}),
+  body:`You've got a spot at\n${title}\n${time}\n> An earlier note from the organizer.\n${eventLink}\nhttps://luma.com/london`,
+  ...(mode==='missing calendar attachment'?{}:{ics:calendarAttachment,icsAttachment:true}),
  });
  f.events.push(INVITE);
  f.router.push({tool:'track_invitation_booking',args:{operation:'draft',eventName:title,reminderDate:null,reminderTime:null}});
@@ -308,6 +318,10 @@ test(`Luma registration sent in separate Gmail threads through Telegram (${mode}
    'https://mail.google.com/mail/u/0/#all/luma-approved',
   ]);
   assert.equal(f.calendarLists,1);
+ }else if(mode==='newer cancellation'){
+  assert.match(delivered,/Gmail says this event was cancelled/i);
+  assert.deepEqual(links,['https://mail.google.com/mail/u/0/#all/luma-announcement']);
+  assert.equal(f.calendarLists,0);
  }else{
   assert.match(delivered,/registration is still pending/i);
   assert.ok(!links.some(url=>String(url).endsWith('/luma-approved')));
