@@ -17,7 +17,7 @@ function reply(summary: string, sources: AssistantReply['sources'] = []): Assist
   return { summary, sections: [], sources, followUp: null };
 }
 
-async function readActionSteps(owner: string, run: WorkflowRun): Promise<ActionSnapshot[]> {
+export async function readWorkflowActionSteps(owner: string, run: WorkflowRun): Promise<ActionSnapshot[]> {
   const actions = ownerActions();
   return (await Promise.all(run.plan.steps.map(async step => {
     const kind = WORKFLOW_MODULES[step.module]?.actionKind;
@@ -68,7 +68,7 @@ export async function readWorkflowProgress(owner: string, conversationId: string
   const autoMemoryGuards = await autoMemorySnapshots(owner, memories).catch(() => null);
   if (!autoMemoryGuards) return { reply: reply(unavailable) };
 
-  const steps = await readActionSteps(owner, run);
+  const steps = await readWorkflowActionSteps(owner, run);
   if (!steps.length) return { reply: reply(unavailable) };
   const receipts = steps.map(({ kind, action }) => action?.status === 'succeeded' && action.receipt?.verified &&
     action.receipt.provider === providers[kind] ? action.receipt : null);

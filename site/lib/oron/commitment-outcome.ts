@@ -12,6 +12,7 @@ import { db, get, type Data, type RecordItem } from './store';
 import { contextMessagesGuard, currentPrivacyRevisionSql } from './turn-guard';
 import { stripQuotedData, WORKFLOW_MODULES, type ActionKind, type WorkflowRun } from './workflow-contracts';
 import { connectionGuardFor, lineageCurrent } from './workflow-lineage';
+import { readWorkflowActionSteps } from './workflow-progress';
 import { verifiedSuccess } from './workflow-runner';
 import { committedReviewedRuns, getRun } from './workflow-store';
 
@@ -112,15 +113,20 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
     const provenance = run && await runProvenance(owner, run, [...contextMessageRefs, ...attached.evidenceMessageIds.map(id => ({ id, conversationId })), { id: attached.instructionMessageId, conversationId }]);
     if (!run || !provenance) return { reply: reply(item.status === 'completed' ? 'That commitment is marked done' : 'Still open. I couldn’t verify the linked plan here'), snapshot, provenance: { contextMessageRefs } };
     const proof = item.status === 'completed' && attached.state === 'verified' ? await receiptProofs(owner, run) : null;
+    const steps = active(item) ? await readWorkflowActionSteps(owner, run) : [];
+    const currentActions = steps.flatMap(({ action }) => action ? [{ id:action.id, revision:action.revision, status:action.status }] : []);
+    const statuses = new Set(currentActions.map(action => action.status));
     const summary = proof ? 'Done. I verified the linked plan'
       : item.status === 'completed' ? 'That commitment is marked done'
       : !active(item) ? 'That commitment is closed'
-      : run.status === 'awaiting_approval' ? 'Still open. The plan is waiting for your approval'
-      : run.status === 'paused_unknown' ? 'Still open. I couldn’t confirm the provider result yet'
-      : ['cancelled', 'stale', 'partial', 'failed'].includes(run.status) ? 'Still open. The plan stopped before I could verify it'
+      : statuses.has('cancelled') || statuses.has('failed') || ['cancelled', 'stale', 'partial', 'failed'].includes(run.status)
+        ? 'Still open. The plan stopped before I could verify it'
+      : statuses.has('unknown') || statuses.has('executing') ? 'Still open. I couldn’t confirm the provider result yet'
+      : statuses.has('draft') ? 'Still open. The plan is waiting for your approval'
+      : statuses.has('approved') ? 'Still open. The approved action hasn’t run yet'
       : 'Still open. I’ll check the linked plan before marking it done';
     return { reply: reply(summary, proof?.map(({title, url}) => ({title, url}))), snapshot, provenance, run,
-      actions: proof?.map(({id,revision}) => ({id,revision,status:'succeeded'})) };
+      actions: proof ? proof.map(({id,revision}) => ({id,revision,status:'succeeded'})) : currentActions };
   }
   if (!active(item)) return { reply: reply('That commitment is already closed'), snapshot, provenance: { contextMessageRefs } };
   const planTitle = namedTitle(message, 'plan', args.planTitle);
