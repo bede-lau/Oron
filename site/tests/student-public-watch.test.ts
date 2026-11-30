@@ -310,6 +310,67 @@ test('enrolled students independently review the pinned WordPress publisher and 
  assert.deepEqual(new Set(reads),new Set(['/rest/v1.1/sites/terrytao.wordpress.com','/rest/v1.1/sites/817149/posts/']));
 });
 
+test('TechCrunch headlines use one exact public feed, an independent baseline and a single private delivery',async t=>{
+ const f=await setup(t);
+ f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'21:00','22:00');
+ const feed='https://techcrunch.com/feed/',story='https://techcrunch.com/2026/11/25/student-startups/';
+ const source=globalThis.fetch,reads:string[]=[];
+ const item=(id:string,title:string,published:number|null,link=story)=>`<item><guid>${id}</guid><title>${title}</title><link>${link}</link>${published===null?'':'<pubDate>'+new Date(published).toUTCString()+'</pubDate>'}</item>`;
+ const first=item('older','Earlier edition',Date.now()-60_000,story.replace('student-startups','earlier-edition'));
+ let response=()=>new Response(`<rss version="2.0"><channel><title>TechCrunch</title>${first}</channel></rss>`,{headers:{'content-type':'application/rss+xml'}});
+ globalThis.fetch=async(input,init)=>{
+  if(String(input)!==feed)return source(input,init);
+  reads.push(String(input));assert.equal(init?.method,'GET');assert.equal(init?.redirect,'manual');
+  assert.equal(new Headers(init?.headers).has('authorization'),false);assert.equal(new Headers(init?.headers).has('cookie'),false);
+  return response();
+ };
+ const request={operation:'review',source:'techcrunch-news',hours:1,telegram:true};
+ for(const invalid of [feed+'?edition=other','https://techcrunch.com.example/feed/',story])
+  assert.equal((await f.api(a,{...request,url:invalid})).status,400);
+ const draft=await f.api<StudentWatchReview>(a,request);
+ assert.equal(draft.status,200);assert.equal(draft.data.url,feed);assert.equal(draft.data.source,'techcrunch-news');
+ assert.equal((await f.save(b,draft.data.token)).status,409);
+ assert.equal((await f.save(a,draft.data.token)).status,200);
+ await f.hook(f.update(202,'watch '+feed+' every 1 hour and alert me here',53000));
+ assert.match(f.sends.at(-1)!.text,/TechCrunch.{0,30}official RSS/);
+ assert.deepEqual(await f.list(b),[]);
+ await f.hook(f.update(202,'watch TechCrunch every 1 hour and alert me here',53001));
+ const code=/confirm watch ([a-f0-9]{8})/.exec(f.sends.at(-1)!.text)?.[1];assert.ok(code);
+ await f.hook(f.update(202,'confirm watch '+code,53002));
+ assert.deepEqual((await f.list(b)).map(row=>[row.source,row.url]),[['techcrunch-news',feed]]);
+ assert.deepEqual(reads,[]);
+ const start=f.sends.length;
+ f.advance(60_000);await f.signed();
+ assert.deepEqual([(await f.list(a))[0].outcome,(await f.list(b))[0].outcome],['Baseline saved','Baseline saved']);
+ assert.equal(f.sends.length,start);
+ const held=(await f.list(b))[0];
+ assert.equal((await f.api(a,{operation:'pause',id:held.id,version:held.version})).status,409);
+ assert.equal((await f.api(b,{operation:'pause',id:held.id,version:held.version})).status,200);
+ const publish=Date.now()+60_000;
+ f.advance();
+ const fresh=item('new-edition','Student startups to watch',publish,story+'?utm_source=feed');
+ const backfilled=item('legacy','An archived older story',publish-120_000,story.replace('student-startups','archived'));
+ const undated=item('unconfirmed','An undated article',null,story.replace('student-startups','undated'));
+ response=()=>new Response(`<rss version="2.0"><channel><title>TechCrunch</title>${fresh}${first}${backfilled}${undated}</channel></rss>`,{headers:{'content-type':'application/rss+xml'}});
+ await f.signed();await f.signed();
+ const [row]=await f.list(a);
+ assert.deepEqual(row.news?.map(({kind,url,title})=>[kind,url,title]),[['Posted',story,'Student startups to watch']]);
+ assert.deepEqual(f.sends.slice(start).map(n=>n.chatId),['101']);
+ assert.match(f.sends.at(-1)!.text,/Student startups to watch/);assert.ok(f.sends.at(-1)!.text.includes(story+'\n')||f.sends.at(-1)!.text.endsWith(story));
+ assert.doesNotMatch(f.sends.at(-1)!.text,/utm_source|archived older|undated article/);
+ f.advance();
+ response=()=>new Response(`<rss version="2.0"><channel><title>TechCrunch</title>${item('replacement-guid','Edited title',Date.now()-1000,story+'?utm_medium=feed')}${first}</channel></rss>`,{headers:{'content-type':'application/rss+xml'}});
+ await f.signed();
+ const [deduped]=await f.list(a);
+ assert.equal(deduped.outcome,'No change');assert.equal(f.sends.length,start+1);
+ f.advance();
+ response=()=>new Response(null,{status:302,headers:{location:'https://source-redirect.invalid/'}});
+ await f.signed();
+ const [failed]=await f.list(a);
+ assert.equal(failed.verifiedAt,deduped.verifiedAt);assert.match(failed.outcome,/previous baseline retained/);
+ assert.equal(f.sends.length,start+1);assert.deepEqual(reads,Array(5).fill(feed));
+});
+
 test('a selected WordPress feed sticks to its confirmed publisher in the workspace, Telegram and scheduler',async t=>{
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'10:00','12:00','Europe/London');
  const home='https://study-notes.wordpress.com/',feed=home+'feed/',title='Study notes from the library',siteId=331267;

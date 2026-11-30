@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
 import {Log,LogLevel,Miniflare} from 'miniflare';
-import {createService,readConfig,STUDENT_TOPIC_WATCH_PATH,TICK_PATH} from '../../scheduler-service/index.mjs';
+import {createService,readConfig,STUDENT_TOPIC_WATCH_PATH,TICK_PATH,tickHeaders} from '../../scheduler-service/index.mjs';
 
 // Run from site/ after npm run build. The bot and its recipients exist only in this fixture.
 const origin='https://public-watch-fixture.chatgpt.site';
@@ -26,6 +26,7 @@ const postsIdentity=wordpressBase+'terrytao.wordpress.com?fields=ID,name,URL';
 const postsFeed=wordpressBase+'817149/posts/?number=20&order_by=date&order=DESC&fields=ID,site_ID,title,date,URL,status,type,password,excerpt';
 const youtubeChannel='UCsooa4yRKGN_zEE8iknghZA';
 const youtubeFeed='https://www.youtube.com/feeds/videos.xml?channel_id='+youtubeChannel;
+const techCrunchFeed='https://techcrunch.com/feed/';
 
 function post(id,published){
  return {ID:id,site_ID:817149,title:'Mathematics post '+id,date:new Date(published).toISOString(),
@@ -78,7 +79,7 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
     unexpected.push(url.origin+url.pathname);
     throw new Error('Unexpected or redirected provider request');
    }
-   return sources(url.href);
+   return sources(url.href,request);
   },
  });
  t.after(()=>worker.dispose());
@@ -609,6 +610,52 @@ test('compiled Worker watches the selected WordPress blog and Vortex, keeps base
  assert.deepEqual(sourceCalls.filter(x=>x.phase===1).map(x=>x.address).sort(),[concertFeed,blogIdentity].sort());
 });
 
+test('compiled TechCrunch watch preserves its baseline through an outage and sends one scoped source alert',{timeout:40_000},async t=>{
+ const older=Date.now()-60_000,story='https://techcrunch.com/2026/11/30/fixture-founder/';
+ let published=0,mode='baseline',reads=0;
+ const item=(label,url,at)=>`<item><guid>${label}</guid><title>${label}</title><link>${url}</link><pubDate>${new Date(at).toUTCString()}</pubDate></item>`;
+ const initial=item('Earlier story','https://techcrunch.com/2026/11/30/fixture-earlier/',older);
+ const f=await openWorker(t,()=>{
+  reads++;
+  if(mode==='outage')return new Response(null,{status:302,headers:{location:'https://fixture-redirect.invalid/'}});
+  const fresh=mode==='fresh'?item('New student founder story',story+'?utm_medium=rss',published):'';
+  return new Response(`<rss version="2.0"><channel><title>TechCrunch</title>${fresh}${initial}</channel></rss>`,{headers:{'content-type':'application/rss+xml'}});
+ },[techCrunchFeed]);
+ await f.link(a,101);
+ const watched=await f.save(a,'techcrunch-news',true);
+ assert.equal(watched.url,techCrunchFeed);
+ assert.deepEqual(await f.api(b,watchPath),{watches:[]});
+ await f.api(b,watchPath,{operation:'checkNow',id:watched.id,version:watched.version,requestId:crypto.randomUUID()},409);
+ assert.equal(reads,0);
+ const before=f.sends.length;
+ async function wake(){
+  const current=await f.result(a);
+  const setDue=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+   .bind(Date.now()-1000,watchKind,current.id).run();
+  assert.equal(setDue.meta.changes,1);
+  await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+  const now=Date.now();
+  const response=await f.worker.dispatchFetch(origin+TICK_PATH,{method:'POST',headers:tickHeaders(schedulerSecret,now,{automationId:'techcrunch-fixture'}),body:'{}'});
+  assert.equal(response.status,200,await response.text());
+  return f.result(a);
+ }
+ const baseline=await wake();assert.equal(baseline.outcome,'Baseline saved');
+ assert.ok(baseline.verifiedAt>older);
+ assert.equal(f.sends.length,before);
+ mode='outage';const failed=await wake();
+ assert.match(failed.outcome,/previous baseline retained/);assert.equal(failed.verifiedAt,baseline.verifiedAt);
+ // RSS 2.0 timestamps are second-granular. Use the next second after the baseline even on a fast machine.
+ published=Math.floor(baseline.verifiedAt/1000)*1000+1000;
+ await delay(Math.max(0,published-Date.now()));
+ mode='fresh';const changed=await wake();
+ assert.deepEqual(changed.news?.map(({url,title})=>[url,title]),[[story,'New student founder story']]);
+ assert.deepEqual(f.sends.slice(before).map(x=>x.chatId),['101']);
+ assert.ok(f.sends.at(-1).text.includes(story));
+ assert.equal((await wake()).outcome,'No change');
+ assert.equal(f.sends.length,before+1);
+ assert.equal(reads,4);assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled Worker captures silent baselines from the real Vortex, WordPress and YouTube sources',{
  timeout:45_000,skip:process.env.ORON_VERIFY_PUBLIC_WORKER_LIVE!=='1',
 },async t=>{
@@ -629,4 +676,26 @@ test('compiled Worker captures silent baselines from the real Vortex, WordPress 
  assert.deepEqual(calls.map(c=>c.address),[concertFeed,postsIdentity,postsFeed,youtubeFeed]);
  assert.deepEqual(f.unexpected,[]);
  assert.deepEqual(f.sends,[]);
+});
+
+test('compiled TechCrunch watch seeds a silent baseline from its official RSS feed',{
+ timeout:30_000,skip:process.env.ORON_VERIFY_TECHCRUNCH_LIVE!=='1',
+},async t=>{
+  let reads=0;
+  const f=await openWorker(t,async (address,request)=>{
+    assert.equal(address,techCrunchFeed);reads++;
+    const headers=new Headers();
+    for(const key of ['accept','user-agent'])headers.set(key,request.headers.get(key)??'');
+    assert.equal(headers.get('user-agent'),'OronWatch');
+    assert.match(headers.get('accept'),/application\/rss\+xml/);
+    const response=await fetch(address,{redirect:'manual',headers,signal:AbortSignal.timeout(12_000)});
+    assert.equal(response.status,200);
+    // Node has already decoded the upstream bytes. The relay sends them with their media type.
+    return new Response(response.body,{headers:{'content-type':response.headers.get('content-type')??''}});
+  },[techCrunchFeed]);
+  const watch=await f.save(a,'techcrunch-news',false);
+  const result=await f.api(a,watchPath,{operation:'checkNow',id:watch.id,version:watch.version,requestId:crypto.randomUUID()});
+  assert.equal(result.kind,'checked',JSON.stringify(result.watch));
+  assert.equal(result.watch.outcome,'Baseline saved');
+  assert.equal(reads,1);assert.deepEqual(f.sends,[]);assert.deepEqual(f.unexpected,[]);
 });

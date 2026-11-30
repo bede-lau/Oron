@@ -10,6 +10,7 @@ import {observeStudentPrice,priceCoverage} from './student-price-watch';
 import {readWordPressPosts,wordPressFeedFromUrl,wordPressHome} from './wordpress-posts';
 import {readYouTubeAtom} from './youtube-atom';
 import {isYouTubeFeedId,youtubeChannelUrl,youtubeFeedFromUrl,type YouTubeFeedId} from './youtube-uploads';
+import {PUBLISHER_FEEDS,readPublisherFeed} from './publisher-feed';
 
 import {observeStudentTube,type TubeObservation} from './student-tube-status';
 import {exactTubeLine,tubeApiUrl} from './tube-lines';
@@ -17,8 +18,8 @@ import {exactTubeLine,tubeApiUrl} from './tube-lines';
 export const studentBlogHome='https://terrytao.wordpress.com/';
 export type StudentWordPressBinding={siteId:number;title:string};
 const legacyStudentBlog:StudentWordPressBinding={siteId:817149,title:'What’s new by Terence Tao'};
-export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic';
-type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number};
+export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'techcrunch-news'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic';
+type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number;publisher?:'techcrunch'};
 type TopicChange={kind:'Topic';id:string;url:string;title:string;observed:number};
 export type StudentFeedChange=TopicChange|StudentNewsChange|Publication|TubeObservation|StudentFilingNotice|ConcertListing;
 export const studentFeedCoverage:Record<StudentFeedSource,string>={
@@ -28,10 +29,11 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'slc-news':slcCoverage,
  'retail-price':priceCoverage,
  'wordpress-posts':'New public posts from the selected WordPress.com blog. Alerts include the original publication date and post link. Posts indexed late or outside the latest 20 can be missed.',
+ 'techcrunch-news':'New items in TechCrunch’s official RSS feed. Alerts include the original publication date and article link. Items indexed late or outside the latest 50 can be missed.',
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'public-topic':'Public topic search','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'public-topic':'Public topic search','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
  if(typeof input!=='string'||input.length>200)return null;
@@ -49,6 +51,7 @@ export function studentFeedUrl(source:unknown,input:unknown):string|null {
   const id=typeof input==='string'?wordPressFeedFromUrl(input):null;
   return id?wordPressHome(id):null;
  }
+ if(source==='techcrunch-news')return input===undefined||input===PUBLISHER_FEEDS.techcrunch.feedUrl?PUBLISHER_FEEDS.techcrunch.feedUrl:null;
  if(source==='tfl-line'){const line=exactTubeLine(input);return line?tubeApiUrl(line):null;}
  if(source==='slc-news')return input===undefined||input===slcUrl?slcUrl:null;
  if(source!=='youtube-uploads')return null;
@@ -64,7 +67,7 @@ export function studentFeedLabel(item:StudentFeedChange) {
  if(item.kind==='Observed')return item.title+' · Observed '+new Date(item.observed).toISOString().slice(0,16).replace('T',' ')+' UTC';
  if(item.kind==='Published'||item.kind==='Updated')return studentNewsLabel(item);
  // Keep creator-supplied URLs and Telegram mentions out of notification text.
- const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?(item.kind==='Posted'?'WordPress post':'YouTube video'):item.title;
+ const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?(item.kind==='Posted'&&item.publisher==='techcrunch'?'Publisher post':item.kind==='Posted'?'WordPress post':'YouTube video'):item.title;
  return item.kind+' '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
 }
 async function publisherRead<T>(grant:StudentGrant,read:(fetcher:typeof fetch)=>Promise<T>){
@@ -96,23 +99,26 @@ export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSo
  if(source==='retail-price')return observeStudentPrice(scope,url,terms,raw,now);
  if(source==='tfl-line')return observeStudentTube(scope,url,raw,now);
  if(source==='slc-news')return observeSlcNews(raw,await readStudentSlcNews(scope,now),now);
- const wordpress=source==='wordpress-posts',channel=studentChannelId(url),blogId=wordpress?wordPressFeedFromUrl(url):null;
+ const wordpress=source==='wordpress-posts',techcrunch=source==='techcrunch-news',channel=studentChannelId(url),blogId=wordpress?wordPressFeedFromUrl(url):null;
  const binding=blog??(url===studentBlogHome?legacyStudentBlog:null);
- if(source==='vortex-concerts'?url!==vortexListing:wordpress?!blogId||!binding||wordPressHome(blogId)!==url:!channel||youtubeChannelUrl(channel)!==url)throw new Error('Invalid public publisher address.');
+ if(source==='vortex-concerts'?url!==vortexListing:wordpress?!blogId||!binding||wordPressHome(blogId)!==url:techcrunch?url!==PUBLISHER_FEEDS.techcrunch.feedUrl:!channel||youtubeChannelUrl(channel)!==url)throw new Error('Invalid public publisher address.');
  return publisherRead(grant,async boundedRead=>{
   if(source==='vortex-concerts')return observeConcerts(raw,await readVortex(boundedRead,now),phrase);
   const snapshot=wordpress
    ?await readWordPressPosts(blogId!,boundedRead,binding!.siteId,new URL(url).origin)
+   :techcrunch
+   ?await readPublisherFeed('techcrunch',boundedRead)
    :await readYouTubeAtom(channel!,boundedRead);
-  const previous:{asOf:number;seen:string[]}=raw?JSON.parse(raw):{asOf:now,seen:[]};
-  const seen=new Set(previous.seen),changes:Publication[]=[];
+  const previous:{asOf:number;seen:string[];urls?:string[]}=raw?JSON.parse(raw):{asOf:now,seen:[]};
+  const seen=new Set(previous.seen),urls=new Set(techcrunch?previous.urls??[]:[]),changes:Publication[]=[];
   for(const item of snapshot.items){
    const published=Date.parse(item.publishedAt!);
-   if(raw && !seen.has(item.id) && published>previous.asOf && published<=now)
-    changes.push({kind:wordpress?'Posted':'Uploaded',id:item.id,url:item.url,title:item.title,published});
+   if(raw && !seen.has(item.id) && (!techcrunch||!urls.has(item.url)) && published>previous.asOf && published<=now)
+    changes.push({kind:wordpress||techcrunch?'Posted':'Uploaded',id:item.id,url:item.url,title:item.title,published,...(techcrunch?{publisher:'techcrunch' as const}:{})});
    seen.delete(item.id);seen.add(item.id);
+   if(techcrunch){urls.delete(item.url);urls.add(item.url);}
   }
   changes.sort((a,b)=>b.published-a.published);
-  return {baseline:JSON.stringify({asOf:Math.max(now,previous.asOf),seen:[...seen].slice(-200)}),changes};
+  return {baseline:JSON.stringify({asOf:Math.max(now,previous.asOf),seen:[...seen].slice(-200),...(techcrunch?{urls:[...urls].slice(-200)}:{})}),changes};
  });
 }
