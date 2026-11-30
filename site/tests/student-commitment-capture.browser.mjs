@@ -11,7 +11,8 @@ try{playwright=require('playwright');}catch{playwright=require(join(process.env.
 
 test('two independent Chromium sessions review, correct and reopen a private named commitment',async t=>{
  const f=studentFixture();t.after(f.close);f.allowGoals(['student-a','student-b']);
- const external=[],reviewVersions=[];t.mock.method(globalThis,'fetch',async target=>{external.push(String(target));throw Error('Unexpected provider request');});
+ const external=[],reviewVersions=[],commitmentConversions=[];let failNextCommitmentConversion=false;
+ t.mock.method(globalThis,'fetch',async target=>{external.push(String(target));throw Error('Unexpected provider request');});
  let holdForgetReload=false;
  const forgetReloadStarted=Promise.withResolvers(),releaseForgetReload=Promise.withResolvers();
  const voiceLoads=[];let voiceText='I promised them I would bring the blue slides by Friday afternoon',failNextVoiceLoad=false,holdVoiceLoad=false;
@@ -27,6 +28,10 @@ test('two independent Chromium sessions review, correct and reopen a private nam
   await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
   await page.route('**/api/student-workspace/**',async r=>{
    const req=r.request(),url=new URL(req.url()),body=req.method()==='GET'?undefined:req.postDataJSON();
+   if(body?.operation==='review-reminder-as-commitment'){
+    commitmentConversions.push({actor,body});
+    if(failNextCommitmentConversion){failNextCommitmentConversion=false;await r.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'This reminder review changed. Refresh your workspace.'})});return;}
+   }
    if(body?.operation==='load-voice-commitment'){
     voiceLoads.push({actor,body});
     if(failNextVoiceLoad){failNextVoiceLoad=false;await r.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'No voice commitment is ready.'})});return;}
@@ -157,5 +162,58 @@ test('two independent Chromium sessions review, correct and reopen a private nam
  await a.getByRole('alert').filter({hasText:'Your draft changed while the voice text was loading'}).waitFor();
  assert.equal(await input.inputValue(),'','a late voice response cannot restore text after the user typed and cleared');
  assert.equal(await a.getByRole('status').filter({hasText:'Text transcribed from your Telegram voice note'}).count(),0);
+
+ const phrase='Remind me to ask Maya about the group project tomorrow';
+ const beforeCommitments=(await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments;
+ const beforePeer=(await (await f.request('student-b','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments;
+ await input.fill(phrase);
+ const telegramChoice=a.getByLabel('Send this reminder to my linked Telegram chat');
+ assert.equal(await telegramChoice.isEnabled(),true,'the ordinary reminder destination is selectable before review');
+ await telegramChoice.check();assert.equal(await telegramChoice.isChecked(),true);
+ await a.getByRole('button',{name:'Review reminder',exact:true}).click();
+ let candidate=a.getByRole('region',{name:'Private commitment option'});await candidate.waitFor();
+ assert.equal(await candidate.getByText('Maya',{exact:true}).count(),1);
+ const dateParts=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(Date.now());
+ const year=Number(dateParts.find(part=>part.type==='year').value),month=Number(dateParts.find(part=>part.type==='month').value),day=Number(dateParts.find(part=>part.type==='day').value);
+ const tomorrow=new Date(Date.UTC(year,month-1,day+1)).toISOString().slice(0,10);
+ await candidate.getByText(tomorrow,{exact:true}).waitFor();
+ await candidate.getByText('Choose a time before saving',{exact:true}).waitFor();
+ assert.equal(await telegramChoice.isEnabled(),false,'the reviewed ordinary reminder destination is held with its exact pending review');
+ assert.equal(await telegramChoice.isChecked(),true,'the ordinary Telegram delivery choice remains intact while the pending reminder review is shown');
+ failNextCommitmentConversion=true;await candidate.getByRole('button',{name:'Review as a private commitment'}).click();
+ await a.getByRole('alert').filter({hasText:'This reminder review changed'}).waitFor();
+ assert.equal(await input.inputValue(),phrase,'a stale review restores only the exact full request');
+ assert.equal(await a.getByRole('group',{name:'Commitment details'}).count(),0);
+ assert.equal(await a.getByRole('button',{name:'Save private commitment'}).count(),0,'failed conversion does not imply a saved or editable commitment');
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,beforeCommitments.length);
+ await a.getByRole('button',{name:'Review reminder',exact:true}).click();
+ candidate=a.getByRole('region',{name:'Private commitment option'});await candidate.waitFor();
+ await candidate.getByRole('button',{name:'Review as a private commitment'}).click();
+ const converted=a.getByRole('group',{name:'Commitment details'});await converted.waitFor();
+ await converted.getByLabel('Task').and(a.locator(':focus')).waitFor();
+ assert.equal(await converted.getByLabel('Task',{exact:true}).inputValue(),'ask Maya about the group project');
+ assert.equal(await converted.getByLabel('Person',{exact:true}).inputValue(),'named');
+ assert.equal(await converted.getByLabel('Literal person name').inputValue(),'Maya');
+ assert.equal(await converted.getByLabel('Deadline date').inputValue(),tomorrow);
+ assert.equal(await converted.getByLabel('Deadline time',{exact:true}).inputValue(),'');
+ assert.equal(await converted.getByLabel('Deadline time zone',{exact:true}).inputValue(),'Europe/London');
+ assert.equal(await a.getByRole('button',{name:'Save private commitment'}).count(),0);
+ assert.equal(await converted.getByLabel('No follow-up reminder').isChecked(),true,'a generic reminder is not silently carried over as a follow-up');
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,beforeCommitments.length,'conversion is still only an editable pending review');
+ const reviewCount=reviewVersions.length;
+ await a.getByRole('button',{name:'Review commitment',exact:true}).click();
+ await converted.getByLabel('Deadline time',{exact:true}).and(a.locator(':focus')).waitFor();
+ assert.equal(reviewVersions.length,reviewCount,'a missing required time cannot submit a review');
+ assert.equal(await a.getByRole('button',{name:'Save private commitment'}).count(),0);
+ await converted.getByLabel('Deadline time',{exact:true}).fill('16:00');
+ await a.getByRole('button',{name:'Review commitment',exact:true}).click();
+ await a.getByRole('button',{name:'Save private commitment',exact:true}).waitFor();
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,beforeCommitments.length,'field review still waits for a separate save confirmation');
+ await a.getByRole('button',{name:'Save private commitment',exact:true}).click();
+ await a.getByRole('region',{name:'Unfinished commitments'}).getByText(/ask Maya about the group project.*Maya/i).waitFor();
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,beforeCommitments.length+1);
+ assert.deepEqual((await (await f.request('student-b','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments,beforePeer,'the saved commitment is private to the requesting student');
+ assert.equal(commitmentConversions.length,2);
+ for(const call of commitmentConversions){assert.equal(call.actor,'student-a');assert.deepEqual(Object.keys(call.body).sort(),['operation','version']);assert.equal(call.body.operation,'review-reminder-as-commitment');assert.ok(call.body.version);}
  assert.deepEqual(external,[]);
 });

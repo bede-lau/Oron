@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Carry a reminder draft into a private commitment
+
+The ordinary web reminder review can show a candidate person, day, time and zone parsed from the request. A missing clock stays empty. A separate action pins the current draft version and signed student, then opens the existing editable commitment form. A transition has no calendar, contact or delivery side effects. The explicit private save uses the current field review and the same grant and draft guards. An expired or replaced draft, a peer version, and a reminder reschedule cannot convert. [`student-reminder-brief.ts`](../site/lib/oron/student-reminder-brief.ts)
+
 ## Reply to a current student check-in
 
 A signed private Telegram reply to the latest eligible recurring receipt can receive ordinary coaching in the selected tone or urgent human-support guidance. The matching active goal, receipt, occurrence, bot and binding must still be current at dispatch. The urgent direct response can be sent during quiet hours. Ordinary coaching respects the quiet-hours policy checked before dispatch. Neither records a step or changes cadence. An explicit `step done` reply uses the existing outcome transition. [`student-study-delivery.ts`](../site/lib/oron/student-study-delivery.ts) · [Signed checks](../site/tests/student-study-delivery.test.ts)

@@ -13,11 +13,20 @@ import {db,keyGet,seal,unseal} from './store';
 
 export const studentChatHelp='I can show your private brief for today or tomorrow, set a one-time reminder, or help with a study goal. Try “Remind me to return my book tomorrow at 16:00 Europe/London”.';
 export type DayItem={id:string;version:string;title:string;kind:'Reminder'|'Study goal'|'Imported calendar';time:string;at:number;file?:string};
-export type StudentDayResult={message:string;commitments?:CommitmentItem[];captureText?:string;commitmentFields?:CommitmentFields;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean;workspaceOnly?:true;overdue?:boolean;commitment?:{person:string|null}}[];date?:string;timeZone?:string;calendarVersion?:string|null};
-type Options={commitmentFields?:CommitmentFields;sourceGuard?:ReturnType<typeof studentMutationGuard>;binding?:StudentDeliveryBinding;updateId?:number;version?:string;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
+type ReminderCommitmentCandidate=Pick<CommitmentFields,'person'|'date'|'time'|'timeZone'>;
+export type StudentDayResult={message:string;commitments?:CommitmentItem[];captureText?:string;commitmentFields?:CommitmentFields;reminderCommitment?:ReminderCommitmentCandidate;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean;workspaceOnly?:true;overdue?:boolean;commitment?:{person:string|null}}[];date?:string;timeZone?:string;calendarVersion?:string|null};
+type Options={commitmentFields?:CommitmentFields;reviewReminderAsCommitment?:boolean;sourceGuard?:ReturnType<typeof studentMutationGuard>;binding?:StudentDeliveryBinding;updateId?:number;version?:string;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
 type Pending={captureText?:string;retainedPerson?:{person:string|null};draft:CommitmentProposal;commitmentFields?:CommitmentFields;token?:string;notify:boolean;target?:ReminderTarget};
 type Envelope={targetId?:string;savedVersion?:string;version:string;generation:string|null;channel:string;expires:number;update:number;sealed:string|null};
 const keyFor=(grant:StudentGrant,binding?:StudentDeliveryBinding)=>'student-reminder-chat:'+(binding?'telegram:':'web:')+grant.scope;
+
+function reminderCandidate(pending:Pending):ReminderCommitmentCandidate|undefined{
+ if(pending.commitmentFields||pending.target||!pending.captureText)return;
+ const {person,reminder,pendingReminderDate,timeZone}=pending.draft;
+ const date=reminder?.date??pendingReminderDate;
+ if(!date||!literalPerson(person)||!exactCommitmentZone(timeZone))return;
+ return {person,date,time:reminder?.time??'',timeZone};
+}
 
 export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',requestedZone?:string,now=Date.now(),telegram=false):Promise<StudentDayResult>{
  const goals=(await studentStudyGoals(grant,now)).filter(goal=>!telegram||!goal.commitment&&!goal.workspaceOnly);
@@ -66,10 +75,11 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
  const command=/^(confirm|cancel) reminder[.!]?$/i.exec(message)?.[1].toLowerCase();
  const begins=/^(?:please )?remind me to\b/i.test(message);
  const capture=!options.binding&&startsStudentCommitment(message),edit=!options.binding&&!!options.commitmentFields;
+ const convert=!options.binding&&options.reviewReminderAsCommitment===true;
  const correction=/^(?:actually[, ]+|(?:change|move) (?:it|the reminder) to\s+|(?:make it|instead)\s+)(.+?)[.!]?$/i.exec(message);
  const dayAndTime=/^(?:today|tomorrow|\d{4}-\d{2}-\d{2}) at \S/i.test(message);
  const timeOnly=/^(?:at )?\d{1,2}(?::\d\d)?\s*(?:am|pm)?[.!]?$/i.test(message);
- if(!capture&&!edit&&!move&&!rename&&!command&&!begins&&!correction&&!timeOnly&&!dayAndTime)return null;
+ if(!capture&&!edit&&!convert&&!move&&!rename&&!command&&!begins&&!correction&&!timeOnly&&!dayAndTime)return null;
  const key=keyFor(grant,options.binding),channel=options.binding?.version??'web';
  const context=JSON.stringify([key,grant.generation,channel]);
  const channelGuard=options.binding?studentDeliveryGuard(grant,options.binding):studentMutationGuard(grant);
@@ -86,18 +96,23 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   const value=JSON.stringify({version,savedVersion,targetId:next?.target?.id??savedTarget,generation:grant.generation,channel,expires:now+10*60_000,update:options.updateId??0,sealed:next?await seal(JSON.stringify(next),context):null} satisfies Envelope);
   const targetFence=next?.target?" AND EXISTS (SELECT 1 FROM records WHERE owner=? AND id=? AND kind='student-study-goal' AND json_extract(data,'$.version')=?)":'';
   const targetPins=next?.target?[grant.scope,next.target.id,next.target.version]:[];
-  const r=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}${targetFence} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,value,now,key,raw,...guard.bindings,...targetPins).run();
+  // An ordinary confirmation may have written its reminder before it clears this draft.
+  const conversionFence=convert&&pending?" AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND id=? AND kind='student-study-goal')":'';
+  const conversionPins=convert&&pending?[grant.scope,pending.draft.id]:[];
+  const r=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}${targetFence}${conversionFence} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,value,now,key,raw,...guard.bindings,...targetPins,...conversionPins).run();
   if(!r.meta.changes){
    const latest=savedVersion?await keyGet(key):null;
    if(!latest||JSON.parse(latest).savedVersion!==savedVersion)throw new HttpError(409,'Another reminder reply arrived first. Check the latest review.');
   }
   return version;
  }
- if(capture||edit){
+ if(capture||edit||convert){
   if(edit&&(!options.version||!pending?.commitmentFields))throw new HttpError(409,'Open the current commitment review.');
+  const candidate=convert&&options.version&&pending?reminderCandidate(pending):undefined;
+  if(convert&&!candidate)throw new HttpError(409,'Open the current reminder review with a suggested person first.');
   const zone=options.timeZone??'Europe/London';
   if(!validTimeZone(zone))throw new HttpError(400,'Choose a valid deadline time zone.');
-  const fields=edit?options.commitmentFields!:extractStudentCommitment(message,zone,now);
+  const fields:CommitmentFields=edit?options.commitmentFields!:candidate?{...candidate,task:pending!.draft.title,personState:'named',followUp:null}:extractStudentCommitment(message,zone,now);
   const {task,person,personState,date,time,timeZone}=fields;
   const rawFollowUp=fields.followUp;
   if(rawFollowUp!==undefined&&rawFollowUp!==null&&(!rawFollowUp||typeof rawFollowUp!=='object'||typeof rawFollowUp.date!=='string'||typeof rawFollowUp.time!=='string'||typeof rawFollowUp.timeZone!=='string'||Object.keys(rawFollowUp).some(k=>!['date','time','timeZone'].includes(k))))throw new HttpError(400,'Check the follow-up date, time and time zone.');
@@ -125,7 +140,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
    draft.deadline=date;const chosen=followUp??{date,time,timeZone};draft.reminder=followUp===null?null:{date:chosen.date,time:chosen.time,at:review.nextDueAt};
    feedback='Review your private commitment\nTask: '+draft.title+'\nPerson: '+(draft.person??'No person')+'\nDue: '+date+' at '+time+' '+timeZone+'\n'+(followUp===null?'No follow-up':followUp?'Follow-up: '+followUp.date+' at '+followUp.time+' '+followUp.timeZone:'Follow-up at the deadline')+'\nSaving adds this to your workspace.';
   }
-  const captureText=edit?pending?.captureText:message;
+  const captureText=edit||convert?pending?.captureText:message;
   const version=await save({draft,captureText,commitmentFields:cleanFields,notify:false,token:review?.token});
   return {version,stage:review?'review':'pending',captureText,commitmentFields:cleanFields,message:feedback};
  }
@@ -170,22 +185,25 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   const title=/^(?:please )?remind me to (.{1,120}?)\s*[.!]?$/i.exec(message)?.[1];
   if(title&&!/\b(?:at|by|daily|weekly|each|every|today|tomorrow|tonight|morning|afternoon|evening|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\d{4}-\d\d-\d\d/i.test(title)){
    const draft:CommitmentProposal={id:crypto.randomUUID(),title,deadline:null,person:null,reminder:null,timeZone:zone,expiresAt:now+10*60_000};
-   const version=await save({draft,notify,target,retainedPerson});
+   const version=await save({draft,notify,target,retainedPerson,...(!options.binding&&!target?{captureText:message}:{})});
    return {version,stage:'pending',message:'When should I remind you to '+title+'? Include a day and time, such as “tomorrow at 16:00”.'};
   }
   const messageText=turn?.kind==='reply'&&turn.summary&&!turn.summary.startsWith('Try “Capture')?turn.summary:'Include a task, day and time, for example “Remind me to return my book tomorrow at 16:00 Europe/London”.';
   if(pending){const version=await save({draft:pending.draft,notify,target:pending.target,retainedPerson});return {version,stage:'pending',message:messageText};}
   return {message:messageText};
  }
- const draft=turn.draft;
+ const draft=!begins&&!options.binding&&!target&&pending?.captureText?{...turn.draft,id:pending.draft.id}:turn.draft;
+ const captureText=!options.binding&&!target?(begins?message:pending?.captureText):undefined;
+ const next:Pending={draft,notify,target,retainedPerson,...(captureText?{captureText}:{})};
+ const reminderCommitment=reminderCandidate(next);
  if(!draft.reminder){
-  const version=await save({draft,notify,target,retainedPerson});
-  return {version,stage:'pending',message:draft.pendingReminderDate?'What time should I remind you on '+draft.pendingReminderDate+' ('+draft.timeZone+') to '+draft.title+'?':'When should I remind you to '+draft.title+'? Include the day and time.'};
+  const version=await save(next);
+  return {version,stage:'pending',reminderCommitment,message:draft.pendingReminderDate?'What time should I remind you on '+draft.pendingReminderDate+' ('+draft.timeZone+') to '+draft.title+'?':'When should I remind you to '+draft.title+'? Include the day and time.'};
  }
  const {date,time}=draft.reminder;
- const review=await reviewStudyGoal(grant,{title:draft.title,nextStep:draft.title,schedule:{type:'once',date,time},timeZone:draft.timeZone,tone:'gentle',notifyTelegram:notify},now,target);
- const version=await save({draft,token:review.token,notify,target,retainedPerson});
- return {version,stage:'review',message:(target?'Reschedule reminder: ':'One-time reminder: ')+draft.title+(retainedPerson?'\nPerson: '+(retainedPerson.person??'No person'):'')+'\n'+date+' at '+time+' '+draft.timeZone+'\n'+(notify?'Delivery: your linked private Telegram chat, with quiet hours 22:00–07:00.':'Delivery: your private workspace.')+'\nReply “confirm reminder”, “cancel reminder”, or send a corrected time.'};
+ const review=await reviewStudyGoal(grant,{title:draft.title,nextStep:draft.title,schedule:{type:'once',date,time},timeZone:draft.timeZone,tone:'gentle',notifyTelegram:notify},now,target,undefined,reminderCommitment?{id:draft.id}:undefined);
+ const version=await save({...next,token:review.token});
+ return {version,stage:'review',reminderCommitment,message:(target?'Reschedule reminder: ':'One-time reminder: ')+draft.title+(retainedPerson?'\nPerson: '+(retainedPerson.person??'No person'):'')+'\n'+date+' at '+time+' '+draft.timeZone+'\n'+(notify?'Delivery: your linked private Telegram chat, with quiet hours 22:00–07:00.':'Delivery: your private workspace.')+'\nReply “confirm reminder”, “cancel reminder”, or send a corrected time.'};
 }
 
 export async function studentDayChat(grant:StudentGrant,binding:StudentDeliveryBinding,updateId:number,text:string){
