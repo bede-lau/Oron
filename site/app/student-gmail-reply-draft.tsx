@@ -4,6 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {request} from './oron-shared';
 import type {MailHeader} from '@/lib/oron/student-gmail';
+import StudentGmailProviderDraft from './student-gmail-provider-draft';
 
 const path='/api/student-workspace/gmail';
 const post=<T,>(body:object,signal?:AbortSignal)=>request<T>(path,{method:'POST',body:JSON.stringify(body),signal});
@@ -14,6 +15,7 @@ function Header({value}:{value:MailHeader}){
 
 export function GmailReplyDraft({selection,version}:{selection:string;version:string}){
  const [expanded,setExpanded]=useState(false),[body,setBody]=useState(''),[savedBody,setSavedBody]=useState<string|null>(null);
+ const [providerDraftEnabled,setProviderDraftEnabled]=useState(false);
  const [review,setReview]=useState<ReplyReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [suggestionEnabled,setSuggestionEnabled]=useState(false),[instructions,setInstructions]=useState(''),[context,setContext]=useState('');
  const [suggestion,setSuggestion]=useState(''),[suggestionBusy,setSuggestionBusy]=useState(false);
@@ -21,7 +23,7 @@ export function GmailReplyDraft({selection,version}:{selection:string;version:st
  useEffect(()=>{
   const invalidate=()=>{serial.current++;};
   const invalidateSuggestion=()=>{suggestionSerial.current++;suggestionAbort.current?.abort();suggestionAbort.current=null;};
-  const clear=()=>{invalidate();invalidateSuggestion();busyRef.current=false;suggestionBusyRef.current=false;inputsRef.current={instructions:'',context:''};setExpanded(false);setBody('');setSavedBody(null);setReview(null);setSuggestionEnabled(false);setInstructions('');setContext('');setSuggestion('');setBusy(false);setSuggestionBusy(false);setError('');setNotice('');};
+  const clear=()=>{invalidate();invalidateSuggestion();busyRef.current=false;suggestionBusyRef.current=false;inputsRef.current={instructions:'',context:''};setExpanded(false);setBody('');setSavedBody(null);setProviderDraftEnabled(false);setReview(null);setSuggestionEnabled(false);setInstructions('');setContext('');setSuggestion('');setBusy(false);setSuggestionBusy(false);setError('');setNotice('');};
   const updates=typeof BroadcastChannel==='function'?new BroadcastChannel('oron-student-google-changed:'+path):null;
   if(updates)updates.onmessage=clear;
   document.addEventListener('visibilitychange',clear);window.addEventListener('oron-student-gmail-changed',clear);
@@ -33,9 +35,9 @@ export function GmailReplyDraft({selection,version}:{selection:string;version:st
   const id=++serial.current;busyRef.current=true;setBusy(true);setError('');setNotice('');
   try{
    if(operation==='openReplyDraft'){
-    const result=await post<{body:string|null;suggestionEnabled?:boolean}>({operation,version,selection});
+    const result=await post<{body:string|null;suggestionEnabled?:boolean;providerDraftEnabled?:boolean}>({operation,version,selection});
     if(serial.current!==id)return;
-    const value=result.body;setSavedBody(value);setBody(value??'');setSuggestionEnabled(result.suggestionEnabled===true);setReview(null);setExpanded(true);
+    const value=result.body;setSavedBody(value);setBody(value??'');setSuggestionEnabled(result.suggestionEnabled===true);setProviderDraftEnabled(result.providerDraftEnabled===true);setReview(null);setExpanded(true);
    }else if(operation==='reviewReplyDraft'){
     const result=await post<ReplyReview>({operation,version,selection,body});
     if(serial.current===id)setReview(result);
@@ -82,6 +84,7 @@ export function GmailReplyDraft({selection,version}:{selection:string;version:st
  }
  if(!expanded)return <div className="mt-2 grid gap-1">
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void run('openReplyDraft')}>Open private reply draft</Button>
+  {providerDraftEnabled&&savedBody!==null&&<StudentGmailProviderDraft key={selection+version} version={version} selection={selection}/>}
   {savedBody!==null&&<p role="status">A private reply draft is saved in Oron.</p>}
   {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
  </div>;
@@ -110,6 +113,7 @@ export function GmailReplyDraft({selection,version}:{selection:string;version:st
    <><Button type="button" disabled={busy||!body.trim()} onClick={()=>void run('reviewReplyDraft')}>Review private reply</Button>
     <Button type="button" variant="outline" disabled={busy||!body} onClick={()=>void copy()}>Copy reply text</Button>
     <Button type="button" variant="outline" disabled={busy} onClick={()=>{resetSuggestion();setSuggestionEnabled(false);setBody(savedBody??'');setExpanded(false);setError('');setNotice(savedBody===null?'Edit cancelled. No reply draft was saved.':'Edit cancelled. Your last saved reply draft is unchanged.');}}>Cancel edit</Button></>}
+  {providerDraftEnabled&&savedBody!==null&&!review&&body===savedBody&&<StudentGmailProviderDraft key={selection+version} version={version} selection={selection}/>}
   {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
  </section>;
 }
