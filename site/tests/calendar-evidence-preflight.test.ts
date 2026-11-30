@@ -655,28 +655,18 @@ test('tracked invitation through the private Telegram webhook closes on independ
  assert.equal(typeof JSON.parse(run.data).userMessageId,'string');
 });
 
-test('approved WhatsApp booking follows up once after independent Calendar readback', async t => {
+test('WhatsApp invitation through Telegram checks availability, requires exact approval and follows up after Calendar readback', async t => {
  const f=fixture(t);
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
  await f.connect();
  await keySet('owner','owner');
  const linked={...await settings('owner'),telegramChatId:'123',telegramUserId:'456',googleExpires:NOW+3*86_400_000};
  await saveSettings('owner',linked);
- const {db}=await import('../lib/oron/store.ts');
- const {conversationStore}=await import('../lib/oron/conversations.ts');
- const {saveOwnerSuppliedWhatsAppMessage}=await import('../lib/oron/inbox-advisory.ts');
- const {actionHash,normalizeAction}=await import('../lib/oron/actions-store.ts');
- const source=await saveOwnerSuppliedWhatsAppMessage('owner',{
-  text:'Project review on 1 November 2026 from 10 am to 11 am. Join https://zoom.us/j/123456789',
-  promptMessageId:300,updateId:301,
- });
- const conversation=await conversationStore(db()).defaultConversation('owner');
- const payload=normalizeAction({kind:'calendar',calendarId:'primary',title:'Project review',
-  start:'2026-11-01T10:00:00Z',end:'2026-11-01T11:00:00Z',timeZone:'Europe/London',location:'https://zoom.us/j/123456789'});
- const action=await ownerActions().create('owner',payload,{
-  conversationId:conversation.id,
-  sourceRevisions:[{id:source.evidenceSourceId,revision:source.evidenceSourceRevision}],
-  whatsAppMeeting:{kind:'owner_supplied',sourceId:source.evidenceSourceId,revision:source.evidenceSourceRevision,
-   eventHash:source.eventHash,payloadHash:await actionHash(payload)},
+ const {createOwnerSuppliedHikingAdvisory}=await import('../lib/oron/inbox-advisory.ts');
+ await createOwnerSuppliedHikingAdvisory('owner',{
+  text:'Would you like to come for a hike on Sunday 1 November 2026?',
+  senderName:'Sam',promptMessageId:300,updateId:301,
  });
  const deliver=async(update:Data)=>{
   const jobs:Promise<unknown>[]=[];
@@ -686,13 +676,40 @@ test('approved WhatsApp booking follows up once after independent Calendar readb
   await Promise.all(jobs);
   assert.equal(response.status,200,await response.text());
  };
- const message={message_id:302,text:'/review '+action.id,chat:{id:123,type:'private'},from:{id:456}};
- await deliver({update_id:302,message});
+ const chat={id:123,type:'private'}, from={id:456};
+ const invite=f.telegram.find(call=>call.method==='sendMessage'&&String(call.body.text).includes('Would you like to go?'));
+ assert.ok(invite);
+ const yes=invite.body.reply_markup.inline_keyboard[0][0].callback_data;
+ await deliver({update_id:302,callback_query:{id:'302',from,message:{message_id:1,chat},data:yes}});
+ const timePrompt=f.telegram.findIndex(call=>call.method==='sendMessage'&&String(call.body.text).includes('What exact start'));
+ assert.ok(timePrompt>=0);
+ assert.equal(f.actionCount(),0);
+ assert.equal(f.inserted.length,0);
+ const exactSlot={update_id:303,message:{message_id:303,text:'10:00–11:00',chat,from,reply_to_message:{message_id:timePrompt+1}}};
+ f.router.push({tool:'continue_whatsapp_advisory',args:{}});
+ const initialChecks=f.calendarLists;
+ const requestStart=f.requests.length;
+ await deliver(exactSlot);
+ await deliver(exactSlot);
+ assert.equal(f.requests[requestStart]?.url.hostname,'api.openai.com','the model must choose the continuation before source or Calendar work');
+ assert.ok(f.calendarLists>initialChecks);
+ const [action]=await ownerActions().list('owner');
+ assert.equal(f.actionCount(),1);
+ assert.equal(action.status,'draft');
+ assert.equal(action.payload.kind,'calendar');
+ assert.equal(action.whatsAppMeeting?.kind,'owner_supplied');
+ assert.equal(action.whatsAppMeeting?.sourceId,action.sourceRevisions?.[0].id);
+ const review=f.telegram.filter(call=>call.method==='sendMessage').at(-1);
+ assert.match(String(review?.body.text),/Hiking with Sam/);
+ assert.match(String(review?.body.text),/10.*11 am/);
+ assert.match(String(review?.body.text),/unverified against WhatsApp/);
  const markup=f.telegram.find(call=>call.method==='editMessageReplyMarkup')?.body;
  assert.ok(markup);
  assert.equal(f.inserted.length,0,'review cannot write to Calendar');
- const approval={update_id:303,callback_query:{id:'303',from:{id:456},message:{message_id:markup.message_id,chat:message.chat},
+ const approval={update_id:304,callback_query:{id:'304',from,message:{message_id:markup.message_id,chat},
   data:markup.reply_markup.inline_keyboard[0][0].callback_data}};
+ await deliver({update_id:305,callback_query:{...approval.callback_query,id:'305',message:{message_id:1,chat}}});
+ assert.equal(f.inserted.length,0,'a valid button copied to another message cannot approve');
  f.loseWriteResponse=true;
  await deliver(approval);
  await deliver(approval);
@@ -720,7 +737,7 @@ test('approved WhatsApp booking follows up once after independent Calendar readb
  await tickAt(morning);
  await Promise.all([tickScheduled('owner',morning),tickScheduled('owner',morning)]);
  assert.equal(confirmations().length,1);
- assert.equal(confirmations()[0].body.text,'Booked “Project review”');
+ assert.equal(confirmations()[0].body.text,'Booked “Hiking with Sam”');
  assert.equal(f.inserted.length,1,'background reconciliation may only read');
- assert.equal(f.requests.filter(call=>call.url.hostname==='api.openai.com').length,0);
+ assert.equal(f.requests.filter(call=>call.url.hostname==='api.openai.com').length,1,'signed actions and reconciliation never ask the model to authorize a write');
 });

@@ -27,7 +27,7 @@ type Advisory = {
   event: InboxEvent;
   eventHash: string;
   accountGeneration: string;
-  status: 'queued' | 'processing' | 'offered' | 'needs_clarification' | 'await_time' | 'booking' | 'booked' | 'declined' | 'superseded' | 'failed' | 'unknown';
+  status: 'queued' | 'processing' | 'offered' | 'needs_clarification' | 'await_time' | 'booking' | 'drafted' | 'booked' | 'declined' | 'superseded' | 'failed' | 'unknown';
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -95,6 +95,17 @@ export async function admitWhatsAppAdvisory(owner: string, input: unknown, expec
 }
 
 export async function invalidateWhatsAppAdvisories(owner: string, input: { accountId: string; generation?: string; chatId?: string; messageId?: string }) {
+  // Drafted invitations no longer hold message ciphertext. Revoke their evidence directly.
+  await db().prepare(`UPDATE records SET data=json_set(data,'$.status','revoked','$.accessStatus','revoked',
+    '$.revision',COALESCE(json_extract(data,'$.revision'),0)+1,'$.content',''),updated_at=?
+    WHERE owner=? AND kind='source' AND json_extract(data,'$.provider')='whatsapp-advisory'
+    AND json_extract(data,'$.internalOnly')=1 AND json_extract(data,'$.accessStatus')='available'
+    AND json_extract(data,'$.accountId')=?
+    AND (? IS NULL OR json_extract(data,'$.accountGeneration')=?)
+    AND (? IS NULL OR json_extract(data,'$.chatId')=?)
+    AND (? IS NULL OR json_extract(data,'$.messageId')=?)`)
+    .bind(Date.now(), owner, input.accountId, input.generation ?? null, input.generation ?? null,
+      input.chatId ?? null, input.chatId ?? null, input.messageId ?? null, input.messageId ?? null).run();
   const rows = await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.status') IN ('queued','processing','offered','needs_clarification','await_time','booking')")
     .bind(owner, KIND).all<{ id: string; data: string }>();
   for (const row of rows.results ?? []) {
@@ -106,7 +117,7 @@ export async function invalidateWhatsAppAdvisories(owner: string, input: { accou
     await db().prepare("UPDATE records SET data=json_set(data,'$.status','superseded','$.encryptedEvent',NULL),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status') IN ('queued','processing','offered','needs_clarification','await_time','booking')")
       .bind(Date.now(), owner, KIND, row.id).run();
     const sourceId = `${PRIVATE_SOURCE_PREFIX}${row.id.slice('wa-advisory-'.length)}`;
-    await db().prepare("UPDATE records SET data=json_set(data,'$.status','revoked','$.accessStatus','revoked','$.revision',COALESCE(json_extract(data,'$.revision'),0)+1,'$.content',''),updated_at=? WHERE owner=? AND kind='source' AND id=? AND json_extract(data,'$.internalOnly')=1")
+    await db().prepare("UPDATE records SET data=json_set(data,'$.status','revoked','$.accessStatus','revoked','$.revision',COALESCE(json_extract(data,'$.revision'),0)+1,'$.content',''),updated_at=? WHERE owner=? AND kind='source' AND id=? AND json_extract(data,'$.internalOnly')=1 AND json_extract(data,'$.accessStatus')='available'")
       .bind(Date.now(), owner, sourceId).run();
   }
 }
@@ -328,7 +339,7 @@ async function handleAdvisoryCallback(owner: string, update: Data): Promise<bool
   if (!transition.meta.changes) return true;
   if (choice === 'no') { await sendOwnerText(owner, 'I won’t add this invitation to your calendar.'); return true; }
   const eventDateLabel = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeZone: record.timeZone }).format(new Date(`${record.eventDate}T12:00:00Z`));
-  const prompt = await sendOwnerText(owner, `What exact start and end time should I use on ${eventDateLabel} (${record.timeZone})? Reply to this message, for example “10:00–12:00”. I’ll check that exact slot before adding one event.`);
+  const prompt = await sendOwnerText(owner, `What exact start and end time works on ${eventDateLabel} (${record.timeZone})? Reply here with a range like “10:00–12:00” and I’ll check it before drafting.`);
   if (!Number.isSafeInteger(prompt.message_id)) {
     await db().prepare("UPDATE records SET data=json_set(data,'$.status','unknown','$.notification','unknown'),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='await_time'").bind(Date.now(), owner, KIND, row.id).run();
     return true;
@@ -375,31 +386,43 @@ async function handleExactTimeReply(owner: string, update: Data): Promise<boolea
     .bind(update.update_id, JSON.stringify(calendarIds), Date.now(), owner, KIND, recordRow.id, replyTo, chatId, userId, record.accountGeneration ?? null, `inbox-config:${owner}`, record.accountGeneration ?? null).run();
   if (!claim.meta.changes) return true;
   const actionKey = `wa-advisory:${recordRow.id}:calendar`;
+  let actionId: string;
   try {
     const sourceId = typeof record.sourceRecordId === 'string' ? record.sourceRecordId : `${PRIVATE_SOURCE_PREFIX}${recordRow.id.slice('wa-advisory-'.length)}`;
     const source = await get(owner, 'source', sourceId);
-    if (!source || source.status !== 'ready' || source.accessStatus !== 'available' || source.internalOnly !== true || source.eventHash !== record.eventHash || Number(source.revision) !== Number(record.sourceRevision) || record.sourceProvider === 'owner_supplied' && source.provider !== 'owner-supplied' || record.sourceProvider !== 'owner_supplied' && source.accountGeneration !== record.accountGeneration) throw new Error('The invitation source was invalidated.');
+    const supplied = record.sourceProvider === 'owner_supplied';
+    if (!source || source.status !== 'ready' || source.accessStatus !== 'available' || source.internalOnly !== true
+      || source.eventHash !== record.eventHash || Number(source.revision) !== Number(record.sourceRevision) || !(Number(source.expiresAt) > Date.now())
+      || (supplied ? source.provider !== 'owner-supplied' : source.provider !== 'whatsapp-advisory'
+        || source.accountGeneration !== record.accountGeneration || typeof source.accountId !== 'string' || !source.accountId)) {
+      throw new Error('The invitation source was invalidated.');
+    }
     const { ownerActions } = await import('./actions');
+    const { actionHash, normalizeAction } = await import('./actions-store');
     const { conversationStore } = await import('./conversations');
     const conversation = await conversationStore(db()).defaultConversation(owner);
     const sourceDescription = record.sourceProvider === 'owner_supplied' ? 'Accepted from text supplied directly by the owner; not verified against WhatsApp.' : 'Accepted from a private WhatsApp invitation advisory.';
     const payload = { kind: 'calendar' as const, calendarId: calendarIds.includes('primary') ? 'primary' : calendarIds[0], title: record.title, start: new Date(start).toISOString(), end: new Date(end).toISOString(), timeZone: record.timeZone, description: sourceDescription, location: '' };
-    const actions = ownerActions();
-    let action = await actions.create(owner, payload, { conversationId: conversation.id, sourceRevisions: [{ id: source.id, revision: Number(source.revision) }], memoryRevisions: [], wikiRevisions: [], idempotencyKey: actionKey, lookupConnectionGuard: calendarGuard, availabilityCheck: { calendars: calendarIds, start, end, checkedAt: Date.now() } });
-    action = await actions.inspect(owner, action.id, action.revision);
-    const beforeExecute = await get(owner, KIND, recordRow.id);
-    if (beforeExecute?.status !== 'booking' || beforeExecute.eventHash !== source.eventHash || !await advisorySourceIsCurrent(owner, beforeExecute)) throw new Error('The invitation source or account changed before Calendar execution.');
-    const result = await actions.confirmAndExecute(owner, action.id, action.revision);
-    const success = result.status === 'succeeded' && result.receipt?.verified === true;
-    const finalStatus = success ? 'booked' : result.status === 'unknown' || result.status === 'executing' ? 'unknown' : 'failed';
-    await db().prepare("UPDATE records SET data=json_set(data,'$.status',?,'$.actionId',?,'$.receiptVerified',json(?),'$.encryptedEvent',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='booking' AND json_extract(data,'$.bookingUpdateId')=?")
-      .bind(finalStatus, action.id, success ? 'true' : 'false', Date.now(), Date.now(), owner, KIND, recordRow.id, update.update_id).run();
-    await sendOwnerText(owner, success ? `Added “${record.title}” to your calendar for ${record.eventDate}, ${range.start}–${range.end} (${record.timeZone}). Google confirmed the event.` : 'I could not verify that Calendar action. Check the current event status in Oron before retrying; I will not send it again automatically.');
+    const anchor = { sourceId, revision: Number(source.revision), eventHash: record.eventHash, payloadHash: await actionHash(normalizeAction(payload)) };
+    const action = await ownerActions().create(owner, payload, {
+      conversationId: conversation.id, sourceRevisions: [{ id: sourceId, revision: anchor.revision }],
+      memoryRevisions: [], wikiRevisions: [], idempotencyKey: actionKey, lookupConnectionGuard: calendarGuard,
+      availabilityCheck: { calendars: calendarIds, start, end, checkedAt: Date.now() },
+      whatsAppMeeting: supplied ? { ...anchor, kind: 'owner_supplied' }
+        : { ...anchor, kind: 'whatsapp', accountId: source.accountId, generation: record.accountGeneration },
+    });
+    const drafted = await db().prepare("UPDATE records SET data=json_set(data,'$.status','drafted','$.actionId',?,'$.encryptedEvent',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='booking' AND json_extract(data,'$.bookingUpdateId')=?")
+      .bind(action.id, Date.now(), Date.now(), owner, KIND, recordRow.id, update.update_id).run();
+    if (!drafted.meta.changes) return true;
+    actionId = action.id;
   } catch {
-    await db().prepare("UPDATE records SET data=json_set(data,'$.status','unknown','$.encryptedEvent',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='booking' AND json_extract(data,'$.bookingUpdateId')=?")
+    await db().prepare("UPDATE records SET data=json_set(data,'$.status','failed','$.encryptedEvent',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='booking' AND json_extract(data,'$.bookingUpdateId')=?")
       .bind(Date.now(), Date.now(), owner, KIND, recordRow.id, update.update_id).run();
-    await sendOwnerText(owner, 'I could not confirm whether Calendar accepted the event. Check Oron before retrying; I will not send it again automatically.').catch(() => undefined);
+    await sendOwnerText(owner, 'I couldn’t finish the draft. Send /review to check what’s saved.').catch(() => undefined);
+    return true;
   }
+  // Failure to deliver a review cannot change the saved draft or trigger a Calendar write.
+  await (await import('./telegram')).sendLinkedActionReview(owner, actionId, { chatId, userId }).catch(() => undefined);
   return true;
 }
 
