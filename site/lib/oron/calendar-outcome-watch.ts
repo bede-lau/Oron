@@ -64,6 +64,7 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
     await consume(owner, row);
     return;
   }
+  const title = action.payload.title;
   const canReconcile = action.status === 'unknown'
     || action.status === 'executing' && now - (action.executionStartedAt ?? action.updatedAt) >= INTERVAL;
   const next = JSON.stringify({
@@ -79,7 +80,7 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
   if (quiet && shouldNotify) return;
   // Consume before Telegram delivery. An ambiguous send cannot result in duplicate confirmations.
   if (await consume(owner, { ...row, data: next }) && shouldNotify) {
-    await send(`Booked “${action.payload.title}”`, watch.telegram);
+    await send(`Booked “${title}”`, watch.telegram);
   }
 }
 
@@ -92,7 +93,7 @@ export async function checkCalendarOutcomeWatches(owner: string, now: number, zo
     try { await checkWatch(owner, row, now, quiet, send); }
     catch { /* The action remains available for read-only reconciliation. Other watches can still run. */ }
   }
-  await db().prepare(`DELETE FROM records WHERE owner=? AND id IN (
+  await db().prepare(`DELETE FROM records WHERE owner=? AND kind=? AND id IN (
     SELECT id FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.expiresAt')<=? LIMIT 16
-  )`).bind(owner, owner, KIND, now).run();
+  )`).bind(owner, KIND, owner, KIND, now).run();
 }
