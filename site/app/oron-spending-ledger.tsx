@@ -4,10 +4,12 @@ import {useId,useState} from 'react';
 import type {LedgerCurrency,LedgerEntry,LedgerReview,SpendingLedger} from '@/lib/oron/spending-ledger';
 import {request} from './oron-shared';
 import StudentBillReminders from './student-bill-reminders';
+import StudentSubscriptions from './student-subscriptions';
 import {ledgerCurrencyTotals,ledgerExpenseCategories,parseLedgerMinor,type CurrencyTotals} from '@/lib/oron/spending-ledger-summary';
 
 type Form={date:string;amount:string;currency:LedgerCurrency;kind:'expense'|'income';basis:'recorded'|'estimated';category:string};
 function localToday(){const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');}
+function validPeriod(value:string){return /^\d{4}-(0[1-9]|1[0-2])$/.test(value)&&Number(value.slice(0,4))>0;}
 const newForm=():Form=>({date:localToday(),amount:'',currency:'GBP',kind:'expense',basis:'recorded',category:''});
 const number=(minor:number,code:LedgerCurrency,model:SpendingLedger)=>(minor/10**model.currencies[code]).toFixed(model.currencies[code]);
 const amount=(minor:number,code:LedgerCurrency,model:SpendingLedger)=>number(minor,code,model)+' '+code;
@@ -50,6 +52,7 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',tel
   const id=useId();
   const [ledger,setLedger]=useState<SpendingLedger|null>(null),[form,setForm]=useState<Form>(newForm);
   const [month,setMonth]=useState('');
+  const [monthChoice,setMonthChoice]=useState(''),[monthChoiceError,setMonthChoiceError]=useState('');
   const [editing,setEditing]=useState<LedgerEntry|null>(null),[entryId,setEntryId]=useState(''),[review,setReview]=useState<LedgerReview|null>(null);
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
   const reset=()=>{setForm(newForm());setEditing(null);setEntryId('');setReview(null);};
@@ -76,17 +79,30 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',tel
   const entries=month?allEntries.filter(entry=>entry.date.slice(0,7)===month):allEntries;
   const totals=month?ledgerCurrencyTotals(entries):ledger?.totals??[];
   const categories=month?ledgerExpenseCategories(entries):[];
+  const choosePeriod=(value:string)=>{setMonth(value);setMonthChoice(value);setMonthChoiceError('');};
+  const applyMonthChoice=()=>{
+    const value=monthChoice.trim();
+    if(!value){choosePeriod('');return;}
+    if(!validPeriod(value)){setMonthChoiceError('Enter a month as YYYY-MM.');return;}
+    choosePeriod(value);
+  };
   return <section aria-label="Spending ledger" className="settings-card">
     <h3>Spending ledger</h3>
     {!ledger && <><p>Review your own income and expenses in each currency.</p><button type="button" disabled={busy} onClick={()=>void load()}>Open private ledger</button></>}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {ledger && <>
       <p>Source: your manual entries. Recorded figures and estimates are totalled separately.</p>
-      <div><button type="button" disabled={busy} onClick={()=>void load()}>Refresh ledger</button> <button type="button" disabled={busy} onClick={()=>{setLedger(null);setMonth('');reset();setError('');setNotice('');}}>Close private ledger</button></div>
-      <label>Ledger period <select value={month} onChange={event=>setMonth(event.target.value)}>
+      <div><button type="button" disabled={busy} onClick={()=>void load()}>Refresh ledger</button> <button type="button" disabled={busy} onClick={()=>{setLedger(null);choosePeriod('');reset();setError('');setNotice('');}}>Close private ledger</button></div>
+      <label>Ledger period <select value={month} onChange={event=>choosePeriod(event.target.value)}>
         <option value="">All entries</option>
         {months.map(period=><option key={period} value={period}>{new Intl.DateTimeFormat(undefined,{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(period+'-01T00:00:00Z'))}</option>)}
       </select></label>
+      <form className="flex flex-wrap items-end gap-2" onSubmit={event=>{event.preventDefault();applyMonthChoice();}}>
+        <label>Choose any month <input type="month" value={monthChoice} aria-invalid={!!monthChoiceError} aria-describedby={monthChoiceError?id+'-month-help '+id+'-month-error':id+'-month-help'} onChange={event=>{setMonthChoice(event.target.value);setMonthChoiceError('');}}/></label>
+        <button type="submit">Choose month</button>
+        <p id={id+'-month-help'} className="text-sm">Choose an empty or future month too. If this appears as a text field, enter YYYY-MM.</p>
+        {monthChoiceError&&<p id={id+'-month-error'} role="alert">{monthChoiceError}</p>}
+      </form>
       {totals.length>0 && <section aria-label="Currency totals"><h4>Totals by currency</h4><ul>{totals.map(t=><li key={t.currency}>
         <strong>{t.currency}</strong> · Recorded expenses {amount(t.recordedExpense,t.currency,ledger)}, income {amount(t.recordedIncome,t.currency,ledger)}. Estimated expenses {amount(t.estimatedExpense,t.currency,ledger)}, income {amount(t.estimatedIncome,t.currency,ledger)}.
       </li>)}</ul></section>}
@@ -113,6 +129,7 @@ export default function SpendingLedgerPanel({endpoint='/api/spending-ledger',tel
         {editing && <button type="button" disabled={busy} onClick={reset}>Cancel edit</button>}
       </form>}
       {endpoint==='/api/student-workspace/spending-ledger'&&<StudentBillReminders ledger={ledger} telegram={telegram}/>}
+      {endpoint==='/api/student-workspace/spending-ledger'&&<StudentSubscriptions key={'subscriptions-'+month} month={month}/>}
       <section aria-label="Ledger entries"><h4>Entries</h4>{entries.length===0?<p>{month?"No entries for this month.":"No entries yet."}</p>:<ul>{entries.map(e=><li key={e.id}>
         {e.date} · {amount(e.amountMinor,e.currency,ledger)} · {e.basis} {e.kind}{e.category&&' · '+e.category}
         <button type="button" disabled={busy||!!review} onClick={()=>choose(e)}>Edit</button>

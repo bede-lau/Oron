@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import {readFile,readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import test from 'node:test';
+import {Log,LogLevel,Miniflare} from 'miniflare';
+
+// Run from site/ after build. Fixture students and their commitments are synthetic.
+const origin='https://commitment-followup-fixture.chatgpt.site';
+const path='/api/student-workspace/day',goalsPath='/api/student-workspace/study-goals';
+const a='student-a',b='student-b',roster=JSON.stringify([a,b]);
+const dateIn=days=>new Date(Date.now()+days*86_400_000).toISOString().slice(0,10);
+const timestamp=(date,time)=>Date.parse(date+'T'+time+':00Z');
+const deadline={date:dateIn(6),time:'16:00',timeZone:'UTC'};
+const followUp={date:dateIn(2),time:'15:00',timeZone:'Asia/Kolkata'};
+
+async function setup(t){
+ const compiled=join(process.cwd(),'dist','server');
+ const config=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
+ const modules=[config.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==config.main&&/\.m?js$/.test(n))]
+  .map(n=>({type:'ESModule',path:join(compiled,n)}));
+ const outbound=[];
+ const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:config.compatibility_flags,compatibilityDate:config.compatibility_date,
+  d1Databases:['DB'],log:new Log(LogLevel.WARN),bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,57).toString('base64'),
+   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster},
+  async outboundService(request){outbound.push(new URL(request.url).host);throw new Error('Unexpected external request');},
+ });
+ t.after(()=>worker.dispose());
+ const db=await worker.getD1Database('DB');
+ await db.exec('CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);');
+ await db.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);');
+ await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('owner','fixture-owner',Date.now()).run();
+ async function api(actor,url,body,expected=200){
+  const response=await worker.dispatchFetch(origin+url,{method:body?'POST':'GET',
+   headers:{origin,'content-type':'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
+   ...(body?{body:JSON.stringify(body)}:{})});
+  assert.match(response.headers.get('cache-control')||'',/no-store/);
+  const data=await response.json();
+  assert.equal(response.status,expected,JSON.stringify({status:response.status,error:data.error}));
+  return data;
+ }
+ function day(actor){return api(actor,path+'?day=tomorrow&zone=UTC');}
+ function action(actor,input,expected){return api(actor,path,input,expected);}
+ function review(actor,version,fields){return action(actor,{operation:'review-commitment',version,fields});}
+ function confirm(actor,version,expected){return action(actor,{text:'confirm reminder',version},expected);}
+ async function capture(actor,text){
+  const result=await action(actor,{text,timeZone:'UTC'});
+  assert.equal(result.stage,'pending',result.message);
+  return result;
+ }
+ function change(actor,item,actionName,fields,expected){
+  return action(actor,{operation:'review-commitment-change',id:item.id,version:item.version,action:actionName,...(fields?{fields}:{})},expected);
+ }
+ function apply(actor,preview,expected){
+  const {id,version,review,token}=preview;
+  return action(actor,{operation:'confirm-commitment-change',id,version,review,token},expected);
+ }
+ return {api,day,action,review,confirm,capture,change,apply,outbound,db};
+}
+
+test('compiled commitments keep the due date distinct from the scheduled private follow-up',{timeout:30_000},async t=>{
+ const f=await setup(t);
+ const typed='Capture a commitment: Return the lab notebook by '+deadline.date+' at 16:00 UTC, remind me on '+followUp.date+' at 15:00 Asia/Kolkata';
+ const original=await f.capture(a,typed);
+ assert.equal(original.commitmentFields.task,'Return the lab notebook');
+ assert.equal(original.commitmentFields.date,deadline.date);
+ assert.deepEqual(original.commitmentFields.followUp,followUp);
+ const reviewed=await f.review(a,original.version,original.commitmentFields);
+ assert.equal(reviewed.stage,'review',reviewed.message);
+ assert.match(reviewed.message,new RegExp(deadline.date+'[\\s\\S]*16:00'));
+ assert.match(reviewed.message,new RegExp(followUp.date+'[\\s\\S]*15:00'));
+ assert.equal((await f.day(a)).commitments.length,0);
+ await f.confirm(b,reviewed.version,409);
+ assert.equal((await f.confirm(a,reviewed.version)).stage,'saved');
+ assert.equal((await f.confirm(a,reviewed.version)).stage,'saved');
+ let brief=await f.day(a),item=brief.commitments[0];
+ assert.equal(brief.commitments.length,1);
+ assert.equal(brief.reminders.length,1);
+ assert.equal(brief.reminders[0].at,timestamp(followUp.date,'09:30'));
+ assert.equal(brief.reminders[0].telegram,false);
+ assert.equal(item.fields.date,deadline.date);
+ assert.deepEqual(item.fields.followUp,followUp);
+ assert.deepEqual((await f.day(b)).commitments,[]);
+
+ const revisedDeadline={...item.fields,date:dateIn(8),time:'17:45'};
+ const edit=await f.change(a,item,'edit',revisedDeadline);
+ await f.apply(b,edit,409);
+ assert.equal((await f.apply(a,edit)).saved,true);
+ brief=await f.day(a);item=brief.commitments[0];
+ assert.equal(item.fields.date,revisedDeadline.date);
+ assert.equal(item.fields.time,revisedDeadline.time);
+ assert.equal(brief.reminders[0].at,timestamp(followUp.date,'09:30'));
+
+ const moved={date:dateIn(3),time:'11:00',timeZone:'UTC'};
+ const move=await f.action(a,{text:'Move reminder “Return the lab notebook” to '+moved.date+' at 11:00 UTC',
+  target:{id:item.id,version:item.version},timeZone:'UTC'});
+ assert.equal(move.stage,'review',move.message);
+ const movedReceipt=await f.confirm(a,move.version);
+ assert.equal(movedReceipt.stage,'saved');
+ assert.match(movedReceipt.message,new RegExp(revisedDeadline.date+'[\\s\\S]*17:45'));
+ assert.match(movedReceipt.message,/follow-up/i);
+ brief=await f.day(a);item=brief.commitments[0];
+ assert.equal(item.fields.date,revisedDeadline.date);
+ assert.equal(item.fields.time,revisedDeadline.time);
+ assert.deepEqual(item.fields.followUp,moved);
+ assert.equal(brief.reminders[0].at,timestamp(moved.date,moved.time));
+
+ const completed=await f.change(a,item,'complete');
+ assert.equal((await f.apply(a,completed)).saved,true);
+ const done=await f.day(a);
+ assert.equal(done.commitments[0].status,'Completed');
+ assert.equal(done.commitments[0].fields.date,revisedDeadline.date);
+ assert.deepEqual(done.commitments[0].fields.followUp,moved);
+ assert.deepEqual(done.reminders,[]);
+ assert.deepEqual(f.outbound,[]);
+});
+
+test('compiled deadline-only commitments queue nothing and legacy review fields keep their combined schedule',{timeout:30_000},async t=>{
+ const f=await setup(t);
+ const captured=await f.capture(a,'Capture a commitment: Write the seminar notes by '+deadline.date+' at 16:00 UTC');
+ const latest=await f.review(a,captured.version,{...captured.commitmentFields,followUp:null});
+ assert.equal(latest.stage,'review');
+ assert.equal((await f.confirm(a,latest.version)).stage,'saved');
+ const own=await f.day(a);
+ assert.equal(own.commitments[0].status,'Unfinished');
+ assert.equal(own.commitments[0].fields.followUp,null);
+ assert.equal(own.commitments[0].fields.date,deadline.date);
+ assert.deepEqual(own.reminders,[]);
+ assert.equal((await f.api(a,goalsPath)).goals[0].nextDueAt,null);
+
+ const old=await f.capture(b,'Capture a commitment: Pack the checklist by '+deadline.date+' at 16:00 UTC');
+ const {task,person,personState,date,time,timeZone}=old.commitmentFields;
+ const legacy=await f.review(b,old.version,{task,person,personState,date,time,timeZone});
+ assert.equal(legacy.stage,'review');
+ await f.confirm(b,legacy.version);
+ const peer=await f.day(b);
+ assert.equal(peer.commitments[0].fields.task,'Pack the checklist');
+ assert.equal(peer.reminders[0].at,timestamp(deadline.date,'16:00'));
+ assert.deepEqual((await f.day(a)).reminders,[]);
+ assert.deepEqual(f.outbound,[]);
+ assert.doesNotMatch(JSON.stringify((await f.db.prepare('SELECT data FROM records').all()).results),/seminar notes|checklist/);
+});

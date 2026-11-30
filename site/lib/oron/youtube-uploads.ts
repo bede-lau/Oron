@@ -43,7 +43,8 @@ export async function readYouTubeUploads(feedId: YouTubeFeedId, apiKey: string |
   async function rows<T>(method: 'channels' | 'playlistItems', params: Record<string,string>): Promise<T[]> {
     const url = new URL('https://www.googleapis.com/youtube/v3/' + method);
     url.search = new URLSearchParams(params).toString();
-    const response = await fetcher(url, {headers: {'X-Goog-Api-Key': apiKey!, Accept: 'application/json'}, redirect: 'error', signal});
+    const response = await fetcher(url, {headers: {'X-Goog-Api-Key': apiKey!, Accept: 'application/json'}, redirect: 'manual', signal});
+    if (response.status>=300&&response.status<400){await response.body?.cancel();throw new Error('YouTube Data API returned a redirect.');}
     if (!response.ok || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || '')) {
       await response.body?.cancel();
       throw new Error(`YouTube Data API could not verify public uploads (HTTP ${response.status}).`);

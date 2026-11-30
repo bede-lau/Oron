@@ -34,7 +34,8 @@ export async function readWordPressPosts(id: WordPressFeedId, fetcher: typeof fe
   const root = 'https://public-api.wordpress.com/rest/v1.1/sites/';
   const signal = AbortSignal.timeout(12_000);
   async function json(path: string) {
-    const response = await fetcher(root + path, {headers: {Accept:'application/json'}, redirect:'error', credentials:'omit', signal});
+    const response = await fetcher(root + path, {headers: {Accept:'application/json'}, redirect:'manual', credentials:'omit', signal});
+    if (response.status>=300&&response.status<400){await response.body?.cancel();throw new Error('WordPress.com returned a redirect.');}
     if (!response.ok || !/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) {
       await response.body?.cancel();
       throw new Error('WordPress.com could not read this public blog (HTTP ' + response.status + ').');

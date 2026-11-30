@@ -98,6 +98,14 @@ async function handle(request:Request){
    if(path[1]==='fixture-submit')return await browser.fixtureSubmit(owner,request);
    return json(await browser.deviceRequest(owner,request,path[2]||''));
   }
+  if(path.join('/')==='scheduler/student-topic-watches'&&method==='POST'){
+   const {verifySchedulerRequest}=await import('@/lib/oron/scheduler-ingress');
+   await verifySchedulerRequest(request.headers,'/api/scheduler/student-topic-watches');
+   const owner=await serviceOwner();
+   if((await request.text()).length)throw new HttpError(400,'This scheduler request must be empty.');
+   const result=await (await import('@/lib/oron/student-public-watch')).tickStudentTopicWatches(owner);
+   return json({ok:true,...result});
+  }
   if(path[0]==='scheduler'&&path[1]==='tick'&&method==='POST'){
    // Separate scheduler service ingress (B2a): HMAC-authenticated, replay/skew fenced, overlapping ticks collapse to one.
    const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
@@ -202,22 +210,26 @@ async function handle(request:Request){
    else if(method==='POST'){
     const b=await jsonBody(request);
     if(b?.operation==='review')result=await events.reviewEvent(g,b.readVersion,b.version,b.fields);
+    else if(b?.operation==='review-group-plan'){
+     if(Object.keys(b).some(k=>!['operation','groupId','groupRevision','planId','readVersion','version'].includes(k)))throw new HttpError(400,'Review the current group plan without additional event fields.');
+     result=await events.reviewGroupPlan(g,b.readVersion,b.version,b.groupId,b.groupRevision,b.planId);
+    }
     else if(b?.operation==='authorize')result=await events.beginEventConsent(g,b.version);
     else result=await events.resolveEvent(g,b?.operation,b?.version);
    }else throw new HttpError(405,'Use the student calendar event controls.');
    if(!studentEventEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar event creation is unavailable.');
    return json(result);
   }
-  if(path[0]==='student-workspace'&&(path[1]==='google-calendar'||path[1]==='gmail'||path[1]==='contacts')){
+  if(path[0]==='student-workspace'&&(path[1]==='google-calendar'||path[1]==='gmail'||path[1]==='gmail-content'||path[1]==='contacts')){
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentContactsEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
-   const mail=path[1]==='gmail',contacts=path[1]==='contacts';
-   const enabled=contacts?studentContactsEnabled:mail?studentGmailEnabled:studentGoogleEnabled;
-   const anchor=contacts?'student-contacts':mail?'student-gmail':'student-google-calendar';
+   const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const mail=path[1]==='gmail',content=path[1]==='gmail-content',contacts=path[1]==='contacts';
+   const enabled=contacts?studentContactsEnabled:content?studentGmailContentEnabled:mail?studentGmailEnabled:studentGoogleEnabled;
+   const anchor=contacts?'student-contacts':mail||content?'student-gmail':'student-google-calendar';
    const access=await studentWorkspace(actor.userId);
    if(access.mode!=='student'||!enabled(actor.userId))throw new HttpError(404,'This student Google connection is unavailable.');
    const service=await import('@/lib/oron/student-google-calendar');
-   const g={...access.grant,readService:contacts?'contacts' as const:mail?'gmail' as const:'calendar' as const};
+   const g={...access.grant,readService:contacts?'contacts' as const:content?'gmail-content' as const:mail?'gmail' as const:'calendar' as const};
    if(method==='GET'&&path.length===3&&path[2]==='callback'){
     try{await service.callbackStudentGoogle(g,new URL(request.url));}
     catch(cause){
@@ -232,13 +244,24 @@ async function handle(request:Request){
    if(method==='GET')data=await service.studentGoogleStatus(g);
    else if(method==='POST'){
     const b=await jsonBody(request);
+    const replyDraft=mail&&['openReplyDraft','reviewReplyDraft','confirmReplyDraft','cancelReplyDraft'].includes(b?.operation);
+    const suggestion=mail&&b?.operation==='suggestReplyDraft';
     const followup=mail&&['reviewFollowup','confirmFollowup','cancelFollowup','followupSource'].includes(b?.operation);
-    if(mail&&!followup&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
+    if(mail&&!followup&&!replyDraft&&!suggestion&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
+    if(content){
+     const keys=b?.operation==='searchInbox'?['operation','version','metadataVersion','query','consent','cursor']:b?.operation==='summarizeContent'?['operation','version','metadataVersion','selection','summaryProof','consent']:b?.operation==='readContent'?['operation','version','metadataVersion','selection','consent']:b?.operation==='start'?['operation']:['operation','version'];
+     if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','readContent','summarizeContent','searchInbox'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your message content controls.');
+    }
     if(contacts){
      const keys=b?.operation==='search'?['operation','version','name','includeEmail']:b?.operation==='start'?['operation']:['operation','version'];
      if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','search'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your Contacts search and connection controls.');
     }
-    if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,request.signal);
+    if(content&&b.operation==='searchInbox')data=await (await import('@/lib/oron/student-gmail-search')).searchStudentGmail(g,b.version,b.metadataVersion,b.query,b.consent,b.cursor,request.signal);
+    else if(content&&b.operation==='readContent')data=await (await import('@/lib/oron/student-gmail-summary')).readGmailContentForSummary(g,b.version,b.metadataVersion,b.selection,b.consent);
+    else if(content&&b.operation==='summarizeContent')data=await (await import('@/lib/oron/student-gmail-summary')).summarizeGmailContent(g,b,request.signal);
+    else if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,request.signal);
+    else if(suggestion)data=await (await import('@/lib/oron/student-gmail-draft-suggestion')).suggestGmailReplyDraft(g,b,request.signal);
+    else if(replyDraft)data=await (await import('@/lib/oron/student-gmail-reply-drafts')).gmailReplyDraft(g,b);
     else if(followup)data=await (await import('@/lib/oron/student-gmail-followup')).gmailFollowup(g,b);
     else if(b?.operation==='start')data=await service.beginStudentGoogle(g);
     else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone,b.expectedDate);
@@ -256,11 +279,16 @@ async function handle(request:Request){
    if(method!=='POST')throw new HttpError(405,'Open the student calendar file controls.');
    const capture=await import('@/lib/oron/student-calendar-capture');
    const content=request.headers.get('content-type')??'';
-   const result=content.includes('multipart/form-data')?await capture.extractStudentCalendar(access.grant,await multipartBody(request)):
-    await capture.changeStudentCalendar(access.grant,await jsonBody(request));
-   if(!studentCaptureEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student calendar capture unavailable.');
-   if('file' in result)return new Response(result.file,{headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Type':'text/calendar; charset=utf-8','Content-Disposition':'attachment; filename="oron-event.ics"'}});
-   return json(result);
+   try{
+    const result=content.includes('multipart/form-data')?await capture.extractStudentCalendar(access.grant,await multipartBody(request)):
+     await capture.changeStudentCalendar(access.grant,await jsonBody(request));
+    if(!studentCaptureEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student calendar capture unavailable.');
+    if('file' in result)return new Response(result.file,{headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Type':'text/calendar; charset=utf-8','Content-Disposition':'attachment; filename="oron-event.ics"'}});
+    return json(result);
+   }catch(error){
+    if(!studentCaptureEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student calendar capture unavailable.');
+    throw error;
+   }
   }
   if(path.join('/')==='student-workspace/appointments'){
    const user=await authenticatedRequest(request);
@@ -275,6 +303,26 @@ async function handle(request:Request){
    if(config!==runtime().STUDENT_APPOINTMENT_SANDBOX||legacy!==runtime().APPOINTMENT_SANDBOX)throw new HttpError(409,'Test appointment settings changed. Refresh your appointments.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/watch-sources'){
+   const user=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use public source search.');
+   const data=await (await import('@/lib/oron/student-watch-sources')).findStudentWatchSources(access.grant,await jsonBody(request),request.signal);
+   if(!studentWatchEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student public watches unavailable.');
+   return json(data);
+  }
+  if(path.join('/')==='student-workspace/vortex-reminders'){
+   const user=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentWatchEnabled(user.userId)||!studentStudyEnabled(user.userId))throw new HttpError(404,'Student event reminders are unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Choose an event reminder action.');
+   const result=await (await import('@/lib/oron/student-vortex-reminder')).vortexReminders(access.grant,await jsonBody(request));
+   if(!studentWatchEnabled(user.userId)||!studentStudyEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student event reminders are unavailable.');
+   return json(result);
+  }
   if(path.join('/')==='student-workspace/watches'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
@@ -282,7 +330,7 @@ async function handle(request:Request){
    if(access.mode!=='student'||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
    const watch=await import('@/lib/oron/student-public-watch');
    let data;
-   if(method==='GET')data={watches:await watch.studentWatches(access.grant)};
+   if(method==='GET')data={watches:await watch.studentWatches(access.grant),...(watch.studentTopicWatchesEnabled()?{topicWatches:true}:{})};
    else if(method==='POST'){
     const input=await jsonBody(request);
     if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a watch action.');
@@ -304,7 +352,16 @@ async function handle(request:Request){
    const ledger=await import('@/lib/oron/spending-ledger');
    const {scope}=access.grant;
    let report;
-   if(path[2]==='bills'){
+   if(path[2]==='subscriptions'){
+    const subscriptions=await import('@/lib/oron/student-subscriptions');
+    if(method==='GET')report=await subscriptions.studentSubscriptions(access.grant,new URL(request.url).searchParams.get('month'));
+    else if(method==='POST'){
+     const input=await jsonBody(request);
+     if(input?.operation==='review')report=await subscriptions.reviewSubscription(access.grant,input);
+     else if(input?.operation==='confirm')report=await subscriptions.confirmSubscription(access.grant,input);
+     else throw new HttpError(400,'Review the subscription first.');
+    }else throw new HttpError(405,'Use the private subscription controls.');
+   }else if(path[2]==='bills'){
     const bills=await import('@/lib/oron/student-bill-reminders');
     if(method==='GET'){const checkedAt=Date.now();report={checkedAt,reminders:await bills.studentBills(access.grant,checkedAt)};}
     else if(method==='POST'){
@@ -342,6 +399,22 @@ async function handle(request:Request){
    const {studentSecFilings}=await import('@/lib/oron/student-sec-filings');
    return json(await studentSecFilings(access.grant,await jsonBody(request)));
   }
+  if(path.join('/')==='student-workspace/tube-status'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentTubeStatusEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentTubeStatusEnabled(actor))throw new HttpError(404,'Student Tube status is unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Choose a Tube line to check.');
+   const {studentTubeStatusNow}=await import('@/lib/oron/student-tube-status-now');
+   try{
+    const result=await studentTubeStatusNow(access.grant,await jsonBody(request),request.signal);
+    if(!studentTubeStatusEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student Tube status is unavailable.');
+    return json(result);
+   }catch(error){
+    if(!studentTubeStatusEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student Tube status is unavailable.');
+    throw error;
+   }
+  }
   if(path.join('/')==='student-workspace/tube-timetable'){
    const actor=(await authenticatedRequest(request)).userId;
    const {studentWorkspace,studentGrantCurrent,studentTubeEnabled}=await import('@/lib/oron/student-workspace');
@@ -367,17 +440,50 @@ async function handle(request:Request){
    if(!studentGroceryEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student grocery baskets are unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/shoe-comparison'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentShoeComparisonEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentShoeComparisonEnabled(actor))throw new HttpError(404,'Student shoe comparison is unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use the shoe comparison controls.');
+   const {studentShoeComparison}=await import('@/lib/oron/student-shoe-comparison');
+   try{
+    const outcome=await studentShoeComparison(access.grant,await jsonBody(request),request.signal);
+    if(!studentShoeComparisonEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student shoe comparison is unavailable.');
+    return json(outcome);
+   }catch(error){
+    if(!studentShoeComparisonEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student shoe comparison is unavailable.');
+    throw error;
+   }
+  }
+  if(path.join('/')==='student-workspace/social-read'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentWebSocialReadEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentWebSocialReadEnabled(actor))throw new HttpError(404,'Student social reading is unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use the social read controls.');
+   const {studentWebSocialRead}=await import('@/lib/oron/student-web-social-read');
+   try{
+    const outcome=await studentWebSocialRead(access.grant,await jsonBody(request),request.signal);
+    if(!studentWebSocialReadEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student social reading is unavailable.');
+    return json(outcome);
+   }catch(error){
+    if(!studentWebSocialReadEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student social reading is unavailable.');
+    throw error;
+   }
+  }
   if(path.join('/')==='student-workspace/memory'){
    const actor=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(actor.userId);
    if(access.mode!=='student')throw new HttpError(404,'Student memory unavailable.');
-   const {studentMemoryRecall,reviewStudentMemory,resolveStudentMemory}=await import('@/lib/oron/student-memory');
+   const {studentMemoryRecall,studentMemoryRecap,reviewStudentMemory,resolveStudentMemory}=await import('@/lib/oron/student-memory');
    let outcome;
    if(method==='GET')outcome={memories:await studentMemoryRecall(access.grant,new URL(request.url).searchParams.get('q')??'')};
    else if(method==='POST'){
     const b=await jsonBody(request);
-    if(b?.operation==='review'||b?.operation==='reviewForget')outcome=await reviewStudentMemory(access.grant,{action:b.operation==='reviewForget'?'forget':'save',id:b.id,version:b.version,title:b.title,text:b.text});
+    if(b?.operation==='recap')outcome=await studentMemoryRecap(access.grant,b.sources);
+    else if(b?.operation==='review'||b?.operation==='reviewForget')outcome=await reviewStudentMemory(access.grant,{action:b.operation==='reviewForget'?'forget':'save',id:b.id,version:b.version,title:b.title,text:b.text});
     else if(b?.operation==='confirm'||b?.operation==='cancel')outcome=await resolveStudentMemory(access.grant,b.nonce,b.operation==='confirm');
     else throw new HttpError(400,'Choose a memory action.');
    }else throw new HttpError(405,'Use the memory controls.');
@@ -427,7 +533,10 @@ async function handle(request:Request){
     data=await studentDayBrief(access.grant,day,query.get('zone')??undefined);
    }else if(method==='POST'){
     const input=await jsonBody(request);
-    if(input?.operation==='review-commitment-change'||input?.operation==='confirm-commitment-change'){
+    if(input?.operation==='calendar-brief'){
+     const {studentCalendarDayBrief}=await import('@/lib/oron/student-calendar-day-brief');
+     data=await studentCalendarDayBrief(access.grant,input);
+    }else if(input?.operation==='review-commitment-change'||input?.operation==='confirm-commitment-change'){
      const lifecycle=await import('@/lib/oron/student-commitment-lifecycle');
      data=input.operation==='review-commitment-change'?await lifecycle.reviewCommitmentChange(access.grant,input):await lifecycle.confirmCommitmentChange(access.grant,input);
     }else if(input?.operation==='review-commitment'){
@@ -455,6 +564,16 @@ async function handle(request:Request){
    else throw new HttpError(405,'Use the quiet-hour settings controls.');
    if(!await studentGrantCurrent(access.grant)||!studentTelegramEnabled(actor.userId))throw new HttpError(404,'Student notification preferences unavailable.');
    return json(data);
+  }
+  if(path.join('/')==='student-workspace/journal/growth-reminder'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentStudyEnabled(actor.userId))throw new HttpError(404,'Student reminders are unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Choose a private reminder action.');
+   const result=await (await import('@/lib/oron/student-growth-reminder')).studentGrowthReminder(access.grant,await jsonBody(request));
+   if(!studentStudyEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student reminders are unavailable.');
+   return json(result);
   }
   if(path[0]==='student-workspace'){
    if(path[1]!=='journal' && !(['study-goals','telegram'].includes(path[1]) && path.length===2))throw new HttpError(404,'Student workspace operation not found.');

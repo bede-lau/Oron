@@ -56,7 +56,7 @@ export function windowRules(origin: string, assetHosts: string[], extraHosts: st
 }
 
 /** Usage: cdp.py location | hit X Y W H | gatecheck ORIGIN | gatemode NAME | project [PROFILE.json] | navigate FILE. Prints one JSON line. Standard library only. */
-export const CDP_SCRIPT = String.raw`import base64, json, os, socket, struct, sys, time, urllib.request
+export const CDP_SCRIPT = String.raw`import base64, json, os, socket, struct, sys, time, urllib.parse, urllib.request
 
 def targets(kind='page'):
     with urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=4) as r:
@@ -227,8 +227,21 @@ def main():
     elif mode == 'navigate':
         with open(sys.argv[2]) as f: url = f.read().strip()
         if not url.startswith('https://'): raise RuntimeError('url')
-        evaluate('location.replace(%s)' % json.dumps(url))
-        print(json.dumps({'ok': True}))
+        expected = urllib.parse.urlsplit(url)
+        result = call(one_page(), 'Page.navigate', {'url': url})
+        if result.get('errorText'): raise RuntimeError('navigation')
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            try:
+                current = evaluate('({url: location.href, ready: document.readyState})')
+                actual = urllib.parse.urlsplit(current['url'])
+                if (actual.scheme, actual.netloc) == (expected.scheme, expected.netloc) and current['ready'] in ('interactive', 'complete'):
+                    print(json.dumps({'ok': True}))
+                    return
+            except (RuntimeError, OSError):
+                pass
+            time.sleep(0.1)
+        raise RuntimeError('navigation readiness')
     else:
         raise RuntimeError('mode')
 
@@ -238,4 +251,58 @@ except Exception as error:
     # Only the error class is reported: never page content or an address.
     sys.stderr.write(type(error).__name__ + ':' + str(error)[:40] + '\n')
     sys.exit(1)
+`;
+
+/** Start Chrome on a blank page and install the fixed network gate via the local DevTools pipe. */
+export const CHROME_LAUNCH_SCRIPT = String.raw`import json, os, select, signal, sys, time
+
+root = '/home/user/oron'
+width, height = (int(value) for value in sys.argv[1:3])
+command = [
+    'dbus-run-session', '--', 'google-chrome', '--kiosk', '--no-first-run',
+    '--no-default-browser-check', '--disable-sync', '--disable-background-networking',
+    '--password-store=basic', '--user-data-dir=' + root + '/profile',
+    '--remote-debugging-port=9222', '--remote-debugging-address=127.0.0.1',
+    '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
+    '--disable-features=Translate', '--window-position=0,0',
+    '--window-size=%d,%d' % (width, height), 'about:blank',
+]
+browser_in, local_out = os.pipe()
+local_in, browser_out = os.pipe()
+pid = os.posix_spawnp(command[0], command, os.environ, file_actions=[
+    (os.POSIX_SPAWN_DUP2, browser_in, 3),
+    (os.POSIX_SPAWN_DUP2, browser_out, 4),
+])
+os.close(browser_in)
+os.close(browser_out)
+try:
+    message = {'id': 1, 'method': 'Extensions.loadUnpacked', 'params': {'path': root + '/gate'}}
+    os.write(local_out, json.dumps(message).encode() + b'\0')
+    deadline = time.monotonic() + 20
+    pending = b''
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([local_in], [], [], remaining)[0]:
+            raise RuntimeError('extension installation timed out')
+        chunk = os.read(local_in, 8192)
+        if not chunk or len(pending) + len(chunk) > 65536:
+            raise RuntimeError('extension installation pipe closed')
+        pending += chunk
+        while b'\0' in pending:
+            frame, pending = pending.split(b'\0', 1)
+            result = json.loads(frame)
+            if result.get('id') != 1:
+                continue
+            if not result.get('result', {}).get('id'):
+                raise RuntimeError('extension installation rejected')
+            # Keep the debugging pipe open for Chrome's lifetime. The VM owns this process.
+            os.waitpid(pid, 0)
+            sys.exit(0)
+except Exception:
+    os.kill(pid, signal.SIGTERM)
+    os.waitpid(pid, 0)
+    raise
+finally:
+    os.close(local_in)
+    os.close(local_out)
 `;

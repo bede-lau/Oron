@@ -1,6 +1,183 @@
 # Design: lifecycles, limits and verification
 
-Updated 27 November 2026. Stable contracts are in [architecture.md](architecture.md); reasons in [decisions.md](decisions.md). Status words: **intended**, **implemented**, **verified**.
+Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
+
+## Student subscription forecast lifecycle
+
+Add, edit or stop → review exact schedule → confirm → update one private schedule. Changing the ledger period selects a month for the upcoming forecast. A bill that falls past the end of a shorter month moves to that month's last day. The following occurrence starts from the original billing day again. Stop removes future projections while keeping the stopped schedule in Oron.
+
+## Telegram watch alert and reply
+
+Successful alert → a directly typed native reply → verify the current receipt → one watch state transition. A pause clears queued alert delivery. Snooze and resume reuse the existing fresh-baseline rules. Stop keeps the watch record and ends its schedule. Forwarded replies and messages from another chat, bot, or student cannot select a watch.
+
+| Component | Contract | Evidence |
+| --- | --- | --- |
+| Telegram ingress | Existing webhook identity and update receipt. Route explicit watch commands to the watch boundary. | Signed tests exercise watch and goal routing, replay and cross-chat refusal. |
+| Watch state and scheduler | Existing mutations with a receipt and current binding check for Telegram. | Signed timer fixture checks that pausing one watch leaves the other student's next alert eligible. |
+
+## Journal next-step reminder lifecycle
+
+Select a saved next step → review an editable title and exact time → approve → one private reminder. Changes to consent or the source entry invalidate the pending review. A successful save creates a separate workspace copy that the student can dismiss. A retry returns the exact save result.
+
+## Official venue reminder lifecycle
+
+Read current listings → select an exact event → choose a reminder time → review → confirm. The venue reader treats the published start as a calendar time that may mean doors. Moved, omitted and cancelled listings require a fresh choice before saving. After a saved response is lost, retry that review to recover its receipt. Travel planning opens TfL's official planner.
+
+## Google Calendar day in private Telegram lifecycle
+
+Direct day request → expiring consent → one claimed read → private reply. An approved date expires when the local day changes. An unavailable or changed connection leaves the details withheld and the workspace brief still available. A partial result has its own coverage message.
+
+| Component | Contract | Evidence |
+| --- | --- | --- |
+| Request and consent | Explicit Google intent, exact day and current private chat. Only the linked student can claim the current code. | Signed tests exercise replay, forwarded and cross-student confirmation, expiry and cancellation. |
+| Read and reply | Exact read-only Google version and local date. Project titles and times with output bounds and recheck before sending. | Synthetic Google and Telegram fixtures verify two independent students, partial output, an in-flight disconnect and no event content persistence. |
+
+## Shared task ownership lifecycle
+
+Unassigned → offered → accepted → completed. An offer can be declined or withdrawn. A joined assignee may also return their open task to unassigned while remaining in the group. The group revision resolves a race between release and completion. The plan and notice lifecycle use their existing rules.
+
+## Student public source discovery lifecycle
+
+Type a public topic → submit → cited search leads → choose a supported page → existing review → explicit watch save. Search runs with an expiring per-student claim and a shared allowance. Access is checked before the provider call and before disclosing results. An unavailable search or a rejected lead leaves the student able to paste a known supported address. Search can open a public result link. Only the existing page policy can offer it as a watch source.
+
+| Component | Boundary | Verification |
+| --- | --- | --- |
+| Signed search action | Current student grant, explicit public input, quotas and short-lived lease. The existing web search adapter owns provider requests. | Signed route tests exercise scope, consent, rate, loss of access and provider failure. |
+| Source leads | Project cited, provider-listed safe links. Clean recognized tracking parameters and use exact page eligibility. | Compiled Worker fixture checks tracking deduplication, unsupported link handling, private and unlisted references, and no automatic target fetch. |
+| Watch handoff | The source choice fills the existing review form. Approval and saving remain separate user actions. | Signed Chromium and compiled Worker checks exercise the handoff and independent student access. |
+
+## Recurring topic watch lifecycle
+
+Public topic → exact review of cadence and destination → confirmed due watch → claimed search → silent baseline or cited change. Partial and empty results preserve the last baseline. A cited change can enter the existing quiet-hours and delivery receipt lifecycle. Pause, stop, revocation and expiry guard both the search result and its alert. The dedicated wake-up returns aggregate counts and can retry after an interrupted claim expires.
+
+The private Telegram command proposes the same exact topic and optional cutoff. The student can confirm or cancel using the current review code. The scope and linked chat are checked again on confirmation. The help reply includes the command for enrolled students with topic watches available.
+
+| Component | Boundary | Verification |
+| --- | --- | --- |
+| Student topic review | Exact public query, normal watch scope and verified private Telegram opt-in. | Signed Chromium verifies review prior to save, watch creation, isolation and clearing consent for the next watch. |
+| Railway topic timer | Separate signed path, timeout, overlap guard and backoff. | Service tests hold the topic request and verify ordinary ticks and shutdown. |
+| Topic observation and delivery | Search evidence qualifies exact requested terms. An incomplete or empty observation keeps the prior baseline. A revision-fenced receipt binds private delivery. | Two signed students establish silent baselines. A later cited change reaches each simulated chat once and repeated reads stay silent. |
+
+## Manual budget period lifecycle
+
+All entries → chosen calendar month → screen-only comparison in one currency. A month is available without entries, so the user can compare their own limit and planned set-aside. A reviewed entry saved into that month updates its totals. Changing month or currency starts a fresh comparison. The two-student browser case exercises an upcoming month, exact reviewed entries, mixed currencies and isolation.
+
+## Provider-side Inbox search lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Ready | Offer Google search with a matching content grant. The recent-header and exact-subject tools retain their narrower scope. |
+| Search | Send the exact typed query to Gmail on submit. Fixed Inbox filtering and a bounded list limit apply across queries. |
+| Verify and show | Recheck candidate headers under the metadata grant. Hide archived, spam or trash results and show check time and omissions. Gmail supplied the matches. |
+| Load more | Accept a short-lived cursor bound to the student, query and both grants. Recheck results on the next page and avoid duplicate display. The mailbox can change while paging. |
+| Change or disconnect | Ignore earlier requests or cursors after a changed query, selection or grant. |
+
+The feature sends no message text to a model and stores no search query or results. A result can enter the existing manual draft or body selection flow. Use signed fixture and compiled checks for exact query, two accounts, paging, redirects, stale grants and expired or transferred cursors.
+
+## Selected Inbox message summary lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Display | The specific message is read with its own consent. A configured summary feature can return a sealed proof of the exact text and header. This stage makes zero model calls. |
+| Request | The student gives distinct consent to send that message text for a summary. Recheck both grants, selection and full message against the proof. Reject changed or expired evidence before sending. |
+| Generate | Send only plain text to the configured Responses model. Treat it as untrusted email content. Limit time, size and cost. Disable response storage and request no tools. |
+| Return or refuse | Revalidate the exact text and authorization. Return an ephemeral summary and source-check time only on success. Discard a result if the message or grant changed. |
+| Close or revoke | Abort a pending browser request and clear visible source and summary. Keep no durable message or summary record. |
+
+The existing read path owns all Gmail transport. Verify direct model mock and signed UI with independent student accounts, a changed body before and during generation, model errors and revocation. Production verification must cover both Google content consent and the configured model transport.
+
+## Selected Inbox message content lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Header read | Return bounded metadata and an opaque content selection for enrolled students. No body request is made. |
+| Separate consent | Explain the mailbox-wide read permission. Approve the current Google identity explicitly. The existing metadata grant stays separate. |
+| Read selected message | Verify exact selection, header and the two current grants. Request one message from the matching Gmail account. |
+| Display or refuse | Decode valid inline plain text under the reader's bounds. Render it literally, identify the selected message and check time, or report an unavailable or unsupported source. |
+| Close or revoke | Remove the shown body and ignore a delayed result. The app keeps no body record, attachment or model transcript. |
+
+Gmail supplies a structured MIME tree. The selected reader can enforce limits and admit inline text from that tree. PostalMime and MailParser target raw RFC822 and were considered for a future broader parser. [PostalMime](https://github.com/postalsys/postal-mime) · [MailParser](https://github.com/nodemailer/mailparser)
+
+## Assisted Inbox draft lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Request | The student enters instructions and can paste an excerpt. Explicit consent releases only this text to the configured model. The signed route requires a current purpose-bound Inbox selection. |
+| Generate | One call to the configured OpenAI Responses model has bounded inputs, output, time and cost. The provider request disables response storage and includes no Gmail metadata or tools. |
+| Suggest | A checked, plain-text reply appears alongside the student's current editor. A changed source or grant, cancellation and malformed outputs clear or suppress the result. |
+| Use or cancel | Accepting the suggestion puts it into the editable draft. Cancelling leaves the student's text intact. Neither action saves it. |
+| Review and save | The existing draft route handles exact review, correction, cancellation and encrypted storage. |
+
+The Inbox UI and API compose the new suggestion path. The Gmail adapter and exact save path keep their existing contracts. Signed route, Workerd and Chromium checks cover consent, independent students, a changed grant, output failure and retention of the previously saved draft.
+
+## Calendar-aware day lifecycle
+
+| Stage | Behavior and verification |
+|---|---|
+| Workspace brief | Display local reminders, study goals and imported events immediately. A signed local-only request makes zero live Calendar reads. |
+| Request with Calendar | Accept an explicit Today or Tomorrow, valid time zone and optional expected date. Reject a superseded date before provider access. Reuse the current student's enrolled read grant. |
+| Checked | Show verified event titles and times in the timeline. Identify Google as the source and show when the read finished. Label an incomplete provider page and allow a deliberate refresh. |
+| Unavailable or disconnected | Clear live Calendar evidence and preserve the workspace agenda. A disconnect during the read fences the delayed result. |
+| Selection or visibility change | Discard earlier responses on date or time-zone changes and recheck the connection on wake. |
+
+The existing provider still owns exact OAuth consent, safe transport and field filtering. The new route composes rather than changes its capability. Review the two-identity compiled fixture and browser flow for scope isolation, partial results, stale dates and disconnects.
+
+## Student Inbox reply lifecycle
+
+| Stage | Visible behavior | Server contract |
+|---|---|---|
+| Open | Show the blank reply editor or the last saved text for this Inbox item. | Validate the signed student, exact current Gmail connection and the selected live header. The editor starts with the selected student's own stored state. |
+| Review | Freeze the exact plain text. Display the sender and subject as source evidence. | Seal the text and selection in a short-lived browser approval. Store only the current review revision in D1. A later review in the same workspace supersedes it. |
+| Edit or cancel review | Return to the editor with the text, or close the editor and keep the last saved text. | Retire the pending review under its exact revision. If the same revision already saved, return that verified result. |
+| Save or retry | Show the saved text after confirmation. A lost confirmation response can be retried. | Recheck source and consent, then atomically match the review and prior revision. Store the text only now as an encrypted private record. The 200-source limit applies to saved drafts, and students can edit their existing drafts. |
+| Copy | Copy text to the local clipboard after the student requests it. | Copying uses the browser clipboard. |
+
+The signed route is the composition point for this draft handler. The Gmail verifier exposes a purpose-bound selection and a stable encrypted-storage key input. Existing Inbox reads and optional study follow-ups keep their separate authorization and review flows. Test the route and saved record in Workerd with two Gmail-only accounts, a changed or archived source, cross-account selection and simultaneous confirmation. Test the editor in Chromium with cancellation, stale responses and a lost acknowledgement.
+
+## Commitment deadline and follow-up
+
+Capture → clarify → exact review → unfinished commitment → corrected, completed, dismissed or forgotten. Each time has its own date, clock and named zone. An explicit no-follow-up choice places the commitment in the unfinished list while leaving the reminder queue empty. Older records and omission from an older review client preserve combined timing where it already exists. Editing the deadline keeps an independent follow-up. Moving the reminder keeps the deadline. The saved projection reports each time and uses the deadline to label an overdue commitment.
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Capture and lifecycle APIs | New exact review or edit records both decisions. Older edits to already-separated commitments preserve the independent reminder unless explicitly changed. | Signed and compiled fixture cases for parsed timing, revision fences, completion, legacy compatibility and no-reminder choice. |
+| Student workspace | Display and edit each time independently. A deadline-only task stays accessible. | Two signed Chromium sessions exercise review, edits and isolation. |
+| Existing queue and consent | Follow-up occurrence is private. A completed commitment or explicit no-follow-up has no due occurrence. | Compiled Worker checks exact date and time zone, no provider requests and no reminder for deadline-only or completed commitments. |
+
+## Private provider verification
+
+| Entry point | Lifecycle | Verification |
+| --- | --- | --- |
+| Plaid Sandbox | Start → pending → one exchange → connected or exchange unknown. Explicit disconnect preserves its state until confirmed. | The compiled fixture sends token, recency and removal redirects containing misleading Plaid error codes. It preserves the unresolved or connected state at each boundary and observes one exchange attempt before a separate reviewed fixture reset. |
+| Isolated student appointment and owner restaurant sandbox | Exact review → one attempted write → independent provider readback. A redirected or unusable response keeps the write unverified. | Compiled signed appointments verify one provider write after a redirected submission and readback, and block another student. Restaurant contract fixtures verify the same outcome through ordinary owner chat. |
+| Direct Telegram voice | One-use consent → attached note → transcription review or unusable note → typed approval. | The compiled Worker refuses a redirected Ogg response and exact replay, then accepts a separately consented M4A and requires typed confirmation. The other fixture student cannot approve. |
+
+## Student Google provider verification
+
+| Component | Stable boundary | Compiled evidence |
+| --- | --- | --- |
+| OAuth exchange and signing keys | Verify current student state, PKCE, exact client, nonce, signature and granted scope. Refuse redirects on the provider boundary. | Synthetic token exchange and key redirects stay disconnected, and a second student cannot consume the first student's consent state. |
+| Calendar, Inbox and Contacts | Request the least data in the already reviewed project and return only the approved projection. A redirected read is unavailable. | Two signed students read their own scoped results. Redirect cases leave the existing read grant in place, and inaccessible credentials and private source content are excluded from output. |
+| Exact calendar write | Reviewed → ready → checking → verified through an independent read. Persist the exact ID before the single write and reconcile uncertain responses. | A simulated accepted POST returned a redirect. A redirected read kept the event in checking. Exact readback verified it after recovery. The fixture observed one POST and no redirected provider request. |
+| Agreed group plan | Group agreement → private Calendar review → separate Google consent → explicit create → verified receipt. A plan change before dispatch blocks the write. | The signed compiled test checks two students against the same group, an exact private event, a withdrawn vote before the second student's write, and readback of the first student's event after that withdrawal. |
+
+## Public reader and delivery verification
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Public publisher, football and finance readers | Fixed source and manual redirect mode. Reject unsuccessful or mismatched data before creating evidence. | Focused redirect and ordinary read fixtures cover WordPress, YouTube, Vortex, OpenLiga, ECB and SEC. A separate opt-in test reads public publishers from compiled Workerd. |
+| Public retail and travel readers | Exact product, region, stay or journey checks survive the mode change. Read requests yield validated results or unavailable. A merchant link is opened only through the existing handoff. | Redirect fixtures exercise legacy SwiSh, grocery, HotelDruid and Swiss fare. Independent reads matched the real grocery product and SwiSh variant. |
+| Scheduled watch and Telegram transport | Silent baseline → source unavailable with prior baseline → verified new observations → private delivery receipt or existing retry state. | Compiled Worker test starts the actual signed scheduler service. Fixture due times advance while the real timer runs. Both independent students get one distinct simulated receipt after recovery and zero on the unchanged reread. |
+
+## On-demand Tube status lifecycle
+
+Unselected → exact line selected → deliberately requested → current status or unavailable. Changing the line retires an older browser result. The workspace checks the signed grant and enrollment around the bounded provider read and rejects access lost during the request.
+
+| Component | Stable behavior | Extension and verification |
+| --- | --- | --- |
+| Student card and page | The student deliberately checks one selected line. Pending, current, expired and unavailable are distinct. | Two signed Chromium sessions verified no request on mount or selection, timestamp and link, replacement of a late result, expiry and lost access. |
+| Signed API | Current enrollment, exact line ID and same-origin POST protect the read. | Signed route fixtures verified all eleven lines, invalid IDs, revocation, quota and provider faults. Compiled Workerd recorded zero watches or alerts from on-demand reads. |
+| TfL provider | Exact official URL and response identity, at most five-minute-old evidence, shared 30-second lease and per-scope and global rate checks. | The fixed status and timetable readers reject redirects. Compiled Workerd tested real TfL status, a signed scheduled-watch baseline and the two live timetable sources. |
 
 ## Cloud computer executor
 
@@ -108,6 +285,8 @@ model run -> stop at sign-in or verification, job asked for a hand-off, driver o
   -> owner: handoff-checkout (once)  -> a second window in the same sandbox, for the owner alone
   -> owner: handoff-release, or any window or the total deadline -> teardown in finally -> verifyDestroyed
 ```
+
+Since the merge with main (30 November 2026): a job's cloud computer is released as soon as its computer task ends, before the model's final response. The only exception is the stop above (job asked, service and driver offer the hand-off, sign-in or verification); that stop ends the model loop. The lease and the provider lifetime end at the job deadline counted from the job's start, plus the hand-off total only for a job that asked; there is no provider grace.
 
 Limits (defaults): 5 minutes to open the window, 10 minutes signed-in window, 10 minutes checkout window, 25 minutes in total; the provider TTL is extended by that total only for a job that asked. Cancel, a failed open, a failed restore, a failed reading and every expiry destroy the sandbox. Marks from another owner answer "not found"; marks out of order are refused and change nothing; a repeated resume returns the same reading.
 

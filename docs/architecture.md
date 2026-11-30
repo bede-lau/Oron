@@ -1,8 +1,98 @@
 # Architecture: stable contracts
 
-Updated 27 November 2026. This file holds contracts that change rarely. Lifecycles, limits and the verification matrix are in [design.md](design.md). Reasons are in [decisions.md](decisions.md). Durable working rules are in [AGENTS.md](../AGENTS.md).
+Updated 28 November 2026. This file holds contracts that change rarely. Lifecycles, limits and the verification matrix are in [design.md](design.md). Reasons are in [decisions.md](decisions.md). Durable working rules are in [AGENTS.md](../AGENTS.md).
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
+
+## Manual student subscription forecasts
+
+The student ledger routes a separate recurring schedule resource. An encrypted, student-scoped collection stores approved user-entered schedules and receipts for exact retries. The month projection is read-only. Compute occurrences directly from the original date and return integer totals by billed currency. The ledger keeps its own records and totals independently.
+
+## Private Telegram watch controls
+
+The Telegram update router supplies a verified private binding and native reply metadata. The watch module resolves a single current successful receipt in that student's scope, checks the exact saved Telegram connection, and applies pause, resume, snooze or stop through the ordinary watch mutation. The write verifies the same receipt, student, connection and watch version. The scheduler still reads the same watch state.
+
+## Private follow-up for a journal next step
+
+The journal and study permissions gate this handoff. The sealed review pins the source entry revision, current consent and student grant. The workspace write checks those witnesses atomically. The resulting reminder contains the reviewed title and schedule. The workspace-only property excludes it from Telegram projections and delivery.
+
+## Official venue listing to a private reminder
+
+The student watch and study permissions gate this flow. A deliberate action reads the existing fixed-host venue calendar, and a sealed review pins an exact listing and the chosen London date and time. A confirmed review revalidates the official listing and saves through the existing one-off workspace reminder. A retry can recover a previously saved reminder after the venue source changes.
+
+## Google Calendar day in private Telegram
+
+The linked student router accepts an explicit Google Calendar day command. A sealed approval pins the date, time zone, read-grant version, student scope and chat binding. The directly typed code claims one read. Reuse the existing primary Calendar reader to request the exact local-day interval. Return a bounded title and time projection to the current private chat after the final binding, date and grant check. The date review and its receipt carry no event content.
+
+## Shared task ownership
+
+The group record owns task status, current assignment and pending invitations. Use the signed actor and current record revision for every change. Only the joined assignee can return their open task to unassigned. A concurrent completion and release cannot both win the same revision.
+
+## Student public source discovery
+
+The signed watch workspace submits a public topic to a separate discovery action. The action resolves the active student grant, uses the shared durable search allowance and a short per-student lease, and passes the public query to the existing bounded web search. The display contract is a short list of cited public URLs with titles and page-watch eligibility. The browser owns the transient topic and leads. Current page validation, watch approval, storage, baseline, scheduling and delivery remain with the existing watch workflow.
+
+## Recurring student topic watches
+
+The reviewed topic, baseline and cited matches are encrypted within the student's watch record. The due time, lane marker and revision let the Site claim the next eligible watch in one bounded request. The existing Railway scheduler can run a second timer on a distinct signed route with a 30-second deadline. The search adapter uses the shared provider quota, caps its request at 18 seconds, and passes observations through the existing search qualification and private student watch delivery rules. Both ends opt in independently. The ordinary scheduler selects page and feed records in its own request.
+
+Private Telegram can create the same review from a directly typed public-topic command. The Telegram identity and binding guard fence the review to the current student, chat and update sequence. Confirmation enters the existing due-watch flow and uses the student's explicit delivery choice.
+
+## Manual budget period
+
+The private ledger exposes the same reviewed entry list. A selected calendar month filters that list by the date the student entered. The browser derives totals by currency through the existing integer-minor-unit helpers, and the limit and set-aside fields are local to the active comparison. Entry review, storage and delivery keep using the existing actor-scoped route.
+
+## Provider-side Inbox search
+
+The signed search route accepts a typed query and optional sealed page cursor. It uses the current Gmail content grant to list Inbox IDs and the independently scoped metadata grant to verify displayed headers. The browser owns selection and navigation. The existing exact-subject action still matches the recent header page, and the selected-message reader and drafts keep their own explicit actions.
+
+## Selected Inbox message summary
+
+The reader can issue a short-lived proof of the displayed message when a summary model is configured. The summary handler owns explicit model consent, revalidation and bounded generation. It calls the existing exact selected-message reader before and after sending text, and uses the existing OpenAI transport. The browser keeps the summary with that message until the selection or connection changes.
+
+Live verification requires the selected-message Gmail connection and `STUDENT_GMAIL_SUMMARY_MODEL` with the existing direct OpenAI configuration or signed runtime. The user-facing consent must describe the selected-text transfer. The request disables Responses storage. Keep the production Google OAuth and Limited Use disclosures in scope when enabling the feature.
+
+## Selected Inbox message content
+
+The signed Inbox keeps the existing metadata grant and adds a separate optional content grant for the same Google identity. A purpose-bound selection carries the exact header to the content handler. The grant adapter owns consent and current-account checks. The content reader owns bounded decoding of Gmail's structured MIME response. The browser renders the resulting text literally and clears it when the selected source or permission changes.
+
+The content connection uses its own project and callback. Configure `STUDENT_GMAIL_CONTENT_PROJECT_NUMBER`, `STUDENT_GMAIL_CONTENT_CLIENT_ID`, and `STUDENT_GMAIL_CONTENT_CLIENT_SECRET` for the verified deployment. Enroll the permitted students with `STUDENT_GMAIL_CONTENT_PARTICIPANTS` in addition to the Inbox metadata enrollment. The Google OAuth application must authorize that deployment's `/api/student-workspace/gmail-content/callback` and the restricted read scope before the live consent test.
+
+## Assisted student inbox replies
+
+The private Inbox editor binds a suggestion to an exact current header and connection. The suggestion handler owns consent, request limits and source checks. It sends only student-supplied text to the configured OpenAI model and returns plain text to the editor. The existing Inbox adapter owns metadata reads. The existing draft lifecycle owns all confirmation and encrypted storage.
+
+## Calendar-aware private day brief
+
+The signed student day API composes the existing workspace brief with a deliberate read of the primary Google Calendar. The brief composer owns the selected date and source outcome. The Google adapter owns authorized reads, bounded provider responses and the check time. The browser merges verified events into the timeline and identifies their source. The local day endpoint and the Telegram scheduler use their existing routes.
+
+## Student Inbox reply drafts
+
+The Inbox page mounts a private reply editor for one deliberately selected header. A dedicated handler at the existing signed student Gmail endpoint owns draft review and storage. It uses the current Gmail read binding, the purpose-bound header verifier and the student workspace write guard. Draft text is held in the student workspace with the existing encryption. Gmail's existing metadata adapter owns all external requests. This handler adds no Gmail write, send, background job or model call.
+
+## Student commitment timing
+
+An encrypted private commitment binds the reviewed deadline to the task and person. Its optional follow-up is a separate occurrence, reusing the one-time reminder queue only when the student chose a time. The unchanged record type projects previous combined times for older data. The existing student scope, generation and exact revision guard every save and lifecycle action. Follow-ups stay in the private workspace. The deadline drives the commitment's overdue state.
+
+## Private provider transport
+
+Fixed bank, transcription and sandbox booking adapters verify the configured host and refuse HTTP redirects before interpreting the provider response. The Plaid workflow guards one token exchange and preserves explicit uncertain and disconnecting states. The reviewed booking flow stores the approved revision and scopes readback to the precise submitted reservation. The Telegram voice flow consumes one consent before sending synthetic or user-provided audio for transcription. The interpreted task enters the existing reminder review and typed-confirmation flow.
+
+## Student Google transport
+
+The signed student API composes separate Calendar read, Calendar write, Gmail and Contacts projects and grants. The OAuth exchange, identity lookup, data fetch, event submission and reconciliation use their exact approved endpoints. Manual redirect mode keeps authorization and provider payloads within those targets. The pinned JOSE client checks the signing keys on its fixed endpoint. Provider-specific scopes, result projections and active student grants govern reads. The event orchestration commits its exact provider ID and consumes the write authority before dispatch. A separate read binding verifies the recorded event.
+
+The group board hands the personal Calendar lane a group ID, plan ID and board revision. The server loads the time and title from the current agreed plan and checks joined membership again at dispatch. The board still offers calendar-file export. The private copy has no guests or reminders. Its approved content and write authority are scoped to the student and their selected Google account. Once a write can have reached Google, the readback uses only the student's event receipt so a later group change cannot prevent verification.
+
+## Public reader transport
+
+Each public adapter owns its fixed origin, request shape, limits and evidence validation. Workerd fetch uses manual redirect mode and stops at any redirect. Trading, booking and checkout remain separate actions. For scheduled watches, the existing scheduler owns the approved cadence, freshness, baseline, alert eligibility, and delivery receipt.
+
+## Student Tube line status
+
+The signed student workspace adds a separate, default-off line status action behind `STUDENT_TUBE_STATUS_PARTICIPANTS`. The page and API compose the new card and route. The feature accepts an exact ID from the existing eleven-line registry and calls the established TfL validation and quota policy. No scheduler, timetable or model integration is required. The provider receives a public line ID. Oron retains content-free shared lease and quota metadata. The status result is transient in the requesting browser.
+
+The shared transport boundary accepts the fixed TfL URL, checks freshness, source shape and exact line, and rejects unsafe or unusable responses. The scheduled-watch caller retains ownership of baseline and alert state. The new interactive caller has no notification permission.
 
 ## Cloud computer executor
 

@@ -1,8 +1,11 @@
+import StudentSocialRead from './student-social-read';
 import StudentAppointments from './student-appointments';
 import StudentContacts from './student-contacts';
 import StudentSecFilings from './student-sec-filings';
 import StudentTubeTimetable from './student-tube-timetable';
+import StudentTubeLineStatus from './student-tube-line-status';
 import StudentGroceries from './student-groceries';
+import StudentShoeComparison from './student-shoe-comparison';
 import SpendingLedgerPanel from './oron-spending-ledger';
 import StudentCalendarCapture from './student-calendar-capture';
 import StudentMemoryPanel from './student-memory';
@@ -14,11 +17,12 @@ import StudentTelegram from './student-telegram';
 import StudentStudyGoals from './student-study-goals';
 import WellbeingJournal from './oron-wellbeing-journal';
 
-export default function StudentJournal({appointments=false,contacts=false,secFilings=false,tube=false,grocery=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{appointments?:boolean;contacts?:boolean;secFilings?:boolean;tube?:boolean;grocery?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
+export default function StudentJournal({socialRead=false,appointments=false,contacts=false,secFilings=false,tube=false,tubeStatus=false,grocery=false,shoeComparison=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{socialRead?:boolean;appointments?:boolean;contacts?:boolean;secFilings?:boolean;tube?:boolean;tubeStatus?:boolean;grocery?:boolean;shoeComparison?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
  return <main className="mx-auto w-full max-w-2xl space-y-5 px-4 py-10 sm:px-8">
   <h1 className="text-2xl font-semibold">Your student workspace</h1>
   {telegram&&<StudentTelegram/>}
-  {watches&&<StudentWatches telegram={telegram} secFilings={secFilings}/>}
+  {socialRead&&<StudentSocialRead/>}
+  {watches&&<StudentWatches telegram={telegram} secFilings={secFilings} studyGoals={studyGoals}/>}
   {studyGoals&&<StudentDay telegram={telegram} googleCalendar={googleCalendar}/>}
   {contacts&&<StudentContacts/>}
   {gmail&&<StudentGoogleCalendar gmail/>}
@@ -26,12 +30,14 @@ export default function StudentJournal({appointments=false,contacts=false,secFil
   {studyGoals&&<StudentStudyGoals telegram={telegram}/>}
   {healthImport&&<HealthKitReview endpoint="/api/student-workspace/healthkit"/>}
   {calendarCapture&&<StudentCalendarCapture/>}
+  {tubeStatus&&<StudentTubeLineStatus/>}
   {tube&&<StudentTubeTimetable/>}
   {appointments&&<StudentAppointments/>}
   {grocery&&<StudentGroceries/>}
+  {shoeComparison&&<StudentShoeComparison/>}
   {secFilings&&<StudentSecFilings/>}
   <StudentMemoryPanel/>
   {spendingLedger&&<SpendingLedgerPanel endpoint="/api/student-workspace/spending-ledger" telegram={telegram}/>}
-  <WellbeingJournal apiPath="/api/student-workspace/journal"/>
+  <WellbeingJournal apiPath="/api/student-workspace/journal" growthReminders={studyGoals}/>
  </main>;
 }

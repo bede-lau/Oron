@@ -9,7 +9,7 @@ import type {StudentDayResult} from '../lib/oron/student-reminder-brief.ts';
 const now=Date.parse('2026-11-27T00:15:00Z'),zone='Europe/London',day='/api/student-workspace/day';
 for(const entry of commitmentUtterances)test('synthetic commitment: '+entry.label,()=>{
  assert.equal(startsStudentCommitment(entry.text),true);
- assert.deepEqual(extractStudentCommitment(entry.text,zone,now),entry.expected);
+ assert.deepEqual(extractStudentCommitment(entry.text,zone,now),{...entry.expected,followUp:null});
 });
 
 test('all labelled transcripts require review through authenticated day capture; uncertain fields cannot be confirmed unchanged',async t=>{
@@ -18,7 +18,7 @@ test('all labelled transcripts require review through authenticated day capture;
  const post=async(user:string,body:object)=>{const r=await f.request(user,day,'POST',body);assert.equal(r.status,200);return await r.json() as StudentDayResult;};
  for(const sample of commitmentUtterances){
   const capture=await post('student-a',{text:sample.text,timeZone:zone,role:'owner',actor:'student-b',notifyTelegram:true});
-  assert.equal(capture.stage,'pending',sample.label);assert.deepEqual(capture.commitmentFields,sample.expected,sample.label);assert.equal(capture.captureText,sample.text);
+  assert.equal(capture.stage,'pending',sample.label);assert.deepEqual(capture.commitmentFields,{...sample.expected,followUp:null},sample.label);assert.equal(capture.captureText,sample.text);
   const check=await post('student-a',{operation:'review-commitment',version:capture.version,fields:sample.expected});
   assert.equal(check.stage,sample.ready?'review':'pending',sample.label);
   if(!sample.ready)assert.equal((await post('student-a',{text:'confirm reminder',version:check.version})).stage,'pending');

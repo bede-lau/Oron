@@ -48,7 +48,7 @@ function parse(message:string,pending?:string):Request|Result|null {
 }
 
 async function json(url:string,fetcher:typeof fetch,body?:string):Promise<unknown>{
-  const response=await fetcher(url,{method:body?'POST':'GET',...(body?{body}:{}),headers:{Accept:'application/json','User-Agent':'Oron product lookup (+https://github.com/bede-lau/Oron)',...(body?{'Content-Type':'application/json'}:{})},redirect:'error',signal:AbortSignal.timeout(8500)});
+  const response=await fetcher(url,{method:body?'POST':'GET',...(body?{body}:{}),headers:{Accept:'application/json','User-Agent':'Oron product lookup (+https://github.com/bede-lau/Oron)',...(body?{'Content-Type':'application/json'}:{})},redirect:'manual',signal:AbortSignal.timeout(8500)});
   if(!response.ok||!/^application\/json(?:;|$)/i.test(response.headers.get('content-type')||'')){await response.body?.cancel();throw new Error('Store catalogue unavailable.');}
   return JSON.parse(await readBounded(response,1_200_000));
 }
@@ -95,10 +95,10 @@ const shoeQuery=`query OronShoes($next:String) @inContext(country: GB) {
   }
 }`;
 
-async function shoes(request:Request, fetcher:typeof fetch) {
+async function shoes(request:Request, fetcher:typeof fetch, maxPages=2) {
   const choices:Choice[]=[];
   let cursor:string|null=null;
-  for(let page=0;page<2;page++){
+  for(let page=0;page<maxPages;page++){
     const response=object(await json(swish+'/api/2026-10/graphql.json',fetcher,JSON.stringify({query:shoeQuery,variables:{next:cursor}})));
     const data=object(response.data),collection=object(data.collection),products=object(collection.products);
     if(response.errors||object(object(data.localization).country).isoCode!=='GB'||collection.handle!=='mens-basketball-performance'||!Array.isArray(products.nodes))throw new Error('Cannot verify UK footwear catalogue.');
@@ -121,6 +121,13 @@ async function shoes(request:Request, fetcher:typeof fetch) {
     cursor=info.endCursor;
   }
   return choices;
+}
+
+// A single bounded discovery page, with filtering kept local to the caller's worker.
+export async function discoverSwishShoes(size:string,maxPence:number,inclusive:boolean,fetcher:typeof fetch){
+ if(!ukShoeSize(size)||!Number.isSafeInteger(maxPence)||maxPence<1||maxPence>9999999)throw Error('Choose a UK shoe size and item budget.');
+ const choices=await shoes({product:'shoes',uk:true,size,maxPence,inclusive,brand:'',delivery:false},fetcher,1);
+ return [...new Map(choices.sort((a,b)=>a.pence-b.pence||a.title.localeCompare(b.title)).map(p=>[p.link,p])).values()].slice(0,2);
 }
 
 async function clothing(request:Request,fetcher:typeof fetch) {

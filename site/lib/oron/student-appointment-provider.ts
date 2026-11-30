@@ -48,7 +48,8 @@ export async function permit(c:AppointmentContext){
 // and on every response. A bare merchant installation is never a supported student endpoint.
 export async function identify(c:AppointmentContext){
  await permit(c);
- const r=await fetch(c.settings.origin+'/.well-known/oron-appointment-sandbox',{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(4000)});
+ const r=await fetch(c.settings.origin+'/.well-known/oron-appointment-sandbox',{redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(4000)});
+ if(r.status>=300&&r.status<400){await r.body?.cancel();throw appointmentUnavailable();}
  await r.body?.cancel();
  if(r.status!==204||r.headers.get('x-oron-isolated-instance')!==c.settings.instance)throw appointmentUnavailable();
  await permit(c);
@@ -57,8 +58,9 @@ export async function appointmentRpc(c:AppointmentContext,path:string,body?:obje
  await permit(c);
  if(beforePost)await beforePost();
  if(!currentSettings(c))throw appointmentChanged();
- const r=await fetch(c.settings.origin+'/index.php/api/v1/'+path,{method:body?'POST':'GET',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(8000),
+ const r=await fetch(c.settings.origin+'/index.php/api/v1/'+path,{method:body?'POST':'GET',redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(8000),
   headers:{Accept:'application/json',Authorization:c.settings.authorization,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+ if(r.status>=300&&r.status<400){await r.body?.cancel();throw appointmentUnavailable();}
  if(r.status!==(body?201:200)||r.headers.get('x-oron-isolated-instance')!==c.settings.instance||!/^application\/json\b/i.test(r.headers.get('content-type')??'')){
   await r.body?.cancel();throw appointmentUnavailable();
  }

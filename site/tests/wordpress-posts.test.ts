@@ -26,7 +26,7 @@ test('mapped WordPress blog records original public posts with pinned numeric id
   const fetcher: typeof fetch = async (input,init) => {
     const url = new URL(String(input));
     assert.equal(url.origin,'https://public-api.wordpress.com');
-    assert.equal(init?.redirect,'error');
+    assert.equal(init?.redirect,'manual');
     assert.equal(new Headers(init?.headers).has('Authorization'),false);
     requestPaths.push(url.pathname);
     if (url.pathname.endsWith('/campusjournal.wordpress.com')) return Response.json(site);

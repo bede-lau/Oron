@@ -17,7 +17,7 @@ function setup(t:import('node:test').TestContext){
 }
 test('named promise, ambiguity and literal-date parsing leave uncertain details for the student',()=>{
  const parse=(s:string)=>extractStudentCommitment(s,zone,now);
- assert.deepEqual(parse('I promised Maya Chen I’d send her the slides by tomorrow at 4pm'),{task:'send her the slides',person:'Maya Chen',personState:'named',date:'2026-11-26',time:'16:00',timeZone:zone});
+ assert.deepEqual(parse('I promised Maya Chen I’d send her the slides by tomorrow at 4pm'),{task:'send her the slides',person:'Maya Chen',personState:'named',date:'2026-11-26',time:'16:00',timeZone:zone,followUp:null});
  for(const phrase of ['I promised them I would return the notes by Friday afternoon','I told Maya or Jo I would return the notes by Friday afternoon']){
   const draft=parse(phrase);assert.equal(draft.personState,'unresolved');assert.equal(draft.person,'');assert.equal(draft.date,'');assert.equal(draft.time,'');
  }
@@ -28,7 +28,7 @@ test('exact private commitment review, correction, stale/replayed confirmation, 
  const f=setup(t),a='student-a',b='student-b';
  const capture=await f.post(a,{text:'I promised them I would return the notes by Friday afternoon',timeZone:zone,notifyTelegram:true});
  assert.equal(capture.status,200);const c=capture.body;assert.equal(c.stage,'pending');assert.equal(c.commitmentFields?.personState,'unresolved');
- const fields={...c.commitmentFields!,task:'Return the blue notebook',person:'Ava Example',personState:'named',date:'2026-11-27',time:'15:30'};
+ const fields={...c.commitmentFields!,followUp:undefined,task:'Return the blue notebook',person:'Ava Example',personState:'named',date:'2026-11-27',time:'15:30'};
  const review=(actor:string,version:string|undefined,values:object)=>f.post(actor,{operation:'review-commitment',version,fields:values});
  const confirm=(who:string,version:string|undefined)=>f.post(who,{text:'confirm reminder',version});
  assert.equal((await confirm(a,c.version)).body.stage,'pending');assert.equal((await review(b,c.version,fields)).status,409);
@@ -62,7 +62,7 @@ test('a private commitment stays out of signed Telegram briefs, dismissal and ba
  const original=Date.now;let clock=now;Date.now=()=>clock;t.after(()=>{Date.now=original;});
  const post=async(body:object)=>await (await f.request('student-a',path,'POST',body)).json() as StudentDayResult;
  const start=await post({text:'I promised Maya Example I would send the blue worksheet by today at 14:00',timeZone:zone});
- const review=await post({operation:'review-commitment',version:start.version,fields:start.commitmentFields});
+ const review=await post({operation:'review-commitment',version:start.version,fields:{...start.commitmentFields,followUp:undefined}});
  assert.equal((await post({text:'confirm reminder',version:review.version})).stage,'saved');assert.equal(f.sends.length,0);
  await f.hook(f.update(101,'show me my brief for today'));
  assert.doesNotMatch(f.sends.at(-1)!.text,/blue worksheet|Maya Example/i);
@@ -142,7 +142,7 @@ test('overdue correction preserves elapsed deadline and distinguishes dismissal;
  const preview=(item:object,action:string,fields?:object)=>post({...item,operation:'review-commitment-change',action,...fields&&{fields}});
  const apply=(p:object)=>post({...p,operation:'confirm-commitment-change'});
  const c=(await f.post(a,{text:'I promised Maya I would bring her notes by tomorrow at 16:00',timeZone:zone})).body;
- const ready=(await f.post(a,{operation:'review-commitment',version:c.version,fields:c.commitmentFields})).body;
+ const ready=(await f.post(a,{operation:'review-commitment',version:c.version,fields:{...c.commitmentFields,followUp:undefined}})).body;
  await f.post(a,{text:'confirm reminder',version:ready.version});f.set(Date.parse('2026-11-27T12:00:00Z'));
  let [item]=(await f.read(a)).commitments!;const p=await preview(item,'edit',{...item.fields,person:'Mina'});
  assert.equal((await apply(p.data)).status,200);[item]=(await f.read(a)).commitments!;assert.equal(item.fields.date,'2026-11-26');
@@ -181,4 +181,26 @@ test('revocation invalidates a reviewed forget across restoration, while a damag
  const current=await review();
  f.sqlite.prepare("UPDATE keys SET value='broken' WHERE key LIKE 'student-reminder-chat:web:%'").run();
  assert.equal((await apply(current)).status,200);assert.equal((await f.read(a)).commitments!.length,0);assert.deepEqual(f.external,[]);
+});
+
+test('independent follow-up and no follow-up preserve deadline, private scope and lifecycle',async t=>{
+ const f=setup(t),a='student-a';
+ const create=async(text:string,followUp?:object|null)=>{
+  const c=(await f.post(a,{text,timeZone:zone})).body;
+  const fields=followUp===undefined?c.commitmentFields:{...c.commitmentFields,followUp};
+  const review=(await f.post(a,{operation:'review-commitment',version:c.version,fields})).body;
+  assert.equal(review.stage,'review');assert.equal((await f.post(a,{text:'confirm reminder',version:review.version})).body.stage,'saved');
+ };
+ await create('Capture a commitment: Finish essay by 2026-11-28 at 16:00');
+ let day=await f.read(a);assert.equal(day.commitments!.length,1);assert.equal(day.reminders!.length,0);assert.equal(day.commitments![0].fields.followUp,null);
+ assert.equal((await f.post(a,{operation:'dismiss',id:day.commitments![0].id,version:day.commitments![0].version})).status,409);
+ assert.match((await f.post(a,{text:'dismiss reminder: Finish essay'})).body.message,/couldn’t find/);
+ await create('Capture a commitment: Return notes by 2026-11-28 at 16:00',{date:'2026-11-26',time:'12:00',timeZone:zone});
+ day=await f.read(a);let item=day.commitments!.find(x=>x.fields.task==='Return notes')!;assert.equal(day.reminders!.length,1);assert.equal(item.deadlineAt,Date.parse('2026-11-28T16:00:00Z'));
+ f.set(Date.parse('2026-11-27T12:00:00Z'));day=await f.read(a);item=day.commitments!.find(x=>x.id===item.id)!;assert.equal(item.overdue,false);
+ const oldClient={...item.fields};delete oldClient.followUp;
+ const r=await f.request(a,path,'POST',{operation:'review-commitment-change',id:item.id,version:item.version,action:'edit',fields:{...oldClient,task:'Return notes amended'}});const review=await r.json() as CommitmentChangeReview;assert.equal(r.status,200);
+ assert.equal((await f.request(a,path,'POST',{operation:'confirm-commitment-change',...review})).status,200);
+ item=(await f.read(a)).commitments!.find(x=>x.id===item.id)!;assert.equal(item.fields.followUp?.date,'2026-11-26');assert.equal(item.overdue,false);
+ assert.deepEqual((await f.read('student-b')).commitments,[]);assert.deepEqual(f.external,[]);
 });

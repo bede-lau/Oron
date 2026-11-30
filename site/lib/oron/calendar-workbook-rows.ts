@@ -4,6 +4,7 @@ import type {CaptureFields} from './student-calendar-capture';
 import {HttpError} from './auth';
 
 export type EventRow={sheet:string;row:number;title:string;start:string;end:string;zone:string;location:string};
+export type DeadlineRow={sheet:string;row:number;title:string;due:string;zone:string};
 const limit=()=>new HttpError(413,'Use up to 8 sheets, 200 rows per event sheet and 32 selectable events.');
 const clean=(s:string,max:number)=>s.length<=max&&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s);
 function hidden(v:string|undefined){return v!==undefined&&v!=='false'&&v!=='0';}
@@ -31,7 +32,7 @@ function range(ref:string){
  if(lo.col>hi.col||lo.row>hi.row)throw unsupportedBook();
  return {lo,hi};
 }
-function sheetRows(root:Xml,name:string,strings:string[]){
+function sheetRows(root:Xml,name:string,strings:string[],purpose:'event'|'deadline'){
  if(root.uri!==sheetNS||root.name!=='worksheet')throw unsupportedBook();
  if(children(root,'tableParts').length||children(root,'extLst').length||hidden(attr(children(root,'sheetFormatPr')[0]??root,'zeroHeight')))return [];
  const sheetData=single(root,'sheetData'),rows=children(sheetData,'row');
@@ -45,7 +46,7 @@ function sheetRows(root:Xml,name:string,strings:string[]){
  if(areas.length>256||cols.length>256)throw limit();
  const blocked=(col:number,row:number)=>cols.some(c=>col>=Number(attr(c,'min'))&&col<=Number(attr(c,'max')))||
   areas.some(r=>col>=r.lo.col&&col<=r.hi.col&&row>=r.lo.row&&row<=r.hi.row);
- const headers=new Map<string,number>(),result:EventRow[]=[];let previous=0;
+ const headers=new Map<string,number>(),result:(EventRow|DeadlineRow)[]=[];let previous=0;
  for(const r of rows){
   const row=Number(attr(r,'r'));if(!Number.isSafeInteger(row)||row<=previous||row>1048576)throw unsupportedBook();previous=row;
   if(hidden(attr(r,'hidden'))||Number(attr(r,'ht')??1)===0)continue;
@@ -56,28 +57,31 @@ function sheetRows(root:Xml,name:string,strings:string[]){
   if(row===1){
    for(const [col,c] of cells){
     if(blocked(col,1))continue;const h=cell(c,strings)?.trim().toLowerCase().replace(/\s+/g,'');
-    if(!h||!['title','start','end','timezone','location'].includes(h))continue;
-    if(headers.has(h))return [];headers.set(h,col);
+    if(!h)continue;const key=purpose==='deadline'&&h==='deadline'?'due':h;
+    if(!(purpose==='event'?['title','start','end','timezone','location']:['title','due','timezone']).includes(key))continue;
+    if(headers.has(key))return [];headers.set(key,col);
    }
    continue;
   }
-  if(!['title','start','end'].every(k=>headers.has(k)))return [];
+  if(!(purpose==='event'?['title','start','end']:['title','due']).every(k=>headers.has(k)))return [];
   const values=new Map<string,string>();let usable=true;
   for(const [key,col] of headers){
    const c=cells.get(col),v=c?cell(c,strings):'';
    if(blocked(col,row)||v===null||!clean(v,key==='location'?500:key==='title'?200:100)){usable=false;break;}
    values.set(key,v.trim());
   }
-  const title=values.get('title');if(usable&&title)result.push({sheet:name,row,title,start:values.get('start')!,end:values.get('end')!,zone:values.get('timezone')??'',location:values.get('location')??''});
+  const title=values.get('title');if(usable&&title){if(purpose==='event')result.push({sheet:name,row,title,start:values.get('start')!,end:values.get('end')!,zone:values.get('timezone')??'',location:values.get('location')??''});else result.push({sheet:name,row,title,due:values.get('due')!,zone:values.get('timezone')??''});}
  }
  return result;
 }
-export async function workbookRows(bytes:Uint8Array){
+export function workbookRows(bytes:Uint8Array):Promise<EventRow[]>;
+export function workbookRows(bytes:Uint8Array,purpose:'deadline'):Promise<DeadlineRow[]>;
+export async function workbookRows(bytes:Uint8Array,purpose:'event'|'deadline'='event'){
  try{
   const book=await openEventWorkbook(bytes);
   try{
    if(book.strings&&(book.strings.uri!==sheetNS||book.strings.name!=='sst'))throw unsupportedBook();
-   const strings=book.strings?children(book.strings,'si').map(rich):[],result:EventRow[]=[];
+   const strings=book.strings?children(book.strings,'si').map(rich):[],result:(EventRow|DeadlineRow)[]=[];
    const sheets=children(single(book.workbook,'sheets'),'sheet'),names=new Set<string>(),targets=new Set<string>();
    if(!sheets.length||sheets.length>8)throw limit();
    for(const s of sheets){
@@ -85,7 +89,7 @@ export async function workbookRows(bytes:Uint8Array){
     if(!name||!clean(name,31)||names.has(name.toLowerCase())||!rel||targets.has(rel.target))throw unsupportedBook();
     names.add(name.toLowerCase());targets.add(rel.target);
     if((attr(s,'state')??'visible')!=='visible'||rel.type!==officeRel+'/worksheet')continue;
-    result.push(...sheetRows(await book.read(rel.target),name,strings));if(result.length>32)throw limit();
+    result.push(...sheetRows(await book.read(rel.target),name,strings,purpose));if(result.length>32)throw limit();
    }
    return result;
   }finally{await book.close();}

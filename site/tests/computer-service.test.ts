@@ -127,19 +127,19 @@ test('store is bounded and a request key names one task', async () => {
 
 /* E2B adapter against an SDK stand-in. This proves the adapter's calls and failure handling, not a real E2B sandbox. */
 const GOOD_GATE = JSON.stringify({ sets: ['gate'], read: [3], write: [1], form: [1], offsite: [1], offsiteData: [1], asset: [1] });
-function fakeSdk(options: { gate?: string; createFails?: boolean; hit?: string; pages?: string[] } = {}) {
+function fakeSdk(options: { gate?: string; createFails?: boolean; hit?: string; pages?: string[]; keepAlive?: boolean } = {}) {
   const calls: string[] = [], launch: string[] = [], created: Record<string, unknown>[] = [], alive = new Map<string, Record<string, string>>(), files = new Map<string, string>();
-  const sdk: DesktopSdk = { Sandbox: {
+  class SandboxNotFoundError extends Error {}
+  const sdk: DesktopSdk = { SandboxNotFoundError, Sandbox: {
     async create(opts) {
       if (options.createFails) throw new Error('quota');
       created.push(opts); const sandboxId = `sbx_${created.length}`; alive.set(sandboxId, opts.metadata as Record<string, string>);
       const desktop: Desktop = {
         sandboxId, display: ':0', async screenshot() { return new Uint8Array([1, 2, 3]); },
         async leftClick(x, y) { calls.push(`click ${x} ${y}`); }, async moveMouse(x, y) { calls.push(`move ${x} ${y}`); }, async scroll(direction, amount) { calls.push(`scroll ${direction} ${amount}`); },
-        async kill() { alive.delete(sandboxId); },
         files: { async write(path, data) { files.set(path, data); } },
         commands: { async run(command) {
-          calls.push(command.split(' --')[0]); if (command.startsWith('google-chrome')) launch.push(command);
+          calls.push(command.split(' --')[0]); if (command.includes('/launch.py ')) launch.push(command);
           if (command.includes('gatecheck')) return { exitCode: 0, stdout: options.gate ?? GOOD_GATE, stderr: '' };
           if (command.includes('cdp.py location')) return { exitCode: 0, stdout: JSON.stringify({ pages: options.pages ?? [START] }), stderr: '' };
           if (command.includes('cdp.py hit')) return { exitCode: 0, stdout: options.hit ?? '{"kind":"link","href":"https://shop.example/p/1"}', stderr: '' };
@@ -148,7 +148,8 @@ function fakeSdk(options: { gate?: string; createFails?: boolean; hit?: string; 
       };
       return desktop;
     },
-    async kill(id) { return alive.delete(id); },
+    async kill(id) { calls.push(`kill ${id}`); return !options.keepAlive && alive.delete(id); },
+    async getInfo(id) { calls.push(`getInfo ${id}`); if (!alive.has(id)) throw new SandboxNotFoundError(); return {}; },
     list() { let done = false; return { get hasNext() { return !done; }, async nextItems() { done = true; return [...alive].map(([sandboxId, metadata]) => ({ sandboxId, metadata, startedAt: new Date(0) })); } }; },
   } };
   return { sdk, calls, launch, created, alive, files };
@@ -159,15 +160,20 @@ test('e2b adapter (SDK stand-in): scoped create, guarded driver, idempotent dest
   const fake = fakeSdk(), provider = e2bProvider({ sdk: fake.sdk, apiKey: 'e2b-key', assetHosts: { 'shop.example': ['cdn.shop.example'] } });
   const driver = await provider.create(spec, live());
   const opts = fake.created[0];
+  assert.deepEqual(opts.lifecycle, { onTimeout: 'kill', autoResume: false });
   assert.deepEqual(opts.network, { allowOut: ['shop.example', 'cdn.shop.example'], denyOut: ['0.0.0.0/0'], allowPublicTraffic: false });
   assert.deepEqual([opts.timeoutMs, opts.resolution, opts.metadata], [420_000, [1024, 768], { oron: 'oron-computer', oron_lease: 'lease_cj_1' }]);
   // The key goes to the SDK only: never into a file, a command or the VM environment.
   assert.ok(![...fake.files.values(), ...fake.calls].join('\n').includes('e2b-key'));
   assert.ok(fake.files.get('/home/user/oron/start-url.txt') === START);
   // The browser starts blank, the gate is verified, and only then is the store opened.
-  const order = ['google-chrome', 'cdp.py gatecheck https://shop.example', 'cdp.py navigate'].map(part => fake.calls.findIndex(call => call.includes(part)));
+  const order = ['launch.py', 'cdp.py gatecheck https://shop.example', 'cdp.py navigate'].map(part => fake.calls.findIndex(call => call.includes(part)));
   assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], String(order));
-  assert.ok(fake.launch[0].endsWith(' about:blank') && !fake.launch[0].includes('shop.example'));
+  assert.equal(fake.launch[0], 'python3 /home/user/oron/launch.py 1024 768');
+  const launcher = fake.files.get('/home/user/oron/launch.py') ?? '';
+  assert.match(launcher, /about:blank/);
+  assert.match(launcher, /Extensions.loadUnpacked/);
+  assert.doesNotMatch(launcher, /shop\.example/);
   assert.deepEqual(JSON.parse(fake.files.get('/home/user/oron/gate/rules.json') ?? '[]')[1].condition.requestDomains, ['cdn.shop.example']);
   assert.equal(await driver.guard?.location(live()), START);
   assert.deepEqual(await driver.guard?.hitTest({ x: 10.4, y: 20 }, live()), { kind: 'link', href: 'https://shop.example/p/1' });
@@ -178,6 +184,7 @@ test('e2b adapter (SDK stand-in): scoped create, guarded driver, idempotent dest
   assert.deepEqual(await provider.list(live()), [{ externalId: 'sbx_1', leaseId: 'lease_cj_1', startedAt: 0 }]);
   await provider.destroy('sbx_1', live()); await provider.destroy('sbx_1', live());
   assert.equal(fake.alive.size, 0);
+  assert.deepEqual(fake.calls.slice(-4), ['kill sbx_1', 'getInfo sbx_1', 'kill sbx_1', 'getInfo sbx_1']);
   // Two open pages (a pop-up) are reported as out of scope, never as the first page.
   const popup = fakeSdk({ pages: [START, 'https://evil.example/'] });
   assert.match(await (await e2bProvider({ sdk: popup.sdk, apiKey: 'k' }).create(spec, live())).guard!.location(live()), /^about:blank/);
@@ -197,4 +204,30 @@ test('e2b adapter (SDK stand-in): an unverified gate fails closed and reports th
   assert.ok(rules.slice(1).every((rule: { condition: { requestMethods: string[] } }) => rule.condition.requestMethods.every(method => ['get', 'head'].includes(method))));
   assert.equal(rules[1].condition.urlFilter, '|https://shop.example/');
   assert.throws(() => gateRules('http://shop.example')); assert.throws(() => gateRules('https://shop.example/path'));
+});
+
+test('e2b adapter does not declare cleanup when the provider still finds the VM', async () => {
+  const fake = fakeSdk({ keepAlive: true });
+  const provider = e2bProvider({ sdk: fake.sdk, apiKey: 'fixture' });
+  const driver = await provider.create(spec, live());
+  await assert.rejects(provider.destroy(driver.externalId, live()), /still reports the sandbox/);
+  assert.equal(fake.alive.has(driver.externalId), true);
+  assert.deepEqual(fake.calls.slice(-4), ['kill sbx_1', 'getInfo sbx_1', 'getInfo sbx_1', 'getInfo sbx_1']);
+});
+
+test('cancellation during allocation retains the returned sandbox ID for verified teardown', async () => {
+  const fake = fakeSdk();
+  const originalCreate = fake.sdk.Sandbox.create;
+  const controller = new AbortController();
+  fake.sdk.Sandbox.create = async options => {
+    const desktop = await originalCreate(options);
+    controller.abort();
+    return desktop;
+  };
+  const provider = e2bProvider({ sdk: fake.sdk, apiKey: 'fixture' });
+  await assert.rejects(provider.create(spec, controller.signal), (error: { name: string; externalId: string }) =>
+    error.name === 'SandboxCreateError' && error.externalId === 'sbx_1');
+  assert.equal(fake.launch.length, 0, 'cancellation stops before launching Chrome');
+  await provider.destroy('sbx_1', live());
+  assert.equal(fake.alive.size, 0);
 });

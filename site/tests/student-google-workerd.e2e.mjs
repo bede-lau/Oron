@@ -1,0 +1,906 @@
+import assert from 'node:assert/strict';
+import {createHmac} from 'node:crypto';
+import {readFile,readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import test from 'node:test';
+import {exportJWK,generateKeyPair,SignJWT} from 'jose';
+import {Log,LogLevel,Miniflare} from 'miniflare';
+
+// Run from site/ after build. All Google traffic is intercepted by this fixture.
+const base='/api/student-workspace';
+const origin='https://student-google-fixture.chatgpt.site';
+const a='student-a',b='student-b';
+const lanes={
+ calendar:{path:base+'/google-calendar',env:'STUDENT_GOOGLE_',project:'771122',scope:'calendar.events.owned.readonly'},
+ gmail:{path:base+'/gmail',env:'STUDENT_GMAIL_',project:'661144',scope:'gmail.metadata'},
+ gmailContent:{path:base+'/gmail-content',env:'STUDENT_GMAIL_CONTENT_',project:'662244',scope:'gmail.readonly'},
+ contacts:{path:base+'/contacts',env:'STUDENT_CONTACTS_',project:'550011',scope:'contacts.readonly'},
+ event:{path:base+'/google-event',env:'STUDENT_GOOGLE_WRITE_',project:'881133',scope:'calendar.events.owned'},
+};
+const client=lane=>lane.project+'-fixture.apps.googleusercontent.com';
+const secret=lane=>'synthetic-client-secret-'+lane.project;
+const grants=lane=>'openid https://www.googleapis.com/auth/'+lane.scope;
+const redirect=body=>Response.json(body,{status:302,headers:{Location:'https://fixture-redirect.invalid/'}});
+const tokenUrl='https://oauth2.googleapis.com/token';
+const certsUrl='https://www.googleapis.com/oauth2/v3/certs';
+const userInfo='https://openidconnect.googleapis.com/v1/userinfo';
+const collection='/calendar/v3/calendars/primary/events';
+const inbox='/gmail/v1/users/me/messages';
+const draftRelay='https://draft-runtime-fixture.invalid',relaySecret='synthetic-assist-relay-signing-secret-000';
+const fixtureName='Ali Fixture';
+const telegramBot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
+const telegramSecret='synthetic-calendar-telegram-webhook';
+const telegramWebhook=origin+'/api/telegram/webhook';
+
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false}={}){
+ const compiled=join(process.cwd(),'dist','server');
+ const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
+ const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
+  .map(n=>({type:'ESModule',path:join(compiled,n)}));
+ const {publicKey,privateKey}=await generateKeyPair('RS256');
+ const jwk={...await exportJWK(publicKey),kid:'compiled-fixture-key',alg:'RS256',use:'sig'};
+ const roster=JSON.stringify([a,b]),flows=new Map(),tokens=new Map(),events=new Map(),calls=[],unexpected=[];
+ const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set(),telegramSends=[],dayReads=[];
+ const received=String(Date.now());
+ let calendarGate;
+ const bindings={SITE_OWNER_PRIVATE:'true',SITE_ORIGIN:origin,TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,15).toString('base64'),
+  STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_GOOGLE_CALENDAR_PARTICIPANTS:roster,
+  STUDENT_GOOGLE_EVENT_PARTICIPANTS:roster,STUDENT_GMAIL_PARTICIPANTS:roster,STUDENT_CONTACTS_PARTICIPANTS:roster,
+  OWNER_GOOGLE_PROJECT_NUMBER:'991133'};
+ if(study||telegram)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
+ if(ledger)bindings.STUDENT_LEDGER_PARTICIPANTS=roster;
+ if(groups)bindings.GROUP_COORDINATION_PREVIEW='true';
+ if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
+  TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
+ if(content)bindings.STUDENT_GMAIL_CONTENT_PARTICIPANTS=roster;
+ if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
+ if(summary)bindings.STUDENT_GMAIL_SUMMARY_MODEL='gpt-6.1-terra';
+ if(assist==='runtime')Object.assign(bindings,{ORON_AGENT_RUNTIME_URL:draftRelay,ORON_AGENT_RUNTIME_SECRET:relaySecret});
+ else if(assist||summary)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
+ const modelRequests=[];
+ for(const lane of Object.values(lanes).filter(lane=>content||lane!==lanes.gmailContent))Object.assign(bindings,{
+  [lane.env+'PROJECT_NUMBER']:lane.project,[lane.env+'CLIENT_ID']:client(lane),[lane.env+'CLIENT_SECRET']:secret(lane),
+ });
+ const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:cfg.compatibility_flags,compatibilityDate:cfg.compatibility_date,
+  d1Databases:['DB'],log:new Log(LogLevel.WARN),bindings,
+  async outboundService(request){
+   const url=new URL(request.url),auth=request.headers.get('authorization');
+   const identity=tokens.get(auth);
+   if(telegram&&url.origin==='https://api.telegram.org'){
+    assert.ok(url.pathname.startsWith('/bot'+telegramBot+'/'));
+    const method=url.pathname.split('/').at(-1);
+    if(method==='getMe')return Response.json({ok:true,result:{id:123456,is_bot:true,username:'CalendarFixtureBot'}});
+    if(method==='getWebhookInfo')return Response.json({ok:true,result:{url:telegramWebhook}});
+    if(method==='sendMessage'){
+     const {chat_id,text,link_preview_options}=await request.json();
+     if(text.includes('Seminar student-'))assert.deepEqual(link_preview_options,{is_disabled:true});
+     telegramSends.push({chatId:String(chat_id),text});
+     return Response.json({ok:true,result:{message_id:100+telegramSends.length,chat:{id:Number(chat_id),type:'private'}}});
+    }
+    throw Error('Unknown Telegram fixture method');
+   }
+   if((assist||summary)&&(url.href==='https://api.openai.com/v1/responses'||url.href===draftRelay+'/v1/openai')){
+    assert.equal(request.method,'POST');
+    const raw=await request.text();
+    let input;
+    if(assist==='runtime'){
+     assert.equal(url.href,draftRelay+'/v1/openai');
+     assert.equal(auth,null);
+     const timestamp=request.headers.get('x-oron-timestamp'),nonce=request.headers.get('x-oron-nonce');
+     const signed=createHmac('sha256',relaySecret).update([timestamp,nonce,'POST','/v1/openai',raw].join('.')).digest('hex');
+     assert.equal(request.headers.get('x-oron-signature'),signed);
+     const envelope=JSON.parse(raw);
+     assert.equal(envelope.path,'/v1/responses');
+     assert.equal(envelope.method,'POST');
+     input=JSON.parse(envelope.body);
+    }else{
+     assert.equal(auth,'Bearer synthetic-openai-draft-credential');
+     input=JSON.parse(raw);
+    }
+    modelRequests.push(input);
+    if(summary){
+     if(blocked.has('summary-change-after-model'))blocked.add('gmail-content-changed-body');
+     return Response.json({id:'resp-fixture-summary',status:'completed',output:[{type:'reasoning',id:'reasoning-fixture',summary:[]},{type:'message',role:'assistant',content:[{type:'output_text',text:'The message says to keep the marked text literal.'}]}]});
+    }
+    if(blocked.has('draft-model'))return redirect({error:'fixture redirected model'});
+    return Response.json({id:'resp-fixture-draft',status:blocked.has('draft-incomplete')?'incomplete':'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Thanks for the invite. Wednesday works for me.'}]}]});
+   }
+   if(url.href===certsUrl){
+    calls.push('certs');
+    assert.equal(auth,null);
+    return blocked.has('certs')?redirect({keys:[jwk]}):Response.json({keys:[jwk]});
+   }
+   if(url.href===tokenUrl){
+    calls.push('exchange');
+    assert.equal(request.method,'POST');
+    assert.equal(auth,null);
+    const form=new URLSearchParams(await request.text()),flow=flows.get(form.get('code'));
+    assert.ok(flow);
+    const {lane,nonce,challenge,sub}=flow;
+    const computed=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(form.get('code_verifier')))).toString('base64url');
+    assert.equal(computed,challenge);
+    assert.equal(form.get('grant_type'),'authorization_code');
+    assert.equal(form.get('client_id'),client(lane));
+    assert.equal(form.get('client_secret'),secret(lane));
+    assert.equal(form.get('redirect_uri'),origin+lane.path+'/callback');
+    if(blocked.has('exchange'))return redirect({error:'invalid_grant'});
+    const access='fixture-access-'+crypto.randomUUID();
+    tokens.set('Bearer '+access,flow);
+    const now=Math.floor(Date.now()/1000);
+    const id=await new SignJWT({nonce}).setProtectedHeader({alg:'RS256',kid:jwk.kid}).setIssuer('https://accounts.google.com')
+     .setAudience(client(lane)).setSubject(sub).setIssuedAt(now).setExpirationTime(now+300).sign(privateKey);
+    return Response.json({access_token:access,token_type:'Bearer',expires_in:3600,id_token:id,scope:grants(lane),
+     ...(lane===lanes.event?{}:{refresh_token:'fixture-refresh-'+crypto.randomUUID()})});
+   }
+   if(url.href===userInfo&&identity){
+    calls.push('identity');
+    return Response.json({sub:identity.sub});
+   }
+   if(url.origin==='https://www.googleapis.com'&&url.pathname===collection&&request.method==='POST'&&identity?.lane===lanes.event){
+    calls.push('create');
+    const body=await request.json();
+    assert.equal(body.visibility,'private');
+    assert.deepEqual(body.reminders,{useDefault:false});
+    assert.equal(body.attendees,undefined);
+    assert.equal(events.has(body.id),false);
+    events.set(body.id,{...body,status:'confirmed'});
+    return blocked.has('create')?redirect({id:body.id,error:{code:403}}):Response.json({id:body.id});
+   }
+   if(url.origin==='https://www.googleapis.com'&&identity?.lane===lanes.calendar&&request.method==='GET'){
+    if(url.pathname===collection){
+     calls.push('calendar');
+     if(calendarGate){const current=calendarGate;calendarGate=undefined;current.markStarted();await current.response;}
+     const {searchParams:q}=url;
+     assert.equal(q.get('maxResults'),'50');
+     assert.doesNotMatch(q.get('fields'),/attendees|description/);
+     dayReads.push({actor:identity.actor,start:q.get('timeMin'),end:q.get('timeMax')});
+     const item={summary:'Seminar '+identity.actor,start:{dateTime:q.get('timeMin')},end:{dateTime:q.get('timeMax')},
+      status:'confirmed',description:'fixture detail excluded'};
+     const items=blocked.has('unsafe-agenda-title')?[item,{...item,summary:'Untrusted\u202etitle'}]:[item];
+     return blocked.has('calendar')?redirect({items}):Response.json({items,...(blocked.has('partial-agenda')?{nextPageToken:'fixture-more'}:{})});
+    }
+    if(url.pathname.startsWith(collection+'/')){
+     calls.push('readback');
+     const found=events.get(url.pathname.slice(collection.length+1));
+     if(blocked.has('readback'))return redirect(found);
+     return found?Response.json(found):Response.json({error:{code:404}},{status:404});
+    }
+   }
+   if(url.origin==='https://gmail.googleapis.com'&&identity?.lane===lanes.gmail&&request.method==='GET'){
+    calls.push('gmail');
+    if(url.pathname===inbox){
+     assert.equal(url.searchParams.get('labelIds'),'INBOX');
+     return blocked.has('gmail')?redirect({messages:[]}):Response.json({messages:[{id:'fixture-header'}]});
+    }
+    if(['/older-result','/second-result','/archived-result'].some(path=>url.pathname===inbox+path)){
+     assert.equal(url.searchParams.get('format'),'metadata');
+     const id=url.pathname.split('/').at(-1);
+     return Response.json({id,labelIds:id==='archived-result'?[]:['INBOX'],internalDate:received,payload:{headers:[{name:'Subject',value:(id==='older-result'?'Older seminar ':id==='second-result'?'Second seminar ':'Archived seminar ')+identity.actor},{name:'From',value:'example@example.invalid'}]}});
+    }
+    assert.equal(url.pathname,inbox+'/fixture-header');
+    assert.equal(url.searchParams.get('format'),'metadata');
+    return Response.json({id:'fixture-header',labelIds:archivedInbox.has(identity.actor)?[]:['INBOX'],internalDate:received,
+     payload:{headers:[{name:'Subject',value:(changedInbox.has(identity.actor)?'Updated header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],body:{data:'fixture mail body excluded'}}});
+   }
+   if(url.origin==='https://gmail.googleapis.com'&&identity?.lane===lanes.gmailContent&&request.method==='GET'){
+    if(url.pathname===inbox){
+     calls.push('inbox-search');
+     assert.equal(url.searchParams.get('q'),'Older fixture query in:anywhere');
+     assert.equal(url.searchParams.get('labelIds'),'INBOX');
+     assert.equal(url.searchParams.get('includeSpamTrash'),'false');
+     assert.ok(Number(url.searchParams.get('maxResults'))>0&&Number(url.searchParams.get('maxResults'))<=25);
+     if(blocked.has('inbox-search'))return redirect({messages:[]});
+     const page=url.searchParams.get('pageToken');
+     if(page==='fixture+search/next=')return Response.json({messages:[{id:'second-result'},{id:'older-result'}]});
+     assert.equal(page,null);
+     return Response.json({messages:[{id:'archived-result'},{id:'older-result'}],nextPageToken:'fixture+search/next='});
+    }
+    assert.equal(url.pathname,inbox+'/fixture-header');
+    assert.equal(url.searchParams.get('format'),'full');
+    calls.push('gmail-content');
+    if(blocked.has('gmail-content'))return redirect({id:'fixture-header'});
+    const body='Private message for '+identity.actor+'\n'+(blocked.has('gmail-content-changed-body')?'The body changed.':'Keep <b>this literal</b>.');
+    return Response.json({id:'fixture-header',labelIds:['INBOX'],internalDate:received,payload:{
+     mimeType:'multipart/mixed',
+     headers:[{name:'Subject',value:(blocked.has('gmail-content-new-header')?'Different header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],parts:[
+      {mimeType:'text/html',filename:'',body:{data:Buffer.from('<img src="https://fixture-pixel.invalid/">').toString('base64url')}},
+      {mimeType:'text/plain',headers:[{name:'Content-Disposition',value:'attachment'}],body:{data:Buffer.from('fixture-attached-inline-data').toString('base64url')}},
+      ...(blocked.has('gmail-content-html-only')?[]:[{mimeType:'text/plain',filename:'',body:{size:Buffer.byteLength(body),data:Buffer.from(body).toString('base64url')}}]),
+      {mimeType:'text/plain',filename:'notes.txt',headers:[{name:'Content-Disposition',value:'attachment; filename="notes.txt"'}],body:{attachmentId:'fixture-attachment',size:123}},
+     ]}});
+   }
+   if(url.origin==='https://people.googleapis.com'&&url.pathname==='/v1/people:searchContacts'&&identity?.lane===lanes.contacts&&request.method==='GET'){
+    calls.push('contacts');
+    assert.equal(url.searchParams.get('sources'),'READ_SOURCE_TYPE_CONTACT');
+    assert.equal(url.searchParams.get('readMask'),'names');
+    if(blocked.has('contacts'))return redirect({results:[]});
+    if(!url.searchParams.get('query'))return Response.json({});
+    return Response.json({results:[{person:{resourceName:'people/fixture',names:[{metadata:{source:{type:'CONTACT'}},displayName:fixtureName}]}}]});
+   }
+   unexpected.push({host:url.host,path:url.pathname,hasCredential:!!auth});
+   throw new Error('Unexpected fixture provider request');
+  },
+ });
+ t.after(()=>worker.dispose());
+ const db=await worker.getD1Database('DB');
+ await db.exec('CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);');
+ await db.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);');
+ if(telegram)await db.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL);');
+ await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('owner','fixture-owner',Date.now()).run();
+ if(telegram)await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('settings:fixture-owner',
+  JSON.stringify({telegramTransport:'webhook',telegramWebhookUrl:telegramWebhook,telegramChatId:'901',telegramUserId:'901'}),Date.now()).run();
+ async function request(actor,path,body,expected=200){
+  const res=await worker.dispatchFetch(origin+path,{method:body?'POST':'GET',redirect:'manual',
+   headers:{origin,'content-type':'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
+   ...(body?{body:JSON.stringify(body)}:{})});
+  assert.match(res.headers.get('cache-control')||'',/no-store/);
+  if(expected===303){
+   assert.equal(res.status,expected);
+   assert.match(res.headers.get('location')||'',/^\/#student-/);
+   return;
+  }
+  const data=await res.json();
+  assert.equal(res.status,expected,JSON.stringify({status:res.status,error:data.error}));
+  return data;
+ }
+ function callback(actor,lane,authUrl){
+  const auth=new URL(authUrl),q=auth.searchParams;
+  assert.equal(auth.origin,'https://accounts.google.com');
+  assert.equal(q.get('scope'),grants(lane));
+  assert.equal(q.get('code_challenge_method'),'S256');
+  assert.equal(q.get('include_granted_scopes'),'false');
+  const code=crypto.randomUUID();
+  flows.set(code,{lane,actor,challenge:q.get('code_challenge'),nonce:q.get('nonce'),sub:actor+'-synthetic-subject'});
+  return lane.path+'/callback?'+new URLSearchParams({state:q.get('state'),code});
+ }
+ async function start(actor,lane){
+  const result=await request(actor,lane.path,{operation:'start'});
+  return callback(actor,lane,result.url);
+ }
+ async function connect(actor,lane){
+  await request(actor,await start(actor,lane),undefined,303);
+  const review=await request(actor,lane.path);
+  assert.equal(review.phase,'review');
+  const ready=await request(actor,lane.path,{operation:'confirm',version:review.version});
+  assert.equal(ready.phase,'connected');
+  return ready.version;
+ }
+ function holdCalendarRead(){
+  const started=Promise.withResolvers(),response=Promise.withResolvers();
+  calendarGate={markStarted:started.resolve,response:response.promise};
+  t.after(response.resolve);
+  return {started:started.promise,release:response.resolve};
+ }
+ async function sendTelegram(chat,id,text,extras={}){
+  const before=telegramSends.length;
+  const response=await worker.dispatchFetch(telegramWebhook,{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':telegramSecret},
+   body:JSON.stringify({update_id:id,message:{date:Math.floor(Date.now()/1000),message_id:id,from:{id:chat,is_bot:false},
+    chat:{id:chat,type:'private'},text,...extras}})});
+  assert.equal(response.status,200,await response.text());
+  return telegramSends.slice(before).filter(item=>item.chatId===String(chat)).map(item=>item.text).join('\n');
+ }
+ async function linkTelegram(actor,chat){
+  const path=base+'/telegram';
+  const {version}=await request(actor,path);
+  const proposal=await request(actor,path,{operation:'start',version,consent:true});
+  const token=new URL(proposal.url).searchParams.get('start');
+  await sendTelegram(chat,41000+chat,'/start '+token);
+  const review=await request(actor,path);
+  assert.equal(review.status,'review');
+  assert.equal((await request(actor,path,{operation:'confirm',version:review.version})).status,'linked');
+ }
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads};
+}
+
+test('compiled private Telegram calendar consent binds one exact day and suppresses revoked-event delivery',{timeout:45_000},async t=>{
+ const f=await setup(t,{telegram:true});
+ const version=await f.connect(a,lanes.calendar);
+ await f.connect(b,lanes.calendar);
+ await f.linkTelegram(a,101);
+ await f.linkTelegram(b,202);
+ await f.sendTelegram(101,48001,'tomorrow');
+ assert.deepEqual(f.dayReads,[]);
+ const command='my Google Calendar tomorrow in Europe/London';
+ const review=await f.sendTelegram(101,48002,command);
+ const code=/confirm calendar day ([a-f0-9]{8})/i.exec(review)?.[1];
+ assert.ok(code,'The explicit Calendar command should return an expiring code before any read');
+ const approvedDate=/\b(\d{4}-\d{2}-\d{2})\b/.exec(review)?.[1];
+ assert.ok(approvedDate&&review.includes('Europe/London'));
+ assert.doesNotMatch(review,/Seminar student-a/);
+ const confirmation='confirm calendar day '+code;
+ assert.doesNotMatch(await f.sendTelegram(202,48003,confirmation),/Seminar student-a/);
+ assert.doesNotMatch(await f.sendTelegram(101,48004,confirmation,{forward_date:Math.floor(Date.now()/1000)}),/Seminar student-a/);
+ assert.deepEqual(f.dayReads,[]);
+ f.blocked.add('partial-agenda');
+ f.blocked.add('unsafe-agenda-title');
+ const result=await f.sendTelegram(101,48005,confirmation);
+ assert.match(result,/00:00 · Seminar student-a/);
+ assert.match(result,/00:00 · Private event/);
+ assert.doesNotMatch(result,/Untrusted|\u202e/);
+ assert.match(result,/partial|additional events|more events|only part/i);
+ assert.doesNotMatch(result,/Seminar student-b|fixture detail excluded/);
+ assert.equal(f.dayReads.length,1);
+ assert.equal(f.dayReads[0].actor,a);
+ const localParts=utc=>Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',
+  month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(utc))
+  .filter(part=>part.type!=='literal').map(part=>[part.type,part.value]));
+ const dayText=({year,month,day})=>year+'-'+month+'-'+day;
+ const {start,end}=f.dayReads[0],from=localParts(start),to=localParts(end);
+ assert.equal(dayText(from),approvedDate);
+ assert.equal(dayText(to),new Date(Date.parse(approvedDate+'T00:00:00Z')+86_400_000).toISOString().slice(0,10));
+ assert.deepEqual([from.hour,from.minute,to.hour,to.minute],['00','00','00','00']);
+ f.blocked.delete('partial-agenda');
+ f.blocked.delete('unsafe-agenda-title');
+ await f.sendTelegram(101,48006,confirmation);
+ assert.equal(f.dayReads.length,1);
+ const next=await f.sendTelegram(101,48007,command);
+ const nextCode=/confirm calendar day ([a-f0-9]{8})/i.exec(next)?.[1];
+ assert.ok(nextCode&&nextCode!==code);
+ const pending=f.holdCalendarRead();
+ const delivery=f.sendTelegram(101,48008,'confirm calendar day '+nextCode);
+ await pending.started;
+ try{await f.request(a,lanes.calendar.path,{operation:'disconnect',version});}finally{pending.release();}
+ assert.doesNotMatch(await delivery,/Seminar student-a/);
+ const second=await f.sendTelegram(202,48009,command);
+ const otherCode=/confirm calendar day ([a-f0-9]{8})/i.exec(second)?.[1];
+ assert.ok(otherCode&&otherCode!==nextCode);
+ const other=await f.sendTelegram(202,48010,'confirm calendar day '+otherCode);
+ assert.match(other,/Seminar student-b/);
+ assert.doesNotMatch(other,/Seminar student-a|fixture detail excluded/);
+ assert.deepEqual(f.dayReads.map(item=>item.actor),[a,a,b]);
+ const [keys,records,updates]=await Promise.all([f.db.prepare('SELECT value FROM keys').all(),f.db.prepare('SELECT data FROM records').all(),
+  f.db.prepare('SELECT payload,reply FROM telegram_updates').all()]);
+ assert.doesNotMatch(JSON.stringify([keys.results,records.results,updates.results]),/Seminar student-|fixture detail excluded/);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled provider Inbox search finds older headers and binds the next page to both grants',{timeout:45_000},async t=>{
+ const f=await setup(t,{content:true}),metadata=lanes.gmail.path,path=lanes.gmailContent.path;
+ const metadataVersion=await f.connect(a,lanes.gmail),otherMeta=await f.connect(b,lanes.gmail);
+ const version=await f.connect(a,lanes.gmailContent),otherVersion=await f.connect(b,lanes.gmailContent);
+ const recent=await f.request(a,metadata,{operation:'read',version:metadataVersion,mode:'recent'});
+ assert.deepEqual(recent.headers.map(h=>h.subject),['Header '+a]);
+ const searches=()=>f.calls.filter(call=>call==='inbox-search').length;
+ assert.equal(searches(),0);
+ const input={operation:'searchInbox',version,metadataVersion,query:'Older fixture query in:anywhere',consent:'search'};
+ await f.request(a,path,{...input,consent:'read'},400);
+ const first=await f.request(a,path,input);
+ assert.deepEqual(first.headers.map(h=>h.subject),['Older seminar '+a]);
+ assert.ok(first.headers[0].resultKey);
+ assert.ok(first.headers[0].draftSelection);
+ assert.ok(first.headers[0].contentSelection);
+ assert.equal(first.skipped,1);
+ assert.ok(Number.isFinite(first.checkedAt));
+ assert.equal(typeof first.cursor,'string');
+ assert.equal(first.cursor.includes('fixture+search/next='),false);
+ assert.doesNotMatch(JSON.stringify(first),/Archived seminar|private body|student-b/);
+
+ const next={...input,cursor:first.cursor};
+ await f.request(a,path,{...next,query:'Modified fixture query'},409);
+ await f.request(b,path,{...next,version:otherVersion,metadataVersion:otherMeta},409);
+ await f.request(a,path,{...next,cursor:'fixture+search/next='},409);
+ assert.equal(searches(),1);
+ const second=await f.request(a,path,next);
+ assert.ok(second.headers.some(h=>h.subject==='Second seminar '+a));
+ const repeated=second.headers.find(h=>h.subject==='Older seminar '+a);
+ if(repeated)assert.equal(repeated.resultKey,first.headers[0].resultKey);
+ assert.equal(second.cursor??null,null);
+ assert.equal(searches(),2);
+ f.blocked.add('inbox-search');
+ await f.request(a,path,input,502);
+ f.blocked.delete('inbox-search');
+ await f.request(a,path,{operation:'disconnect',version});
+ await f.request(a,path,next,409);
+ assert.equal(searches(),3);
+ assert.equal(f.calls.includes('gmail-content'),false);
+ assert.deepEqual(f.modelRequests,[]);
+ const records=await f.db.prepare('SELECT data FROM records').all();
+ const keys=await f.db.prepare('SELECT value FROM keys').all();
+ assert.doesNotMatch(JSON.stringify([records.results,keys.results]),/Older fixture query|Older seminar|fixture\+search\/next=/);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled Gmail summary requires the exact displayed source and separate model consent',{timeout:45_000},async t=>{
+ const f=await setup(t,{content:true,summary:true}),metadata=lanes.gmail.path,bodyPath=lanes.gmailContent.path;
+ const metaA=await f.connect(a,lanes.gmail),metaB=await f.connect(b,lanes.gmail);
+ const bodyA=await f.connect(a,lanes.gmailContent),bodyB=await f.connect(b,lanes.gmailContent);
+ const selection=(await f.request(a,metadata,{operation:'read',mode:'recent',version:metaA})).headers[0].contentSelection;
+ const read={operation:'readContent',version:bodyA,metadataVersion:metaA,selection,consent:'read'};
+ const shown=await f.request(a,bodyPath,read);
+ assert.match(shown.body,/Keep <b>this literal<\/b>/);
+ assert.equal(f.modelRequests.length,0);
+ const input={operation:'summarizeContent',version:bodyA,metadataVersion:metaA,selection,summaryProof:shown.summaryProof,consent:'summarize'};
+ await f.request(a,bodyPath,{...input,consent:'read'},400);
+ assert.equal(typeof shown.summaryProof,'string');
+ await f.request(b,bodyPath,{...input,version:bodyB,metadataVersion:metaB},409);
+ f.blocked.add('gmail-content-changed-body');
+ await f.request(a,bodyPath,input,409);
+ f.blocked.delete('gmail-content-changed-body');
+ assert.equal(f.modelRequests.length,0,'none of the unconsented, cross-student or stale cases reach the model');
+
+ const result=await f.request(a,bodyPath,input);
+ assert.equal(result.summary,'The message says to keep the marked text literal.');
+ assert.ok(Number.isFinite(result.checkedAt));
+ assert.equal(f.modelRequests.length,1);
+ const [sent]=f.modelRequests;
+ assert.equal(sent.model,'gpt-6.1-terra');
+ assert.equal(sent.store,false);
+ assert.ok(!sent.tools?.length);
+ const outbound=JSON.stringify(sent);
+ assert.match(outbound,/Keep <b>this literal<\/b>/);
+ assert.doesNotMatch(outbound,/Header student-a|example@example.invalid|fixture-attachment|fixture-pixel|student-b/);
+
+ f.blocked.add('summary-change-after-model');
+ await f.request(a,bodyPath,input,409);
+ assert.equal(f.modelRequests.length,2);
+ f.blocked.delete('summary-change-after-model');
+ f.blocked.delete('gmail-content-changed-body');
+ await f.request(a,bodyPath,{operation:'disconnect',version:bodyA});
+ await f.request(a,bodyPath,input,409);
+ assert.equal(f.modelRequests.length,2);
+ const keys=await f.db.prepare('SELECT value FROM keys').all();
+ const rows=await f.db.prepare('SELECT data FROM records').all();
+ assert.doesNotMatch(JSON.stringify([keys.results,rows.results]),/Keep <b>this literal|marked text literal/);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled Gmail content consent reads only the exact selected message for each student',{timeout:45_000},async t=>{
+ const f=await setup(t,{content:true}),metadata=lanes.gmail.path,bodyPath=lanes.gmailContent.path;
+ const metadataA=await f.connect(a,lanes.gmail),metadataB=await f.connect(b,lanes.gmail);
+ const bodyA=await f.connect(a,lanes.gmailContent),bodyB=await f.connect(b,lanes.gmailContent);
+ const pick=async(actor,version)=>(await f.request(actor,metadata,{operation:'read',version,mode:'recent'})).headers[0];
+ const chosenA=await pick(a,metadataA),chosenB=await pick(b,metadataB);
+ assert.equal(typeof chosenA.contentSelection,'string');
+ assert.notEqual(chosenA.contentSelection,chosenB.contentSelection);
+ const contentReads=()=>f.calls.filter(x=>x==='gmail-content').length;
+ assert.equal(contentReads(),0);
+ const input={operation:'readContent',version:bodyA,metadataVersion:metadataA,selection:chosenA.contentSelection,consent:'read'};
+ const {consent,...unreviewed}=input;
+ assert.equal(consent,'read');
+ await f.request(a,bodyPath,unreviewed,400);
+ await f.request(b,bodyPath,{...input,version:bodyB,metadataVersion:metadataB},409);
+ assert.equal(contentReads(),0);
+ const left=await f.request(a,bodyPath,input);
+ assert.equal(left.header.subject,'Header '+a);
+ assert.equal(left.body,'Private message for '+a+'\nKeep <b>this literal</b>.');
+ assert.ok(Number.isFinite(left.checkedAt));
+ assert.equal(left.summaryProof,undefined);
+ assert.doesNotMatch(JSON.stringify(left),/fixture-pixel|notes\.txt|fixture-attachment|fixture-attached-inline-data|Private message for student-b/);
+ const right=await f.request(b,bodyPath,{...input,version:bodyB,metadataVersion:metadataB,selection:chosenB.contentSelection});
+ assert.match(right.body,/Private message for student-b/);
+
+ f.blocked.add('gmail-content');
+ await f.request(a,bodyPath,input,502);
+ f.blocked.delete('gmail-content');
+ f.blocked.add('gmail-content-new-header');
+ await f.request(a,bodyPath,input,409);
+ f.blocked.delete('gmail-content-new-header');
+ f.blocked.add('gmail-content-html-only');
+ await f.request(a,bodyPath,input,422);
+ f.blocked.delete('gmail-content-html-only');
+ await f.request(a,bodyPath,{operation:'disconnect',version:bodyA});
+ const before=contentReads();
+ await f.request(a,bodyPath,input,409);
+ assert.equal(contentReads(),before);
+ assert.equal((await pick(a,metadataA)).subject,'Header '+a,'the separate metadata grant remains usable');
+ const records=await f.db.prepare('SELECT data FROM records').all();
+ const keys=await f.db.prepare('SELECT value FROM keys').all();
+ assert.doesNotMatch(JSON.stringify({records:records.results,keys:keys.results}),/Private message for|this literal|fixture-attachment/);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled assisted Inbox drafting uses only consented text and saves only a reviewed edit',{timeout:45_000},async t=>{
+ const f=await setup(t,{assist:true}),path=lanes.gmail.path;
+ const aVersion=await f.connect(a,lanes.gmail),bVersion=await f.connect(b,lanes.gmail);
+ const read=(actor,version)=>f.request(actor,path,{operation:'read',version,mode:'recent'});
+ const selection=(await read(a,aVersion)).headers[0].draftSelection;
+ const other=(await read(b,bVersion)).headers[0].draftSelection;
+ const open=(actor,version,pick)=>f.request(actor,path,{operation:'openReplyDraft',version,selection:pick});
+ const request={operation:'suggestReplyDraft',version:aVersion,selection,instructions:'Confirm Wednesday and thank them.',context:'The invitation offers Wednesday or Thursday.',consent:'generate'};
+ const opened=await open(a,aVersion,selection);
+ assert.equal(opened.body,null);
+ const {consent:unused,...withoutConsent}=request;
+ assert.equal(unused,'generate');
+ await f.request(a,path,withoutConsent,400);
+ await f.request(b,path,{...request,version:bVersion},409);
+ assert.equal(f.modelRequests.length,0);
+ const response=await f.request(a,path,request);
+ assert.deepEqual(response,{body:'Thanks for the invite. Wednesday works for me.'});
+ assert.equal(opened.suggestionEnabled,true);
+ assert.equal(f.modelRequests.length,1);
+ const [sent]=f.modelRequests;
+ assert.equal(sent.model,'gpt-6.1-terra');
+ assert.equal(sent.store,false);
+ assert.ok(!sent.tools?.length);
+ const forwarded=JSON.stringify(sent);
+ assert.match(forwarded,/Confirm Wednesday and thank them/);
+ assert.match(forwarded,/The invitation offers Wednesday or Thursday/);
+ assert.doesNotMatch(forwarded,/Header student-a|example@example.invalid|fixture-header|fixture mail body excluded/);
+ assert.equal((await open(a,aVersion,selection)).body,null);
+ assert.equal((await open(b,bVersion,other)).body,null);
+ const beforeSave=await f.db.prepare("SELECT COUNT(*) AS total FROM records WHERE kind='student-gmail-reply-draft'").first();
+ assert.equal(beforeSave.total,0);
+
+ const body='Thank you. Wednesday afternoon works for me.';
+ const edited=await f.request(a,path,{operation:'reviewReplyDraft',version:aVersion,selection,body});
+ assert.deepEqual(await f.request(a,path,{operation:'confirmReplyDraft',version:aVersion,token:edited.token,confirmed:true}),{saved:true,body});
+ assert.equal((await open(a,aVersion,selection)).body,body);
+ assert.equal((await open(b,bVersion,other)).body,null);
+
+ f.blocked.add('draft-model');
+ await f.request(a,path,request,502);
+ f.blocked.delete('draft-model');
+ f.blocked.add('draft-incomplete');
+ await f.request(a,path,request,502);
+ assert.equal((await open(a,aVersion,selection)).body,body);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled assisted Inbox drafting can use the signed model runtime without a local key',{timeout:30_000},async t=>{
+ const f=await setup(t,{assist:'runtime'}),path=lanes.gmail.path;
+ const version=await f.connect(a,lanes.gmail);
+ const selection=(await f.request(a,path,{operation:'read',version,mode:'recent'})).headers[0].draftSelection;
+ assert.equal((await f.request(a,path,{operation:'openReplyDraft',version,selection})).suggestionEnabled,true);
+ const suggestion=await f.request(a,path,{operation:'suggestReplyDraft',version,selection,consent:'generate',instructions:'Confirm Wednesday without adding facts.'});
+ assert.match(suggestion.body,/Wednesday/);
+ assert.equal(f.modelRequests.length,1);
+ assert.equal(f.modelRequests[0].store,false);
+ assert.match(JSON.stringify(f.modelRequests[0].input),/Confirm Wednesday without adding facts/);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled explicit private brief includes current Calendar evidence and survives provider failure',{timeout:45_000},async t=>{
+ const f=await setup(t,{study:true}),path=base+'/day',calendarPath=lanes.calendar.path;
+ const link=await f.connect(a,lanes.calendar);
+ await f.connect(b,lanes.calendar);
+ const reminder='return the lab notebook';
+ const draft=await f.request(a,path,{text:'Remind me to '+reminder+' tomorrow at 16:00 UTC',timeZone:'UTC'});
+ assert.equal(draft.stage,'review');
+ assert.equal((await f.request(a,path,{text:'confirm reminder',version:draft.version})).stage,'saved');
+ const calls=()=>f.calls.filter(x=>x==='calendar').length;
+ const before=calls(),ordinary=await f.request(a,path+'?day=tomorrow&zone=UTC');
+ assert.equal(ordinary.items.length,1);
+ assert.equal(ordinary.googleCalendar,undefined);
+ assert.equal(calls(),before);
+ const input={operation:'calendar-brief',day:'tomorrow',zone:'UTC',expectedDate:ordinary.date};
+ f.blocked.add('partial-agenda');
+ const left=await f.request(a,path,input);
+ assert.equal(left.googleCalendar.state,'checked');
+ assert.equal(left.googleCalendar.partial,true);
+ assert.ok(Number.isFinite(left.googleCalendar.checkedAt));
+ assert.deepEqual(left.googleCalendar.events,[{title:'Seminar '+a,time:'00:00'}]);
+ assert.equal(left.items[0].title,reminder);
+ assert.doesNotMatch(JSON.stringify(left),/fixture detail excluded/);
+ f.blocked.delete('partial-agenda');
+ const right=await f.request(b,path,input);
+ assert.deepEqual(right.items,[]);
+ assert.deepEqual(right.googleCalendar.events,[{title:'Seminar '+b,time:'00:00'}]);
+ assert.equal(right.googleCalendar.partial,false);
+
+ const beforeStale=calls();
+ await f.request(a,path,{...input,expectedDate:'2020-01-01'},409);
+ assert.equal(calls(),beforeStale);
+ f.blocked.add('calendar');
+ const failed=await f.request(a,path,input);
+ assert.deepEqual(failed.googleCalendar,{state:'unavailable'});
+ assert.equal(failed.items[0].title,reminder);
+ f.blocked.delete('calendar');
+ const pending=f.holdCalendarRead(),inFlight=f.request(a,path,input);
+ await Promise.race([pending.started,inFlight.then(()=>assert.fail('Calendar request did not reach the provider'))]);
+ try{await f.request(a,calendarPath,{operation:'disconnect',version:link});}finally{pending.release();}
+ const retired=await inFlight;
+ assert.ok(['disconnected','unavailable'].includes(retired.googleCalendar.state));
+ assert.equal(retired.googleCalendar.events,undefined);
+ assert.equal(retired.items[0].title,reminder);
+ const disconnected=await f.request(a,path,input);
+ assert.deepEqual(disconnected.googleCalendar,{state:'disconnected'});
+ assert.equal(calls(),beforeStale+2);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student reply drafts save and reopen privately without any mailbox write',{timeout:45_000},async t=>{
+ const f=await setup(t),path=lanes.gmail.path;
+ const versionA=await f.connect(a,lanes.gmail),versionB=await f.connect(b,lanes.gmail);
+ const action=(actor,operation,fields={},expected=200)=>f.request(actor,path,{operation,version:actor===a?versionA:versionB,...fields},expected);
+ const pick=async actor=>(await action(actor,'read',{mode:'recent'})).headers[0].draftSelection;
+ const apply=(actor,token,expected)=>action(actor,'confirmReplyDraft',{token,confirmed:true},expected);
+ const review=(actor,selection,body,expected)=>action(actor,'reviewReplyDraft',{selection,body},expected);
+ const open=(actor,selection,expected)=>action(actor,'openReplyDraft',{selection},expected);
+ const original='Thanks for checking.\n\n  I can bring the revised notes.';
+ const second='Could we use the original time? <fixture-tag>';
+ const savedRows=()=>f.db.prepare("SELECT data FROM records WHERE kind='student-gmail-reply-draft'").all();
+ const selectionA=await pick(a),selectionB=await pick(b);
+ assert.equal(typeof selectionA,'string');
+ assert.equal(typeof selectionB,'string');
+ assert.notEqual(selectionA,selectionB);
+ assert.deepEqual(await open(a,selectionA),{body:null});
+ await open(b,selectionA,409);
+ const superseded=await review(a,selectionA,'First pass');
+ assert.equal(superseded.header.subject,'Header '+a);
+ const pending=await review(a,selectionA,original);
+ assert.equal(pending.body,original);
+ assert.equal((await savedRows()).results.length,0);
+ await apply(a,superseded.token,409);
+ await apply(b,pending.token,409);
+ const written=await Promise.all([apply(a,pending.token),apply(a,pending.token)]);
+ assert.deepEqual(written,[{saved:true,body:original},{saved:true,body:original}]);
+ assert.deepEqual(await open(a,await pick(a)),{body:original});
+ assert.deepEqual(await open(b,selectionB),{body:null});
+
+ const edit=await review(a,selectionA,second);
+ assert.equal(edit.body,second);
+ assert.deepEqual(await action(a,'cancelReplyDraft',{token:edit.token}),{cancelled:true});
+ assert.deepEqual(await action(a,'cancelReplyDraft',{token:edit.token}),{cancelled:true});
+ await apply(a,edit.token,409);
+ assert.deepEqual(await open(a,await pick(a)),{body:original});
+ const changed=await review(a,selectionA,second);
+ f.changedInbox.add(a);
+ await apply(a,changed.token,409);
+ assert.deepEqual(await open(a,await pick(a)),{body:null});
+ f.changedInbox.delete(a);
+ const archived=await review(a,selectionA,second);
+ f.archivedInbox.add(a);
+ await apply(a,archived.token,409);
+ f.archivedInbox.delete(a);
+ assert.deepEqual(await open(a,await pick(a)),{body:original});
+
+ const records=await savedRows();
+ assert.equal(records.results.length,1);
+ assert.doesNotMatch(JSON.stringify(records.results),/bring the revised notes|fixture-tag|example@example\.invalid/);
+ assert.deepEqual(f.unexpected,[]);
+ assert.ok(f.calls.includes('gmail'));
+});
+
+test('compiled Google consent, private reads and independently verified calendar mutation',{timeout:45_000},async t=>{
+ const f=await setup(t);
+ const denied=await f.start(b,lanes.calendar);
+ await f.request(a,denied,undefined,409);
+ assert.deepEqual(f.calls,[]);
+ f.blocked.add('exchange');
+ await f.request(b,denied,undefined,502);
+ assert.equal((await f.request(b,lanes.calendar.path)).phase,'disconnected');
+ f.blocked.clear();
+ f.blocked.add('certs');
+ await f.request(b,await f.start(b,lanes.calendar),undefined,409);
+ assert.equal((await f.request(b,lanes.calendar.path)).phase,'disconnected');
+ f.blocked.clear();
+ const calendar=await f.connect(a,lanes.calendar);
+ const gmail=await f.connect(b,lanes.gmail);
+ const contacts=await f.connect(a,lanes.contacts);
+ const reads=[
+  [a,lanes.calendar,{operation:'read',version:calendar,day:'today',zone:'Europe/London'},/Seminar student-a/],
+  [b,lanes.gmail,{operation:'read',version:gmail,mode:'recent'},/Header student-b/],
+  [a,lanes.contacts,{operation:'search',version:contacts,name:fixtureName},/Ali Fixture/],
+ ];
+ for(const [actor,lane,input,expected] of reads){
+  const data=JSON.stringify(await f.request(actor,lane.path,input));
+  assert.match(data,expected);
+  assert.doesNotMatch(data,/fixture-access|fixture detail excluded|fixture mail body excluded/);
+ }
+ for(const [actor,lane,input] of reads){
+  const key=Object.keys(lanes).find(name=>lanes[name]===lane);
+  f.blocked.add(key);
+  await f.request(actor,lane.path,input,502);
+  assert.equal((await f.request(actor,lane.path)).version,input.version);
+  f.blocked.delete(key);
+ }
+ await f.request(b,lanes.calendar.path,reads[0][2],409);
+
+ const year=new Date().getUTCFullYear()+1;
+ const fields={title:'Reviewed seminar',start:year+'-06-15T15:00',end:year+'-06-15T16:15',zone:'Europe/London',location:'Fixture Library'};
+ const review=await f.request(a,lanes.event.path,{operation:'review',version:null,readVersion:calendar,fields});
+ const auth=await f.request(a,lanes.event.path,{operation:'authorize',version:review.version});
+ await f.request(a,f.callback(a,lanes.event,auth.url),undefined,303);
+ const ready=await f.request(a,lanes.event.path);
+ assert.equal(ready.phase,'ready');
+ assert.equal(f.events.size,0);
+ f.blocked.add('create');f.blocked.add('readback');
+ const waiting=await f.request(a,lanes.event.path,{operation:'create',version:ready.version});
+ assert.equal(waiting.phase,'checking');
+ assert.equal(f.events.size,1);
+ await f.request(a,lanes.event.path,{operation:'create',version:ready.version},409);
+ await f.request(b,lanes.event.path,{operation:'check',version:waiting.version},409);
+ assert.equal((await f.request(a,lanes.event.path,{operation:'check',version:waiting.version})).phase,'checking');
+ f.blocked.delete('readback');
+ const verified=await f.request(a,lanes.event.path,{operation:'check',version:waiting.version});
+ assert.equal(verified.phase,'verified');
+ assert.equal(f.events.get(verified.eventId).summary,fields.title);
+ assert.equal(f.calls.filter(value=>value==='create').length,1);
+ assert.equal((await f.request(b,lanes.event.path)).phase,'empty');
+ assert.deepEqual(f.unexpected,[]);
+ const persisted=JSON.stringify((await f.db.prepare('SELECT value FROM keys').all()).results);
+ assert.doesNotMatch(persisted,/fixture-access-|fixture-refresh-|Reviewed seminar|fixture mail body excluded/);
+});
+
+test('compiled agreed group plan creates one private event and fences a withdrawn vote',{timeout:45_000},async t=>{
+ const f=await setup(t,{groups:true});
+ const endpoint='/api/group-coordination';
+ const group=await f.request(a,endpoint,{title:'Fixture study group'},201);
+ let revision=group.revision;
+ async function groupAction(actor,body){
+  const result=await f.request(actor,endpoint+'/'+group.id,{revision,...body});
+  revision=result.revision;
+  return result;
+ }
+ await groupAction(a,{operation:'invite',participant:b});
+ await groupAction(b,{operation:'join'});
+ const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000;
+ const end=start+3_600_000;
+ for(const actor of [a,b])await groupAction(actor,{operation:'share-availability',start,end});
+ const title='Group biology review';
+ const proposed=await groupAction(a,{operation:'propose-plan',title,start,end});
+ const planId=proposed.plan.id;
+ for(const actor of [a,b])await groupAction(actor,{operation:'accept-plan',planId});
+
+ const readA=await f.connect(a,lanes.calendar);
+ const readB=await f.connect(b,lanes.calendar);
+ const event=lanes.event.path;
+ const input=readVersion=>({operation:'review-group-plan',groupId:group.id,groupRevision:revision,planId,readVersion,version:null});
+ async function authorize(actor,review){
+  const authorization=await f.request(actor,event,{operation:'authorize',version:review.version});
+  await f.request(actor,f.callback(actor,lanes.event,authorization.url),undefined,303);
+  const ready=await f.request(actor,event);
+  assert.equal(ready.phase,'ready');
+  return ready;
+ }
+ await f.request(b,event,input(readA),409);
+ const reviewA=await f.request(a,event,input(readA));
+ const reviewB=await f.request(b,event,input(readB));
+ assert.equal(reviewA.source,'group-plan');
+ assert.equal(reviewA.fields.title,title);
+ const readyA=await authorize(a,reviewA);
+ const readyB=await authorize(b,reviewB);
+ assert.equal(f.events.size,0);
+ f.blocked.add('readback');
+ const pending=await f.request(a,event,{operation:'create',version:readyA.version});
+ assert.equal(pending.phase,'checking');
+
+ await groupAction(b,{operation:'withdraw-plan-vote',planId});
+ await f.request(b,event,{operation:'create',version:readyB.version},409);
+ f.blocked.delete('readback');
+ const verified=await f.request(a,event,{operation:'check',version:pending.version});
+ assert.equal(verified.phase,'verified');
+ const saved=f.events.get(verified.eventId);
+ assert.equal(saved.summary,title);
+ assert.equal(Date.parse(saved.start.dateTime),start);
+ assert.equal(Date.parse(saved.end.dateTime),end);
+ assert.equal(f.events.size,1);
+ assert.equal(f.calls.filter(call=>call==='create').length,1);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled shared task release leaves the agreed plan and membership intact',{timeout:30_000},async t=>{
+ const f=await setup(t,{groups:true});
+ const group=await f.request(a,'/api/group-coordination',{title:'Fixture study group'},201);
+ const path='/api/group-coordination/'+group.id;
+ let revision=group.revision;
+ async function act(actor,body){
+  const result=await f.request(actor,path,{revision,...body});
+  revision=result.revision;
+  return result;
+ }
+ await act(a,{operation:'invite',participant:b});
+ await act(b,{operation:'join'});
+ await act(b,{operation:'set-plan-notices',enabled:true});
+ const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000,end=start+3_600_000;
+ for(const actor of [a,b])await act(actor,{operation:'share-availability',start,end});
+ const {plan}=await act(a,{operation:'propose-plan',title:'Study together',start,end});
+ for(const actor of [a,b])await act(actor,{operation:'accept-plan',planId:plan.id});
+ await act(a,{operation:'add-task',title:'Bring study notes',participant:b});
+ const previous=await f.request(b,path);
+ const [{id:taskId}]=previous.tasks;
+ const accepted=await act(b,{operation:'accept-task',taskId});
+ await f.request(a,path,{revision,operation:'release-task',taskId},404);
+ const released=await act(b,{operation:'release-task',taskId});
+ assert.equal(released.access,'member');
+ assert.deepEqual(released.members,accepted.members);
+ assert.deepEqual(released.plan,accepted.plan);
+ assert.deepEqual(released.notices,accepted.notices);
+ assert.deepEqual(released.tasks,[{id:taskId,title:'Bring study notes',assignee:null,status:'open',ownership:{state:'unassigned'}}]);
+ const other=await f.request(a,path);
+ assert.deepEqual(other.tasks,released.tasks);
+ assert.equal(other.plan.agreed,true);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student subscription forecast keeps recurring estimates separate from recorded spending',{timeout:30_000},async t=>{
+ const f=await setup(t,{ledger:true});
+ const ledger='/api/student-workspace/spending-ledger',path=ledger+'/subscriptions';
+ const year=new Date().getUTCFullYear()+1,february=year+'-02',march=year+'-03';
+ const read=(actor,month=february)=>f.request(actor,path+'?month='+month);
+ const initial=await read(a);
+ assert.match(initial.asOf,/^\d{4}-\d{2}-\d{2}$/);
+ assert.deepEqual(initial.items,[]);
+ const expense=await f.request(a,ledger+'/review',{operation:'add',id:crypto.randomUUID(),expectedVersion:null,
+  fields:{date:initial.asOf,amount:'15.00',currency:'GBP',kind:'expense',basis:'recorded',category:'Books'}});
+ const actual=await f.request(a,ledger+'/confirm',{confirmed:true,token:expense.token});
+ const review=(actor,action,id,expectedVersion,fields)=>f.request(actor,path,{operation:'review',action,id,expectedVersion,...(fields?{fields}:{})});
+ const confirm=(actor,token,status=200)=>f.request(actor,path,{operation:'confirm',confirmed:true,token},status);
+ const monthly={name:'Fixture monthly subscription',amount:'9.99',currency:'GBP',billingDate:year+'-01-31',cadence:'monthly'};
+ let lastLeap=year;
+ while(new Date(Date.UTC(lastLeap,1,29)).getUTCMonth()!==1)lastLeap--;
+ const annual={name:'Fixture yearly subscription',amount:'24',currency:'EUR',billingDate:lastLeap+'-02-29',cadence:'yearly'};
+ const ids=[crypto.randomUUID(),crypto.randomUUID()];
+ const first=await review(a,'add',ids[0],null,monthly);
+ assert.equal(first.item.amountMinor,999);
+ assert.deepEqual((await read(a)).items,[]);
+ await confirm(b,first.token,409);
+ assert.deepEqual(await Promise.all([confirm(a,first.token),confirm(a,first.token)]),[{saved:true},{saved:true}]);
+ await confirm(a,(await review(a,'add',ids[1],null,annual)).token);
+ const forecast=await read(a);
+ const lastDay=new Date(Date.UTC(year,2,0)).toISOString().slice(0,10);
+ assert.equal(forecast.items.length,2);
+ assert.deepEqual(forecast.occurrences.map(o=>o.date),[lastDay,lastDay]);
+ assert.deepEqual(forecast.totals,[{currency:'EUR',amountMinor:2400},{currency:'GBP',amountMinor:999}]);
+ assert.deepEqual((await read(a,march)).occurrences.map(o=>o.date),[year+'-03-31']);
+ assert.deepEqual((await read(a,'2000-02')).occurrences,[]);
+ assert.deepEqual((await read(b)).items,[]);
+ await f.request('fixture-owner',path,undefined,404);
+ const original=forecast.items.find(i=>i.id===ids[0]);
+ const oldStop=await review(a,'stop',original.id,original.version);
+ const edited=await review(a,'edit',original.id,original.version,{...monthly,amount:'11.49'});
+ await confirm(a,edited.token);
+ await confirm(a,oldStop.token,409);
+ const changed=await read(a,march);
+ assert.deepEqual(changed.totals,[{currency:'GBP',amountMinor:1149}]);
+ const updated=changed.items.find(i=>i.id===ids[0]);
+ const stop=await review(a,'stop',updated.id,updated.version);
+ await confirm(a,stop.token);
+ const stopped=await read(a,march);
+ assert.deepEqual(stopped.totals,[]);
+ assert.equal(stopped.items.find(i=>i.id===ids[0]).status,'stopped');
+ assert.deepEqual(await f.request(a,ledger),actual);
+ assert.deepEqual((await f.request(a,ledger+'/bills')).reminders,[]);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled journal next step becomes one private workspace reminder and stays out of Telegram',{timeout:35_000},async t=>{
+ const f=await setup(t,{telegram:true});
+ const journal='/api/student-workspace/journal',path=journal+'/growth-reminder';
+ const prefs=journal+'/preferences',goalPath='/api/student-workspace/study-goals';
+ const setPreference=(actor,enabled)=>f.request(actor,prefs,{enabled,overview:false});
+ const readDay=actor=>f.request(actor,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon');
+ const step='Pack a sketchbook for the morning';
+ async function seed(actor){
+  await setPreference(actor,true);
+  const {today}=await f.request(actor,journal);
+  return f.request(actor,journal,{date:today,mood:2, note:'Journal fixture reflection kept separate '+actor,
+   prompt:'Prompt stays in journal',growthGoal:'Goal stays in journal',nextStep:step,requestId:crypto.randomUUID()},201);
+ }
+ const first=await seed(a),second=await seed(b);
+ await f.linkTelegram(a,101);
+ const date=(await readDay(a)).date,time='12:00',timeZone='Europe/London';
+ const review=(actor,entry,title)=>f.request(actor,path,{operation:'review',id:entry.id,revision:entry.revision,title,date,time,timeZone});
+ const edited='Pack my sketchbook';
+ const preview=await review(a,first,edited);
+ assert.equal(preview.title,edited);
+ assert.deepEqual([preview.date,preview.time,preview.timeZone],[date,time,timeZone]);
+ assert.doesNotMatch(JSON.stringify(preview),/Journal fixture reflection|Goal stays|Prompt stays|mood/);
+ assert.deepEqual((await f.request(a,goalPath)).goals,[]);
+ const approved={operation:'confirm',token:preview.token};
+ await f.request(b,path,approved,409);
+ await f.request(a,goalPath,approved,409);
+ const replies=await Promise.all([f.request(a,path,approved),f.request(a,path,approved)]);
+ assert.deepEqual(replies,[{saved:true},{saved:true}]);
+ const ownDay=await readDay(a);
+ assert.equal(ownDay.items.length,1);
+ assert.equal(ownDay.items[0].title,edited);
+ assert.equal(ownDay.items[0].time,time);
+ const [reminder]=ownDay.reminders;
+ assert.equal(reminder.workspaceOnly,true);
+ await f.request(a,goalPath,{operation:'enableTelegram',id:reminder.id,version:reminder.version},400);
+ assert.deepEqual((await readDay(b)).items,[]);
+ assert.doesNotMatch(await f.sendTelegram(101,49001,'tomorrow'),/sketchbook/i);
+ assert.doesNotMatch(await f.sendTelegram(101,49002,'dismiss reminder: '+edited),/Dismissed|sketchbook/i);
+ assert.equal((await readDay(a)).items.length,1);
+ const stale=await review(b,second,step);
+ await setPreference(b,false);
+ await setPreference(b,true);
+ await f.request(b,path,{operation:'confirm',token:stale.token},409);
+ assert.deepEqual((await f.request(b,goalPath)).goals,[]);
+ assert.equal((await f.request(a,goalPath)).goals.length,1);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});

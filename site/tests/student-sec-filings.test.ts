@@ -68,7 +68,7 @@ test('two enrolled sessions see verified issuers and the five newest supported f
   assert.deepEqual(await (await f.post('student-b','MSFT')).json(),{kind:'unavailable',issuer:'MSFT',reason:'provider',sourceUrl:browse('MSFT')});
   assert.deepEqual(f.calls.map(c=>c.url),[endpoint('AAPL'),endpoint('MSFT'),endpoint('MSFT')]);
   for(const {init} of f.calls){
-    assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'error');assert.equal(init?.body,undefined);
+    assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');assert.equal(init?.body,undefined);
     assert.deepEqual(Object.fromEntries(new Headers(init?.headers)),{accept:'application/json','user-agent':'Oron filing reader '+contact});
   }
   assert.equal(f.sqlite.prepare('SELECT count(*) AS n FROM records').get()?.n,0);
@@ -148,4 +148,15 @@ test('student and existing reader share bounded admission, discard late tickets 
   assert.equal(await kind(await f.post('student-b','MSFT')),'available');assert.equal(f.calls.length,6);
   f.sqlite.prepare("UPDATE keys SET value='corrupt' WHERE key='provider:sec-filings:admission'").run();
   assert.equal(await kind(await f.post()),'unavailable');assert.equal(f.calls.length,6);
+});
+
+test('a redirect cannot poison SEC cooldown or become verified empty',async t=>{
+ const f=setup(t);
+ f.respond(async()=>new Response('{"filings":{"recent":{}}}',{status:302,headers:{location:'https://other.example/', 'content-type':'application/json','Retry-After':'3600'}}));
+ const denied=await (await f.post()).json() as {kind:string};assert.equal(denied.kind,'unavailable');assert.equal(f.calls.length,1);
+ const admission=f.sqlite.prepare("SELECT value FROM keys WHERE key='provider:sec-filings:admission'").get();
+ assert.equal(JSON.parse(String(admission?.value)).blockedUntil,0);
+ f.respond(async()=>Response.json(filings('AAPL')));
+ const recovered=await (await f.post()).json() as {kind:string};assert.equal(recovered.kind,'available');assert.equal(f.calls.length,2);
+ assert.ok(f.calls.every(call=>call.url===endpoint('AAPL')));
 });

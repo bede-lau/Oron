@@ -31,6 +31,41 @@ test('two Chromium students open their private ledgers, review a bill independen
   await page.goto('https://ledger-fixture.example/');await page.getByRole('button',{name:'Open private ledger'}).click();return page;
  }
  const [a,b]=await Promise.all([open('student-a'),open('student-b')]);
+ // The month is a user choice even before that month has any entries.
+ const month=a.getByLabel('Choose any month');await month.fill('2027-07',{timeout:3000});await a.getByRole('button',{name:'Choose month'}).click();
+ const limit=a.getByRole('region',{name:'Monthly expense limit'});await limit.getByLabel('Monthly expense limit').fill('200');
+ await limit.getByText('There are no recorded expenses in this currency for this month.').waitFor();
+ await limit.getByLabel('Set aside for other costs').fill('30');await limit.getByText(/Including the amount set aside.*170.00 GBP below your limit/).waitFor();
+ // Emulate a browser that falls back to text for type=month; this is not a Safari or Firefox run.
+ await month.evaluate(element=>{element.type='text';});await month.fill('2027-');await a.getByRole('button',{name:'Choose month'}).click();
+ await a.getByRole('alert').getByText('Enter a month as YYYY-MM').waitFor();assert.equal(await a.getByLabel('Ledger period').inputValue(),'2027-07');
+ assert.equal(await limit.getByLabel('Monthly expense limit').inputValue(),'200');
+ await month.fill('2027-07');await a.getByRole('button',{name:'Choose month'}).click();
+ await b.getByLabel('Choose any month').fill('2027-07');await b.getByRole('button',{name:'Choose month'}).click();
+ assert.equal(await b.getByText(/170.00 GBP|200.00 GBP/).count(),0);
+ assert.equal(await b.getByRole('region',{name:'Monthly expense limit'}).getByLabel('Monthly expense limit').inputValue(),'');
+ const add=a.getByRole('form',{name:'Ledger entry'});
+ await add.getByLabel('Date',{exact:true}).fill('2027-07-12');await add.getByLabel('Amount',{exact:true}).fill('25');
+ await add.getByLabel('Category (optional)').fill('Lunch');await add.getByRole('button',{name:'Review entry'}).click();
+ await a.getByRole('region',{name:'Review ledger change'}).getByText('2027-07-12 · 25.00 GBP · recorded expense · Lunch').waitFor();
+ await a.getByRole('button',{name:'Save reviewed entry'}).click();await limit.getByText(/Recorded expenses.*175.00 GBP below your limit/).waitFor();
+ await limit.getByText(/Including the amount set aside.*145.00 GBP below your limit/).waitFor();
+ await add.getByLabel('Date',{exact:true}).fill('2027-07-13');await add.getByLabel('Amount',{exact:true}).fill('10');
+ await add.getByLabel('Basis').selectOption('estimated');await add.getByRole('button',{name:'Review entry'}).click();await a.getByRole('button',{name:'Save reviewed entry'}).click();
+ await limit.getByText(/Including estimated expenses.*165.00 GBP below your limit/).waitFor();await limit.getByText(/Including the amount set aside.*135.00 GBP below your limit/).waitFor();
+ await add.getByLabel('Date',{exact:true}).fill('2027-07-14');await add.getByLabel('Amount',{exact:true}).fill('80');
+ await add.getByLabel('Currency').selectOption('EUR');await add.getByLabel('Category (optional)').fill('Books');
+ await add.getByRole('button',{name:'Review entry'}).click();await a.getByRole('region',{name:'Review ledger change'}).getByText('2027-07-14 · 80.00 EUR · recorded expense · Books').waitFor();
+ await a.getByRole('button',{name:'Save reviewed entry'}).click();await a.getByRole('region',{name:'Ledger entries'}).getByText(/80.00 EUR.*Books/).waitFor();
+ await limit.getByText(/Including the amount set aside.*135.00 GBP below your limit/).waitFor();
+ // Re-read B's signed ledger after A's writes, not just B's original empty snapshot.
+ await Promise.all([b.waitForResponse(response=>response.url().endsWith('/api/student-workspace/spending-ledger')&&response.request().method()==='GET'&&response.status()===200),b.getByRole('button',{name:'Refresh ledger'}).click()]);
+ await b.getByRole('region',{name:'Ledger entries'}).getByText('No entries for this month.').waitFor();
+ assert.equal(await b.getByText(/Lunch|Books|25.00 GBP|10.00 GBP|80.00 EUR|135.00 GBP/).count(),0);
+ assert.equal(await b.getByRole('region',{name:'Monthly expense limit'}).getByLabel('Monthly expense limit').inputValue(),'');
+ await month.fill('2027-08');await a.getByRole('button',{name:'Choose month'}).click();assert.equal(await limit.getByLabel('Monthly expense limit').inputValue(),'');
+ await limit.getByLabel('Monthly expense limit').fill('100');await a.getByRole('button',{name:'Close private ledger'}).click();await a.getByRole('button',{name:'Open private ledger'}).click();
+ await a.getByLabel('Choose any month').fill('2027-08');await a.getByRole('button',{name:'Choose month'}).click();assert.equal(await a.getByRole('region',{name:'Monthly expense limit'}).getByLabel('Monthly expense limit').inputValue(),'');
  const edit=a.getByRole('form',{name:'Ledger entry'});await edit.getByLabel('Date',{exact:true}).fill('2027-03-02');await edit.getByLabel('Amount',{exact:true}).fill('34.50');
  await edit.getByLabel('Basis').selectOption('estimated');await edit.getByLabel('Category (optional)').fill('Utilities');
  await edit.getByRole('button',{name:'Review entry'}).click();await a.getByRole('button',{name:'Save reviewed entry'}).click();

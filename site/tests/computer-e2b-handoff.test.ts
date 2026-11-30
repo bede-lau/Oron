@@ -12,12 +12,13 @@ const START = 'https://shop.example/search?q=towel', live = () => new AbortContr
 const GATE_OK = JSON.stringify({ sets: ['gate'], read: [3], write: [1], form: [1], offsite: [1], offsiteData: [1], asset: [1] });
 function fake(options: { gateAfter?: string; token?: string | null; projectPages?: string[] } = {}) {
   const log: string[] = [], files = new Map<string, string>(), created: Record<string, unknown>[] = [], alive = new Set<string>(); let mode = 'gate';
-  const sdk: DesktopSdk = { Sandbox: {
+  class SandboxNotFoundError extends Error {}
+  const sdk: DesktopSdk = { SandboxNotFoundError, Sandbox: {
     async create(opts) {
       created.push(opts); alive.add('sbx_1');
       const desktop: Desktop = {
         sandboxId: 'sbx_1', ...(options.token === null ? {} : { trafficAccessToken: options.token ?? 'traffic-token-value' }),
-        async screenshot() { log.push('screenshot'); return new Uint8Array(1); }, async leftClick() { log.push('click'); }, async moveMouse() {}, async scroll() {}, async kill() { alive.delete('sbx_1'); },
+        async screenshot() { log.push('screenshot'); return new Uint8Array(1); }, async leftClick() { log.push('click'); }, async moveMouse() {}, async scroll() {},
         files: { async write(path, data) { files.set(path, data); } },
         commands: { async run(command) {
           const gatemode = command.match(/cdp\.py gatemode (\w+)/);
@@ -33,7 +34,7 @@ function fake(options: { gateAfter?: string; token?: string | null; projectPages
       return desktop;
     },
     async kill(id) { return alive.delete(id); },
-    async getInfo(id) { if (alive.has(id)) return {}; const error = new Error('gone'); error.name = 'SandboxNotFoundError'; throw error; },
+    async getInfo(id) { if (alive.has(id)) return {}; throw new SandboxNotFoundError('gone'); },
     list() { let done = false; return { get hasNext() { return !done; }, async nextItems() { done = true; return [...alive].map(sandboxId => ({ sandboxId, metadata: { oron: 'oron-computer', oron_lease: 'lease_cj_1' }, startedAt: new Date(0) })); } }; },
   } };
   const issued: { upstream: string; headers: Record<string, string>; secret: string; ttlMs: number }[] = []; let revoked = 0;

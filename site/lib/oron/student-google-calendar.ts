@@ -1,6 +1,6 @@
 import {HttpError} from './auth';
 import {db,keyGet,seal,unseal} from './store';
-import {studentGoogleEnabled,studentGmailEnabled,studentContactsEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
 import {authorizeCode,authorizeUrl,clientProject,hash,randomSecret,readPrimaryCalendar,renewTokens,studentGoogleConfiguration,type Credentials,type ReadService} from './student-google-provider';
 
 type Pending={state:string;nonce:string;verifier:string};
@@ -8,7 +8,7 @@ type Phase='oauth'|'exchange'|'review'|'connected';
 type Envelope={phase:Phase;version:string;generation:string|null;config:string;until:number|null;subject?:string;refreshUntil?:number;sealed:string};
 type Snapshot={raw:string|null;entry:Envelope|null};
 type ReadGrant=StudentGrant&{readService?:ReadService};
-const readPermissions={calendar:{prefix:'student-google-calendar:',enabled:studentGoogleEnabled},gmail:{prefix:'student-gmail:',enabled:studentGmailEnabled},contacts:{prefix:'student-contacts:',enabled:studentContactsEnabled}};
+const readPermissions={calendar:{prefix:'student-google-calendar:',enabled:studentGoogleEnabled},gmail:{prefix:'student-gmail:',enabled:studentGmailEnabled},'gmail-content':{prefix:'student-gmail-content:',enabled:studentGmailContentEnabled},contacts:{prefix:'student-contacts:',enabled:studentContactsEnabled}};
 const prefix=(g:ReadGrant)=>readPermissions[g.readService??'calendar'].prefix;
 const changed=()=>new HttpError(409,'This Google connection changed. Reload the connection controls and try again.');
 const unavailable=()=>new HttpError(404,'This student Google connection is unavailable.');
@@ -28,7 +28,7 @@ async function configured(g:ReadGrant){
 async function snapshot(g:ReadGrant):Promise<Snapshot>{
  const raw=await keyGet(prefix(g)+g.scope);return {raw,entry:raw?JSON.parse(raw):null};
 }
-async function replace(g:ReadGrant,previous:Snapshot,next:Envelope|null){
+async function replace(g:ReadGrant,previous:Snapshot,next:Envelope|null,extra:{sql:string;bindings:unknown[]}={sql:'',bindings:[]}){
  await ensure(g);
  const key=prefix(g)+g.scope,guard=studentMutationGuard(g);
  if(!next){
@@ -42,9 +42,9 @@ async function replace(g:ReadGrant,previous:Snapshot,next:Envelope|null){
  // The subject is an opaque digest and can belong to only one workspace.
  const ownSubject=" AND NOT EXISTS(SELECT 1 FROM keys WHERE key GLOB ? AND key<>? AND json_extract(value,'$.subject')=? AND (json_extract(value,'$.until') IS NULL OR json_extract(value,'$.until')>?))";
  const previousDeadline=next.phase==='oauth'?null:previous.entry?.until??null;
- const query='INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND (? IS NULL OR ?>?)'+guard.sql+ownSubject+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at';
+ const query='INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND (? IS NULL OR ?>?)'+guard.sql+extra.sql+ownSubject+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at';
  const now=Date.now();
- const res=await db().prepare(query).bind(key,raw,now,key,previous.raw,previousDeadline,previousDeadline,now,...guard.bindings,prefix(g)+'*',key,next.subject??null,now).run();
+ const res=await db().prepare(query).bind(key,raw,now,key,previous.raw,previousDeadline,previousDeadline,now,...guard.bindings,...extra.bindings,prefix(g)+'*',key,next.subject??null,now).run();
  if(!res.meta.changes)throw changed();
 }
 function matches(entry:Envelope|null,g:ReadGrant,witness:string){
@@ -105,8 +105,18 @@ export async function changeStudentGoogle(g:ReadGrant,operation:unknown,version:
  if(operation==='disconnect'){await replace(g,s,null);return {phase:'disconnected' as const};}
  const {witness}=await configured(g);
  if(operation!=='confirm'||entry.phase!=='review'||!matches(entry,g,witness))throw changed();
+ let bindingGuard:{sql:string;bindings:unknown[]}={sql:'',bindings:[]};
+ if(g.readService==='gmail-content'){
+  const metadata={...g,readService:'gmail' as const},status=await studentGoogleStatus(metadata);
+  if(status.phase!=='connected')throw changed();
+  const binding=await studentReadBinding(metadata,status.version);
+  const credentials=await contents<Credentials>(g,entry);
+  if(binding.sub!==credentials.sub)throw changed();
+  bindingGuard=binding;
+  await exact(g,s,witness);
+ }
  const next={...entry,phase:'connected' as const,until:null,version:crypto.randomUUID()};
- await replace(g,s,next);return studentGoogleStatus(g);
+ await replace(g,s,next,bindingGuard);return studentGoogleStatus(g);
 }
 export async function studentReadBinding(g:ReadGrant,version:unknown){
  const {witness}=await configured(g),s=await snapshot(g),entry=s.entry;
@@ -137,4 +147,4 @@ export async function withStudentReadToken<T>(g:ReadGrant,version:unknown,read:(
  return result;
 }
 export const studentGoogleDay=(g:ReadGrant,version:unknown,day:unknown,zone:unknown,expectedDate?:unknown)=>withStudentReadToken(g,version,access=>readPrimaryCalendar(access,day,zone,expectedDate));
-export const purgeStudentGoogleReviews=(now:number)=>db().prepare("DELETE FROM keys WHERE (key GLOB 'student-google-calendar:*' OR key GLOB 'student-gmail:*' OR key GLOB 'student-contacts:*') AND json_extract(value,'$.until')<=?").bind(now).run();
+export const purgeStudentGoogleReviews=(now:number)=>db().prepare("DELETE FROM keys WHERE (key GLOB 'student-google-calendar:*' OR key GLOB 'student-gmail:*' OR key GLOB 'student-gmail-content:*' OR key GLOB 'student-contacts:*') AND json_extract(value,'$.until')<=?").bind(now).run();

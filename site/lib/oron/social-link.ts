@@ -92,7 +92,7 @@ async function transcribe(audio: string, key: string, signal: AbortSignal) {
   } catch { return {transcript:'',ok:false,receipt:modelStageReceipt('social_audio_transcription',model,'failed')}; }
 }
 
-export async function summarizeSocialLink(link: Target, mayRead?:()=>Promise<boolean>) {
+export async function summarizeSocialLink(link: Target, mayRead?:()=>Promise<boolean>, signal?:AbortSignal) {
   const env = client();
   if (!env.ORON_SOCIAL_SERVICE_URL || !env.ORON_SOCIAL_SERVICE_TOKEN) {
     return limitedReply(link,'The social post reader is currently unavailable.',['The social post reader is unavailable.']);
@@ -103,12 +103,12 @@ export async function summarizeSocialLink(link: Target, mayRead?:()=>Promise<boo
     if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.port || !endpoint.hostname.endsWith('.up.railway.app')) throw Error('origin');
     endpoint = new URL('/v1/read',endpoint);
   } catch { return limitedReply(link,'The social post reader is currently unavailable.',['The reader is not configured.']); }
-  const checkPermission=async()=>{if(mayRead&&!await mayRead())throw Error('Social read access changed.');};
+  const checkPermission=async()=>{if(signal?.aborted||(mayRead&&!await mayRead()))throw Error('Social read access changed.');};
   await checkPermission();
   let raw: Data;
   try {
     const response = await fetch(endpoint,{
-      method:'POST', redirect:'manual', signal:AbortSignal.timeout(39_000),
+      method:'POST', redirect:'manual', signal:signal?AbortSignal.any([signal,AbortSignal.timeout(39_000)]):AbortSignal.timeout(39_000),
       headers:{Authorization:`Bearer ${env.ORON_SOCIAL_SERVICE_TOKEN}`,'Content-Type':'application/json'},
       body:JSON.stringify({url:link.url}),
     });
@@ -135,7 +135,7 @@ export async function summarizeSocialLink(link: Target, mayRead?:()=>Promise<boo
   const audio = isBase64(raw.audio,600_000) ? raw.audio : null;
   if (!caption && !frames.length && !images.length && !audio) return limitedReply(link,'I couldn’t retrieve the contents of that post. Try an original public post link.',['No caption, readable frame or audio was retrieved.']);
   if (!env.OPENAI_API_KEY) return limitedReply(link,'I retrieved part of the post, but the summary service is unavailable.',['The model is unavailable.'],stages,caption,author);
-  const deadline = AbortSignal.timeout(35_000);
+  const deadline = signal?AbortSignal.any([signal,AbortSignal.timeout(35_000)]):AbortSignal.timeout(35_000);
   if(audio)await checkPermission();
   const speech = audio ? await transcribe(audio,env.OPENAI_API_KEY,AbortSignal.any([deadline,AbortSignal.timeout(18_000)])) : null;
   if (speech) stages.push(speech.receipt);

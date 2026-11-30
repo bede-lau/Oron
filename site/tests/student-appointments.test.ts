@@ -26,6 +26,16 @@ test('signed test appointments require a dedicated isolated bridge, distinct gen
  f.cfg.APPOINTMENT_SANDBOX=JSON.stringify({origin:'http://127.0.0.1:29841'});assert.equal((await f.status(a)).data.configured,false);
  delete f.cfg.APPOINTMENT_SANDBOX;f.settings.origin='https://merchant.example';f.configure();assert.equal((await f.status(a)).data.configured,false);assert.equal(f.posts.length,0);
 });
+test('handshake and read redirects are unavailable; a dispatched redirected write stays unknown until exact reconciliation',async t=>{
+ const f=fixture(t);f.redirectHandshake(true);
+ assert.equal((await f.slots()).data.kind,'unavailable');assert.equal(f.posts.length,0);
+ f.redirectHandshake(false);const review=await f.draft(a);f.redirectPost(true);
+ assert.equal((await f.action(a,review)).data.state,'unknown');assert.equal(f.posts.length,1);
+ f.redirectPath('appointments');assert.equal((await f.action(a,review,'check')).data.state,'unknown');
+ f.redirectPath('appointments/101');assert.equal((await f.action(a,review,'check')).data.state,'unknown');
+ f.redirectPath('');assert.equal((await f.action(a,review,'check')).data.state,'confirmed');
+ assert.equal(f.posts.length,1);assert.equal((await f.status(b)).data.reviews.length,0);
+});
 test('each customer reviews exact terms, drafts can be replaced or cancelled, and only a verified receipt acknowledges a replay',async t=>{
  const f=fixture(t);const old=await f.draft(a),r=await f.draft(a);
  assert.notEqual(old.revision,r.revision);assert.equal((await f.action(a,old)).status,409);assert.equal((await f.action(b,r)).status,409);assert.equal((await f.status(b)).data.reviews.length,0);

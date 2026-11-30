@@ -31,17 +31,17 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
   t.after(() => { store.close(); actor.delete('oai-authenticated-user-id'); actor.delete('oai-authenticated-user-email'); });
   const calls: string[] = [];
   let finish = false;
-  let exchangeFailure: 'none' | 'rejected' | 'unknown' = 'none';
+  let exchangeFailure: 'none' | 'rejected' | 'unknown' | 'redirect' = 'none';
   let readError: string | null = null;
   let statusAt:string|null=new Date().toISOString();
-  let failRevoke = true;
+  let failRevoke = true, redirectRevoke = false;
   let hold = false;
   const readStarted = Promise.withResolvers<void>();
   const continueRead = Promise.withResolvers<void>();
   t.mock.method(globalThis, 'fetch', async (address: string, options: RequestInit) => {
     const url = new URL(address);
     assert.equal(url.origin,'https://sandbox.plaid.com');
-    assert.equal(options.redirect,'error');
+    assert.equal(options.redirect,'manual');
     calls.push(url.pathname);
     const body = JSON.parse(String(options.body));
     switch (url.pathname) {
@@ -55,12 +55,14 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
       case '/item/public_token/exchange':
         assert.equal(body.public_token,'public-sandbox-fiction');
         if(exchangeFailure==='rejected') return Response.json({error_code:'INVALID_PUBLIC_TOKEN'},{status:400});
+        if(exchangeFailure==='redirect')return Response.json({error_code:'INVALID_PUBLIC_TOKEN'},{status:302,headers:{location:'https://other.example/'}});
         if(exchangeFailure==='unknown') throw Error('Ambiguous loss of response');
         return Response.json({access_token:'access-sandbox-fiction'});
       case '/item/get':
         assert.equal(body.access_token,'access-sandbox-fiction');
         return Response.json({status:{transactions:{last_successful_update:statusAt}}});
       case '/transactions/get':
+        if(readError?.startsWith('redirect:'))return Response.json({error_code:readError.slice(9)},{status:302,headers:{location:'https://other.example/'}});
         if(readError) return Response.json({error_code:readError},{status:400});
         if (hold) { readStarted.resolve(); await continueRead.promise; }
         assert.equal(body.access_token,'access-sandbox-fiction');
@@ -72,6 +74,7 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
         }
         return Response.json({accounts:[{name:'Test everyday',account_id:'private-id',balances:{current:0,iso_currency_code:'GBP'}}],transactions:[{name:'Test fare',date:body.end_date,amount:3.5,iso_currency_code:'GBP',pending:false}],total_transactions:1});
       case '/item/remove':
+        if(redirectRevoke)return Response.json({error_code:'ITEM_NOT_FOUND'},{status:302,headers:{location:'https://other.example/'}});
         if (failRevoke) return Response.json({}, {status:503});
         return Response.json({request_id:'fixture-remove'});
       default: throw Error('unexpected endpoint ' + url.pathname);
@@ -97,6 +100,7 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
   assert.equal((await post('finish').then(statusBody)).stage,'connected');
   assert.equal((await post('finish')).status,200);
   assert.equal(calls.filter(c=>c==='/item/public_token/exchange').length,1);
+  for(const code of ['ITEM_NOT_FOUND','ITEM_LOGIN_REQUIRED','ACCESS_NOT_GRANTED']){readError='redirect:'+code;assert.equal((await post('overview')).status,502);assert.equal((await get().then(statusBody)).stage,'connected');}readError=null;
   const res = await post('overview');
   assert.equal(res.headers.get('cache-control'),'no-store');
   const snapshot = await res.json() as BankOverview;
@@ -132,9 +136,9 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
   hold = true;
   const inflight=post('overview');
   await readStarted.promise;
-  assert.equal((await post('disconnect')).status,502);
-  assert.equal((await post('overview')).status,409);
-  failRevoke=false;
+  redirectRevoke=true;assert.equal((await post('disconnect')).status,502);
+  assert.equal((await get().then(statusBody)).stage,'disconnecting');assert.equal((await post('overview')).status,409);
+  redirectRevoke=false;failRevoke=false;
   assert.equal((await post('disconnect').then(statusBody)).stage,'disconnected');
   continueRead.resolve(); assert.equal((await inflight).status,409);
   assert.equal((await post('overview')).status,409);
@@ -145,7 +149,7 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
   assert.equal((await post('finish')).status,409);
   assert.equal((await get().then(statusBody)).stage,'restart_required');
   await post('start');
-  exchangeFailure='unknown';
+  exchangeFailure='redirect';
   assert.equal((await post('finish')).status,502);
   const unknown=await get().then(statusBody);
   assert.equal(unknown.stage,'exchange_unknown');
@@ -157,6 +161,8 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
   assert.equal((await post('abandon','http://localhost',{abandonId:'stale'})).status,409);
   assert.equal((await post('start')).status,409);
   assert.equal((await post('abandon','http://localhost',{abandonId:unknown.abandonId}).then(statusBody)).stage,'disconnected');
+  await post('start');exchangeFailure='unknown';assert.equal((await post('finish')).status,502);
+  const lost=await get().then(statusBody);assert.equal(lost.stage,'exchange_unknown');assert.equal((await post('abandon','http://localhost',{abandonId:lost.abandonId}).then(statusBody)).stage,'disconnected');
   await post('start'); exchangeFailure='none'; await post('finish');
   assert.equal((await post('abandon','http://localhost',{abandonId:unknown.abandonId})).status,409);
   readError='PRODUCT_NOT_READY';

@@ -21,8 +21,9 @@ function config():Config|null {
 }
 function browser(c:Config, request:DiningRequest):DiningBrowser {
   async function call(op:string, key?:string) {
-    const response=await fetch(c.origin+'/table', {method:'POST',redirect:'error',signal:AbortSignal.timeout(12_000),
+    const response=await fetch(c.origin+'/table', {method:'POST',redirect:'manual',signal:AbortSignal.timeout(12_000),
       headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},body:JSON.stringify({op,key,date:request.date,slot:request.time,party:request.partySize})});
+    if(response.status>=300&&response.status<400) { await response.body?.cancel(); throw new Error('Restaurant unavailable'); }
     if(!response.ok) { await response.body?.cancel(); throw new Error('Restaurant unavailable'); }
     const r=JSON.parse(await readBounded(response,4096));
     if(r.provider!=='tastyigniter-local-v1'||r.venue!==venue||r.zone!=='UTC') throw new Error('Wrong restaurant');

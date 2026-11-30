@@ -11,7 +11,7 @@ export async function groceryFixture(mock=true){
  const f=studentFixture(),network=globalThis.fetch,room=await conversationStore(db()).create('private-owner');
  const requests:string[]=[];let price:string|undefined,flags:Record<string,unknown>={},region='GB',endpoint=host+'/buy';
  if(mock)globalThis.fetch=async(input,init)=>{
-  const u=new URL(String(input));requests.push(u.pathname);assert.equal(u.origin,host);assert.equal(init?.credentials,'omit');assert.equal(init.redirect,'error');
+  const u=new URL(String(input));requests.push(u.pathname);assert.equal(u.origin,host);assert.equal(init?.credentials,'omit');assert.equal(init.redirect,'manual');
   assert.equal(new Headers(init.headers).has('Cookie'),false);assert.equal(new Headers(init.headers).has('Authorization'),false);
   if(u.pathname==='/.well-known/ucp'){
    assert.equal(init.method,'GET');return Response.json({ucp:{capabilities:{'dev.ucp.shopping.permalink':[{version:'2026-08-25',config:{endpoint}}]}}});

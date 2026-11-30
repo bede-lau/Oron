@@ -25,11 +25,13 @@ async function preferences(owner: string): Promise<Preferences> {
 export async function saveJournalPreferences(owner: string, value: Partial<Preferences>,grant?:StudentGrant) {
   if (typeof value?.enabled !== 'boolean' || typeof value?.overview !== 'boolean') throw new HttpError(400,'Choose your journal and overview preferences.');
   const next = { enabled:value.enabled, overview:value.enabled && value.overview };
+  // A fresh revision prevents disable/re-enable from reviving an earlier source review.
+  const stored=JSON.stringify({...next,revision:crypto.randomUUID()});
   if(grant){
     const guard=studentMutationGuard(grant);
-    const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(consentKey(owner),JSON.stringify(next),Date.now(),...guard.bindings).run();
+    const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(consentKey(owner),stored,Date.now(),...guard.bindings).run();
     if(!result.meta.changes)throw new HttpError(409,'Workspace access changed.');
-  }else await keySet(consentKey(owner), JSON.stringify(next));
+  }else await keySet(consentKey(owner),stored);
   return next;
 }
 
@@ -194,3 +196,15 @@ export async function readJournal(owner: string, now = Date.now()) {
   return {preferences:current,today,entries,overview:selected.overview && current.overview ? describeWeek(entries,today) : null};
 }
 export type JournalView = Awaited<ReturnType<typeof readJournal>>;
+
+
+/** Return only the explicit next step and a write-time witness, never the reflection. */
+export async function journalGrowthSource(grant:StudentGrant,id:unknown,revision:unknown){
+ if(typeof id!=='string'||typeof revision!=='string'||!targetIsValid({id,revision}))throw new HttpError(400,'Choose a saved journal next step.');
+ const raw=await keyGet(consentKey(grant.scope));
+ if(!raw||JSON.parse(raw).enabled!==true)throw new HttpError(409,'The journal entry or consent changed. Review it again.');
+ const row=await get(grant.scope,KIND,id);if(!row||row.revision!==revision)throw new HttpError(409,'The journal entry or consent changed. Review it again.');
+ const entry=JSON.parse(await unseal(String(row.payload),encryptionScope(grant.scope))) as JournalInput;
+ if(!entry.nextStep)throw new HttpError(409,'Choose a saved entry with a next step.');
+ return {nextStep:entry.nextStep,guard:{sql:" AND (SELECT value FROM keys WHERE key=?) IS ? AND EXISTS(SELECT 1 FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=?)",bindings:[consentKey(grant.scope),raw,grant.scope,KIND,id,revision]}};
+}

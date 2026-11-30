@@ -119,3 +119,18 @@ test('an explicit clock, date or duration is resolved before any ordinal, refere
  const cleared=draftOf('Tuesday, no location, title "Dinner"',turns(assistant('w1',{availability:weekIntent}),user('x'),assistant('w2',{booking:located.pending})));
  assert.deepEqual([cleared.payload.location,cleared.omitted],['',['location']]);
 });
+
+test('explicit dates do not mask the declared calendar clock or range',()=>{
+ for(const date of ['Saturday 28 November 2026','Saturday 7 November 2026','Saturday 28/11/2026','2026-11-28']){
+  const day=date.includes('7 November')?'07':'28';
+  const draft=draftOf(`Prepare a calendar event called Railway QA Meet for ${date} from 9:00 am to 10:00 am Europe/London. Add Google Meet video conferencing. Set the Calendar event color to blue. Keep it as a draft for approval.`);
+  assert.equal(draft.payload.title,'Railway QA Meet');
+  assert.equal(draft.payload.start,`2026-11-${day}T09:00:00+00:00`);
+  assert.equal(draft.payload.end,`2026-11-${day}T10:00:00+00:00`);
+  assert.equal(draft.payload.location,'');
+  assert.equal(draft.payload.description,'');
+ }
+ assert.equal(questionOf('Prepare a calendar event called Date only for Saturday 28 November 2026').pending.missing,'time');
+ assert.match(questionOf('Prepare a calendar event called Invalid for Saturday 28 November 2026 at 25 pm').question,/25 pm.*isn’t a valid time/);
+ assert.equal(draftOf('Book dinner Friday 7 as "Quick dinner"').payload.start,'2026-10-23T19:00:00+01:00');
+});

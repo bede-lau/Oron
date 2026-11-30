@@ -89,3 +89,39 @@ test('reviewed and personal tasks share the existing forty-task limit',async t=>
  assert.equal((await f.change(b,{operation:'add-task',title:'Another entry',participant:a})).status,409);
  assert.equal((await f.read(a)).tasks.length,40);
 });
+
+test('an assignee can relinquish an open task without leaving or changing the group plan',async t=>{
+ const f=await setup(t);await f.invite(b);await f.join(b);await f.invite(c);await f.join(c);
+ const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000,end=start+3_600_000;
+ for(const who of [a,b,c]){await f.change(who,{operation:'share-availability',start,end});await f.change(who,{operation:'set-plan-notices',enabled:true});}
+ const proposed=await f.change(a,{operation:'propose-plan',title:'Study',start,end});const planId=proposed.body.plan.id;
+ for(const who of [a,b,c])await f.change(who,{operation:'accept-plan',planId});
+ const made=await f.change(a,{operation:'add-task',title:'Prepare notes',participant:b}),taskId=made.body.tasks[0].id;
+ const accepted=await f.change(b,{operation:'accept-task',taskId});const before=await f.read(b);
+ const released=await f.change(b,{operation:'release-task',taskId});assert.equal(released.status,200);
+ assert.equal(released.body.tasks[0].status,'open');assert.equal(released.body.tasks[0].assignee,null);assert.deepEqual(released.body.tasks[0].ownership,{state:'unassigned'});
+ assert.deepEqual(released.body.plan,before.plan);assert.deepEqual(released.body.overlap,before.overlap);assert.deepEqual(released.body.notices,before.notices);
+ assert.equal(released.body.members.find((m:Data)=>m.actor===b).state,'joined');assert.notEqual(released.body.revision,accepted.body.revision);
+ assert.equal((await f.change(a,{operation:'offer-task',taskId,participant:b})).status,200);assert.equal((await f.change(b,{operation:'accept-task',taskId})).body.tasks[0].assignee,b);
+ for(const who of [a,c,'outsider'])assert.equal((await f.change(who,{operation:'release-task',taskId},(await f.read(b)).revision)).status,404);
+ assert.equal((await f.change(null,{operation:'release-task',taskId},(await f.read(b)).revision)).status,401);
+ assert.equal((await f.change(b,{operation:'release-task',taskId,actor:a})).status,400);
+ assert.equal((await f.change(b,{operation:'release-task',taskId},accepted.body.revision)).status,409);
+ const rev=(await f.read(b)).revision;const raced=await Promise.all([f.change(b,{operation:'release-task',taskId},rev),f.change(b,{operation:'complete-task',taskId},rev)]);
+ assert.deepEqual(raced.map(r=>r.status).sort(),[200,409]);const after=(await f.read(b)).tasks[0];
+ if(after.status==='done')assert.equal((await f.change(b,{operation:'release-task',taskId})).status,404);
+ else {assert.equal(after.assignee,null);assert.equal(after.ownership.state,'unassigned');}
+ const completed=await f.change(b,{operation:'add-task',title:'Finished task'}),completedId=completed.body.tasks.at(-1).id;
+ assert.equal((await f.change(b,{operation:'complete-task',taskId:completedId})).status,200);
+ assert.equal((await f.change(b,{operation:'release-task',taskId:completedId})).status,404);
+ assert.deepEqual(f.sends,[]);
+});
+
+test('legacy assigned open tasks may be relinquished only by their assigned joined member',async t=>{
+ const f=await setup(t);await f.invite(b);await f.join(b);
+ const legacy={id:'legacy-release',title:'Historical task',assignee:b,status:'open'};
+ f.sqlite.prepare("UPDATE records SET data=json_insert(data,'$.tasks[#]',json(?)) WHERE id=?").run(JSON.stringify(legacy),f.created.id);
+ assert.equal((await f.change(a,{operation:'release-task',taskId:legacy.id})).status,404);
+ const result=await f.change(b,{operation:'release-task',taskId:legacy.id});assert.equal(result.status,200);assert.equal(result.body.tasks[0].assignee,null);assert.equal(result.body.tasks[0].ownership.state,'unassigned');
+ const own=await f.change(a,{operation:'add-task',title:'Owner task'}),ownId=own.body.tasks.at(-1).id;const ownerRelease=await f.change(a,{operation:'release-task',taskId:ownId});assert.equal(ownerRelease.status,200);assert.equal(ownerRelease.body.tasks.at(-1).assignee,null);
+});

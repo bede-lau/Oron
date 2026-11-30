@@ -77,7 +77,7 @@ function readResult(html:string,stay:Stay,now:number) {
   return result('HotelDruid’s demonstration shows availability at '+currency(euro(price[1]))+' total for the stay. This uses demonstration inventory.','evidence_ready',breakdown,[demoLink]);
 }
 async function readForm(fetcher:typeof fetch,body?:URLSearchParams) {
-  const response=await fetcher(demo,{method:body?'POST':'GET',body,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(9000),
+  const response=await fetcher(demo,{method:body?'POST':'GET',body,redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(9000),
     headers:{Accept:'text/html','User-Agent':'Oron hotel availability (+https://github.com/bede-lau/Oron)',...(body?{'Content-Type':'application/x-www-form-urlencoded'}:{})}});
   if(!response.ok||!/^text\/html(?:;|$)/i.test(response.headers.get('content-type')||'')){await response.body?.cancel();throw new Error('The public HotelDruid demo did not return its availability form.');}
   return readBounded(response,500_000);

@@ -135,8 +135,9 @@ test('expiry: an unopened window, an unfinished sign-in and the hard deadline al
   const idle = world({ handoff: { waitMs: 60 } }); const i = await idle.held();
   await idle.orchestrator.handoff.open('owner-1', i.id); idle.fixture.human('fx_1', 'sign_in'); await idle.orchestrator.handoff.resume('owner-1', i.id);
   const d = await i.done; assert.equal(d.status, 'done'); assert.equal(d.result?.projection?.priceText, '£8.99'); assert.deepEqual(idle.fixture.alive(), []);
-  // The provider lifetime covers the run, the hand-off and the grace.
-  assert.equal(idle.fixture.created[0].ttlMs, idle.limits.runtimeMs + idle.limits.providerTtlGraceMs + DEFAULT_HANDOFF.totalMs);
+  // The provider lifetime ends at the job deadline plus the hand-off allowance, counted from the job's start.
+  const lifetime = idle.limits.runtimeMs + DEFAULT_HANDOFF.totalMs, ttl = idle.fixture.created[0].ttlMs;
+  assert.ok(ttl <= lifetime && ttl > lifetime - 5_000, `provider ttl ${ttl} is not the run plus the hand-off (${lifetime})`);
 });
 
 test('cancel during a window and failed hand-off steps destroy the sandbox and read nothing', async () => {

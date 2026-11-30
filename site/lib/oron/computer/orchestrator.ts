@@ -93,11 +93,14 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     async function createLease() {
       const existing = await store.getLease(leaseId);
       if (existing) return existing.status === 'active' ? { output: JSON.stringify({ lease_id: leaseId, status: 'active', note: 'This job already has its one cloud computer.' }) } : toolError('This job has already used its one cloud computer.');
-      const lease: ComputerLease = { id: leaseId, jobId, owner: (job as ComputerJob).owner, provider: provider.id, externalId: null, status: 'creating', control: 'model', createdAt: now(), expiresAt: now() + limits.runtimeMs + limits.providerTtlGraceMs + handoffExtraMs(job as ComputerJob), releasedAt: null, cleanupError: null, cleanupAttempts: 0 };
+      const createdAt = now();
+      // The lease ends at the job deadline; a job that may be handed to its owner keeps its computer for the hand-off allowance as well.
+      const expiresAt = ((job as ComputerJob).startedAt ?? createdAt) + limits.runtimeMs + handoffExtraMs(job as ComputerJob);
+      const lease: ComputerLease = { id: leaseId, jobId, owner: (job as ComputerJob).owner, provider: provider.id, externalId: null, status: 'creating', control: 'model', createdAt, expiresAt, releasedAt: null, cleanupError: null, cleanupAttempts: 0 };
       if (!await store.insertLease(lease)) return toolError('This job has already used its one cloud computer.');
       await save({ leaseId });
       try {
-        const driver = await provider.create({ leaseId, ttlMs: limits.runtimeMs + limits.providerTtlGraceMs + handoffExtraMs(job as ComputerJob), screen: { ...SCREEN }, startUrl: (job as ComputerJob).input.startUrl, ...(handoffExtraMs(job as ComputerJob) ? { handoff: true } : {}) }, signal);
+        const driver = await provider.create({ leaseId, ttlMs: Math.max(1, expiresAt - now()), screen: { ...SCREEN }, startUrl: (job as ComputerJob).input.startUrl, ...(handoffExtraMs(job as ComputerJob) ? { handoff: true } : {}) }, signal);
         await store.putLease({ ...lease, externalId: driver.externalId, status: 'active' });
         if (signal.aborted) { await teardown(leaseId); throw signal.reason; }
         drivers.set(leaseId, driver); emit('lease_active', jobId, leaseId);
@@ -134,7 +137,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       const outcome = await runComputerLoop({
         client: deps.client, instructions: COMPUTER_INSTRUCTIONS, maxTurns: Math.max(0, limits.computerTurns - usage.computerTurns), signal, reportSchema: REPORT_SCHEMA,
         // The owner's task is the authority; the model's instruction can only narrow it.
-        task: `Task from the owner: ${input.instruction}\nStep requested now: ${instruction}\nThe browser is open on the search results.`,
+        task: `Task from the owner: ${input.instruction}\nStep requested now: ${instruction}\nThe browser is open on the requested public page. Take a screenshot to see what is there.`,
         async execute(raw) {
           const checked = checkActions(raw, limits, usage.actions);
           if (!checked.ok) return refuse(checked.reason, 'policy');
@@ -163,7 +166,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           return image;
         },
       });
-      usage.computerTurns += outcome.turns; await save({});
+      usage.computerTurns += outcome.turns;
       if (outcome.reason === 'final') {
         report = readReport(outcome.text, input);
         if (!report) return toolError('The computer task ended without a readable report.');
@@ -180,9 +183,27 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       return { output: JSON.stringify({ status: 'blocked', reason: outcome.detail }), stop: true };
     }
 
+    /** True only for a job that asked for a hand-off, stopped at sign-in or verification, on a driver that offers one. */
+    let handoffUnsupported = false;
+    const heldForOwner = () => {
+      if (!handoff || !(job as ComputerJob).input.handoff || (blocker !== 'login' && blocker !== 'challenge')) return false;
+      const driver = drivers.get(leaseId);
+      if (driver && !driver.handoff) handoffUnsupported = true;
+      return !!driver?.handoff;
+    };
+
     async function handle(call: OuterCall) {
       if (call.name === 'create_sandbox_vm') return scoped(call.args, ['job_id']) ? createLease() : toolError('create_sandbox_vm was called with the wrong job or arguments.');
-      if (call.name === 'run_computer_task') return scoped(call.args, ['job_id', 'lease_id', 'instruction']) ? computerTask((call.args as { instruction: string }).instruction) : toolError('run_computer_task was called with the wrong job, lease or arguments.');
+      if (call.name === 'run_computer_task') {
+        if (!scoped(call.args, ['job_id', 'lease_id', 'instruction'])) return toolError('run_computer_task was called with the wrong job, lease or arguments.');
+        try {
+          return await computerTask((call.args as { instruction: string }).instruction);
+        } finally {
+          // The browser work has ended. Release now, before asking the model for a final response.
+          // The one exception is a sign-in or verification stop that the owner may take over: that stop ends the model loop.
+          if (!heldForOwner()) await teardown(leaseId);
+        }
+      }
       if (call.name === 'destroy_sandbox_vm') {
         if (!scoped(call.args, ['job_id', 'lease_id'])) return toolError('destroy_sandbox_vm was called with the wrong job, lease or arguments.');
         const lease = await teardown(leaseId); consecutiveErrors = 0;
@@ -205,7 +226,8 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       // Owner hand-off: only for a job that asked, only at a sign-in or verification stop, only when the provider offers it.
       // From here no model call, screenshot or action happens in this job: the driver is withdrawn and control never returns.
       const held = drivers.get(leaseId), lease = await store.getLease(leaseId);
-      if (handoff && (job as ComputerJob).input.handoff && (blocker === 'login' || blocker === 'challenge') && lease?.status === 'active') {
+      if (handoffUnsupported) observations.push('This cloud computer provider cannot hand over to you, so the task stopped at sign-in.');
+      else if (handoff && (job as ComputerJob).input.handoff && (blocker === 'login' || blocker === 'challenge') && lease?.status === 'active') {
         if (!held?.handoff) observations.push('This cloud computer provider cannot hand over to you, so the task stopped at sign-in.');
         else {
           drivers.delete(leaseId); clearTimeout(deadline);
@@ -228,9 +250,10 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       else if (code === 'out_of_scope' && blocker) { status = 'blocked'; error = null; observations.push((cause as Error).message); }
       else { status = 'failed'; error = cause instanceof ComputerError ? cause.message : 'The task stopped on an unexpected error.'; emit('job_error', jobId, undefined, message(cause)); }
     } finally {
-      clearTimeout(deadline); running.delete(jobId);
+      clearTimeout(deadline);
       // Teardown always runs, on its own clock, whatever the model did and however the job ended.
       const lease = await teardown(leaseId).catch(() => null);
+      running.delete(jobId);
       const finalReport = report as Report | null;
       const result: JobResult = { summary: finalReport?.summary ?? '', blocker, leads: status === 'done' || status === 'blocked' ? finalReport?.leads ?? [] : [], observations: observations.slice(-8), ...(projection !== undefined ? { projection } : {}) };
       await save({ status, error, result, finishedAt: now() }).catch(() => undefined);
