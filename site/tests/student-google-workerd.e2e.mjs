@@ -32,6 +32,7 @@ const telegramBot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
 const telegramSecret='synthetic-calendar-telegram-webhook';
 const telegramWebhook=origin+'/api/telegram/webhook';
 const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-20000300004';
+const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
 async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null}={}){
  const compiled=join(process.cwd(),'dist','server');
@@ -214,7 +215,9 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     assert.equal(url.searchParams.get('format'),'full');
     calls.push('gmail-content');
     if(blocked.has('gmail-content'))return redirect({id:'fixture-header'});
-    const body='Private message for '+identity.actor+'\n'+(blocked.has('gmail-content-changed-body')?'The body changed.':'Keep <b>this literal</b>.');
+    const body=blocked.has('gmail-content-changed-body')?'Private message for '+identity.actor+'\nThe body changed.':
+     blocked.has('gmail-calendar-notice')?['Title: Algebra seminar','Date: '+gmailNoticeDate,'Time: 14:00-15:00 Europe/London','Location: Science Hall'].join('\r\n'):
+     'Private message for '+identity.actor+'\nKeep <b>this literal</b>.';
     return Response.json({id:'fixture-header',labelIds:['INBOX'],internalDate:received,payload:{
      mimeType:'multipart/mixed',
      headers:[{name:'Subject',value:(blocked.has('gmail-content-new-header')?'Different header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],parts:[
@@ -502,6 +505,61 @@ test('compiled Gmail content consent reads only the exact selected message for e
  const records=await f.db.prepare('SELECT data FROM records').all();
  const keys=await f.db.prepare('SELECT value FROM keys').all();
  assert.doesNotMatch(JSON.stringify({records:records.results,keys:keys.results}),/Private message for|this literal|fixture-attachment/);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled selected Gmail event capture stays private, rechecks its proof, and requires a separate reviewed Google write',{timeout:45_000},async t=>{
+ const f=await setup(t,{content:true,capture:true}),metadata=lanes.gmail.path,content=lanes.gmailContent.path,capture='/api/student-workspace/calendar-capture',event=lanes.event.path;
+ const metadataA=await f.connect(a,lanes.gmail),metadataB=await f.connect(b,lanes.gmail);
+ const contentA=await f.connect(a,lanes.gmailContent),contentB=await f.connect(b,lanes.gmailContent);
+ const calendarA=await f.connect(a,lanes.calendar),calendarB=await f.connect(b,lanes.calendar);
+ const pick=async(actor,version)=>(await f.request(actor,metadata,{operation:'read',version,mode:'recent'})).headers[0].contentSelection;
+ const selectionA=await pick(a,metadataA),selectionB=await pick(b,metadataB);
+ f.blocked.add('gmail-calendar-notice');
+ const read={operation:'readContent',version:contentA,metadataVersion:metadataA,selection:selectionA,consent:'read'};
+ const message=await f.request(a,content,read);
+ assert.equal(typeof message.calendarProof,'string');
+ assert.match(message.body,/Title: Algebra seminar/);
+ assert.equal(f.modelRequests.length,0,'capture never sends Gmail content to a model');
+ await f.request(a,capture,{operation:'captureGmailMessage'},409);
+ await f.request(a,capture,{operation:'captureGmailMessage',calendarProof:message.calendarProof,extra:true},400);
+ await f.request(b,capture,{operation:'captureGmailMessage',calendarProof:message.calendarProof},409);
+ const preview=await f.request(a,capture,{operation:'captureGmailMessage',calendarProof:message.calendarProof});
+ assert.deepEqual(preview.fields,{title:'Algebra seminar',start:gmailNoticeDate+'T14:00:00.000Z',end:gmailNoticeDate+'T15:00:00.000Z',timeZone:'Europe/London',location:'Science Hall',allDay:false});
+ assert.equal(f.events.size,0,'capture is review-only');
+ await f.request(a,capture,{operation:'export',approved:false,token:preview.token},409);
+ const exported=await f.request(a,capture,{operation:'export',approved:true,token:preview.token});
+ assert.match(exported,/BEGIN:VCALENDAR/);assert.match(exported,/SUMMARY:Algebra seminar/);
+ const changed=await f.request(a,content,read);
+ f.blocked.add('gmail-content-changed-body');
+ await f.request(a,capture,{operation:'captureGmailMessage',calendarProof:changed.calendarProof},409);
+ f.blocked.delete('gmail-content-changed-body');
+ const fresh=await f.request(a,content,read);
+ const reviewed=await f.request(a,event,{operation:'review-capture',token:(await f.request(a,capture,{operation:'captureGmailMessage',calendarProof:fresh.calendarProof})).token,readVersion:calendarA,version:null});
+ assert.equal(reviewed.source,'capture');assert.equal(reviewed.fields.title,'Algebra seminar');assert.equal(f.events.size,0);
+ const authorization=await f.request(a,event,{operation:'authorize',version:reviewed.version});
+ await f.request(a,f.callback(a,lanes.event,authorization.url),undefined,303);
+ const ready=await f.request(a,event);assert.equal(ready.phase,'ready');
+ const created=await f.request(a,event,{operation:'create',version:ready.version});
+ assert.equal(created.phase,'verified');assert.equal(f.events.size,1);
+ assert.equal([...f.events.values()][0].summary,'Algebra seminar');
+ await f.request(a,content,{operation:'disconnect',version:contentA});
+ await f.request(a,capture,{operation:'captureGmailMessage',calendarProof:fresh.calendarProof},409);
+ assert.equal((await f.request(a,event)).phase,'verified','revoking Gmail preserves an existing receipt');
+ const otherMessage=await f.request(b,content,{...read,version:contentB,metadataVersion:metadataB,selection:selectionB});
+ const otherPreview=await f.request(b,capture,{operation:'captureGmailMessage',calendarProof:otherMessage.calendarProof});
+ const otherReview=await f.request(b,event,{operation:'review-capture',token:otherPreview.token,readVersion:calendarB,version:null});
+ const otherAuthorization=await f.request(b,event,{operation:'authorize',version:otherReview.version});
+ await f.request(b,f.callback(b,lanes.event,otherAuthorization.url),undefined,303);
+ const otherReady=await f.request(b,event);
+ assert.equal(otherReady.phase,'ready');
+ await f.request(b,content,{operation:'disconnect',version:contentB});
+ await f.request(b,capture,{operation:'export',approved:true,token:otherPreview.token},409);
+ await f.request(b,event,{operation:'create',version:otherReady.version},409);
+ assert.equal(f.events.size,1,'the revoked pending approval receives no provider insertion');
+ assert.equal(f.modelRequests.length,0,'every calendar path remains model-free');
+ const persisted=JSON.stringify((await f.db.prepare('SELECT value FROM keys').all()).results)+JSON.stringify((await f.db.prepare('SELECT data FROM records').all()).results);
+ assert.doesNotMatch(persisted,/Algebra seminar|Science Hall|Title: Algebra seminar|Private message/);
  assert.deepEqual(f.unexpected,[]);
 });
 

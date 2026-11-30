@@ -1,11 +1,14 @@
 import {HttpError} from './auth';
 import {studentReadBinding,withStudentReadToken} from './student-google-calendar';
 import {parseGmailHeader,withSelectedGmailHeader} from './student-gmail';
-import type {StudentGrant} from './student-workspace';
+import {studentCaptureEnabled,studentGmailContentEnabled,studentGrantCurrent,type StudentGrant} from './student-workspace';
+import {hash} from './student-google-provider';
+import {seal,unseal} from './store';
 
 const changed=()=>new HttpError(409,'The selected Inbox message or connection changed. Read the Inbox again.');
 const unavailable=()=>new HttpError(502,'Google could not return this message. Try again.');
 const maximum=1024*1024;
+const calendarProofContext=(g:StudentGrant)=>JSON.stringify(['student-calendar-gmail-proof-v1',g.scope,g.generation]);
 async function readJson(response:Response){
  if(!response.body)throw unavailable();
  const reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];
@@ -50,5 +53,32 @@ export async function readStudentGmailContent(g:StudentGrant,version:unknown,met
   const body=plain(mail.payload);await connected();await check();await identity();
   return {header,body,checkedAt:Date.now()};
  }));
- await identity();return result;
+ await identity();
+ if(!studentCaptureEnabled(g.actor)||!studentGmailContentEnabled(g.actor)||!await studentGrantCurrent(g))return result;
+ const calendarProof=await seal(JSON.stringify({generation:g.generation,version,metadataVersion,selection,digest:await hash(JSON.stringify([result.header,result.body])),expires:Date.now()+300000}),calendarProofContext(g));
+ await identity();
+ if(!studentCaptureEnabled(g.actor)||!studentGmailContentEnabled(g.actor)||!await studentGrantCurrent(g))throw changed();
+ return {...result,calendarProof};
+}
+
+export type StudentGmailCalendarProof={generation:string|null;version:string;metadataVersion:string;selection:string;digest:string;expires:number};
+/** Validates signed claims locally before reserving the capture quota. */
+export async function openStudentGmailCalendarProof(g:StudentGrant,proofValue:unknown):Promise<StudentGmailCalendarProof>{
+ if(!studentCaptureEnabled(g.actor)||!studentGmailContentEnabled(g.actor)||!await studentGrantCurrent(g))throw changed();
+ let proof:Record<string,unknown>;
+ try{
+  if(typeof proofValue!=='string'||proofValue.length>10000)throw changed();
+  const decoded:unknown=JSON.parse(await unseal(proofValue,calendarProofContext(g)));
+  if(!decoded||typeof decoded!=='object'||Array.isArray(decoded))throw changed();
+  proof=decoded as Record<string,unknown>;
+ }catch{throw changed();}
+ if(proof.generation!==g.generation||typeof proof.version!=='string'||typeof proof.metadataVersion!=='string'||typeof proof.selection!=='string'||typeof proof.digest!=='string'||typeof proof.expires!=='number'||proof.expires<=Date.now())throw changed();
+ return proof as unknown as StudentGmailCalendarProof;
+}
+/** Reopens and compares the exact plaintext previously returned for explicit review. */
+export async function verifyStudentGmailCalendarProof(g:StudentGrant,proof:StudentGmailCalendarProof){
+ if(!studentCaptureEnabled(g.actor)||!studentGmailContentEnabled(g.actor)||!await studentGrantCurrent(g))throw changed();
+ const source=await readStudentGmailContent(g,proof.version,proof.metadataVersion,proof.selection,'read');
+ if(!studentCaptureEnabled(g.actor)||!studentGmailContentEnabled(g.actor)||!await studentGrantCurrent(g)||proof.expires<=Date.now()||await hash(JSON.stringify([source.header,source.body]))!==proof.digest)throw changed();
+ return {...proof,header:source.header,body:source.body};
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useId,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import type {CaptureFields,CapturePreview,WorkbookInspection} from '@/lib/oron/student-calendar-capture';
@@ -25,9 +25,10 @@ async function send(body:object|FormData){
  if(!res.ok){const error=await res.json().catch(()=>null) as {error?:string}|null;throw new CaptureRequestError(res.status,error?.error||'Could not complete the calendar review.');}
  return res;
 }
-export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?:boolean}){
+export default function StudentCalendarCapture({googleEvent=false,initialGmailReview,onCloseGmailReview}:{googleEvent?:boolean;initialGmailReview?:CapturePreview;onCloseGmailReview?:()=>void}){
+ const headingId=useId();
  const [mode,setMode]=useState<'file'|'paste'|'link'>('file'),[paste,setPaste]=useState(''),[pastedSource,setPastedSource]=useState<string|null>(null),[publicEventUrl,setPublicEventUrl]=useState(''),[publicTimeZone,setPublicTimeZone]=useState('UTC');
- const [file,setFile]=useState<File|null>(null),[review,setReview]=useState<CapturePreview|null>(null),[draft,setDraft]=useState<CaptureFields>(empty);
+ const [file,setFile]=useState<File|null>(null),[review,setReview]=useState<CapturePreview|null>(initialGmailReview??null),[draft,setDraft]=useState<CaptureFields>(initialGmailReview?.fields??{...empty,...initialGmailReview?.draft});
  const [inspection,setInspection]=useState<WorkbookInspection|null>(null),[selection,setSelection]=useState('');
  const [deadlineMode,setDeadlineMode]=useState(false);
  const [sourceTimes,setSourceTimes]=useState<{start:string;end:string}|null>(null);
@@ -36,7 +37,7 @@ export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?
  const focusAfter=useRef<{origin:Element|null;stage:'rows'|'event'}|null>(null);
  const workbook=file&&(/\.xlsx$/i.test(file.name)||file.type===workbookMime);
  const expires=review?.expires??inspection?.expires;
- const [editing,setEditing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [editing,setEditing]=useState(!!initialGmailReview&&!initialGmailReview.fields&&initialGmailReview.canCorrect),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
  const stillCurrent=(current:number)=>mounted.current&&current===generation.current;
  useEffect(()=>{
@@ -50,6 +51,7 @@ export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?
   const timer=setTimeout(()=>{chooseFile(null);setReview(null);setDraft(empty);setEditing(false);setNotice('Review expired. Choose a source to start again.');},Math.max(0,expires-Date.now()));
   return ()=>clearTimeout(timer);
  },[expires]);
+ useEffect(()=>{if(initialGmailReview)eventHeading.current?.focus();},[initialGmailReview]);
  async function run(work:()=>Promise<void>){
   if(locked.current)return;
   const current=generation.current;locked.current=true;setBusy(true);setError('');setNotice('');
@@ -143,13 +145,13 @@ export default function StudentCalendarCapture({googleEvent=false}:{googleEvent?
   const current=generation.current,token=review?.token??inspection?.token;
   try{if(token)await send({operation:'discard',token});}
   catch(e){if(!(e instanceof CaptureRequestError)||e.status!==409)throw e;}
-  if(stillCurrent(current)){chooseFile(null);setReview(null);setDraft(empty);setEditing(false);}
+  if(stillCurrent(current)){chooseFile(null);setReview(null);setDraft(empty);setEditing(false);onCloseGmailReview?.();}
  }
  const publicSource=review?.source,publicSourceUrl=safePublicEventUrl(publicSource?.url);
  const publicCheckedAt=typeof publicSource?.checkedAt==='number'&&Number.isFinite(publicSource.checkedAt)?publicSource.checkedAt:null;
- return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="capture-heading">
-  <h2 id="capture-heading" className="text-lg font-semibold">Make a calendar file</h2>
-  {deadlineMode&&file?<StudentAssessmentDeadlines file={file} onBack={()=>setDeadlineMode(false)} onComplete={()=>chooseFile(null)}/>:!review?<><fieldset><legend>Event source</legend><label><input type="radio" name="calendar-source" checked={mode==='file'} onChange={()=>switchSourceMode('file')}/> Choose file</label> <label><input type="radio" name="calendar-source" checked={mode==='paste'} onChange={()=>switchSourceMode('paste')}/> Paste notice</label> <label><input type="radio" name="calendar-source" checked={mode==='link'} onChange={()=>switchSourceMode('link')}/> Public event link</label></fieldset>
+ return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby={headingId}>
+  <h2 id={headingId} className="text-lg font-semibold">{initialGmailReview?'Calendar event from Gmail':'Make a calendar file'}</h2>
+  {deadlineMode&&file?<StudentAssessmentDeadlines file={file} onBack={()=>setDeadlineMode(false)} onComplete={()=>chooseFile(null)}/>:!review&&initialGmailReview?<Button type="button" variant="outline" onClick={onCloseGmailReview}>Close calendar review</Button>:!review?<><fieldset><legend>Event source</legend><label><input type="radio" name="calendar-source" checked={mode==='file'} onChange={()=>switchSourceMode('file')}/> Choose file</label> <label><input type="radio" name="calendar-source" checked={mode==='paste'} onChange={()=>switchSourceMode('paste')}/> Paste notice</label> <label><input type="radio" name="calendar-source" checked={mode==='link'} onChange={()=>switchSourceMode('link')}/> Public event link</label></fieldset>
   {mode==='link'?<section aria-label="Public Eventbrite event link" className="space-y-2"><label>Public Eventbrite event URL<input type="url" maxLength={2048} value={publicEventUrl} disabled={busy} onChange={e=>changePublicUrl(e.target.value)} placeholder="https://www.eventbrite.co.uk/e/event-name-tickets-123456"/></label><label>Time zone for display<input required maxLength={80} value={publicTimeZone} disabled={busy} onChange={e=>changePublicTimeZone(e.target.value)}/></label><p>Check a public Eventbrite listing to review the details available at that time. Oron uses a listing snapshot for this review. Choose the time zone for the preview. Use the listing link without tracking or ticket information. This reads the public listing; it does not open ticket or checkout pages or guess the venue time zone.</p><Button type="button" disabled={!publicEventUrl.trim()||busy} onClick={()=>void run(readPublicEvent)}>Check public Eventbrite listing</Button></section>:mode==='paste'?<><label>Class notice or chat excerpt<textarea className="block min-h-32 w-full min-w-0 rounded-md border border-input bg-background p-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" value={paste} maxLength={24000} onChange={e=>changePaste(e.target.value)}/></label><p>Extracting sends this pasted text to OpenAI to find one event. Review the proposed details against the text before downloading. Oron does not save the pasted text.{googleEvent?' If you choose Google review, Oron temporarily stores the reviewed event details in encrypted form to complete the review.':''}</p><p>Up to 24,000 characters. Your browser holds the review for up to 15 minutes.</p><Button type="button" disabled={!paste.trim()||busy} onClick={()=>void run(extract)}>Extract event for review</Button></>:<><label>Event attachment<input ref={fileInput} type="file" accept=".txt,.csv,.png,.jpg,.jpeg,.pdf,.xlsx" onChange={e=>chooseFile(e.target.files?.[0]??null)}/></label>
    {workbook?<><p>Inspecting sends this workbook and its filename to Oron. Oron reads visible event rows on its server to prepare your selection. OpenAI receives none of the workbook.</p>
     <p>Use Title, Start and End headers in row 1, with optional TimeZone and Location. Use visible, unmerged cells. In Excel, format Start and End as Text before entering ISO values such as 2027-06-18 or 2027-06-18T14:00. Timed events need a UTC offset or a time zone such as Europe/London. For all-day events, End is the first day after the event.</p>
