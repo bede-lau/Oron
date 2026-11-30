@@ -152,7 +152,9 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
         await raceAbort(desktop.files.write(`${DIR}/start-url.txt`, start.href), signal);
         // Kiosk mode: no address bar, tabs or menus, and the page fills the screen so screen and page coordinates agree.
         // The browser starts on a blank page: nothing external is requested until the gate has been verified.
-        await run(`python3 ${DIR}/launch.py ${Math.round(spec.screen.width)} ${Math.round(spec.screen.height)}`, { background: true });
+        // The launcher lives as long as the browser (it holds Chrome's install pipe), so it has no command deadline: the default 15 s
+        // would end it and Chrome with it. The sandbox's own lifetime and Oron's teardown still bound it.
+        await run(`python3 ${DIR}/launch.py ${Math.round(spec.screen.width)} ${Math.round(spec.screen.height)}`, { background: true, timeoutMs: 0 });
         // Fail closed: the loaded extension must report that reads on the exact origin are allowed and that writes and
         // other sites hit the block rule. The probe asks the rule engine; it sends no request to any site.
         const check = await run(`python3 ${DIR}/cdp.py gatecheck ${start.origin}`, { timeoutMs: 40_000 }) as CommandResult;

@@ -11,6 +11,8 @@ import { gateManifest, windowRules } from '../../computer-executor/vm-files.ts';
 const START = 'https://shop.example/search?q=towel', live = () => new AbortController().signal;
 const GATE_OK = JSON.stringify({ sets: ['gate'], read: [3], write: [1], form: [1], offsite: [1], offsiteData: [1], asset: [1] });
 function fake(options: { gateAfter?: string; token?: string | null; projectPages?: string[]; gatemodeFails?: { exitCode: number; stderr: string }; networkHangs?: boolean; streamThrows?: Error } = {}) {
+  // The launcher is the one background command and the only one without a deadline; every other command is bounded.
+  const launches: { background?: boolean; timeoutMs?: number }[] = [], unbounded: string[] = [];
   const log: string[] = [], files = new Map<string, string>(), created: Record<string, unknown>[] = [], alive = new Set<string>(); let mode = 'gate';
   class SandboxNotFoundError extends Error {}
   const sdk: DesktopSdk = { SandboxNotFoundError, Sandbox: {
@@ -20,7 +22,8 @@ function fake(options: { gateAfter?: string; token?: string | null; projectPages
         sandboxId: 'sbx_1', ...(options.token === null ? {} : { trafficAccessToken: options.token ?? 'traffic-token-value' }),
         async screenshot() { log.push('screenshot'); return new Uint8Array(1); }, async leftClick() { log.push('click'); }, async moveMouse() {}, async scroll() {},
         files: { async write(path, data) { files.set(path, data); } },
-        commands: { async run(command) {
+        commands: { async run(command, runOptions) {
+          if (command.includes('/launch.py ')) launches.push({ background: runOptions?.background, timeoutMs: runOptions?.timeoutMs }); else if (runOptions?.background || !(Number(runOptions?.timeoutMs) > 0)) unbounded.push(command);
           const gatemode = command.match(/cdp\.py gatemode (\w+)/);
           if (gatemode && options.gatemodeFails && gatemode[1] !== 'gate') return { exitCode: options.gatemodeFails.exitCode, stdout: '', stderr: options.gatemodeFails.stderr };
           if (gatemode) { mode = gatemode[1]; log.push(`gatemode:${mode}`); return { exitCode: 0, stdout: JSON.stringify({ sets: [mode] }), stderr: '' }; }
@@ -40,7 +43,7 @@ function fake(options: { gateAfter?: string; token?: string | null; projectPages
   } };
   const issued: { upstream: string; headers: Record<string, string>; secret: string; ttlMs: number }[] = []; let revoked = 0;
   const relay = { issue(target: (typeof issued)[number]) { issued.push(target); log.push('relay.issue'); return { url: `http://127.0.0.1:1/w/ticket${issued.length}`, revoke() { revoked++; log.push('relay.revoke'); } }; } };
-  return { sdk, log, files, created, alive, relay, issued, revoked: () => revoked };
+  return { sdk, log, files, created, alive, relay, issued, launches, unbounded, revoked: () => revoked };
 }
 const spec = { leaseId: 'lease_cj_1', ttlMs: 420_000, screen: { width: 1024, height: 768 }, startUrl: START, handoff: true };
 const config = (f: ReturnType<typeof fake>) => ({ sdk: f.sdk, apiKey: 'e2b-key', assetHosts: { 'shop.example': ['cdn.shop.example'] }, handoff: { relay: f.relay, signInHosts: { 'shop.example': ['login.shop.example'] }, checkoutHosts: { 'shop.example': ['pay.example'] }, profiles: { 'shop.example': { slots: { price: ['.curPrice'] } } } } });
@@ -52,6 +55,8 @@ test('e2b hand-off (SDK stand-in): window rules, then network, then an auth-requ
   assert.equal(f.files.get('/home/user/oron/gate/manifest.json'), gateManifest(true));
   assert.equal(f.files.get('/home/user/oron/gate/sign_in.json'), windowRules('https://shop.example', ['cdn.shop.example'], ['login.shop.example']));
   assert.equal(f.files.get('/home/user/oron/profile.json'), JSON.stringify({ slots: { price: ['.curPrice'] } }));
+  // Seen live: with the default command deadline the launcher, and Chrome with it, was ended 15 s after the start.
+  assert.deepEqual(f.launches, [{ background: true, timeoutMs: 0 }], 'the browser launcher runs in the background with no command deadline');
   assert.ok(driver.handoff); f.log.length = 0;
 
   const exposure = await driver.handoff.open('sign_in', 60_000, live());
@@ -65,6 +70,7 @@ test('e2b hand-off (SDK stand-in): window rules, then network, then an auth-requ
   assert.deepEqual(f.log, ['relay.revoke', 'stream.stop', 'network:shop.example,cdn.shop.example|deny=0.0.0.0/0', 'gatemode:gate', 'gatecheck']);
   assert.deepEqual(await driver.handoff.project(live()), { url: 'https://shop.example/p/1', title: 'Towel', priceText: '£8.99' });
   assert.equal(f.log.at(-1), 'project@gate');
+  assert.deepEqual(f.unbounded, [], 'every other sandbox command is foreground and has a deadline'); assert.equal(f.launches.length, 1);
 
   f.log.length = 0; await driver.handoff.open('checkout', 60_000, live());
   assert.equal(f.log[1], 'network:shop.example,cdn.shop.example,login.shop.example,pay.example|deny=0.0.0.0/0', 'payment hosts are reachable only in the checkout window');
