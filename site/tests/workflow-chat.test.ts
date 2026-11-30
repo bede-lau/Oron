@@ -1202,9 +1202,9 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
   if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='reopen_action_review')){
    return Response.json({output:[{type:'function_call',name:'reopen_action_review',arguments:'{}'}]});
   }
-  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='reply_directly')){
+  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')){
    routerCalls++;
-   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify({request,kind:'email'})}]});
+   return Response.json({output:[{type:'function_call',name:'plan_reviewed_workflow',arguments:'{}'}]});
   }
   if(url.hostname==='api.telegram.org'){
    const name=url.pathname.split('/').at(-1)!;
@@ -1360,6 +1360,126 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  assert.equal(sendTexts().filter(text=>text==='Sent').length,1);
 });
 }
+
+test('Telegram preserves an explicit private Calendar → Google Task plan and requires both approvals', async t => {
+ const start=Date.UTC(2026,10,30,12);
+ t.mock.timers.enable({apis:['Date'],now:start});
+ const f=await captureFixture(t);
+ const prior={token:environment.TELEGRAM_BOT_TOKEN,secret:environment.TELEGRAM_WEBHOOK_SECRET,router:environment.MODEL_FIRST_ROUTER};
+ environment.MODEL_FIRST_ROUTER='true';
+ environment.TELEGRAM_BOT_TOKEN='12345:synthetic_workflow_bot_token_12345';
+ environment.TELEGRAM_WEBHOOK_SECRET='synthetic-workflow-hook';
+ t.after(()=>{environment.TELEGRAM_BOT_TOKEN=prior.token;environment.TELEGRAM_WEBHOOK_SECRET=prior.secret;environment.MODEL_FIRST_ROUTER=prior.router;});
+ f.sqlite.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
+ const {keySet,saveSettings,settings}=await import('../lib/oron/store.ts');
+ await keySet('owner','owner');
+ const saved=await settings('owner');
+ await saveSettings('owner',{...saved,timeZone:'America/New_York',telegramChatId:'123',telegramUserId:'456',googleExpires:start+3_600_000,googleScopes:[...saved.googleScopes,'https://www.googleapis.com/auth/tasks']});
+ const {webhookRequest}=await import('../lib/oron/telegram.ts');
+ const {tickScheduled}=await import('../lib/oron/scheduling.ts');
+ const request='Draft a two-step plan for my review. First create a private Google Calendar event called “Oron Cross-app QA 306” on 17 December 2026, 3–3:15 pm London time, with no guests. After that event is verified, draft a Google Task called “Oron Cross-app QA follow-up” in my default list. Stop at the first approval card.';
+ const sequence={...capturePlan,objective:'Review the Calendar event and follow-up task',slots:[],steps:[
+  {id:'details',module:'request.calendar_event',version:1,dependsOn:[],required:true,inputs:[]},
+  {id:'cal',module:'action.calendar',version:1,dependsOn:['details'],required:true,inputs:['title','start','end','timeZone','description','location','visibility'].map(field=>stepIn(field,'details',field))},
+  {id:'task',module:'action.task',version:1,dependsOn:['cal'],required:true,inputs:[litIn('title','Oron Cross-app QA follow-up')]},
+ ]};
+ const telegram:Data[]=[];
+ const calendar:Data[]=[];
+ const tasks:Data[]=[];
+ let calendarReadable=false,calendarReads=0,taskReads=0,routerCalls=0,plannerCalls=0;
+ const delegated=captureFetch({planner:0,writes:0,gmail:0});
+ globalThis.fetch=(async(input,init)=>{
+  const url=new URL(String(input)),method=init?.method??'GET';
+  const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
+  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')){
+   routerCalls++;
+   return Response.json({output:[{type:'function_call',name:'plan_reviewed_workflow',arguments:'{}'}]});
+  }
+  if(url.hostname==='api.openai.com'&&body?.text?.format?.name==='oron_workflow_plan'){
+   const plannerInput=JSON.parse(body.input);
+   assert.deepEqual(plannerInput.reviewedOrder,['calendar','task']);
+   assert.ok(plannerInput.modules.some((module:Data)=>module.module==='request.calendar_event'));
+   plannerCalls++;
+   // The same in-chat request is retried after the model omits an action or tries it without the dependency.
+   if(plannerCalls===1)return out({...sequence,steps:sequence.steps.slice(0,2)});
+   if(plannerCalls===2)return out({...sequence,steps:sequence.steps.map(step=>step.id==='task'?{...step,dependsOn:[]}:step)});
+   return out(sequence);
+  }
+  if(url.hostname==='api.telegram.org'){
+   const name=url.pathname.split('/').at(-1)!;
+   telegram.push({name,body});
+   return Response.json({ok:true,result:name==='sendMessage'?{message_id:telegram.length}:true});
+  }
+  const events='/calendar/v3/calendars/primary/events';
+  if(url.hostname==='www.googleapis.com'&&url.pathname===events&&method==='POST'){
+   calendar.push(body!);
+   return Response.json({id:body!.id});
+  }
+  if(url.hostname==='www.googleapis.com'&&calendar.length&&url.pathname===events+'/'+calendar[0].id){
+   calendarReads++;
+   const event=calendar[0];
+   return Response.json({...event,visibility:calendarReadable?'private':'default',status:'confirmed',htmlLink:'https://calendar.google.com/event?eid='+event.id});
+  }
+  if(url.hostname==='tasks.googleapis.com'){
+   if(url.pathname==='/tasks/v1/users/@me/lists/%40default')return Response.json({id:'default-list',title:'My Tasks'});
+   if(url.pathname==='/tasks/v1/lists/%40default/tasks'&&method==='POST'){tasks.push(body!);return Response.json({id:'test-task'});}
+   if(url.pathname==='/tasks/v1/lists/%40default/tasks/test-task'){taskReads++;return Response.json({...tasks[0],id:'test-task'});}
+  }
+  return delegated(input,init);
+ }) as typeof fetch;
+ const chat={id:123,type:'private'},from={id:456};
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example.test/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'synthetic-workflow-hook'},body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+ };
+ const approvals=()=>telegram.filter(call=>call.name==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0]?.[0]?.text==='Approve & run');
+ const approval=(id:number,index:number)=>{
+  const c=approvals()[index].body;
+  return {update_id:id,callback_query:{id:String(id),from,message:{chat,message_id:c.message_id},data:c.reply_markup.inline_keyboard[0][0].callback_data}};
+ };
+ await deliver({update_id:801,message:{message_id:801,chat,from,text:request}});
+ assert.deepEqual([routerCalls,plannerCalls],[1,3]);
+ const runId=f.rows('workflow-run')[0]?.id as string;
+ const [draft]=f.rows('action');
+ assert.deepEqual([draft.payload.title,draft.payload.start,draft.payload.end,draft.payload.timeZone,draft.payload.visibility],
+  ['Oron Cross-app QA 306','2026-12-17T15:00:00.000Z','2026-12-17T15:15:00.000Z','Europe/London','private']);
+ assert.equal(draft.workflowRunId,runId);
+ assert.equal(approvals().length,1);
+ assert.deepEqual([calendar.length,tasks.length],[0,0]);
+ assert.ok(telegram.some(call=>call.name==='sendMessage'&&String(call.body.text).includes('Private event')));
+
+ const first=approval(802,0);
+ await deliver(first);
+ await deliver(first);
+ assert.equal(calendar[0].visibility,'private');
+ assert.deepEqual([calendar.length,tasks.length,calendarReads],[1,0,1]);
+ assert.equal(f.rows('action')[0].status,'unknown');
+ assert.equal((await advanceWorkflowRun('owner',runId))?.steps.cal.status,'paused_unknown');
+ assert.equal(approvals().length,1);
+
+ calendarReadable=true;
+ const tick=start+16*60_000;
+ t.mock.timers.setTime(tick);
+ await tickScheduled('owner',tick);
+ const task=f.rows('action').find(action=>action.payload.kind==='task');
+ assert.equal(task?.payload.title,'Oron Cross-app QA follow-up');
+ assert.equal(task?.workflowRunId,runId);
+ assert.equal(task?.status,'draft');
+ assert.equal(tasks.length,0);
+ assert.equal(approvals().length,2);
+ const second=approval(803,1);
+ await deliver(second);
+ await deliver(second);
+ assert.equal(tasks[0].title,'Oron Cross-app QA follow-up');
+ assert.deepEqual([calendar.length,tasks.length,taskReads],[1,1,1]);
+ const done=await getRun('owner',runId);
+ assert.equal(done?.status,'succeeded');
+ assert.equal(done?.steps.task.verified,true);
+});
 
 test('cancelling a workflow invalidates the write authority of its already reviewed draft',async t=>{
  const f=await captureFixture(t);

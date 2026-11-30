@@ -54,7 +54,7 @@ export type WorkflowRun = {
   /** Direct client-ID runs: until their own answer commits, every claim/progress/draft requires this conversation head. */
   headBinding?: { id: string | null };
   /** Immutable original owner request; the only authority for child public queries (never the model-written objective). */
-  requestText?: string; summary?: string; citations?: Array<{ title: string; url: string }>; limitations: string[];
+  requestText?: string; requestTimeZone?: string; summary?: string; citations?: Array<{ title: string; url: string }>; limitations: string[];
   createdAt: number; updatedAt: number;
 };
 export type WorkflowTemplateVersion = {
@@ -99,8 +99,9 @@ export const WORKFLOW_MODULES: Record<string, ModuleContract> = {
   'links.read': { id: 'links.read', version: 1, label: 'Read linked public pages', capability: 'links.read', inputs: { evidence: fromStep('evidence') }, outputs: evidenceOut, sideEffect: 'none', liveProvider: true, selectedScopeAllowed: false, retry: 'transient_read', timeoutMs: 30_000, verifier: 'trusted_host_trace@1' },
   'evidence.synthesize': { id: 'evidence.synthesize', version: 1, label: 'Summarise the evidence', capability: 'reasoning.synthesize', inputs: { evidence: fromStep('evidence', true, true), question: read('request_text') }, outputs: { summary: 'text', citations: 'citations' }, sideEffect: 'none', liveProvider: false, selectedScopeAllowed: true, retry: 'never', timeoutMs: 60_000, verifier: 'grounded_citations_or_abstention@1' },
   'evidence.extract_event': { id: 'evidence.extract_event', version: 1, label: 'Extract event details', capability: 'reasoning.extract', inputs: { evidence: fromStep('evidence', true, true) }, outputs: { title: 'text', start: 'iso_datetime', end: 'iso_datetime', timeZone: 'timezone', location: 'text', sourceUrl: 'url' }, sideEffect: 'none', liveProvider: false, selectedScopeAllowed: true, retry: 'never', timeoutMs: 45_000, verifier: 'verbatim_quote_and_valid_datetime@1' },
+  'request.calendar_event': { id: 'request.calendar_event', version: 1, label: 'Check the requested event details', capability: 'reasoning.request_event', inputs: {}, outputs: { title: 'text', start: 'iso_datetime', end: 'iso_datetime', timeZone: 'timezone', location: 'text', description: 'text', visibility: 'text' }, sideEffect: 'none', liveProvider: false, selectedScopeAllowed: true, retry: 'never', timeoutMs: 1_000, verifier: 'exact_current_request_event@1' },
   'action.email': { id: 'action.email', version: 1, label: 'Prepare an email', capability: 'action.email', actionKind: 'email', inputs: { to: { type: 'email_address', required: true, sources: ['slot'] }, subject: any('text'), body: any('text') }, outputs: receiptOut, sideEffect: 'external', liveProvider: true, selectedScopeAllowed: true, retry: 'never', timeoutMs: 20_000, verifier: 'approved_action_verified_receipt@1' },
-  'action.calendar': { id: 'action.calendar', version: 1, label: 'Prepare a calendar event', capability: 'action.calendar', actionKind: 'calendar', inputs: { title: any('text'), start: fromStep('iso_datetime'), end: fromStep('iso_datetime'), timeZone: fromStep('timezone'), location: any('text', false), description: any('text', false) }, outputs: receiptOut, sideEffect: 'external', liveProvider: true, selectedScopeAllowed: true, retry: 'never', timeoutMs: 20_000, verifier: 'approved_action_verified_receipt@1' },
+  'action.calendar': { id: 'action.calendar', version: 1, label: 'Prepare a calendar event', capability: 'action.calendar', actionKind: 'calendar', inputs: { title: any('text'), start: fromStep('iso_datetime'), end: fromStep('iso_datetime'), timeZone: fromStep('timezone'), location: any('text', false), description: any('text', false), visibility: fromStep('text', false) }, outputs: receiptOut, sideEffect: 'external', liveProvider: true, selectedScopeAllowed: true, retry: 'never', timeoutMs: 20_000, verifier: 'approved_action_verified_receipt@1' },
   'action.task': { id: 'action.task', version: 1, label: 'Prepare a Google task', capability: 'action.task', actionKind: 'task', inputs: { title: any('text'), notes: any('text', false), due: { type: 'iso_date', required: false, sources: ['slot'] } }, outputs: receiptOut, sideEffect: 'external', liveProvider: true, selectedScopeAllowed: true, retry: 'never', timeoutMs: 20_000, verifier: 'approved_action_verified_receipt@1' },
   'action.notion': { id: 'action.notion', version: 1, label: 'Prepare a Notion update', capability: 'action.notion', actionKind: 'notion', inputs: { pageId: { type: 'notion_page', required: true, sources: ['slot'] }, text: any('text') }, outputs: receiptOut, sideEffect: 'external', liveProvider: true, selectedScopeAllowed: true, retry: 'never', timeoutMs: 20_000, verifier: 'approved_action_verified_receipt@1' },
 };
@@ -120,27 +121,48 @@ const ID = /^[a-z][a-z0-9_]{0,23}$/;
 const SECRET = /\b(?:bearer\s+[a-z0-9._-]{8,}|sk-[a-z0-9]{12,}|api[_-]?key|password|passcode|access[_-]?token|refresh[_-]?token)\b|[A-Za-z0-9+/_-]{40,}/i;
 const EMAIL = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$/;
 
-/** Code-owned reading of which external writes the human literally requested. */
-export function requestedActionKinds(message: string): ActionKind[] {
-  // Only positive, explicit human directives count: quoted text is data, and
-  // negated, tentative, conditional or advisory clauses never request a write.
-  const unquoted = stripQuotedData(message);
-  // A write counts only from a clause that IS an owner directive: optional politeness, then
-  // the verb. Reported speech ("someone told me to", "the email says to") never counts.
-  const sentences = unquoted.split(/(?<=[.!?;])\s+|\s+but\s+/i).filter(clause => !NOT_POSITIVE.test(clause) && !REPORTED.test(clause));
-  const clauses = sentences.flatMap(sentence => sentence.split(DIRECTIVE_BOUNDARY)).map(clause => clause.trim()).filter(clause => DIRECTIVE_START.test(clause));
-  const text = clauses.join('. ');
+function clauseActionKinds(text: string): ActionKind[] {
   const kinds = new Set<ActionKind>();
   if (/\b(?:send|email|e-mail|draft|write|compose)\b[^.!?]{0,80}\b(?:e-?mail|message)?\b[^.!?]{0,80}\bto\s+[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(text) || /\b(?:email|e-mail)\s+(?:it|this|that|them|the summary|a summary|the results)?\s*to\s+[^\s@]+@/i.test(text)) kinds.add('email');
   if (/\b(?:add|create|schedule|put|book|save)\b[^.!?]{0,80}\b(?:to|on|in)\s+(?:my\s+)?(?:google\s+)?calendar\b|\bcalendar\s+(?:event|entry|invite)\b|\b(?:add|create|schedule)\b[^.!?]{0,40}\b(?:an?\s+)?(?:event|meeting|appointment)\b/i.test(text)) kinds.add('calendar');
-  if (/\b(?:add|create|make|set)\b[^.!?]{0,60}\b(?:google\s+)?(?:task|to-?do|reminder)\b|\bto my (?:google )?tasks\b/i.test(text)) kinds.add('task');
+  if (/\b(?:add|create|draft|make|set)\b[^.!?]{0,60}\b(?:google\s+)?(?:task|to-?do|reminder)\b|\bto my (?:google )?tasks\b/i.test(text)) kinds.add('task');
   if (/\b(?:add|append|save|write|update|put)\b[^.!?]{0,80}\b(?:to|in|into|on)\s+(?:my\s+)?(?:the\s+)?(?:[\w-]+\s+){0,4}?notion\b|\bnotion\s+page\b[^.!?]{0,40}\b(?:add|append|update)\b/i.test(text)) kinds.add('notion');
-  return [...kinds].sort();
+  return [...kinds];
+}
+
+/** Positive owner directives only. Keep the original text for exact request-backed fields. */
+export function requestedActionClauses(message: string) {
+  const masked = stripQuotedData(message);
+  const result: Array<{ kind: ActionKind; text: string }> = [];
+  for (const sentence of masked.matchAll(/\S[\s\S]*?(?=$|(?<=[.!?;])\s+|\s+but\s+)/gi)) {
+    let [data] = sentence;
+    if (NOT_POSITIVE.test(data) || REPORTED.test(data)) continue;
+    let offset = sentence.index;
+    // A completion gate may follow an already requested write. It grants no new action by itself.
+    const gate = result.length && /^after\s+(?:that|the|it)\b[^,.;!?]{0,80}\b(?:is\s+)?(?:verified|confirmed|completed|created|sent)\s*,\s*/i.exec(data);
+    if (gate) { data = data.slice(gate[0].length); offset += gate[0].length; }
+    const boundaries = [...data.matchAll(new RegExp(DIRECTIVE_BOUNDARY.source, 'gi'))];
+    let start = 0;
+    for (const boundary of [...boundaries, { index: data.length, 0: '' }]) {
+      const end = boundary.index;
+      const directive = data.slice(start, end).trim();
+      if (DIRECTIVE_START.test(directive)) {
+        for (const kind of clauseActionKinds(directive)) result.push({ kind, text: message.slice(offset + start, offset + end).trim() });
+      }
+      start = end + boundary[0].length;
+    }
+  }
+  return result;
+}
+
+export function requestedActionKinds(message: string): ActionKind[] {
+  return [...new Set(requestedActionClauses(message).map(clause => clause.kind))].sort();
 }
 
 export type ValidationContext = {
   message: string; selectedSourceIds: string[] | null; availableCapabilities: ReadonlySet<string>;
   notionTargets: ReadonlyArray<{ title: string; pageId: string }>; requestedActions: readonly ActionKind[];
+  reviewedOrder?: readonly ActionKind[];
 };
 export type ValidationResult = { ok: true; plan: WorkflowPlan } | { ok: false; reason: string; unsupported?: string[] };
 
@@ -268,7 +290,7 @@ export function validateWorkflowPlan(raw: unknown, ctx: ValidationContext): Vali
   const visit = (id: string): boolean => { if (state.get(id) === 2) return true; if (state.get(id) === 1) return false; state.set(id, 1); for (const dep of steps.get(id)!.dependsOn) if (!visit(dep)) return false; state.set(id, 2); return true; };
   for (const id of steps.keys()) if (!visit(id)) return fail('cyclic plan');
   let actions = 0;
-  const actionKinds = new Set<ActionKind>();
+  const writes: WorkflowStep[] = [];
   for (const step of steps.values()) {
     const contract = WORKFLOW_MODULES[step.module]!;
     const seen = new Map<string, number>();
@@ -293,13 +315,31 @@ export function validateWorkflowPlan(raw: unknown, ctx: ValidationContext): Vali
       } else return fail('invalid input source');
     }
     for (const [name, spec] of Object.entries(contract.inputs)) if (spec.required && !seen.has(name)) return fail(`missing input ${name}`);
+    if (step.module === 'action.calendar') {
+      const requestProducer = step.inputs.find(input => input.source === 'step' && steps.get(input.fromStep)?.module === 'request.calendar_event');
+      if (requestProducer?.source === 'step' && !['title', 'start', 'end', 'timeZone', 'location', 'description', 'visibility'].every(field =>
+        step.inputs.some(input => input.name === field && input.source === 'step' && input.fromStep === requestProducer.fromStep && input.field === field))) {
+        return fail('bind all Calendar fields to the same original-request event');
+      }
+      if (seen.has('visibility') && !requestProducer) return fail('bind visibility to the original-request event');
+    }
     if (contract.sideEffect === 'external') {
       actions++;
       if (!contract.actionKind || !ctx.requestedActions.includes(contract.actionKind)) return fail('unrequested external action');
-      actionKinds.add(contract.actionKind);
+      writes.push(step);
     }
   }
   if (actions > WORKFLOW_LIMITS.maxActions) return fail('too many external actions');
+  if (ctx.reviewedOrder) {
+    const orderedWrites = topoOrder([...steps.values()]).filter(step => writes.includes(step));
+    if (JSON.stringify(orderedWrites.map(step => WORKFLOW_MODULES[step.module]!.actionKind)) !== JSON.stringify(ctx.reviewedOrder) || orderedWrites.some(step => !step.required)) {
+      return fail('include every requested write as a required step in the stated order');
+    }
+    const dependsOn = (step: WorkflowStep, earlier: string): boolean => step.dependsOn.some(id => id === earlier || dependsOn(steps.get(id)!, earlier));
+    if (orderedWrites.some((step, index) => index > 0 && !dependsOn(step, orderedWrites[index - 1].id))) {
+      return fail('each later write must wait for verification of the previous write');
+    }
+  }
   const family = raw.family as WorkflowFamily;
   if ((family === 'research-and-capture') !== (actions > 0)) return fail('family does not match the plan effects');
   if (!Array.isArray(raw.capabilities) || !Array.isArray(raw.gates) || !isObject(raw.budgets)) return fail('invalid plan metadata');
