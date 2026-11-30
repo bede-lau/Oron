@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Reviewed capture to Google Calendar
+
+Complete source review → open a separate Google event review → approve the same account → create once → check the exact event. Discarding or replacing the source before the write invalidates the review. A later source change cannot erase an unresolved provider result. The student can still download the calendar file.
+
 ## Support after a missed study step
 
 Choose a support action → see a tone-appropriate response → close it or choose an explicit goal revision. Opening support makes no server request. A different goal version ends the current support view. Editing the next step uses the same review and save as a scheduled goal change.
