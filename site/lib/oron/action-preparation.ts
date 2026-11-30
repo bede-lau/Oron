@@ -75,11 +75,13 @@ export type ActionPreparationResult={payload:ActionPayload|null;clarification:st
 
 /** Parse only explicit quoted-title, explicit-date, explicit-start calendar requests. */
 export function parseExplicitCalendarStart(message:string,now=new Date().toISOString()):PendingCalendarAction|null{
- const match=message.match(/^\s*(?:(?:please|hey)\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:schedule|book|create|add)\s+(?:a\s+)?(?:calendar\s+)?(?:event|meeting|appointment)\s+(?:called\s+|named\s+|titled\s+)?(?:"([^"\n]{1,200})"|“([^”\n]{1,200})”|‘([^’\n]{1,200})’|'([^'\n]{1,200})')\s+(?:for|on)\s+(.+?)\s*[.!?]?\s*$/i);
+ // A request to leave both optional fields blank is still an exact start-only request.
+ const request=message.replace(/[.!]\s+\b(?:keep|leave)\s+(?:the\s+)?location\s+and\s+(?:the\s+)?notes\s+blank[.!]?\s*$/i,'');
+ const match=request.match(/^\s*(?:(?:please|hey)\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:schedule|book|create|add|set|prepare|draft|make)\s+(?:an?\s+)?(?:separate\s+)?(?:calendar\s+)?(?:event|meeting|appointment|draft)\s+(?:called\s+|named\s+|titled\s+)?(?:"([^"\n]{1,200})"|“([^”\n]{1,200})”|‘([^’\n]{1,200})’|'([^'\n]{1,200})')\s+(?:for|on)\s+(.+?)\s*[.!?]?\s*$/i);
  if(!match)return null;
  const title=(match[1]??match[2]??match[3]??match[4]??'').trim(),details=match[5].trim();
  if(!title||title.length>200||/\b(?:until|through|to)\b/i.test(details))return null;
- const dateTokens=[...details.matchAll(/\b(today|tonight|tomorrow|tmr|(?:next\s+|this\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\d{4}-\d{2}-\d{2})\b/gi)];
+ const dateTokens=[...details.matchAll(new RegExp(`\\b(${CALENDAR_NAMED_DAY}|today|tonight|tomorrow|tmr|(?:next\\s+|this\\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\\d{4}-\\d{2}-\\d{2})\\b`,'gi'))];
  const times=[...details.matchAll(/\b(?:midnight|noon|(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d)\b/gi)];
  if(dateTokens.length!==1||times.length!==1)return null;
  const remainder=details.replace(times[0][0],' ').replace(dateTokens[0][0],' ').replace(/\b(?:at|on)\b/gi,' ').replace(/[,.!?]/g,' ').trim();
@@ -87,19 +89,8 @@ export function parseExplicitCalendarStart(message:string,now=new Date().toISOSt
  // Location, duration, guests, availability checks and constraints remain in
  // the model-backed path until this deterministic parser can represent them.
  if(remainder)return null;
- const dateToken=dateTokens[0][0].toLowerCase();let date:string;
- const today=localDateTime(Date.parse(now),'Europe/London').date;
- if(!today)return null;
- if(dateToken==='today'||dateToken==='tonight')date=today;
- else if(dateToken==='tomorrow'||dateToken==='tmr')date=addLocalDays(today,1);
- else if(/^\d{4}-\d{2}-\d{2}$/.test(dateToken)){
-  const parsed=new Date(`${dateToken}T00:00:00.000Z`);if(!Number.isFinite(parsed.getTime())||parsed.toISOString().slice(0,10)!==dateToken)return null;date=dateToken;
- }else{
-  const weekday=dateToken.match(/^(next\s+|this\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/i);if(!weekday)return null;
-  const names=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'],utc=new Date(`${today}T00:00:00.000Z`),current=utc.getUTCDay(),target=names.indexOf(weekday[2].toLowerCase());
-  let delta=(target-current+7)%7;if(weekday[1]?.trim().toLowerCase()==='next')delta=delta===0?7:delta+7;
-  date=addLocalDays(today,delta);
- }
+ const date=parseExplicitCalendarDate(dateTokens[0][0],now);
+ if(!date)return null;
  const clock=times[0][0].toLowerCase().replace(/\s+/g,'');let hour:number,minute=0;
  if(clock==='midnight')hour=0;else if(clock==='noon')hour=12;else if(/[ap]m$/.test(clock)){const suffix=clock.slice(-2),parts=clock.slice(0,-2).split(':').map(Number);hour=parts[0];minute=parts[1]||0;if(suffix==='am'){if(hour===12)hour=0;}else if(hour!==12)hour+=12;}else{const parts=clock.split(':').map(Number);hour=parts[0];minute=parts[1];}
  const time=`${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`,startMs=zonedTimeToUtc(date,time,'Europe/London'),roundTrip=localDateTime(startMs,'Europe/London');
@@ -152,12 +143,14 @@ export function parseRestaurantSearchTerm(clause:string):string|null{
  return phrase?phrase.slice(0,80):null;
 }
 
+const CALENDAR_MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december'];
+const CALENDAR_NAMED_DAY='(?:(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\\s+(\\d{4}))?';
+
 export function parseExplicitCalendarDate(message:string,now:string):string|null{
  const today=localDateTime(Date.parse(now),'Europe/London').date;
  if(!today)return null;
  const weekdayNames=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
- const monthNames=['january','february','march','april','may','june','july','august','september','october','november','december'];
- const named=[...message.matchAll(/\b(?:(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+(\d{4}))?\b/gi)];
+ const named=[...message.matchAll(new RegExp(`\\b${CALENDAR_NAMED_DAY}\\b`,'gi'))];
  const iso=[...message.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)];
  const relative=[...message.matchAll(/\b(today|tonight|tomorrow|tmr)\b/gi)];
  const weekday=[...message.matchAll(/\b(?:(next|this)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/gi)];
@@ -165,12 +158,12 @@ export function parseExplicitCalendarDate(message:string,now:string):string|null
  const separateWeekdays=weekday.filter(match=>!named.some(date=>match.index!>=(date.index||0)&&match.index!<(date.index||0)+date[0].length));
  if(named.length+iso.length+relative.length+separateWeekdays.length!==1)return null;
  if(named.length){
-  const match=named[0],day=Number(match[2]),month=monthNames.indexOf(match[3].toLowerCase())+1;
+  const match=named[0],day=Number(match[2]),month=CALENDAR_MONTHS.findIndex(name=>name.startsWith(match[3].toLowerCase()))+1;
   let year=match[4]?Number(match[4]):Number(today.slice(0,4));
-  const valid=(candidate:number)=>{const value=`${candidate}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`,parsed=new Date(`${value}T00:00:00.000Z`);return parsed.toISOString().slice(0,10)===value;};
+  const valid=(candidate:number)=>{const value=`${String(candidate).padStart(4,'0')}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`,parsed=new Date(`${value}T00:00:00.000Z`);return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;};
   if(!valid(year))return null;
-  let value=`${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-  if(!match[4]&&value<today){year++;if(!valid(year))return null;value=`${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;}
+  let value=`${String(year).padStart(4,'0')}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+  if(!match[4]&&value<today){year++;if(!valid(year))return null;value=`${String(year).padStart(4,'0')}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;}
   if(match[1]&&weekdayNames[new Date(`${value}T00:00:00.000Z`).getUTCDay()]!==match[1].toLowerCase())return null;
   return value;
  }
