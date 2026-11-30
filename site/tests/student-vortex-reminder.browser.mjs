@@ -96,7 +96,7 @@ test('signed students request, review and explicitly save isolated Vortex event 
  assert.deepEqual((await (await f.request('student-b','/api/student-workspace/study-goals')).json()).goals,[]);
  assert.equal(await b.getByRole('heading',{name:'Reminder saved'}).count(),0);
  await b.getByRole('button',{name:'Find a Vortex event reminder'}).click();
- await b.getByLabel('Vortex event').waitFor();
+ await b.getByRole('region',{name:'Vortex event reminder',exact:true}).getByRole('combobox').waitFor();
  assert.equal(await b.getByRole('heading',{name:'Reminder saved'}).count(),0);
  assert.deepEqual(calls.filter(call=>call.operation==='confirm').map(call=>call.actor),['student-a','student-a']);
  assert.deepEqual(errors,[]);
