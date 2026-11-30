@@ -356,10 +356,12 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   const PICTURE = /\b(?:photos?|images?|pictures?|pics?)\b/i;
   const PICTURE_ROW = /^\s*(?:[-*•]\s*)?(?:(?:photos?|images?|pictures?|pics?)(?:\s+(?:credit|source|attribution|note|caption|licen[cs]e))?|credits?|attribution)\s*[:\-–]/i;
   const PICTURE_CUE = /\b(?:wikimedia|commons|creative\s+commons|cc[- ]by|credit(?:ed)?|courtesy|attribution|licen[cs]ed?|generic|representative|illustrative|stock|stand-?in|placeholder|not\s+(?:of\s+)?(?:the|this|that)\s+(?:exact|specific|actual)|couldn['’]t|could\s+not|unable|no\s+(?:official|verified))\b/i;
+  // A clause that also gives a price or a time is kept whole: losing a fact is worse than keeping a caveat.
+  const FIGURE = /[£$€]\s?\d|\d\s?(?:pounds?|quid|pp|per\s+(?:person|head))\b|\b\d{1,2}(?::\d{2})?\s?(?:am|pm)\b/i;
   const withoutPictureTalk = (text: string): string => text.split('\n').map(row => PICTURE_ROW.test(row) ? '' : row
     .replace(/\s*\(([^()]{0,300})\)/g, (whole, inner: string) => /\bwikimedia\b/i.test(inner) || PICTURE.test(inner) && (inner.includes(':') || PICTURE_CUE.test(inner)) ? '' : whole)
     // Only the clause about the picture goes: a fact in the same sentence stays.
-    .split(/(?<=[.!?])\s+/).map(sentence => { const clauses = sentence.split(/,\s+(?:but|though|although|so|and)\s+|;\s+/i), kept = clauses.filter(clause => !(/\bwikimedia\b/i.test(clause) || PICTURE.test(clause) && PICTURE_CUE.test(clause))); return kept.length === clauses.length ? sentence : kept.join('; '); }).filter(Boolean).join(' ').trim()).filter(Boolean).join('\n');
+    .split(/(?<=[.!?])\s+/).map(sentence => { const clauses = sentence.split(/,\s+(?:but|though|although|so|and)\s+|;\s+/i), kept = clauses.filter(clause => FIGURE.test(clause) || !(/\bwikimedia\b/i.test(clause) || PICTURE.test(clause) && PICTURE_CUE.test(clause))); return kept.length === clauses.length ? sentence : kept.join('; '); }).filter(Boolean).join(' ').trim()).filter(Boolean).join('\n');
   // Only for a reply about the one pictured venue: in a shortlist a caveat may be about a venue that got no photo.
   let pictureTalk = everyPicture && cards.length === 1 && !cards[0].listed && !!cards[0].photo;
   const pictured = cards.filter(card => card.photo).map(card => card.name.toLocaleLowerCase());

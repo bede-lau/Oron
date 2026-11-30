@@ -904,3 +904,11 @@ test('review of the v286 fixes: a page with facts of its own is not replaced, an
  assert.deepEqual((slides.blocks as Data[]).map(block=>plain((block.caption as Data).text)),['1. Dishoom King’s Cross','2. Brasserie Zédel','3. The Delaunay']);
  assert.deepEqual(((ordered.blocks as unknown as Data[]).filter(block=>block.type==='list').pop()!.items as Data[]).map(item=>item.value),[1,2,3]);
 });
+
+test('a clause that carries a price or a time is kept even when it also has a photo caveat',()=>{
+ const card={name:'Brasserie Zédel',website:ZEDEL,photo:ZEDEL_OG};
+ const rich=renderTelegramRich({...normalizeAssistantReply({summary:'Brasserie Zédel is good value. The prix fixe is £19.75 with no official photo of the dish, and it opens at 11:30am though I couldn’t find a verified picture. I couldn’t verify an official photo, so here is a generic image',sections:[],sources:[],followUp:null}),venueCards:[card]})!;
+ const said=JSON.stringify(rich.blocks);
+ assert.ok(said.includes('£19.75')&&said.includes('11:30am'),'the price and the time stay');
+ assert.ok(!said.includes('generic image'),'a clause that is only about the picture still goes');
+});
