@@ -164,7 +164,7 @@ function notionSectionTextMatches(content:string,title:string):boolean{
  const pattern=`(?:^| )${[...words.map(escape),lastPattern].join(' ')}(?: |$)`;
  return new RegExp(pattern,'u').test(directSourceTitleKey(content));
 }
-type AskOptions={ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;voiceDerived?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
+type AskOptions={telegramCommitment?:boolean;ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;voiceDerived?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
  /** A claimed durable turn. Every write below re-checks its fence; the final append commits its receipt. */
  turn?:TurnFence};
 function reportStage(callback:AskOptions['onStage'],entered:OronAgentStage[],stage:OronAgentStage){entered.push(stage);try{callback?.(stage);}catch{/* UI observers never change assistant behaviour. */}}
@@ -247,6 +247,29 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant').map(shieldCalculation);
  const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
  priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
+
+ if (options.telegramCommitment && options.turn && !options.voiceDerived && !attachments.length && sourceIds === undefined) {
+  const { handleCalendarCommitment } = await import('./calendar-commitment');
+  const prefs = await settings(owner);
+  const zone = validTimeZone(prefs.timeZone) ? prefs.timeZone : 'Europe/London';
+  const routed = await latency.measure('intent_dispatch', () => routeUserTurn({
+   message: redactCredentials(message), priorTurns: [], timeZone: zone,
+   webAllowed: false, selectedSources: false, attachments: [], forceTool: 'track_invitation_booking',
+  }));
+  operationModel = routed.model;
+  const previous = [...priorTurns].reverse().find(turn => turn.role === 'assistant' && typeof (turn as Data).calendarCommitmentId === 'string');
+  reportStage(options.onStage, enteredStages, 'gather_context');
+  const tracked = await handleCalendarCommitment(owner, message, routed.arguments, options.turn, (previous as Data | undefined)?.calendarCommitmentId);
+  const sources = (tracked.sources ?? []).map(({ title, url }) => ({ title, url }));
+  const stage = modelStageReceipt('intent_dispatch', routed.model, 'completed', {usage: routed.usage});
+  return await saveDeterministicAnswer({
+   reply: withoutRenderedTerminalPeriod({ summary: tracked.summary, sections: [], sources, followUp: null }),
+   completion: { status: tracked.status, checks: [], limitations: [] },
+   details: tracked.commitmentId ? { calendarCommitmentId: tracked.commitmentId } : {},
+   actionIds: tracked.actionIds, reason: 'calendar_commitment', sourceRevisions: [], anchor: false,
+   modelAccounting: { stages: [stage] },
+  });
+ }
 
  // The upload is persisted with the extraction review first. Subsequent drafts can
  // then refer to the original message in the existing action lineage guard.

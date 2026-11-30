@@ -19,6 +19,7 @@ export const TURN_TOOLS = [
   'prepare_external_action',
   'check_action_status',
   'cancel_action',
+  'track_invitation_booking',
 ] as const;
 export type TurnTool=typeof TURN_TOOLS[number];
 export type TurnDispatch={tool:TurnTool;arguments:Data;model:string;usage:unknown;attempts?:number};
@@ -58,6 +59,7 @@ const tools=[
  fn('read_calendar_agenda','Read named events and their details from the owner’s calendar.',object({request:string})),
  fn('prepare_calendar_booking','Prepare a calendar event. Set contextMode to new_event when the current message starts a separate event, including when it gives a new quoted title or says “separate”; use continue_event only when the user clearly refers to the active event or answers its pending question. For new_event, extract every field only from the current message and return that complete normalized request. Never copy an old title, venue, date, or description, and never ask whether to replace another event unless explicitly asked. If a venue address must be looked up, set venueSearchQuery and leave unverified address fields empty. Set colour only when the user names an event colour (for example "blue"). Set meet=true only when the user asks for a Google Meet or video call link on the event, meet=false only when they decline one, otherwise null. Set noTitle=true only when the user explicitly wants the event to have no title; a title that was simply not mentioned is null with noTitle=null.',object({request:string,contextMode:{type:'string',enum:['new_event','continue_event']},title:nullableString,date:{type:['string','null'],maxLength:10},startTime:{type:['string','null'],maxLength:5},endTime:{type:['string','null'],maxLength:5},durationMinutes:{type:['integer','null'],minimum:1,maximum:1440},location:nullableString,description:nullableString,colour:{type:['string','null'],maxLength:40},meet:{type:['boolean','null']},noTitle:{type:['boolean','null']},venueSearchQuery:nullableString})),
  fn('prepare_external_action','Prepare a reviewable email, task, Notion, or other supported action that the owner wants Oron to send, save or create in a connected account. Not for text the owner only wants written in chat. Do not claim it has been executed.',object({request:string,kind:{type:['string','null'],enum:['email','calendar','task','notion',null]}})),
+ fn('track_invitation_booking','Track one owner-requested Gmail invitation as a Calendar commitment for review, or handle status, retry and stop. eventName is the literal event name in the current owner message; omit for controls. Resolve the first explicitly requested reminder to a local date and 24-hour time. Leave missing or ambiguous reminder fields null. Never guess, never set an unrequested reminder, never authorize a provider write.',object({eventName:nullableString,reminderDate:{type:['string','null'],maxLength:10},reminderTime:{type:['string','null'],maxLength:5}})),
  fn('check_action_status','Check the status of a previously prepared action.',object({request:string})),
  fn('cancel_action','Cancel a draft or pending action only; do not execute any other side effect.',object({request:string})),
 ];
@@ -104,7 +106,7 @@ export async function routeUserTurn(input:{message:string;priorTurns:Data[];time
  // Capabilities are removed before dispatch when the caller's policy forbids
  // them. The model cannot select public search for a no-web or scoped-source turn.
  const allowedTools=input.webAllowed&&!input.selectedSources?tools:tools.filter(tool=>tool.name!=='search_public_web');
- const availableTools=input.forceTool?allowedTools.filter(tool=>tool.name===input.forceTool):allowedTools;
+ const availableTools=input.forceTool?allowedTools.filter(tool=>tool.name===input.forceTool):allowedTools.filter(tool=>tool.name!=='track_invitation_booking');
  const payload={message:input.message.slice(0,12000),recentTurns:safeHistory(input.priorTurns),attachments:input.attachments.slice(0,8).map(item=>({name:item.name.slice(0,160),mimeType:item.mimeType.slice(0,120)})),...(input.activeCalendarEvent?{activeCalendarEvent:{knownFields:redactModelContext(input.activeCalendarEvent.knownFields),originalHumanRequest:redactCredentials(input.activeCalendarEvent.originalHumanRequest).slice(0,4000)}}:{}),...(input.activeCalendarDraft?{activeCalendarDraft:redactModelContext(input.activeCalendarDraft)}:{})};
  const requestBody={max_output_tokens:700,reasoning:{effort:'low'},parallel_tool_calls:false,tool_choice:'required',tools:availableTools,instructions,input:JSON.stringify(payload)};
  // Routing only classifies the turn and has no side effects, so one bounded retry is safe for a timeout,

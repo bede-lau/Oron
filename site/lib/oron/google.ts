@@ -36,9 +36,9 @@ export async function googleCallback(owner:string,url:URL){
  if(!r.ok||typeof tokens.access_token!=='string'||!tokens.access_token)throw new HttpError(502,'Google could not complete the connection. Please try again.');
   const s=await settings(owner);const next:Data={...s,googleAccessToken:await seal(tokens.access_token,owner),googleRefreshToken:tokens.refresh_token?await seal(tokens.refresh_token,owner):undefined,googleExpires:Date.now()+(tokens.expires_in||3600)*1000,googleScopes:typeof tokens.scope==='string'?tokens.scope.split(/\s+/).filter(Boolean):[],googleConnectionId:crypto.randomUUID()};delete next.googleLive;await saveSettings(owner,next);
 }
-export async function googleToken(owner:string,signal?:AbortSignal){
+export async function googleToken(owner:string,signal?:AbortSignal,options:{forceRefresh?:boolean}={}){
  const s=await settings(owner);if(!s.googleAccessToken)throw new HttpError(409,'Connect Google in Settings first.');
- if(s.googleExpires>Date.now()+60000)return unseal(s.googleAccessToken,owner);
+ if(!options.forceRefresh&&s.googleExpires>Date.now()+60000)return unseal(s.googleAccessToken,owner);
  if(!s.googleRefreshToken)throw new HttpError(401,'Reconnect Google to refresh access.');
  const snapshot=JSON.stringify(s),snapshotValues=googleSettingsFields.map(()=>snapshot);
  const c=await client(owner,s);const {response:r,tokens}=await exchangeTokens(new URLSearchParams({client_id:c.id,client_secret:c.secret,refresh_token:await unseal(s.googleRefreshToken,owner),grant_type:'refresh_token'}),'Google token refresh is temporarily unavailable. Try again shortly.',signal);
