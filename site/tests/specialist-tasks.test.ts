@@ -72,12 +72,19 @@ test('a joined task runs independent specialists on isolated slices and the pare
  const otherTask=await getTask('other',task.id);assert.equal(otherTask,null,'tasks are owner scoped');
 });
 
-test('cancellation aborts active reads and discards late results',async t=>{
+test('cancellation aborts active reads and discards late results',{timeout:8_000},async t=>{
  const {insert}=fixture(t);seedSources(insert);
  let aborted=false;
- const slow:Partial<Adapters>={sources:async(_o,ids,_q,signal)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>resolve(ids.map(id=>({id,sourceId:id,title:'late',url:'https://late',snippet:'late'}))),1500);signal.addEventListener('abort',()=>{aborted=true;clearTimeout(timer);reject(new Error('aborted'));});})};
+ const started=Promise.withResolvers<void>();
+ const slow:Partial<Adapters>={sources:async(_o,ids,_q,signal)=>new Promise(resolve=>{
+  signal.addEventListener('abort',()=>{
+   aborted=true;
+   resolve(ids.map(id=>({id,sourceId:id,title:'late',url:'https://late',snippet:'late'})));
+  },{once:true});
+  started.resolve();
+ })};
  const running=runJoinedTask('owner',{requestText:'Slow read',specialists:[{profileId:'document-analyst',sourceIds:['src-a']}]},{adapters:adapters(slow),watchMs:50});
- await wait(150);
+ await started.promise;
  const tasks=await listTasks('owner');assert.equal(tasks.length,1);assert.equal(tasks[0].status,'running');
  const cancelled=await cancelTask('owner',tasks[0].id);
  assert.equal(cancelled.status,'cancelled');
