@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Export current journal entries
+
+The signed journal view is the source for saved reflections, goal history and weekly evidence. A confirmed removal targets one entry and revision. The next successful read recomputes evidence from the remaining entries. Export starts a fresh signed read before building the local JSON. A failed or cancelled read yields no file. Leaving the panel cancels the response. A deleted edit or stale reminder review clears with the newly read rows. A separately approved private reminder is a distinct workspace record.
+
 ## Withdraw one current availability window
 
 A signed member can withdraw one normalized interval at the current board revision. Recompute overlap in the same group update. A plan that still fits keeps its identity and votes. If the plan no longer fits, the same update withdraws it and invalidates obsolete pending proposal notices. Delivery receipts preserve any outcome already observed.
