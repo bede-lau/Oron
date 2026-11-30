@@ -370,8 +370,13 @@ export function chatGoalBinding(goal:Goal,runId:string|null):ChatGoalBinding{
  return {id:goal.id,version:goal.version,runId,expires:Date.now()+30*60_000};
 }
 
+const openGoalPattern=/^(?:please )?(?:open|check in on|check in with|review) my goal (.{1,124})$/i;
+export function isGoalConversationTurn(text:string,binding:ChatGoalBinding|undefined){
+ return openGoalPattern.test(text.trim())||!!binding&&classifyCheckinReply(text).kind!=='unknown';
+}
+
 export async function goalConversationTurn(owner:string,text:string,binding:ChatGoalBinding|undefined,turn?:TurnFence){
- const open=/^(?:please )?(?:open|check in on|check in with|review) my goal (.{1,124})$/i.exec(text.trim());
+ const open=openGoalPattern.exec(text.trim());
  if(open){
   const title=open[1].trim().replace(/[.!?]$/,'').replace(/^["“]|["”]$/g,'').trim();
   const rows=await db().prepare("SELECT id FROM records WHERE owner=? AND kind='accountability-goal' AND json_extract(data,'$.status')='active' AND lower(json_extract(data,'$.title'))=lower(?) LIMIT 2").bind(owner,title).all<{id:string}>();

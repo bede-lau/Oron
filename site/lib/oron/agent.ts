@@ -81,8 +81,9 @@ import {researchWeb} from './web-research';
 import {maybeRunWorkflowTurn} from './workflow-chat';
 import {isSyntheticQaRecord} from './synthetic-qa';
 import {workflowEligible,type Planner} from './workflow-planner';
-import {calendarBookingRequest,routeUserTurn,type TurnDispatch,type TurnScope} from './turn-router';
+import {calendarBookingRequest,routeUserTurn,type TurnDispatch,type TurnScope,type WorkspaceTaskTool} from './turn-router';
 import {maybeRunComposedTurn} from './composition';
+import {admitComposedIntent} from './integration-admission';
 import {rebindCompositionHead} from './composition-store';
 import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
 import {activePendingEvent,calendarWindowDraft,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,isStandaloneRequest,mergeEventState,missingEventFields,recoverCalendarWindowConflict,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
@@ -93,7 +94,7 @@ import {savedSourceCountRequest,savedSourceCountRows} from './saved-source-count
 import {resumeNotionPageQuestion} from './notion-page-reference';
 import type {BookingDraft} from './calendar-booking';
 import {independentPublicSearchCandidate,independentPublicSearchQuery,withoutIanaTimeZones} from './independent-public-search';
-import {chatGoalBinding,createGoal,goalConversationTurn,type ChatGoalBinding} from './accountability';
+import {chatGoalBinding,createGoal,goalConversationTurn,isGoalConversationTurn,type ChatGoalBinding} from './accountability';
 import {reviewCommitment,commitmentFromTurn} from './commitment-conversation';
 import {getPendingDecisions,saveCommitment} from './followups';
 import {briefCommitmentItems,briefOverviewRequest} from './brief-overview';
@@ -175,6 +176,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  };
  /** Deterministic verified answers get the same capture, fenced append and correction anchor as synthesized ones. */
  let operationModel='deterministic';
+ let workspaceStage:ModelStageReceipt|undefined;
  // Set once dialogue state is known: a read-only detour answer is marked so the pending event resumes after it.
  let pausedEventMarker:{v:1;eventTurnId:string|null}|null=null;
  const withPausedEvent=(details:Data):Data=>pausedEventMarker&&!details.actionIntent&&!details.calendarTask&&!(Array.isArray(details.actionIds)&&details.actionIds.length)?{...details,pausedEvent:pausedEventMarker}:details;
@@ -185,23 +187,100 @@ const accessFenced=(refs:{id:string;revision:number}[])=>refs.map(ref=>({...ref,
 const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;status:string;detail:string}[];limitations:string[]}>(args:{reply:AssistantReply;completion:C;details:Data;reason:string;sourceRevisions:{id:string;revision:unknown}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[];autoMemoryGuards?:unknown[];anchor?:boolean;contextMessageRefs?:{id:string;conversationId:string}[];guard?:GoogleConnectionGuard;actionIds?:string[];timeoutMs?:number;conflict?:string;preserveSectionText?:boolean;publicWeb?:boolean;modelAccounting?:Data;uploadIds?:string[]})=>{
   const submittedUploads=(args.uploadIds?attachments:[]).map(({id,name,mimeType,size})=>({id,name,mimeType,size,url:`/api/attachments/${encodeURIComponent(id)}`}));
   const uploadIds=args.uploadIds||submittedUploads.map(file=>file.id);
-  const stages:ModelStageReceipt[]=args.modelAccounting?.stages||[];
+  const modelAccounting=workspaceStage?{...args.modelAccounting,stages:[workspaceStage,...(args.modelAccounting?.stages||[])],costUsd:args.modelAccounting?.costUsd??null}:args.modelAccounting;
+  const stages:ModelStageReceipt[]=modelAccounting?.stages||[];
   const usage=stages.some(stage=>stage.usage)?stages.reduce((total,stage)=>({input_tokens:total.input_tokens+Number(stage.usage?.input_tokens||0),output_tokens:total.output_tokens+Number(stage.usage?.output_tokens||0)}),{input_tokens:0,output_tokens:0}):null;
   const route={tier:'fast' as const,model:stages.at(-1)?.model||operationModel,web:args.publicWeb===true,reason:args.reason,maxOutputTokens:args.publicWeb?3400:0,maxToolCalls:args.publicWeb?3:0,timeoutMs:args.timeoutMs??0,estimatedMaxCostUsd:stages.length||args.publicWeb?null:0};
   const reply=args.preserveSectionText&&args.reply.sections.length?args.reply:withoutRenderedTerminalPeriod(args.reply),contextMessageRefs=args.contextMessageRefs||[],actionIds=args.actionIds||[],sourceIds=args.sourceRevisions.map(ref=>ref.id);
   const memoryRevisions=args.memoryRevisions||[],wikiRevisions=args.wikiRevisions||[],memoryIds=memoryRevisions.map(ref=>ref.id),wikiIds=wikiRevisions.map(ref=>ref.id);
   // Without a currently valid lineage there is no correction anchor at all (fail closed), never a lineage-free one.
   const capture=args.anchor===false?null:await putUnderTurn(owner,'task-capture',{conversationId:conversation.id,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,wikiIds,attachmentIds:uploadIds,contextMessageRefs,unscopedContext:false,expiresAt:Date.now()+15*60*1000,selectedSourceIds:null},options.turn);
-  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...withPausedEvent({...args.details,actionIds}),...(args.modelAccounting?{usage,modelAccounting:args.modelAccounting,costUsd:args.modelAccounting.costUsd}:{}),actionIds,model:route.model,web:route.web,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,memoryRevisions,autoMemoryGuards:args.autoMemoryGuards||[],wikiIds,wikiRevisions,attachmentIds:uploadIds,contextMessageRefs,...(capture?{taskCaptureId:capture.id}:{}),completion:args.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},submittedUploads,args.guard,options.turn));
+  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...withPausedEvent({...args.details,actionIds}),...(modelAccounting?{usage,modelAccounting,costUsd:modelAccounting.costUsd}:{}),actionIds,model:route.model,web:route.web,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,memoryRevisions,autoMemoryGuards:args.autoMemoryGuards||[],wikiIds,wikiRevisions,attachmentIds:uploadIds,contextMessageRefs,...(capture?{taskCaptureId:capture.id}:{}),completion:args.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},submittedUploads,args.guard,options.turn));
   if(!saved)throw new HttpError(409,args.conflict||'The conversation or Google connection changed while Oron was checking the calendar. Ask again.');
-  if(capture)await runPostAnswer(recordAnswer(saved,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds,memoryIds,wikiIds,taskCaptureId:capture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:args.sourceRevisions,result:'answered',completion:args.completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages],...(args.modelAccounting?{modelAccounting:args.modelAccounting}:{})},stages:[...enteredStages],usage,inputChars:message.length,attachmentBytes:0,attachmentIds:uploadIds,droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
+  if(capture)await runPostAnswer(recordAnswer(saved,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds,memoryIds,wikiIds,taskCaptureId:capture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:args.sourceRevisions,result:'answered',completion:args.completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages],...(modelAccounting?{modelAccounting}:{})},stages:[...enteredStages],usage,inputChars:message.length,attachmentBytes:0,attachmentIds:uploadIds,droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
   completed=true;
   return {reply,...saved,actionIds,...(args.details.venueResearch?{venueResearch:args.details.venueResearch}:{}),model:route.model,route,completion:args.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
  };
- // Explicit local code questions bypass action and web routing. The companion
- // is bounded to the repository selected on the owner's machine.
+ // Load the fenced conversation used for admission and model dispatch.
+ let earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,100));
+ let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant').map(shieldCalculation);
+ const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
+ priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
+
+ let ownerTimeZone='Europe/London';
+ // One settings read per turn: setup, routing and the agenda read share it.
+ let ownerSettingsRead:ReturnType<typeof settings>|null=null;
+ const turnSettings=()=>ownerSettingsRead??=settings(owner);
+ const modelFirst=runtime().MODEL_FIRST_ROUTER!=='false';
+ const reviewTurn=priorTurns.at(-1);
+ const unscopedOwnerTurn=!options.generatedPrompt&&sourceIds===undefined&&!attachments.length;
+ const previousAssistant=reviewTurn?.role==='assistant'?reviewTurn as Data:null;
  const graphQuestion=codegraphQuestion(message);
- if(graphQuestion){
+ const prefs=unscopedOwnerTurn?await turnSettings():null;
+ const timeZone=prefs&&validTimeZone(prefs.timeZone)?prefs.timeZone:undefined;
+ if(timeZone)ownerTimeZone=timeZone;
+ const telegramReady=!!prefs?.telegramChatId&&!!prefs?.telegramUserId;
+ let newContact:ReturnType<typeof contactCreateRequest>=null;
+ let contactError='';
+ if(unscopedOwnerTurn){
+  try{newContact=contactCreateRequest(message);}catch(error){
+   contactError=error instanceof Error?error.message:'Provide a contact name and one email';
+  }
+ }
+ const adminApi=unscopedOwnerTurn?await import('./life-admin'):null;
+ const adminStatus=adminApi?.requestStatusKind(message);
+ const priorAdmin=adminStatus?[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&(turn as Data).lifeAdminAction&&(adminStatus==='latest'||(turn as Data).lifeAdminAction.kind===adminStatus)) as Data|undefined:undefined;
+ const admin=adminApi?.lifeAdminRequest(message,previousAssistant?.lifeAdminPending,ownerTimeZone,telegramReady);
+ let commitment=unscopedOwnerTurn?commitmentFromTurn(message,previousAssistant?.commitmentProposal,{timeZone,telegramReady}):null;
+ const goalReply=unscopedOwnerTurn&&isGoalConversationTurn(message,previousAssistant?.goalCheckin);
+ const transition=unscopedOwnerTurn&&!goalReply?accountabilitySetupFromTurn(message,previousAssistant,{timeZone,telegramReady}):null;
+
+ const previousUploadReview=reviewTurn?.role==='assistant'?(reviewTurn as Data).attachmentEventReview as AttachmentEventReview|undefined:undefined;
+ const newUploadEvent=attachments.length>0&&requestsAttachmentEvent(message);
+ const newPageUrl=!attachments.length&&sourceIds===undefined&&!options.generatedPrompt?calendarPageRequest(message):null;
+ const selectedEventId=!attachments.length&&sourceIds?.length===1&&requestsAttachmentEvent(message)?sourceIds[0]:null;
+ const prepareUpload=/^prepare calendar draft[.!]?$/i.test(message.trim());
+ const correction=/^calendar detail:\s*([\s\S]{1,1500})$/i.exec(message.trim())?.[1]?.trim();
+ const cancelUpload=/^cancel calendar draft[.!]?$/i.test(message.trim());
+ const continuingUpload=!attachments.length&&previousUploadReview&&(prepareUpload||correction||cancelUpload);
+ const matchingSourceScope=sourceIds===undefined||!!selectedEventId||sourceIds.length===1&&sourceIds[0]===previousUploadReview?.savedSource?.id;
+ const newLabel=unscopedOwnerTurn?/^(?:please\s+)?(?:create|make|add) (?:a |the |an? new )?gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!]?$/i.exec(message.trim()):null;
+ const labelSummary=unscopedOwnerTurn?/^(?:please\s+)?(?:check|show|summarize|summarise)(?: my| the)? gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!?]?$/i.exec(message.trim()):null;
+ const hasEventReview=!!(matchingSourceScope&&!options.generatedPrompt&&(newUploadEvent||newPageUrl||selectedEventId||continuingUpload));
+ const routeWorkspace=async(tasks:WorkspaceTaskTool[])=>{
+  if(!modelFirst||!tasks.length)return null;
+  const zone=(await turnSettings()).timeZone;
+  const selection=await latency.measure('intent_dispatch',()=>routeUserTurn({
+   message:redactCredentials(message),priorTurns:graphQuestion?[]:priorTurns.slice(-4) as Data[],
+   timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
+   selectedSources:sourceIds!==undefined,attachments:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,
+  }));
+  workspaceStage=modelStageReceipt('intent_dispatch',selection.model,'completed',{usage:(selection.attempts||1)>1?undefined:selection.usage});
+  operationModel=selection.model;
+  routerDiagnostics={router:routerDecision(selection)};
+  tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(selection.usage));
+  return selection;
+ };
+ const workspaceClarification=(selection:TurnDispatch)=>{
+  const question=typeof selection.arguments.question==='string'?selection.arguments.question.trim().slice(0,300):'';
+  if(!question)throw new HttpError(502,'Oron could not prepare that question. Please try again.');
+  return saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},
+   completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'workspace_tool_clarification',sourceRevisions:[],anchor:false});
+ };
+ const workspaceCandidates:WorkspaceTaskTool[]=[];
+ if(graphQuestion)workspaceCandidates.push('read_repository_graph');
+ if(hasEventReview)workspaceCandidates.push('review_sourced_calendar_event');
+ if(newContact||contactError)workspaceCandidates.push('prepare_google_contact');
+ if(newLabel)workspaceCandidates.push('prepare_gmail_label');
+ if(labelSummary)workspaceCandidates.push('read_gmail_label');
+ if(commitment)workspaceCandidates.push('review_personal_commitment');
+ if(priorAdmin||admin)workspaceCandidates.push('prepare_life_admin_request');
+ if(goalReply||transition)workspaceCandidates.push('manage_goal_conversation');
+ const workspaceSelection=await routeWorkspace(workspaceCandidates);
+ if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection);
+ const allowsWorkspace=(tool:WorkspaceTaskTool)=>!modelFirst||workspaceSelection?.tool===tool;
+ // The companion is bounded to the repository selected on the owner's machine.
+ if(graphQuestion&&allowsWorkspace('read_repository_graph')){
   if(sourceIds!==undefined||attachments.length)throw new HttpError(400,'Clear selected sources and attachments before using CodeGraph.');
   if(!runtime().OPENAI_API_KEY)throw new HttpError(503,'The OpenAI connection needs an API key.');
   const evidence=await requestCodegraph(owner,graphQuestion);
@@ -217,18 +296,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   reply.sources=[];
   return await saveDeterministicAnswer({reply,completion:{status:'evidence_ready',checks:[{id:'codegraph',status:'satisfied',detail:'A bounded local CodeGraph result was used.'}],limitations:[]},details:{unscopedContext:true},reason:'codegraph',sourceRevisions:[],anchor:false});
  }
- // Route every human message before any natural-language workflow recognizer.
- // The model receives bounded conversation state and must select one capability;
- // all connector policy, validation, and approval gates remain in the executor.
- let earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,100));
- let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant').map(shieldCalculation);
- const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
- priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
-
- // The upload is persisted with the extraction review first. Subsequent drafts can
- // then refer to the original message in the existing action lineage guard.
- const reviewTurn=priorTurns.at(-1);
- if(!options.generatedPrompt && sourceIds===undefined && !attachments.length){
+ if(!workspaceSelection && !options.generatedPrompt && sourceIds===undefined && !attachments.length){
   const {rideHandoffTurn}=await import('./ride-handoff');
   const last=earlyThread?.messages.at(-1);
   const pending=last?.role==='assistant' && last.id===reviewTurn?.id?(last as Data).rideReview:undefined;
@@ -243,16 +311,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(ride)return saveDeterministicAnswer({reply:ride.reply,completion:{status:ride.reply.sources.length?'evidence_ready':'needs_input',checks:[],limitations:[]},
    details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{})},reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
  }
- const previousUploadReview=reviewTurn?.role==='assistant'?(reviewTurn as Data).attachmentEventReview as AttachmentEventReview|undefined:undefined;
- const newUploadEvent=attachments.length>0&&requestsAttachmentEvent(message);
- const newPageUrl=!attachments.length&&sourceIds===undefined&&!options.generatedPrompt?calendarPageRequest(message):null;
- const selectedEventId=!attachments.length&&sourceIds?.length===1&&requestsAttachmentEvent(message)?sourceIds[0]:null;
- const prepareUpload=/^prepare calendar draft[.!]?$/i.test(message.trim());
- const correction=/^calendar detail:\s*([\s\S]{1,1500})$/i.exec(message.trim())?.[1]?.trim();
- const cancelUpload=/^cancel calendar draft[.!]?$/i.test(message.trim());
- const continuingUpload=!attachments.length&&previousUploadReview&&(prepareUpload||correction||cancelUpload);
- const matchingSourceScope=sourceIds===undefined||!!selectedEventId||sourceIds.length===1&&sourceIds[0]===previousUploadReview?.savedSource?.id;
- if(matchingSourceScope&&!options.generatedPrompt&&(newUploadEvent||newPageUrl||selectedEventId||continuingUpload)){
+ if(hasEventReview&&allowsWorkspace('review_sourced_calendar_event')){
   const prior=continuingUpload?previousUploadReview:undefined;
   const refs=new Map<string,{id:string;conversationId:string}>();
   const fileMetadata=prior?prior.attachmentIds.map(id=>{
@@ -320,50 +379,34 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const when=event.allDay?`${event.start} through ${new Date(Date.parse(event.end+'T00:00:00Z')-86400000).toISOString().slice(0,10)} (all day)`:formatInterval(Date.parse(event.start),Date.parse(event.end),event.timeZone)+' ('+event.timeZone+')';
   return saveUploadReply({summary:review.savedSource?'Check the event details from your selected source':review.webPage?'Check the event details from the linked page':'Check the event details from your upload',sections:[{title:event.title,items:[when,...(event.location?[event.location]:[]),'Primary calendar']}],sources,followUp:'Reply “Prepare calendar draft” or send a correction starting with “Calendar detail:”'},review);
  }
- if(!options.generatedPrompt&&sourceIds===undefined&&!attachments.length){
-  let newContact:ReturnType<typeof contactCreateRequest>;
-  try{newContact=contactCreateRequest(message);}catch(error){
-   return saveDeterministicAnswer({reply:{summary:error instanceof Error?error.message:'Provide a contact name and one email',sections:[],sources:[],followUp:null},completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'google_contact_clarification',sourceRevisions:[],anchor:false});
+ if(contactError&&allowsWorkspace('prepare_google_contact')){
+   return saveDeterministicAnswer({reply:{summary:contactError,sections:[],sources:[],followUp:null},completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'google_contact_clarification',sourceRevisions:[],anchor:false});
   }
-  if(newContact){
+ if(newContact&&allowsWorkspace('prepare_google_contact')){
    const key=options.turn?await turnActionKey(options.turn):'contact:'+await actionHash({newContact,head:priorTurns.at(-1)?.id??null});
    const action=await ownerActions().create(owner,newContact,{conversationId:conversation.id,idempotencyKey:key,turn:options.turn});
    return saveDeterministicAnswer({reply:{summary:'Your Google contact is ready to review',sections:[{title:'Contact details',items:[newContact.name,newContact.email]}],sources:[],followUp:null},completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'google_contact_draft',actionIds:[action.id],sourceRevisions:[],anchor:false});
   }
-  const newLabel=/^(?:please\s+)?(?:create|make|add) (?:a |the |an? new )?gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!]?$/i.exec(message.trim());
-  const labelSummary=/^(?:please\s+)?(?:check|show|summarize|summarise)(?: my| the)? gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!?]?$/i.exec(message.trim());
-  if(newLabel){
+ if(newLabel&&allowsWorkspace('prepare_gmail_label')){
    const name=newLabel[1].trim();
    const key=options.turn?await turnActionKey(options.turn):'gmail-label:'+await actionHash({name,head:priorTurns.at(-1)?.id??null});
    const action=await ownerActions().create(owner,{kind:'gmail-label',name},{conversationId:conversation.id,idempotencyKey:key,turn:options.turn});
    return saveDeterministicAnswer({reply:{summary:'Your Gmail label is ready to review',sections:[{title:'Label name',items:[name]}],sources:[],followUp:null},completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'gmail_label_draft',actionIds:[action.id],sourceRevisions:[],anchor:false});
   }
-  if(labelSummary){
+ if(labelSummary&&allowsWorkspace('read_gmail_label')){
    const {readGmailLabelSummary}=await import('./gmail-history');
    const result=await readGmailLabelSummary(owner,await list(owner,'source',200),labelSummary[1].trim());
    const ok=result.status==='read';
    const reply:AssistantReply={summary:ok?(result.label?`${result.label.name} has ${result.label.messages} messages, including ${result.label.unread} unread`:'I couldn’t find one Gmail label with that exact name'):result.reason,sections:[],sources:ok&&result.label?[{title:result.label.name,url:'https://mail.google.com/mail/u/0/#'+(result.label.name.toUpperCase()==='INBOX'?'inbox':'label/'+encodeURIComponent(result.label.name))}]:[],followUp:null};
    return saveDeterministicAnswer({reply,completion:{status:ok?'evidence_ready':'incomplete',checks:[],limitations:ok?[]:[result.reason]},details:{},reason:'gmail_label_summary',guard:ok?result.guard:undefined,sourceRevisions:ok?[result.source]:[],anchor:false});
   }
- }
- let ownerTimeZone='Europe/London';
- // One settings read per turn: setup, routing and the agenda read share it.
- let ownerSettingsRead:ReturnType<typeof settings>|null=null;
- const turnSettings=()=>ownerSettingsRead??=settings(owner);
- // F02 setup is deterministic and proposal-only: only exact owner turns can advance
- // the current thread's code-owned draft, and only its explicit confirmation creates a goal.
- if(!options.generatedPrompt&&sourceIds===undefined&&!attachments.length){
-  const previousAssistant=priorTurns.at(-1)?.role==='assistant'?priorTurns.at(-1) as Data:null;
-  const prefs=await turnSettings();
-  const telegramReady=!!prefs.telegramChatId&&!!prefs.telegramUserId;
-  const timeZone=validTimeZone(prefs.timeZone)?prefs.timeZone:undefined;
-  if(timeZone)ownerTimeZone=timeZone;
-  const budget=budgetCheck(message,Date.now(),ownerTimeZone);
+ // Exact owner text and the bound draft still determine the effect of a selected tool.
+ if(prefs){
+  const budget=workspaceSelection?null:budgetCheck(message,Date.now(),ownerTimeZone);
   if(budget){
    return saveDeterministicAnswer({reply:budget.reply,completion:{status:budget.ready?'evidence_ready':'needs_input',checks:[{id:'budget_figures',status:budget.ready?'satisfied':'missing',detail:budget.ready?'Calculated from explicitly provided figures.':'The budget figures need clarification.'}],limitations:[]},details:{privateCalculation:true},reason:'budget_check',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  let commitment=commitmentFromTurn(message,previousAssistant?.commitmentProposal,{timeZone,telegramReady});
-  if(commitment){
+  if(commitment&&allowsWorkspace('review_personal_commitment')){
    let summary:string;
    let contactGuard:GoogleConnectionGuard|undefined;
    const details:Data={};
@@ -398,21 +441,16 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    }
    return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion:{status:commitment.kind==='confirm'?'evidence_ready':'needs_input',checks:[],limitations:[]},details,reason:'commitment_capture',guard:contactGuard,sourceRevisions:[],anchor:false});
   }
-  const {lifeAdminRequest,requestStatusKind}=await import('./life-admin');
-  const adminStatus=requestStatusKind(message);
-  if(adminStatus){
-   const previous=[...priorTurns].reverse().find(turn=>turn.role==='assistant' && (turn as Data).lifeAdminAction && (adminStatus==='latest'||(turn as Data).lifeAdminAction.kind===adminStatus)) as Data|undefined;
-   if(previous){
+  if(priorAdmin&&allowsWorkspace('prepare_life_admin_request')){
+   const previous=priorAdmin;
     const action=await ownerActions().get(owner,previous.lifeAdminAction.id);
     if(action?.conversationId===conversation.id && action.payload.kind==='email'){
      const sent=action.status==='succeeded' && action.receipt?.verified===true;
      const summary=sent?'Gmail confirmed the request was sent. The provider’s decision is still unconfirmed':action.status==='unknown'||action.status==='executing'?'Gmail delivery is unconfirmed. Check the existing request in Drafts before taking further action':'The email request is '+action.status+'. The provider’s decision is unconfirmed';
      return saveDeterministicAnswer({reply:{summary,sections:[],sources:[],followUp:null},completion:{status:'evidence_ready',checks:[],limitations:[]},details:{lifeAdminAction:previous.lifeAdminAction},reason:'life_admin_status',sourceRevisions:[],anchor:false});
     }
-   }
   }
-  const admin=lifeAdminRequest(message,previousAssistant?.lifeAdminPending,ownerTimeZone,telegramReady);
-  if(admin){
+  if(admin&&allowsWorkspace('prepare_life_admin_request')){
    if(admin.type==='clarify')return saveDeterministicAnswer({reply:{summary:admin.prompt,sections:[],sources:[],followUp:null},completion:{status:'needs_input',checks:[],limitations:[]},details:{lifeAdminPending:admin.pending},reason:'life_admin_recipient',sourceRevisions:[],anchor:false});
    const key=options.turn?await turnActionKey(options.turn):'life-admin:'+await actionHash([conversation.id,admin.payload,previousAssistant?.id??null]);
    const action=await ownerActions().create(owner,admin.payload,{conversationId:conversation.id,idempotencyKey:key,turn:options.turn});
@@ -420,12 +458,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const reply:AssistantReply={summary:'Your '+admin.payload.subject.toLowerCase()+' is ready to edit in Drafts',sections:[{title:'Email draft',items:['To: '+admin.payload.to,'Subject: '+admin.payload.subject,admin.payload.body]}],sources:[{title:'Review email draft',url:runtime().SITE_ORIGIN?new URL(reviewPath,runtime().SITE_ORIGIN).href:reviewPath}],followUp:admin.followUp??null};
    return saveDeterministicAnswer({reply,completion:{status:'needs_input',checks:[],limitations:[]},details:{lifeAdminAction:{kind:admin.kind,id:action.id},commitmentProposal:admin.commitment},actionIds:[action.id],reason:'life_admin_draft',sourceRevisions:[],anchor:false});
   }
-  const goalUpdate=await goalConversationTurn(owner,message,previousAssistant?.goalCheckin,options.turn);
+  const goalUpdate=goalReply&&allowsWorkspace('manage_goal_conversation')?await goalConversationTurn(owner,message,previousAssistant?.goalCheckin,options.turn):null;
   if(goalUpdate){
    return saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:goalUpdate.summary,sections:[],sources:[],followUp:null}),completion:{status:'evidence_ready',checks:[],limitations:[]},details:goalUpdate.binding?{goalCheckin:goalUpdate.binding}:{},reason:'goal_conversation_checkin',sourceRevisions:[],anchor:false});
   }
-  const transition=accountabilitySetupFromTurn(message,previousAssistant,{timeZone,telegramReady});
-  if(transition){
+  if(transition&&allowsWorkspace('manage_goal_conversation')){
    let summary=transition.kind==='confirm'?'':transition.summary,setup=transition.draft;
    let goalCheckin:ChatGoalBinding|undefined;
    if(transition.kind==='confirm'){
@@ -445,6 +482,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion,details,reason:'accountability_goal_conversation',sourceRevisions:[],anchor:false,conflict:'This conversation changed. Reload it before continuing.'});
   }
  }
+ if(workspaceSelection)throw new HttpError(409,'That task is no longer available in this conversation. Ask again.');
  if(!options.generatedPrompt&&options.allowAutoWeb!==false&&sourceIds===undefined&&!attachments.length){
   const previousBasket=priorTurns.at(-1);
   const {groceryBasketTurn}=await import('./grocery-basket');
@@ -648,7 +686,6 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const lastTurn=priorTurns.at(-1);
  const resumedNotion=sourceIds===undefined&&!attachments.length&&lastTurn?.role==='assistant'?resumeNotionPageQuestion(message.trim(),(lastTurn as Data).notionDisambiguation):null;
  if(resumedNotion&&directSourceRequest(resumedNotion))message=resumedNotion;
- const modelFirst=runtime().MODEL_FIRST_ROUTER!=='false';
  const routingSettings=modelFirst?await turnSettings():{};
  const routingZone=validTimeZone(routingSettings.timeZone)?routingSettings.timeZone as string:'Europe/London';
  const ownerCalendarText=sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&!options.voiceDerived;
@@ -900,6 +937,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // selected source slice, a calendar analyst when a day is named, a public researcher when web is on.
  const specialistCommand=/^\s*(?:ask|run)?\s*specialists?\s*:\s*(\S[\s\S]*)$/i.exec(message);
  if(specialistCommand&&attachments.length===0&&!eventChain&&!options.generatedPrompt){
+  const choice=await routeWorkspace(['run_source_specialists']);
+  if(choice?.tool==='clarify_request')return workspaceClarification(choice);
   const {runJoinedTask,TASK_LIMITS,ANALYST_PROFILES}=await import('./specialist-tasks');
   const requestText=specialistCommand[1].replace(/\s+/g,' ').trim().slice(0,TASK_LIMITS.maxRequestChars);
   const ownerPrefs=await turnSettings();
@@ -922,7 +961,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const completion={status:task.status==='complete'||task.status==='partial'?'evidence_ready' as const:'incomplete' as const,checks,limitations:[...synthesis.limitations.filter(l=>!/cannot approve/.test(l)),...limitationsBase]};
   return saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:synthesis.summary,sections,sources,followUp:null}),completion,details:{specialistTaskId:task.id,specialistTaskStatus:task.status,evidenceOnly:true},reason:'specialists',sourceRevisions:[]});
  }
- if(attachments.length===0&&!eventChain&&!options.generatedPrompt){
+ if(attachments.length===0&&!eventChain&&!options.generatedPrompt&&
+    admitComposedIntent(message,{continuation:false,selectedSourceIds:sourceIds??null,attachments:0})){
+  const choice=await routeWorkspace(['run_cross_app_plan']);
+  if(choice?.tool==='clarify_request')return workspaceClarification(choice);
   const composed=await maybeRunComposedTurn(owner,{conversationId:conversation.id,message,head:priorTurns.at(-1)?.id??null,requestId:options.turn?.id??options.workflowRequestId??null,continuation:false,selectedSourceIds:sourceIds??null,attachments:0});
   if(composed){
    const completed=composed.children.filter(child=>child.status==='succeeded').length;

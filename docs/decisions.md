@@ -275,3 +275,9 @@ Batch 2 review corrections. Research sources are matched by exact address (schem
 Reuse one private outcome watch for exact Telegram approvals. Register which provider can prove each action and what identifier the verifier requires. An existing Gmail invitation commitment keeps its own lifecycle. Gmail sends require the sent label and the exact message identity, in addition to matching the reviewed content. Google Calendar, Tasks, Contacts and Notion keep their existing read-only verifiers. A Gmail label with no returned ID cannot be found safely by name alone.
 
 Preserve the existing watch ID and storage kind. Account, payload, owner conversation and privacy fences still apply. A watch that cannot confirm the action within seven days sends at most one inconclusive update during delivery hours. An expired watch can report the existing result but cannot make another provider request. Oron keeps the exact receipt in the action record.
+
+## 2026-11-30 · Ask the model to select workspace tools before dispatch
+
+Extend the shared typed router with a workspace tool registry. Local input and the active conversation may make a capability eligible. The model chooses one admitted tool, asks a question, or replies socially. It cannot supply IDs or approval flags to these tools. The chosen executor validates the original human input and applies the existing source, privacy and approval fences. A missing or invalid decision stops the turn before a connector or write. Explicit transport buttons still use their signed endpoints.
+
+First migrate grouped workspace requests and executable plans, including sourced Calendar reviews, commitments and goals, connected-account draft tools and explicitly requested read-only specialists. Keep the production model and timeout policy. Distinct provider handoffs and public-watch paths retain their existing checks pending their own migration.
