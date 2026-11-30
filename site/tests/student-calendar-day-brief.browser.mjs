@@ -4,7 +4,7 @@ import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
-import {googleFixture} from './student-google-calendar-fixture.ts';
+import {googleFixture,mailApi} from './student-google-calendar-fixture.ts';
 
 const require=createRequire(import.meta.url);
 let playwright;
@@ -13,14 +13,23 @@ try{playwright=require('playwright');}catch{playwright=require(join(process.env.
 test('two signed students include Google events in one private timeline and discard a stale day response',async t=>{
  const f=googleFixture();t.after(f.close);f.allowGoals(['student-a','student-b']);
  await f.connect('student-a','100000000000001001');await f.connect('student-b','100000000000002002');
+ f.enableMail();
+ async function connectMail(actor,sub){
+  const started=await f.request(actor,mailApi,'POST',{operation:'start'}),auth=new URL((await started.json()).url);
+  const callback=await f.request(actor,f.approvalPath(auth,sub));assert.equal(callback.status,303);
+  const review=await (await f.request(actor,mailApi)).json();
+  assert.equal((await f.request(actor,mailApi,'POST',{operation:'confirm',version:review.version})).status,200);
+ }
+ await connectMail('student-a','100000000000001001');await connectMail('student-b','100000000000002002');
  for(const [actor,title] of [['student-a','pack the lab notebook'],['student-b','bring the sketchbook']]){
   const draft=await (await f.request(actor,'/api/student-workspace/day','POST',{text:'Remind me to '+title+' tomorrow at 09:00 Europe/London',timeZone:'Europe/London'})).json();
   assert.equal((await f.request(actor,'/api/student-workspace/day','POST',{text:'confirm reminder',version:draft.version,timeZone:'Europe/London'})).status,200);
  }
- let outage=true,holdB=false,heldResolve=()=>{},releaseResolve=()=>{};
+ let outage=true,holdB=false,heldResolve=()=>{},releaseResolve=()=>{},gmailOutage=false,holdGmail=false,gmailHeld=()=>{},gmailRelease=()=>{};
  f.atEvents(async()=>{if(outage)throw new Error('synthetic provider outage');});
+ f.atInbox(async()=>{if(gmailOutage)throw new Error('synthetic Gmail outage');if(holdGmail){holdGmail=false;gmailHeld();await waitGmailRelease;}});
  const entry='/calendar-day-brief.js',bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
-  name:'student-calendar-brief-ui',resolveId(id){if(id===entry)return '\0student-calendar-brief-ui';},load(id){if(id==='\0student-calendar-brief-ui')return "import React from 'react';import {createRoot} from 'react-dom/client';import Day from '/app/student-day.tsx';createRoot(document.querySelector('main')).render(React.createElement(Day,{telegram:false,googleCalendar:true}));";}
+  name:'student-calendar-brief-ui',resolveId(id){if(id===entry)return '\0student-calendar-brief-ui';},load(id){if(id==='\0student-calendar-brief-ui')return "import React from 'react';import {createRoot} from 'react-dom/client';import Day from '/app/student-day.tsx';createRoot(document.querySelector('main')).render(React.createElement(Day,{telegram:false,googleCalendar:true,gmail:true}));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(row=>row.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
@@ -45,6 +54,7 @@ test('two signed students include Google events in one private timeline and disc
   await page.goto('https://fixture.example/');return {context,page};
  }
  const [one,two]=await Promise.all([open('student-a'),open('student-b')]);
+ assert.equal(f.mailCalls.length,0,'Gmail provider must not be read on mount');
  await one.page.getByRole('button',{name:'Tomorrow',exact:true}).click();
  const timeline=one.page.getByRole('region',{name:'Daily timeline'});
  await one.page.getByRole('button',{name:'Include Google events'}).waitFor();
@@ -71,5 +81,31 @@ test('two signed students include Google events in one private timeline and disc
  await secondTimeline.getByText('bring the sketchbook').waitFor();
  assert.equal(await secondTimeline.getByText('pack the lab notebook').count(),0);
  assert.deepEqual(f.calls.filter(call=>call.path.endsWith('/events')).map(call=>call.token).filter(Boolean).length>0,true);
+ const inbox=one.page.getByRole('region',{name:'Gmail Inbox in your day'});
+ await one.page.getByRole('button',{name:'Check Gmail Inbox'}).click();
+ await inbox.getByText('Review <b>notes</b>',{exact:true}).waitFor();
+ await inbox.getByText('100000000000001001@example.test',{exact:true}).first().waitFor();
+ assert.equal(await inbox.getByText('100000000000001001@example.test',{exact:true}).count(),3);
+ assert.equal(await two.page.getByText('100000000000001001@example.test',{exact:true}).count(),0,'a signed student peer must not see another inbox');
+ const peerInbox=two.page.getByRole('region',{name:'Gmail Inbox in your day'});
+ await peerInbox.getByRole('button',{name:'Check Gmail Inbox'}).click();
+ await peerInbox.getByText('100000000000002002@example.test',{exact:true}).first().waitFor();
+ assert.equal(await peerInbox.getByText('100000000000001001@example.test',{exact:true}).count(),0);
+ await one.page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+ await inbox.getByText('Review <b>notes</b>',{exact:true}).waitFor({state:'detached'});
+ assert.ok(await peerInbox.getByText('100000000000002002@example.test',{exact:true}).count()>0);
+ await one.page.getByRole('button',{name:'Include Google events'}).click();
+ await timeline.getByText('Seminar 100000000000001001',{exact:true}).waitFor();
+ gmailOutage=true;
+ await inbox.getByRole('button',{name:'Check Gmail Inbox'}).click();
+ await inbox.getByText(/Gmail is unavailable/).waitFor();
+ await one.page.getByText('pack the lab notebook',{exact:true}).waitFor();
+ await timeline.getByText('Seminar 100000000000001001',{exact:true}).waitFor();
+ gmailOutage=false;
+ const heldGmailResult=new Promise(resolve=>{gmailHeld=resolve;}),waitGmailRelease=new Promise(resolve=>{gmailRelease=resolve;});holdGmail=true;
+ await inbox.getByRole('button',{name:'Check Gmail Inbox'}).click();await heldGmailResult;
+ await one.page.evaluate(()=>window.dispatchEvent(new Event('oron-student-gmail-changed')));gmailRelease();
+ await one.page.waitForTimeout(100);
+ assert.equal(await inbox.getByText('Review <b>notes</b>',{exact:true}).count(),0,'late data after a Gmail change is discarded');
  await one.context.close();await two.context.close();
 });

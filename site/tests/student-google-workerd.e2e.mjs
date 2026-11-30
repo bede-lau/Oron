@@ -349,7 +349,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   assert.equal(review.status,'review');
   assert.equal((await request(actor,path,{operation:'confirm',version:review.version})).status,'linked');
  }
- return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads};
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,receivedAt:new Date(Number(received)).toISOString()};
 }
 
 test('compiled private Telegram calendar consent binds one exact day and suppresses revoked-event delivery',{timeout:45_000},async t=>{
@@ -711,6 +711,30 @@ test('compiled explicit private brief includes current Calendar evidence and sur
  assert.deepEqual(disconnected.googleCalendar,{state:'disconnected'});
  assert.equal(calls(),beforeStale+2);
  assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled day Inbox check stays scoped, uses metadata only and leaves other sources independent',{timeout:45_000},async t=>{
+ const f=await setup(t,{study:true}),path=base+'/day',input={operation:'gmail-brief'};
+ assert.deepEqual(await f.request(a,path,input),{state:'disconnected'});
+ const av=await f.connect(a,lanes.gmail);await f.connect(b,lanes.gmail);await f.connect(a,lanes.calendar);
+ const ordinary=await f.request(a,path+'?day=tomorrow&zone=UTC');assert.equal(ordinary.googleCalendar,undefined);
+ assert.equal(f.calls.filter(call=>call==='gmail').length,0);
+ const calendar={operation:'calendar-brief',day:'tomorrow',zone:'UTC',expectedDate:ordinary.date};
+ const expected=(await f.request(a,path,calendar)).googleCalendar.events;
+ const before=f.calls.length;
+ const first=await f.request(a,path,input),second=await f.request(b,path,input);
+ assert.equal(first.state,'checked');assert.ok(Number.isFinite(first.checkedAt));assert.equal(first.partial,false);
+ assert.deepEqual(first.headers,[{subject:'Header '+a,from:'example@example.invalid',received:f.receivedAt}]);
+ assert.equal(second.headers[0].subject,'Header '+b);
+ assert.deepEqual(f.calls.slice(before),['gmail','gmail','gmail','gmail']);
+ f.blocked.add('gmail');
+ assert.deepEqual(await f.request(a,path,input),{state:'unavailable'});
+ assert.deepEqual((await f.request(a,path,calendar)).googleCalendar.events,expected);
+ f.blocked.delete('gmail');
+ await f.request(a,lanes.gmail.path,{operation:'disconnect',version:av});
+ assert.deepEqual(await f.request(a,path,input),{state:'disconnected'});
+ assert.equal((await f.request(b,path,input)).headers[0].subject,'Header '+b);
+ assert.deepEqual(f.modelRequests,[]);assert.deepEqual(f.unexpected,[]);
 });
 
 test('compiled signed self-leave disconnects one student and restoration requires a fresh connection',{timeout:45_000},async t=>{

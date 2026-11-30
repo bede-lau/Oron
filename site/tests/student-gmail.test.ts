@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {googleFixture,mailApi,type GoogleOptions} from './student-google-calendar-fixture.ts';
+import type {StudentGmailDayBrief} from '../lib/oron/student-gmail.ts';
 
 function setup(){
  const f=googleFixture();f.enableMail();
@@ -44,6 +45,50 @@ test('bounded private header read, local exact subject and independently linked 
  assert.equal((await f.mailOp(a,{operation:'read',mode:'recent',version:one,q:'in:anywhere'})).status,400);
  assert.equal((await f.mailOp(a,{operation:'disconnect',version:one})).status,200);assert.equal((await f.status(a)).version,cal.version);
  assert.equal((await f.mailStatus(b)).version,two);assert.equal((await f.read(a,one)).status,409);
+});
+
+test('an explicit Your day Gmail check reads at most three scoped headers and preserves the independent day on failure',async t=>{
+ const f=setup();t.after(f.close);f.allowGoals([a,b]);
+ const day='/api/student-workspace/day',input={operation:'gmail-brief'};
+ const check=async(actor:string,b:object=input)=>{
+  const response=await f.request(actor,day,'POST',b);
+  return {status:response.status,cache:response.headers.get('Cache-Control'),data:await response.json() as StudentGmailDayBrief};
+ };
+ f.config.STUDENT_GMAIL_PARTICIPANTS=JSON.stringify([a]);
+ assert.deepEqual((await check(b)).data,{state:'not-enabled'});
+ assert.deepEqual((await check(a)).data,{state:'disconnected'});
+ assert.equal((await check(a,{...input,maxResults:100})).status,400);
+ assert.equal((await f.request(a,day,'POST',input,'https://unrelated.example')).status,403);
+ assert.deepEqual(f.mailCalls,[]);
+ f.enableMail();const one=await f.mailConnect(a,sa);await f.mailConnect(b,sb);await f.connect(a,'calendar-brief');
+ const proposal=await (await f.request(a,day,'POST',{text:'Remind me to bring my textbook tomorrow at 9am Europe/London',timeZone:'Europe/London'})).json() as {version:string};
+ assert.equal((await f.request(a,day,'POST',{text:'confirm reminder',version:proposal.version})).status,200);
+ assert.deepEqual(f.mailCalls,[]);
+ const started=Date.now(),first=await check(a);
+ assert.equal(first.status,200);assert.equal(first.cache,'no-store');
+ assert.equal(first.data.state,'checked');assert.ok(first.data.checkedAt>=started&&first.data.checkedAt<=Date.now());
+ assert.equal(first.data.partial,true);assert.equal(first.data.headers.length,3);
+ assert.deepEqual(first.data.headers.map(v=>v.subject),['Résumé','Re: Review <b>notes</b>','Review <b>notes</b>']);
+ for(const header of first.data.headers){
+  assert.deepEqual(Object.keys(header).sort(),['from','received','subject']);assert.equal(header.from,sa+'@example.test');
+ }
+ assert.equal(f.mailCalls.length,4);assert.equal(new URL(f.mailCalls[0]).searchParams.get('maxResults'),'3');
+ assert.ok(f.mailCalls.slice(1).every(url=>new URL(url).searchParams.get('format')==='metadata'));
+ const second=await check(b);assert.equal(second.data.state,'checked');
+ assert.ok(second.data.headers.every(header=>header.from===sb+'@example.test'));
+ assert.doesNotMatch(JSON.stringify([first,second]),/draftSelection|contentSelection|private body|private snippet|fixture-access/);
+ assert.equal(f.contentCalls.length,0);assert.equal(f.searchCalls.length,0);assert.equal(f.inserts.length,0);
+ const calendar={operation:'calendar-brief',day:'tomorrow',zone:'Europe/London'};
+ const beforeCalendar=f.mailCalls.length;
+ const daily=await (await f.request(a,day,'POST',calendar)).text();
+ assert.match(daily,/bring my textbook/i);assert.match(daily,/Seminar calendar-brief/);assert.equal(f.mailCalls.length,beforeCalendar);
+ f.atInbox(async()=>{throw new Error('private provider detail');});
+ assert.deepEqual((await check(a)).data,{state:'unavailable'});
+ assert.match(await (await f.request(a,day+'?day=tomorrow&zone=Europe%2FLondon')).text(),/bring my textbook/i);
+ f.atInbox(async()=>{assert.equal((await f.mailOp(a,{operation:'disconnect',version:one})).status,200);});
+ const beforeRevocation=f.mailCalls.length;
+ assert.deepEqual((await check(a)).data,{state:'unavailable'});assert.equal(f.mailCalls.length,beforeRevocation+1);
+ f.atInbox();assert.deepEqual((await check(a)).data,{state:'disconnected'});assert.equal((await check(b)).data.state,'checked');
 });
 test('exact grant, caller, identity and project checks before Gmail access',async t=>{
  const f=setup();t.after(f.close);delete f.config.STUDENT_GOOGLE_CLIENT_ID;delete f.config.STUDENT_GOOGLE_CLIENT_SECRET;

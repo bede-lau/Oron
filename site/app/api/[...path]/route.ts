@@ -590,6 +590,9 @@ async function handle(request:Request){
     if(input?.operation==='load-voice-commitment'){
      if(Object.keys(input).length!==1)throw new HttpError(400,'Retrieve the current voice commitment without any extra fields.');
      data=await (await import('@/lib/oron/student-voice-reminder')).loadStudentVoiceCommitment(access.grant);
+    }else if(input?.operation==='gmail-brief'){
+     if(Object.keys(input).length!==1)throw new HttpError(400,'Check your recent Inbox headers without any extra fields.');
+     data=await (await import('@/lib/oron/student-gmail')).studentGmailDayBrief(access.grant);
     }else if(input?.operation==='calendar-brief'){
      const {studentCalendarDayBrief}=await import('@/lib/oron/student-calendar-day-brief');
      data=await studentCalendarDayBrief(access.grant,input);
