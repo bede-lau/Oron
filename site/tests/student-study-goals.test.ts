@@ -78,3 +78,58 @@ test('removing a stopped goal clears private content and a late review retry can
  assert.equal(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(created.id)!.data,'{}');
  f.allowGoals([]);assert.equal((await f.request(a,endpoint)).status,404);assert.equal((await f.request(a,'/api/student-workspace/journal')).status,200);
 });
+
+test('study step outcomes use the current local cadence across clock changes and retain one scoped result through goal changes',async t=>{
+ const f=studentFixture();t.after(f.close);f.allowGoals([a,b]);
+ let now=0;t.mock.method(Date,'now',()=>now);
+ t.mock.method(globalThis,'fetch',async()=>{assert.fail('Step controls should use local storage only');});
+ const call=async <T,>(actor:string,input?:object)=>{
+  const r=await f.request(actor,endpoint,input?'POST':'GET',input);
+  return {status:r.status,data:await r.json() as T};
+ };
+ const list=async(actor:string)=>(await call<{goals:StudentStudyGoal[]}>(actor)).data.goals;
+ const scenarios=[
+  {title:'Weekly spring',schedule:{type:'weekly',weekday:0,time:'09:00'},initial:'2027-03-21T09:00:00Z',current:'2027-03-28T08:00:00Z',next:'2027-04-04T08:00:00Z'},
+  {title:'Daily autumn',schedule:{type:'daily',time:'09:00'},initial:'2027-10-30T08:00:00Z',current:'2027-10-31T09:00:00Z',next:'2027-11-01T09:00:00Z'},
+ ];
+ for(const [index,{title,schedule,initial,current,next}] of scenarios.entries()){
+  const firstAt=Date.parse(initial),currentAt=Date.parse(current),nextAt=Date.parse(next);
+  now=firstAt-60_000;
+  const proposal={...draft,title,schedule};
+  const review=await call<StudyGoalReview>(a,proposal);assert.equal(review.status,200);
+  const goal=(await call<StudentStudyGoal>(a,{operation:'confirm',token:review.data.token})).data;
+  const input={operation:'completeStep',id:goal.id,version:goal.version,occurrence:currentAt};
+  assert.equal(goal.nextDueAt,firstAt);assert.equal(goal.stepOccurrence,undefined);
+  assert.equal((await call(a,input)).status,409);
+  now=currentAt;
+  const window=(await list(a)).find(g=>g.id===goal.id)!;
+  assert.equal(window.nextDueAt,firstAt);assert.equal(window.stepOccurrence,currentAt);
+  assert.equal((await call(b,input)).status,409);assert.equal((await call(a,{...input,occurrence:firstAt})).status,409);
+  assert.equal((await call(a,{...input,occurrence:String(currentAt)})).status,400);
+  assert.equal((await call(a,{...input,recordedAt:currentAt})).status,400);
+  const winner=await Promise.all([call<StudentStudyGoal>(a,input),call<StudentStudyGoal>(a,{...input,operation:'deferStep'})]);
+  assert.deepEqual(winner.map(r=>r.status).sort(),[200,409]);
+  const result=winner.find(r=>r.status===200)!.data,outcome=result.lastStepOutcome!;
+  assert.deepEqual(outcome,{status:winner[0].status===200?'completed':'deferred',scheduledFor:currentAt,recordedAt:currentAt});
+  assert.equal(result.nextDueAt,nextAt);assert.equal(result.lastCheckedAt,null);assert.equal(result.stepOccurrence,undefined);
+  assert.equal((await call(a,input)).status,409);
+  const revised=await call<StudyGoalReview>(a,{...proposal,operation:'reviewRevision',id:goal.id,version:result.version,nextStep:'Read one paragraph'});
+  assert.equal(revised.status,200);
+  const currentGoal=(await call<StudentStudyGoal>(a,{operation:'confirm',token:revised.data.token})).data;
+  assert.deepEqual(currentGoal.lastStepOutcome,outcome);
+  now=nextAt;
+  const snoozed=(await call<StudentStudyGoal>(a,{operation:'defer',id:goal.id,version:currentGoal.version,occurrence:nextAt})).data;
+  assert.equal(snoozed.nextDueAt,nextAt+30*60_000);
+  assert.deepEqual(snoozed.lastStepOutcome,outcome);
+  if(index===0){
+   const stopped=await call<StudentStudyGoal>(a,{operation:'stop',id:goal.id,version:snoozed.version});
+   assert.equal(stopped.status,200);assert.deepEqual(stopped.data.lastStepOutcome,outcome);
+  }else{
+   const achievement=await call<{token:string}>(a,{operation:'reviewAchievement',id:goal.id,version:snoozed.version});
+   assert.equal(achievement.status,200);
+   const done=await call<StudentStudyGoal>(a,{operation:'confirmAchievement',id:goal.id,version:snoozed.version,token:achievement.data.token,confirmed:true});
+   assert.equal(done.status,200);assert.equal(done.data.status,'completed');assert.deepEqual(done.data.lastStepOutcome,outcome);
+  }
+ }
+ assert.deepEqual(await list(b),[]);
+});

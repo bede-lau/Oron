@@ -53,7 +53,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
    if(bill){
     const times=await billTimes(grant,row);
     goal={title:billMessage,nextStep:'',tone:'gentle',timeZone:times.timeZone,status:row.status,nextDueAt:times.remindAt,
-     schedule:{type:'once' as const,date:times.remindDate,time:times.remindTime},deferredFrom:undefined,deferOccurrence:undefined};
+     schedule:{type:'once' as const,date:times.remindDate,time:times.remindTime},deferredFrom:undefined,deferOccurrence:undefined,stepOccurrence:undefined};
    }else goal=await studyGoalView(grant,row,now);
   }catch{
    // Defer an unreadable goal without withdrawing consent or blocking peers.
@@ -128,7 +128,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   try{
    const text=bill?billMessage:goal.schedule.type==='once'
     ?'Reminder: '+goal.title+'\nReply “done” to record it or “dismiss” to close it.'
-    :'Study check-in: '+goal.title+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+'\nYou can reply “I did half”, “I missed my study session”, or “one small next step?”. To change this check-in, reply “check in”, '+(goal.deferOccurrence===schedule.dueAt?'“defer 30 minutes”, ':'')+'“skip”, “pause”, or “stop”.';
+    :'Study check-in: '+goal.title+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+(goal.stepOccurrence===schedule.dueAt?'\nReply “step done” or “defer this step” to record how it went.':'')+'\nYou can reply “I did half”, “I missed my study session”, or “one small next step?”. To change this check-in, reply “check in”, '+(goal.deferOccurrence===schedule.dueAt?'“defer 30 minutes”, ':'')+'“skip”, “pause”, or “stop”.';
    const sent=await sendStudentCheckin(grant,binding,text,beforeSend);
    messageId=sent.messageId;
   }catch(error){
@@ -162,12 +162,15 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
 const replyChoices=new Map([
  ['defer 30 minutes','defer'],['skip','skip'],['skip this check-in','skip'],['pause','pauseTelegram'],['pause check-ins','pauseTelegram'],['stop','stop'],['stop goal','stop'],['dismiss','dismiss'],
  ['check','check'],['check in','check'],['checked in','check'],['done','check'],
+ ['step done','completeStep'],['defer this step','deferStep'],
 ]);
 const controlAnswers:Record<string,string>={
  pauseTelegram:'Telegram check-ins for this goal are paused. You can resume them in your workspace.',
  defer:'Deferred this check-in for 30 minutes. Your regular schedule stays the same. Telegram quiet hours still apply.',
  skip:'Skipped this check-in. Your next one stays on schedule.',
  dismiss:'Your reminder was dismissed.',stop:'This study goal is stopped.',check:'Your check-in was recorded.',
+ completeStep:'Study step completed. Your next check-in stays on schedule.',
+ deferStep:'Study step deferred. You can come back to it at your next check-in.',
 };
 const oldReply='This reply does not match a current check-in. Open your workspace to choose a goal.';
 
@@ -209,7 +212,8 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  if(!goal||!latest)return stale;
  if(op&&latest.replyUpdateId===updateId&&latest.replyOperation===op)return controlAnswers[op];
  if(latest.goalVersion!==goal.version)return stale;
- const occurrenceScoped=support||op==='skip'||op==='check'||op==='defer';
+ const stepAction=op==='completeStep'||op==='deferStep';
+ const occurrenceScoped=support||op==='skip'||op==='check'||op==='defer'||stepAction;
  const view=occurrenceScoped?await studyGoalView(grant,goal,Date.now()):null;
  // A quiet-hours delivery may arrive long after its slot. The original cadence sets the
  // receipt deadline even when the scheduler has not yet replaced the previous receipt.
@@ -243,7 +247,7 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  }
  if(!op)return oldReply;
  try{
-  await changeStudyGoal(grant,{operation:op,id:goal.id,version:goal.version,...(op==='defer'?{occurrence:latest.scheduledFor}:{})},replyAt,{
+  await changeStudyGoal(grant,{operation:op,id:goal.id,version:goal.version,...(op==='defer'||stepAction?{occurrence:latest.scheduledFor}:{})},replyAt,{
    sql:receiptWhere+" AND json_extract(data,'$.telegram.latest.attemptId')=?"+channel.sql,bindings:[...pins,latest.attemptId,...channel.bindings],updateId,
   });
  }catch(error){
