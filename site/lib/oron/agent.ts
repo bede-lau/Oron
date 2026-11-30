@@ -2285,7 +2285,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  reply=withoutRenderedTerminalPeriod(reply);
  // Which gate a venue visual stopped at: fixed words, counts and milliseconds only, never owner text or an address.
- const venueTrace:{state:string;candidates?:number;typed?:boolean;page?:string;pages?:number;pagesDone?:number;pageMs?:number;pageBytes?:number;photos?:number;photo?:boolean;backup?:boolean;map?:boolean}={state:'not_eligible'};
+ const venueTrace:{state:string;candidates?:number;typed?:boolean;page?:string;pages?:number;pagesDone?:number;pageMs?:number;pageBytes?:number;pageKind?:string;photos?:number;photo?:boolean;backup?:boolean;map?:boolean}={state:'not_eligible'};
  if(venueCardsWanted&&webEvidence&&!preparedAction&&!actionClarification){
   try{
    const evidence={urls:webEvidence.urls,searchSourceUrls:webEvidence.searchSourceUrls,citations:webEvidence.citations};
@@ -2298,7 +2298,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     // One page for a single venue, a few at once for a shortlist: each read has its own caps and all share one grace period.
     const sites=first.readUrls,began=Date.now();
     type Read={places:VenuePagePlace[];status:string;bytes:number;blocked:boolean};
-    const readOne=(site:string):Promise<Read>=>import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>({places:result.pages.flatMap(page=>page.places??[]),status:result.pages[0]?.status??'not_attempted',bytes:result.bytes,blocked:result.pages.some(page=>/^(?:http_(?:401|403|429|5\d\d)|byte_limit|timeout|unavailable|empty)$/.test(page.status))}),()=>({places:[] as VenuePagePlace[],status:'unavailable',bytes:0,blocked:true}));
+    // The page itself gave no place: it was refused, too large, too slow, or it loaded with nothing declared (a
+    // client-rendered page). Never a page that answered "not found", was not HTML, sent the read somewhere else, or
+    // gave any fact of its own (it may describe the place in a form the place reader does not take).
+    const samePage=(a:string,b:string)=>{try{const x=new URL(a),y=new URL(b);return x.hostname.replace(/^www\./,'')===y.hostname.replace(/^www\./,'')&&x.pathname.replace(/\/+$/,'')===y.pathname.replace(/\/+$/,'');}catch{return false;}};
+    const usablePage=(site:string,pages:{url:string;finalUrl?:string;status:string}[])=>pages.length>0&&pages.every(page=>!page.finalUrl||!samePage(page.url,site)||samePage(page.finalUrl,site))&&!pages.some(page=>/^(?:retrieved|redirect_limit|blocked_redirect|blocked_url|unsupported_content|request_limit|not_attempted|http_(?:404|410))$/.test(page.status));
+    const readOne=(site:string):Promise<Read>=>import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>({places:result.pages.flatMap(page=>page.places??[]),status:result.pages[0]?.status??'not_attempted',bytes:result.bytes,blocked:usablePage(site,result.pages)}),()=>({places:[] as VenuePagePlace[],status:'unavailable',bytes:0,blocked:true}));
     // Each page's result is kept as it completes. At the shared deadline the finished ones are used and the rest
     // count as timed out, so one slow site never costs another venue its verified photo.
     const done:(Read|null)[]=sites.map(()=>null);
@@ -2308,12 +2313,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     clearTimeout(timer);
     const reads=[...done],finished=reads.filter((item):item is Read=>!!item);
     const places=finished.flatMap(item=>item.places),bytes=finished.reduce((sum,item)=>sum+item.bytes,0),status=reads[0]?.status??'grace_timeout';
-    Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(status)?status:'other',pageMs:Date.now()-began,pageBytes:bytes,pages:sites.length,pagesDone:finished.length});
+    Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(status)?status:'other',pageMs:Date.now()-began,pageBytes:bytes,pages:sites.length,pagesDone:finished.length,pageKind:(()=>{try{return new URL(sites[0]).pathname.replace(/\/+$/,'')?'page':'home';}catch{return 'other';}})()});
     // Only a page that completed with "not found" or "gone" counts as gone: never a timeout or an unknown failure.
     const gone=sites.filter((_site,index)=>/^http_(?:404|410)$/.test(reads[index]?.status??''));
     // A page that answered "not found" is never offered as a link: out of the text and the source list.
     if(gone.length)reply=withoutDeadLinks(reply,gone);
-    // A page that was refused, too large or too slow and gave no place: a pinned exact branch may stand in for it.
+    // A page that gave no place at all (see above): a pinned exact branch may stand in for it.
     const unavailable=sites.filter((_site,index)=>!gone.includes(sites[index])&&(reads[index]?!reads[index]!.places.length&&reads[index]!.blocked:true));
     if(places.length||gone.length||unavailable.length){
      const second=buildVenueCards({reply,message,evidence,places,gone,unavailable});venueCards=second.cards;
