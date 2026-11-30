@@ -7,6 +7,15 @@ import { emptyEventState, eventFieldsFromArgs, eventFieldsFromText, eventStateDr
 import type { ActionPayload } from "../lib/oron/action-types.ts";
 
 type Call = { url: URL; init: RequestInit };
+test("live event dialogue suggests an end time without setting it", () => {
+  const state = { ...emptyEventState("Europe/London"), title: "Rehearsal", date: "2026-12-12", startTime: "15:00" };
+  const question = eventStateQuestion(state, missingEventFields(state, Date.UTC(2026, 10, 30)));
+  assert.match(question, /Rehearsal.*from 3pm.*one-hour event.*4pm/);
+  assert.equal(state.endTime, null);
+  assert.equal(eventStateDraft(state, "Rehearsal"), null);
+  const repeated = { ...state, date: "2027-10-31", startTime: "01:30" };
+  assert.match(eventStateQuestion(repeated, { missing: ["end"] }), /clock change/);
+});
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 async function withFetch(handler: (url: URL, init: RequestInit, calls: Call[]) => Response, fn: (calls: Call[]) => Promise<void>) {
   const original = globalThis.fetch; const calls: Call[] = [];

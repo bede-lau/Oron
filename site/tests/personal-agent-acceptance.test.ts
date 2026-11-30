@@ -984,7 +984,7 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
  }) as typeof fetch;
 
  const first=await ask('owner',request,false,undefined,'conversation');
- assert.equal(first.reply.summary,'What time should it end?');
+ assert.equal(first.reply.summary,'For a one-hour event, reply “12am” (ending the following day), or give another end time');
  assert.equal(first.completion.status,'needs_input');
  assert.equal(first.route.model,'deterministic');assert.equal(first.route.web,false);assert.equal(calls.length,0,'an exact event start should not trigger model, web, source, or provider reads just to ask for the end time');assert.equal(first.performance.retrievalSkipped,true);
  const savedClarification=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
@@ -996,7 +996,7 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
  for(let attempt=0;attempt<8;attempt++){
   const invalidAnswer=await ask('owner','later',false,undefined,'conversation');
   assert.equal(invalidAnswer.completion.status,'needs_input');
-  assert.match(invalidAnswer.reply.summary,/What time should it end/i);
+  assert.match(invalidAnswer.reply.summary,/one-hour event.*“12am”.*another end time/i);
   const savedRetry=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
   assert.equal(savedRetry.actionIntent.pendingCalendarAction.title,'Oron Telegram QA 2026-10-21');
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
@@ -1018,6 +1018,21 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
 
 test('PA-45 calendar end-time clarification accepts conversational wording and resolves a DST overlap',()=>{
  const pending={calendarId:'primary',title:'Dinner',start:'2026-10-24T08:00:00.000Z',timeZone:'Europe/London',description:'',location:''};
+ for(const [start,example,end] of [
+  ['2026-10-24T08:00:00.000Z','10am','2026-10-24T09:00:00.000Z'],
+  ['2026-10-24T22:00:00.000Z','12am','2026-10-24T23:00:00.000Z'],
+  ['2026-03-29T00:30:00.000Z','2:30am','2026-03-29T01:30:00.000Z'],
+ ]){
+  const result=completePendingCalendarEndTime({...pending,start},'not sure');
+  assert.equal(result.payload,null);
+  assert.match(result.clarification||'',new RegExp('“'+example+'”'));
+  assert.equal(result.pendingCalendarAction?.pendingEndTime,undefined);
+  const chosen=completePendingCalendarEndTime(result.pendingCalendarAction!,example);
+  assert.equal(chosen.payload?.kind==='calendar'&&chosen.payload.end,end);
+ }
+ const repeated=completePendingCalendarEndTime({...pending,start:'2026-10-25T00:30:00.000Z'},'not sure');
+ assert.equal(repeated.payload,null);
+ assert.match(repeated.clarification||'',/repeated hour/);
  for(const answer of ['Change the end time to 3pm.','3pm works for me.','I need it to end at 3pm.','End it at 3pm.']){
   const natural=completePendingCalendarEndTime(pending,answer);
   assert.equal(natural.clarification,null,answer);
@@ -1096,7 +1111,7 @@ test('PA-45 calendar end-time clarification accepts conversational wording and r
  const pendingEnd={...lateDinner,locationCandidate:candidate,pendingEndTime:'2026-10-25T19:00:00.000Z',pendingConfirmation:'end_time' as const};
  assert.equal(completePendingCalendarEndTime(pendingEnd,'yes').clarification,'I’ve got sun 7 pm. Is Yakiniku Kappo at 12 Example Street, London the right restaurant?');
  assert.match(completePendingCalendarEndTime({...pendingEnd,pendingConfirmation:'end_time'},'8pm tomorrow').clarification||'',/^I’ve got .* Is Yakiniku Kappo at 12 Example Street, London the right restaurant\?$/);
- assert.equal(completePendingCalendarEndTime({...lateDinner,locationCandidate:candidate},'yes').clarification,'I’ll use Yakiniku Kappo. What time should it end?');
+ assert.equal(completePendingCalendarEndTime({...lateDinner,locationCandidate:candidate},'yes').clarification,'I’ll use Yakiniku Kappo. For a one-hour event, reply “12am” (ending the following day), or give another end time');
  assert.equal(completePendingCalendarEndTime(pendingEnd,'no').clarification,'Which restaurant or branch should I look for?');
  assert.equal(completePendingCalendarEndTime({...lateDinner,locationCandidate:candidate},'Change the end time to 3pm').clarification,'That’d be 17 hours. Did you mean 3pm tomorrow?');
 });
@@ -1123,7 +1138,7 @@ test('PA-46 the legacy generic scheduling prompt plus “Google calendar” resu
  }) as typeof fetch;
 
  const continued=await ask('owner','Google calendar',false,undefined,'conversation');
- assert.equal(continued.reply.summary,'What time should it end?');assert.equal(continued.completion.status,'needs_input');
+ assert.equal(continued.reply.summary,'For a one-hour event, reply “12am” (ending the following day), or give another end time');assert.equal(continued.completion.status,'needs_input');
  const clarified=await ask('owner','12am',false,undefined,'conversation');
  assert.equal(clarified.completion.status,'approval_required');
  const row=sqlite.prepare("SELECT data FROM records WHERE kind='action'").get() as {data:string};
@@ -1454,7 +1469,7 @@ test('PA-49 a cited restaurant candidate carries through confirmation and into t
  const confirmed=await ask('owner','yes',false,undefined,'conversation');
  assert.equal(confirmed.completion.status,'needs_input');
  assert.match(confirmed.reply.summary,/use Yakiniku Kappo/i);
- assert.match(confirmed.reply.summary,/what time should it end/i);
+ assert.match(confirmed.reply.summary,/one-hour event.*“12am”.*another end time/i);
  const savedConfirmation=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
  assert.deepEqual(savedConfirmation.actionIntent.pendingCalendarAction,{...pending,location:`${candidate.name}, ${candidate.address}`});
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
@@ -1501,7 +1516,7 @@ test('PA-50 a city answer resumes the pending Yakiniku search and preserves the 
  }) as typeof fetch;
 
  const scheduled=await ask('owner',request,false,undefined,'conversation');
- assert.equal(scheduled.reply.summary,'What time should it end?');
+ assert.equal(scheduled.reply.summary,'For a one-hour event, reply “12am” (ending the following day), or give another end time');
  assert.equal(scheduled.completion.status,'needs_input');
  assert.equal(scheduled.route.model,'deterministic');assert.equal(scheduled.route.web,false);assert.equal(calls.length,0,'“tonight” must not trigger a web lookup before asking for the missing end time');assert.equal(scheduled.performance.retrievalSkipped,true);
  const firstState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
@@ -1532,7 +1547,7 @@ test('PA-50 a city answer resumes the pending Yakiniku search and preserves the 
  const confirmed=await ask('owner','yes',false,undefined,'conversation');
  assert.equal(confirmed.completion.status,'needs_input');
  assert.match(confirmed.reply.summary,/use Yakiniku Kappo/i);
- assert.match(confirmed.reply.summary,/what time should it end/i);
+ assert.match(confirmed.reply.summary,/one-hour event.*“12am”.*another end time/i);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
 
  const drafted=await ask('owner','12am',false,undefined,'conversation');
