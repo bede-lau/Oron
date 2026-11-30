@@ -8,7 +8,7 @@ const env: Record<string, unknown> = {};
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === 'cloudflare:workers') return { url: 'oron-advisory-test:env', shortCircuit: true };
-    if (specifier === './actions' && context.parentURL?.endsWith('/inbox-advisory.ts')) return { url: 'oron-advisory-test:actions', shortCircuit: true };
+    if (specifier === './actions' && /\/(?:inbox-advisory|telegram)\.ts$/.test(context.parentURL ?? '')) return { url: 'oron-advisory-test:actions', shortCircuit: true };
     if (specifier === './calendar-availability' && context.parentURL?.endsWith('/inbox-advisory.ts')) return { url: 'oron-advisory-test:calendar', shortCircuit: true };
     if (specifier === './openai-decisions-api' && context.parentURL?.endsWith('/inbox-advisory.ts')) return { url: 'oron-advisory-test:decisions', shortCircuit: true };
     if (specifier === './openai-agents-api' && context.parentURL?.endsWith('/inbox-advisory.ts')) return { url: 'oron-advisory-test:agents', shortCircuit: true };
@@ -384,7 +384,7 @@ test('one trigger checkpoints and chains Decisions, Agents, and private notifica
   assert.equal(data.notification, 'sent');
 });
 
-async function installRealActionsStore(hook?: (store: Record<string, unknown>) => Promise<void>) {
+async function installRealActionsStore() {
   const { actionsStore } = await import('../lib/oron/actions-store.ts');
   let providerWrites = 0;
   const target = { id: 'owner@example.test', title: 'owner@example.test', url: 'https://calendar.google.com/', type: 'account' as const };
@@ -396,10 +396,8 @@ async function installRealActionsStore(hook?: (store: Record<string, unknown>) =
     recheckDuplicate: async () => ({ status: 'clear' as const }),
     executionGuard: async (owner, action) => action.whatsAppMeeting ? whatsAppMeetingExecutionGuard(owner, action) : undefined,
   });
-  const wrapped = { ...actions } as Record<string, unknown>;
-  if (hook) await hook(wrapped);
-  (globalThis as Record<string, unknown>).__oronTestOwnerActions = wrapped;
-  return { actions: wrapped, writes: () => providerWrites };
+  (globalThis as Record<string, unknown>).__oronTestOwnerActions = actions;
+  return { actions, writes: () => providerWrites };
 }
 
 async function readyForTimeReply() {
@@ -459,7 +457,7 @@ test('owner-supplied hiking text without one explicit full-year date fails close
   assert.match(String(sent.at(-1)?.payload.text), /one full date/i);
 });
 
-test('owner-supplied hike Yes asks for exact time, checks availability, and creates one verified event with provenance label', async t => {
+test('owner-supplied hike Yes asks for exact time and sends one signed review with a provenance label', async t => {
   t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-06T12:00:00Z')});
   await readyForOwnerSuppliedHike();
   const advisory = sqlite.prepare("SELECT id,data FROM records WHERE owner=? AND kind='whatsapp-advisory' AND json_extract(data,'$.sourceProvider')='owner_supplied'").get(OWNER) as { id: string; data: string };
@@ -474,67 +472,68 @@ test('owner-supplied hike Yes asks for exact time, checks availability, and crea
 
   const reply = { update_id: 411, message: { text: '12:00–12:15', from: { id: USER }, chat: { id: CHAT, type: 'private' }, reply_to_message: { message_id: 300 } } };
   assert.equal(await handleWhatsAppAdvisoryTelegramUpdate(OWNER, reply), true);
-  const booked = JSON.parse(sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='whatsapp-advisory' AND id=?").get(OWNER, advisory.id)!.data as string);
-  assert.equal(booked.status, 'booked');
-  assert.equal(booked.receiptVerified, true);
-  assert.equal(booked.sourceProvider, 'owner_supplied');
-  assert.equal(writes(), 1);
+  const drafted = JSON.parse(sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='whatsapp-advisory' AND id=?").get(OWNER, advisory.id)!.data as string);
+  assert.equal(drafted.status, 'drafted');
+  assert.equal(drafted.sourceProvider, 'owner_supplied');
+  assert.equal(writes(), 0);
   const action = JSON.parse(sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='action'").get(OWNER)!.data as string);
-  assert.equal(action.status, 'succeeded');
+  assert.equal(action.status, 'draft');
   assert.match(String(action.payload.description), /owner.*not verified against WhatsApp/i);
-  assert.deepEqual(action.sourceRevisions, [{ id: booked.sourceRecordId, revision: booked.sourceRevision }]);
-  assert.match(String(sent.at(-1)?.payload.text), /Google confirmed the event/i);
+  assert.deepEqual(action.sourceRevisions, [{ id: drafted.sourceRecordId, revision: drafted.sourceRevision }]);
+  assert.equal(action.whatsAppMeeting.kind, 'owner_supplied');
+  const review = sent.filter(item => item.method === 'sendMessage').at(-1);
+  assert.match(String(review?.payload.text), /unverified against WhatsApp/i);
+  assert.match(String(review?.payload.text), /12:15\s*pm/i);
+  assert.equal(sent.filter(item => item.method === 'editMessageReplyMarkup').length, 1);
   assert.equal(await handleWhatsAppAdvisoryTelegramUpdate(OWNER, reply), false);
-  assert.equal(writes(), 1, 'duplicate time replies do not create a second event');
+  assert.equal(writes(), 0, 'duplicate time replies cannot write to Calendar');
+  assert.equal(Number(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='action'").get(OWNER)?.count), 1);
 });
 
-test('yes followed by an exact time creates one SQLite ownerAction and verifies its mocked Calendar receipt', async t => {
+test('yes and an exact time prepare a single review bound to retained WhatsApp evidence', async t => {
   t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-06T12:00:00Z')});
   await readyForTimeReply();
   const { writes } = await installRealActionsStore();
   const update = { update_id: 71, message: { text: '10:00–12:00', from: { id: USER }, chat: { id: CHAT, type: 'private' }, reply_to_message: { message_id: 300 } } };
   assert.equal(await handleWhatsAppAdvisoryTelegramUpdate(OWNER, update), true);
-  assert.equal(record().status, 'booked');
-  assert.equal(record().receiptVerified, true);
-  assert.equal(writes(), 1);
+  assert.equal(record().status, 'drafted');
+  assert.equal(writes(), 0);
   const actionRows = sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='action'").all(OWNER) as Array<{ data: string }>;
   assert.equal(actionRows.length, 1);
-  assert.equal(JSON.parse(actionRows[0].data).status, 'succeeded');
+  assert.equal(JSON.parse(actionRows[0].data).status, 'draft');
+  assert.equal(JSON.parse(actionRows[0].data).whatsAppMeeting.kind, 'whatsapp');
   assert.deepEqual(JSON.parse(actionRows[0].data).sourceRevisions, [{ id: 'wa-evidence-one', revision: 1 }]);
   assert.equal(await handleWhatsAppAdvisoryTelegramUpdate(OWNER, update), false);
-  assert.equal(writes(), 1, 'duplicate time delivery must not create a second Calendar event');
+  assert.equal(writes(), 0, 'duplicate time delivery cannot create a Calendar event');
+  assert.equal(Number(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='action'").get(OWNER)?.count), 1);
 });
 
-test('WhatsApp source invalidation between action inspection and execution blocks Calendar provider call', async t => {
+test('forgetting a retained WhatsApp source after review blocks the Calendar write', async t => {
   t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-06T12:00:00Z')});
   await readyForTimeReply();
-  const { writes } = await installRealActionsStore(async store => {
-    const inspect = store.inspect as (...args: unknown[]) => Promise<unknown>;
-    store.inspect = async (...args: unknown[]) => {
-      const result = await inspect(...args);
-      sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','revoked','$.accessStatus','revoked','$.revision',2) WHERE owner=? AND kind='source' AND id=?").run(OWNER, 'wa-evidence-one');
-      return result;
-    };
-  });
+  const { actions, writes } = await installRealActionsStore();
   const update = { update_id: 72, message: { text: '10:00–12:00', from: { id: USER }, chat: { id: CHAT, type: 'private' }, reply_to_message: { message_id: 300 } } };
   assert.equal(await handleWhatsAppAdvisoryTelegramUpdate(OWNER, update), true);
+  assert.equal(record().status, 'drafted');
+  const { invalidateWhatsAppAdvisories } = await import('../lib/oron/inbox-advisory.ts');
+  await invalidateWhatsAppAdvisories(OWNER, { accountId: 'wa-account', generation: GENERATION, chatId: 'sender-1', messageId: 'message-1' });
+  const source = JSON.parse(sqlite.prepare("SELECT data FROM records WHERE id='wa-evidence-one'").get()!.data as string);
+  assert.equal(source.accessStatus, 'revoked');
+  assert.equal(source.revision, 2);
+  const action = await actions.get(OWNER, record().actionId);
+  await assert.rejects(() => actions.confirmAndExecute(OWNER, action.id, action.revision));
   assert.equal(writes(), 0);
-  assert.equal(record().status, 'unknown');
 });
 
-test('WhatsApp account generation change after inspection blocks Calendar execution', async t => {
+test('a changed account generation cannot approve a prepared invitation', async t => {
   t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-06T12:00:00Z')});
   await readyForTimeReply();
-  const { writes } = await installRealActionsStore(async store => {
-    const inspect = store.inspect as (...args: unknown[]) => Promise<unknown>;
-    store.inspect = async (...args: unknown[]) => {
-      const result = await inspect(...args);
-      sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({ enabled: false, accounts: { whatsapp: { id: 'wa-account', generation: 'replacement-generation', connectedAt: Date.now() } } }), `inbox-config:${OWNER}`);
-      return result;
-    };
-  });
+  const { actions, writes } = await installRealActionsStore();
   const update = { update_id: 73, message: { text: '10:00–12:00', from: { id: USER }, chat: { id: CHAT, type: 'private' }, reply_to_message: { message_id: 300 } } };
   assert.equal(await handleWhatsAppAdvisoryTelegramUpdate(OWNER, update), true);
+  assert.equal(record().status, 'drafted');
+  sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({ enabled: false, accounts: { whatsapp: { id: 'wa-account', generation: 'replacement-generation', connectedAt: Date.now() } } }), `inbox-config:${OWNER}`);
+  const action = await actions.get(OWNER, record().actionId);
+  await assert.rejects(() => actions.confirmAndExecute(OWNER, action.id, action.revision));
   assert.equal(writes(), 0);
-  assert.equal(record().status, 'unknown');
 });

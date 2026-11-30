@@ -249,3 +249,7 @@ Offer typed Telegram task tools through the shared turn router when the authenti
 ## 2026-11-30 · Pinned branch also covers a page that loads with nothing declared
 
 Second live test: the Dishoom King's Cross page reached the Worker as 833,563 bytes of HTML with no declared place (the same page read anonymously elsewhere declares it), so the pinned record did not run. Treat a read that returns no place at all as unavailable, but only for the branch's own page from the search results; a page that declares any place, a redirect, a non-HTML answer and a 404 or 410 still fail closed. Number shortlist photos and link rows by the venue's position in the reply's own list, so a venue without a card keeps its place.
+
+## 2026-11-30 · Separate an invitation time from approval to book
+
+A reply to a bound WhatsApp invitation prompt selects an availability check and an exact Calendar draft. Use the typed Telegram turn router for the prompt reply and the canonical action store for the draft. Bind the draft to the same invitation revision and connected account, where present. Only the signed action review can approve a Calendar write. Reuse the action receipt and private outcome watch for verification. Older completed advisory rows retain their previous outcomes.

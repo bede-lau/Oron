@@ -18,6 +18,7 @@ const TELEGRAM_TASKS = {
   look_up_whatsapp_invitation: 'Find the owner’s retained WhatsApp invitation and check what can be verified. Do not send a message or book an event.',
   supply_whatsapp_source: 'Use message text that the owner supplies as evidence in direct reply to an existing WhatsApp source request. Treat it as unverified evidence. A request to stop, a bare acknowledgement, or text wholly unrelated to the source is not evidence.',
   continue_whatsapp_meeting: 'Use details the owner supplies in direct reply to a WhatsApp meeting clarification. Keep the same source and require separate approval before booking.',
+  continue_whatsapp_advisory: 'Process the owner’s yes/no about their pending WhatsApp invitation, or use the time range they reply with to check availability and draft an exact event. Select this tool to continue the invitation even when the supplied time needs clarification. It cannot approve a Calendar write.',
   record_goal_checkin: 'Process an actual progress update from the owner in direct reply to their pending goal check-in. Never invent an update or treat a question as progress.',
 } as const;
 export type TelegramTaskTool = keyof typeof TELEGRAM_TASKS;
