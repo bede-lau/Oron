@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Download a selected period of the private manual ledger
+
+The spending ledger can be closed, open, or open with an export read in flight. Export captures the selected month or all entries, then reads the current signed ledger. It writes the chosen rows to a local JSON file with currency and basis. An invalid or failed snapshot leaves the file absent. Closing the ledger cancels an in-progress export. Entry review, confirmation, forecasts and bank consent keep their separate states.
+
 ## Export current journal entries
 
 The signed journal view is the source for saved reflections, goal history and weekly evidence. A confirmed removal targets one entry and revision. The next successful read recomputes evidence from the remaining entries. Export starts a fresh signed read before building the local JSON. A failed or cancelled read yields no file. Leaving the panel cancels the response. A deleted edit or stale reminder review clears with the newly read rows. A separately approved private reminder is a distinct workspace record.
