@@ -176,6 +176,18 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 - **Shopping scope.** Read-only discovery and hand-off links verified by the existing shopping reader. The owner-reviewed basket and payment boundary is unchanged.
 - **Default.** Off. With the gate off, chat and shopping behave as before.
 
+## Playwright computer reads (30 November 2026)
+
+- Register Playwright alongside E2B at the executor composition root. A trusted browser runtime owns per-job browser allocation, enforced egress, provider-side expiry, and cleanup. The executor uses the existing provider and driver contracts. The Playwright adapter navigates to the same concrete link it inspected and reads the current page again after the operation.
+- Keep the signed executor protocol compatible with PR 71. Store independent Shopping verification on the Site side in a separate owner-scoped receipt. Establish a product and price match from the ordinary Shopping reader. An executor observation or successful HTTP response by itself does not establish the match.
+- Keep the existing feature gate and owner authentication. An explicit, eligible chat turn passes its stable turn identity to the existing computer API, and the resulting chat card uses owner-authenticated status, cancellation, and verification. The existing E2B adapter and hosting configuration retain their separate ownership.
+
+- Use a pinned Playwright E2B template in the signed executor to give each job a new VM without introducing a separate public browser gateway. Explicit owner requests can read one approved HTTPS origin. Model observations on shopping jobs still require the independent product reader.
+
 ## 2026-11-30 · Owner Telegram commitment pilot
 
 The first tracked action is a single Gmail invitation → Calendar draft. Use the existing typed interpretation, read-only invitation preflight, action approval and scheduler boundaries. The committed Telegram turn is the conversation anchor. Keep tracking state separate from profile facts, and close it only on verified Calendar evidence for the linked action. Other tracked operations will require their own verifier. Existing transport callbacks and provider authorization remain the source of write authority. Treat an uncertain write as read-only reconciliation work, bound reminders to explicit consent and stop at the event or on cancellation. This entry records the contract before implementation.
+
+## 2026-11-30 · Shared model dispatch for Gmail invitation commitments
+
+Offer the tracked invitation command to the shared turn router for owner Telegram text. Remove the Gmail-specific keyword gate and direct provider write from Telegram. The model chooses a typed operation and can use the last valid commitment’s title and status. The commitment handler validates authority and source evidence after selection. The action service still requires an exact approval callback for a Calendar write. This also protects ordinary “add it to my calendar” phrasing without requiring the user to request tracking. Existing records and action receipts need no migration. Other specialized transport routes migrate independently.

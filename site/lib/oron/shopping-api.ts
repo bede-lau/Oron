@@ -1,7 +1,7 @@
 // HTTP surface for shopping: owner routes (/api/shopping/*), paired-browser actions, and Oron's own test shop.
 import {fixtureMerchant,shopFixture} from './shop-fixture';
 import {normalizeAssistantReply,type AssistantReply} from './format';
-import {INTENT_INSTRUCTIONS,INTENT_SCHEMA,captureFromHtml,formatMoney,type ShopMerchant} from './shopping';
+import {INTENT_INSTRUCTIONS,INTENT_SCHEMA,captureFromHtml,formatMoney,interpretCapture,isProductUrl,knownMerchantForHost,sameStoreHost,type ShopMerchant} from './shopping';
 import {shoppingStore,ShoppingError,type ShoppingDeps,type ShopSessionView} from './shopping-store';
 
 export const SHOP_FIXTURE_BASE='/shop-fixture';
@@ -40,6 +40,19 @@ export function shoppingApi(database:D1Database,siteOrigin:string,overrides:Shop
   fixtureOrders:async(owner,merchant)=>merchant.id===testShop.id?fixture.orders(owner):overrides.fixtureOrders?overrides.fixtureOrders(owner,merchant):[],
  });
  async function defaultRead(url:string,merchant:ShopMerchant,owner:string){void owner;return (await import('./shopping-store')).networkRead(url,merchant);}
+
+ /** Independently read a single registered product without starting a comparison or using the model. */
+ async function readComputerProduct(owner:string,site:string,href:string,signal:AbortSignal){
+  const address=new URL(href);
+  const fixturePage=address.origin===testShop.origin&&address.pathname.startsWith(SHOP_FIXTURE_BASE+'/');
+  const merchant=fixturePage?testShop:knownMerchantForHost(address.host);
+  if(!merchant||!sameStoreHost(address.hostname,site)||!isProductUrl(merchant,href))return null;
+  signal.throwIfAborted();
+  const capture=fixturePage?await inProcess(href,owner):await (overrides.read?.(href,merchant,owner)??(await import('./shopping-store')).networkRead(href,merchant,signal));
+  signal.throwIfAborted();
+  const reading=interpretCapture(capture,merchant);
+  return reading.kind==='product'&&reading.offer?{observedUrl:capture.url,offer:reading.offer}:null;
+ }
  const shop=storeWithFixture;
  const body=async(request:Request)=>{const raw=await request.text();if(raw.length>400_000)throw new ShoppingError(413,'That request is too large.');try{return JSON.parse(raw||'{}');}catch{throw new ShoppingError(400,'Use a JSON request.');}};
  async function ownerRequest(owner:string,request:Request,action:string){
@@ -63,7 +76,7 @@ export function shoppingApi(database:D1Database,siteOrigin:string,overrides:Shop
   if(action==='shop-read')return shop.deviceRead(owner,deviceId,input);
   throw new ShoppingError(404,'Shopping operation not found.');
  }
- return {ownerRequest,deviceRequest,store:shop,fixture,testShop};
+ return {ownerRequest,deviceRequest,store:shop,fixture,testShop,readComputerProduct};
 }
 /** The chat reply for a shopping search: short, grounded, with the real link. Exact evidence stays in the Shopping page. */
 export function shoppingReply(view:ShopSessionView):AssistantReply{

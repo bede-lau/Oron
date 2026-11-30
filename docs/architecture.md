@@ -114,6 +114,10 @@ Status: intended on `codex/oron-cloud-computer-executor`. This section is update
 
 Oron's own OpenAI API executor carries out bounded, real, multi-step work on a disposable cloud desktop: it leases one sandbox VM, lets a Responses model look at screenshots and request mouse and keyboard actions, returns honest observations, and destroys the VM. The first eligible work is read-only shopping discovery ending in hand-off links. Codex, the Browser Companion, a local browser and the model are not the executor.
 
+The optional Playwright provider implements the same driver and lease contract for Chromium. A dedicated runtime provides isolation, egress controls, and leases that can be enumerated independently of the executor process. The adapter checks the live origin and the link layout of the observed page, opens a specific inspected address without running the link's click handler, and verifies the resulting location. Provider selection stays at the composition root.
+
+The Site keeps the existing signed job API and uses an owner web-chat turn to issue a single start. The chat card uses the owner-authenticated status, cancellation and verification routes. Independent verification calls Shopping's product reader and stores an owner-scoped receipt in D1. The signed executor job remains the authority for the browser observation and lease state. The receipt is the authority for independently confirmed product and price.
+
 ### Layers and dependency direction
 
 ```
@@ -206,6 +210,8 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 
 ### Related stable contracts
 
+- Playwright uses the existing provider registry. The E2B runtime owns allocation, private browser transport, tagged discovery and verified removal. The stable job, model and provider contracts are shared with Desktop. The runtime is selected only by executor deployment configuration.
+
 - Shopping evidence, ranking and the purchase boundary: [shopping-agent/README.md](shopping-agent/README.md).
 
 ### Retention and deployment limits
@@ -216,6 +222,6 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 
 ## Tracked Telegram calendar commitments
 
-The owner’s typed Telegram request can open a Gmail invitation commitment. The transport admits this narrow journey to the normal durable turn and typed router. The calendar commitment service retains one owner-bound record with the original turn, optional reminder, exact Gmail reference, linked action and verified outcome. Gmail invitation resolution, Calendar availability, duplicate prevention, exact approval and provider readback continue to use the existing adapters and action store.
+The owner’s typed Telegram request can open a Gmail invitation commitment. The shared turn router offers the tracked Gmail tool alongside ordinary chat, source search and calendar tools. It receives the last valid commitment’s title and status and chooses the operation. The transport contributes the linked owner channel and durable turn, and never calls the Gmail booking provider directly. The commitment service checks the owner’s unquoted authorization and retains one owner-bound record with the original turn, optional reminder, exact Gmail reference, linked action and verified outcome. Gmail invitation resolution, Calendar availability, duplicate prevention, exact approval and provider readback use the existing adapters and action store.
 
 The action store accepts an optional application-level execution witness. For an invitation commitment, the witness requires the original source to still match and the linked commitment to remain active when execution is claimed. The scheduler reads the same action record and reconciles an uncertain result with a Calendar read. The scheduler cannot commit a draft or resend the Calendar write.
