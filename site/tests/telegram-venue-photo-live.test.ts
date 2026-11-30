@@ -11,7 +11,7 @@ import {registerHooks} from 'node:module';
  * pages: one JSON-LD Restaurant whose declared image is gone (404), Open Graph title and image, and same-site
  * navigation pages that are not branches. No page text is copied.
  */
-const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('z'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'true'};
+const environment:Data={/* These cover the photo/text path, which stays as the opt-out and the fallback; rich replies have their own file. */TELEGRAM_RICH_REPLIES:'off',OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('z'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'true'};
 (globalThis as unknown as Data).__oronVenuePhotoEnv=environment;
 registerHooks({
  resolve(specifier,context,next){

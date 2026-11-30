@@ -1,4 +1,5 @@
 import {ukCallNumber} from './call-number.ts';
+import {isVenueOwnedImage} from './venue-media.ts';
 
 export type AssistantReply = {
   callHandoff?: {number:string; expires:number};
@@ -11,7 +12,11 @@ export type AssistantReply = {
   venueCards?: VenueCard[];
 };
 
-export type VenueCard = { name: string; website?: string; map?: string; booking?: string; photo?: string; photoBackup?: string };
+export type VenueCard = { name: string; website?: string; map?: string; booking?: string; photo?: string; photoBackup?: string;
+  /** The venue's own menu page from the search results. Shown only in a rich Telegram reply. */
+  menu?: string;
+  /** One entry of a reply about several venues: its photo and links are its own, never the whole reply's. */
+  listed?: true };
 export const VENUE_CARD_LIMITS = { cards: 5, name: 120, url: 1024 } as const;
 /** Telegram caption limit, in UTF-16 code units. */
 export const TELEGRAM_CAPTION_UNITS = 1024;
@@ -239,22 +244,23 @@ function normalizeVenueCards(value: unknown): VenueCard[] {
   if (!Array.isArray(value) || value.length > VENUE_CARD_LIMITS.cards) throw new TypeError(`venueCards must be an array of at most ${VENUE_CARD_LIMITS.cards} entries`);
   return value.map((card, index) => {
     if (!isRecord(card)) throw new TypeError(`venueCards[${index}] must be an object`);
-    assertKeys(card, ['name', 'website', 'map', 'booking', 'photo', 'photoBackup'], `venueCards[${index}]`);
+    assertKeys(card, ['name', 'website', 'map', 'booking', 'photo', 'photoBackup', 'menu', 'listed'], `venueCards[${index}]`);
     const name = boundedText(requireString(card.name, `venueCards[${index}].name`), VENUE_CARD_LIMITS.name, `venueCards[${index}].name`);
     if (!name) throw new TypeError(`venueCards[${index}].name must not be empty`);
     const website = cardUrl(card.website, `venueCards[${index}].website`), map = cardUrl(card.map, `venueCards[${index}].map`);
     const booking = cardUrl(card.booking, `venueCards[${index}].booking`), photo = cardUrl(card.photo, `venueCards[${index}].photo`);
-    const photoBackup = cardUrl(card.photoBackup, `venueCards[${index}].photoBackup`);
+    const photoBackup = cardUrl(card.photoBackup, `venueCards[${index}].photoBackup`), menu = cardUrl(card.menu, `venueCards[${index}].menu`);
     if (!website && !map && !booking) throw new TypeError(`venueCards[${index}] needs a website, map or booking link`);
     for (const [label, value] of [['photo', photo], ['photoBackup', photoBackup]] as const) {
       if (!value) continue;
-      // Defence in depth for stored cards: a photo is only ever the venue's own site image, a plain https image file.
-      const image = new URL(value), site = website ? new URL(website).hostname.replace(/^www\./, '') : '';
-      if (!site || (image.hostname !== site && !image.hostname.endsWith(`.${site}`)) || image.search || image.port || !/\.(?:jpe?g|png|webp)$/i.test(image.pathname)) throw new TypeError(`venueCards[${index}].${label} must be an image on the venue website`);
+      // Defence in depth for stored cards: a photo is only ever the venue's own image, a plain https image file on
+      // its site or in that venue's pinned image store.
+      if (!website || !isVenueOwnedImage(value, website)) throw new TypeError(`venueCards[${index}].${label} must be an image on the venue website`);
     }
     if (photoBackup && (!photo || photoBackup === photo)) throw new TypeError(`venueCards[${index}].photoBackup needs a different photo before it`);
     if (map && !/^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=[^&#]+$/.test(map)) throw new TypeError(`venueCards[${index}].map must be a map search link`);
-    return { name, ...(website ? { website } : {}), ...(map ? { map } : {}), ...(booking ? { booking } : {}), ...(photo ? { photo } : {}), ...(photoBackup ? { photoBackup } : {}) };
+    if (menu && (!website || new URL(menu).hostname.replace(/^www\./, '') !== new URL(website).hostname.replace(/^www\./, ''))) throw new TypeError(`venueCards[${index}].menu must be a page on the venue website`);
+    return { name, ...(website ? { website } : {}), ...(map ? { map } : {}), ...(booking ? { booking } : {}), ...(photo ? { photo } : {}), ...(photoBackup ? { photoBackup } : {}), ...(menu ? { menu } : {}), ...(card.listed === true ? { listed: true as const } : {}) };
   });
 }
 
@@ -267,7 +273,9 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
   const normalized = normalizeAssistantReply(input);
   const links = options.links !== false, photos = options.photos !== false;
   const sources = options.includeSources === true && links;
-  const cards = normalized.venueCards ?? [];
+  // Several venues: this renderer only links each name. Their photos, maps and menus belong to the rich reply.
+  const all = normalized.venueCards ?? [];
+  const cards: VenueCard[] = all.length > 1 || all.some(card => card.listed) ? all.flatMap(card => card.website ? [{ name: card.name, website: card.website }] : []) : all;
   const none = { buttons: [], photo: null, photoBackup: null };
   if (!cards.length) return { ...renderNormalizedReply(normalized, sources, true), ...none };
   const lone = cards.length === 1 && cards[0].photo ? cards[0] : null;
@@ -323,7 +331,7 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
  * those on the venue's own host, are folded into plain words so the linked name and the native photo stand alone.
  * Every other word, number and link is kept, and the original is returned if the venue's name would be lost.
  */
-function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false, everyPicture = false): AssistantReply {
+export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false, everyPicture = false): AssistantReply {
   // Only what the card already carries is redundant: its exact website, map, booking and photo addresses, and any
   // other image file on a host whose photo is sent natively. A menu or any other page on the venue's site stays.
   const key = (value: string) => { try { const url = new URL(value); return /^https?:$/.test(url.protocol) ? `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}` : ''; } catch { return ''; } };

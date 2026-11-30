@@ -1,0 +1,154 @@
+import {normalizeAssistantReply,sameReplyText,withoutRedundantVenueMarkup,type AssistantReply,type VenueCard} from './format';
+
+/**
+ * Telegram rich messages (Bot API `sendRichMessage`, `InputRichMessage.blocks`). The types below are the documented
+ * shapes Oron sends, nothing more. The renderer is pure: it reads a validated reply and its verified venue cards,
+ * makes no network call and no model call, and returns null whenever the reply is not a venue reply or does not
+ * fit, so the caller keeps its existing photo/text path. Other reply kinds can add their own renderer over the
+ * same block helpers.
+ */
+export type RichText=string|RichText[]|{type:'bold';text:RichText}|{type:'url';text:RichText;url:string};
+export type RichCaption={text:RichText};
+export type RichPhotoBlock={type:'photo';photo:{type:'photo';media:string};caption?:RichCaption};
+export type RichBlock=
+ |{type:'paragraph';text:RichText}
+ |{type:'heading';text:RichText;size:1|2|3|4|5|6}
+ |{type:'list';items:{blocks:RichBlock[]}[]}
+ |RichPhotoBlock
+ |{type:'slideshow';blocks:RichPhotoBlock[]}
+ |{type:'buttons';buttons:{text:string;url:string}[]};
+/** Entity detection is always off: every link in the message is one this renderer wrote. */
+export type TelegramRichMessage={blocks:RichBlock[];skip_entity_detection:true};
+/** Telegram's documented limits, with the text budget counted in UTF-8 bytes so it can never be undercounted. */
+export const TELEGRAM_RICH_LIMITS=Object.freeze({textBytes:32768,blocks:500,media:50,buttons:8});
+
+export const richParagraph=(text:RichText):RichBlock=>({type:'paragraph',text});
+export const richBold=(text:RichText):RichText=>({type:'bold',text});
+export const richLink=(text:RichText,url:string):RichText=>({type:'url',text,url});
+const flat=(parts:RichText[]):RichText=>parts.length===1?parts[0]:parts;
+const webUrl=(value:string):string|null=>{try{const url=new URL(value);return /^https?:$/.test(url.protocol)&&!url.username&&!url.password?url.href:null;}catch{return null;}};
+
+/** Size of a message as Telegram counts it: text bytes, blocks (nested ones and list items included) and media. */
+export function richMessageSize(blocks:RichBlock[]):{textBytes:number;blocks:number;media:number}{
+ const size={textBytes:0,blocks:0,media:0},encoder=new TextEncoder();
+ const text=(value:RichText|undefined)=>{if(value===undefined)return;if(typeof value==='string')size.textBytes+=encoder.encode(value).length;else if(Array.isArray(value))value.forEach(text);else text(value.text);};
+ const visit=(block:RichBlock)=>{
+  size.blocks++;
+  if(block.type==='paragraph'||block.type==='heading')text(block.text);
+  else if(block.type==='list')for(const item of block.items){size.blocks++;item.blocks.forEach(visit);}
+  else if(block.type==='photo'){size.media++;text(block.caption?.text);}
+  else if(block.type==='slideshow')block.blocks.forEach(visit);
+  else for(const button of block.buttons)text(button.text);
+ };
+ blocks.forEach(visit);
+ return size;
+}
+
+type Span={start:number;end:number;node:RichText};
+/**
+ * One row of reply text as rich text. Each venue name is marked where the reply first says it (bold, and a link to
+ * that venue when links are allowed), and a web address the reply spells out becomes a link only when links are
+ * allowed; declined, it stays plain text that Telegram does not turn into a link.
+ */
+function inline(text:string,cards:VenueCard[],used:Set<VenueCard>,links:boolean):RichText{
+ const spans:Span[]=[],lower=text.toLocaleLowerCase(),sameUnits=lower.length===text.length;
+ const free=(start:number,end:number)=>!spans.some(span=>span.start<end&&start<span.end);
+ if(links)for(const match of text.matchAll(/https?:\/\/[^\s<>()\[\]]{1,2000}/gi)){
+  const raw=match[0].replace(/[.,;:!?]+$/,''),url=webUrl(raw);
+  if(url)spans.push({start:match.index,end:match.index+raw.length,node:richLink(raw,url)});
+ }
+ for(const card of cards){
+  if(used.has(card))continue;
+  let start=text.indexOf(card.name);
+  if(start<0&&sameUnits){const name=card.name.toLocaleLowerCase();if(name.length===card.name.length)start=lower.indexOf(name);}
+  if(start<0||!free(start,start+card.name.length))continue;
+  const shown=text.slice(start,start+card.name.length),url=links?card.website??card.booking??card.map:undefined;
+  spans.push({start,end:start+card.name.length,node:url?richLink(richBold(shown),url):richBold(shown)});
+  used.add(card);
+ }
+ if(!spans.length)return text;
+ spans.sort((a,b)=>a.start-b.start);
+ const parts:RichText[]=[];let at=0;
+ for(const span of spans){if(span.start>at)parts.push(text.slice(at,span.start));parts.push(span.node);at=span.end;}
+ if(at<text.length)parts.push(text.slice(at));
+ return flat(parts);
+}
+
+const photoBlock=(card:VenueCard):RichPhotoBlock=>({type:'photo',photo:{type:'photo',media:card.photo!},caption:{text:card.name}});
+
+/**
+ * A venue reply as one rich message, or null to keep the existing path.
+ *  - One venue: its name as the heading, its vetted photo, the reply, then Website / Map / Menu / Book link buttons.
+ *    "Book" only opens the venue's booking page; nothing is booked.
+ *  - Several venues: the reply as written with each supported name linked in place, then a slideshow when at least
+ *    two venues the reply names have a vetted photo (one captioned photo when only one has), each captioned with its
+ *    venue, then one row of links per venue. A venue with no photo or no card stays in the text exactly as written.
+ * Declined photos or links are left out; with both declined, or nothing left to show, the reply stays plain text.
+ */
+export function renderTelegramRich(input:unknown,options:{includeSources?:boolean;links?:boolean;photos?:boolean}={}):TelegramRichMessage|null{
+ const normalized=normalizeAssistantReply(input);
+ const cards=normalized.venueCards??[];
+ const links=options.links!==false,photos=options.photos!==false;
+ if(!cards.length||!links&&!photos)return null;
+ const shortlist=cards.length>1||cards.some(card=>card.listed);
+ const pictured=photos&&cards.some(card=>card.photo);
+ if(!links&&!pictured)return null;
+ const reply:AssistantReply=withoutRedundantVenueMarkup(normalized,cards,!links,pictured);
+ const rows=(value:string)=>value.split('\n').map(row=>row.trim()).filter(Boolean);
+ const visible=[reply.summary,...reply.sections.flatMap(section=>[section.title,...section.items]),reply.followUp??''].join('\n').toLocaleLowerCase();
+ const named=(card:VenueCard)=>visible.includes(card.name.toLocaleLowerCase());
+ const used=new Set<VenueCard>();
+ const blocks:RichBlock[]=[];
+ const lone=shortlist?null:cards[0];
+ // In a shortlist only venues the reply visibly names carry a photo or links, in the order the reply names them.
+ const shown=shortlist?cards.filter(named).sort((a,b)=>visible.indexOf(a.name.toLocaleLowerCase())-visible.indexOf(b.name.toLocaleLowerCase())):cards;
+ if(shortlist&&!shown.length)return null;
+ const text=(value:string)=>inline(value,lone?[]:shown,used,links);
+
+ let summary=rows(reply.summary);
+ if(lone){
+  const url=links?lone.website??lone.booking??lone.map:undefined;
+  blocks.push({type:'heading',size:3,text:url?richLink(lone.name,url):lone.name});
+  if(photos&&lone.photo)blocks.push(photoBlock(lone));
+  // The heading already says the name: a first row that only repeats it is not said twice.
+  if(summary.length>1&&sameReplyText(summary[0],lone.name))summary=summary.slice(1);
+ }
+ for(const row of summary)blocks.push(richParagraph(text(row)));
+ if(shortlist&&photos){
+  const withPhoto=shown.filter(card=>card.photo);
+  if(withPhoto.length>=2)blocks.push({type:'slideshow',blocks:withPhoto.map(photoBlock)});
+  else if(withPhoto.length===1)blocks.push(photoBlock(withPhoto[0]));
+ }
+ for(const section of reply.sections){
+  if(!sameReplyText(section.title,reply.summary))blocks.push(richParagraph(richBold(section.title)));
+  const items=section.items.map(item=>{const lines=rows(item);return {blocks:lines.map((line,index)=>richParagraph(index===0&&lines.length>1&&typeof text(line)==='string'?richBold(line):text(line)))};}).filter(item=>item.blocks.length>0);
+  if(items.length)blocks.push({type:'list',items});
+ }
+ if(reply.followUp&&!sameReplyText(reply.summary,reply.followUp))for(const row of rows(reply.followUp))blocks.push(richParagraph(text(row)));
+ if(links){
+  const linkRow=(card:VenueCard):{text:string;url:string}[]=>[
+   ...(card.website?[{text:'Website',url:card.website}]:[]),
+   ...(card.map?[{text:'Map',url:card.map}]:[]),
+   ...(card.menu&&card.menu!==card.website?[{text:'Menu',url:card.menu}]:[]),
+   ...(card.booking&&card.booking!==card.website?[{text:'Book',url:card.booking}]:[]),
+  ];
+  if(lone){const buttons=linkRow(lone).slice(0,TELEGRAM_RICH_LIMITS.buttons);if(buttons.length)blocks.push({type:'buttons',buttons});}
+  else{
+   // One row per venue, led by its name, so every link stays tied to its venue.
+   const items=shown.filter(card=>card.map||card.menu||card.booking&&card.booking!==card.website).map(card=>({blocks:[richParagraph(flat([richBold(card.name),': ',...linkRow(card).flatMap((link,index)=>index?[' · ',richLink(link.text,link.url)]:[richLink(link.text,link.url)])]))]}));
+   if(items.length)blocks.push({type:'list',items});
+  }
+  if(options.includeSources===true){
+   const page=(value:string)=>{try{const url=new URL(value);return `${url.hostname.replace(/^www\./,'')}${url.pathname.replace(/\/+$/,'')}${url.search}`;}catch{return '';}};
+   const linked=new Set(shown.filter(card=>card.website&&(card===lone||named(card))).map(card=>page(card.website!)));
+   const listed=reply.sources.filter(source=>!linked.has(page(source.url)));
+   if(listed.length){
+    blocks.push(richParagraph(richBold('Sources')));
+    blocks.push({type:'list',items:listed.map(source=>{const url=webUrl(source.url);return {blocks:[richParagraph(url?richLink(source.title,url):source.title)]};})});
+   }
+  }
+ }
+ const size=richMessageSize(blocks);
+ if(size.textBytes>TELEGRAM_RICH_LIMITS.textBytes||size.blocks>TELEGRAM_RICH_LIMITS.blocks||size.media>TELEGRAM_RICH_LIMITS.media)return null;
+ return {blocks,skip_entity_detection:true};
+}

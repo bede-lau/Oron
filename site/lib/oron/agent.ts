@@ -2274,7 +2274,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  reply=withoutRenderedTerminalPeriod(reply);
  // Which gate a venue visual stopped at: fixed words, counts and milliseconds only, never owner text or an address.
- const venueTrace:{state:string;candidates?:number;typed?:boolean;page?:string;pageMs?:number;pageBytes?:number;photo?:boolean;backup?:boolean;map?:boolean}={state:'not_eligible'};
+ const venueTrace:{state:string;candidates?:number;typed?:boolean;page?:string;pages?:number;pagesDone?:number;pageMs?:number;pageBytes?:number;photos?:number;photo?:boolean;backup?:boolean;map?:boolean}={state:'not_eligible'};
  if(venueCardsWanted&&webEvidence&&!preparedAction&&!actionClarification){
   try{
    const evidence={urls:webEvidence.urls,searchSourceUrls:webEvidence.searchSourceUrls,citations:webEvidence.citations};
@@ -2283,17 +2283,32 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    Object.assign(venueTrace,{state:first.state,candidates:first.candidates,typed:first.typed});
    // A reply about one venue: that venue's own page from the search results (its branch page when the results have
    // it, never a guessed URL) is read once for its declared address and photo. Bounded, anonymous and capped.
-   if(first.readUrl){
-    const site=first.readUrl,began=Date.now();
-    const read=import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>({places:result.pages.flatMap(page=>page.places??[]),status:result.pages[0]?.status??'not_attempted',bytes:result.bytes}),()=>({places:[] as VenuePagePlace[],status:'unavailable',bytes:0}));
-    const outcome=await Promise.race([read,new Promise<{places:VenuePagePlace[];status:string;bytes:number}>(resolve=>setTimeout(()=>resolve({places:[],status:'grace_timeout',bytes:0}),VENUE_VISUAL_GRACE_MS))]);
-    Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(outcome.status)?outcome.status:'other',pageMs:Date.now()-began,pageBytes:outcome.bytes});
-    if(outcome.places.length){const second=buildVenueCards({reply,message,evidence,places:outcome.places});venueCards=second.cards;venueTrace.state=second.state;if(second.lead&&venueCards.length===1)reply={...reply,summary:`${second.lead}\n${reply.summary}`};}
-    else venueTrace.state=outcome.status==='grace_timeout'||outcome.status==='timeout'?'page_timeout':outcome.bytes?'place_not_declared':'page_unavailable';
+   if(first.readUrls.length){
+    // One page for a single venue, a few at once for a shortlist: each read has its own caps and all share one grace period.
+    const sites=first.readUrls,began=Date.now();
+    type Read={places:VenuePagePlace[];status:string;bytes:number};
+    const readOne=(site:string):Promise<Read>=>import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>({places:result.pages.flatMap(page=>page.places??[]),status:result.pages[0]?.status??'not_attempted',bytes:result.bytes}),()=>({places:[] as VenuePagePlace[],status:'unavailable',bytes:0}));
+    // Each page's result is kept as it completes. At the shared deadline the finished ones are used and the rest
+    // count as timed out, so one slow site never costs another venue its verified photo.
+    const done:(Read|null)[]=sites.map(()=>null);
+    const all=Promise.all(sites.map((site,index)=>readOne(site).then(result=>{done[index]=result;})));
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    await Promise.race([all,new Promise<void>(resolve=>{timer=setTimeout(resolve,VENUE_VISUAL_GRACE_MS);})]);
+    clearTimeout(timer);
+    const reads=[...done],finished=reads.filter((item):item is Read=>!!item);
+    const places=finished.flatMap(item=>item.places),bytes=finished.reduce((sum,item)=>sum+item.bytes,0),status=reads[0]?.status??'grace_timeout';
+    Object.assign(venueTrace,{page:/^[a-z_0-9]{1,24}$/.test(status)?status:'other',pageMs:Date.now()-began,pageBytes:bytes,pages:sites.length,pagesDone:finished.length});
+    // Only a page that completed with "not found" or "gone" counts as gone: never a timeout or an unknown failure.
+    const gone=sites.filter((_site,index)=>/^http_(?:404|410)$/.test(reads[index]?.status??''));
+    if(places.length||gone.length){
+     const second=buildVenueCards({reply,message,evidence,places,gone});venueCards=second.cards;
+     if(places.length||second.cards.some(card=>card.photo)){venueTrace.state=second.state;if(second.lead&&venueCards.length===1)reply={...reply,summary:`${second.lead}\n${reply.summary}`};}
+     else venueTrace.state='page_unavailable';
+    }else venueTrace.state=!finished.length||status==='timeout'?'page_timeout':bytes?'place_not_declared':'page_unavailable';
    }
    if(venueCards.length)reply=normalizeAssistantReply({...reply,venueCards});
    const card=venueCards.length===1?venueCards[0]:null;
-   Object.assign(venueTrace,{photo:!!card?.photo,backup:!!card?.photoBackup,map:!!card?.map});
+   Object.assign(venueTrace,{photo:!!card?.photo,backup:!!card?.photoBackup,map:!!card?.map,photos:venueCards.filter(item=>item.photo).length});
    if(card?.photo&&!visualPreference(message).photos)venueTrace.state='photo_declined';
   }catch{venueTrace.state='error';/* visuals are optional: the text reply stands */}
  }

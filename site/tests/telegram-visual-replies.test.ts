@@ -9,7 +9,7 @@ import {registerHooks} from 'node:module';
  * Only the transport is stubbed (Telegram, the model API and the venue's public page). Assertions are on the exact
  * Telegram requests that would have been sent.
  */
-const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('v'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'true'};
+const environment:Data={/* These cover the photo/text path, which stays as the opt-out and the fallback; rich replies have their own file. */TELEGRAM_RICH_REPLIES:'off',OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('v'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'true'};
 (globalThis as unknown as Data).__oronVisualEnv=environment;
 registerHooks({
  resolve(specifier,context,next){
@@ -262,7 +262,8 @@ test('one of three recommendations verifies: the supported name is linked in pla
  const text=String(sent.body.text);assertEntityBounds(text,sent.body.entities as Data[]);
  assert.deepEqual(links(text,sent.body.entities as Data[]),[['Marugame Udon',MARUGAME_CW]]);
  for(const fact of ['Wahaca: tacos from £6','Marugame Udon: udon from about £6','Franco Manca: sourdough pizza from £8'])assert.ok(text.includes(fact));
- assert.deepEqual(f.pageRequests,[]);
+ // The supported venue's own branch page is read once for the rich reply; this path still shows no photo or buttons.
+ assert.deepEqual(f.pageRequests,[MARUGAME_CW]);
 });
 
 test('model output cannot carry venue cards: a forged card is dropped before storage and transport',async t=>{
@@ -332,7 +333,7 @@ test('several venues: one text message, names linked by entity, no photo, UTF-16
  const text=String(sent.body.text),entities=sent.body.entities as Data[];
  assertEntityBounds(text,entities);
  assert.deepEqual(links(text,entities),[['Pergola Canary Wharf',SITE],['Café Ünïcode Wharf','https://cafeunicodewharf.co.uk/']],'the emoji before the names does not shift offsets, and tracking parameters are dropped');
- assert.deepEqual(f.pageRequests,[],'no page is fetched when there is more than one venue');
+ assert.ok(f.pageRequests.length>=1&&f.pageRequests.length<=3&&new Set(f.pageRequests).size===f.pageRequests.length,'a shortlist reads each supported venue page at most once, three pages at most');
 });
 
 for(const [label,message] of [['text only','recommend one inexpensive restaurant in Canary Wharf, text only'],['no links','recommend one inexpensive restaurant in Canary Wharf, no links please'],['without sources','recommend one inexpensive restaurant in Canary Wharf without sources or photos']]){
