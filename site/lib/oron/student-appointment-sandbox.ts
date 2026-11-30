@@ -3,11 +3,12 @@ import {verifiedAppointment} from './appointment-sandbox';
 import {HttpError} from './auth';
 import {db,get,seal,unseal,type Data,type RecordItem} from './store';
 import {studentMutationGuard,type StudentGrant} from './student-workspace';
-import {appointmentChanged,appointmentContext,appointmentRpc,appointmentUnavailable,currentSettings,identify,permit,slotQuote,validDay,validTime,type AppointmentContext} from './student-appointment-provider';
+import {appointmentChanged,appointmentContext,appointmentRpc,appointmentUpdate,appointmentUnavailable,currentSettings,identify,permit,slotQuote,validDay,validTime,type AppointmentContext} from './student-appointment-provider';
 
 type Quote=NonNullable<Awaited<ReturnType<typeof slotQuote>>['quote']>;
 type State='draft'|'cancelled'|'executing'|'unknown'|'failed'|'confirmed';
-export type StudentAppointmentReview={id:string;revision:string;state:State;expires:number;quote:Quote;receipt:number|null};
+type Reschedule={version:string;state:'draft'|'executing'|'unknown'|'verified'|'failed';expires:number;quote:Quote;previous:Quote};
+export type StudentAppointmentReview={id:string;revision:string;state:State;expires:number;quote:Quote;receipt:number|null;reschedule?:Reschedule};
 const kind='student-test-appointment';
 const aad=(g:StudentGrant,id:string,revision:string)=>g.scope+':appointment:'+id+':'+revision;
 const invalid=()=>new HttpError(400,'Choose a supported test appointment action.');
@@ -15,7 +16,9 @@ const clock=(v:string)=>Date.parse(v.replace(' ','T')+'Z');
 async function view(c:AppointmentContext,row:RecordItem):Promise<StudentAppointmentReview>{
  if(row.generation!==c.g.generation||row.fingerprint!==c.fingerprint)throw appointmentChanged();
  const quote:Quote=JSON.parse(await unseal(row.sealed,aad(c.g,row.id,row.revision)));
- return {id:row.id,revision:row.revision,state:row.state,expires:row.expires,quote,receipt:row.state==='confirmed'?row.receipt:null};
+ const r=row.reschedule;let reschedule:Reschedule|undefined;
+ if(r){const detail=JSON.parse(await unseal(r.sealed,aad(c.g,row.id,row.revision)+':reschedule:'+r.version));reschedule={version:r.version,state:r.state,expires:r.expires,...detail};}
+ return {id:row.id,revision:row.revision,state:row.state,expires:row.expires,quote,receipt:row.state==='confirmed'?row.receipt:null,...(reschedule?{reschedule}:{})};
 }
 async function reviewRow(c:AppointmentContext,id:string){
  const row=await get(c.g.scope,kind,id);
@@ -34,8 +37,11 @@ export async function studentAppointmentStatus(g:StudentGrant){
 }
 async function draft(c:AppointmentContext,date:string,time:string){
  const {quote}=await slotQuote(c,date,time);if(!quote)throw new HttpError(409,'This time is unavailable. Check times again.');
- const g=c.g,id=await actionHash(['student-appointment',g.scope,g.generation,c.fingerprint,date,time]);
- const prior=await get(g.scope,kind,id);
+ const g=c.g;let id=await actionHash(['student-appointment',g.scope,g.generation,c.fingerprint,date,time]);
+ let prior=await get(g.scope,kind,id);
+ // Historical IDs follow the original slot; move to a deterministic successor when that booking moved away.
+ for(let n=0;prior&&prior.state==='confirmed'&&prior.start!==clock(quote.start)&&n<30;n++){id=await actionHash(['student-appointment-successor',id,prior.revision]);prior=await get(g.scope,kind,id);}
+ if(prior&&prior.state==='confirmed'&&prior.start!==clock(quote.start))throw appointmentChanged();
  if(prior&&['executing','unknown','confirmed'].includes(prior.state))return response(c,id);
  const revision=crypto.randomUUID(),expires=Math.min(Date.now()+600000,clock(quote.start)),sealed=await seal(JSON.stringify(quote),aad(g,id,revision));
  const data={generation:g.generation,fingerprint:c.fingerprint,revision,state:'draft',expires,sealed,staff:c.settings.providerId,start:clock(quote.start),end:clock(quote.end)};
@@ -71,8 +77,8 @@ async function confirm(c:AppointmentContext,row:RecordItem,review:StudentAppoint
  // Unknown attempts retain the interval even after a restart, timeout or grant revocation.
  await permit(c);
  const guard=studentMutationGuard(c.g),now=Date.now();
- const claimed=await db().prepare("UPDATE records SET data=json_set(data,'$.state','executing'),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.state')='draft' AND json_extract(data,'$.expires')>? AND NOT EXISTS(SELECT 1 FROM records other WHERE other.kind=? AND json_extract(other.data,'$.staff')=? AND json_extract(other.data,'$.state') IN ('executing','unknown','confirmed') AND json_extract(other.data,'$.start')<? AND json_extract(other.data,'$.end')>?)"+guard.sql)
-  .bind(now,c.g.scope,kind,row.id,row.revision,now,kind,c.settings.providerId,row.end,row.start,...guard.bindings).run();
+ const claimed=await db().prepare("UPDATE records SET data=json_set(data,'$.state','executing'),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.state')='draft' AND json_extract(data,'$.expires')>? AND NOT EXISTS(SELECT 1 FROM records other WHERE other.kind=? AND json_extract(other.data,'$.staff')=? AND json_extract(other.data,'$.state') IN ('executing','unknown','confirmed') AND ((json_extract(other.data,'$.start')<? AND json_extract(other.data,'$.end')>?) OR (json_extract(other.data,'$.reschedule.state') IN ('executing','unknown') AND json_extract(other.data,'$.reschedule.start')<? AND json_extract(other.data,'$.reschedule.end')>?)))"+guard.sql)
+  .bind(now,c.g.scope,kind,row.id,row.revision,now,kind,c.settings.providerId,row.end,row.start,row.end,row.start,...guard.bindings).run();
  if(!claimed.meta.changes){
   const current=await response(c,row.id);
   if(current.state!=='draft')return current;
@@ -113,10 +119,66 @@ async function check(c:AppointmentContext,row:RecordItem,review:StudentAppointme
  }catch{ /* An inconclusive read leaves the existing claim in place. */ }
  return response(c,row.id);
 }
+async function rescheduleReview(c:AppointmentContext,row:RecordItem,review:StudentAppointmentReview,date:string,time:string){
+ if(row.state!=='confirmed'||!Number.isSafeInteger(row.receipt)||clock(review.quote.start)<=Date.now()||['executing','unknown'].includes(row.reschedule?.state))throw appointmentChanged();
+ await identify(c);const old={...review.quote,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
+ if(!verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),old,row.revision,row.receipt))throw appointmentChanged();
+ const quote=(await slotQuote(c,date,time)).quote;if(!quote||clock(quote.start)<clock(review.quote.end)&&clock(quote.end)>clock(review.quote.start))throw appointmentChanged();
+ if(['merchant','terms','customer','staff','service','price'].some(k=>quote[k as keyof Quote]!==review.quote[k as keyof Quote]))throw appointmentChanged();
+ const version=crypto.randomUUID(),expires=Math.min(Date.now()+600000,clock(quote.start),clock(review.quote.start));
+ const sealed=await seal(JSON.stringify({quote,previous:review.quote}),aad(c.g,row.id,row.revision)+':reschedule:'+version),guard=studentMutationGuard(c.g);
+ await permit(c);const result=await db().prepare("UPDATE records SET data=json_set(data,'$.reschedule',json(?)),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.state')='confirmed' AND json_extract(data,'$.receipt')=? AND json_extract(data,'$.sealed')=? AND json_extract(data,'$.start')=? AND json_extract(data,'$.end')=? AND COALESCE(json_extract(data,'$.reschedule.state'),'') NOT IN ('executing','unknown')"+guard.sql)
+  .bind(JSON.stringify({version,state:'draft',expires,sealed,start:clock(quote.start),end:clock(quote.end)}),Date.now(),c.g.scope,kind,row.id,row.revision,row.receipt,row.sealed,row.start,row.end,...guard.bindings).run();
+ if(!result.meta.changes)throw appointmentChanged();return response(c,row.id);
+}
+async function settleReschedule(c:AppointmentContext,row:RecordItem,r:Reschedule,state:'unknown'|'failed'|'verified'){
+ const sealed=state==='verified'?await seal(JSON.stringify(r.quote),aad(c.g,row.id,row.revision)):row.sealed;
+ await db().prepare("UPDATE records SET data=json_set(data,'$.reschedule.state',?,'$.sealed',?,'$.start',?,'$.end',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.generation') IS ? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.reschedule.version')=? AND json_extract(data,'$.reschedule.state') IN ('executing','unknown')")
+  .bind(state,sealed,state==='verified'?clock(r.quote.start):row.start,state==='verified'?clock(r.quote.end):row.end,Date.now(),c.g.scope,kind,row.id,c.g.generation,row.revision,r.version).run();
+}
+async function checkReschedule(c:AppointmentContext,row:RecordItem,review:StudentAppointmentReview){
+ const r=review.reschedule!;if(!['executing','unknown'].includes(r.state))return response(c,row.id);
+ try{await identify(c);const exact={...r.quote,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
+  if(verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),exact,row.revision,row.receipt))await settleReschedule(c,row,r,'verified');
+ }catch{/* The original request may still complete: retain both interval claims. */}
+ return response(c,row.id);
+}
+async function approveReschedule(c:AppointmentContext,row:RecordItem,review:StudentAppointmentReview){
+ const r=review.reschedule!;if(r.state!=='draft')return response(c,row.id);
+ if(Date.now()>=r.expires)throw appointmentChanged();
+ await identify(c);const old={...r.previous,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
+ if(!verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),old,row.revision,row.receipt))throw appointmentChanged();
+ const current=(await slotQuote(c,r.quote.start.slice(0,10),r.quote.start.slice(11,16))).quote;
+ if(JSON.stringify(current)!==JSON.stringify(r.quote))throw appointmentChanged();
+ await permit(c);const guard=studentMutationGuard(c.g),now=Date.now();
+ const claim=await db().prepare("UPDATE records SET data=json_set(data,'$.reschedule.state','executing'),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.state')='confirmed' AND json_extract(data,'$.receipt')=? AND json_extract(data,'$.reschedule.version')=? AND json_extract(data,'$.reschedule.state')='draft' AND json_extract(data,'$.reschedule.expires')>? AND NOT EXISTS(SELECT 1 FROM records other WHERE other.kind=? AND other.id<>? AND json_extract(other.data,'$.staff')=? AND json_extract(other.data,'$.state') IN ('executing','unknown','confirmed') AND ((json_extract(other.data,'$.start')<? AND json_extract(other.data,'$.end')>?) OR (json_extract(other.data,'$.reschedule.state') IN ('executing','unknown') AND json_extract(other.data,'$.reschedule.start')<? AND json_extract(other.data,'$.reschedule.end')>?)))"+guard.sql)
+  .bind(now,c.g.scope,kind,row.id,row.revision,row.receipt,r.version,now,kind,row.id,c.settings.providerId,clock(r.quote.end),clock(r.quote.start),clock(r.quote.end),clock(r.quote.start),...guard.bindings).run();
+ if(!claim.meta.changes){const latest=await response(c,row.id);if(latest.reschedule?.version===r.version&&latest.reschedule.state!=='draft')return latest;throw appointmentChanged();}
+ const exact={...r.quote,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
+ const body={start:r.quote.start,end:r.quote.end,serviceId:exact.serviceId,providerId:exact.providerId,customerId:c.customerId,status:'Booked',notes:'Oron appointment '+row.revision};let dispatched=false;
+ try{const updated=await appointmentUpdate(c,row.receipt,body,async()=>{await permit(c);if(Date.now()>=r.expires||!currentSettings(c))throw appointmentChanged();dispatched=true;});
+  if(!verifiedAppointment(updated,exact,row.revision,row.receipt))throw appointmentUnavailable();
+  if(!verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),exact,row.revision,row.receipt))throw appointmentUnavailable();
+  await settleReschedule(c,row,r,'verified');
+ }catch{await settleReschedule(c,row,r,dispatched?'unknown':'failed');}
+ return response(c,row.id);
+}
 export async function studentAppointmentAction(g:StudentGrant,input:Data){
  const c=await appointmentContext(g);if(!c)throw appointmentChanged();
  if(!input||typeof input!=='object'||Array.isArray(input))throw invalid();
  const op=input.operation;
+ if(['review-reschedule','approve-reschedule','check-reschedule','discard-reschedule-review'].includes(op)){
+  const isReview=op==='review-reschedule',allowed=['operation','id','revision',...(isReview?['date','time']:['rescheduleVersion'])];
+  if(Object.keys(input).some(k=>!allowed.includes(k))||typeof input.id!=='string'||!/^[a-f0-9]{64}$/.test(input.id)||typeof input.revision!=='string'||(isReview?(!validDay(input.date)||!validTime(input.time)):typeof input.rescheduleVersion!=='string'))throw invalid();
+  const row=await reviewRow(c,input.id);if(row.revision!==input.revision)throw appointmentChanged();const review=await view(c,row);
+  if(isReview)return rescheduleReview(c,row,review,input.date,input.time);
+  if(!review.reschedule||review.reschedule.version!==input.rescheduleVersion)throw appointmentChanged();
+  if(op==='approve-reschedule')return approveReschedule(c,row,review);
+  if(op==='check-reschedule')return checkReschedule(c,row,review);
+  if(review.reschedule.state!=='draft')throw appointmentChanged();
+  await permit(c);const guard=studentMutationGuard(g),result=await db().prepare("UPDATE records SET data=json_remove(data,'$.reschedule'),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.reschedule.version')=? AND json_extract(data,'$.reschedule.state')='draft'"+guard.sql).bind(Date.now(),g.scope,kind,row.id,row.revision,input.rescheduleVersion,...guard.bindings).run();
+  if(!result.meta.changes)throw appointmentChanged();return response(c,row.id);
+ }
  if(op==='slots'||op==='review'){
   if(Object.keys(input).some(k=>!['operation','date',...(op==='review'?['time']:[])].includes(k))||!validDay(input.date)||op==='review'&&!validTime(input.time))throw invalid();
   if(op==='review')return draft(c,input.date,input.time);

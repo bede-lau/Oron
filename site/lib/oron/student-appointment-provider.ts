@@ -91,3 +91,12 @@ export async function slotQuote(c:AppointmentContext,date:string,time?:string){
   start,end:appointmentStamp(Date.parse(start.replace(' ','T')+'Z')+service.duration*60000),price:0 as const}:null;
  return {available,quote};
 }
+
+/** The only update permitted by this adapter targets an existing synthetic appointment. */
+export async function appointmentUpdate(c:AppointmentContext,id:number,body:object,beforeWrite:()=>Promise<void>){
+ if(!positive(id))throw appointmentChanged();
+ await permit(c);await beforeWrite();if(!currentSettings(c))throw appointmentChanged();
+ const r=await fetch(c.settings.origin+'/index.php/api/v1/appointments/'+id,{method:'PUT',redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json',Authorization:c.settings.authorization,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(r.status!==200||r.headers.get('x-oron-isolated-instance')!==c.settings.instance||!/^application\/json\b/i.test(r.headers.get('content-type')??'')){await r.body?.cancel();throw appointmentUnavailable();}
+ const result=JSON.parse(await readBounded(r,96_000));await permit(c);return result;
+}
