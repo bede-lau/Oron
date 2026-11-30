@@ -408,6 +408,8 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  if(!started.meta.changes){await answerActionCallback(token,query.id,"Couldn't start that review. Send /review for a fresh one.");return 'done' as const;}
  onDeliveryStart();
  await answerActionCallback(token,query.id,challenge.kind==='confirm'?'Running once…':'Checking status…');
+ const watch=action.whatsAppMeeting?await import('./calendar-outcome-watch'):null;
+ if(watch&&challenge.kind==='confirm')await watch.armCalendarOutcomeWatch(owner,action,{chatId,userId}).catch(()=>false);
  let updated:ActionRecord;
  try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
  catch(error){
@@ -417,6 +419,7 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
    await sendActionText(token,chatId,error instanceof ActionError?`${error.message} Send /review for a fresh one.`:'That review changed. Send /review for a fresh one.');return 'sending' as const;
   }
  }
+ if(watch&&['succeeded','failed','cancelled'].includes(updated.status))await watch.stopCalendarOutcomeWatch(owner,updated.id).catch(()=>{});
  await sendActionOutcome(owner,updated,chatId,userId,token);
  return 'sending' as const;
 }

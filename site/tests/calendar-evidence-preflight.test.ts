@@ -654,3 +654,73 @@ test('tracked invitation through the private Telegram webhook closes on independ
  const run=f.sqlite.prepare("SELECT data FROM records WHERE kind='agent-run' ORDER BY updated_at ASC LIMIT 1").get() as {data:string};
  assert.equal(typeof JSON.parse(run.data).userMessageId,'string');
 });
+
+test('approved WhatsApp booking follows up once after independent Calendar readback', async t => {
+ const f=fixture(t);
+ await f.connect();
+ await keySet('owner','owner');
+ const linked={...await settings('owner'),telegramChatId:'123',telegramUserId:'456',googleExpires:NOW+3*86_400_000};
+ await saveSettings('owner',linked);
+ const {db}=await import('../lib/oron/store.ts');
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const {saveOwnerSuppliedWhatsAppMessage}=await import('../lib/oron/inbox-advisory.ts');
+ const {actionHash,normalizeAction}=await import('../lib/oron/actions-store.ts');
+ const source=await saveOwnerSuppliedWhatsAppMessage('owner',{
+  text:'Project review on 1 November 2026 from 10 am to 11 am. Join https://zoom.us/j/123456789',
+  promptMessageId:300,updateId:301,
+ });
+ const conversation=await conversationStore(db()).defaultConversation('owner');
+ const payload=normalizeAction({kind:'calendar',calendarId:'primary',title:'Project review',
+  start:'2026-11-01T10:00:00Z',end:'2026-11-01T11:00:00Z',timeZone:'Europe/London',location:'https://zoom.us/j/123456789'});
+ const action=await ownerActions().create('owner',payload,{
+  conversationId:conversation.id,
+  sourceRevisions:[{id:source.evidenceSourceId,revision:source.evidenceSourceRevision}],
+  whatsAppMeeting:{kind:'owner_supplied',sourceId:source.evidenceSourceId,revision:source.evidenceSourceRevision,
+   eventHash:source.eventHash,payloadHash:await actionHash(payload)},
+ });
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+ };
+ const message={message_id:302,text:'/review '+action.id,chat:{id:123,type:'private'},from:{id:456}};
+ await deliver({update_id:302,message});
+ const markup=f.telegram.find(call=>call.method==='editMessageReplyMarkup')?.body;
+ assert.ok(markup);
+ assert.equal(f.inserted.length,0,'review cannot write to Calendar');
+ const approval={update_id:303,callback_query:{id:'303',from:{id:456},message:{message_id:markup.message_id,chat:message.chat},
+  data:markup.reply_markup.inline_keyboard[0][0].callback_data}};
+ f.loseWriteResponse=true;
+ await deliver(approval);
+ await deliver(approval);
+ const current=()=>ownerActions().get('owner',action.id);
+ assert.equal((await current()).status,'unknown');
+ assert.equal(f.inserted.length,1);
+ const readbacks=()=>f.requests.filter(call=>call.method==='GET'&&call.url.pathname.endsWith('/events/'+f.inserted[0].id));
+ const confirmations=()=>f.telegram.filter(call=>call.method==='sendMessage'&&String(call.body.text).startsWith('Booked'));
+ const tickAt=async(now:number)=>{t.mock.timers.setTime(now);await tickScheduled('owner',now);};
+ f.readbackStatus='cancelled';
+ await tickAt(NOW+16*60_000);
+ assert.equal((await current()).status,'unknown');
+ assert.equal(readbacks().length,1);
+ assert.equal(confirmations().length,0,'a cancelled provider event does not verify the write');
+ f.readbackStatus='confirmed';
+ await tickAt(NOW+32*60_000);
+ assert.equal((await current()).receipt?.externalId,f.inserted[0].id);
+ assert.equal((await current()).receipt?.verified,true);
+ assert.equal(confirmations().length,0,'quiet hours delay the notice, not verification');
+ const morning=Date.UTC(2026,9,31,9);
+ await saveSettings('owner',{...linked,telegramUserId:'999'});
+ await tickAt(morning);
+ assert.equal(confirmations().length,0,'a different linked Telegram user cannot receive the notice');
+ await saveSettings('owner',linked);
+ await tickAt(morning);
+ await Promise.all([tickScheduled('owner',morning),tickScheduled('owner',morning)]);
+ assert.equal(confirmations().length,1);
+ assert.equal(confirmations()[0].body.text,'Booked “Project review”');
+ assert.equal(f.inserted.length,1,'background reconciliation may only read');
+ assert.equal(f.requests.filter(call=>call.url.hostname==='api.openai.com').length,0);
+});

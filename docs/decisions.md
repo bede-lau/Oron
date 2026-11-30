@@ -194,7 +194,7 @@ Offer the tracked invitation command to the shared turn router for owner Telegra
 
 ## 2026-11-30 · Review WhatsApp-sourced Calendar meetings
 
-Reuse the shared Calendar draft, approval challenge and provider receipt. Treat the model's interpretation as a request to prepare a draft. The final execution claim checks the original evidence and, for a retained WhatsApp message, the connected account generation. Exact owner clarifications can replace the checked interval without changing the linked source. The existing read-only status check handles an unknown result. Previously verified receipts stay readable and require no migration.
+Reuse the shared Calendar draft, approval challenge and provider receipt. Treat the model's interpretation as a request to prepare a draft. The final execution claim checks the original evidence and, for a retained WhatsApp message, the connected account generation. Exact owner clarifications can replace the checked interval without changing the linked source. The existing read-only status check handles an unknown result. Telegram approvals also arm a seven-day outcome watch keyed to the exact action and its payload hash. The scheduler records uncertainty before independent readback and consumes the notice before delivery to the original chat. Previously verified receipts stay readable and require no migration.
 
 ## 2026-11-30 · Cross-chat recall, workflow durability and uncertainty
 
