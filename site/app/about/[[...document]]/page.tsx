@@ -55,7 +55,7 @@ export default async function PublicOronDocument({ params }: PageProps) {
     <main style={{ width: "min(100% - 2.5rem, 43rem)", margin: "0 auto", padding: "3rem 0", fontSize: "1rem", lineHeight: 1.65 }}>
       <nav aria-label="About Oron" style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem 1.25rem" }}>
         {([["overview", "/about"], ["privacy", "/about/privacy"], ["terms", "/about/terms"]] as const).map(([key, href]) => (
-          <Link key={key} href={href} aria-current={name === key ? "page" : undefined} style={{ textDecoration: "underline" }}>{pages[key]}</Link>
+          <a key={key} href={href} aria-current={name === key ? "page" : undefined} style={{ textDecoration: "underline" }}>{pages[key]}</a>
         ))}
       </nav>
       <h1 style={{ margin: "1.5rem 0 0.75rem", fontSize: "2rem", fontWeight: 650 }}>{pages[name]}</h1>
