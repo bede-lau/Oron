@@ -131,7 +131,7 @@ const LINK_ROW=/^(?:[^\n:]{0,60}:\s*)?(?:!?\[[^\]\n]{0,200}\]\(\s*<?https?:\/\/[
 export const VENUE_READ_LIMIT=3;
 const MENU_SEGMENT=/^(?:menus?|our-?menus?|food-?menus?)$/i;
 /** Row labels that give a detail of one place, written with only a-z and 0-9 kept. Any other label may be a venue. */
-const DETAIL_LABEL=/^(?:(?:the|its|exact|official|verified|full|branch|venue|restaurant)*(?:address|location|where|area|neighbou?rhood|postcode|hours|openinghours|openingtimes|open|opens|price|prices|pricerange|cost|budget|photo|photos|image|picture|photocredit|imagecredit|credit|website|site|link|links|map|maps|googlemaps|menu|menus|book|booking|bookings|reservations?|phone|telephone|contact|why|whygo|whyitworks|whyitsgood|verdict|recommendation|answer|shortanswer|vibe|atmosphere|setting|food|cuisine|bestfor|goodfor|goodtoknow|worthknowing|tip|tips|note|notes|order|whattoorder|musttry|highlights?|dishes|rating|reviews?|sources?|branch|status|caveats?|downsides?|pros|cons|nearesttube|neareststation|tube|transport|gettingthere|distance|type|dresscode|service|drinks|summary|overview|details|name))$/;
+const DETAIL_LABEL=/^(?:(?:the|its|exact|official|verified|full|branch|venue|restaurant)*(?:address|location|where|area|neighbou?rhood|postcode|hours|openinghours|openingtimes|open|opens|price|prices|pricerange|cost|budget|photo|photos|image|picture|photocredit|imagecredit|credit|website|site|link|links|map|maps|googlemaps|menu|menus|book|booking|bookings|reservations?|phone|telephone|contact|why|whygo|whyitworks|whyitsgood|verdict|recommendation|answer|shortanswer|vibe|atmosphere|setting|food|cuisine|bestfor|goodfor|goodtoknow|worthknowing|tip|tips|note|notes|order|whattoorder|musttry|highlights?|dishes|rating|reviews?|sources?|branch|status|caveats?|downsides?|pros|cons|nearesttube|neareststation|tube|transport|gettingthere|distance|type|dresscode|service|drinks|summary|overview|details|name|walkins?|queues?|waittime|seating|parking|accessibility|dietary|vegetarian|glutenfree|payment|deposit))$/;
 /**
  * `places` are what the pages named in `readUrls` declared, once they have been read; `gone` lists the pages that
  * answered "not found". A reply about several venues gets the same branch checks for each one separately, always
@@ -282,7 +282,9 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
      // The branch is the one asked about and answered: the reply names it whenever it names the brand at all, and
      // the owner named no other branch of the brand (every mention of the brand in the question is this branch).
      const about=(branch:string)=>(said.includes(item.brand)?said.includes(item.brand+branch):asked.includes(item.brand+branch))&&times(asked,item.brand)===times(asked,item.brand+branch);
-     const record=pinnedBranch(item.host,branch=>about(branch)&&(item.branch.length===0||item.branch.some(segment=>segment===branch||segment===item.brand+branch)));
+     // Only for that branch's own page from the search results: never the brand's home page or another branch's page.
+     const exact=(url:string)=>{try{const one=new URL(url),other=new URL(readable);return one.hostname.replace(/^www\./,'')===other.hostname.replace(/^www\./,'')&&one.pathname.replace(/\/+$/,'')===other.pathname.replace(/\/+$/,'');}catch{return false;}};
+     const pinned=pinnedBranch(item.host,branch=>about(branch)&&item.branch.some(segment=>segment===branch||segment===item.brand+branch)),record=pinned&&exact(pinned.website)?pinned:null;
      const map=record?`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.brand===squash(item.name)?`${item.name} ${record.label}`:item.name}, ${record.address}`).replace(/%20/g,'+')}`:'';
      if(record&&safeVenueUrl(map)&&!gone.has(record.website)){
       const full=withBranch(item.name,record.label);
