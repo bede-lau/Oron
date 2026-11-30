@@ -291,3 +291,11 @@ First migrate grouped workspace requests and executable plans, including sourced
 ## 2026-11-30 · Keep the active review when the router asks a question
 
 A model-generated question can interrupt a running review without ending it. Copy only the pending state for the admitted workspace tools from the current fenced assistant turn and link that turn as a dependency. Preserve the original proposal ID, expiry, source revision and binding. A clarification never approves that review or creates a new one.
+
+## 2026-11-30 · v294 follow-up: the pinned branch is the venue, and "only the public web" means the current request alone
+
+Live v294 showed two confirmed causes.
+
+Dishoom King's Cross: the estate site's name "The King's Cross" was compared with its leading article, so it was not recognised as the area the owner typed after "Dishoom", and the typed-name rule then dropped Dishoom and kept the estate. The area comparison now strips a leading article, and a site named only by the area of a branch whose catalogued page was selected for this question is that branch's location, never a rival venue. A real second venue still makes a shortlist. A 404 or 410 page, a redirect, a conflicting place and a second branch in the question stay closed. No new read or model call.
+
+Public research: `oron.research_layout` logged `private_context` for a turn that began "Use only the public web". The private provenance came from earlier turns of the same thread and its digest, not from retrieval. A plain public read whose text explicitly limits it to the public web (or declines personal context) and names nothing of the owner's now carries no memory, wiki, saved source, mailbox search, earlier turn or thread digest into the public search or the synthesis (`lib/oron/public-scope.ts`). A declined item ends at its own noun phrase, so "don't use my notes but check my inbox" is mixed and unchanged. Scoped, attached, generated, action, approval and personal-source turns are unchanged, and the display privacy guard is unchanged. The existing turn router still receives recent turns, because it decides whether the turn is a read or an action. Stubbed-transport and unit tests only.
