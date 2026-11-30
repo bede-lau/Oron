@@ -310,6 +310,8 @@ The workflow checks the connected account's required action permissions before a
 
 A workflow-created draft stores its run ID. The action store enforces that the same run and step are active when it claims the exact approved write. The shared Telegram watch follows the saved action receipt and delegates readback to its provider adapter. A verified result advances the existing workflow under its own lease. Each subsequent write gets a fresh review in the original chat. The workflow and action stores remain authoritative for progress and receipts.
 
+A progress tool can recall a committed plan after intervening turns. Resolve the current owner and conversation, check the original response plus active evidence, then read the current action status and provider receipts. Reopen only its existing pending review. Commit the progress reply against the same plan, evidence and action revisions so an intervening cancellation or privacy change cannot save an outdated answer.
+
 The outcome watch also stores delivery progress for the next draft. The Telegram adapter exposes two operations: post the review text and attach the saved button to that exact message. The watch records the send before posting, applies Telegram's wait time on a definite rate-limit refusal, and stores a returned message ID and callback before the first attachment. It can then retry the same edit. An uncertain text send never posts a second copy automatically. The owner can reopen the pending draft through `/review`.
 
 ## Provider-confirmed Telegram outcomes

@@ -82,6 +82,7 @@ export const TURN_TOOLS = [
   'check_action_status',
   'cancel_action',
   'track_invitation_booking',
+  'read_workflow_progress',
   ...telegramTools,
   ...workspaceTools,
 ] as const;
@@ -125,6 +126,7 @@ const tools=[
  fn('search_personal_sources','Search only the owner’s authorized personal providers needed for this question. Choose every relevant provider from Gmail, Drive, Notion, GitHub, vault notes (Obsidian/Second Brain), saved memory, and wiki. Never use this for public-only questions.',object({query:string,providers:{type:'array',minItems:1,items:{type:'string',enum:['gmail','drive','notion','github','vault','memory','wiki']},maxItems:7},artifactName:nullableString,providerScope:{type:'string',enum:['relevant','only_named']},needsCalculation:{type:'boolean'}})),
  fn('search_public_web','Search current public information. Never use this tool for private account data.',object({query:string})),
  fn('check_calendar_availability','Check the owner’s calendar for availability or free time.',object({request:string})),
+ fn('read_workflow_progress','Read the status of a previously reviewed multi-step plan in this conversation, or show its existing pending approval if the owner asks to see it. Use target latest for “that plan”, “this plan” or the most recent plan; use named only with the plan name quoted verbatim from the current owner message; otherwise use unspecified. Never use for a new request, a single action, cancellation, or authorization.',object({operation:{type:'string',enum:['status','review']},target:{type:'string',enum:['latest','named','unspecified']},title:{type:['string','null'],maxLength:180}})),
  fn('read_calendar_agenda','Read named events and their details from the owner’s calendar.',object({request:string})),
  fn('prepare_calendar_booking','Prepare a calendar event. Set contextMode to new_event when the current message starts a separate event, including when it gives a new quoted title or says “separate”; use continue_event only when the user clearly refers to the active event or answers its pending question. For new_event, extract every field only from the current message and return that complete normalized request. Never copy an old title, venue, date, or description, and never ask whether to replace another event unless explicitly asked. If a venue address must be looked up, set venueSearchQuery and leave unverified address fields empty. Set colour only when the user names an event colour (for example "blue"). Set meet=true only when the user asks for a Google Meet or video call link on the event, meet=false only when they decline one, otherwise null. Set noTitle=true only when the user explicitly wants the event to have no title; a title that was simply not mentioned is null with noTitle=null.',object({request:string,contextMode:{type:'string',enum:['new_event','continue_event']},title:nullableString,date:{type:['string','null'],maxLength:10},startTime:{type:['string','null'],maxLength:5},endTime:{type:['string','null'],maxLength:5},durationMinutes:{type:['integer','null'],minimum:1,maximum:1440},location:nullableString,description:nullableString,colour:{type:['string','null'],maxLength:40},meet:{type:['boolean','null']},noTitle:{type:['boolean','null']},venueSearchQuery:nullableString})),
  fn('prepare_external_action','Prepare a reviewable email, task, Notion, or other supported action that the owner wants Oron to send, save or create in a connected account. Not for text the owner only wants written in chat. Do not claim it has been executed.',object({request:string,kind:{type:['string','null'],enum:['email','calendar','task','notion',null]}})),
@@ -157,7 +159,7 @@ function safeHistory(turns:Data[]){
 
 /** `activeCalendarEvent` is the typed unresolved event plus its saved human request. */
 const ROUTER_ATTEMPT_MS=15_000,ROUTER_MAX_ATTEMPTS=2,ROUTER_TOTAL_MS=30_000;
-export async function routeUserTurn(input:{message:string;priorTurns:Data[];timeZone:string;webAllowed:boolean;selectedSources:boolean;attachments:{name:string;mimeType:string}[];activeCalendarEvent?:{knownFields:Data;originalHumanRequest:string}|null;activeCalendarDraft?:Data|null;invitationBooking?:{title:string;status:string}|null;allowInvitationBooking?:boolean;scope?:TurnScope;telegramTasks?:readonly TelegramTaskTool[];workspaceTasks?:readonly WorkspaceTaskTool[]}):Promise<TurnDispatch>{
+export async function routeUserTurn(input:{message:string;priorTurns:Data[];timeZone:string;webAllowed:boolean;selectedSources:boolean;attachments:{name:string;mimeType:string}[];activeCalendarEvent?:{knownFields:Data;originalHumanRequest:string}|null;activeCalendarDraft?:Data|null;invitationBooking?:{title:string;status:string}|null;allowInvitationBooking?:boolean;allowWorkflowProgress?:boolean;scope?:TurnScope;telegramTasks?:readonly TelegramTaskTool[];workspaceTasks?:readonly WorkspaceTaskTool[]}):Promise<TurnDispatch>{
  const instructions=[
   'You are Oron’s first-step tool router. Every new user message reaches you before any workflow parser or connector. Choose exactly one function tool for this turn; never answer in plain text.',
   'Use recent turns only to resolve a clear reference to an active task or to answer an immediately pending clarification. A self-contained request to schedule another event starts a separate task. Do not merge older event details into it.',
@@ -185,7 +187,8 @@ export async function routeUserTurn(input:{message:string;priorTurns:Data[];time
   return !Object.hasOwn(TELEGRAM_TASKS,tool.name)
     &&!Object.hasOwn(WORKSPACE_TASKS,tool.name)
     &&(tool.name!=='search_public_web'||input.webAllowed&&!input.selectedSources)
-    &&(tool.name!=='track_invitation_booking'||input.allowInvitationBooking===true&&!input.selectedSources&&!input.attachments.length);
+    &&(tool.name!=='track_invitation_booking'||input.allowInvitationBooking===true&&!input.selectedSources&&!input.attachments.length)
+    &&(tool.name!=='read_workflow_progress'||input.allowWorkflowProgress===true&&!input.selectedSources&&!input.attachments.length);
  });
  const scope=input.scope;
  const calendarTools={agenda:'read_calendar_agenda',booking:'prepare_calendar_booking',cancelDraft:'cancel_action'} as const;

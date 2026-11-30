@@ -4,7 +4,7 @@ import { normalizePlainText } from "./format.ts";
 import {forgottenContextGuard} from "./private-context-guard.ts";
 import {evidenceAnchorScopeSql} from "./evidence-anchor-sql.ts";
 import {sourceContextGuard} from "./source-context-guard.ts";
-import {TURN_KIND,contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFence} from "./turn-guard.ts";
+import {TURN_KIND,contextMessagesGuard,currentPrivacyRevisionSql,turnFenceGuard,type ContextMessageRef,type TurnFence} from "./turn-guard.ts";
 import {behaviorSuppressionStatement} from "./behavior-suppression.ts";
 import {behaviorSuppressionKeys} from "./behavior-semantic.ts";
 /** Validated lineage refs; malformed entries are dropped, never trusted. */
@@ -190,6 +190,11 @@ export function conversationStore(database: D1Database) {
     const memoryRevisions=JSON.stringify(details.memoryRevisions||[]),autoMemoryGuards=JSON.stringify(details.autoMemoryGuards||[]);
     // Supplied wiki revisions and checked actions (exact revision + status) are atomic preconditions of this write.
     const wikiRevisions=JSON.stringify(details.wikiRevisions||[]),actionGuards=JSON.stringify(details.actionGuards||[]);
+    const run=details.workflowProgressGuard as {id:string;updatedAt:number;status:string;privacyRevision:number}|undefined;
+    const runGuard=run?` AND EXISTS (SELECT 1 FROM records watched WHERE watched.owner=? AND watched.kind='workflow-run'
+      AND watched.id=? AND watched.updated_at=? AND json_extract(watched.data,'$.conversationId')=?
+      AND json_extract(watched.data,'$.status')=? AND json_extract(watched.data,'$.privacyRevision')=?
+      AND json_extract(watched.data,'$.privacyRevision')=${currentPrivacyRevisionSql('watched.owner')})`:'';
     const contextRefs=[
       ...(Array.isArray(details.sourceIds)?details.sourceIds:[]),
       ...(Array.isArray(details.contextSourceIds)?details.contextSourceIds:[]),
@@ -223,17 +228,17 @@ export function conversationStore(database: D1Database) {
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind='action' AND a.id=json_extract(ref.value,'$.id') AND json_extract(a.data,'$.revision')=json_extract(ref.value,'$.revision') AND json_extract(a.data,'$.status')=json_extract(ref.value,'$.status')))
-      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}`;
+      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}${runGuard}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings];
+    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,id,run.status,run.privacyRevision]:[])];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings, ...claimBindings);
-    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;
+    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;
     const claim=commit?[database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'workflow-commit',json_object('nonce',?,'conversationId',?),?,? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}
         AND COALESCE((SELECT h.id FROM records h WHERE h.owner=? AND h.kind='message' AND json_extract(h.data,'$.conversationId')=? ORDER BY h.created_at DESC,h.id DESC LIMIT 1),'')=?

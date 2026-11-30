@@ -116,6 +116,29 @@ export async function getRun(owner: string, id: string): Promise<WorkflowRun | n
   return value && value.owner === owner ? value : null;
 }
 
+/** Only owner-visible, committed write plans can be recalled by conversation. */
+export async function committedReviewedRuns(owner: string, conversationId: string, title: string | null) {
+  const rows = (await db().prepare(`SELECT run.id,run.data,run.created_at,run.updated_at, message.id AS anchorId, original.id AS originId
+    FROM records run JOIN records message ON message.owner=run.owner AND message.kind='message'
+      AND json_extract(message.data,'$.role')='assistant' AND json_extract(message.data,'$.conversationId')=?
+      AND json_extract(message.data,'$.workflowRunId')=run.id
+      AND json_extract(message.data,'$.workflowRequestId')=json_extract(run.data,'$.requestId')
+    JOIN records original ON original.owner=run.owner AND original.kind='message'
+      AND json_extract(original.data,'$.role')='user' AND json_extract(original.data,'$.conversationId')=?
+      AND original.created_at=message.created_at-1
+      AND json_extract(original.data,'$.content')=json_extract(run.data,'$.requestText')
+    WHERE run.owner=? AND run.kind='workflow-run' AND json_extract(run.data,'$.conversationId')=?
+    AND json_extract(run.data,'$.realWorld')=1 AND json_extract(run.data,'$.plan.family')='research-and-capture'
+    AND json_extract(run.data,'$.privacyRevision')=${PRIVACY_SQL('run.owner')}
+    AND (? IS NULL OR instr(lower(json_extract(run.data,'$.requestText')),lower(?))>0)
+    ORDER BY run.created_at DESC,run.id DESC LIMIT 2`)
+    .bind(conversationId, conversationId, owner, conversationId, title, title).all<Row & { anchorId: string; originId: string }>()).results || [];
+  return rows.flatMap(item => {
+    const run = parse<WorkflowRun>(item);
+    return run?.owner === owner && run.conversationId === conversationId ? [{ run, anchorId: item.anchorId, originId: item.originId }] : [];
+  });
+}
+
 /** Create the single run for a reservation (idempotent); binds the reservation to it. */
 export async function createRun(owner: string, input: { requestId: string; conversationId: string; plan: WorkflowPlan; planHash: string; lineage: WorkflowRun['lineage']; privacyRevision: number; planningCalls: number; replans: number; realWorld: boolean; planningFence: number | null;
   /** The request's admission-time learning identity (copied, never refreshed); absent => learning-ineligible. */
