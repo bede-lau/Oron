@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Support after a missed study step
+
+Choose a support action → see a tone-appropriate response → close it or choose an explicit goal revision. Opening support makes no server request. A different goal version ends the current support view. Editing the next step uses the same review and save as a scheduled goal change.
+
 ## Student subscription forecast lifecycle
 
 Add, edit or stop → review exact schedule → confirm → update one private schedule. Changing the ledger period selects a month for the upcoming forecast. A bill that falls past the end of a shorter month moves to that month's last day. The following occurrence starts from the original billing day again. Stop removes future projections while keeping the stopped schedule in Oron.
