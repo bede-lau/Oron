@@ -18,6 +18,6 @@ export default async function GroupPage({ params }: { params: Promise<{ id: stri
     throw error;
   }
   return <main className="mx-auto w-full max-w-2xl px-4 py-10 sm:px-8">
-    <GroupBoard initial={group} actor={actor.userId} />
+    <GroupBoard key={JSON.stringify([actor.userId, group.id])} initial={group} actor={actor.userId} />
   </main>;
 }

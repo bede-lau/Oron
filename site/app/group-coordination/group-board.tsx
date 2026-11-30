@@ -41,6 +41,23 @@ const formatLabels = {
   either: "Either works",
 } satisfies Record<MeetingFormat, string>;
 type Closed = { access: "left" | "declined" };
+const selfMembership = (input: Operation | undefined) => input?.operation === "join" || input?.operation === "decline" || input?.operation === "leave";
+function closed(value: unknown): value is Closed {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { access } = value as Record<string, unknown>;
+  return access === "left" || access === "declined";
+}
+function groupView(value: unknown, expectedId: string): value is GroupView {
+  if(!value||typeof value!=='object'||Array.isArray(value))return false;
+  const row=value as Record<string,unknown>;
+  if(row.id!==expectedId||typeof row.title!=='string'||typeof row.revision!=='string'||!['invited','owner','member'].includes(String(row.access)))return false;
+  if(row.access==='invited')return row.expiresAt===undefined||typeof row.expiresAt==='number';
+  return Array.isArray(row.members)&&Array.isArray(row.tasks)&&Array.isArray(row.overlap)&&Array.isArray(row.notices)&&typeof row.noticesEnabled==='boolean'&&typeof row.telegramEligible==='boolean'&&typeof row.telegramEnabled==='boolean'&&"plan" in row;
+}
+function confirmedMembership(input: Operation, result: unknown, expectedId: string): GroupView | Closed | null {
+  if (input.operation === "join") return groupView(result, expectedId) && result.access === "member" ? result : null;
+  return closed(result) && result.access === (input.operation === "leave" ? "left" : "declined") ? result : null;
+}
 
 function timeRange(window: {start: number; end: number}) {
   const utc = (value: number) => new Date(value).toISOString().slice(0, 16).replace("T", " ");
@@ -101,9 +118,28 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [calendarBusy, setCalendarBusy] = useState(false);
+  const [membershipRecovery, setMembershipRecovery] = useState(false);
   const pending = useRef(false);
   const path = `${api}/${encodeURIComponent(initial.id)}`;
   const requestVersion=useRef(0);
+
+  const reconcileMembership = useCallback(async (currentRequest: number) => {
+    try{
+      const latest=await requestGroup<unknown>(path);
+      if(requestVersion.current!==currentRequest)return false;
+      if(!groupView(latest, initial.id))throw Error('The group returned no current membership.');
+      setView(latest);setMembershipRecovery(false);setError('');
+      return true;
+    }catch(reason){
+      if(requestVersion.current!==currentRequest)return false;
+      if(reason instanceof GroupRequestError&&[401,403,404].includes(reason.status)){
+        setView(null);setMembershipRecovery(false);setError('This group or invitation is no longer available to this account.');
+      }else{
+        setView(null);setMembershipRecovery(true);setError('We couldn’t confirm that change. Check the current group status.');
+      }
+      return false;
+    }
+  },[initial.id,path]);
 
   const run = useCallback(async (input?: Operation & { revision: string }) => {
     if (pending.current) return false;
@@ -112,9 +148,24 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     setBusy(true);
     setError("");
     setMessage("");
+    const recover = () => {
+      setView(null);
+      setMembershipRecovery(true);
+      return reconcileMembership(currentRequest);
+    };
     try {
+      if (!input && membershipRecovery) return await reconcileMembership(currentRequest);
       const result = await requestGroup<GroupView | Closed | {calendar: string}>(path, input);
-      if ("calendar" in result) {
+      if(input && selfMembership(input)){
+        const confirmed = confirmedMembership(input, result, initial.id);
+        if (!confirmed) return await recover();
+        setMembershipRecovery(false);
+        if ("title" in confirmed) setView(confirmed);
+        else {
+          setView(null);
+          setMessage(confirmed.access === "left" ? "You left the group." : "You declined the invitation.");
+        }
+      } else if ("calendar" in result) {
         const url = URL.createObjectURL(new Blob([result.calendar], {type:"text/calendar;charset=utf-8"}));
         const link = document.createElement("a");
         link.href = url;
@@ -122,14 +173,19 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         setMessage("Calendar file downloaded. Open it to review and add the plan to your calendar.");
-      } else if (result.access === "left" || result.access === "declined") {
+      } else if (closed(result)) {
         setView(null);
         setMessage(result.access === "left" ? "You left the group." : "You declined the invitation.");
-      } else if ("title" in result) setView(result);
+      } else if (groupView(result, initial.id)) {
+        setView(result);
+        setMembershipRecovery(false);
+      } else throw new Error("The group returned no current membership.");
       return true;
     } catch (reason) {
+      if (selfMembership(input)) return await recover();
       if (reason instanceof GroupRequestError && [401, 403, 404].includes(reason.status)) {
         setView(null);
+        setMembershipRecovery(false);
         setError("This group or invitation is no longer available to this account.");
       } else if (reason instanceof GroupRequestError && reason.status===409 && input?.operation==="withdraw-availability-window") {
         try {
@@ -145,9 +201,9 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
       pending.current = false;
       setBusy(false);
     }
-  }, [path]);
+  }, [initial.id, membershipRecovery, path, reconcileMembership]);
 
-  const hasAccess = view !== null;
+  const hasAccess = view !== null&&!membershipRecovery;
   useEffect(() => {
     if (!hasAccess) return;
     const refresh = () => { if (document.visibilityState === "visible") void run(); };
@@ -284,6 +340,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="min-w-0 break-words text-2xl font-semibold">{view?.title || "Study group"}</h1>
       {view && <Button type="button" variant="outline" disabled={busy} onClick={() => void run()}>Refresh group</Button>}
+      {membershipRecovery && <Button type="button" variant="outline" disabled={busy} onClick={() => void run()}>Refresh group status</Button>}
     </div>
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
