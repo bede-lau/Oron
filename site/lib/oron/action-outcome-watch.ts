@@ -14,6 +14,7 @@ const LEASE = 45_000;
 const REVIEW_POST_LEASE = 90_000;
 const LIFETIME = 7 * 86_400_000;
 const DELIVERY_GRACE = 86_400_000;
+const REVIEW_RECOVERY_TEXT = 'Couldn’t confirm the next review. Send /review to open it';
 const receiptProvider = {
   calendar: 'calendar', 'calendar-update': 'calendar', email: 'gmail', task: 'tasks',
   notion: 'notion', contact: 'contacts', 'gmail-label': 'gmail',
@@ -167,7 +168,7 @@ async function finishReview(owner: string, row: Row, watch: Watch, id: string, n
       nextCheckAt: retryAt, leaseUntil: 0,
     }, now);
   } else if (await consume(owner, current) && result.status === 'uncertain') {
-    await delivery.text('The next draft is ready. Send /review to open it.', watch.telegram);
+    await delivery.text(REVIEW_RECOVERY_TEXT, watch.telegram);
   }
 }
 
@@ -216,7 +217,7 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
   }
   if (!watch.workflowRunId || expired) {
     if (await consume(owner, current) && expired && watch.review) {
-      await delivery.text('The next draft is ready. Send /review to open it.', watch.telegram);
+      await delivery.text(REVIEW_RECOVERY_TEXT, watch.telegram);
     }
     return;
   }
