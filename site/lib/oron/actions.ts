@@ -89,6 +89,10 @@ async function recheckDuplicate(owner:string,payload:ActionPayload,identity:Even
  return recheckCalendarDuplicate(owner,payload,identity);
 }
 async function executionGuard(owner:string,action:import('./action-types').ActionRecord) {
+ if(action.whatsAppMeeting){
+  const { whatsAppMeetingExecutionGuard } = await import('./whatsapp-meeting-booking');
+  return whatsAppMeetingExecutionGuard(owner,action);
+ }
  if(!action.inviteCommitment) return;
  const { inviteCommitmentExecutionGuard } = await import('./calendar-commitment');
  const guard=await inviteCommitmentExecutionGuard(owner,action);

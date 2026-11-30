@@ -107,7 +107,8 @@ const LEAD=/^(?:(?:hey|hi|ok|okay|please|oron|can you|could you|would you)[, ]+)
 /** Never shopping, whether or not a store is named. */
 const OTHER_WORK=/\b(?:remind(?:er)?s?|calendar|e-?mails?|inbox|gmail|google drive|drive file|notion|telegram|whatsapp|meeting|schedule|my notes?|my orders?|order status|track(?:ing)?|refund|invoice|draft|weather)\b/i;
 const NOT_SHOPPING=/\b(?:tomorrow|tonight|today|notes?|to-?do|task|tickets?|flights?|hotel|table|book(?:ing)?|restaurant|house|shares?|stocks?|bitcoin|crypto|insurance|time|files?|pages?|docs?|documents?|events?|messages?|reports?|summary|plan)\b/i;
-const QUESTION=/^(?:how|should|why|what|when|where|who|which|is|are|do|does|did|can i|could i|would|will)\b/i;
+// A factual web-search prefix can precede the question. Its subject's domain is not a merchant.
+const QUESTION=/^(?:(?:please\s+)?(?:search|check)\s+(?:the\s+)?web\s+(?:for\s+)?)?(?:how|should|why|what|when|where|who|which|is|are|do|does|did|can i|could i|would|will)\b/i;
 const CURRENCY_WORDS:[RegExp,string][]=[[/\b(?:priced |prices |paying |pay )?in\s+(?:gbp|pounds?(?: sterling)?|sterling|£)(?=\s|$|[,.])/i,'GBP'],[/\b(?:priced |prices |paying |pay )?in\s+(?:usd|us dollars?|dollars?|\$)(?=\s|$|[,.])/i,'USD'],[/\b(?:priced |prices |paying |pay )?in\s+(?:eur|euros?|€)(?=\s|$|[,.])/i,'EUR']];
 const STORE_CUE=/\b(?:on|from|at|across|in|via|using)\s+(?:both\s+|either\s+)?(?:[a-z0-9.-]+\b)/i;
 /** Properties the offline reader recognises. Each lists the wordings accepted in a request and on a page. */
