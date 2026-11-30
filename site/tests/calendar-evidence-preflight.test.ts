@@ -169,6 +169,30 @@ test('the workspace router can stop a multi-source plan before reserving childre
  assert.deepEqual(f.requests[0]?.body?.tools.map((tool:Data)=>tool.name).sort(),['clarify_request','run_cross_app_plan']);
 });
 
+test('the model selects a dated brief before Calendar reads and cannot widen it to Gmail',async t=>{
+ const f=fixture(t);
+ await f.connect();
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+ const message='Show me my brief for tomorrow';
+ f.events.push({id:'studio-visit',summary:'Studio visit',start:'2026-10-31T12:00:00Z',end:'2026-10-31T13:00:00Z'});
+ const run=()=>ask('owner',message,false,undefined,undefined,{deferMemoryJob:true,ownerTelegramText:true});
+ f.router.push({tool:'clarify_request',args:{question:'Which brief would you like?'}});
+ assert.equal((await run()).reply.summary,'Which brief would you like?');
+ f.router.push({tool:'read_private_brief',args:{includeGmail:true}});
+ await assert.rejects(run(),/invalid workspace tool request/i);
+ assert.equal(f.calendarLists,0);
+ assert.equal(f.requests.length,2);
+ f.router.push({tool:'read_private_brief',args:{}});
+ const reply=await run();
+ assert.match(reply.reply.summary,/2026-10-31/);
+ assert.match(JSON.stringify(reply.reply.sections),/Studio visit/);
+ assert.equal(f.requests[2]?.url.hostname,'api.openai.com');
+ assert.ok(f.calendarLists>0);
+ assert.ok(f.requests.every(request=>request.url.hostname!=='gmail.googleapis.com'));
+ assert.equal(f.inserted.length,0);
+});
+
 test('live failure: acceptance email + accepted invite => confirmed as already on the calendar, zero drafts, zero writes, zero model calls',async t=>{
  const f=fixture(t);await f.connect();f.mailbox.push(ACCEPTANCE);f.events.push(INVITE);
  const result=await ask('owner',LIVE);

@@ -445,13 +445,21 @@ test('no-automatic-web mode cannot confirm a public watch or fetch its source', 
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,0);
 });
 
-test('explicit watch setup uses the deterministic confirmation path in model-first mode', async t => {
+test('model-first watch preparation makes no provider read and leaves confirmation separate', async t => {
  const {insert,sqlite}=fixture(t);const {executeTurn}=await import('../lib/oron/turns.ts');
  insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
  const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
- globalThis.fetch=(async()=>{throw new Error('Watch proposal must not call a provider or model');}) as typeof fetch;
+ let calls=0;
+ globalThis.fetch=async(input,init)=>{
+  assert.equal(new URL(String(input)).hostname,'api.openai.com');
+  calls++;
+  const body=JSON.parse(String(init?.body));
+  assert.deepEqual(body.tools.map((tool:Data)=>tool.name).sort(),['clarify_request','prepare_public_watch']);
+  return Response.json({output:[{type:'function_call',name:'prepare_public_watch',arguments:'{}'}]});
+ };
  const result=await executeTurn({owner:'owner',conversationId:'current',key:'model-first-watch',requestHash:'model-first-watch',channel:'web'},turn=>ask('owner','Watch https://www.gov.uk/example daily',false,undefined,'current',{turn,deferMemoryJob:true}));
  assert.equal(result.kind,'completed');
+ assert.equal(calls,1);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,0);
  if(result.kind==='completed')assert.match(result.result.reply.followUp||'',/confirm watch/i);
 });
