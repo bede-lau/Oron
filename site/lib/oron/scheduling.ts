@@ -1,6 +1,6 @@
 import { ask } from './agent';
 import { db, keyGet, keySet, runtime, settings, saveSettings } from './store';
-import { ensureDeliveryReady, sendReply, sendPlainText, TelegramDeliveryError } from './telegram';
+import { sendLinkedActionReview, ensureDeliveryReady, sendReply, sendPlainText, TelegramDeliveryError } from './telegram';
 import { renderTelegramReply } from './format';
 import { briefOwnerContext } from './brief-overview';
 import { conversationStore } from './conversations';
@@ -203,10 +203,10 @@ export async function tickScheduled(owner: string, now = Date.now()) {
     owner, now, timeZone, hours,
     (text, binding) => sendPlainText(owner, text, binding),
   );
-  await (await import('./calendar-outcome-watch')).checkCalendarOutcomeWatches(
-    owner, now, timeZone, hours,
-    (text, binding) => sendPlainText(owner, text, binding),
-  );
+  await (await import('./action-outcome-watch')).checkActionOutcomeWatches(owner, now, timeZone, hours, {
+    text: (text, pair) => sendPlainText(owner, text, pair),
+    review: (id, pair) => sendLinkedActionReview(owner, id, pair),
+  });
   if (!quietNow) {
     report.followups = await deliverDueFollowups(owner, now, timeZone, hours);
     report.watches = await checkDueWatches(owner, now, timeZone, hours);

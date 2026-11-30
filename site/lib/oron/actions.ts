@@ -89,6 +89,10 @@ async function recheckDuplicate(owner:string,payload:ActionPayload,identity:Even
  return recheckCalendarDuplicate(owner,payload,identity);
 }
 async function executionGuard(owner:string,action:import('./action-types').ActionRecord) {
+ if(action.workflowRunId){
+  const { workflowActionExecutionGuard } = await import('./workflow-store');
+  return workflowActionExecutionGuard(owner,action.workflowRunId,action.conversationId??'',action.id);
+ }
  if(action.whatsAppMeeting){
   const { whatsAppMeetingExecutionGuard } = await import('./whatsapp-meeting-booking');
   return whatsAppMeetingExecutionGuard(owner,action);

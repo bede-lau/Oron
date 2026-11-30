@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Review reflections for a growth goal
+
+Choose a saved goal → read its available dated entries, newest first → open one original reflection or clear the selection. The filter uses the current signed student's journal view. It stays private and works without weekly-report consent. Editing a reflection or pausing the journal clears the current selection.
+
 ## Reschedule a test appointment
 
 Select a verified booking → choose an available time → review old and new details → confirm once → verify the existing receipt. During uncertainty the student can check the receipt again. A changed or expired review keeps the current booking visible. A verified update shows the new time and frees the old slot.
@@ -313,6 +317,12 @@ The current path supports one Gmail-backed Calendar create at a time. The owner 
 | Exact source witness | The action claim checks the normalized payload, source revision and event hash. A retained WhatsApp record also requires the same connected account and generation. Owner-supplied evidence remains explicitly unverified against WhatsApp. | SQLite action test verifies one approval and refuses a same-revision source hash change before the write. |
 | Telegram review | All meeting entry points present the same local-time approval card. The owner must tap its one-use button before Oron writes to Calendar. An unknown result can be checked without resending it. | Webhook fixture verifies zero writes before approval, wrong sender, repeated approvals and a single provider receipt. |
 | Background confirmation | After a Telegram approval, an uncertain result stays open for read-only checks for seven days. A confirmed event gets one short message in the original private chat, outside quiet hours. | Webhook and scheduler fixture loses the write response, rejects a cancelled event, independently verifies the matching event, respects a changed chat link and sends one notice. |
+
+## Cross-app Telegram continuation
+
+An uncertain result gets “I’ll check and let you know” when the watch is saved. The worker checks the same provider execution and keeps each next draft behind a new approval. After verifying the first write, it reports the short outcome and opens the next review in the original linked chat. The review expires normally and can be reopened with `/review`. Scheduled messages respect quiet hours.
+
+The webhook regression starts with a natural-language Telegram request, reads scoped Gmail evidence, loses a Calendar write response, then uses the exact verified event in the email draft. It checks that a concurrent workflow lease delays the next review without losing it. A separate approval sends and verifies the email. A cancellation test shows that an already-reviewed workflow draft cannot claim its write once its run is cancelled.
 
 ## Telegram rich restaurant replies
 

@@ -221,6 +221,18 @@ export function runLiveGuard(owner: string, runId: string, fence: number, extra:
   return { sql: ` AND EXISTS (SELECT 1 FROM records wf WHERE wf.owner=? AND wf.kind='workflow-run' AND wf.id=? AND json_extract(wf.data,'$.lease.fence')=? AND json_extract(wf.data,'$.lease.until')>? AND json_extract(wf.data,'$.status') NOT IN ('partial','succeeded','failed','cancelled','stale') AND json_extract(wf.data,'$.privacyRevision')=${PRIVACY_SQL('wf.owner')}${HEAD_BINDING_SQL('wf')})${extra.sql}`, bindings: [owner, runId, fence, Date.now(), ...extra.bindings] as (string | number)[] };
 }
 
+/** A reviewed workflow draft may only claim its write while its parent and step are active. */
+export function workflowActionExecutionGuard(owner: string, runId: string, conversationId: string, actionId: string): Guard {
+  return {
+    sql: ` AND EXISTS (SELECT 1 FROM records wf WHERE wf.owner=? AND wf.kind='workflow-run' AND wf.id=?
+      AND json_extract(wf.data,'$.conversationId')=? AND json_extract(wf.data,'$.status') IN ('awaiting_approval','running')
+      AND json_extract(wf.data,'$.privacyRevision')=${PRIVACY_SQL('wf.owner')}
+      AND EXISTS (SELECT 1 FROM json_each(wf.data,'$.steps') step
+        WHERE json_extract(step.value,'$.actionId')=? AND json_extract(step.value,'$.status')='awaiting_approval'))`,
+    bindings: [owner, runId, conversationId, actionId],
+  };
+}
+
 export async function runsLinkedToAction(owner: string, actionId: string): Promise<WorkflowRun[]> {
   const rows = (await db().prepare("SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='workflow-run' AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.actionIds'),'[]')) a WHERE a.value=?) LIMIT 4").bind(owner, actionId).all<Row>()).results || [];
   return rows.flatMap(item => { const run = parse<WorkflowRun>(item); return run ? [run] : []; });

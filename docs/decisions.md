@@ -1,5 +1,7 @@
 # Student roadmap decisions
 
+**Show private reflections for a chosen growth goal.** Filter the journal entries already loaded for a student. Show exact dated notes and authored next steps for one saved goal. Opening a reflection uses the existing editor and preserves its version. Pausing the journal or changing an entry refreshes the visible history. The weekly overview, provider access and reminders keep their original consent. [Ediurnum](https://github.com/ZZELAV/ediurnum) · [Nightlio](https://github.com/shirsakm/nightlio)
+
 **Reschedule a verified test appointment with its original receipt.** Show the existing time and candidate time before confirming the change. The isolated provider receives one update, and a separate read verifies the same appointment and exact new interval. While the result is uncertain, show the original confirmation and both held times. Recover through the original receipt. Easy!Appointments 1.6.1 can notify and sync after an update, so the provider test uses a private internal network and synthetic customers. [Easy!Appointments 1.6.1 update controller](https://github.com/alextselegidis/easyappointments/blob/1.6.1/application/controllers/api/v1/Appointments_api_v1.php) · [Cal.com starter](https://github.com/calcom/developer-starter-kit)
 
 **Use a public Eventbrite listing as calendar evidence.** Start with one explicitly requested, unsigned event listing and its structured title and exact times. Record when Oron checked the page and let the student choose a display time zone. Ambiguous, cancelled and incomplete results stay out of the calendar review. The original page is discarded after extraction. The selected event enters the existing review and Google approval through a short-lived capture ticket. [Extruct](https://github.com/scrapinghub/extruct) · [JSON-LD Extractor](https://github.com/akamai-consulting/jsonld-extractor) · [Schema.org Event](https://schema.org/Event)
@@ -221,6 +223,10 @@ Render eligible restaurant replies as typed `InputRichMessage` blocks built by a
 ## 2026-11-30 · Venue photo provenance
 
 A photo is sent only when a first-party page for that exact branch declares it and it sits on the venue's own host, or on an exact owner path pinned in code (Dishoom's Sanity project). There is no general CDN allow list. Franco Manca Canary Wharf's branch page now answers 404, so one first-party image linked by the archived official branch page is pinned, used only after a completed 404 or 410 and an explicit request for that branch's photo, without a branch link or any claim that it is open. Pages known to be 404 or 410 are never shown as links; the stored search evidence is left as is.
+
+## 2026-11-30 · Resume cross-app plans after an exact Telegram approval
+
+Bind a workflow-created action to its owning run and require that run to remain active when claiming a write. Reuse the existing private outcome watch for a workflow action approved through Telegram. Its scheduled readback uses the action store's provider verifier. A verified result can advance the existing run and surface the next exact review. It cannot approve the next action. Persist the notice claim before Telegram delivery and preserve the original chat and privacy revision. Previously saved WhatsApp watches keep their record identity.
 
 ## 2026-11-30 · Pinned exact-branch record and truthful photo text
 
