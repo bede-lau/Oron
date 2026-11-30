@@ -339,7 +339,7 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
 export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false, everyPicture = false, dead: readonly string[] = []): AssistantReply {
   // Only what the card already carries is redundant: its exact website, map, booking and photo addresses, and any
   // other image file on a host whose photo is sent natively. A menu or any other page on the venue's site stays.
-  const key = (value: string) => { try { const url = new URL(value); return /^https?:$/.test(url.protocol) ? `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}` : ''; } catch { return ''; } };
+  const key = (value: string) => { try { const url = new URL(value); if (dead.length) for (const name of [...url.searchParams.keys()]) if (TRACKING_PARAM.test(name)) url.searchParams.delete(name); return /^https?:$/.test(url.protocol) ? `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}` : ''; } catch { return ''; } };
   const exact = new Set([...cards.flatMap(card => [card.website, card.map, card.booking, card.photo, card.photoBackup]), ...dead].filter((url): url is string => !!url).map(key));
   const photoHosts = new Set(cards.map(card => card.photo).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
   // The owner declined links: Telegram would make any raw URL clickable, so every URL on a card venue's own site goes.
@@ -366,11 +366,15 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   const summary = tidy(reply.summary);
   const sections = reply.sections.map(section => ({ title: section.title, items: section.items.map(tidy).filter(Boolean) })).filter(section => section.items.length > 0);
   const followUp = reply.followUp ? tidy(reply.followUp) || null : null;
-  if (!summary) return reply;
+  // A summary that was only a dead link has nothing left to say but that.
+  if (!summary) return dead.length ? { ...reply, summary: 'That page is no longer available', sections, followUp } : reply;
   const next = { ...reply, summary, sections, followUp };
   const all = (value: AssistantReply) => [value.summary, ...value.sections.flatMap(section => section.items), value.followUp ?? ''].join('\n').toLocaleLowerCase();
   return cards.every(card => !all(reply).includes(card.name.toLocaleLowerCase()) || all(next).includes(card.name.toLocaleLowerCase())) ? next : reply;
 }
+
+/** Query parameters that track a click and do not change which page a link opens. */
+export const TRACKING_PARAM = /^(?:utm_[a-z]+|fbclid|gclid|gbraid|wbraid|msclkid|mc_[a-z]+|igshid|ref|ref_src|source|campaign)$/i;
 
 /**
  * Pages that answered "not found" or "gone" when Oron read them are never offered as links: they are taken out of
@@ -378,7 +382,7 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
  */
 export function withoutDeadLinks(reply: AssistantReply, dead: readonly string[]): AssistantReply {
   if (!dead.length) return reply;
-  const page = (value: string) => { try { const url = new URL(value); return `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}`; } catch { return ''; } };
+  const page = (value: string) => { try { const url = new URL(value); for (const name of [...url.searchParams.keys()]) if (TRACKING_PARAM.test(name)) url.searchParams.delete(name); return `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}`; } catch { return ''; } };
   const gone = new Set(dead.map(page).filter(Boolean));
   const folded = withoutRedundantVenueMarkup(reply, [], false, false, dead);
   return { ...folded, sources: folded.sources.filter(source => !gone.has(page(source.url))) };

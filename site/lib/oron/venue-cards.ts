@@ -1,5 +1,5 @@
 import {isBookingPlatformHost} from './dining';
-import {VENUE_CARD_LIMITS,type AssistantReply,type VenueCard} from './format';
+import {VENUE_CARD_LIMITS,TRACKING_PARAM as TRACKING,type AssistantReply,type VenueCard} from './format';
 import type {VenuePagePlace} from './venue-public-page';
 import {archivedBranchPhoto} from './venue-media';
 import {safeVenueUrl} from './venue-url';
@@ -16,7 +16,6 @@ import {safeVenueUrl} from './venue-url';
  */
 export type VenueEvidence={urls:string[];searchSourceUrls?:string[];citations?:{title:string;url:string}[]};
 const squash=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
-const TRACKING=/^(?:utm_[a-z]+|fbclid|gclid|gbraid|wbraid|msclkid|mc_[a-z]+|igshid|ref|ref_src|source|campaign)$/i;
 /** A plain https link with no tracking parameters, or nothing. */
 export function cleanVenueLink(value:string):string|null{
  const safe=safeVenueUrl(value);if(!safe||safe.length>VENUE_CARD_LIMITS.url)return null;
@@ -92,8 +91,10 @@ function areaAgrees(message:string,name:string,evidence:string,others:string[]=[
  if(phrases.length===1)return agrees(phrases[0]);
  // Several areas ("A in X and B in Y"): an area written straight after a venue's name, before the next venue, is
  // that venue's. A venue is held to its own area; a venue with none must match an area that is no other venue's.
- const same=(value:string)=>value.replace(/’/g,"'").toLocaleLowerCase(),text=same(message);
- const spans=[name,...others.filter(other=>squash(other)!==own)].map(venue=>({venue,at:text.length===message.length?text.indexOf(same(venue)):-1})).filter(span=>span.at>=0).sort((a,b)=>a.at-b.at);
+ // Names are compared without accents or case ("Zedel" is "Zédel"); a precomposed letter folds to one character,
+ // so positions still line up with the message.
+ const same=(value:string)=>value.normalize('NFC').replace(/[^\u0000-\u007f]/gu,letter=>{const base=letter.normalize('NFD').replace(/\p{M}/gu,'');return base.length===1?base:letter==='’'?"'":letter;}).toLowerCase(),text=same(message);
+ const spans=[name,...others.filter(other=>squash(other)!==own)].map(venue=>({venue,at:text.length===message.normalize('NFC').length&&message.normalize('NFC')===message?text.indexOf(same(venue)):-1})).filter(span=>span.at>=0).sort((a,b)=>a.at-b.at);
  const owner=(item:typeof phrases[number])=>{let found:string|null=null;for(const span of spans)if(span.at<item.at)found=span.venue;return found;};
  const mine=phrases.filter(item=>owner(item)===name);
  if(mine.length)return mine.some(agrees);
@@ -169,7 +170,7 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   if(typed&&typedAsLocation(message,name))continue;
   // Branch pages: a path segment that names a place. One is "the" branch only when it is the place asked about or named in the reply.
   const branchSegments=(url:URL)=>segmentsOf(url).filter(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)).map(squash).filter(segment=>segment.length>=4&&segment!==host.brand);
-  const wanted=host.pages.filter(url=>{const named=branchSegments(url);return named.length>0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment))&&named.every(segment=>asked.includes(segment)||said.includes(segment)||segment.startsWith(host.brand)&&(asked+said).includes(segment.slice(host.brand.length)));});
+  const wanted=host.pages.filter(url=>{const named=branchSegments(url);return named.length>0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment)||MENU_SEGMENT.test(segment))&&named.every(segment=>asked.includes(segment)||said.includes(segment)||segment.startsWith(host.brand)&&(asked+said).includes(segment.slice(host.brand.length)));});
   const distinct=[...new Set(wanted.map(url=>url.href))];
   // A page matched only because the reply mentions its slug (a bar or a show on the same site) is this venue's
   // branch only when its own result title leads with the venue; the owner's area or a brand-prefixed slug needs no title.

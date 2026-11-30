@@ -644,3 +644,23 @@ test('a menu page is never a branch or a landing page, and gives the venue its M
  const only=buildVenueCards({reply:reply as never,message:'Is Brasserie Zédel good for dinner? Send its official link, menu and a photo',evidence:{urls:[MENUS],citations:[{url:MENUS,title:'Our Menus | Brasserie Zédel'}]}});
  assert.deepEqual(only.cards,[]);assert.deepEqual(only.readUrls,[]);
 });
+
+test('second review round: accent-free names, tracked and link-only dead pages, a branch beside its own menu page',()=>{
+ const reply={summary:'Two good picks',sections:[{title:'Picks',items:['Dishoom: Bombay comfort food','Brasserie Zédel: classic French']}],sources:[],followUp:null} as never;
+ const urls=[DISHOOM_KX,DISHOOM_HOME,ZEDEL],evidence={urls,citations:urls.map(url=>({url,title:TITLES[url]}))};
+ const places=[...venuePagePlaces(DISHOOM_KX_PAGE,DISHOOM_KX),...venuePagePlaces(ZEDEL_PAGE,ZEDEL)];
+ // "Zedel" typed without its accent still owns the area written after it: Dishoom is not given King’s Cross.
+ const wrong=buildVenueCards({reply,message:'Compare Dishoom in Covent Garden and Brasserie Zedel in King’s Cross, with photos',evidence,places});
+ assert.deepEqual(wrong.cards.filter(card=>card.photo||card.map),[]);
+ const right=buildVenueCards({reply,message:'Compare Dishoom in King’s Cross and Brasserie Zedel in Piccadilly, with photos',evidence,places});
+ assert.equal(right.cards.find(card=>card.name==='Dishoom')?.photo,DISHOOM_PHOTO);
+ // A cited dead page with tracking tags, and a summary that was nothing but the dead link.
+ const tracked=withoutDeadLinks(normalizeAssistantReply({summary:`Official website: ${FM_CW}?utm_source=chatgpt.com`,sections:[],sources:[{title:'CW',url:`${FM_CW}?utm_source=chatgpt.com`},{title:'Soho',url:`${FM_SOHO}?utm_source=chatgpt.com`}],followUp:null}),[FM_CW]);
+ assert.equal(tracked.summary,'That page is no longer available');
+ assert.deepEqual(tracked.sources.map(source=>source.title),['Soho']);
+ // A branch page beside its own menu page: the branch is still the one page, and the menu page is its Menu link.
+ const MENU=`${DISHOOM_KX}our-menus/`;
+ const one={summary:'Dishoom King’s Cross is a good pick for a long dinner',sections:[],sources:[],followUp:null} as never;
+ const built=buildVenueCards({reply:one,message:'Is Dishoom King’s Cross good for dinner? Send the menu and a photo',evidence:{urls:[DISHOOM_KX,MENU],citations:[{url:DISHOOM_KX,title:TITLES[DISHOOM_KX]},{url:MENU,title:'Menus | Dishoom King’s Cross'}]},places:venuePagePlaces(DISHOOM_KX_PAGE,DISHOOM_KX)});
+ assert.deepEqual(built.cards.map(card=>[card.website,card.menu,card.photo]),[[DISHOOM_KX,MENU,DISHOOM_PHOTO]]);
+});
