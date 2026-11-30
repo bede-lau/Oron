@@ -803,3 +803,13 @@ test('review of the live follow-up: the pinned branch is the one the reply is ab
  const two=buildVenueCards({reply:reply('Pizza Pilgrims is the better pick',[{title:'Options',items:['Franco Manca Canary Wharf: cheap sourdough','Pizza Pilgrims: better crust']}]),message:'Is Franco Manca Canary Wharf good, with a photo of that branch?',evidence:{urls:[FM_CW,FM_HOME]},places:[],gone:[FM_CW]});
  assert.ok(two.cards.length>0&&two.cards.every(card=>card.listed===true));
 });
+
+test('second review of the live follow-up: a pictured shortlist venue loses its own photo caveat, and "Walk-ins:" is a detail row',()=>{
+ const card={name:'Brasserie Zédel',website:ZEDEL,photo:ZEDEL_OG,listed:true as const};
+ const list=renderTelegramRich({...normalizeAssistantReply({summary:'Two picks',sections:[{title:'Picks',items:['Brasserie Zédel: classic French, but I couldn’t find an official photo','Padella: fresh pasta, no verified photo available']}],sources:[],followUp:null}),venueCards:[card]})!;
+ const said=JSON.stringify(list.blocks);
+ assert.ok(said.includes('classic French')&&!said.includes('couldn’t find an official photo'),'the venue whose photo is sent');
+ assert.ok(said.includes('no verified photo available'),'the venue with no photo');
+ const built=buildVenueCards({reply:{summary:'Brasserie Zédel is a good pick',sections:[{title:'Details',items:['Brasserie Zédel: classic French, cheap prix fixe','Walk-ins: usually fine before 6pm']}],sources:[],followUp:null} as never,message:'Is Brasserie Zédel good for dinner? Send a photo',evidence:{urls:[ZEDEL],citations:[{url:ZEDEL,title:TITLES[ZEDEL]}]},places:venuePagePlaces(ZEDEL_PAGE,ZEDEL)});
+ assert.equal(built.cards.length,1);assert.equal(built.cards[0].listed,undefined);assert.equal(built.cards[0].photo,ZEDEL_OG);
+});

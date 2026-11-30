@@ -362,8 +362,11 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
     .split(/(?<=[.!?])\s+/).map(sentence => { const clauses = sentence.split(/,\s+(?:but|though|although|so|and)\s+|;\s+/i), kept = clauses.filter(clause => !(/\bwikimedia\b/i.test(clause) || PICTURE.test(clause) && PICTURE_CUE.test(clause))); return kept.length === clauses.length ? sentence : kept.join('; '); }).filter(Boolean).join(' ').trim()).filter(Boolean).join('\n');
   // Only for a reply about the one pictured venue: in a shortlist a caveat may be about a venue that got no photo.
   let pictureTalk = everyPicture && cards.length === 1 && !cards[0].listed && !!cards[0].photo;
+  const pictured = cards.filter(card => card.photo).map(card => card.name.toLocaleLowerCase());
+  let listTalk = everyPicture && !pictureTalk && pictured.length > 0;
   const tidy = (raw: string): string => {
-    const text = pictureTalk ? withoutPictureTalk(raw) : raw;
+    // In a shortlist only a row that names a venue whose photo is sent loses its picture talk.
+    const text = pictureTalk ? withoutPictureTalk(raw) : listTalk ? raw.split('\n').map(row => pictured.some(name => row.toLocaleLowerCase().includes(name)) ? withoutPictureTalk(row) : row).filter(Boolean).join('\n') : raw;
     if (!/https?:\/\/|\]\(/i.test(text)) return text;
     let changed = false;
     let next = text
@@ -393,8 +396,8 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   };
   // A venue's name is never lost to the clean-up: without the picture talk first, then not at all.
   const cleaned = build();
-  if (cleaned || !pictureTalk) return cleaned ?? reply;
-  pictureTalk = false;
+  if (cleaned || !pictureTalk && !listTalk) return cleaned ?? reply;
+  pictureTalk = false; listTalk = false;
   return build() ?? reply;
 }
 
