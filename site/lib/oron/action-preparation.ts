@@ -422,6 +422,12 @@ function pendingWithoutLocationCandidate(pending:PendingCalendarAction):PendingC
 }
 
 // The hour is a suggestion only. The owner supplies the end time before drafting.
+export function calendarEndSuggestionForLocalStart(date:string,time:string,timeZone:string){
+ const starts=localTimeCandidates(date,time,timeZone);
+ if(starts.length!==1)return 'The clock change makes that start time unclear. Which exact start and end times should I use?';
+ return calendarEndSuggestion({start:new Date(starts[0]).toISOString(),timeZone});
+}
+
 export function calendarEndSuggestion(event:Pick<PendingCalendarAction,'start'|'timeZone'>){
  const start=Date.parse(event.start);
  if(!Number.isFinite(start)||!validTimeZone(event.timeZone))return 'What time should it end?';
