@@ -232,6 +232,10 @@ The action store accepts an optional application-level execution witness. For an
 
 WhatsApp-sourced meetings use the same Calendar action store and one-use Telegram review callback. The meeting preparer can only create a draft. It binds the checked payload to the exact private source revision and hash. The execution claim checks both and, for retained WhatsApp evidence, the connected account generation. Owner-supplied text has its own source type and label. An exact Telegram approval also arms a private outcome watcher. The scheduled worker claims each due watch before calling the existing read-only action reconciliation path. The action record remains the authoritative receipt. A verified notice returns to the original linked Telegram pair.
 
+## Resume a cross-app plan in Telegram
+
+A workflow-created draft stores its run ID. The action store enforces that the same run and step are active when it claims the exact approved write. The shared Telegram watch follows the saved action receipt and delegates readback to its provider adapter. A verified result advances the existing workflow under its own lease. Each subsequent write gets a fresh review in the original chat. The workflow and action stores remain authoritative for progress and receipts.
+
 ## Telegram rich restaurant replies
 
 Three modules, each behind its own contract. None calls a model.
