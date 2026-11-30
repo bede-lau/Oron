@@ -184,8 +184,7 @@ export function eventFieldsFromText(text:string,state:Pick<PendingEventState,'st
  // "Sunday, 25 October" (as Oron itself phrases dates) is one date, not two.
  const value=text.replace(/[’‘]/g,"'").replace(/\b((?:mon|tues|wednes|thurs|fri|satur|sun)day),\s+(?=\d)/gi,'$1 ').trim();
  if(!value)return update;
- const quoted=value.match(/[“"]([^”"\n]{1,160})[”"]|(?<![\p{L}\d])'([^'\n]{1,160})'(?![\p{L}\d])/u);
- const title=extractExplicitCalendarTitle(value)??str(quoted?.[1]??quoted?.[2],200);
+ const title=extractExplicitCalendarTitle(text);
  if(title)update.title=title;
  const outside=value.replace(/[“"][^”"\n]*[”"]|(?<![\p{L}\d])'[^'\n]*'(?![\p{L}\d])/gu,' ');
  const date=parseExplicitCalendarDate(outside,new Date(now).toISOString());
@@ -325,7 +324,7 @@ const AUX_QUESTION=/^(?:is|are|was|were|do|does|did|can|could|would|will|should|
 const ANSWER_COMMAND=new RegExp(`^${STANDALONE_LEAD}(?:reply|respond|answer|tell\\s+me|explain|summari[sz]e|translate|calculate|compute|solve|define|compare|convert|count|spell|describe|recommend|suggest|list|write|give\\s+me|show\\s+me|help\\s+me|search|look\\s+up|google|research)\\b`,'i');
 // The message points back at the pending event itself, not merely at a word such as "time" or "calendar".
 const EVENT_REFERENCE=/\b(?:make|call|name|title|set|put|move|keep|book|schedule|add|change)\s+(?:it|that|this)\b|\b(?:the|this|that)\s+(?:event|meeting|appointment|booking|draft|invite)\b|^(?:(?:ok(?:ay)?|so|and|or)[,\s]+)?(?:what|how)\s+about\b/i;
-const NAMING=/\b(?:title[ds]?|called|named)\b/i;
+const NAMING=/\b(?:title[ds]?|called|named|(?:call|name|rename)\s+it)\b/i;
 /**
  * A self-contained question or answer instruction that neither supplies a slot
  * value for the pending event nor refers to that event. It is a turn of its

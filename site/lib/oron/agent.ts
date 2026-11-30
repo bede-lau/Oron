@@ -1095,6 +1095,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    dispatchReceipts.push(receipt);return result;
   }catch(error){dispatchReceipts.push(modelStageReceipt('intent_dispatch',error instanceof InterpretationModelError?error.model:TERRA_MODEL_ID,'failed'));throw error;}
  };
+ const saveCalendarRoutingNotice=(summary:string,reason:string)=>{
+  const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
+  if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
+  return saveDeterministicAnswer({reply:{summary,sections:[],sources:[],followUp:null},
+   completion:{status:'needs_input' as const,checks:[],limitations:[]},details:{},reason,sourceRevisions:[],anchor:false,
+   contextMessageRefs:anchorId?[{id:anchorId,conversationId:conversation.id}]:[],modelAccounting:{stages:dispatchReceipts}});
+ };
  if(modelFirst&&admittedVenueReview&&initialVenueAnchor){
   // Route the operation without copying a private event, a private location, or a saved action into the model input.
   const selected=await routeWorkspace(['continue_calendar_venue_review'],
@@ -1107,15 +1114,44 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(workspaceStage)dispatchReceipts.push(workspaceStage);
   workspaceStage=undefined;
  }else if(modelFirst){
-  dispatch=await latency.measure('intent_dispatch',()=>dispatchTurn({...routeInput,scope}));
+  const select=async(input:Parameters<typeof routeUserTurn>[0])=>{
+   const decision=await latency.measure('intent_dispatch',()=>dispatchTurn(input));
+   tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(decision.usage));
+   return decision;
+  };
+  const freshBooking=isFreshCalendarScheduleRequest(message);
+  try{
+   dispatch=await select({...routeInput,scope});
+   const {tool,arguments:args}=dispatch;
+   const badStandaloneBooking=standaloneRequest&&tool==='prepare_calendar_booking'&&
+    (args.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof args[field]==='string'&&args[field].trim()));
+   const unrelatedWrite=tool==='prepare_external_action'&&['email','task','notion'].includes(String(args.kind));
+   const pendingEventNeedsSelection=eventChain&&!standaloneRequest&&
+    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking'].includes(tool)&&
+    !unrelatedWrite&&!(tool==='search_personal_sources'&&inferredSourceRead)&&
+    !(tool!=='reply_directly'&&isQuestionDetour(message));
+   if(badStandaloneBooking){
+    // The read-only retry cannot inherit event state or choose any mutation tool.
+    dispatch=await select({...routeInput,scope:{readOnly:true},activeCalendarEvent:null,activeCalendarDraft:null,priorTurns:[],allowInvitationBooking:false,invitationBooking:null});
+    // A detour is answered from the original request, even if the selector rewrites it.
+    if(dispatch.tool==='search_public_web'||dispatch.tool==='search_personal_sources')dispatch.arguments={...dispatch.arguments,query:message};
+    else if(dispatch.tool!=='clarify_request'&&dispatch.tool!=='reply_directly')dispatch.arguments={...dispatch.arguments,request:message};
+   }else if(pendingEventNeedsSelection||tool==='search_public_web'&&freshBooking&&sourceIds===undefined&&!attachments.length){
+    dispatch=await select({...routeInput,scope:{calendar:'booking'}});
+   }
+  }catch(error){
+   if(!(error instanceof HttpError)||error.status<500||!(eventChain||initialVenueAnchor||freshBooking))throw error;
+   return saveCalendarRoutingNotice(eventChain||initialVenueAnchor
+    ?'Couldn’t use that reply just now. Try it again and I’ll keep your Calendar draft waiting'
+    :'Couldn’t start that Calendar draft just now. Try sending it again','calendar_routing_retry');
+  }
   operationModel=dispatch.model;
   routerDiagnostics={router:routerDecision(dispatch)};
  }
- if(dispatch)tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
  if(dispatch?.tool==='clarify_request'){
   const question=typeof dispatch.arguments.question==='string'?dispatch.arguments.question.trim().slice(0,300):'';
   if(!question)throw new HttpError(502,'Oron could not prepare that question. Please try again.');
-  return await saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},completion:{status:'needs_input' as const,checks:[],limitations:[]},details:{},reason:'model_selected_clarification',sourceRevisions:[],anchor:false,modelAccounting:{stages:dispatchReceipts}});
+  return saveCalendarRoutingNotice(question,'model_selected_clarification');
  }
  if(currentClassRead&&(!modelFirst||dispatch?.tool==='read_calendar_agenda')){
   operationFor('calendar.agenda.read');
@@ -1175,33 +1211,6 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    modelAccounting:{stages:dispatchReceipts},
   });
  }
- if(dispatch?.tool==='search_public_web'&&isFreshCalendarScheduleRequest(message)&&sourceIds===undefined&&attachments.length===0){
-  dispatch=await latency.measure('intent_dispatch',()=>dispatchTurn({...routeInput,forceTool:'prepare_calendar_booking'}));
-  tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
- }
- // A short answer the router mislabels (a direct reply, a generic action) is
- // re-routed to the booking tool; read-only questions and status/cancel stay detours.
- // A standalone request gives the router no pending event to continue, so a
- // "continue" label, or a "new event" with no title, date or time, is a
- // mislabel: the request is answered instead of opening or re-asking an event.
- const routedArgs=dispatch?.arguments;
- if(standaloneRequest&&dispatch?.tool==='prepare_calendar_booking'&&!sourceRead&&(routedArgs?.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof routedArgs[field]==='string'&&routedArgs[field]))){
-  console.info('oron.integration.router_override',JSON.stringify({operation:'standalone_request',routed:dispatch.tool}));
-  dispatch={tool:'answer_with_context',arguments:{request:message},model:dispatch.model,usage:dispatch.usage};
- }
- const otherActionKind=dispatch?.tool==='prepare_external_action'&&['email','task','notion'].includes(String(dispatch.arguments.kind));
- if(eventChain&&!standaloneRequest&&dispatch&&!sourceRead&&dispatch.tool!=='prepare_calendar_booking'&&!otherActionKind&&!['cancel_action','check_action_status'].includes(dispatch.tool)&&!(dispatch.tool!=='reply_directly'&&isQuestionDetour(message))){
-  const first=dispatch;
-  try{
-   dispatch=await latency.measure('intent_dispatch',()=>dispatchTurn({...routeInput,forceTool:'prepare_calendar_booking'}));
-   tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
-  }catch{
-   // The pending event must not be dropped because a re-route failed: continue
-   // it with the fields recovered deterministically from the human text.
-   dispatch={tool:'prepare_calendar_booking',arguments:{contextMode:'continue_event'},model:first.model,usage:null};
-  }
- }
- if(dispatch)routerDiagnostics={router:routerDecision(dispatch)};
  // Without a router (MODEL_FIRST_ROUTER=false) the recovered chain still continues.
  // A clear read-only calendar question is a detour even with no router: it is
  // answered from Calendar and the pending event resumes afterwards.
@@ -1368,10 +1377,17 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const text=extractEventText(message,eventChain.state,Date.now());
   const routedUpdate:PendingEventUpdate=dispatch?eventFieldsFromArgs(dispatch.arguments,message):{};
   const textUpdate:PendingEventUpdate={...text.update};
+  if(eventChain.state.title&&!textUpdate.title){
+   // Keep the saved title on a time/date reply even if the model tries to rename it.
+   const exactBareTitle=routedUpdate.title&&routedUpdate.title.toLocaleLowerCase()===message.trim().toLocaleLowerCase()&&
+    !textUpdate.date&&!textUpdate.startTime&&!textUpdate.endTime&&!textUpdate.durationMinutes&&!text.ambiguous.length;
+   if(!exactBareTitle)delete routedUpdate.title;
+   if(!textUpdate.noTitle)delete routedUpdate.noTitle;
+  }
   if(routedUpdate.venueSearchQuery||eventChain.state.venueSearchQuery){delete textUpdate.location;delete routedUpdate.location;}
   // The owner's own "no location" outranks a venue the router inferred in the same turn.
   if(textUpdate.noLocation){delete routedUpdate.location;delete routedUpdate.venueSearchQuery;delete routedUpdate.literalLocation;}
-  for(const key of ['title','location','description'] as const){const a=textUpdate[key],b=routedUpdate[key];if(a&&b&&a.trim().toLowerCase()===b.trim().toLowerCase())delete textUpdate[key];}
+  for(const key of ['location','description'] as const){const a=textUpdate[key],b=routedUpdate[key];if(a&&b&&a.trim().toLowerCase()===b.trim().toLowerCase())delete textUpdate[key];}
   for(const item of text.ambiguous){
    if(item.field==='date'){delete routedUpdate.date;delete textUpdate.date;}
    else if(item.field==='startTime'){delete routedUpdate.startTime;delete textUpdate.startTime;}

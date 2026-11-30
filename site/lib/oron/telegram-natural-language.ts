@@ -19,6 +19,11 @@ export function stripQuotedOwnerText(text: string): string {
   return chars.join('');
 }
 
+/** An optional exact draft identifier is parsed in the paired transport, never supplied by the model. */
+export function matchTelegramReviewCommand(text:string){
+  return /^\/review(?:@\w+)?(?:\s+(\S{1,200}))?$/i.exec(text.trim());
+}
+
 /** Separate dispatch hint for owner-requested meeting links found in retained WhatsApp context. */
 export function isWhatsAppMeetingBookingCandidate(text: string): boolean {
   const ownerText = stripQuotedOwnerText(text);

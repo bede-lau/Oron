@@ -4,7 +4,7 @@ import { validTimeZone } from './schedule-time';
 import { db, keyGet } from './store';
 import { formBindingKey, isFormRequest } from './telegram-forms';
 import { diningKey, diningWorkflowKey } from './telegram-dining';
-import { isWhatsAppAdvisoryLookupCandidate, isWhatsAppMeetingBookingCandidate } from './telegram-natural-language';
+import { isWhatsAppAdvisoryLookupCandidate, isWhatsAppMeetingBookingCandidate, matchTelegramReviewCommand } from './telegram-natural-language';
 import { routeUserTurn, type TelegramTaskTool } from './turn-router';
 
 type OwnerText = { text: string; replyTo: number; chatId: string; userId: string; timeZone: unknown; forwarded: boolean };
@@ -61,23 +61,38 @@ async function hasAdvisoryPrompt(owner: string, input: OwnerText): Promise<boole
 
 export async function routeOwnerTelegramTask(owner: string, input: OwnerText): Promise<Decision | null> {
   const text = input.text.trim();
-  if (!text || text.startsWith('/')) return null;
-  const [pending, advisory] = await Promise.all([
-    replyTools(owner, input),
-    input.forwarded ? false : hasAdvisoryPrompt(owner, input),
-  ]);
-  const registered = input.forwarded ? pending.filter(tool => tool === 'supply_whatsapp_source') : pending;
-  if (!input.forwarded) {
-    if (advisory) registered.push('continue_whatsapp_advisory');
-    if (isFormRequest(text)) registered.push('start_form_review');
-    if (isDiningLookup(diningIntentOf(text))) registered.push('start_dining_lookup');
-    if (isWhatsAppMeetingBookingCandidate(text)) registered.push('prepare_whatsapp_meeting');
-    if (isWhatsAppAdvisoryLookupCandidate(text)) registered.push('look_up_whatsapp_invitation');
+  if (!text) return null;
+  let registered:TelegramTaskTool[];
+  let message=redactCredentials(text);
+  if(text.startsWith('/')){
+    if(input.forwarded)return null;
+    if(matchTelegramReviewCommand(text)){
+      registered=['reopen_action_review'];
+      message='The owner used /review to reopen a draft in this linked Telegram chat.';
+    }else if(text==='/start'){
+      registered=['show_telegram_start'];
+    }else if(/^\/form(?:@\w+)?(?:\s|[.!?]|$)/i.test(text)&&isFormRequest(text)){
+      registered=['start_form_review'];
+      message='The owner used /form to start a form review in this linked Telegram chat.';
+    }else return null;
+  }else{
+    const [pending, advisory] = await Promise.all([
+      replyTools(owner, input),
+      input.forwarded ? false : hasAdvisoryPrompt(owner, input),
+    ]);
+    registered = input.forwarded ? pending.filter(tool => tool === 'supply_whatsapp_source') : pending;
+    if (!input.forwarded) {
+      if (advisory) registered.push('continue_whatsapp_advisory');
+      if (isFormRequest(text)) registered.push('start_form_review');
+      if (isDiningLookup(diningIntentOf(text))) registered.push('start_dining_lookup');
+      if (isWhatsAppMeetingBookingCandidate(text)) registered.push('prepare_whatsapp_meeting');
+      if (isWhatsAppAdvisoryLookupCandidate(text)) registered.push('look_up_whatsapp_invitation');
+    }
   }
   if (!registered.length) return null;
   try {
     const choice = await routeUserTurn({
-      message: redactCredentials(text), priorTurns: [], attachments: [], selectedSources: false,
+      message, priorTurns: [], attachments: [], selectedSources: false,
       webAllowed: false, timeZone: validTimeZone(input.timeZone) ? input.timeZone : 'Europe/London',
       telegramTasks: [...new Set(registered)],
     });

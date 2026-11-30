@@ -30,7 +30,7 @@ const NEGATED_BOOKING=/^(?:(?:i|we)\s+)?(?:do\s+not|don'?t|never)(?:\s+(?:want|n
 const CALENDAR_ISH=/\b(?:slot|calendar|event|dinner|lunch|breakfast|brunch|coffee|drinks?|meeting|call|time|that|it|this|one|first|second|third|today|tomorrow|tonight|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)|at\s+\d{1,2})\b/i;
 const OTHER_ACTION=/\b(?:e-?mail|mail|gmail|notion|tasks?|to-?do|remind(?:er)?|invite|invitation|guests?|attendees?|recurring|every\s+(?:day|week|month))\b/i;
 const REFERENCE=/\b(?:that|it|this|the)\s+(?:slot|one|time|window|option|dinner|lunch|meeting)\b|^(?:yes,?\s*)?(?:please\s+)?(?:book|take|use|go with)?\s*(?:that|it|this)\b|\b(?:book|take|use|go with)\s+(?:that|it|this)\b/i;
-const TITLE_PREFIX=/\b(?:as|called|titled|named|title[d]?\s*(?:is|:))\s+/i;
+const TITLE_PREFIX=/\b(?:as|called|titled|named|title[d]?\s*(?:is|:)|(?:call|name)\s+it|rename\s+it\s+to)\s+/i;
 const QUOTED=/[“"]([^“”"]{1,200})[”"]/;
 const QUOTED_ALL=/[“"][^“”"]*[”"]/g;
 const QUOTED_TITLE_SPANS=/[“"][^”"\n]*[”"]|‘[^’\n]*’|(?<![\p{L}\d])'[^'\n]*'(?![\p{L}\d])/gu;
@@ -177,6 +177,7 @@ function quotedTitleAtStart(value:string):{matched:boolean;title:string|null}{
 export function extractExplicitCalendarTitle(text:string):string|null{
  const prefix=TITLE_PREFIX.exec(text);
  if(prefix){
+  if(/\b(?:don['’]?t|do\s+not|never|not\s+to)\s+$/i.test(text.slice(0,prefix.index)))return null;
   const remainder=text.slice(prefix.index+prefix[0].length);
   const quoted=quotedTitleAtStart(remainder);
   if(quoted.matched)return quoted.title;
@@ -189,7 +190,8 @@ export function extractExplicitCalendarTitle(text:string):string|null{
  }
  const quoted=QUOTED.exec(text);
  if(quoted)return quoted[1].trim();
- return null;
+ const singleQuoted=/‘([^’\n]{1,160})’|(?<![\p{L}\d])'([^'\n]{1,160})'(?![\p{L}\d])/u.exec(text);
+ return (singleQuoted?.[1]??singleQuoted?.[2])?.trim()||null;
 }
 function parseTitle(text:string):string|null{return extractExplicitCalendarTitle(text);}
 type Optional={location:string|null;description:string|null;omitted:OptionalField[]};

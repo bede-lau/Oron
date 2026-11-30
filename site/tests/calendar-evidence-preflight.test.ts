@@ -677,6 +677,7 @@ test('tracked invitation through the private Telegram webhook closes on independ
  const expiredCard=callback(203,456);
  await deliver(expiredCard);
  assert.equal(f.inserted.length,0);
+ f.router.push({tool:'reopen_action_review',args:{}});
  await deliver(message(204,'/review '+item().actionId));
  const approveLatest=async (id:number) => {
   const latest=f.telegram.filter(call=>call.method==='editMessageReplyMarkup').at(-1)!.body;
@@ -686,6 +687,7 @@ test('tracked invitation through the private Telegram webhook closes on independ
  await approveLatest(205);
  assert.equal(f.inserted.length,0,'the saved approval cannot override revoked Gmail evidence');
  f.gmailStatus=200;
+ f.router.push({tool:'reopen_action_review',args:{}});
  await deliver(message(206,'/review '+item().actionId));
  f.loseWriteResponse=true;
  await approveLatest(207);

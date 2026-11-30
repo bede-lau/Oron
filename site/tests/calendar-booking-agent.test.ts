@@ -242,7 +242,7 @@ test('a bare greeting while a booking is waiting for details is not answered det
  assert.equal(action.payload.title,'Standup');assert.equal(action.payload.start,'2026-10-23T16:30:00.000Z');
 });
 
-test('model-routed end-time follow-up keeps the title when the model returns only the new detail',async t=>{
+for(const routedTitle of [null,'Wrong model title'])test(`model-routed end-time follow-up keeps the title when the router returns ${routedTitle??'no title'}`,async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
  f.insert('current','conversation',{title:'Dinner',preview:'',messageCount:0});
  const title='Oron QA Dinner Test';
@@ -251,13 +251,13 @@ test('model-routed end-time follow-up keeps the title when the model returns onl
  assert.equal(started.reply.summary,'For a one-hour event, reply “12am” (ending the following day), or give another end time');
  const pending=await get('owner','message',started.id);
  assert.equal(pending!.actionIntent.pendingCalendarAction.title,title);
- f.enqueueModelDecision('prepare_calendar_booking',{request:'12am',title:null,date:null,startTime:null,endTime:'00:00',durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'12am',title:routedTitle,date:null,startTime:null,endTime:'00:00',durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const completed=await ask('owner','12am',false,undefined,'current');
  assert.equal(f.modelCalls(),2,'the follow-up also starts with a required model tool call');
  assert.equal(completed.completion.status,'approval_required');
  const action=await ownerActions().get('owner',completed.actionIds[0]);
  const payload=calendarPayload(action.payload);
- assert.equal(payload.title,title,'the persisted pending title survives a model response that contains only the new end-time detail');
+ assert.equal(payload.title,title,'the persisted title survives the time-only owner reply');
  assert.equal(payload.start,'2026-10-28T23:00:00.000Z');
  assert.equal(payload.end,'2026-10-29T00:00:00.000Z');
  assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'the model-selected booking tool still stops at owner review');
