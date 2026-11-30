@@ -18,7 +18,9 @@ export type VenueCard = { name: string; website?: string; map?: string; booking?
   /** The venue's own menu page from the search results. Shown only in a rich Telegram reply. */
   menu?: string;
   /** One entry of a reply about several venues: its photo and links are its own, never the whole reply's. */
-  listed?: true };
+  listed?: true;
+  /** The photo is the brand's own picture of a branch whose page is gone: the caption says so. */
+  archived?: true };
 export const VENUE_CARD_LIMITS = { cards: 5, name: 120, url: 1024 } as const;
 /** Telegram caption limit, in UTF-16 code units. */
 export const TELEGRAM_CAPTION_UNITS = 1024;
@@ -249,7 +251,7 @@ function normalizeVenueCards(value: unknown): VenueCard[] {
   if (!Array.isArray(value) || value.length > VENUE_CARD_LIMITS.cards) throw new TypeError(`venueCards must be an array of at most ${VENUE_CARD_LIMITS.cards} entries`);
   return value.map((card, index) => {
     if (!isRecord(card)) throw new TypeError(`venueCards[${index}] must be an object`);
-    assertKeys(card, ['name', 'website', 'map', 'booking', 'photo', 'photoBackup', 'menu', 'listed'], `venueCards[${index}]`);
+    assertKeys(card, ['name', 'website', 'map', 'booking', 'photo', 'photoBackup', 'menu', 'listed', 'archived'], `venueCards[${index}]`);
     const name = boundedText(requireString(card.name, `venueCards[${index}].name`), VENUE_CARD_LIMITS.name, `venueCards[${index}].name`);
     if (!name) throw new TypeError(`venueCards[${index}].name must not be empty`);
     const website = cardUrl(card.website, `venueCards[${index}].website`), map = cardUrl(card.map, `venueCards[${index}].map`);
@@ -265,7 +267,7 @@ function normalizeVenueCards(value: unknown): VenueCard[] {
     if (photoBackup && (!photo || photoBackup === photo)) throw new TypeError(`venueCards[${index}].photoBackup needs a different photo before it`);
     if (map && !/^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=[^&#]+$/.test(map)) throw new TypeError(`venueCards[${index}].map must be a map search link`);
     if (menu && (!website || new URL(menu).hostname.replace(/^www\./, '') !== new URL(website).hostname.replace(/^www\./, ''))) throw new TypeError(`venueCards[${index}].menu must be a page on the venue website`);
-    return { name, ...(website ? { website } : {}), ...(map ? { map } : {}), ...(booking ? { booking } : {}), ...(photo ? { photo } : {}), ...(photoBackup ? { photoBackup } : {}), ...(menu ? { menu } : {}), ...(card.listed === true ? { listed: true as const } : {}) };
+    return { name, ...(website ? { website } : {}), ...(map ? { map } : {}), ...(booking ? { booking } : {}), ...(photo ? { photo } : {}), ...(photoBackup ? { photoBackup } : {}), ...(menu ? { menu } : {}), ...(card.listed === true ? { listed: true as const } : {}), ...(card.archived === true && photo ? { archived: true as const } : {}) };
   });
 }
 
@@ -346,10 +348,20 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   const venueHosts = new Set(cards.flatMap(card => [card.website, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
   // One verified place with a Map button: a map search the text spells out says the same thing again.
   const mapped = cards.length === 1 && !!cards[0].map;
-  const own = (value: string) => { const id = key(value); if (!id) return false; if (exact.has(id)) return true; const url = new URL(value); if (mapped && /^(?:www\.|maps\.)?google\.[a-z.]{2,6}$/i.test(url.hostname) && /^\/maps(?:\/|$)/.test(url.pathname)) return true; if (everyVenueUrl && venueHosts.has(url.hostname.replace(/^www\./, ''))) return true; return photoHosts.has(url.hostname.replace(/^www\./, '')) && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname); };
+  const own = (value: string) => { const id = key(value); if (!id) return false; if (exact.has(id)) return true; const url = new URL(value); if (mapped && /^(?:www\.|maps\.)?google\.[a-z.]{2,6}$/i.test(url.hostname) && /^\/maps(?:\/|$)/.test(url.pathname)) return true; if (everyVenueUrl && venueHosts.has(url.hostname.replace(/^www\./, ''))) return true; if (everyPicture && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname)) return true; return photoHosts.has(url.hostname.replace(/^www\./, '')) && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname); };
   const GONE = '\u0001';
   const LABEL = /(?:[,;]?\s*(?:\b(?:and|with|plus)\s+)?(?:\b(?:the|its|their|a|an|official|venue|restaurant|main|here(?:'|’)s|here\s+is|see|visit|view)\s+)*\b(?:web\s?site|site|links?|photos?|images?|pictures?|pics?|home\s?page|page|menus?|(?:google\s+)?maps?)\s*(?:\b(?:is|at|here)\b\s*)?[:\-–]?\s*)?\u0001/giu;
-  const tidy = (text: string): string => {
+  // A verified photo is sent natively: what the text says about some other picture (a label row, a credit, a
+  // sentence about a generic or stand-in image) describes a picture the owner does not get, so it goes.
+  const PICTURE = /\b(?:photos?|images?|pictures?|pics?)\b/i;
+  const PICTURE_ROW = /^\s*(?:[-*•]\s*)?(?:(?:photos?|images?|pictures?|pics?)(?:\s+(?:credit|source|attribution|note|caption|licen[cs]e))?|credits?|attribution)\s*[:\-–]/i;
+  const PICTURE_CUE = /\b(?:wikimedia|commons|creative\s+commons|cc[- ]by|credit(?:ed)?|courtesy|attribution|licen[cs]ed?|generic|representative|illustrative|stock|stand-?in|placeholder|not\s+(?:of\s+)?(?:the|this|that)\s+(?:exact|specific|actual)|couldn['’]t|could\s+not|unable|no\s+(?:official|verified))\b/i;
+  const withoutPictureTalk = (text: string): string => text.split('\n').map(row => PICTURE_ROW.test(row) ? '' : row
+    .replace(/\s*\(([^()]{0,300})\)/g, (whole, inner: string) => /\bwikimedia\b/i.test(inner) || PICTURE.test(inner) && (inner.includes(':') || PICTURE_CUE.test(inner)) ? '' : whole)
+    .split(/(?<=[.!?])\s+/).filter(sentence => !(/\bwikimedia\b/i.test(sentence) || PICTURE.test(sentence) && PICTURE_CUE.test(sentence))).join(' ').trim()).filter(Boolean).join('\n');
+  let pictureTalk = everyPicture;
+  const tidy = (raw: string): string => {
+    const text = pictureTalk ? withoutPictureTalk(raw) : raw;
     if (!/https?:\/\/|\]\(/i.test(text)) return text;
     let changed = false;
     let next = text
@@ -363,15 +375,25 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
     // A sentence that ended with the removed link keeps Oron's usual ending: no trailing full stop.
     return next.replace(/(?<![.\d])\.$/u, '').replace(/(\d)\.$/u, '$1');
   };
-  const summary = tidy(reply.summary);
-  // Titles are left as written, except that a page known to be dead is never left clickable in one.
-  const sections = reply.sections.map(section => ({ title: dead.length ? tidy(section.title) || 'Details' : section.title, items: section.items.map(tidy).filter(Boolean) })).filter(section => section.items.length > 0);
-  const followUp = reply.followUp ? tidy(reply.followUp) || null : null;
-  // A summary that was only a dead link has nothing left to say but that.
-  if (!summary) return dead.length ? { ...reply, summary: 'That page is no longer available', sections, followUp } : reply;
-  const next = { ...reply, summary, sections, followUp };
   const all = (value: AssistantReply) => [value.summary, ...value.sections.flatMap(section => section.items), value.followUp ?? ''].join('\n').toLocaleLowerCase();
-  return cards.every(card => !all(reply).includes(card.name.toLocaleLowerCase()) || all(next).includes(card.name.toLocaleLowerCase())) ? next : reply;
+  const build = (): AssistantReply | null => {
+    const summary = tidy(reply.summary);
+    // Titles are left as written, except that a page known to be dead is never left clickable in one.
+    const sections = reply.sections.filter(section => !(pictureTalk && PICTURE_ROW.test(`${section.title}:`)))
+      .map(section => ({ title: dead.length ? tidy(section.title) || 'Details' : section.title, items: section.items.map(tidy).filter(Boolean) })).filter(section => section.items.length > 0);
+    const followUp = reply.followUp ? tidy(reply.followUp) || null : null;
+    // A summary that was only a dead link has nothing left to say but that.
+    if (!summary) return dead.length ? { ...reply, summary: 'That page is no longer available', sections, followUp } : null;
+    // Sources for a picture that is not the one sent are not listed.
+    const sources = pictureTalk ? reply.sources.filter(source => { try { const url = new URL(source.url); return !/(?:^|\.)wikimedia\.org$/i.test(url.hostname) && !/\.(?:jpe?g|png|webp|gif|avif|svg)$/i.test(url.pathname) && !/^(?:photos?|images?|pictures?)\b/i.test(source.title.trim()); } catch { return true; } }) : reply.sources;
+    const next = { ...reply, summary, sections, followUp, sources };
+    return cards.every(card => !all(reply).includes(card.name.toLocaleLowerCase()) || all(next).includes(card.name.toLocaleLowerCase())) ? next : null;
+  };
+  // A venue's name is never lost to the clean-up: without the picture talk first, then not at all.
+  const cleaned = build();
+  if (cleaned || !pictureTalk) return cleaned ?? reply;
+  pictureTalk = false;
+  return build() ?? reply;
 }
 
 /** Query parameters that track a click and do not change which page a link opens. */

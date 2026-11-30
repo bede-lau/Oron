@@ -2335,8 +2335,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(first.readUrls.length){
     // One page for a single venue, a few at once for a shortlist: each read has its own caps and all share one grace period.
     const sites=first.readUrls,began=Date.now();
-    type Read={places:VenuePagePlace[];status:string;bytes:number};
-    const readOne=(site:string):Promise<Read>=>import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>({places:result.pages.flatMap(page=>page.places??[]),status:result.pages[0]?.status??'not_attempted',bytes:result.bytes}),()=>({places:[] as VenuePagePlace[],status:'unavailable',bytes:0}));
+    type Read={places:VenuePagePlace[];status:string;bytes:number;blocked:boolean};
+    const readOne=(site:string):Promise<Read>=>import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>({places:result.pages.flatMap(page=>page.places??[]),status:result.pages[0]?.status??'not_attempted',bytes:result.bytes,blocked:result.pages.some(page=>/^(?:http_(?:401|403|429|5\d\d)|byte_limit|timeout|unavailable|empty)$/.test(page.status))}),()=>({places:[] as VenuePagePlace[],status:'unavailable',bytes:0,blocked:true}));
     // Each page's result is kept as it completes. At the shared deadline the finished ones are used and the rest
     // count as timed out, so one slow site never costs another venue its verified photo.
     const done:(Read|null)[]=sites.map(()=>null);
@@ -2351,10 +2351,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     const gone=sites.filter((_site,index)=>/^http_(?:404|410)$/.test(reads[index]?.status??''));
     // A page that answered "not found" is never offered as a link: out of the text and the source list.
     if(gone.length)reply=withoutDeadLinks(reply,gone);
-    if(places.length||gone.length){
-     const second=buildVenueCards({reply,message,evidence,places,gone});venueCards=second.cards;
+    // A page that was refused, too large or too slow and gave no place: a pinned exact branch may stand in for it.
+    const unavailable=sites.filter((_site,index)=>!gone.includes(sites[index])&&(reads[index]?!reads[index]!.places.length&&reads[index]!.blocked:true));
+    if(places.length||gone.length||unavailable.length){
+     const second=buildVenueCards({reply,message,evidence,places,gone,unavailable});venueCards=second.cards;
      if(places.length||second.cards.some(card=>card.photo)){venueTrace.state=second.state;if(second.lead&&venueCards.length===1)reply={...reply,summary:`${second.lead}\n${reply.summary}`};}
-     else venueTrace.state='page_unavailable';
+     else venueTrace.state=gone.length?'page_unavailable':!finished.length||status==='timeout'?'page_timeout':bytes?'place_not_declared':'page_unavailable';
     }else venueTrace.state=!finished.length||status==='timeout'?'page_timeout':bytes?'place_not_declared':'page_unavailable';
    }
    if(venueCards.length)reply=normalizeAssistantReply({...reply,venueCards});
