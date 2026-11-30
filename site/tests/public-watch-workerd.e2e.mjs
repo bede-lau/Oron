@@ -500,23 +500,32 @@ test('compiled recurring topic timer sets a silent baseline with real structured
  assert.deepEqual(f.sends,[]);
 });
 
-test('compiled Worker retrieves two reviewed public sources, preserves their baseline on a redirect and sends one notice per fixture recipient on unattended recovery',{timeout:135_000},async t=>{
+test('compiled Worker watches the selected WordPress blog and Vortex, keeps baselines on redirects and sends once each on unattended recovery',{timeout:135_000},async t=>{
  let phase=0,arrival=0;
  const sourceCalls=[],checks=[],initial=Date.now()-86_400_000;
+ const blogHome='https://studio-notes.wordpress.com/',siteId=517722,blogTitle='Studio notes';
+ const blogIdentity=postsIdentity.replace('terrytao.wordpress.com','studio-notes.wordpress.com');
+ const blogFeed=postsFeed.replace('817149',String(siteId));
+ const blogPost=(id,published)=>{const item=post(id,published);return {...item,site_ID:siteId,URL:item.URL.replace(postHome,blogHome)};};
  const f=await openWorker(t,async address=>{
   sourceCalls.push({phase,address});
-  if(phase===1)return new Response(JSON.stringify({title:'Unverified redirect body',ID:817149}),{
+  if(phase===1)return new Response(null,{
    status:302,headers:{location:'https://fixture-redirect.invalid/','content-type':'application/json'}});
   if(address===concertFeed)return venue(phase>=2?[1,2]:[1],Date.now(),initial+8*86_400_000);
-  if(address===postsIdentity)return Response.json({ID:817149,name:'What’s new',URL:postHome});
-  return Response.json({posts:phase>=2?[post(2,arrival),post(1,initial)]:[post(1,initial)]});
- });
+  if(address===blogIdentity)return Response.json({ID:siteId,name:blogTitle,URL:blogHome});
+  return Response.json({posts:phase>=2?[blogPost(2,arrival),blogPost(1,initial)]:[blogPost(1,initial)]});
+ },[concertFeed,blogIdentity,blogFeed]);
  await f.link(a,101);
  await f.link(b,202);
  const concert=await f.save(a,'vortex-concerts',true);
- await f.save(b,'wordpress-posts',true);
+ const review=await f.api(b,watchPath,{operation:'review',source:'wordpress-posts',url:blogHome+'feed/',hours:1,telegram:true});
+ assert.equal(review.url,blogHome);
+ assert.deepEqual(review.blog,{siteId,title:blogTitle});
+ await f.api(a,watchPath,{operation:'confirm',token:review.token},409);
+ const blog=await f.api(b,watchPath,{operation:'confirm',token:review.token});
+ assert.deepEqual(blog.blog,review.blog);
  await f.api(b,watchPath,{operation:'checkNow',id:concert.id,version:concert.version,requestId:crypto.randomUUID()},409);
- assert.equal(sourceCalls.length,0);
+ assert.deepEqual(sourceCalls.splice(0).map(x=>x.address),[blogIdentity,blogFeed]);
  const beforeSends=f.sends.length;
  const dir=await mkdtemp(join(tmpdir(),'oron-public-reader-workerd-'));
  const cfg=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
@@ -566,9 +575,9 @@ test('compiled Worker retrieves two reviewed public sources, preserves their bas
  const delivered=f.sends.slice(beforeSends);
  assert.deepEqual(delivered.map(x=>x.chatId).sort(),['101','202']);
  assert.match(delivered.find(x=>x.chatId==='101').text,/Vortex concert 2.*\nhttps:\/\/www\.vortexjazz\.co\.uk\/event\/concert-2\//);
- assert.match(delivered.find(x=>x.chatId==='202').text,/Mathematics post 2.*\nhttps:\/\/terrytao\.wordpress\.com\//);
+ assert.match(delivered.find(x=>x.chatId==='202').text,/Mathematics post 2.*\nhttps:\/\/studio-notes\.wordpress\.com\//);
  assert.deepEqual(f.unexpected,[],'the fixture observed no attempt to follow a redirect');
- assert.deepEqual(sourceCalls.filter(x=>x.phase===1).map(x=>x.address).sort(),[concertFeed,postsIdentity].sort());
+ assert.deepEqual(sourceCalls.filter(x=>x.phase===1).map(x=>x.address).sort(),[concertFeed,blogIdentity].sort());
 });
 
 test('compiled Worker captures silent baselines from the real Vortex, WordPress and YouTube sources',{

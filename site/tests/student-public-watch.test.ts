@@ -276,7 +276,7 @@ test('enrolled students independently review the pinned WordPress publisher and 
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'10:00','12:00','Europe/London');
  const origin='https://terrytao.wordpress.com',home=origin+'/';
  const review=(actor:string,input?:string)=>f.api<StudentWatchReview>(actor,{operation:'review',source:'wordpress-posts',url:input,hours:1,telegram:true});
- for(const bad of ['https://another.wordpress.com/',home+'?preview=true',origin+'.example/'])assert.equal((await review(a,bad)).status,400);
+ for(const bad of ['https://another.wordpress.com/posts/1',home+'?preview=true',origin+'.example/'])assert.equal((await review(a,bad)).status,400);
  assert.equal((await review(a,origin)).data.url,home);
  const pending=await review(a);assert.equal(pending.status,200);assert.equal(pending.data.url,home);assert.match(pending.data.coverage,/latest 20/);
  assert.equal((await f.save(b,pending.data.token)).status,409);await f.save(a,pending.data.token);
@@ -308,6 +308,56 @@ test('enrolled students independently review the pinned WordPress publisher and 
  redirect=false;f.allow([a]);f.advance();posts=[{...posts[1],title:'Edited again'},make(5,'Recovery lecture',90*60_000)];await f.signed();
  assert.equal(f.sends.length,delivered+1);assert.equal(f.sends.at(-1)!.chatId,'101');assert.match(f.sends.at(-1)!.text,/Recovery lecture/);assert.equal((await f.api(b)).status,404);
  assert.deepEqual(new Set(reads),new Set(['/rest/v1.1/sites/terrytao.wordpress.com','/rest/v1.1/sites/817149/posts/']));
+});
+
+test('a selected WordPress feed sticks to its confirmed publisher in the workspace, Telegram and scheduler',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'10:00','12:00','Europe/London');
+ const home='https://study-notes.wordpress.com/',feed=home+'feed/',title='Study notes from the library',siteId=331267;
+ const makePost=(ID:number,title:string)=>({site_ID:siteId,ID,title,URL:home+'post-'+ID,date:new Date(Date.now()-1_000).toISOString(),type:'post',password:'',status:'publish'});
+ let canonical='https://renamed.wordpress.com/',posts=[makePost(1,'Earlier notes')];
+ const requests:string[]=[],sourceFetch=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const address=new URL(String(input));if(address.hostname!=='public-api.wordpress.com')return sourceFetch(input,init);
+  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);
+  requests.push(address.pathname);
+  if(address.pathname==='/rest/v1.1/sites/study-notes.wordpress.com')return Response.json({ID:siteId,name:title,URL:canonical});
+  assert.equal(address.pathname,'/rest/v1.1/sites/'+siteId+'/posts/');assert.equal(address.searchParams.get('number'),'20');
+  return Response.json({posts});
+ };
+ const input={operation:'review',source:'wordpress-posts',url:feed,hours:1,telegram:true};
+ assert.equal((await f.api(a,{...input,blog:{siteId,title}})).status,400);
+ assert.equal(requests.length,0);
+ assert.equal((await f.api(a,input)).status,409);
+ assert.deepEqual(requests,['/rest/v1.1/sites/study-notes.wordpress.com']);
+ canonical=home;
+ const review=await f.api<StudentWatchReview>(a,input);
+ assert.equal(review.status,200);assert.equal(review.data.url,home);assert.deepEqual(review.data.blog,{siteId,title});
+ assert.equal((await f.save(b,review.data.token)).status,409);assert.deepEqual(await f.list(b),[]);
+ assert.deepEqual((await f.save(a,review.data.token)).data.blog,{siteId,title});
+ await f.hook(f.update(202,'watch '+feed+' every 1 hour and alert me here',52001));
+ const prompt=f.sends.at(-1)!.text;
+ assert.ok(prompt.includes(home));
+ const code=/confirm watch ([a-f0-9]{8})/.exec(prompt)?.[1];assert.ok(code);
+ await f.hook(f.update(202,'confirm watch '+code,52002));
+ assert.deepEqual((await f.list(b)).map(row=>[row.url,row.blog]),[[home,{siteId,title}]]);
+ const start=f.sends.length;
+ f.advance(60_000);await f.signed();
+ assert.equal(f.sends.length,start);
+ assert.equal((await f.list(a))[0].outcome,'Baseline saved');assert.equal((await f.list(b))[0].outcome,'Baseline saved');
+ f.advance();posts=[...posts,makePost(2,'New notes on study spaces')];await f.signed();
+ const held=(await f.list(a))[0];assert.equal(held.pending?.count,1);
+ assert.deepEqual(f.sends.slice(start).map(x=>x.chatId),['202']);
+ assert.match(f.sends.at(-1)!.text,/New notes on study spaces/);assert.ok(f.sends.at(-1)!.text.includes(home+'post-2'));
+ assert.equal((await f.api(b,{operation:'stop',id:held.id,version:held.version})).status,409);
+ const reads=requests.length;
+ f.advance(59*60_000);canonical='https://renamed.wordpress.com/';await f.signed();
+ const [unverified]=await f.list(a);
+ assert.equal(unverified.pending,null);assert.equal(unverified.alert,'Publisher changed; pending alert cleared');
+ assert.deepEqual(requests.slice(reads),['/rest/v1.1/sites/study-notes.wordpress.com']);
+ canonical=home;
+ f.advance();await f.signed();await f.signed();
+ assert.deepEqual(f.sends.slice(start).map(x=>x.chatId),['202']);
+ assert.deepEqual((await f.list(a))[0].blog,{siteId,title});
 });
 
 test('the pilot WordPress blog matches its numeric site and an independent published post endpoint',{skip:process.env.ORON_VERIFY_STUDENT_WORDPRESS!=='1'},async()=>{
