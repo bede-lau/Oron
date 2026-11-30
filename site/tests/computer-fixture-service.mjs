@@ -16,13 +16,14 @@ if (secret.length < 32 || !['127.0.0.1', 'localhost'].includes(origin.hostname))
 // What the fixture screen shows: the first is a real page of the app's simulated shop, with a reported title and price
 // that Shopping must not trust. The second is reported without being opened and the third is on another site.
 const PRODUCTS = [{ path: '/shop-fixture/p/B0FIXCT2PK', title: 'Cotton bath towels as reported by the cloud computer', price: '£1.00' }, { path: '/shop-fixture/p/B0FIXCT001', title: 'Soft cotton bath towels', price: '£6.00' }];
-const script = slow => [
+const EXACT_PRODUCT = { path: '/shop-fixture/p/B0FIXCT2PK?v=bath', title: 'Everyday 100% Cotton Bath Towels, Pack of 2', price: '£9.50' };
+const script = (slow, exact) => [
   (_, c) => [fnCall('create_sandbox_vm', { job_id: c.jobId })],
   (_, c) => [fnCall('run_computer_task', { job_id: c.jobId, lease_id: c.leaseId, instruction: 'Open the first result and note its price.' })],
   [computerCall([{ type: 'screenshot' }])],
   ...(slow ? ['hang'] : []),
   [computerCall([{ type: 'click', button: 'left', x: 400, y: 220 }])],
-  [report([{ title: PRODUCTS[0].title, price: PRODUCTS[0].price, url: `${origin.origin}${PRODUCTS[0].path}` }, { title: PRODUCTS[1].title, price: PRODUCTS[1].price, url: `${origin.origin}${PRODUCTS[1].path}` }, { title: 'Elsewhere towel', price: '£0.10', url: 'https://evil.example/towel' }])],
+  [report([exact ? EXACT_PRODUCT : PRODUCTS[0], PRODUCTS[1]].map(item => ({ ...item, url: origin.origin + item.path })).concat({ title: 'Elsewhere towel', price: '£0.10', url: 'https://evil.example/towel' }))],
   (_, c) => [fnCall('destroy_sandbox_vm', { job_id: c.jobId, lease_id: c.leaseId })],
   [say('Done')],
 ];
@@ -30,7 +31,7 @@ const script = slow => [
 let steps = [], index = 0; const context = { jobId: '', leaseId: '' };
 const fetcher = async (_url, init) => {
   const body = JSON.parse(init.body);
-  if (typeof body.input === 'string' && body.input.startsWith('{')) { const first = JSON.parse(body.input); context.jobId = first.job_id; context.leaseId = `lease_${first.job_id}`; steps = script(/slow/i.test(body.input)); index = 0; }
+  if (typeof body.input === 'string' && body.input.startsWith('{')) { const first = JSON.parse(body.input); context.jobId = first.job_id; context.leaseId = `lease_${first.job_id}`; steps = script(/slow/i.test(body.input), /verified/i.test(body.input)); index = 0; }
   const step = steps[index++];
   if (step === 'hang') await new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason)));
   if (!step) return new Response('{}', { status: 500 });
@@ -41,7 +42,7 @@ const limits = DEFAULT_LIMITS;
 // The "private window" is a loopback page standing in for a desktop stream: no account, credential, cookie or real store exists.
 const handoffOn = process.env.FIXTURE_HANDOFF === 'on', windowPort = Number(process.env.WINDOW_PORT ?? 8798);
 const SIGNED_IN = { url: `${origin.origin}/shop-fixture/p/B0FIXCT2PK`, title: 'Everyday 100% Cotton Bath Towels, Pack of 2', variant: [{ name: 'Colour', value: 'White' }], priceText: '£9.50', listPriceText: '', stockText: 'In stock', deliveryText: '', basketTotalText: '', minimumText: '' };
-const provider = fixtureProvider({ products: PRODUCTS, ...(handoffOn ? { startAtSignIn: true, handoff: { signedIn: SIGNED_IN, exposureBase: `http://127.0.0.1:${windowPort}/window`, failOpen: process.env.FIXTURE_FAIL_OPEN === 'on' } } : {}) });
+const provider = fixtureProvider({ products: [...PRODUCTS, { ...EXACT_PRODUCT, title: 'Verified cotton bath towels' }], ...(handoffOn ? { startAtSignIn: true, handoff: { signedIn: SIGNED_IN, exposureBase: `http://127.0.0.1:${windowPort}/window`, failOpen: process.env.FIXTURE_FAIL_OPEN === 'on' } } : {}) });
 const orchestrator = createOrchestrator({
   store: memoryJobStore(), registry: createProviderRegistry([provider]), provider: 'fixture', policy: { limits, hosts: [origin.hostname], allowHttpHosts: [origin.host] },
   client: createResponsesClient({ apiKey: 'no-key', model: 'scripted', fetcher, timeoutMs: limits.modelTimeoutMs, requestBytes: limits.requestBytes, responseBytes: limits.responseBytes }),

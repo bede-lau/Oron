@@ -189,6 +189,14 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 - **Lifetime.** Lease and provider lifetime are the job deadline counted from the job's start, plus the hand-off allowance only for a job that asked. The removed provider grace is not restored.
 - **Evidence.** `verifyDestroyed` uses main's control-plane lookup and its `SandboxNotFoundError`. Fixture and stand-in tests only; no live run is claimed.
 
+## Playwright computer reads (30 November 2026)
+
+- Register Playwright alongside E2B at the executor composition root. A trusted browser runtime owns per-job browser allocation, enforced egress, provider-side expiry, and cleanup. The executor uses the existing provider and driver contracts. The Playwright adapter navigates to the same concrete link it inspected and reads the current page again after the operation.
+- Keep the signed executor protocol compatible with PR 71. Store independent Shopping verification on the Site side in a separate owner-scoped receipt. Establish a product and price match from the ordinary Shopping reader. An executor observation or successful HTTP response by itself does not establish the match.
+- Keep the existing feature gate and owner authentication. An explicit, eligible chat turn passes its stable turn identity to the existing computer API, and the resulting chat card uses owner-authenticated status, cancellation, and verification. The existing E2B adapter and hosting configuration retain their separate ownership.
+
+- Use a pinned Playwright E2B template in the signed executor to give each job a new VM without introducing a separate public browser gateway. Explicit owner requests can read one approved HTTPS origin. Model observations on shopping jobs still require the independent product reader.
+
 ## 2026-11-30 · Owner Telegram commitment pilot
 
 The first tracked action is a single Gmail invitation → Calendar draft. Use the existing typed interpretation, read-only invitation preflight, action approval and scheduler boundaries. The committed Telegram turn is the conversation anchor. Keep tracking state separate from profile facts, and close it only on verified Calendar evidence for the linked action. Other tracked operations will require their own verifier. Existing transport callbacks and provider authorization remain the source of write authority. Treat an uncertain write as read-only reconciliation work, bound reminders to explicit consent and stop at the event or on cancellation. This entry records the contract before implementation.
@@ -200,3 +208,9 @@ The first tracked action is a single Gmail invitation → Calendar draft. Use th
 - **Undelivered window.** The service passes the requester's connection state to open and checkout. If the requester has gone before the address can be returned, the step is aborted and the hand-off fails closed: window revoked, sandbox removed. No retry hands out a second address.
 - **Diagnostics.** The E2B adapter reports each hand-off stage (name, ok or a fixed error class, exit code, the sandbox script's own short error word, elapsed ms) through an option set at the composition root. The hand-off policy reports each step the same way. No message text, address, token or password is logged.
 - **Evidence.** Fixture and stand-in tests only. The live provider failure behind the first open is not yet identified.
+
+## 2026-11-30: Hand-off and the Playwright provider kept apart at the composition root
+
+- **Context.** Main added a read-only Playwright provider beside the E2B desktop provider, selected by `COMPUTER_PROVIDER`.
+- **Decision.** Both are kept as they are. The hand-off options and stage reporting are passed only to the E2B desktop provider. `COMPUTER_HANDOFF=on` with `COMPUTER_PROVIDER=playwright` is refused at start, so a Temu desktop hand-off is never routed through Playwright.
+- **Evidence.** The refusal was run locally with placeholder settings; tests are fixture and stand-in only.

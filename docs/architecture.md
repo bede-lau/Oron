@@ -106,6 +106,10 @@ Status: intended on `codex/oron-cloud-computer-executor`. This section is update
 
 Oron's own OpenAI API executor carries out bounded, real, multi-step work on a disposable cloud desktop: it leases one sandbox VM, lets a Responses model look at screenshots and request mouse and keyboard actions, returns honest observations, and destroys the VM. The first eligible work is read-only shopping discovery ending in hand-off links. Codex, the Browser Companion, a local browser and the model are not the executor.
 
+The optional Playwright provider implements the same driver and lease contract for Chromium. A dedicated runtime provides isolation, egress controls, and leases that can be enumerated independently of the executor process. The adapter checks the live origin and the link layout of the observed page, opens a specific inspected address without running the link's click handler, and verifies the resulting location. Provider selection stays at the composition root.
+
+The Site keeps the existing signed job API and uses an owner web-chat turn to issue a single start. The chat card uses the owner-authenticated status, cancellation and verification routes. Independent verification calls Shopping's product reader and stores an owner-scoped receipt in D1. The signed executor job remains the authority for the browser observation and lease state. The receipt is the authority for independently confirmed product and price.
+
 ### Layers and dependency direction
 
 ```
@@ -196,7 +200,11 @@ The two paths share no driver, permission or credential.
 
 A driver may offer `handoff` (`HumanHandoff`: `open`, `close`, `project`) and a provider may offer `verifyDestroyed`. Both are optional: a provider without them is unchanged and a job that meets a sign-in page there stops as before. The orchestrator withdraws the driver from the model before the owner is offered a window, and control never returns to the model in that job. The owner's marks, their order and the acceptance of the provider's reading live in `handoff.ts`; the provider owns how a window is exposed and how the page is read. Nothing typed or shown in a window reaches a model, a log or a store, and the exposure is returned once to the signed-in owner and kept nowhere. Lifecycle, limits and what is verified are in [design.md](design.md).
 
+Hand-off deadlines are one contract in `contracts.ts`: `HANDOFF_STEP_MS` bounds one provider step in the service and `handoffCallMs(mark)` is how long the Site waits for that mark; other signed requests keep their short deadline. `open` and `checkout` take the requester's abort signal, so a window address that cannot be returned is revoked with its sandbox. A provider may report hand-off stages through its own options (the E2B adapter's `onStage`), set at the composition root: fixed names, result class and timing only. Hand-off is offered only by the E2B desktop provider; the service refuses to start with hand-off on and the Playwright provider selected.
+
 ### Related stable contracts
+
+- Playwright uses the existing provider registry. The E2B runtime owns allocation, private browser transport, tagged discovery and verified removal. The stable job, model and provider contracts are shared with Desktop. The runtime is selected only by executor deployment configuration.
 
 - Shopping evidence, ranking and the purchase boundary: [shopping-agent/README.md](shopping-agent/README.md).
 

@@ -500,19 +500,25 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   // A request that names what to buy and which stores to check runs the shopping flow: real product pages are read
   // and the reply names only what those pages showed. Anything else falls through untouched.
   const shoppingApi=(await import('./shopping-api')).shoppingApi(db(),runtime().SITE_ORIGIN||'https://oron.invalid');
-  // Only when the feature is on and the owner explicitly asks for the cloud computer: a read-only discovery job on one
-  // store's own search page. The reply reports the start only; results are unverified leads until Shopping reads the page.
-  if(runtime().COMPUTER_EXECUTOR==='on'){
+  // An explicit owner request can read one public HTTPS page or start a supported Shopping search.
+  if(options.ownerWebChat&&options.turn){
    const computer=await import('./computer/site-api');
    if(computer.asksForCloudComputer(message)){
-    const wanted=(await import('./shopping')).parseShoppingRequest(computer.stripCloudComputerPhrase(message),[shoppingApi.testShop]);
-    const merchant=wanted&&!wanted.storesDefaulted?wanted.merchants.find(item=>item.searchUrl):undefined;
-    if(wanted&&merchant){
-     let summary:string,jobId='';
-     try{const job=await computer.computerApi(runtime()).start(owner,{instruction:computer.discoveryInstruction(wanted.query),startUrl:merchant.searchUrl.replace('{query}',encodeURIComponent(wanted.query)),kind:'shopping_discovery',key:`chat_${conversation.id}_${priorTurns.length}`.replace(/[^A-Za-z0-9_-]/g,'_').slice(0,80)});jobId=job.id;summary=`Started a cloud computer search on ${merchant.name}. It only looks (no sign-in, basket or payment). Follow it in Shopping`;}
-     catch(error){summary=error instanceof Error&&error.name==='ComputerError'?`The cloud computer did not start: ${error.message.replace(/\.$/,'')}`:'The cloud computer did not start';}
-     return saveDeterministicAnswer({reply:normalizeAssistantReply({summary,sections:[],sources:[],followUp:null}),completion:{status:'incomplete',checks:[{id:'computer_job',status:jobId?'satisfied':'missing',detail:jobId?'A cloud computer job was started.':'No cloud computer job was started.'}],limitations:['Anything the cloud computer finds is an unverified lead until Shopping reads the product page.']},details:jobId?{computer:{jobId}}:{},reason:'computer_discovery',sourceRevisions:[],anchor:false,preserveSectionText:true});
+    const {computerReadTask,startComputerRead}=await import('./computer/chat');
+    const task=computerReadTask(message,shoppingApi.testShop);
+    let summary='Give me one public HTTPS link to read or name one supported shop to check',jobId='';
+    if(!computer.computerConfig(runtime()))summary='Computer use is switched off';
+    else if(task)try{
+     jobId=await startComputerRead(owner,options.turn,task,runtime());
+     summary=task.kind==='general'
+      ?`I started reading ${task.siteName}. The result will appear here`
+      :`I started looking on ${task.siteName}. You can follow the search here`;
+    }catch(error){
+     const code=error instanceof Error&&'code' in error?error.code:null;
+     summary=code==='unavailable'||code==='start_unknown'? 'I couldn’t confirm whether the browser started. Check Shopping before trying again' :
+      error instanceof Error&&error.name==='ComputerError'?error.message:'I couldn’t confirm the browser job';
     }
+    return saveDeterministicAnswer({reply:normalizeAssistantReply({summary,sections:[],sources:[],followUp:null,...(jobId?{computerJobId:jobId}:{})}),completion:{status:'incomplete',checks:[{id:'computer_job',status:jobId?'satisfied':'missing',detail:jobId?'A cloud computer job was started.':'A new cloud computer job was not confirmed.'}],limitations:jobId&&task?.kind==='shopping_discovery'?['Shopping checks the product page independently before a result is verified.']:[]},details:jobId?{computer:{jobId}}:{},reason:'computer_discovery',sourceRevisions:[],anchor:false,preserveSectionText:true});
    }
   }
   if((await import('./shopping')).parseShoppingRequest(message,[shoppingApi.testShop])){

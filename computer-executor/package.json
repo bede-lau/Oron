@@ -4,7 +4,18 @@
   "version": "0.1.0",
   "type": "module",
   "description": "Node execution service for Oron's cloud computer executor. Holds the provider and model keys; the Site holds neither.",
-  "engines": { "node": ">=22.19.0" },
-  "scripts": { "start": "node server.ts", "start:local": "node start-local.mjs", "check:local": "node start-local.mjs --check", "verify:teardown": "node verify-teardown.mjs" },
-  "dependencies": { "@e2b/desktop": "2.5.0" }
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "start": "node server.ts",
+    "start:local": "node start-local.mjs",
+    "check:local": "node start-local.mjs --check",
+    "verify:teardown": "node verify-teardown.mjs"
+  },
+  "dependencies": {
+    "@e2b/desktop": "2.5.0",
+    "e2b": "2.66.0",
+    "playwright": "1.62.1"
+  }
 }

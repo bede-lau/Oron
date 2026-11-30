@@ -66,13 +66,14 @@ async function boundedText(response:Response,limit:number):Promise<string>{
  return (text+decoder.decode()).slice(0,limit);
 }
 /** Plain server read of one merchant page: https only, same host only, honest user agent, no cookies. */
-export async function networkRead(url:string,merchant:ShopMerchant):Promise<ShopCapture>{
+export async function networkRead(url:string,merchant:ShopMerchant,signal?:AbortSignal):Promise<ShopCapture>{
   let current=url;
   for(let hop=0;hop<4;hop++){
    const parsed=new URL(current);
    // Only the store's own host is read. A redirect the store itself makes between its bare and www name is followed; any other site is not.
    if(parsed.protocol!=='https:'||parsed.port||!sameStoreHost(parsed.host,merchant.host)||(!merchant.profile&&!publicStoreHost(parsed.host)))return {...captureFromHtml(current,'',200,Date.now()),blockers:[]};
-   const response=await fetch(current,{redirect:'manual',signal:AbortSignal.timeout(12_000),headers:{'User-Agent':'OronShoppingReader/1.0 (personal shopping assistant; read-only)','Accept':'text/html,application/xhtml+xml','Accept-Language':'en-GB,en;q=0.8'}});
+   const timeout=AbortSignal.timeout(12_000);
+   const response=await fetch(current,{redirect:'manual',signal:signal?AbortSignal.any([signal,timeout]):timeout,headers:{'User-Agent':'OronShoppingReader/1.0 (personal shopping assistant; read-only)','Accept':'text/html,application/xhtml+xml','Accept-Language':'en-GB,en;q=0.8'}});
    if(response.status>=300&&response.status<400&&response.headers.get('location')){current=new URL(response.headers.get('location')!,current).href;await response.body?.cancel();continue;}
    const html=await boundedText(response,2_500_000);
    const capture=captureFromHtml(current,html,response.status,Date.now());
@@ -102,7 +103,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    try{await save(owner,raw,session);return {session,result};}catch(error){if(!(error instanceof ShoppingError)||error.code!=='conflict'||attempt>=4)throw error;}
   }
  }
- const read=async(url:string,merchant:ShopMerchant,owner:string)=>(deps.read??networkRead)(url,merchant,owner);
+ const read=async(url:string,merchant:ShopMerchant,owner:string)=>deps.read?deps.read(url,merchant,owner):networkRead(url,merchant);
  const recompute=(session:ShopSession)=>{
   session.offers=session.offers.map(item=>({...item,verdict:assessOffer(item.offer,session.request)}));
   const waiting=session.tasks.some(task=>task.state==='queued'||task.state==='claimed'||task.state==='acting');
