@@ -506,7 +506,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   const s=await settings(owner);const token=await resolveToken(owner,s);
   const modelTasks=runtime().MODEL_FIRST_ROUTER!=='false';
   const pairedText=!privateCallback&&typeof message?.text==='string'&&String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId;
-  const forwarded=!!(message?.forward_origin||message?.forward_from||message?.forward_from_chat||message?.forward_sender_name||message?.is_automatic_forward);
+  const forwarded=!!(message?.forward_origin||message?.forward_from||message?.forward_from_chat||message?.forward_sender_name||message?.forward_date||message?.is_automatic_forward);
   const taskStarted=monotonicNow();
   const task=modelTasks&&pairedText?await (await import('./telegram-task-routing')).routeOwnerTelegramTask(owner,{
    text:message.text,replyTo:Number(message.reply_to_message?.message_id),chatId:s.telegramChatId,userId:s.telegramUserId,timeZone:s.timeZone,forwarded,
@@ -524,7 +524,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    }
   }
   const advisoryApi=await import('./inbox-advisory');
-  if((privateCallback||!task&&!taskNotice)&&await advisoryApi.handleWhatsAppAdvisoryTelegramUpdate(owner,update)){
+  if((privateCallback||allows('continue_whatsapp_advisory'))&&await advisoryApi.handleWhatsAppAdvisoryTelegramUpdate(owner,update)){
    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,'processing',claimId).run();
    return;
   }

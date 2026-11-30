@@ -46,12 +46,29 @@ async function replyTools(owner: string, input: OwnerText): Promise<TelegramTask
   return tools;
 }
 
+async function hasAdvisoryPrompt(owner: string, input: OwnerText): Promise<boolean> {
+  const replyTo = Number.isSafeInteger(input.replyTo) && input.replyTo > 0 ? input.replyTo : null;
+  const yesOrNo = /^(yes|no)[.! ]*$/i.test(input.text.trim());
+  if (!replyTo && !yesOrNo) return false;
+  const match = await db().prepare(`SELECT 1 FROM records WHERE owner=? AND kind='whatsapp-advisory'
+    AND json_extract(data,'$.telegramChatId')=? AND json_extract(data,'$.telegramUserId')=?
+    AND ((json_extract(data,'$.status')='await_time' AND json_extract(data,'$.timePromptMessageId')=?)
+      OR (?=1 AND json_extract(data,'$.expiry')>? AND json_extract(data,'$.status')='offered'
+        AND json_extract(data,'$.notification')='sent' AND (? IS NULL OR json_extract(data,'$.telegramMessageId')=?)))
+    LIMIT 1`).bind(owner, input.chatId, input.userId, replyTo, Number(yesOrNo), Date.now(), replyTo, replyTo).first();
+  return !!match;
+}
+
 export async function routeOwnerTelegramTask(owner: string, input: OwnerText): Promise<Decision | null> {
   const text = input.text.trim();
   if (!text || text.startsWith('/')) return null;
-  const pending = await replyTools(owner, input);
+  const [pending, advisory] = await Promise.all([
+    replyTools(owner, input),
+    input.forwarded ? false : hasAdvisoryPrompt(owner, input),
+  ]);
   const registered = input.forwarded ? pending.filter(tool => tool === 'supply_whatsapp_source') : pending;
   if (!input.forwarded) {
+    if (advisory) registered.push('continue_whatsapp_advisory');
     if (isFormRequest(text)) registered.push('start_form_review');
     if (isDiningLookup(diningIntentOf(text))) registered.push('start_dining_lookup');
     if (isWhatsAppMeetingBookingCandidate(text)) registered.push('prepare_whatsapp_meeting');
