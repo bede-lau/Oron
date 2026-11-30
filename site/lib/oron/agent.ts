@@ -272,13 +272,15 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const hotelPending=previousAssistant?.hotelAvailabilityPending===true;
  const transportContext=previousAssistant?.ukTravelShopping;
  const transportPending=transportContext?.expiresAt>Date.now()?transportContext.pending:undefined;
+ const ukTravel=publicOwnerTurn?await import('./uk-travel-shopping'):null;
+ const ukTravelNeed=ukTravel?.ukTravelShoppingNeed(message,transportPending);
  const priceLinks=publicOwnerTurn?appStoreComparisonLinks(message):null;
  const appointment=publicOwnerTurn?calAvailabilityRequest(message,ownerTimeZone):null;
  const contactRequest=publicOwnerTurn?(await import('./contact-lookup')).contactLookupRequest(message):null;
  const shoppingApi=publicOwnerTurn?(await import('./shopping-api')).shoppingApi(db(),runtime().SITE_ORIGIN||'https://oron.invalid'):null;
  if(shoppingApi){
-  const [grocery,shopping,hotel,retail,transport,appointmentHandoff]=await Promise.all([
-   import('./grocery-basket'),import('./shopping'),import('./hotel-availability'),import('./retail-variants'),import('./uk-travel-shopping'),import('./appointment-sandbox'),
+  const [grocery,shopping,hotel,retail,appointmentHandoff]=await Promise.all([
+   import('./grocery-basket'),import('./shopping'),import('./hotel-availability'),import('./retail-variants'),import('./appointment-sandbox'),
   ]);
   const browser=options.ownerWebChat&&options.turn?await import('./computer/site-api'):null;
   providerRequests={
@@ -293,18 +295,18 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    read_hotel_availability:hotel.isHotelAvailabilityTurn(message,hotelPending),
    read_retail_variants:retail.isRetailVariantTurn(message,retailPending),
    read_saved_contacts:!!contactRequest,
-   read_public_transport_or_groceries:transport.isUkTravelShoppingTurn(message,transportPending),
+   read_public_transport_or_groceries:!!ukTravelNeed,
    read_public_appointment_slots:!!appointment,
   };
  }
  const routeWorkspace=async(tasks:WorkspaceTaskTool[],request=message,isolated=false)=>{
   if(!modelFirst||!tasks.length)return null;
-  const zone=(await turnSettings()).timeZone;
+  const zone=tasks.includes('read_separate_public_question')?'UTC':(await turnSettings()).timeZone;
   const isolateHistory=isolated||tasks.some(tool=>tool==='read_repository_graph'||tool==='read_reviewed_connector_tool'||tool.includes('public_'));
   const selection=await latency.measure('intent_dispatch',()=>routeUserTurn({
    message:redactCredentials(request),priorTurns:isolateHistory?[]:priorTurns.slice(-4) as Data[],
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
-   selectedSources:sourceIds!==undefined,attachments:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,
+   selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,
   }));
   workspaceStage=modelStageReceipt('intent_dispatch',selection.model,'completed',{usage:(selection.attempts||1)>1?undefined:selection.usage});
   operationModel=selection.model;
@@ -313,7 +315,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return selection;
  };
  const workspaceClarification=(selection:TurnDispatch,tasks:readonly WorkspaceTaskTool[]=[])=>{
-  const question=typeof selection.arguments.question==='string'?selection.arguments.question.trim().slice(0,300):'';
+  const needsUkInput=tasks.length===1&&tasks[0]==='read_public_transport_or_groceries'?ukTravelNeed:undefined;
+  const question=needsUkInput&&ukTravel?ukTravel.ukTravelShoppingPrompt(needsUkInput)
+   :typeof selection.arguments.question==='string'?selection.arguments.question.trim().slice(0,300):'';
   if(!question)throw new HttpError(502,'Oron could not prepare that question. Please try again.');
   // A clarification is still part of the current review. Retain only the admitted task's code-owned state.
   const stateKeys:Partial<Record<WorkspaceTaskTool,readonly string[]>>={
@@ -329,7 +333,6 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    read_rail_options:['swissRailSelection'],
    read_hotel_availability:['hotelAvailabilityPending'],
    read_retail_variants:['retailVariantPending'],
-   read_public_transport_or_groceries:['ukTravelShopping'],
   };
   const details:Data=tasks.includes('prepare_call_handoff')?{privateCalculation:true,privateCall:true}
    :tasks.includes('prepare_ride_handoff')?{privateCalculation:true,privateRide:true}
@@ -340,6 +343,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(state?.[key]!==undefined){details[key]=state[key];retainedState=true;}
   }
   if(details.watchProposal&&typeof watchOrigin==='string')details.watchProposalMessageId=watchOrigin;
+  if(needsUkInput){
+   retainedState=transportPending===needsUkInput;
+   details.ukTravelShopping=retainedState?transportContext:{pending:needsUkInput,expiresAt:Date.now()+600_000};
+  }
   const contextMessageRefs=retainedState&&typeof previousAssistant?.id==='string'
    ?[{id:previousAssistant.id,conversationId:conversation.id}]:[];
   if(tasks.includes('prepare_public_watch')&&watchAdmission?.kind==='needs_link'){
@@ -633,7 +640,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const found=await (await import('./contact-lookup')).lookupContacts(owner,contactRequest);
    return saveDeterministicAnswer({reply:found.reply,completion:{status:found.status,checks:found.guard?[{id:'google_contacts_read',status:'satisfied',detail:'Google Contacts returned the matches.'}]:[],limitations:[]},details:{},reason:'google_contact_lookup',guard:found.guard,sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  const transportRead=selected('read_public_transport_or_groceries')?await (await import('./uk-travel-shopping')).ukTravelShopping(message,transportPending):null;
+  const transportRead=selected('read_public_transport_or_groceries')?await ukTravel?.ukTravelShopping(message,transportPending):null;
   if(transportRead){
    const grounded=transportRead.status==='evidence_ready';
    return saveDeterministicAnswer({reply:transportRead.reply,completion:{status:transportRead.status,checks:grounded?[{id:'public_provider_read',status:'satisfied',detail:'The public provider supplied the cited observations.'}]:[],limitations:[]},details:transportRead.pending?{ukTravelShopping:{pending:transportRead.pending,expiresAt:Date.now()+600_000}}:{},reason:'uk_travel_shopping',sourceRevisions:[],anchor:false});
@@ -775,7 +782,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const pendingVenueContinuation=!!initialVenueAnchor&&(/\b(?:look\s+(?:it|that|this)\s+up|look\s+up\s+(?:it|that|this|the\s+(?:venue|location|address))|search\s+(?:for\s+)?(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|find\s+(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|google\s+(?:it|that|this)|check\s+(?:it|that|this|the\s+(?:venue|location|address)))\b/i.test(message)||/\b(?:search|find|look\s*up|google|check)\s+(?:for\s+)?(?:the\s+)?(?:venue|location|address)\b/i.test(message)||/\b(?:venue|location|address)\s+(?:of|for)\s+(?:the\s+)?(?:venue|place|branch)\b/i.test(message));
  const independentSearchRequest=independentPublicSearchCandidate(independentSearchText)&&!venueChoiceQuestion&&!privateCalendarReadQuestion&&!directSourceRequest(message)&&!isHighConfidenceSourceRead(message)&&!pendingVenueContinuation;
  const affirmativeVenueReply=confirmsVenueCandidate(message);
- const venueCandidateAnswer=pendingVenueCandidates.length>0&&!independentSearchRequest&&!privateCalendarReadQuestion&&(affirmativeVenueReply||/^(?:no|nope|nah|neither|both|either|maybe|which one)(?:[.!\s]*)$/i.test(message)||/^(?:the\s+)?(?:first|1(?:st)?|second|2(?:nd)?|third|3(?:rd)?)(?:\s+(?:one|option|venue|location|branch))?[.!\s]*$/i.test(message)||message.trim().length<=40&&!/^(?:thanks?|thank you|hi|hello|hey|ok|okay|what(?:'s| is) the weather|what is on my agenda|cancel|status)[.!\s]*$/i.test(message)||pendingVenueCandidates.some(candidate=>{
+ const venueOrdinal=pendingVenueCandidates.length>0? /^(?:the\s+)?(first|1(?:st)?|second|2(?:nd)?|third|3(?:rd)?)(?:\s+(?:one|option|venue|location|branch))?[.!\s]*$/i.exec(message.trim()):null;
+ const venueCandidateAnswer=pendingVenueCandidates.length>0&&!independentSearchRequest&&!privateCalendarReadQuestion&&(affirmativeVenueReply||/^(?:no|nope|nah|neither|both|either|maybe|which one)(?:[.!\s]*)$/i.test(message)||!!venueOrdinal||message.trim().length<=40&&!/^(?:thanks?|thank you|hi|hello|hey|ok|okay|what(?:'s| is) the weather|what is on my agenda|cancel|status)[.!\s]*$/i.test(message)||pendingVenueCandidates.some(candidate=>{
   const clue=venueChoiceClue(message);
   return !!clue&&[candidate.name,candidate.address].some(value=>venueTextMatchesChoice(value,clue));
  }));
@@ -792,7 +800,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // A generic check of an existing draft belongs to its saved action unless
  // that action has a specific venue lookup already waiting for an answer.
  const explicitVenueLookup=!!initialVenueAnchor&&(!isActionCheckFollowup(message)||!!initialVenueAnchor.state)&&(privacyGatedLocationReply||locationLookupRequested(message,initialVenueAnchor.state,undefined)||pendingVenueContinuation||venueCandidateAnswer||singleCandidateConfirmation||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
- const restrictedVenueLookup=privacyGatedLocationReply||explicitVenueLookup&&(options.allowAutoWeb===false||sourceIds!==undefined);
+ const admittedVenueReview=explicitVenueLookup&&attachments.length===0&&!options.generatedPrompt&&
+  !isActionCancellation(message)&&!isActionStatusQuestion(message)&&(!isSeparateEventRequest(message)||!!venueOrdinal)&&!isFreshCalendarScheduleRequest(message);
  const invitationTurn=options.ownerTelegramText&&!options.generatedPrompt&&!options.voiceDerived&&!attachments.length&&sourceIds===undefined?options.turn:undefined;
  const invitationApi=invitationTurn?await import('./calendar-commitment'):null;
  const invitationAnchor=invitationApi?priorTurns.findLast(turn=>turn.role==='assistant'&&typeof (turn as Data).calendarCommitmentId==='string'):null;
@@ -828,10 +837,15 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const query=independentPublicSearchQuery(independentSearchText,[withoutIanaTimeZones(lookup.request),withoutIanaTimeZones(lookup.privateContext),lookup.publicQuery||'',state.query,state.areaName||'',candidate?.name||'',candidate?.address||'',...candidateList.flatMap(item=>[item.name,item.address]),...payloadText(currentAction.payload)]);
   if(!query)return answerWithoutSearch('Send the separate search as “Search the web for [topic]”. I’ll keep the venue search waiting');
   if(options.allowAutoWeb===false||sourceIds!==undefined)return answerWithoutSearch('Public web search is unavailable for this turn. The venue search is still waiting for your confirmation');
+  const selection=await routeWorkspace(['read_separate_public_question'],query,true);
+  if(selection?.tool==='clarify_request')return workspaceClarification(selection);
+  const selectorReceipt=workspaceStage;
+  workspaceStage=undefined;
   reportStage(options.onStage,enteredStages,'public_research');
   const research=await latency.measure('public_research',()=>researchWeb(query));
-  const receipts=research.receipts|| (research.receipt?[research.receipt]:[]);
-  const accounting={v:1,stages:receipts,usageStatus:receipts.length&&receipts.every(stage=>stage.usage)?'reported':receipts.some(stage=>stage.usage)?'partial':receipts.length?'unavailable':'not_used',costStatus:receipts.length?'unknown':'not_used',costUsd:receipts.length?null:0,searchCount:receipts.length&&receipts.every(stage=>stage.searchCount!==null)?receipts.reduce((count,stage)=>count+(stage.searchCount||0),0):null,limitation:'Provider billing and complete token/tool prices are unavailable. This is not a zero-cost operation.'};
+  const researchReceipts=research.receipts||(research.receipt?[research.receipt]:[]);
+  const receipts=[...(selectorReceipt?[selectorReceipt]:[]),...researchReceipts];
+  const accounting={v:1,stages:receipts,usageStatus:receipts.length&&receipts.every(stage=>stage.usage)?'reported':receipts.some(stage=>stage.usage)?'partial':receipts.length?'unavailable':'not_used',costStatus:receipts.length?'unknown':'not_used',costUsd:receipts.length?null:0,searchCount:researchReceipts.length&&researchReceipts.every(stage=>stage.searchCount!==null)?researchReceipts.reduce((count,stage)=>count+(stage.searchCount||0),0):null,limitation:'Provider billing and complete token/tool prices are unavailable. This is not a zero-cost operation.'};
   const sources=research.citations.map(citation=>({title:citation.title,url:citation.url})).filter((source,index,all)=>all.findIndex(item=>item.url===source.url)===index).slice(0,replyLimits.sources);
   const reply=withoutRenderedTerminalPeriod(normalizeAssistantReply({summary:research.content||'I couldn’t find reliable public information for that search.',sections:[],sources,followUp:null}));
   const completion={status:research.content?'evidence_ready' as const:'incomplete' as const,checks:[{id:'public_search',status:research.content?'satisfied' as const:'missing' as const,detail:research.content?'Public evidence was returned for the separate question.':'No public evidence was returned.'}],limitations:[accounting.limitation]};
@@ -1071,6 +1085,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   else if(inferredSourceRead)scope={personalSource:inferredSourceRead.provider};
  }
  let dispatch:TurnDispatch|null=null;
+ let selectedVenueReview=false;
  const dispatchReceipts:ModelStageReceipt[]=[];
  const dispatchTurn=async(input:Parameters<typeof routeUserTurn>[0])=>{
   try{
@@ -1080,15 +1095,21 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    dispatchReceipts.push(receipt);return result;
   }catch(error){dispatchReceipts.push(modelStageReceipt('intent_dispatch',error instanceof InterpretationModelError?error.model:TERRA_MODEL_ID,'failed'));throw error;}
  };
- if(modelFirst&&!restrictedVenueLookup){
-  try{
-   dispatch=await latency.measure('intent_dispatch',()=>dispatchTurn({...routeInput,scope}));
-   operationModel=dispatch.model;
-   routerDiagnostics={router:routerDecision(dispatch)};
-  }catch(error){
-   // Venue follow-ups still use their existing consent-bound handler until that tool migrates.
-   if(scope||!explicitVenueLookup)throw error;
+ if(modelFirst&&admittedVenueReview&&initialVenueAnchor){
+  // Route the operation without copying a private event, a private location, or a saved action into the model input.
+  const selected=await routeWorkspace(['continue_calendar_venue_review'],
+   'The owner asked to continue or replied to the active Calendar venue review.',true);
+  if(selected?.tool==='clarify_request'){
+   pausedEventMarker={v:1,eventTurnId:initialVenueAnchor.turnId??null};
+   return workspaceClarification(selected);
   }
+  selectedVenueReview=selected?.tool==='continue_calendar_venue_review';
+  if(workspaceStage)dispatchReceipts.push(workspaceStage);
+  workspaceStage=undefined;
+ }else if(modelFirst){
+  dispatch=await latency.measure('intent_dispatch',()=>dispatchTurn({...routeInput,scope}));
+  operationModel=dispatch.model;
+  routerDiagnostics={router:routerDecision(dispatch)};
  }
  if(dispatch)tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
  if(dispatch?.tool==='clarify_request'){
@@ -1211,7 +1232,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   modelStartsNewCalendarEvent
   ||isFreshCalendarScheduleRequest(message)
  );
- operationModel=dispatch?.model||'deterministic';
+ operationModel=dispatch?.model||operationModel;
  if(dispatch?.tool==='search_public_web'&&!pendingPublicLocationConsent)web=true;
  if(pendingPublicLocationConsent)web=false;
  const venueAnchor=initialVenueAnchor;
@@ -1265,8 +1286,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const selectCandidate=(items:VenueCandidate[]):VenueCandidate|null=>{
    if(/^(?:yes|yep|yeah|correct|no|nope|nah|neither|both|either|maybe|that(?:’s|'s| is) (?:it|the one|right)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?|which one)(?:[.!\s]*)$/i.test(message))return null;
    const rawAnswer=message.trim().normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase();
-   const ordinal=rawAnswer.match(/^(?:the\s+)?(first|1(?:st)?|second|2(?:nd)?|third|3(?:rd)?)(?:\s+(?:one|option|venue|location|branch))?[.!\s]*$/i);
-   if(ordinal){const index=/^(?:first|1)/i.test(ordinal[1])?0:/^(?:second|2)/i.test(ordinal[1])?1:2;return items[index]||null;}
+   if(venueOrdinal){const index=/^(?:first|1)/i.test(venueOrdinal[1])?0:/^(?:second|2)/i.test(venueOrdinal[1])?1:2;return items[index]||null;}
    const clue=venueChoiceClue(message);
    if(!clue)return null;
    const matches=items.filter(item=>{
@@ -1327,14 +1347,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const completion={status:ready?'approval_required' as const:'needs_input' as const,checks:[{id:'calendar_venue_lookup',status:ready?'satisfied' as const:'missing' as const,detail:ready?'The exact unapproved draft was revised from cited public venue evidence.':'The Calendar action is unchanged; the venue lookup remains attached to its exact revision.'},{id:'external_action_receipt',status:'missing' as const,detail:'No external Calendar change has occurred.'}],limitations:['Review and explicitly approve the exact Calendar payload before it can run',...(receipts.length?[accounting.limitation]:[])]};
   return saveDeterministicAnswer({reply,completion,details:{actionIntent,venueResearch:{query:state.query,usedWeb,evidence,accounting}},reason:'calendar_venue_lookup',publicWeb:usedWeb,modelAccounting:accounting,timeoutMs:120000,actionIds:[current.id],sourceRevisions:current.sourceRevisions||[],memoryRevisions:current.memoryRevisions||[],wikiRevisions:current.wikiRevisions||[],contextMessageRefs:anchorId?[{id:anchorId,conversationId:conversation.id}]:[]});
  };
- const venueQueryArgument=routedVenueQuery||(dispatch?.tool==='search_public_web'&&locationLookupRequested(message,venueAnchor?.state||null,undefined)?dispatch.arguments.query:undefined);
- if(!freshCalendarTask&&!isActionStatusQuestion(message)&&attachments.length===0&&venueAnchor&&explicitVenueLookup){
+ if((!modelFirst||selectedVenueReview)&&!freshCalendarTask&&venueAnchor&&admittedVenueReview){
   const action=await ownerActions().get(owner,venueAnchor.actionId);
   if(action.payload.kind==='calendar'||action.payload.kind==='calendar-update'&&(modelFirst||venueAnchor.state)){
-   const areaAnswer=venueAnchor.state&&['needs_area','needs_branch','no_match'].includes(venueAnchor.state.status)&&! /\b(?:instead|different venue|actually|i meant)\b/i.test(message);
-   const raw=venueQueryArgument||(areaAnswer?publicVenueSpan(message,'',true):message);
-   const query=areaAnswer&&!String(raw).toLocaleLowerCase().includes(venueAnchor.state!.query.toLocaleLowerCase())?`${venueAnchor.state!.query} ${raw}`:venueQueryArgument||publicVenueSpan(message,venueAnchor.state?.query||venueAnchor.publicQuery||'');
-   return answerVenueLookup(action,query,venueAnchor.request,venueAnchor.state,venueAnchor.turnId,false,venueAnchor.publicQuery);
+   return answerVenueLookup(action,null,venueAnchor.request,venueAnchor.state,venueAnchor.turnId,false,venueAnchor.publicQuery);
   }
  }
  // Merge only this turn's typed fields into the saved event state. Missing

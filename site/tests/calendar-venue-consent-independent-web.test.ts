@@ -178,6 +178,37 @@ test('an event identifier added to the calendar-update draft after consent canno
  assert.deepEqual(await ownerActions().get('owner',action.id),edited,'the manually edited draft remains unchanged');
 });
 
+test('venue and separate-search model clarifications preserve the same exact pending consent',async context=>{
+ const {fixture,action,pending}=await createPendingConsent(context);
+ const searches=webSearches(fixture).length;
+ const routerStart=fixture.models.length;
+ fixture.enqueueBound('clarify_request',{question:'Which public topic should I check?'});
+ const detour=await ask('owner','Search the web for National Gallery opening hours',false,undefined,'venue-conversation');
+ assert.equal(detour.completion.status,'needs_input');
+ assert.match(detour.reply.summary,/public topic/);
+ const detourInput=JSON.parse(fixture.models.at(-1)!.input);
+ assert.equal(detourInput.message,'National Gallery opening hours');
+ fixture.enqueueBound('clarify_request',{question:'Can you confirm that again?'});
+ const venue=await ask('owner','yes',false,undefined,'venue-conversation');
+ assert.equal(venue.completion.status,'needs_input');
+ assert.match(venue.reply.summary,/confirm that again/i);
+ assert.equal(webSearches(fixture).length,searches);
+ assertNoPrivateData(fixture.models.slice(routerStart));
+ assert.deepEqual(stableConsent(consentState(fixture)),stableConsent(pending));
+ assert.deepEqual(await ownerActions().get('owner',action.id),action);
+ fixture.enqueueBound('continue_calendar_venue_review',{approved:true});
+ await assert.rejects(ask('owner','yes',false,undefined,'venue-conversation'),/invalid workspace tool/i);
+ assert.equal(webSearches(fixture).length,searches);
+ const selected={name:'Acme office Shanghai',address:'1 Example Road, 上海',url:'https://venue.example/shanghai'};
+ fixture.webResults.push(venueWebResult(selected));
+ fixture.selections.push({status:'found',...selected,question:null});
+ const resumed=await ask('owner','yes',false,undefined,'venue-conversation');
+ assert.equal(webSearches(fixture).length,searches+1);
+ assert.equal(resumed.completion.status,'needs_input');
+ assert.deepEqual(resumed.reply.sources,[{title:selected.name,url:selected.url}]);
+ assert.deepEqual(await ownerActions().get('owner',action.id),action,'permission to search is distinct from permission to edit or book');
+});
+
 test('short CJK and Latin overlaps fail closed in the public query classifier',()=>{
  for(const [query,privateText] of [
   ['Search the web for 上海 history','上海'],
