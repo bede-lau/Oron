@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Private workspace support for a study step
+
+The student study-goal component displays user-requested support for one active goal version. The view owns that state. Selecting a goal change enters the existing study-goal review, and the current server revision still governs any save.
+
 ## Manual student subscription forecasts
 
 The student ledger routes a separate recurring schedule resource. An encrypted, student-scoped collection stores approved user-entered schedules and receipts for exact retries. The month projection is read-only. Compute occurrences directly from the original date and return integer totals by billed currency. The ledger keeps its own records and totals independently.
