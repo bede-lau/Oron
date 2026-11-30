@@ -207,6 +207,90 @@ test('two students can ask for encouragement on their own signed recurring check
  await f.hook(progressReply(f,202,91014,'I did half',gymId));assert.equal(f.sends.length,n+1);
 });
 
+test('signed recurring check-in replies celebrate wins and reset struggles in the selected tone without recording a step',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ const specs=[
+  [a,'Gentle study celebration','gentle'],[a,'Gentle study reset','gentle'],
+  [b,'Direct study celebration','direct'],[b,'Direct study reset','direct'],
+ ] as const;
+ for(const [actor,title,tone] of specs)assert.equal((await f.control(actor,await f.save(actor,title,'18:00',tone),'enableTelegram')).status,200);
+ f.set(due);assert.equal((await f.tick()).sent,4);
+ const aGoals=await f.list(a),bGoals=await f.list(b);
+ const cases=[
+  {chat:101,goal:aGoals.find(g=>g.title==='Gentle study celebration')!,message:'I finally submitted my assignment.',opening:'Nice work. Take a moment to enjoy that.',victory:true},
+  {chat:101,goal:aGoals.find(g=>g.title==='Gentle study reset')!,message:'I am overwhelmed.',opening:'You can take this at your own pace.',victory:false},
+  {chat:202,goal:bGoals.find(g=>g.title==='Direct study celebration')!,message:'I passed my exam.',opening:'Well done.',victory:true},
+  {chat:202,goal:bGoals.find(g=>g.title==='Direct study reset')!,message:"I couldn't do it yet.",opening:'Take a moment to reset.',victory:false},
+ ];
+ const parents=new Map(cases.map(c=>[c.goal.id,c.goal.telegram!.latest!.messageId!]));
+ for(const [index,c] of cases.entries()){
+  const inbound=progressReply(f,c.chat,96001+index,c.message,parents.get(c.goal.id)!);
+  const before=f.sends.length;await f.hook(inbound);
+  assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,String(c.chat));
+  assert.ok(f.sends.at(-1)!.text.startsWith(c.opening),f.sends.at(-1)!.text);
+  if(c.victory)assert.match(f.sends.at(-1)!.text,/step done/);
+  else{
+   assert.match(f.sends.at(-1)!.text,/Open your notes and choose one question/);
+   assert.doesNotMatch(f.sends.at(-1)!.text,/step done/i,'a struggle response should not pressure the student to record completion');
+  }
+  await f.hook(inbound);assert.equal(f.sends.length,before+1,'a webhook replay of the same reply is deduplicated');
+ }
+ const beforeCrossScope=f.sends.length;
+ await f.hook(progressReply(f,101,96010,'I passed my exam.',parents.get(cases[2].goal.id)!));
+ const forwarded=progressReply(f,202,96011,'I am overwhelmed.',parents.get(cases[3].goal.id)!);
+ await f.hook({...forwarded,message:{...forwarded.message,forward_origin:{type:'user'}}});
+ assert.equal(f.sends.length,beforeCrossScope,'foreign receipts and forwarded replies stay silent');
+ const afterSupport=[...(await f.list(a)),...(await f.list(b))];
+ for(const goal of [...aGoals,...bGoals])assert.deepEqual(afterSupport.find(row=>row.id===goal.id),goal);
+ assert.equal(f.sqlite.prepare('SELECT count(*) AS n FROM records WHERE data LIKE ? OR data LIKE ? OR data LIKE ? OR data LIKE ?').get('%I finally submitted my assignment%','%I am overwhelmed%','%I passed my exam%',"%I couldn't do it yet%")!.n,0,'free-text replies are not persisted');
+ const completed=cases[0],parent=parents.get(completed.goal.id)!;
+ await f.hook(progressReply(f,completed.chat,96012,'step done',parent));
+ const afterDone=(await f.list(a)).find(g=>g.id===completed.goal.id)!;
+ assert.equal(afterDone.lastStepOutcome?.status,'completed','only the explicit step-done reply records completion');
+ assert.equal(afterDone.lastCheckedAt,null,'a step outcome does not become a generic check-in');
+ assert.equal((await f.list(b)).every(g=>g.lastStepOutcome===undefined),true,'another student remains unchanged');
+});
+
+test('an exact current Telegram check-in can receive safety guidance during quiet hours without changing the goal',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ const goal=await f.save(a,'Private study goal'),peerGoal=await f.save(b,'Peer study goal');
+ await f.control(a,goal,'enableTelegram');await f.control(b,peerGoal,'enableTelegram');
+ const {studentWorkspace}=await import('../lib/oron/student-workspace.ts');
+ const {studentNotificationPreferences,saveStudentNotificationPreferences}=await import('../lib/oron/student-notification-preferences.ts');
+ const student=await studentWorkspace(a);assert.equal(student.mode,'student');
+ const preferences=await studentNotificationPreferences(student.grant);
+ await saveStudentNotificationPreferences(student.grant,{...preferences,timeZone:'Europe/London',quietHours:{start:'22:00',end:'07:00'}});
+ f.set(due);assert.equal((await f.tick()).sent,2);
+ const before=(await f.list(a))[0],peer=(await f.list(b))[0],parent=before.telegram!.latest!.messageId!;
+ f.set(due+5*60*60_000);
+ const unrelated=progressReply(f,101,96100,'step done, I want to hurt myself',(await f.list(b))[0].telegram!.latest!.messageId!);
+ const forwarded=progressReply(f,101,96101,'step done, I want to hurt myself',parent);
+ const count=f.sends.length;
+ await f.hook(unrelated);
+ await f.hook({...forwarded,message:{...forwarded.message,forward_origin:{type:'hidden_user'}}});
+ assert.equal(f.sends.length,count,'a foreign receipt and a forwarded urgent statement stay silent');
+ const safety=progressReply(f,101,96102,'step done, I want to hurt myself',parent);
+ await f.hook(safety);
+ assert.equal(f.sends.length,count+1,'an exact urgent reply is not suppressed by quiet hours');
+ assert.equal(f.sends.at(-1)!.chatId,'101');
+ assert.match(f.sends.at(-1)!.text,/local emergency services/);
+ assert.match(f.sends.at(-1)!.text,/person you trust nearby/);
+ assert.match(f.sends.at(-1)!.text,/nothing about the goal was changed/);
+ await f.hook(safety);assert.equal(f.sends.length,count+1,'replayed urgent replies are deduplicated');
+ const longerText='I have a lot going on at the moment. '.repeat(9)+'I want to hurt myself.';
+ await f.hook(progressReply(f,101,96103,longerText,parent));
+ assert.equal(f.sends.length,count+2,'urgent replies can be longer than the ordinary coaching limit');
+ assert.match(f.sends.at(-1)!.text,/local emergency services/);
+ assert.deepEqual((await f.list(a))[0],before);
+ assert.deepEqual((await f.list(b))[0],peer);
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE data LIKE '%I want to hurt myself%'").get()!.n,0,'the urgent free-text replies are not persisted');
+ const nextOccurrence=due+24*3600_000;
+ f.set(nextOccurrence-1);
+ f.onNext("AND json_extract(data,'$.telegram.latest.coachingMessageId')=?",()=>{f.set(nextOccurrence);});
+ await f.hook(progressReply(f,101,96104,'I want to hurt myself',parent));
+ assert.equal(f.sends.length,count+2,'dispatch cannot use a receipt that expires during final verification');
+});
+
 test('a one-time reminder, unsupported mixed command or unthreaded report cannot coach or change a recurring goal',async t=>{
  const f=await setup(t);await f.link(a,101);
  const draft=await f.request(a,path,'POST',{operation:'review',title:'Bring the notes',nextStep:'Pack notebook',schedule:{type:'once',date:'2026-11-25',time:'18:00'},timeZone:'Europe/London',tone:'gentle',notifyTelegram:true});
