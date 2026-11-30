@@ -364,6 +364,8 @@ async function handle(request:Request){
      const input=await jsonBody(request);
      if(input?.operation==='review')report=await subscriptions.reviewSubscription(access.grant,input);
      else if(input?.operation==='confirm')report=await subscriptions.confirmSubscription(access.grant,input);
+     else if(input?.operation==='review-reminder')report=await subscriptions.reviewSubscriptionReminder(access.grant,input);
+     else if(input?.operation==='confirm-reminder')report=await subscriptions.confirmSubscriptionReminder(access.grant,input);
      else throw new HttpError(400,'Review the subscription first.');
     }else throw new HttpError(405,'Use the private subscription controls.');
    }else if(path[2]==='bills'){
