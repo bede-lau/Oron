@@ -367,7 +367,11 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
   const pictured = cards.filter(card => card.photo).map(card => card.name.toLocaleLowerCase());
   const replacedPicture = (alt: string) => { const said = alt.trim().toLocaleLowerCase(); return pictureTalk || pictured.some(name => said.includes(name) || said.length >= 4 && name.includes(said)); };
   let listTalk = everyPicture && !pictureTalk && pictured.length > 0;
-  const tidy = (raw: string): string => {
+  // The one venue's branch page is gone and its archived photo is sent: the text does not vouch for that page.
+  const archivedOnly = everyPicture && cards.length === 1 && !cards[0].listed && cards[0].archived === true;
+  const PAGE_CLAIM = /(?:,?\s+(?:and|with|plus)\s+(?:(?:a|an|its|the)\s+)?|\s*\(\s*)?\b(?:verified\s+)?official\s+(?:store|branch|restaurant|location)\s+(?:page|web\s?site|site|link)\b(?:\s+verified\b)?\s*\)?/gi;
+  const tidy = (given: string): string => {
+    const raw = archivedOnly ? given.replace(PAGE_CLAIM, '').replace(/[ \t]{2,}/g, ' ').trim() : given;
     // In a shortlist only a row that names a venue whose photo is sent loses its picture talk.
     const text = pictureTalk ? withoutPictureTalk(raw) : listTalk ? raw.split('\n').map(row => pictured.some(name => row.toLocaleLowerCase().includes(name)) ? withoutPictureTalk(row) : row).filter(Boolean).join('\n') : raw;
     if (!/https?:\/\/|\]\(|!\[/i.test(text)) return text;
@@ -385,7 +389,8 @@ export function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueC
     // A sentence that ended with the removed link keeps Oron's usual ending: no trailing full stop.
     return next.replace(/(?<![.\d])\.$/u, '').replace(/(\d)\.$/u, '$1');
   };
-  const all = (value: AssistantReply) => [value.summary, ...value.sections.flatMap(section => section.items), value.followUp ?? ''].join('\n').toLocaleLowerCase();
+  // What the owner reads: picture markup's alt text is not shown as a name, so a name only there is not one to keep.
+  const all = (value: AssistantReply) => [value.summary, ...value.sections.flatMap(section => section.items), value.followUp ?? ''].join('\n').replace(/!\[[^\]\n]{0,200}\](?:\([^)\n]{0,2100}\))?/g, ' ').toLocaleLowerCase();
   const build = (): AssistantReply | null => {
     const summary = tidy(reply.summary);
     // Titles are left as written, except that a page known to be dead is never left clickable in one.

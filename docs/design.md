@@ -358,7 +358,7 @@ Follow-up after the first live test (fixtures in the live shapes; live retest pe
 - **Order and numbers:** slideshow photos and the venue link list follow the reply's own list entries, and each carries its venue's position in that list, so a text-only venue in the middle leaves a gap (1 and 3). If a venue's position cannot be found, no numerals are shown.
 - **Leftover picture markup:** `![Name]` with no address is removed when that venue's own photo is sent, and a "Photo from" lead-in goes with the image URL it introduced. Other venues' text stays as written.
 - **Picture text:** when a verified photo is sent, literal image URLs, "Photo:" rows, credits and sentences about a generic or stand-in picture are removed, with their media sources. The answer and other requested sources stay.
-- **Captions:** every photo is captioned with its venue. The pinned Franco Manca photo is captioned "archived official photo".
+- **Captions:** every photo is captioned with its venue. The pinned Franco Manca photo is captioned "archived official photo". With that archived card, the text does not call the dead branch page a verified official page, and picture markup the native photo replaces is removed even when its alt text is the only place the full branch name appears.
 
 Status: implemented and verified with fixtures through the normal webhook (`site/tests/telegram-rich-replies.test.ts`). The four public image URLs were fetched anonymously (JPEG, 200). Not verified: Telegram accepting this payload live, including a URL photo inside a slideshow. No live message has been sent.
 

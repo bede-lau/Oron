@@ -954,3 +954,23 @@ test('v289 Dishoom shape: search never returned the branch page, so the catalogu
  await handleUpdate(update(180,LIVE_DISHOOM_ASK+' Actually no photos'));
  assert.ok(!JSON.stringify(declined.sends()[0].body).includes('cdn.sanity.io'));
 });
+
+test('v289 Franco shape: a Markdown image whose alt text holds the only full branch name is not left under the native photo',async t=>{
+ const THEFORK='https://cdn.thefork.com/tf-lab/image/upload/w_664,h_374/restaurant/franco-manca-canary-wharf/entrance.jpg';
+ const reply={summary:'Franco Manca at Crossrail Place, with a branch photo and verified official store page',sections:[{title:'Franco Manca, Canary Wharf',items:[`![Franco Manca Canary Wharf entrance](${THEFORK})`,'Address: Crossrail Place, London E14 5AR','Worth going: yes for quick, cheap sourdough pizza from about £9']}],sources:[],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[FM_CW,FM_HOME],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(190,LIVE_FM_ASK.replace(' Include source links','')));
+ assert.deepEqual(f.sends().map(item=>item.method),['sendRichMessage']);
+ const blocks=assertRichRequest(f.sends()[0].body),found=targets(blocks),body=JSON.stringify(f.sends()[0].body);
+ assert.deepEqual(found.photos,[['Franco Manca Canary Wharf, archived official photo',FM_PHOTO]]);
+ assert.ok(!body.includes('![')&&!body.includes('thefork'),'no literal Markdown image');
+ assert.ok(!/official (?:store|branch) page/i.test(body),'the 404 branch page is not called verified');
+ assert.ok(body.includes('Franco Manca at Crossrail Place')&&body.includes('Crossrail Place, London E14 5AR')&&body.includes('about £9'),'address and meaning kept');
+ assert.ok(!body.includes(FM_CW),'the dead branch page is not linked');
+ assert.equal(f.traces[0].state,'card_archived_photo');
+ // A shortlist keeps another venue's image markup and wording: only the pictured venue's own image is replaced.
+ const two=fixture(t,{synthesis:{summary:'Two pizza picks near Canary Wharf',sections:[{title:'Picks',items:[`Franco Manca Canary Wharf: ![Franco Manca Canary Wharf entrance](${THEFORK}) quick sourdough`,'Pizza Pilgrims Canary Wharf: no official photo, Neapolitan pizza with a verified official store page']}],sources:[],followUp:null},sources:[FM_CW,FM_HOME],pages:{[FM_HOME]:'<html></html>'}});
+ await handleUpdate(update(191,'Franco Manca Canary Wharf or Pizza Pilgrims Canary Wharf for pizza? Show a real photo of the Franco Manca Canary Wharf branch'));
+ const other=JSON.stringify(two.sends()[0].body);
+ assert.ok(other.includes('Pizza Pilgrims Canary Wharf')&&other.includes('Neapolitan pizza'),'the other venue keeps its row');
+});
