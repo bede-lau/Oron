@@ -10,16 +10,30 @@ import {accountabilityGoalInput, type AccountabilitySetupDraft} from '@/lib/oron
 
 const endpoint='/api/student-workspace/study-goals';
 const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+type CheckInSupport={goalId:string;version:string;kind:'missed'|'smaller'};
 function cadence(goal:StudyGoalReview['fields']){
  return (goal.schedule.type==='once'?goal.schedule.date:goal.schedule.type==='weekly'?days[goal.schedule.weekday]+'s':'Daily')+' at '+goal.schedule.time+' ('+goal.timeZone+')';
+}
+function checkInSupport(goal:StudentStudyGoal,kind:CheckInSupport['kind']){
+ const reassurance=kind==='missed'
+  ?goal.tone==='gentle'?'A missed step happens. You can come back to it when you are ready.':'You missed one step. That does not undo your progress. Restart when you are ready.'
+  :goal.tone==='gentle'?'It is okay to make the start smaller. You only need to begin.':'Choose one small part. You do not need to finish the full step now.';
+ const firstAction='Optional two-minute first action: set a timer, open what you need for “'+goal.nextStep+'”, and do one small part. Stop when the timer ends, or carry on if you want.';
+ return {reassurance,firstAction};
 }
 const post=<T,>(body:object)=>request<T>(endpoint,{method:'POST',body:JSON.stringify(body)});
 
 export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={}){
  const [goals,setGoals]=useState<StudentStudyGoal[]>([]),[review,setReview]=useState<StudyGoalReview|null>(null);
  const [achievement,setAchievement]=useState<GoalAchievementReview|null>(null),[notice,setNotice]=useState('');
+ const [support,setSupport]=useState<CheckInSupport|null>(null);
  const readVersion=useRef(0),achievementHeading=useRef<HTMLHeadingElement>(null);
+ const supportReturnFocus=useRef<HTMLElement|null>(null),restoreSupportFocus=useRef(false);
  useEffect(()=>{if(achievement)achievementHeading.current?.focus();},[achievement]);
+ useLayoutEffect(()=>{
+  if(support||!restoreSupportFocus.current)return;
+  restoreSupportFocus.current=false;supportReturnFocus.current?.focus();supportReturnFocus.current=null;
+ },[support]);
  const [editing,setEditing]=useState<StudentStudyGoal|null>(null);
  const [conversational,setConversational]=useState(false);
  const [oneOffMentioned,setOneOffMentioned]=useState(false);
@@ -43,6 +57,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   if(signal?.aborted||version!==readVersion.current)return;
   const current=data.goals.filter(goal=>goal.schedule.type!=='once');
   setGoals(current);
+  setSupport(previous=>previous&&current.some(goal=>goal.id===previous.goalId&&goal.version===previous.version&&goal.status==='active')?previous:null);
   setAchievement(previous=>previous&&current.some(goal=>goal.id===previous.id&&goal.version===previous.version&&goal.status==='active')?previous:null);
   return current;
  },[]);
@@ -83,6 +98,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   });
  }
  function revise(goal:StudentStudyGoal){
+  setSupport(null);setNotice('');
   setAchievement(null);
   setEditing(goal);setReview(null);setConversational(false);setOneOffMentioned(false);setError('');
   setTitle(goal.title);setNextStep(goal.nextStep);setZone(goal.timeZone);setTone(goal.tone);setTime(goal.schedule.time);
@@ -94,12 +110,14 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
  function change(goal:StudentStudyGoal,operation:'stop'|'check'|'defer'|'skip'|'remove'|'enableTelegram'|'pauseTelegram'){
   return perform(async()=>{
    await post({operation,id:goal.id,version:goal.version,...(operation==='defer'?{occurrence:goal.deferOccurrence}:{})});
+   if(operation==='stop')setSupport(null);
    if(['defer','check','skip','stop'].includes(operation))window.dispatchEvent(new Event('oron-student-goal-changed'));
    await read();
   });
  }
  function reviewCompletion(goal:StudentStudyGoal){
   return perform(async()=>{
+   setSupport(null);
    const proposal=await post<GoalAchievementReview>({operation:'reviewAchievement',id:goal.id,version:goal.version});
    setAchievement(proposal);
   });
@@ -114,6 +132,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
     }else{
      const updated=await post<StudentStudyGoal>({operation:'confirmAchievement',id,version,token,confirmed:true});
      ++readVersion.current;
+     setSupport(null);
      setGoals(current=>current.map(goal=>goal.id===updated.id?updated:goal));setAchievement(null);
      if(editing?.id===id)cancelRevision();
      focusAfterReview.current={target:'achieved-'+id,origin};setNotice('Your goal is marked achieved.');window.dispatchEvent(new Event('oron-student-goal-changed'));
@@ -122,18 +141,27 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
     let current:StudentStudyGoal[]|undefined;
     try{current=await loadGoals();}catch{/* Retain the exact review if the current status cannot be read. */}
     if(current?.some(goal=>goal.id===id&&goal.status==='completed')){
+     setSupport(null);
      setAchievement(null);if(editing?.id===id)cancelRevision();focusAfterReview.current={target:'achieved-'+id,origin};setNotice('Your goal is marked achieved.');window.dispatchEvent(new Event('oron-student-goal-changed'));return;
     }
     throw reason;
    }
   });
  }
+ function openSupport(goal:StudentStudyGoal,kind:CheckInSupport['kind'],trigger:HTMLElement){
+  supportReturnFocus.current=trigger;restoreSupportFocus.current=false;
+  setSupport({goalId:goal.id,version:goal.version,kind});
+ }
+ function closeSupport(){restoreSupportFocus.current=true;setSupport(null);}
+ const currentSupport=support?goals.find(goal=>goal.id===support.goalId&&goal.version===support.version&&goal.status==='active'):undefined;
+ const supportAnnouncement=currentSupport&&support?(()=>{const copy=checkInSupport(currentSupport,support.kind);return currentSupport.title+'. '+copy.reassurance+' '+copy.firstAction;})():'';
  return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-goals-title">
   <h2 id="student-goals-title" className="text-lg font-semibold">Study goals</h2>
   <p>Check-ins appear here when you open or refresh your workspace.{telegram?' You can also enable Telegram for an individual goal.':''}</p>
   {error&&<p role="alert">{error}</p>}
   <p className="sr-only" role="status">{notice}</p>
-  {!review&&!conversational&&!editing&&<Button type="button" variant="outline" disabled={busy} onClick={()=>setConversational(true)}>Set up a goal in your own words</Button>}
+  <p className="sr-only" role="status">{supportAnnouncement}</p>
+  {!review&&!conversational&&!editing&&<Button type="button" variant="outline" disabled={busy} onClick={()=>{setSupport(null);setConversational(true);}}>Set up a goal in your own words</Button>}
   {review?<section aria-label="Review study goal" className="space-y-2">
    {oneOffMentioned&&<p>This schedules recurring check-ins. A one-off deadline needs a separate reminder.</p>}
    <h3>{editing?'Review changes to your study goal':'Review your study goal'}</h3><strong>{review.fields.title}</strong><p>{review.fields.nextStep}</p>
@@ -166,6 +194,15 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
      <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'skip')}>Skip this check-in</Button></>:
      goal.nextDueAt!==null&&<p>{goal.deferredFrom!==undefined?'Deferred check-in':'Next check-in'} {new Date(goal.nextDueAt).toLocaleString(undefined,{timeZone:goal.timeZone})} ({goal.timeZone})</p>}
     {goal.lastCheckedAt!==null&&<p>Last checked in {new Date(goal.lastCheckedAt).toLocaleDateString(undefined,{timeZone:goal.timeZone})}</p>}
+    <div className="flex flex-wrap gap-2">
+     <Button type="button" variant="outline" disabled={busy} onClick={event=>openSupport(goal,'missed',event.currentTarget)}>I missed this step</Button>
+     <Button type="button" variant="outline" disabled={busy} onClick={event=>openSupport(goal,'smaller',event.currentTarget)}>Help me make this smaller</Button>
+    </div>
+    {support?.goalId===goal.id&&support.version===goal.version&&<section aria-label="Check-in support" className="space-y-2">
+     {(()=>{const copy=checkInSupport(goal,support.kind);return <><p>{copy.reassurance}</p><p>{copy.firstAction}</p></>;})()}
+     <Button type="button" variant="outline" disabled={busy} onClick={()=>revise(goal)}>Edit my next step</Button>
+     <Button type="button" variant="outline" disabled={busy} onClick={closeSupport}>Close check-in support</Button>
+    </section>}
     {telegram&&<div className="space-y-1">
      <p>Telegram sends this title and next step to your linked private chat. Change the delivery window in your private Telegram settings.</p>
      <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,goal.telegram?.enabled?'pauseTelegram':'enableTelegram')}>
