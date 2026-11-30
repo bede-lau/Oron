@@ -276,6 +276,11 @@ export async function advanceWorkflowRun(owner: string, runId: string, options: 
     // Learning is finalized durably and idempotently after the terminal save; a crash or a
     // transient bookkeeping error leaves it unfinalized for the next tick, never marked done.
     if (TERMINAL_RUN_STATUSES.includes(run.status)) await finalizeTerminalLearning(owner, run.id);
+    if (run.status === 'succeeded' && run.actionIds.length) {
+      const {settleCommitmentOutcomes}=await import('./commitment-outcome');
+      // The scheduled pass also covers a crash between the terminal save and this write.
+      await settleCommitmentOutcomes(owner, Date.now(), run.id).catch(() => undefined);
+    }
     return await getRun(owner, run.id) ?? run;
   } catch (error) {
     if (error instanceof WorkflowLeaseLost) return getRun(owner, runId);
