@@ -1,6 +1,7 @@
 import {isBookingPlatformHost} from './dining';
-import {VENUE_CARD_LIMITS,type AssistantReply,type VenueCard} from './format';
+import {VENUE_CARD_LIMITS,TRACKING_PARAM as TRACKING,type AssistantReply,type VenueCard} from './format';
 import type {VenuePagePlace} from './venue-public-page';
+import {archivedBranchPhoto} from './venue-media';
 import {safeVenueUrl} from './venue-url';
 
 /**
@@ -15,7 +16,6 @@ import {safeVenueUrl} from './venue-url';
  */
 export type VenueEvidence={urls:string[];searchSourceUrls?:string[];citations?:{title:string;url:string}[]};
 const squash=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
-const TRACKING=/^(?:utm_[a-z]+|fbclid|gclid|gbraid|wbraid|msclkid|mc_[a-z]+|igshid|ref|ref_src|source|campaign)$/i;
 /** A plain https link with no tracking parameters, or nothing. */
 export function cleanVenueLink(value:string):string|null{
  const safe=safeVenueUrl(value);if(!safe||safe.length>VENUE_CARD_LIMITS.url)return null;
@@ -63,7 +63,7 @@ const REVIEW_SITE=/(?:^|\.)(?:google\.[a-z.]+|yelp\.[a-z.]+|tripadvisor\.[a-z.]+
 const SECOND_LEVEL=new Set(['co','com','org','net','ac','gov']);
 const TRADE=/^(?:restaurants?|kitchen|bar|cafe|dining|group|uk|london|official)?$/;
 /** Path words that name a kind of page, not a branch. */
-const GENERIC_SEGMENT=/^(?:restaurants?|locations?|venues?|branches|stores?|find-?us|our-?restaurants|menus?|food|drinks?|about|contact|home|index|en|en-gb|uk|gb|london|book(?:ing|ings)?|reserv(?:e|ations?)|tables?|visit|eat|sites?)$/i;
+const GENERIC_SEGMENT=/^(?:restaurants?|locations?|venues?|branches|stores?|find-?us|our-?restaurants|menus?|our-?menus?|food-?menus?|food|drinks?|about|contact|home|index|en|en-gb|uk|gb|london|book(?:ing|ings)?|reserv(?:e|ations?)|tables?|visit|eat|sites?)$/i;
 const BOOKING_SEGMENT=/^(?:book(?:-?a-?table|ing|ings|-?now)?|reserv(?:e|ations?)(?:-?a-?table)?|tables?)$/i;
 /** A path word that introduces a list of branches: "/restaurants/canary-wharf". */
 const BRANCH_LIST_SEGMENT=/^(?:restaurants?|locations?|venues?|branches|stores?|find-?us|our-?restaurants|sites?)$/i;
@@ -80,15 +80,26 @@ const GENERIC_AREA_WORD=/^(?:the|circus|square|street|road|lane|avenue|station|p
  * whole. "near Piccadilly Circus" is about distance from a landmark, so one distinctive word of it ("piccadilly") is
  * enough; a shared generic word ("circus") never is. No area asked: nothing to contradict.
  */
-function areaAgrees(message:string,name:string,evidence:string):boolean{
- const match=/\b(in|near|around|by|within)\s+((?:the\s+)?\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,3})/u.exec(message);
- if(!match)return true;
- const phrase=match[2].replace(/^the\s+/i,''),area=squash(phrase);
- if(area.length<3||area===squash(name))return true;
- if(squash(evidence).includes(area))return true;
- if(/^in$/i.test(match[1]))return false;
- const words=new Set(spaced(evidence).split(' '));
- return spaced(phrase).split(' ').some(word=>word.length>=4&&!GENERIC_AREA_WORD.test(word)&&words.has(word));
+const AREA_PHRASE=/\b(in|near|around|by|within)\s+((?:the\s+)?\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,3})/gu;
+function areaAgrees(message:string,name:string,evidence:string,others:string[]=[]):boolean{
+ const own=squash(name),rivals=others.map(squash).filter(other=>other&&other!==own);
+ // Area phrases, leaving out ones that are really a venue's name ("near Dishoom").
+ const phrases=[...message.matchAll(AREA_PHRASE)].map(match=>({at:match.index,within:/^in$/i.test(match[1]),phrase:match[2].replace(/^the\s+/i,'')})).filter(item=>{const area=squash(item.phrase);return area.length>=3&&area!==own&&!rivals.some(rival=>area===rival||area.startsWith(rival));});
+ if(!phrases.length)return true;
+ const words=new Set(spaced(evidence).split(' ')),flat=squash(evidence);
+ const agrees=(item:typeof phrases[number])=>flat.includes(squash(item.phrase))||!item.within&&spaced(item.phrase).split(' ').some(word=>word.length>=4&&!GENERIC_AREA_WORD.test(word)&&words.has(word));
+ if(phrases.length===1)return agrees(phrases[0]);
+ // Several areas ("A in X and B in Y"): an area written straight after a venue's name, before the next venue, is
+ // that venue's. A venue is held to its own area; a venue with none must match an area that is no other venue's.
+ // Names are compared without accents or case ("Zedel" is "Zédel"); a precomposed letter folds to one character,
+ // so positions still line up with the message.
+ const same=(value:string)=>value.normalize('NFC').replace(/[^\u0000-\u007f]/gu,letter=>{const base=letter.normalize('NFD').replace(/\p{M}/gu,'');return base.length===1?base:letter==='’'?"'":letter;}).toLowerCase(),text=same(message);
+ const spans=[name,...others.filter(other=>squash(other)!==own)].map(venue=>({venue,at:text.length===message.normalize('NFC').length&&message.normalize('NFC')===message?text.indexOf(same(venue)):-1})).filter(span=>span.at>=0).sort((a,b)=>a.at-b.at);
+ const owner=(item:typeof phrases[number])=>{let found:string|null=null;for(const span of spans)if(span.at<item.at)found=span.venue;return found;};
+ const mine=phrases.filter(item=>owner(item)===name);
+ if(mine.length)return mine.some(agrees);
+ const free=phrases.filter(item=>owner(item)===null);
+ return free.length?free.some(agrees):spans.some(span=>span.venue===name);
 }
 /** The registrable name of a host: "marugame" for www.marugame.co.uk. */
 function hostBrand(hostname:string):string{
@@ -113,10 +124,18 @@ function findName(text:string,words:Token[],accept:(squashed:string)=>boolean):s
  return best;
 }
 /** Why a reply did or did not get a venue card. Fixed words only: safe to log, with no owner text and no address. */
-export type VenueCardState='no_official_evidence'|'venue_identity_unresolved'|'not_single'|'branch_unresolved'|'page_needed'|'place_not_declared'|'place_ambiguous'|'place_not_first_party'|'area_mismatch'|'not_food_place'|'card_no_photo'|'card_with_photo';
+export type VenueCardState='no_official_evidence'|'venue_identity_unresolved'|'not_single'|'branch_unresolved'|'page_needed'|'place_not_declared'|'place_ambiguous'|'place_not_first_party'|'area_mismatch'|'not_food_place'|'card_no_photo'|'card_with_photo'|'card_archived_photo'|'shortlist_text'|'shortlist_with_photos';
 /** A row that only gives a link or a picture ("Official website: https://...", "![alt](https://...)") is not a listed venue. */
 const LINK_ROW=/^(?:[^\n:]{0,60}:\s*)?(?:!?\[[^\]\n]{0,200}\]\(\s*<?https?:\/\/[^\s)>]+>?\s*\)|<?https?:\/\/\S+>?)[.,;]?$/i;
-export function buildVenueCards(input:{reply:AssistantReply;message:string;evidence:VenueEvidence;places?:VenuePagePlace[]}):{cards:VenueCard[];readUrl:string|null;state:VenueCardState;candidates:number;typed:boolean;lead:string|null}{
+/** Pages read at once for one reply: one for a single venue, up to this many for a shortlist. */
+export const VENUE_READ_LIMIT=3;
+const MENU_SEGMENT=/^(?:menus?|our-?menus?|food-?menus?)$/i;
+/**
+ * `places` are what the pages named in `readUrls` declared, once they have been read; `gone` lists the pages that
+ * answered "not found". A reply about several venues gets the same branch checks for each one separately, always
+ * on first-party evidence, and each card is marked `listed` so one venue's photo never stands for the whole list.
+ */
+export function buildVenueCards(input:{reply:AssistantReply;message:string;evidence:VenueEvidence;places?:VenuePagePlace[];gone?:string[]}):{cards:VenueCard[];readUrl:string|null;readUrls:string[];state:VenueCardState;candidates:number;typed:boolean;lead:string|null}{
  const {reply,message,evidence}=input,places=input.places??[];
  const text=[reply.summary,...reply.sections.flatMap(section=>[section.title,...section.items])].join('\n'),words=tokens(text);
  const asked=squash(message),said=squash(text);
@@ -134,7 +153,7 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   const title=titled.get(clean);if(title)host.titles.push(...title.split(/\s+[|–—·•-]\s+|:\s+/).map(part=>part.trim()).filter(Boolean));
  }
  const messageWords=tokens(message);
- const cards:VenueCard[]=[];let readUrl:string|null=null;const found:{name:string;brand:string;website:string;page:URL|null;host:string;typed:boolean;booking?:string}[]=[];
+ const cards:VenueCard[]=[];let readUrl:string|null=null;const found:{name:string;brand:string;website:string;page:URL|null;host:string;typed:boolean;branch:string[];booking?:string;menu?:string}[]=[];
  for(const [key,host] of hosts){
   if(found.length>=VENUE_CARD_LIMITS.cards)break;
   // The name the reply uses for this host: the host's own name (alone or with a trade word), or the leading words of
@@ -151,7 +170,7 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   if(typed&&typedAsLocation(message,name))continue;
   // Branch pages: a path segment that names a place. One is "the" branch only when it is the place asked about or named in the reply.
   const branchSegments=(url:URL)=>segmentsOf(url).filter(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)).map(squash).filter(segment=>segment.length>=4&&segment!==host.brand);
-  const wanted=host.pages.filter(url=>{const named=branchSegments(url);return named.length>0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment))&&named.every(segment=>asked.includes(segment)||said.includes(segment)||segment.startsWith(host.brand)&&(asked+said).includes(segment.slice(host.brand.length)));});
+  const wanted=host.pages.filter(url=>{const named=branchSegments(url);return named.length>0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment)||MENU_SEGMENT.test(segment))&&named.every(segment=>asked.includes(segment)||said.includes(segment)||segment.startsWith(host.brand)&&(asked+said).includes(segment.slice(host.brand.length)));});
   const distinct=[...new Set(wanted.map(url=>url.href))];
   // A page matched only because the reply mentions its slug (a bar or a show on the same site) is this venue's
   // branch only when its own result title leads with the venue; the owner's area or a brand-prefixed slug needs no title.
@@ -159,7 +178,7 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   const page=distinct.length===1&&confirmed(wanted[0])?wanted[0]:null;
   if(distinct.length===1&&!page&&!host.pages.some(url=>segmentsOf(url).length===0))continue;
   // Without the branch page, the link is the site's home page or a general page, and only if search returned it.
-  const home=host.pages.find(url=>segmentsOf(url).length===0)??host.pages.find(url=>branchSegments(url).length===0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment)));
+  const home=host.pages.find(url=>segmentsOf(url).length===0)??host.pages.find(url=>branchSegments(url).length===0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment)||MENU_SEGMENT.test(segment)));
   if(!page&&!home)continue;
   const website=(page??home!).href;
   // "Book" is a booking page for this venue: on its own site, or a platform page whose path names it (and the branch asked about).
@@ -167,7 +186,10 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   const bookingPage=host.pages.find(url=>segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment))&&branchSegments(url).every(segment=>area.includes(segment)))
    ??platformPages.find(url=>{if(REVIEW_SITE.test(url.hostname))return false;const path=squash(url.pathname);return path.includes(host.brand)&&(area.length?area.some(segment=>path.includes(segment.startsWith(host.brand)?segment.slice(host.brand.length)||segment:segment)):hosts.size===1&&host.pages.every(candidate=>branchSegments(candidate).length===0));});
   const booking=bookingPage?bookingPage.href:undefined;
-  found.push({name,brand:host.brand,website,page,host:key,typed,...(booking&&booking!==website?{booking}:{})});
+  // The venue's own menu page, when search returned one for this venue (and this branch).
+  const menuPage=host.pages.find(url=>segmentsOf(url).some(segment=>MENU_SEGMENT.test(segment))&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment))&&branchSegments(url).every(segment=>area.includes(segment)));
+  const menu=menuPage&&menuPage.href!==website?menuPage.href:undefined;
+  found.push({name,brand:host.brand,website,page,host:key,typed,branch:area,...(booking&&booking!==website?{booking}:{}),...(menu?{menu}:{})});
  }
  // A name the owner typed is the venue only when the reply recommends nowhere else; beside another recommendation it is
  // context (an area, a landmark) and gets no card. The owner may still have been asking about it, so the other place
@@ -184,11 +206,21 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
  const visible=[reply.summary,...reply.sections.flatMap(section=>section.items),reply.followUp??''].join('\n').replace(/!\[[^\]\n]{0,200}\]\([^)\n]*\)/g,' ').replace(/https?:\/\/\S+/gi,' ').toLocaleLowerCase();
  let lead:string|null=null;
  let state:VenueCardState=found.length?'not_single':hosts.size&&!mixed?'venue_identity_unresolved':mixed?'not_single':'no_official_evidence';
+ // Several venues (or one supported entry of a longer list): each is checked on its own page, first-party only.
+ const multi=!single&&!mixed&&found.length>0;
+ // "Dishoom" becomes "Dishoom King's Cross" when the reply writes the verified branch straight after the name.
+ const withBranch=(name:string,branch:string)=>{
+  const full=`${name} ${branch}`,same=(value:string)=>value.replace(/’/g,"'").toLocaleLowerCase(),haystack=same(text);
+  const at=haystack.length===text.length?haystack.indexOf(same(full)):-1;
+  return at>=0&&full.length<=VENUE_CARD_LIMITS.name?text.slice(at,at+full.length):name;
+ };
+ const photoAsked=new RegExp(`\\b${PHOTO_WORD}\\b`,'i').test(message),gone=new Set(input.gone??[]),readUrls:string[]=[];
  for(const item of found){
-  const card:VenueCard={name:item.name,website:item.website};
+  let card:VenueCard={name:item.name,website:item.website};
   let confirmedPlace=false;
-  if(single){
+  if(single||multi){
    if(item.booking)card.booking=item.booking;
+   if(item.menu)card.menu=item.menu;
    // Branch-specific: the page read must be this venue's own and declare exactly one address for this name. On a site
    // with other pages it must be the branch page itself, or a page whose declared place gives the site root or that
    // page as its own address (a one-venue site with menus, bars or shows alongside): never a chain's home page
@@ -198,32 +230,54 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
    const others=pages.some(url=>url.href!==readable&&segmentsOf(url).some(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)));
    const branchList=pages.some(url=>{const parts=segmentsOf(url);return parts.some((segment,index)=>BRANCH_LIST_SEGMENT.test(segment)&&index<parts.length-1);});
    const strict=!item.page&&others;
-   state='branch_unresolved';
-   if(!strict||!branchList){
-    state=places.length?'place_not_declared':'page_needed';
-    readUrl=readable;
-    const declared=places.filter(place=>{try{const url=new URL(place.url);return url.hostname.replace(/^www\./,'')===item.host&&(url.origin+url.pathname).replace(/\/$/,'')===(new URL(readable).origin+new URL(readable).pathname).replace(/\/$/,'');}catch{return false;}}).filter(place=>{const other=squash(place.name.replace(/^the\s+/i,''));return other.length>=4&&(other.startsWith(item.brand)||item.brand.startsWith(other));});
+   if(single)state='branch_unresolved';
+   if((!strict||!branchList)&&readUrls.length<(single?1:VENUE_READ_LIMIT)){
+    if(single)state=places.length?'place_not_declared':'page_needed';
+    readUrl??=readable;readUrls.push(readable);
+    // A chain's branch page may name its place by the branch alone ("King's Cross"). That is this venue's place only
+    // when the place gives this very page as its own, the page is the branch page chosen from the search results,
+    // its own title carries the brand, and the place's name is that page's branch.
+    const local=(other:string,place:VenuePagePlace)=>place.self===true&&!!place.title&&squash(place.title).includes(item.brand)&&item.branch.some(segment=>segment===other||segment===item.brand+other);
+    const branded=(other:string)=>other.startsWith(item.brand)||item.brand.startsWith(other);
+    const declared=places.filter(place=>{try{const url=new URL(place.url);return url.hostname.replace(/^www\./,'')===item.host&&(url.origin+url.pathname).replace(/\/$/,'')===(new URL(readable).origin+new URL(readable).pathname).replace(/\/$/,'');}catch{return false;}}).filter(place=>{const other=squash(place.name.replace(/^the\s+/i,''));return other.length>=4&&(branded(other)||local(other,place));});
     const addresses=new Set(declared.map(place=>squash(place.address)));
     const place=addresses.size===1?declared.find(entry=>entry.photo)??declared[0]:null;
-    const firstParty=strict||item.typed||unnamed;
-    if(declared.length&&!place)state='place_ambiguous';
-    else if(place&&firstParty&&place.self!==true)state='place_not_first_party';
-    else if(place&&firstParty&&!areaAgrees(message,item.name,`${place.name} ${place.address} ${place.about??''}`))state='area_mismatch';
-    else if(place&&(item.typed||unnamed)&&place.food!==true)state='not_food_place';
+    const firstParty=multi||strict||item.typed||unnamed;
+    let outcome:VenueCardState|null=null;
+    if(declared.length&&!place)outcome='place_ambiguous';
+    else if(place&&firstParty&&place.self!==true)outcome='place_not_first_party';
+    else if(place&&firstParty&&!areaAgrees(message,item.name,`${place.name} ${place.address} ${place.about??''}`,found.map(entry=>entry.name)))outcome='area_mismatch';
+    else if(place&&(multi||item.typed||unnamed)&&place.food!==true)outcome='not_food_place';
     else if(place){
-     state=place.photo?'card_with_photo':'card_no_photo';
+     outcome=place.photo?'card_with_photo':'card_no_photo';
      confirmedPlace=place.food===true;
-     const map=`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.name}, ${place.address}`).replace(/%20/g,'+')}`;
+     // The map is searched by the name people know: the brand with its branch when the page gives the branch alone.
+     const label=branded(squash(place.name.replace(/^the\s+/i,'')))||squash(item.name).includes(squash(place.name))?(branded(squash(place.name.replace(/^the\s+/i,'')))?place.name:item.name):`${item.name} ${place.name}`;
+     const map=`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${label}, ${place.address}`).replace(/%20/g,'+')}`;
      if(map.length<=VENUE_CARD_LIMITS.url&&safeVenueUrl(map))card.map=map;
      if(place.photo){card.photo=place.photo;if(place.photoBackup&&place.photoBackup!==place.photo)card.photoBackup=place.photoBackup;}
+     if(!branded(squash(place.name.replace(/^the\s+/i,''))))card.name=withBranch(item.name,place.name);
+    }
+    if(single&&outcome)state=outcome;
+    // The branch page answered "not found" and the owner asked for a photo of that exact branch: the one pinned
+    // image of it on the brand's own site. No dead page, map, booking or menu is attached to it.
+    if(!card.map&&gone.has(readable)&&photoAsked){
+     const record=archivedBranchPhoto(item.host,branch=>asked.includes(branch)&&(item.branch.length===0||item.branch.some(segment=>segment===branch||segment===item.brand+branch)));
+     if(record){card={name:withBranch(item.name,record.label),website:record.website,photo:record.photo};confirmedPlace=true;if(single)state='card_archived_photo';}
     }
    }
   }
+  // A page that answered "not found" is never linked.
+  if(gone.has(card.website!))continue;
   if(unnamed&&!card.map)delete card.booking;
   // The reply never writes the verified name out ("Yes, it's a good pick"): the caller leads with it.
   if(unnamed&&card.map&&!visible.includes(item.name.toLocaleLowerCase()))lead=item.name;
   if(item.typed&&!confirmedPlace)continue;
+  // Any reply that is not about exactly one place (a shortlist, or one pick beside a venue the owner named): the
+  // card is one entry of it, never the whole reply's heading, photo or buttons.
+  if(!single)card.listed=true;
   cards.push(card);
  }
- return {cards,readUrl:places.length?null:readUrl,state,candidates:found.length,typed:found.some(item=>item.typed),lead};
+ if(multi&&cards.length)state=readUrls.length&&input.places===undefined?'page_needed':cards.some(card=>card.photo)?'shortlist_with_photos':'shortlist_text';
+ return {cards,readUrl:places.length?null:readUrl,readUrls:places.length?[]:readUrls,state,candidates:found.length,typed:found.some(item=>item.typed),lead};
 }

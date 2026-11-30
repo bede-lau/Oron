@@ -200,7 +200,7 @@ Offer the tracked invitation command to the shared turn router for owner Telegra
 
 ## 2026-11-30 · Review WhatsApp-sourced Calendar meetings
 
-Reuse the shared Calendar draft, approval challenge and provider receipt. Treat the model's interpretation as a request to prepare a draft. The final execution claim checks the original evidence and, for a retained WhatsApp message, the connected account generation. Exact owner clarifications can replace the checked interval without changing the linked source. The existing read-only status check handles an unknown result. Previously verified receipts stay readable and require no migration.
+Reuse the shared Calendar draft, approval challenge and provider receipt. Treat the model's interpretation as a request to prepare a draft. The final execution claim checks the original evidence and, for a retained WhatsApp message, the connected account generation. Exact owner clarifications can replace the checked interval without changing the linked source. The existing read-only status check handles an unknown result. Telegram approvals also arm a seven-day outcome watch keyed to the exact action and its payload hash. The scheduler records uncertainty before independent readback and consumes the notice before delivery to the original chat. Previously verified receipts stay readable and require no migration.
 
 ## 2026-11-30 · Cross-chat recall, workflow durability and uncertainty
 
@@ -217,3 +217,11 @@ Reuse the shared Calendar draft, approval challenge and provider receipt. Treat 
 - A live read-only search-and-summary check exposed two avoidable detours. A factual web question naming a domain must stay on research routing, and a simple summary can consume web research evidence directly. Keep the linked-page reader for tasks requiring page inspection. The incomplete live run retained its step receipts after reload.
 - The live planner could still insert a linked-page step after receiving prompt guidance. The workflow capability set now omits that step for plain web summaries and explicit requests to avoid opening pages. Fresh plans and saved-template selection both use this same set.
 - The v281 live planner reported that a plain search summary required the unavailable linked-page step. If that is the sole blocker, a narrowly recognized read-only search-and-summary request can use the two registered steps directly. The existing plan validator still checks the public query, scope, dependencies and capabilities before any tool executes.
+
+## 2026-11-30 · Typed Telegram rich adapter for restaurant replies
+
+Render eligible restaurant replies as typed `InputRichMessage` blocks built by a pure function over validated reply and venue data. Do not ask a model to format Telegram output and do not add an HTML widget or web view: both would put unverified links, photos or buttons in front of the owner. Only the webhook's final owner reply opts in; jobs, approvals and notifications keep the existing send. Fall back to the existing photo or text send only when Telegram explicitly refuses the request, because any other outcome may already have been delivered.
+
+## 2026-11-30 · Venue photo provenance
+
+A photo is sent only when a first-party page for that exact branch declares it and it sits on the venue's own host, or on an exact owner path pinned in code (Dishoom's Sanity project). There is no general CDN allow list. Franco Manca Canary Wharf's branch page now answers 404, so one first-party image linked by the archived official branch page is pinned, used only after a completed 404 or 410 and an explicit request for that branch's photo, without a branch link or any claim that it is open. Pages known to be 404 or 410 are never shown as links; the stored search evidence is left as is.
