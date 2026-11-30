@@ -7,7 +7,6 @@ import react from '@vitejs/plugin-react';
 import {studentFixture} from './student-workspace-fixture.ts';
 const require=createRequire(import.meta.url);
 let playwright;try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
-const path='/api/student-workspace/journal';
 test('signed goal reflection history is private, evidence-linked and read-only',async t=>{
  const f=studentFixture();t.after(f.close);t.mock.method(Date,'now',()=>Date.parse('2026-11-27T12:00:00Z'));
  const entry='/goal-history-ui.js';
