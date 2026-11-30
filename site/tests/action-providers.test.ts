@@ -39,7 +39,7 @@ test("Gmail send uses RFC message, fixed host, one mutation, and verifies readba
     const decoded = decode(String(raw));
     headers[0].value = "<CAH4K3LfjgH1B8OgmcXYvS6bQ=hXLbNUR12LCqzfQ65T9+vYQ5Q@mail.gmail.com>";
     const body = decoded.split("\r\n\r\n").at(-1)!;
-    return json({ id: "sent-1", payload: { headers, mimeType: "multipart/alternative", parts: [{ mimeType: "text/html", body: { data: encode("<p>ignored</p>") } }, { mimeType: "text/plain", body: { data: encode(body) } }] } });
+    return json({ id: "sent-1", labelIds: ["SENT"], payload: { headers, mimeType: "multipart/alternative", parts: [{ mimeType: "text/html", body: { data: encode("<p>ignored</p>") } }, { mimeType: "text/plain", body: { data: encode(body) } }] } });
   }, async calls => {
     const result = await executeProviderAction(action, { googleAccessToken: "secret" }, "exec-email-1");
     assert.equal(result.provider, "gmail"); assert.equal(result.externalId, "sent-1"); assert.equal(result.verified, true);

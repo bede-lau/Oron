@@ -244,6 +244,12 @@ WhatsApp-sourced meetings and the earlier invitation advisory use the same Calen
 
 A workflow-created draft stores its run ID. The action store enforces that the same run and step are active when it claims the exact approved write. The shared Telegram watch follows the saved action receipt and delegates readback to its provider adapter. A verified result advances the existing workflow under its own lease. Each subsequent write gets a fresh review in the original chat. The workflow and action stores remain authoritative for progress and receipts.
 
+## Provider-confirmed Telegram outcomes
+
+The same outcome watch also accepts ordinary actions approved in Telegram and bound to an owner conversation. The action store remains responsible for the write, connection checks and verified receipt. The watch delegates only readback, checks the expected receipt provider, and uses the current privacy revision and original chat and user before delivering. Its stable record identity keeps previously armed watches usable after upgrades. Dedicated Gmail invitation commitments retain their existing tracker.
+
+Provider evidence depends on the operation. Gmail verifies the exact sent message and reviewed content. Calendar verifies the exact event or reviewed updated fields. Tasks, Contacts and Notion use their execution markers. Gmail labels require the exact returned label ID. A watch may check for seven days. It can report the saved receipt or one inconclusive outcome after expiry, within a one-day delivery window, without asking the provider again.
+
 ## Telegram rich restaurant replies
 
 Three modules, each behind its own contract. None calls a model.

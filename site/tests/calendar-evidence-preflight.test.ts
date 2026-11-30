@@ -741,3 +741,103 @@ test('WhatsApp invitation through Telegram checks availability, requires exact a
  assert.equal(f.inserted.length,1,'background reconciliation may only read');
  assert.equal(f.requests.filter(call=>call.url.hostname==='api.openai.com').length,1,'signed actions and reconciliation never ask the model to authorize a write');
 });
+
+test('ordinary Telegram email approval rechecks exact sent proof without resending and reports expiry once', async t => {
+ const f=fixture(t);
+ await f.connect();
+ await keySet('owner','owner');
+ const previous=await settings('owner');
+ const linked={...previous,telegramChatId:'123',telegramUserId:'456',googleExpires:NOW+10*86_400_000,
+  googleScopes:[...previous.googleScopes,'https://www.googleapis.com/auth/gmail.send']};
+ await saveSettings('owner',linked);
+ const {db}=await import('../lib/oron/store.ts');
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const conversation=await conversationStore(db()).defaultConversation('owner');
+ const payload={kind:'email' as const,to:'sam@example.com',subject:'Project update',body:'Here’s the approved note.'};
+ const draft=()=>ownerActions().create('owner',payload,{conversationId:conversation.id});
+ const delegate=globalThis.fetch;
+ let writes=0, searches=0, marker='';
+ let evidence:'absent'|'draft'|'wrong-marker'|'exact'='absent';
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(url.hostname!=='gmail.googleapis.com')return delegate(input,init);
+  if(url.pathname.endsWith('/messages/send')){
+   assert.equal(init?.method,'POST');
+   const raw=Buffer.from(JSON.parse(String(init.body)).raw,'base64url').toString('utf8');
+   marker=/^Message-ID:\s*(<[^>]+>)/im.exec(raw)?.[1]??'';
+   assert.match(marker,/^<oron\.[a-f0-9]+@oron\.local>$/);
+   writes++;
+   throw new Error('fixture lost response after Gmail accepted the message');
+  }
+  if(url.pathname.endsWith('/messages')&&url.searchParams.get('q')?.startsWith('rfc822msgid:')){
+   assert.equal(init?.method??'GET','GET');
+   assert.equal(url.searchParams.get('q'),`rfc822msgid:${marker}`);
+   searches++;
+   return Response.json({messages:evidence==='absent'?[]:[{id:'sent-exact'}]});
+  }
+  if(url.pathname.endsWith('/messages/sent-exact')){
+   assert.equal(init?.method??'GET','GET');
+   return Response.json({id:'sent-exact',labelIds:[evidence==='draft'?'DRAFT':'SENT'],
+    payload:{mimeType:'text/plain',headers:[
+     {name:'To',value:payload.to},{name:'From',value:'owner@example.com'},{name:'Subject',value:payload.subject},
+     {name:'Message-ID',value:evidence==='wrong-marker'?'<other@example.com>':marker},
+    ],body:{data:b64(payload.body)}}});
+  }
+  return delegate(input,init);
+ };
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+ };
+ const chat={id:123,type:'private'}, from={id:456};
+ const approve=async(id:string,updateId:number)=>{
+  await deliver({update_id:updateId,message:{message_id:updateId,chat,from,text:'/review '+id}});
+  const card=f.telegram.filter(call=>call.method==='editMessageReplyMarkup').at(-1)?.body;
+  assert.equal(card?.reply_markup.inline_keyboard[0][0].text,'Approve & run');
+  const update={update_id:updateId+1,callback_query:{id:String(updateId+1),from,message:{message_id:card!.message_id,chat},
+   data:card!.reply_markup.inline_keyboard[0][0].callback_data}};
+  await deliver(update);
+  await deliver(update);
+ };
+ const tickAt=async(now:number)=>{t.mock.timers.setTime(now);await tickScheduled('owner',now);};
+ const texts=()=>f.telegram.filter(call=>call.method==='sendMessage').map(call=>call.body.text);
+ const first=await draft();
+ await approve(first.id,510);
+ assert.equal(writes,1);
+ assert.equal((await ownerActions().get('owner',first.id)).status,'unknown');
+ assert.ok(texts().includes('I’ll check and let you know'));
+ evidence='draft';
+ await tickAt(NOW+16*60_000);
+ assert.equal((await ownerActions().get('owner',first.id)).status,'unknown');
+ evidence='wrong-marker';
+ await tickAt(NOW+32*60_000);
+ assert.equal((await ownerActions().get('owner',first.id)).status,'unknown');
+ evidence='exact';
+ await tickAt(NOW+48*60_000);
+ assert.deepEqual([(await ownerActions().get('owner',first.id)).receipt?.externalId,searches],['sent-exact',3]);
+ assert.equal(texts().filter(text=>text==='Sent').length,0,'quiet hours delay the notice');
+ const morning=Date.UTC(2026,9,31,9);
+ await saveSettings('owner',{...linked,telegramUserId:'789'});
+ await tickAt(morning);
+ assert.equal(texts().filter(text=>text==='Sent').length,0,'a relinked user cannot receive the notice');
+ await saveSettings('owner',linked);
+ await tickAt(morning);
+ await tickAt(morning);
+ assert.equal(texts().filter(text=>text==='Sent').length,1);
+
+ evidence='absent';
+ const second=await draft();
+ await approve(second.id,520);
+ assert.equal(writes,2);
+ const deadline=morning+7*86_400_000;
+ await tickAt(deadline);
+ await tickAt(deadline+16*60_000);
+ assert.equal((await ownerActions().get('owner',second.id)).status,'unknown');
+ assert.equal(texts().filter(text=>String(text).startsWith('I still couldn’t verify')).length,1);
+ assert.equal(writes,2,'each approved email was sent once');
+ assert.equal(searches,3,'an expired watch does not query Gmail again');
+});

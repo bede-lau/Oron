@@ -251,3 +251,9 @@ Second live test: the Dishoom King's Cross page reached the Worker as 833,563 by
 ## 2026-11-30 · Separate an invitation time from approval to book
 
 A reply to a bound WhatsApp invitation prompt selects an availability check and an exact Calendar draft. Use the typed Telegram turn router for the prompt reply and the canonical action store for the draft. Bind the draft to the same invitation revision and connected account, where present. Only the signed action review can approve a Calendar write. Reuse the action receipt and private outcome watch for verification. Older completed advisory rows retain their previous outcomes.
+
+## 2026-11-30 · Verify ordinary Telegram actions after an uncertain response
+
+Reuse one private outcome watch for exact Telegram approvals. Register which provider can prove each action and what identifier the verifier requires. An existing Gmail invitation commitment keeps its own lifecycle. Gmail sends require the sent label and the exact message identity, in addition to matching the reviewed content. Google Calendar, Tasks, Contacts and Notion keep their existing read-only verifiers. A Gmail label with no returned ID cannot be found safely by name alone.
+
+Preserve the existing watch ID and storage kind. Account, payload, owner conversation and privacy fences still apply. A watch that cannot confirm the action within seven days sends at most one inconclusive update during delivery hours. An expired watch can report the existing result but cannot make another provider request. Oron keeps the exact receipt in the action record.
