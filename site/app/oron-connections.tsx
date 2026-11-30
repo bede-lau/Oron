@@ -144,6 +144,7 @@ export function GoogleConnection({
         <SourceStatus status={googleView.badge} label={googleView.status === "unverified" ? "Not verified" : undefined} />
       </div>
 
+      <p className="field-hint"><a href="/about/privacy" style={{ textDecoration: "underline" }}>How Oron uses Google data</a></p>
       {settings.googleClientId && <p className="field-hint google-client-id-status">Configured OAuth client ID: <code>{settings.googleClientId}</code></p>}
 
       {/* Credentials come first: the connect button cannot work without them,
