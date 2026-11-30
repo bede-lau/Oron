@@ -12,11 +12,16 @@ test('two signed students verify distinct independent appointments and a lost re
  cfg.STUDENT_APPOINTMENT_PARTICIPANTS=JSON.stringify(actors);
  cfg.STUDENT_APPOINTMENT_SANDBOX=JSON.stringify({mode:'isolated-loopback-v1',origin,authorization,instance,merchant:'Disposable campus test',terms:'Free test only. No charge or cancellation fee.',serviceId:1,providerId:2,bindings:actors.map((actor,i)=>({actor,generation:null,customerId:ids[i]}))});
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
- let drop=false,posts=0;
+ const moveEnabled=process.env.ORON_STUDENT_APPOINTMENT_MOVE==='true';
+ let drop=false,posts=0,updates=0;
  globalThis.fetch=async(input,init)=>{
   assert.equal(new URL(String(input)).origin,origin);
   const r=await original(input,init);
   if(init?.method==='POST'){posts++;if(drop&&r.status===201){await r.body?.cancel();throw Error('The isolated provider committed before the response was lost.');}}
+  if(init?.method==='PUT'){
+   updates++;
+   if(r.status===200){await r.body?.cancel();throw Error('The isolated provider updated before the response was lost.');}
+  }
   return r;
  };
  const post=async<T>(actor:string,input:object)=>{
@@ -31,6 +36,24 @@ test('two signed students verify distinct independent appointments and a lost re
   const outcome=await post<StudentAppointmentReview>(actor,{operation:'approve',...command});assert.equal(outcome.state,drop?'unknown':'confirmed');
   const receipt=await post<StudentAppointmentReview>(actor,{operation:'check',...command});assert.equal(receipt.state,'confirmed');assert.ok(receipt.receipt);receipts.push(receipt.receipt);
   assert.equal((await post<StudentAppointmentReview>(actor,{operation:'approve',...command})).receipt,receipt.receipt);
+  if(i===0&&moveEnabled){
+   const {slots}=await post<{slots:string[]}>(actor,{operation:'slots',date:day});
+   const newTime=slots.find(time=>time>=receipt.quote.end.slice(11,16));assert.ok(newTime);
+   const move=await post<StudentAppointmentReview>(actor,{operation:'review-reschedule',...command,date:day,time:newTime});
+   assert.equal(move.reschedule?.state,'draft');assert.equal(move.reschedule.previous.start,receipt.quote.start);assert.equal(updates,0);
+   const version=move.reschedule.version;
+   const exact={...command,rescheduleVersion:version};
+   const uncertain=await post<StudentAppointmentReview>(actor,{operation:'approve-reschedule',...exact});
+   assert.equal(uncertain.reschedule?.state,'unknown');
+   assert.equal((await post<StudentAppointmentReview>(actor,{operation:'approve-reschedule',...exact})).reschedule?.state,'unknown');
+   const moved=await post<StudentAppointmentReview>(actor,{operation:'check-reschedule',...exact});
+   assert.equal(moved.reschedule?.state,'verified');assert.equal(moved.receipt,receipt.receipt);assert.equal(moved.quote.start,day+' '+newTime+':00');
+   const independent:Response=await original(origin+'/index.php/api/v1/appointments/'+moved.receipt,{headers:{Authorization:authorization!}});
+   assert.equal(independent.status,200);
+   const outcome=await independent.json() as {id:number;start:string;end:string;status:string};
+   assert.deepEqual([outcome.id,outcome.start,outcome.end,outcome.status],[receipt.receipt,moved.quote.start,moved.quote.end,'Booked']);
+  }
  }
  assert.equal(posts,2);assert.equal(new Set(receipts).size,2);
+ assert.equal(updates,moveEnabled?1:0);
 });

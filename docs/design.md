@@ -2,6 +2,10 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Reschedule a test appointment
+
+Select a verified booking → choose an available time → review old and new details → confirm once → verify the existing receipt. During uncertainty the student can check the receipt again. A changed or expired review keeps the current booking visible. A verified update shows the new time and frees the old slot.
+
 ## Review an event from a public link
 
 Choose Public event link → enter the listing and display time zone → check the listing → review the timestamped snapshot → download the calendar file or open the separate Google approval. Changing the source replaces the capture review. An unavailable listing leaves the student at the link form so they can correct or retry it.
