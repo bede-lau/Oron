@@ -11,27 +11,38 @@ import { createService } from '../site/lib/oron/computer/service.ts';
 import { e2bProvider, type DesktopSdk } from './e2b-provider.ts';
 import { playwrightProvider } from './playwright-provider.ts';
 import { configuredPlaywrightRuntime } from './playwright-runtime.ts';
+import { e2bPlaywrightRuntime } from './e2b-playwright-runtime.ts';
 
 const env = process.env;
 const provider = env.COMPUTER_PROVIDER ?? 'e2b';
 if (provider !== 'e2b' && provider !== 'playwright') { console.error('Not starting: unknown computer provider.'); process.exit(1); }
 const required = ['COMPUTER_EXECUTOR_SECRET', 'OPENAI_API_KEY', 'OPENAI_COMPUTER_MODEL', 'COMPUTER_ALLOWED_HOSTS'];
-required.push(...(provider === 'e2b' ? ['E2B_API_KEY'] : ['COMPUTER_PLAYWRIGHT_RUNTIME_ORIGIN', 'COMPUTER_PLAYWRIGHT_RUNTIME_TOKEN']));
+const vmTemplate = provider === 'playwright' ? env.COMPUTER_PLAYWRIGHT_E2B_TEMPLATE : undefined;
+required.push(...(provider === 'e2b' || vmTemplate ? ['E2B_API_KEY'] : ['COMPUTER_PLAYWRIGHT_RUNTIME_ORIGIN', 'COMPUTER_PLAYWRIGHT_RUNTIME_TOKEN']));
 const missing = required.filter(name => !env[name]);
 if (missing.length) { console.error(`Not starting: missing ${missing.join(', ')}.`); process.exit(1); }
 const hosts = String(env.COMPUTER_ALLOWED_HOSTS).split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
 let assetHosts: Record<string, string[]> = {};
 try { assetHosts = env.COMPUTER_ASSET_HOSTS ? JSON.parse(env.COMPUTER_ASSET_HOSTS) : {}; } catch { console.error('Not starting: COMPUTER_ASSET_HOSTS is not JSON.'); process.exit(1); }
 
+const e2b = provider === 'e2b' || vmTemplate
+  ? e2bProvider({
+    sdk: await import('@e2b/desktop') as unknown as DesktopSdk, apiKey: String(env.E2B_API_KEY), assetHosts,
+    ...(vmTemplate ? { tag: env.COMPUTER_PLAYWRIGHT_LEASE_TAG ?? 'oron-playwright' } : {}),
+  })
+  : undefined;
+const runtime = vmTemplate && e2b ? e2bPlaywrightRuntime({
+  apiKey: String(env.E2B_API_KEY), template: vmTemplate, tag: env.COMPUTER_PLAYWRIGHT_LEASE_TAG ?? 'oron-playwright', lifecycle: e2b,
+}) : undefined;
 // New providers are registered here and nowhere else.
-const registry = createProviderRegistry([provider === 'e2b'
-  ? e2bProvider({ sdk: await import('@e2b/desktop') as unknown as DesktopSdk, apiKey: String(env.E2B_API_KEY), assetHosts })
+const registry = createProviderRegistry([provider === 'e2b' && e2b
+  ? e2b
   : playwrightProvider({
-    runtime: configuredPlaywrightRuntime(env.COMPUTER_PLAYWRIGHT_RUNTIME_ORIGIN, env.COMPUTER_PLAYWRIGHT_RUNTIME_TOKEN),
-    async connect(endpoint, signal) {
+    runtime: runtime ?? configuredPlaywrightRuntime(env.COMPUTER_PLAYWRIGHT_RUNTIME_ORIGIN, env.COMPUTER_PLAYWRIGHT_RUNTIME_TOKEN),
+    async connect(endpoint, signal, headers) {
       signal.throwIfAborted();
       const { chromium } = await import('playwright');
-      return chromium.connect(endpoint, { timeout: 10_000 });
+      return chromium.connect(endpoint, { timeout: 10_000, headers });
     },
   })]);
 const limits = DEFAULT_LIMITS;

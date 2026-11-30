@@ -269,3 +269,11 @@ Cancel marks the job, aborts the in-flight model request and driver call through
 A fixture run is fixture evidence. It is never counted as a real cloud VM run or a signed-in result; a missing provider, model or account credential is reported with its prerequisites.
 
 This table is updated in the same branch as the code. A row is **verified** only with the name of the test or run that observed it.
+
+### Playwright cloud runtime
+
+| Component | Contract and extension | Protected path | Evidence |
+|---|---|---|---|
+| E2B runtime | Fresh template VM, provider TTL, private WSS scoped to the VM, exact-ID removal | Job and lease orchestration | Signed live completion and cancellation canaries |
+| Playwright driver | Existing screenshot and inspected link contract | Read-only task policy and Responses loop | Chromium fixture checks and IANA live read |
+| Owner chat | One explicit HTTPS page read, status and cleanup receipt; Shopping uses its independent product verification | Owner authentication and signed request format | Local browser and production smoke checks |

@@ -7,7 +7,7 @@ import type { JobView } from "@/lib/oron/computer/wire";
 import { request } from "./oron-shared";
 
 const statusText: Record<string, string> = {
-  queued: "Waiting to start", running: "Looking at the shop", done: "Finished looking",
+  queued: "Waiting to start", running: "Reading the page", done: "Finished reading",
   blocked: "The browser stopped", cancelled: "Search cancelled", failed: "Search failed", timed_out: "The search timed out",
 };
 const blockers: Record<string, string> = {
@@ -35,7 +35,7 @@ export function ComputerJobCard({ jobId }: { jobId: string }) {
         if (signal.aborted) return;
         setJob(status.job);
         if (status.receipt) setReceipt(status.receipt);
-        if (status.job.status === "done" && !status.receipt && !verificationRequested) {
+        if (status.job.kind === "shopping_discovery" && status.job.status === "done" && !status.receipt && !verificationRequested) {
           verificationRequested = true;
           setChecking(true);
           try {
@@ -72,6 +72,7 @@ export function ComputerJobCard({ jobId }: { jobId: string }) {
     <p role="status">{job ? statusText[job.status] ?? job.status : "Checking browser status"}{checking ? ". Verifying product pages…" : ""}</p>
     {job && active(job) && <Button size="sm" variant="outline" disabled={cancelling} onClick={() => void cancel()}>Cancel browser search</Button>}
     {job?.result?.blocker && <p>{blockers[job.result.blocker] ?? "The browser could not continue."}</p>}
+    {job?.kind === "general" && job.status === "done" && job.result?.summary && <p>{job.result.summary}</p>}
     {verified.length > 0 && <ul aria-label="Verified product pages">
       {verified.map(item => <li key={item.url}>
         <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a>
@@ -82,6 +83,7 @@ export function ComputerJobCard({ jobId }: { jobId: string }) {
     {receipt && verified.length === 0 && <p>Shopping couldn’t confirm a product and price from this search.</p>}
     {receipt && verified.length > 0 && verified.length < receipt.checks.length && <p>Some results could not be confirmed.</p>}
     {job?.cleanup.status === "cleanup_failed" && <p>Browser cleanup is still pending.</p>}
+    {job?.cleanup.status === "released" && <p>Sandbox destroyed.</p>}
     {issue && <p role="status">{issue}</p>}
   </section>;
 }

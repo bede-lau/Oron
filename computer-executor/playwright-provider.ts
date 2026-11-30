@@ -3,15 +3,17 @@ import { ComputerError, SandboxCreateError, type HitTarget, type ListedSandbox, 
 import { linkProblem, locationProblem } from '../site/lib/oron/computer/policy.ts';
 
 /** The trusted runtime owns isolation, provider-side expiry and durable lease discovery. */
+export type PlaywrightLease = { id: string; endpoint: string; headers?: Record<string, string> };
+
 export interface PlaywrightRuntime {
-  create(spec: { leaseId: string; ttlMs: number; origin: string }, signal: AbortSignal): Promise<{ id: string; endpoint: string }>;
+  create(spec: { leaseId: string; ttlMs: number; origin: string }, signal: AbortSignal): Promise<PlaywrightLease>;
   destroy(id: string, signal: AbortSignal): Promise<void>;
   list(signal: AbortSignal): Promise<ListedSandbox[]>;
 }
 
 export function playwrightProvider({ runtime, connect }: {
   runtime: PlaywrightRuntime;
-  connect(endpoint: string, signal: AbortSignal): Promise<Browser>;
+  connect(endpoint: string, signal: AbortSignal, headers?: Record<string, string>): Promise<Browser>;
 }): SandboxProvider {
   const connections = new Map<string, Browser>();
 
@@ -24,7 +26,7 @@ export function playwrightProvider({ runtime, connect }: {
     let browser: Browser | undefined;
     try {
       signal.throwIfAborted();
-      browser = await connect(lease.endpoint, signal);
+      browser = await connect(lease.endpoint, signal, lease.headers);
       connections.set(lease.id, browser);
       signal.throwIfAborted();
       const context = await browser.newContext({ viewport: spec.screen, deviceScaleFactor: 1, acceptDownloads: false, serviceWorkers: 'block' });

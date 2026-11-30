@@ -198,6 +198,8 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 
 ### Related stable contracts
 
+- Playwright uses the existing provider registry. The E2B runtime owns allocation, private browser transport, tagged discovery and verified removal. The stable job, model and provider contracts are shared with Desktop. The runtime is selected only by executor deployment configuration.
+
 - Shopping evidence, ranking and the purchase boundary: [shopping-agent/README.md](shopping-agent/README.md).
 
 ### Retention and deployment limits

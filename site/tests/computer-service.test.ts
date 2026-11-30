@@ -14,6 +14,22 @@ import { gateRules } from '../../computer-executor/vm-files.ts';
 import { ORIGIN, PRODUCTS, START, happyScript, scriptedOpenAI } from './computer-harness.mjs';
 import type { ComputerReadReceipt } from '../lib/oron/computer/verification.ts';
 import { normalizeModelReply } from '../lib/oron/format.ts';
+import { computerReadTask } from '../lib/oron/computer/chat.ts';
+import type { ShopMerchant } from '../lib/oron/shopping.ts';
+
+test('owner chat starts a public read only with one explicit HTTPS link without session data', () => {
+  const merchant = {} as ShopMerchant;
+  const valid = 'Use the cloud computer to read the main heading at https://www.iana.org/domains/reserved';
+  assert.equal(asksForCloudComputer(valid), true);
+  assert.deepEqual(computerReadTask(valid, merchant), {
+    siteName: 'www.iana.org', instruction: 'read the main heading at https://www.iana.org/domains/reserved',
+    startUrl: 'https://www.iana.org/domains/reserved', kind: 'general',
+  });
+  for (const address of ['http://www.iana.org/', 'https://name:password@www.iana.org/', 'https://www.iana.org/?session=1',
+    'https://www.iana.org/#account', 'https://www.iana.org/ https://example.com/']) {
+    assert.equal(computerReadTask(`Use the cloud computer to read ${address}`, merchant), null, address);
+  }
+});
 
 /* Offline: Site entry point -> signed request -> service -> orchestrator -> scripted model -> fixture provider. */
 const SECRET = 'test-secret-test-secret-test-secret-0001';

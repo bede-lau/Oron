@@ -5,14 +5,24 @@ import { turnFingerprint } from '../turns.ts';
 import { ComputerError } from './contracts.ts';
 import { computerApi, computerConfig, discoveryInstruction, stripCloudComputerPhrase, type ComputerEnv } from './site-api.ts';
 
-export type ComputerReadTask = { merchantName: string; instruction: string; startUrl: string; kind: 'shopping_discovery' };
+export type ComputerReadTask = { siteName: string; instruction: string; startUrl: string; kind: 'general' | 'shopping_discovery' };
 
 export function computerReadTask(message: string, testShop: ShopMerchant): ComputerReadTask | null {
+  const direct = /^use (?:the )?cloud (?:computer|browser) to (read|inspect|summari[sz]e) ([^\n]+)$/i.exec(message.trim());
+  if (direct) {
+    const urls = direct[2]?.match(/https?:\/\/[^\s<>"'\x60]+/gi) ?? [];
+    if (urls.length !== 1) return null;
+    try {
+      const url = new URL(urls[0] ?? '');
+      if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null;
+      return { siteName: url.hostname, instruction: `${direct[1]} ${direct[2]}`, startUrl: url.href, kind: 'general' };
+    } catch { return null; }
+  }
   const wanted = parseShoppingRequest(stripCloudComputerPhrase(message), [testShop]);
   const merchant = wanted && !wanted.storesDefaulted && wanted.merchants.length === 1 ? wanted.merchants[0] : null;
   if (!wanted || !merchant?.searchUrl) return null;
   return {
-    merchantName: merchant.name, kind: 'shopping_discovery',
+    siteName: merchant.name, kind: 'shopping_discovery',
     instruction: discoveryInstruction(wanted.query),
     startUrl: merchant.searchUrl.replace('{query}', encodeURIComponent(wanted.query)),
   };
