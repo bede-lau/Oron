@@ -35,6 +35,7 @@ import {
 import type { Conversation } from "@/lib/oron/conversations";
 import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, chatAttachmentMimeType, isChatImage, validateChatAttachments, type ChatAttachment } from "@/lib/oron/attachment-types";
 import { type Page, type Theme, type AccentSet, type StateUpdater, type Navigate, type ConversationSearchMatch, type Message, type PendingAttachment, type ComposerDraft, type Reply, type State, fileSize, request, readReply, plainText, toDate, formatStamp, formatClock, StatusDot, Spinner, ReplyCard } from "./oron-shared";
+import { ComputerJobCard } from "./oron-computer-job";
 import { venueReceiptRows } from "../lib/oron/venue-receipt";
 import { privateContextEventsSince, privateContextGeneration, pruneStateAfterForget, type PrivateContextForgotten } from "./oron-private-context";
 import { contentHidden, discardMode, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, OutboxLimitError, OUTBOX_LIMIT, type OutboxRecord } from "./oron-outbox";
@@ -1583,6 +1584,7 @@ function Chat({
           {item.role !== "user" && reply && <>
             {item.compositionParentId&&<Link href="/compositions">Review combined task</Link>}
             {item.actionIds?.map(id => <ChatActionCard actionId={id} key={id} />)}
+            {reply.computerJobId && <ComputerJobCard key={reply.computerJobId} jobId={reply.computerJobId} />}
             {item.id===lastAssistantId && reply.callHandoff && <ReviewedCallLink {...reply.callHandoff} />}
             <ExactSources sources={reply.sources || []} />
             {item.venueResearch?.accounting && <details aria-label="Venue lookup receipt"><summary>Venue lookup receipt</summary><dl>{venueReceiptRows(item.venueResearch).map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></details>}
