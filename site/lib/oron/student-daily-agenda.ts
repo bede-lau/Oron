@@ -3,15 +3,17 @@ import {nextOccurrence} from './jobs';
 import {addLocalDays,localDateTime,validClockTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {db,keyGet,seal,unseal,type Data} from './store';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
+import {studentGoogleStatus,studentReadBinding} from './student-google-calendar';
 import {studyGoalView} from './student-study-goals';
 import {studentDeliveryBinding,studentDeliveryGuard,type StudentDeliveryBinding} from './student-telegram';
-import {studentGrantCurrent,studentMutationGuard,studentTelegramEnabled,type StudentGrant} from './student-workspace';
+import {studentGoogleEnabled,studentGrantCurrent,studentMutationGuard,studentTelegramEnabled,type StudentGrant} from './student-workspace';
 
 export const agendaKind='student-daily-agenda';
-type AgendaConfig={day:'today'|'tomorrow';time:string;timeZone:string};
+type AgendaConfig={day:'today'|'tomorrow';time:string;timeZone:string;calendarVersion?:string};
 type Status='sent'|'empty'|'missed'|'failed'|'uncertain'|'stopped';
-export type AgendaView={version:string|null;enabled:boolean;day:AgendaConfig['day']|null;time:string|null;timeZone:string|null;chatSuffix:string|null;nextAt:number|null;latest:{date:string;status:Status;at:number;messageId?:number}|null};
-export type AgendaReview=AgendaConfig&{version:string;token:string;nextAt:number;chatSuffix:string;sample:string;expires:number};
+export type AgendaCalendarStatus='checked'|'partial'|'unavailable';
+export type AgendaView={version:string|null;enabled:boolean;day:AgendaConfig['day']|null;time:string|null;timeZone:string|null;chatSuffix:string|null;nextAt:number|null;includeCalendar?:true;latest:{date:string;status:Status;at:number;messageId?:number;calendarStatus?:AgendaCalendarStatus;calendarCheckedAt?:number}|null};
+export type AgendaReview=Pick<AgendaConfig,'day'|'time'|'timeZone'>&{version:string;token:string;nextAt:number;chatSuffix:string;sample:string;expires:number;includeCalendar?:true;calendarAccount?:string};
 type Proposal=AgendaConfig&{previous:string|null;generation:string|null;binding:string;revision:string;expires:number;dueAt:number;policy:string|null};
 type Guard={sql:string;bindings:(string|null)[]};
 export const agendaId=(scope:string)=>agendaKind+':'+scope;
@@ -68,26 +70,34 @@ export async function dailyAgendaView(g:StudentGrant):Promise<AgendaView>{
  const last=current?.latest;
  return {version:current?.version??null,enabled,day:config?.day??null,time:config?.time??null,timeZone:config?.timeZone??null,
   chatSuffix:binding?.chatId.slice(-4)??null,nextAt:enabled?current!.telegram.readyAt:null,
-  latest:last?{date:last.date,status:last.status,at:last.at,...(last.messageId?{messageId:last.messageId}:{})}:null};
+  ...(config?.calendarVersion?{includeCalendar:true as const}:{}),
+  latest:last?{date:last.date,status:last.status,at:last.at,...(last.messageId?{messageId:last.messageId}:{}),...(last.calendarStatus?{calendarStatus:last.calendarStatus}:{}),...(Number.isFinite(last.calendarCheckedAt)?{calendarCheckedAt:last.calendarCheckedAt}:{})}:null};
 }
 export async function dailyAgendaAction(g:StudentGrant,input:Data):Promise<AgendaReview|AgendaView>{
  await allowed(g);
  if(input?.operation==='review'){
-  exact(input,['operation','version','day','time','timeZone']);
+  exact(input,['operation','version','day','time','timeZone','includeCalendar']);
   if(!['today','tomorrow'].includes(input.day)||!validClockTime(input.time)||!validTimeZone(input.timeZone)||!/^(?:UTC|GMT|[A-Za-z][A-Za-z0-9_.+-]*(?:\/[A-Za-z0-9_.+-]+)+)$/.test(input.timeZone))throw new HttpError(400,'Choose Today or Tomorrow, a local time and a time zone.');
+  if(input.includeCalendar!==undefined&&typeof input.includeCalendar!=='boolean')throw new HttpError(400,'Choose whether to include a Google Calendar count.');
   const {current,raw}=await agendaState(g);if(input.version!==(current?.version??null))throw stale();
   const binding=await studentDeliveryBinding(g);if(!binding)throw new HttpError(409,'Link your private Telegram before reviewing a daily agenda.');
-  const config:AgendaConfig={day:input.day,time:input.time,timeZone:input.timeZone};
+  const calendar=input.includeCalendar&&studentGoogleEnabled(g.actor)?await studentGoogleStatus(g).catch(()=>null):null;
+  if(input.includeCalendar&&calendar?.phase!=='connected')throw new HttpError(409,'Connect your private Google Calendar before including its event count.');
+  const calendarGuard=calendar?.phase==='connected'?await studentReadBinding(g,calendar.version).catch(()=>null):null;
+  if(input.includeCalendar&&!calendarGuard)throw stale();
+  const settings={day:input.day as AgendaConfig['day'],time:input.time as string,timeZone:input.timeZone as string};
+  const config:AgendaConfig={...settings,...(calendar?.phase==='connected'?{calendarVersion:calendar.version}:{})};
   const policy=await studentNotificationPolicy(g,config.timeZone),now=Date.now(),dueAt=nextAgenda(config,now,current?.highDate);
   const nextAt=studentQuietUntil(dueAt,policy)??dueAt,date=localDateTime(dueAt,config.timeZone).date;
   if(localDateTime(nextAt,config.timeZone).date!==date)throw new HttpError(400,'Choose a time whose quiet hours end on the same local date.');
   const counts=await agendaCounts(g,binding,config,date,now);
   const p:Proposal={...config,generation:g.generation,previous:current?.version??null,binding:binding.version,policy:policy.version,dueAt,revision:crypto.randomUUID(),expires:now+600000};
   const token=await seal(JSON.stringify(p),context(g,'review')),guard=studentDeliveryGuard(g,binding);
-  const saved=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT data FROM records WHERE owner=? AND id=? AND kind=?) IS ?'+guard.sql+policy.guard.sql+counts.guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
-   .bind(reviewKey(g),p.revision,now,g.scope,agendaId(g.scope),agendaKind,raw,...guard.bindings,...policy.guard.bindings,...counts.guard.bindings).run();
+  const saved=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT data FROM records WHERE owner=? AND id=? AND kind=?) IS ?'+guard.sql+policy.guard.sql+counts.guard.sql+(calendarGuard?.sql??'')+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+   .bind(reviewKey(g),p.revision,now,g.scope,agendaId(g.scope),agendaKind,raw,...guard.bindings,...policy.guard.bindings,...counts.guard.bindings,...(calendarGuard?.bindings??[])).run();
   if(!saved.meta.changes)throw stale();
-  return {...config,version:p.revision,token,nextAt,expires:p.expires,chatSuffix:binding.chatId.slice(-4),sample:counts.text};
+  return {...settings,version:p.revision,token,nextAt,expires:p.expires,chatSuffix:binding.chatId.slice(-4),sample:counts.text,
+   ...(calendar?.phase==='connected'?{includeCalendar:true as const,calendarAccount:calendar.account}:{})};
  }
  if(input?.operation==='stop'){
   exact(input,['operation','version']);if(typeof input.version!=='string')throw stale();
@@ -109,13 +119,15 @@ export async function dailyAgendaAction(g:StudentGrant,input:Data):Promise<Agend
   if((current?.version??null)!==p.previous||await keyGet(reviewKey(g))!==p.revision)throw stale();
   const binding=await studentDeliveryBinding(g);if(binding?.version!==p.binding||!binding)throw stale();
   const policy=await studentNotificationPolicy(g,p.timeZone);if(policy.version!==p.policy)throw stale();
-  const config:AgendaConfig={day:p.day,time:p.time,timeZone:p.timeZone};
+  const calendarGuard=p.calendarVersion&&studentGoogleEnabled(g.actor)?await studentReadBinding(g,p.calendarVersion).catch(()=>null):null;
+  if(p.calendarVersion&&!calendarGuard)throw stale();
+  const config:AgendaConfig={day:p.day,time:p.time,timeZone:p.timeZone,...(p.calendarVersion?{calendarVersion:p.calendarVersion}:{})};
   const payload=await seal(JSON.stringify(config),context(g,'schedule')),now=Date.now();
   if(p.expires<=now||p.dueAt<=now||nextAgenda(config,now,current?.highDate)!==p.dueAt)throw stale();
   const guard=studentDeliveryGuard(g,binding),readyAt=studentQuietUntil(p.dueAt,policy)??p.dueAt;
   const next={generation:g.generation,version:p.revision,payload,accepted:p.revision,highDate:current?.highDate??null,latest:current?.latest??null,
    telegram:{enabled:true,bindingVersion:binding.version,dueAt:p.dueAt,readyAt,quietDueAt:readyAt===p.dueAt?null:p.dueAt,checkedPolicyVersion:policy.version}};
-  if(await writeAgenda(g,raw,next,{sql:guard.sql+policy.guard.sql+' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[...guard.bindings,...policy.guard.bindings,reviewKey(g),p.revision]},now))return dailyAgendaView(g);
+  if(await writeAgenda(g,raw,next,{sql:guard.sql+policy.guard.sql+(calendarGuard?.sql??'')+' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[...guard.bindings,...policy.guard.bindings,...(calendarGuard?.bindings??[]),reviewKey(g),p.revision]},now))return dailyAgendaView(g);
  }
  throw stale();
 }

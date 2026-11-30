@@ -6,6 +6,7 @@ import {env} from 'cloudflare:workers';
 import react from '@vitejs/plugin-react';
 import {build} from 'vite';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
+import {setupAgendaCalendar} from './student-agenda-calendar-fixture.ts';
 
 import {tickHeaders} from '../../scheduler-service/index.mjs';
 
@@ -17,13 +18,14 @@ const endpoint='/api/student-workspace/daily-agenda';
 const goals='/api/student-workspace/study-goals';
 
 test('two signed students review separate schedules, recover their exact approval and stop, and see a dated private count-only receipt',async t=>{
- const f=await studentTelegramFixture();t.after(f.close);
+ const f=await studentTelegramFixture(),calendar=setupAgendaCalendar(f);t.after(f.close);
  const {POST}=await import('../app/api/[...path]/route.ts');
  let now=Date.parse('2027-04-12T07:00:00Z'),dropAck=null,dropActor='student-a',failRead=null;
  t.mock.method(Date,'now',()=>now);
  const secret='student-aggregate-day-brief-scheduler-fixture-'.repeat(2);
  Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true'});
  await f.link('student-a',101);await f.link('student-b',202);
+ await calendar.connect('student-a','fixture-calendar-A');await calendar.connect('student-b','fixture-calendar-B');
  const calls=[];
  async function post(actor,body){const r=await f.request(actor,goals,'POST',body);assert.equal(r.status,200);return r.json();}
  async function save(actor,title,send){
@@ -71,21 +73,31 @@ test('two signed students review separate schedules, recover their exact approva
  const preview=p=>card(p).getByRole('region',{name:'Review daily agenda'});
  const currentButton=(p,name)=>card(p).getByRole('button',{name,exact:true});
  const getCalls=(actor,op)=>calls.filter(c=>c.actor===actor&&c.body?.operation===op);
- async function setup(p,day,time,zone,actor,suffix){
+ async function setup(p,day,time,zone,actor,suffix,calendar=false){
   await card(p).getByLabel('Agenda covers').selectOption(day);await card(p).getByLabel('Daily delivery time').fill(time);
-  await card(p).getByLabel('Agenda time zone').fill(zone);await currentButton(p,'Review daily agenda').press('Enter');
+  await card(p).getByLabel('Agenda time zone').fill(zone);
+  const calendarChoice=card(p).getByLabel('Include a Google Calendar event count');
+  if(calendar)await calendarChoice.check();
+  await currentButton(p,'Review daily agenda').press('Enter');
   await preview(p).getByRole('heading',{name:'Review daily agenda'}).waitFor();
   await p.waitForFunction(()=>document.activeElement?.tagName==='H4'&&document.activeElement?.textContent==='Review daily agenda');
   const response=JSON.parse(getCalls(actor,'review').at(-1).result);
+  assert.equal(getCalls(actor,'review').at(-1).body.includeCalendar,calendar?true:undefined);
   assert.equal(response.time,time);assert.equal(response.timeZone,zone);assert.equal(response.chatSuffix,suffix);
   await preview(p).getByText(response.sample,{exact:true}).waitFor();assert.ok(response.sample.length>0);
   assert.doesNotMatch(response.sample,/Amber geology|accommodation|Indigo philosophy|first page/i);
   assert.match(await preview(p).innerText(),new RegExp('chat ending in '+suffix));
+  if(calendar){
+   assert.equal(response.includeCalendar,true);assert.equal(response.calendarAccount,'ndar-A');
+   assert.match(await preview(p).innerText(),/Google Calendar account ending in ndar-A/);
+   assert.match(await preview(p).innerText(),/checked at scheduled delivery\. The message shows the event count or tells you if Calendar is unavailable\./);
+  }
   assert.equal(await preview(p).locator('time').first().getAttribute('datetime'),new Date(response.nextAt).toISOString());
   return response;
  }
- const ra=await setup(a,'today','10:00','Europe/London','student-a','101');
+ const ra=await setup(a,'today','10:00','Europe/London','student-a','101',true);
  const rb=await setup(b,'tomorrow','11:45','Europe/Paris','student-b','202');
+ assert.equal(calendar.calls.length,0,'Calendar is not read during review.');
  assert.equal((await state('student-a')).enabled,false);assert.equal((await state('student-b')).enabled,false);assert.equal(f.sends.length,0);
  const wrong=await f.request('student-b',endpoint,'POST',{operation:'confirm',token:ra.token});assert.ok([400,404,409].includes(wrong.status));
  dropAck='confirm';await preview(a).getByRole('button',{name:'Confirm daily agenda'}).press('Enter');
@@ -103,7 +115,16 @@ test('two signed students review separate schedules, recover their exact approva
  assert.equal((await state('student-b')).nextAt,rb.nextAt);assert.equal(f.sends.length,0);
  now=ra.nextAt;await tick();await tick();
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);
- assert.equal(f.sends[0].text,ra.sample);assert.doesNotMatch(f.sends[0].text,/Amber geology|accommodation|Indigo philosophy|first page/i);
+ assert.equal(f.sends[0].text,ra.sample+' · 1 Google Calendar event');assert.doesNotMatch(f.sends[0].text,/Amber geology|accommodation|Indigo philosophy|first page|Private fixture event/i);
+ const firstReceipt=(await state('student-a')).latest;assert.equal(firstReceipt.calendarStatus,'checked');assert.equal(firstReceipt.calendarCheckedAt,now);assert.equal(calendar.calls.length,1);
+ await currentButton(a,'Change daily agenda').click();await card(a).getByLabel('Include a Google Calendar event count').waitFor();
+ assert.equal(await card(a).getByLabel('Include a Google Calendar event count').isChecked(),true);
+ await card(a).getByLabel('Include a Google Calendar event count').uncheck();await currentButton(a,'Review daily agenda').click();await preview(a).waitFor();
+ const optOutReview=JSON.parse(getCalls('student-a','review').at(-1).result);
+ assert.equal(getCalls('student-a','review').at(-1).body.includeCalendar,undefined);assert.equal(optOutReview.includeCalendar,undefined);
+ assert.doesNotMatch(await preview(a).innerText(),/Google Calendar account|event count is sent/);
+ await preview(a).getByRole('button',{name:'Edit agenda review'}).click();
+ assert.equal((await state('student-b')).includeCalendar,undefined);
  await currentButton(a,'Refresh agenda status').click();await card(a).getByText(/Last delivery day.*Sent to your private chat/).waitFor();
  assert.equal((await state('student-a')).latest.status,'sent');assert.equal((await state('student-b')).latest,null);
  dropActor='student-a';dropAck='stop';await currentButton(a,'Stop daily agenda').press('Enter');

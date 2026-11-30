@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {exportJWK,generateKeyPair,SignJWT} from 'jose';
 import {Log,LogLevel,Miniflare} from 'miniflare';
+import {tickHeaders} from '../../scheduler-service/index.mjs';
 
 // Run from site/ after build. All Google traffic is intercepted by this fixture.
 const base='/api/student-workspace';
@@ -32,11 +33,12 @@ const draftRelay='https://draft-runtime-fixture.invalid',relaySecret='synthetic-
 const fixtureName='Ali Fixture';
 const telegramBot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
 const telegramSecret='synthetic-calendar-telegram-webhook';
+const agendaSchedulerSecret='compiled-calendar-agenda-scheduler-fixture';
 const telegramWebhook=origin+'/api/telegram/webhook';
 const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-20000300004';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -58,6 +60,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(groups)bindings.GROUP_COORDINATION_PREVIEW='true';
  if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
   TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
+ if(agendaScheduler)Object.assign(bindings,{SCHEDULER_SECRET:agendaSchedulerSecret,SERVICE_TICKS_ENABLED:'true'});
  if(content)bindings.STUDENT_GMAIL_CONTENT_PARTICIPANTS=roster;
  if(draftWrite)bindings.STUDENT_GMAIL_DRAFT_WRITE_PARTICIPANTS=roster;
  if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
@@ -198,6 +201,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
      const {searchParams:q}=url;
      assert.equal(q.get('maxResults'),'50');
      assert.doesNotMatch(q.get('fields'),/attendees|description/);
+     if(agendaScheduler)assert.doesNotMatch(q.get('fields'),/summary|location/);
      dayReads.push({actor:identity.actor,start:q.get('timeMin'),end:q.get('timeMax')});
      const item={summary:'Seminar '+identity.actor,start:{dateTime:q.get('timeMin')},end:{dateTime:q.get('timeMax')},
       status:'confirmed',description:'fixture detail excluded'};
@@ -349,8 +353,37 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   assert.equal(review.status,'review');
   assert.equal((await request(actor,path,{operation:'confirm',version:review.version})).status,'linked');
  }
- return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,receivedAt:new Date(Number(received)).toISOString()};
+ const tick=()=>worker.dispatchFetch(origin+'/api/scheduler/tick',{method:'POST',headers:tickHeaders(agendaSchedulerSecret,Date.now(),{automationId:'compiled-calendar-agenda-fixture'}),body:'{}'});
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,telegramSends,tick,receivedAt:new Date(Number(received)).toISOString()};
 }
+
+test('compiled signed agenda reads an opted-in Calendar count with no provider title projection',{timeout:40_000},async t=>{
+ const f=await setup(t,{telegram:true,agendaScheduler:true});
+ const path=base+'/daily-agenda';
+ await f.connect(a,lanes.calendar);await f.connect(b,lanes.calendar);
+ await f.linkTelegram(a,101);await f.linkTelegram(b,202);
+ const offset=12-new Date().getUTCHours();
+ const zone=offset===0?'UTC':'Etc/GMT'+(offset>0?'-':'+')+Math.abs(offset);
+ const options={operation:'review',version:null,day:'today',time:'18:00',timeZone:zone};
+ const accepted=await f.request(a,path,{...options,includeCalendar:true}),local=await f.request(b,path,options);
+ await f.request(b,path,{operation:'confirm',token:accepted.token},409);
+ await f.request(a,path,{operation:'confirm',token:accepted.token});
+ await f.request(b,path,{operation:'confirm',token:local.token});
+ assert.deepEqual(f.dayReads,[]);
+ const due=Date.now()-1_000;
+ await f.db.prepare("UPDATE records SET data=json_set(data,'$.telegram.dueAt',?,'$.telegram.readyAt',?) WHERE kind='student-daily-agenda'").bind(due,due).run();
+ f.blocked.add('partial-agenda');
+ const tick=await f.tick();assert.equal(tick.status,200,await tick.text());
+ assert.deepEqual(f.dayReads.map(v=>v.actor),[a]);
+ assert.deepEqual(f.telegramSends.map(v=>v.chatId),['101']);
+ assert.match(f.telegramSends[0].text,/At least 1 Google Calendar event/);
+ assert.doesNotMatch(f.telegramSends[0].text,/Seminar|fixture detail|student-a/);
+ const state=await f.request(a,path),other=await f.request(b,path);
+ assert.equal(state.latest.calendarStatus,'partial');assert.ok(state.latest.calendarCheckedAt>=due);
+ assert.equal(other.latest.status,'empty');assert.equal(other.latest.calendarStatus,undefined);
+ const retry=await f.tick();assert.equal(retry.status,200);assert.equal(f.telegramSends.length,1);assert.equal(f.dayReads.length,1);
+ assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled private Telegram calendar consent binds one exact day and suppresses revoked-event delivery',{timeout:45_000},async t=>{
  const f=await setup(t,{telegram:true});

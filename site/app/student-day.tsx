@@ -147,7 +147,7 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
   </section>}
   {googleCalendar&&brief?.date&&<StudentAgendaCalendar key={[day,brief.date,zone].join('|')} day={day} date={brief.date} zone={zone} refreshBrief={read} onBrief={includeCalendar} onReset={resetCalendar} sourceState={brief.googleCalendar?.state}/>}
   {gmail&&<StudentAgendaInbox/>}
-  {telegram&&<StudentDailyAgenda timeZone={zone}/>}
+  {telegram&&<StudentDailyAgenda timeZone={zone} googleCalendar={googleCalendar}/>}
   <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
   {telegram&&<section aria-label="Telegram voice commitment" className="space-y-2">
    <p>In your linked Telegram chat, send “voice commitment” and then one voice note within 10 minutes. OpenAI transcribes it. Review and save it here.</p>
