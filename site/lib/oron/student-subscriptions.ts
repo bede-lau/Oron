@@ -1,8 +1,10 @@
 import {HttpError} from './auth';
 import {localDateTime} from './schedule-time';
 import {parseLedgerMinor} from './spending-ledger-summary';
-import {db,keyGet,seal,unseal,type Data} from './store';
-import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {db,get,keyGet,seal,unseal,type Data} from './store';
+import {actionHash} from './actions-store';
+import {confirmStudyGoal,reviewStudyGoal,studyGoalView,type StudentStudyGoal} from './student-study-goals';
+import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
 
 const scales={GBP:2,EUR:2,USD:2,JPY:0,KWD:3} as const;
 type Currency=keyof typeof scales;
@@ -62,17 +64,56 @@ export async function confirmSubscription(g:StudentGrant,input:Data,now=Date.now
  }
  throw conflict();
 }
+function occurrence(item:Item,period:string){
+ if(item.status!=='active'||period<item.billingDate.slice(0,7)||(item.cadence==='yearly'&&Number(period.slice(5))!==Number(item.billingDate.slice(5,7))))return null;
+ const year=Number(period.slice(0,4)),mon=Number(period.slice(5)),day=Math.min(Number(item.billingDate.slice(8,10)),new Date(Date.UTC(year,mon,0)).getUTCDate());
+ const date=period+'-'+String(day).padStart(2,'0');return date<item.billingDate?null:date;
+}
 export async function studentSubscriptions(g:StudentGrant,month:string|null,now=Date.now()){
  const asOf=localDateTime(now,'Europe/London').date,period=month??asOf.slice(0,7);
  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)||period<'1900-01'||period>'9999-12')throw invalid();
- const {items}=await read(g),year=Number(period.slice(0,4)),mon=Number(period.slice(5)),totals=new Map<Currency,number>();
+ const {items}=await read(g),totals=new Map<Currency,number>();
  const occurrences=items.flatMap(item=>{
-  if(item.status!=='active'||period<item.billingDate.slice(0,7)||(item.cadence==='yearly'&&mon!==Number(item.billingDate.slice(5,7))))return [];
-  const day=Math.min(Number(item.billingDate.slice(8,10)),new Date(Date.UTC(year,mon,0)).getUTCDate());
-  const date=period+'-'+String(day).padStart(2,'0');if(date<asOf||date<item.billingDate)return [];
+  const date=occurrence(item,period);if(!date||date<asOf)return [];
   totals.set(item.currency,(totals.get(item.currency)??0)+item.amountMinor);
   return [{id:item.id,date,name:item.name,currency:item.currency,amountMinor:item.amountMinor}];
  }).sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name));
  await access(g);
- return {month:period,asOf,items:items.map(publicItem),occurrences,totals:[...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,amountMinor])=>({currency,amountMinor}))};
+ return {month:period,asOf,remindersEnabled:studentStudyEnabled(g.actor),items:items.map(publicItem),occurrences,totals:[...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,amountMinor])=>({currency,amountMinor}))};
+}
+
+type ReminderDraft={id:string;version:string;occurrenceDate:string;reminderId:string;goalToken:string;generation:string|null;expires:number};
+const reminderContext=(g:StudentGrant)=>context(g)+'/reminder/'+(g.generation??'initial');
+async function reminderAccess(g:StudentGrant){await access(g);if(!studentStudyEnabled(g.actor))throw new HttpError(404,'Private subscription reminders unavailable.');}
+function savedReminder(goal:StudentStudyGoal){
+ if(goal.schedule.type!=='once'||!goal.workspaceOnly)throw conflict();
+ return {id:goal.id,title:goal.title,date:goal.schedule.date,time:goal.schedule.time,timeZone:goal.timeZone,status:goal.status};
+}
+async function reminderSource(g:StudentGrant,id:string,version:string,date:string,now:number){
+ const snapshot=await read(g),item=snapshot.items.find(x=>x.id===id);
+ if(!item||item.version!==version||occurrence(item,date.slice(0,7))!==date||date<localDateTime(now,'Europe/London').date)throw conflict();
+ return {item,raw:snapshot.raw};
+}
+export async function reviewSubscriptionReminder(g:StudentGrant,input:Data,now=Date.now()){
+ await reminderAccess(g);
+ if(!input||Object.keys(input).some(k=>!['operation','id','version','occurrenceDate','date','time'].includes(k))||!uuid(input.id)||!uuid(input.version)||!validDate(input.occurrenceDate)||!validDate(input.date)||input.date>input.occurrenceDate||typeof input.time!=='string')throw invalid();
+ const {item}=await reminderSource(g,input.id,input.version,input.occurrenceDate,now);
+ const reminderId=await actionHash(['student-subscription-reminder',g.scope,input.id,input.occurrenceDate]);
+ const title='Subscription reminder: '+item.name;
+ const goal=await reviewStudyGoal(g,{title,nextStep:title,timeZone:'Europe/London',tone:'gentle',schedule:{type:'once',date:input.date,time:input.time}},now,undefined,undefined,{id:reminderId},true);
+ const draft:ReminderDraft={id:input.id,version:input.version,occurrenceDate:input.occurrenceDate,reminderId,goalToken:goal.token,generation:g.generation,expires:now+600000};
+ await reminderAccess(g);await reminderSource(g,draft.id,draft.version,draft.occurrenceDate,Math.max(now,Date.now()));
+ return {phase:'review' as const,token:await seal(JSON.stringify(draft),reminderContext(g)),source:{name:item.name,amountMinor:item.amountMinor,currency:item.currency,occurrenceDate:input.occurrenceDate},reminder:{title,date:input.date,time:input.time,timeZone:'Europe/London'}};
+}
+export async function confirmSubscriptionReminder(g:StudentGrant,input:Data,now=Date.now()){
+ await reminderAccess(g);if(!input||Object.keys(input).some(k=>!['operation','token'].includes(k))||typeof input.token!=='string'||input.token.length>16000)throw invalid();
+ let draft:ReminderDraft;try{draft=JSON.parse(await unseal(input.token,reminderContext(g)));}catch{throw conflict();}
+ if(!draft||draft.generation!==g.generation||!uuid(draft.id)||!uuid(draft.version)||!validDate(draft.occurrenceDate)||typeof draft.reminderId!=='string'||draft.reminderId!==await actionHash(['student-subscription-reminder',g.scope,draft.id,draft.occurrenceDate]))throw conflict();
+ const existing=await get(g.scope,'student-study-goal',draft.reminderId);
+ if(existing){const goal=await studyGoalView(g,existing,now);await reminderAccess(g);return {phase:'saved' as const,reminder:savedReminder(goal)};}
+ if(draft.expires<=Math.max(now,Date.now()))throw conflict();
+ const source=await reminderSource(g,draft.id,draft.version,draft.occurrenceDate,Math.max(now,Date.now()));
+ const guard={sql:' AND (SELECT value FROM keys WHERE key=?) IS ?',bindings:[key(g),source.raw]};
+ const goal=await confirmStudyGoal(g,draft.goalToken,now,guard,draft.expires,async()=>{await reminderAccess(g);await reminderSource(g,draft.id,draft.version,draft.occurrenceDate,Math.max(now,Date.now()));});
+ await reminderAccess(g);return {phase:'saved' as const,reminder:savedReminder(goal)};
 }
