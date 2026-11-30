@@ -320,10 +320,10 @@ Limits (defaults): 5 minutes to open the window, 10 minutes signed-in window, 10
 
 ### Local acceptance (owner's machine)
 
-1. `cd computer-executor && npm ci`. Copy `local.env.example` to `~/.oron/executor.env`, `chmod 600` it and fill it in. The file stays on that machine.
+1. `cd computer-executor && npm ci`. Copy `local.env.example` to `~/.oron/executor.env`, `chmod 600` it and fill it in. The file stays on that machine. Provider keys may stay out of it: `OPENAI_API_KEY` from the shell environment, `E2B_API_KEY` from the environment or the macOS login Keychain (the first run shows a Keychain access prompt).
 2. `npm run check:local` (shows which settings are present, never their values), then `npm run start:local`. The service and the relay listen on 127.0.0.1 only.
 3. In `site/.dev.vars`: `COMPUTER_EXECUTOR=on`, `COMPUTER_HANDOFF=on`, `COMPUTER_EXECUTOR_URL=http://127.0.0.1:8787`, the same `COMPUTER_EXECUTOR_SECRET`, `SITE_ORIGIN=http://127.0.0.1:5173`; then `npm run dev`.
 4. Ask in chat for a cloud computer search on Temu, then use the Shopping panel: get the window, sign in yourself, open the item, resume, check in Shopping, optionally the checkout window, release.
-5. `npm run verify:teardown` asks E2B directly which tagged sandboxes remain (exit 0 when none; `-- --kill` removes leftovers).
+5. `npm run verify:teardown` asks E2B directly which tagged sandboxes remain (exit 0 when none; `-- --kill` removes leftovers). `-- --lease <lease id>` (the id in the service's `lease_active` line) asks about that one lease.
 
 Boundary: Oron never signs in, solves a verification, pays or orders. E2B bills sandbox time and OpenAI bills model calls on the owner's accounts. An order is placed only if the owner places it in the checkout window.
