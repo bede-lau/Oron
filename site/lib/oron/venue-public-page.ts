@@ -1,3 +1,4 @@
+import {isVenueOwnedImage} from './venue-media';
 import {safeVenueUrl} from './venue-url';
 import type {WebResearch} from './web-research';
 import {parse,type DefaultTreeAdapterTypes} from 'parse5';
@@ -13,7 +14,9 @@ export type VenuePagePlace={url:string;name:string;address:string;photo?:string;
  /** The place gives the site root or this page as its own address: the site is about this one place. */
  self?:boolean;
  /** Where the page says the place is (area served, description), for checking an area the owner asked about. */
- about?:string};
+ about?:string;
+ /** The page's own Open Graph title, set only when its tags describe this very page: it names the brand of a place the markup names by branch alone. */
+ title?:string};
 export type VenuePageAttempt={url:string;finalUrl?:string;provenance:'retrieved_public_page';status:string;requests:number;bytes:number;facts:VenuePageFact[];places?:VenuePagePlace[]};
 export type VenueSourceVerification={status:'retrieved'|'verified'|'unverified'|'not_attempted';requests:number;bytes:number;blockedDiscoveryUrls:number;pages:VenuePageAttempt[];limits:typeof VENUE_PAGE_LIMITS;networkCost:'no_provider_fee_transport_unknown';networkBoundary:string};
 const normalize=(value:string)=>value.normalize('NFKC').replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim().toLocaleLowerCase();
@@ -70,9 +73,7 @@ export function safeVenuePhoto(image:unknown,pageUrl:string):string|null{
  if(!raw||raw.length>PHOTO_LIMITS.urlChars||!/^https:\/\//i.test(raw))return null;
  const safe=safeVenueUrl(raw);if(!safe)return null;
  let url:URL,page:URL;try{url=new URL(safe);page=new URL(pageUrl);}catch{return null;}
- const base=page.hostname.replace(/^www\./,'');
- if(url.hostname!==base&&!url.hostname.endsWith('.'+base))return null;
- if(url.search||!/\.(?:jpe?g|png|webp)$/i.test(url.pathname))return null;
+ void page;if(!isVenueOwnedImage(url.href,pageUrl))return null;
  if(node){
   const width=Number(node.width),height=Number(node.height);
   if(node.width!==undefined&&node.height!==undefined&&(!(width>0)||!(height>0)||width+height>PHOTO_LIMITS.side||Math.max(width,height)/Math.min(width,height)>PHOTO_LIMITS.ratio))return null;
@@ -129,8 +130,10 @@ export function venuePagePlaces(html:string,url:string):VenuePagePlace[]{
   for(const child of Object.values(node).slice(0,30))if(child&&typeof child==='object')visit(child,depth+1);
  };
  for(const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi))try{visit(JSON.parse(match[1]));}catch{}
+ const og=places.length?openGraph(html):{};
+ if(og['og:title']&&og['og:title'].length<=300&&(!og['og:url']||samePage(og['og:url'],url)&&sameQuery(og['og:url'],url)))for(const place of places)place.title=og['og:title'];
  if(new Set(places.map(place=>`${fold(place.name)}|${fold(place.address)}`)).size===1){
-  const og=openGraph(html),name=fold(places[0].name);
+  const name=fold(places[0].name);
   if(og['og:image']&&og['og:title']&&name.length>=4&&fold(og['og:title']).includes(name)&&(!og['og:url']||samePage(og['og:url'],url)&&sameQuery(og['og:url'],url))){
    const preview=safeVenuePhoto({url:og['og:image:secure_url']||og['og:image'],...(og['og:image:width']&&og['og:image:height']?{width:og['og:image:width'],height:og['og:image:height']}:{}),...(og['og:image:type']?{encodingFormat:og['og:image:type']}:{})},url);
    if(preview)for(const place of places){

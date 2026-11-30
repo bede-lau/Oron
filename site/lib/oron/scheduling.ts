@@ -203,6 +203,10 @@ export async function tickScheduled(owner: string, now = Date.now()) {
     owner, now, timeZone, hours,
     (text, binding) => sendPlainText(owner, text, binding),
   );
+  await (await import('./calendar-outcome-watch')).checkCalendarOutcomeWatches(
+    owner, now, timeZone, hours,
+    (text, binding) => sendPlainText(owner, text, binding),
+  );
   if (!quietNow) {
     report.followups = await deliverDueFollowups(owner, now, timeZone, hours);
     report.watches = await checkDueWatches(owner, now, timeZone, hours);
