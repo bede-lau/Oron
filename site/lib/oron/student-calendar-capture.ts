@@ -182,3 +182,20 @@ export async function changeStudentCalendar(g:StudentGrant,input:Data){
  if(await keyGet(currentKey(g))!==t.revision)throw stale();
  return {file};
 }
+
+// Only the reviewed event and opaque identity leave the capture boundary.
+export type CaptureEventSource={kind:'capture';revision:string;digest:string;expires:number};
+export async function captureEventForGoogle(g:StudentGrant,token:unknown){
+ const t=await current(g,token);
+ if(t.kind||!t.readable||!t.fields||t.question)throw stale();
+ const fields=fieldsOf(t.fields);
+ const identity=JSON.stringify([t.source.fingerprint,t.source.sheet??null,t.source.row??null]);
+ const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(identity)));
+ const digest=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+ return {fields,source:{kind:'capture' as const,revision:t.revision,digest,expires:t.expires}};
+}
+export async function assertCaptureEventSource(g:StudentGrant,source:CaptureEventSource){
+ await permitted(g);
+ if(source.expires<=Date.now()||await keyGet(currentKey(g))!==source.revision)throw stale();
+ return {sql:' AND (SELECT value FROM keys WHERE key=?)=? AND ?>?',bindings:[currentKey(g),source.revision,source.expires,Date.now()]};
+}
