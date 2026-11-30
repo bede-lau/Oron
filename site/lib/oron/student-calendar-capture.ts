@@ -6,9 +6,11 @@ import {calendarLines,calendarText,calendarTimestamp} from './calendar-file';
 import {HttpError} from './auth';
 import {db,keyGet,seal,unseal,type Data} from './store';
 import {studentCaptureEnabled,studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {validTimeZone} from './schedule-time';
+import {publicEventbriteUrl,readPublicEventSnapshot} from './calendar-event-link';
 
 export type CaptureFields={title:string;start:string;end:string;timeZone:string;location:string;allDay:boolean};
-type CaptureSource={name:string;fingerprint:string;sheet?:string;row?:number};
+type CaptureSource={name:string;fingerprint:string;sheet?:string;row?:number;url?:string;checkedAt?:number};
 export type WorkbookInspection={kind:'workbook';source:CaptureSource;expires:number;token:string;rows:{sheet:string;row:number;title:string;start:string;end:string;token:string}[]};
 export type CapturePreview={draft?:Partial<CaptureFields>;fields:CaptureFields|null;question:string|null;source:CaptureSource;expires:number;token:string;canCorrect:boolean};
 type DeadlineTicket={kind:'deadline-inspection'|'deadline-row'|'deadline-review';revision:string;expires:number;source:CaptureSource;due?:string;title?:string;reviewId?:string;rows?:{id:string;sheet:string;row:number;source:{name:string;fingerprint:string;sheet:string;row:number};fields:Awaited<ReturnType<typeof import('./student-study-goals').reviewStudyGoal>>['fields'];nextDueAt:number}[]};
@@ -26,6 +28,14 @@ async function marker(g:StudentGrant,previous:string|null,next:string){
  const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
   .bind(currentKey(g),next,Date.now(),currentKey(g),previous,...guard.bindings).run();
  if(!result.meta.changes)throw stale();
+}
+async function claimCaptureQuota(g:StudentGrant,now:number){
+ const quota='student-calendar-limit:'+g.scope,slot=Math.floor(now/900_000),guard=studentMutationGuard(g);
+ const claim=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql}
+   ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(value,'$.slot')=? THEN json_set(value,'$.count',json_extract(value,'$.count')+1) ELSE excluded.value END,updated_at=excluded.updated_at
+   WHERE json_extract(value,'$.slot')<>? OR json_extract(value,'$.count')<8`)
+  .bind(quota,JSON.stringify({slot,count:1}),now,...guard.bindings,slot,slot).run();
+ if(!claim.meta.changes)throw new HttpError(429,'Extraction is unavailable or the eight-per-quarter-hour limit was reached.');
 }
 function fieldsOf(input:Data):CaptureFields{
  if(typeof input?.title!=='string'||!input.title.trim()||typeof input.allDay!=='boolean'||typeof input.location!=='string')throw new HttpError(400,'Enter an event title and choose timed or all-day.');
@@ -72,12 +82,7 @@ export async function extractStudentCalendar(g:StudentGrant,form:FormData){
  if(mime.startsWith('text/')&&bytes[0]===0x50&&bytes[1]===0x4b&&[3,5,7].includes(bytes[2])&&bytes[3]===bytes[2]+1)throw new HttpError(415,'Select the original .xlsx file to inspect its rows.');
  if(mime.startsWith('text/')&&Array.from(new TextDecoder().decode(bytes)).length>24_000)throw new HttpError(413,'Use text or CSV with at most 24,000 characters.');
  const now=Date.now(),expires=now+15*60_000,revision=crypto.randomUUID();
- const quota='student-calendar-limit:'+g.scope,slot=Math.floor(now/900_000),guard=studentMutationGuard(g);
- const claim=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql}
-   ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(value,'$.slot')=? THEN json_set(value,'$.count',json_extract(value,'$.count')+1) ELSE excluded.value END,updated_at=excluded.updated_at
-   WHERE json_extract(value,'$.slot')<>? OR json_extract(value,'$.count')<8`)
-  .bind(quota,JSON.stringify({slot,count:1}),now,...guard.bindings,slot,slot).run();
- if(!claim.meta.changes)throw new HttpError(429,'Extraction is unavailable or the eight-per-quarter-hour limit was reached.');
+ await claimCaptureQuota(g,now);
  await marker(g,previous,revision);
  const bytesHash=await crypto.subtle.digest('SHA-256',bytes),fingerprint=Array.from(new Uint8Array(bytesHash),v=>v.toString(16).padStart(2,'0')).join('');
  await permitted(g);
@@ -153,8 +158,24 @@ async function deadlineAction(g:StudentGrant,input:Data){
  await permitted(g);if(!studentStudyEnabled(g.actor)||await keyGet(currentKey(g))!==ticket.revision)throw stale();
  return {status:'saved' as const,ids};
 }
+async function publicEvent(g:StudentGrant,input:Data){
+ await permitted(g);
+ if(Object.keys(input).some(k=>!['operation','url','consent','timeZone'].includes(k))||input.consent!==true||typeof input.timeZone!=='string'||!validTimeZone(input.timeZone)||typeof input.url!=='string'||input.url.length>2048||/[\u0000-\u0020\u007f?#]/u.test(input.url))throw new HttpError(400,'Choose a public Eventbrite event link and a valid display time zone.');
+ let url:URL;try{url=publicEventbriteUrl(input.url).url;}catch{throw new HttpError(400,'Choose a public Eventbrite event link without a query or fragment.');}
+ const now=Date.now(),expires=now+15*60_000,revision=crypto.randomUUID(),previous=await keyGet(currentKey(g));
+ await claimCaptureQuota(g,now);
+ await marker(g,previous,revision);
+ let event:Awaited<ReturnType<typeof readPublicEventSnapshot>>;
+ try{event=await readPublicEventSnapshot(url.href);}catch{await permitted(g);throw new HttpError(502,'The public event listing could not be verified.');}
+ await permitted(g);if(Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();
+ let fields:CaptureFields;try{fields=fieldsOf({title:event.title,location:event.location,start:event.start,end:event.end,timeZone:input.timeZone,allDay:false});}catch{throw new HttpError(502,'The listing does not contain a usable event interval.');}
+ const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('eventbrite:'+event.id))),fingerprint=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+ const result=await preview(g,{revision,eventId:crypto.randomUUID(),stamp:now,readable:true,expires,fields,question:null,source:{name:'Public Eventbrite listing',fingerprint,url:event.url,checkedAt:event.checkedAt}});
+ await permitted(g);if(Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();return result;
+}
 export async function changeStudentCalendar(g:StudentGrant,input:Data){
  if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a calendar review action.');
+ if(input.operation==='readPublicEvent')return publicEvent(g,input);
  if(['reviewDeadlines','confirmDeadlines','discardDeadlines'].includes(input.operation))return deadlineAction(g,input);
  const t=await current(g,input.token);
  if(t.kind==='row'){

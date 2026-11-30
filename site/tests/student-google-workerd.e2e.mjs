@@ -31,8 +31,9 @@ const fixtureName='Ali Fixture';
 const telegramBot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
 const telegramSecret='synthetic-calendar-telegram-webhook';
 const telegramWebhook=origin+'/api/telegram/webhook';
+const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-20000300004';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -67,6 +68,19 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   async outboundService(request){
    const url=new URL(request.url),auth=request.headers.get('authorization');
    const identity=tokens.get(auth);
+   if(publicEvent&&url.origin===new URL(eventListing).origin){
+    assert.equal(request.method,'GET');
+    assert.equal(auth,null);
+    assert.equal(request.headers.get('cookie'),null);
+    assert.equal(request.headers.get('referer'),null);
+    if(url.pathname==='/robots.txt'){
+     calls.push('event-robots');
+     return new Response(`User-agent: *\n${blocked.has('event-robots')?'Disallow: /e/':'Allow: /e/'}`,{headers:{'content-type':'text/plain'}});
+    }
+    assert.equal(url.href,eventListing);
+    calls.push('event-listing');
+    return new Response('<script type="application/ld+json">'+JSON.stringify(publicEvent)+'</script><p>raw-page-body-must-stay-out-of-the-review</p>',{headers:{'content-type':'text/html'}});
+   }
    if(telegram&&url.origin==='https://api.telegram.org'){
     assert.ok(url.pathname.startsWith('/bot'+telegramBot+'/'));
     const method=url.pathname.split('/').at(-1);
@@ -843,6 +857,42 @@ test('compiled selected workbook event enters a private Google review and fences
  assert.deepEqual([savedDay.start,savedDay.end],[{date:future},{date:dayAfter}]);
  assert.equal(savedDay.summary,allDayFields.title);
  assert.equal(f.calls.filter(value=>value==='create').length,2);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student checks one public event before private Google review',{timeout:30_000},async t=>{
+ const begin=new Date(Date.now()+45*86400_000);begin.setUTCHours(13,0,0,0);
+ const start=begin.toISOString(),end=new Date(begin.getTime()+3*3600_000).toISOString();
+ const title='Fixture student winter arts fair';
+ const publicEvent={'@context':'https://schema.org','@type':'Festival',name:title,url:eventListing,startDate:start,endDate:end,
+  eventStatus:'https://schema.org/EventScheduled',location:{'@type':'Place',name:'Fixture arts centre'}};
+ const f=await setup(t,{capture:true,publicEvent});
+ const capture=base+'/calendar-capture',event=lanes.event.path;
+ const body={operation:'readPublicEvent',url:eventListing,consent:true,timeZone:'Europe/London'};
+ await f.request('unenrolled-student',capture,body,404);
+ assert.deepEqual(f.calls,[]);
+ const checked=await f.request(a,capture,body);
+ assert.equal(checked.source.url,eventListing);
+ assert.ok(Number.isFinite(checked.source.checkedAt));
+ assert.deepEqual(checked.fields,{title,start,end,timeZone:'Europe/London',allDay:false,location:'Fixture arts centre'});
+ assert.doesNotMatch(JSON.stringify(checked),/raw-page-body-must-stay-out-of-the-review/);
+ await f.request(a,capture,{...body,url:eventListing+'?sig=private'},400);
+ await f.request(a,capture,{...body,consent:false},400);
+ assert.deepEqual(f.calls,['event-robots','event-listing']);
+ const readA=await f.connect(a,lanes.calendar),readB=await f.connect(b,lanes.calendar);
+ await f.request(b,event,{operation:'review-capture',token:checked.token,readVersion:readB,version:null},409);
+ const review=await f.request(a,event,{operation:'review-capture',token:checked.token,readVersion:readA,version:null});
+ assert.equal(review.source,'capture');
+ assert.equal(review.fields.title,title);
+ assert.equal(f.events.size,0);
+ const proof=await f.request(a,event,{operation:'authorize',version:review.version});
+ await f.request(a,f.callback(a,lanes.event,proof.url),undefined,303);
+ const ready=await f.request(a,event);
+ const receipt=await f.request(a,event,{operation:'create',version:ready.version});
+ assert.equal(receipt.phase,'verified');
+ assert.equal(f.events.get(receipt.eventId).summary,title);
+ assert.doesNotMatch(JSON.stringify(f.events.get(receipt.eventId)),/eventbrite|raw-page-body-must-stay-out-of-the-review/);
+ assert.deepEqual(f.calls.filter(call=>call.startsWith('event-')),['event-robots','event-listing']);
  assert.deepEqual(f.unexpected,[]);
 });
 

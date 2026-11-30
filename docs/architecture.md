@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Public listing capture
+
+The student calendar ticket records the sanitized public source, selected fields and check time. Oron applies the publisher's access rules and reads one bounded Eventbrite response. The numeric listing ID gives equivalent event links one source identity. Google receives only the reviewed calendar fields through the existing approval boundary.
+
 ## Calendar capture to a student Google event
 
 The capture ticket supplies exact reviewed fields and a current source witness. The student Google event flow owns the provider approval, one-shot write and independent readback. The original attachment and extraction output stay in the capture boundary. Only the reviewed event fields reach Google.
