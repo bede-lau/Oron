@@ -1409,7 +1409,7 @@ test('a reviewed Calendar step preserves private visibility and the full spoken 
  assert.match(rollover.question??'',/am or pm for each/);
 });
 
-test('Telegram resumes a private Calendar → Google Task plan through natural follow-ups and both approvals', async t => {
+test('Telegram closes a captured commitment only after both separately approved actions are verified', async t => {
  const start=Date.UTC(2026,10,30,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -1425,6 +1425,11 @@ test('Telegram resumes a private Calendar → Google Task plan through natural f
  await saveSettings('owner',{...saved,timeZone:'America/New_York',telegramChatId:'123',telegramUserId:'456',googleExpires:start+3_600_000,googleScopes:[...saved.googleScopes,'https://www.googleapis.com/auth/tasks']});
  const {webhookRequest}=await import('../lib/oron/telegram.ts');
  const {tickScheduled}=await import('../lib/oron/scheduling.ts');
+ const {deliverDueFollowups,listFollowups}=await import('../lib/oron/followups.ts');
+ const {settleCommitmentOutcomes}=await import('../lib/oron/commitment-outcome.ts');
+ const commitmentTitle='coordinate Maya’s demo';
+ const link='Could you mark my commitment “'+commitmentTitle+'” done once the plan “Oron Cross-app QA 306” is verified?';
+ const commitmentStatus='What’s the status of my commitment “'+commitmentTitle+'”?';
  const request='Draft a two-step plan for my review. First create a private, no-guests Google Calendar event called “Oron Cross-app QA 306” on 17 December 2026 from 3 to 3:15 pm London time. After that event is verified, draft a Google Task called “Oron Cross-app QA follow-up” in my default list. Stop at the first approval card.';
  const sequence={...capturePlan,objective:'Review the Calendar event and follow-up task',slots:[],steps:[
   {id:'details',module:'request.calendar_event',version:1,dependsOn:[],required:true,inputs:[]},
@@ -1439,6 +1444,18 @@ test('Telegram resumes a private Calendar → Google Task plan through natural f
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
   const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
+  if(url.hostname==='api.openai.com'&&Array.isArray(body?.tools)){
+   const names=body.tools.map((tool:Data)=>tool.name),text=String(JSON.parse(body.input).message);
+   const selection=(name:string,args:Data={})=>{
+    assert.ok(names.includes(name),'signed webhook should offer the real tool');
+    return Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
+   };
+   if(text.startsWith('Can you keep track of my promise'))return selection('capture_personal_commitment',{task:commitmentTitle,person:'Maya',deadlineDay:'17 December 2026',reminderRequested:true,reminderDay:'tmr',reminderTime:'5 pm',timeZone:null});
+   if(text==='confirm commitment')return selection('review_personal_commitment');
+   if(text.includes('my commitment “'))return selection('track_commitment_outcome',{operation:text.includes('plan “')?'link':'status',commitmentTitle,planTitle:text.includes('plan “')?'Oron Cross-app QA 306':null});
+   if(text.includes('the commitment “'))return selection('track_commitment_outcome',{operation:'link',commitmentTitle,planTitle:'Oron Cross-app QA'});
+   if(text.includes('my commitment to coordinate'))return selection('track_commitment_outcome',{operation:'link',commitmentTitle,planTitle:null});
+  }
   if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')){
    routerCalls++;
    return Response.json({output:[{type:'function_call',name:'plan_reviewed_workflow',arguments:'{}'}]});
@@ -1494,10 +1511,17 @@ test('Telegram resumes a private Calendar → Google Task plan through natural f
  const approvals=()=>telegram.filter(call=>call.name==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0]?.[0]?.text==='Approve & run');
  const say=(id:number,text:string)=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
  const lastReply=()=>String(telegram.findLast(call=>call.name==='sendMessage')?.body.text);
+ const readCommitment=async()=>(await listFollowups('owner'))[0];
  const approval=(id:number,index:number)=>{
   const c=approvals()[index].body;
   return {update_id:id,callback_query:{id:String(id),from,message:{chat,message_id:c.message_id},data:c.reply_markup.inline_keyboard[0][0].callback_data}};
  };
+ await say(790,'Can you keep track of my promise to coordinate Maya’s demo by 17 December 2026? Nudge me tmr at 5 pm.');
+ assert.match(lastReply(),/coordinate Maya’s demo/);
+ assert.equal(await readCommitment(),undefined);
+ await say(791,'confirm commitment');
+ assert.equal((await readCommitment()).status,'active');
+ assert.equal((await readCommitment()).dueAt,Date.parse('2026-12-01T22:00:00Z'));
  await deliver({update_id:801,message:{message_id:801,chat,from,text:request}});
  assert.deepEqual([routerCalls,plannerCalls],[1,3]);
  const runId=f.rows('workflow-run')[0]?.id as string;
@@ -1508,6 +1532,25 @@ test('Telegram resumes a private Calendar → Google Task plan through natural f
  assert.equal(approvals().length,1);
  assert.deepEqual([calendar.length,tasks.length],[0,0]);
  assert.ok(telegram.some(call=>call.name==='sendMessage'&&String(call.body.text).includes('Private event')));
+ await say(792,'Do not mark my commitment “'+commitmentTitle+'” done when the plan “Oron Cross-app QA 306” is verified.');
+ assert.equal((await readCommitment()).commitment.completionPlan,undefined,'a model-selected link cannot override the owner’s wording');
+ await say(798,link.replace('” done','” as pending'));
+ assert.equal((await readCommitment()).commitment.completionPlan,undefined,'marking as pending is not consent to complete');
+ await say(793,link.replace('Oron Cross-app QA 306','Oron Cross-app QA'));
+ assert.equal((await readCommitment()).commitment.completionPlan,undefined,'the model cannot substitute a plan title');
+ await say(796,link.replace('my commitment','the commitment').replace('Oron Cross-app QA 306','Oron Cross-app QA'));
+ assert.match(lastReply(),/couldn’t find that reviewed plan/, 'matching a substring of a reviewed title is insufficient');
+ await say(794,'Could you mark my commitment to coordinate Maya’s demo done once this plan is verified?');
+ const contextualLink=(await readCommitment()).commitment.completionPlan;
+ assert.equal(contextualLink.runId,runId,'a clear reference to the only reviewed plan can be resolved');
+ await say(797,link);
+ const armed=await readCommitment();
+ assert.equal(armed.commitment.completionPlan.runId,runId);
+ assert.equal(armed.commitment.completionPlan.state,'tracking');
+ assert.notEqual(armed.commitment.completionPlan.instructionMessageId,contextualLink.instructionMessageId,'the latest explicit binding owns the finish condition');
+ assert.match(lastReply(),/once I’ve verified the whole plan/);
+ assert.deepEqual([calendar.length,tasks.length],[0,0],'linking does not approve a provider write');
+ const savedBeforeVerification=f.sqlite.prepare("SELECT data FROM records WHERE id=?").get(armed.id) as {data:string};
  await say(804,'Hey');
  await say(805,'What happened to the “Oron Cross-app QA 306” plan?');
  assert.match(lastReply(),/Calendar event draft is waiting for your approval/);
@@ -1523,6 +1566,9 @@ test('Telegram resumes a private Calendar → Google Task plan through natural f
  assert.match(lastReply(),/don’t have a verified result for the Calendar event/);
  assert.deepEqual([calendar.length,calendarReads],[1,1],'status reads the existing receipt without calling the provider');
  assert.equal((await advanceWorkflowRun('owner',runId))?.steps.cal.status,'paused_unknown');
+ await say(795,commitmentStatus);
+ assert.match(lastReply(),/Still open.*couldn’t confirm the provider result/);
+ assert.equal((await readCommitment()).status,'active');
  assert.equal(approvals().length,1);
 
  calendarReadable=true;
@@ -1535,6 +1581,7 @@ test('Telegram resumes a private Calendar → Google Task plan through natural f
  assert.equal(task?.status,'draft');
  assert.equal(tasks.length,0);
  assert.equal(approvals().length,2);
+ assert.equal((await readCommitment()).status,'active','the first independent receipt cannot complete the whole plan');
  await say(807,'Show the pending approval for that plan again');
  assert.equal(approvals().length,3,'only the existing pending Task review is reissued');
  assert.equal(f.rows('action').length,2);
@@ -1546,6 +1593,8 @@ test('Telegram resumes a private Calendar → Google Task plan through natural f
  const done=await getRun('owner',runId);
  assert.equal(done?.status,'succeeded');
  assert.equal(done?.steps.task.verified,true);
+ assert.equal((await readCommitment()).status,'completed');
+ assert.equal((await readCommitment()).commitment.completionPlan.state,'verified');
  await say(808,'Did that plan finish? Include the receipt links');
  assert.match(lastReply(),/I verified each action in the plan/);
  const finalReply=telegram.findLast(call=>call.name==='sendMessage')!.body;
@@ -1553,6 +1602,41 @@ test('Telegram resumes a private Calendar → Google Task plan through natural f
  assert.ok(finalReply.entities?.some((entity:Data)=>entity.url==='https://tasks.google.com/task/test-task'),'Telegram links the exact verified Task');
  await say(809,'Did that plan finish?');
  assert.doesNotMatch(lastReply(),/Sources/);
+ await say(810,commitmentStatus+' Include exact sources.');
+ assert.equal(lastReply().split('\n')[0],'Done. I verified the linked plan');
+ const receipts=telegram.findLast(call=>call.name==='sendMessage')!.body;
+ assert.deepEqual(receipts.entities?.filter((entry:Data)=>entry.type==='text_link').map((entry:Data)=>entry.url).sort(),
+  ['https://calendar.google.com/event?eid='+calendar[0].id,'https://tasks.google.com/task/test-task'].sort());
+ await say(811,commitmentStatus);
+ assert.doesNotMatch(lastReply(),/Sources/);
+ const updateFixture=(data:string)=>f.sqlite.prepare("UPDATE records SET data=? WHERE id=?").run(data,armed.id);
+ updateFixture(savedBeforeVerification.data);
+ const taskRaw=(f.sqlite.prepare("SELECT data FROM records WHERE id=?").get(task!.id) as {data:string}).data;
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.receipt.externalId','different-task') WHERE id=?").run(task!.id);
+ await settleCommitmentOutcomes('owner',tick);
+ assert.equal((await readCommitment()).status,'active','a mismatched provider receipt leaves the commitment open');
+ assert.equal((await readCommitment()).commitment.completionPlan.state,'unavailable');
+ f.sqlite.prepare("UPDATE records SET data=? WHERE id=?").run(taskRaw,task!.id);
+ updateFixture(savedBeforeVerification.data);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.payload.title','Different task') WHERE id=?").run(task!.id);
+ await settleCommitmentOutcomes('owner',tick);
+ assert.equal((await readCommitment()).status,'active','a verified receipt for an edited payload cannot complete the original plan');
+ f.sqlite.prepare("UPDATE records SET data=? WHERE id=?").run(taskRaw,task!.id);
+ updateFixture(savedBeforeVerification.data);
+ const linkId=armed.commitment.completionPlan.instructionMessageId;
+ const linkRow=f.sqlite.prepare("SELECT * FROM records WHERE id=?").get(linkId) as {id:string;owner:string;kind:string;data:string;created_at:number;updated_at:number};
+ assert.equal(linkRow.kind,'message');
+ f.sqlite.prepare('DELETE FROM records WHERE id=?').run(linkId);
+ await settleCommitmentOutcomes('owner',tick);
+ assert.equal((await readCommitment()).status,'active','the committed instruction is part of the finish condition');
+ assert.equal((await readCommitment()).commitment.completionPlan.state,'unavailable');
+ f.sqlite.prepare('INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)')
+  .run(linkRow.id,linkRow.owner,linkRow.kind,linkRow.data,linkRow.created_at,linkRow.updated_at);
+ // Simulate a restart after the run was saved, before the commitment transition.
+ updateFixture(savedBeforeVerification.data);
+ await Promise.all([settleCommitmentOutcomes('owner',tick),settleCommitmentOutcomes('owner',tick)]);
+ assert.equal((await readCommitment()).status,'completed');
+ assert.equal(await deliverDueFollowups('owner',armed.dueAt,'America/New_York'),0,'verified completion suppresses the scheduled reminder');
  assert.equal(approvals().length,3);
  assert.deepEqual([progressCalls,plannerCalls,calendar.length,tasks.length],[5,3,1,1]);
 });

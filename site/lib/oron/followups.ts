@@ -102,7 +102,7 @@ export async function saveCommitment(owner: string, draft: CommitmentProposal, c
       AND json_extract(review.data,'$.commitmentProposal.id')=?
       AND json_extract(review.data,'$.commitmentProposal.expiresAt')>?
       AND NOT EXISTS (SELECT 1 FROM records later WHERE later.owner=review.owner AND later.kind='message'
-        AND json_extract(later.data,'$.conversationId')=chat.id AND json_extract(later.data,'$.role')='assistant'
+        AND later.data ->> '$.conversationId'=chat.id AND json_extract(later.data,'$.role')='assistant'
         AND (later.created_at,later.id)>(review.created_at,review.id)
         AND (json_type(later.data,'$.commitmentProposal')='object' OR json_extract(later.data,'$.commitmentClosed')=1
           OR json_type(later.data,'$.commitmentId')='text'))
@@ -128,7 +128,7 @@ async function findFollowup(owner: string, id: string) {
 export async function updateFollowup(owner: string, id: string, patch: Partial<FollowupInput>) {
   const item = await findFollowup(owner, id);
   if (!item) return null;
-  const next = { ...item };
+  const next: Partial<FollowupInput> = {};
   if (patch.title !== undefined) {
     if (typeof patch.title !== 'string' || !patch.title.trim() || patch.title.length > 240) throw new TypeError('Add a title under 240 characters.');
     next.title = patch.title.trim();
@@ -141,14 +141,22 @@ export async function updateFollowup(owner: string, id: string, patch: Partial<F
     if (!validDue(patch.dueAt)) throw new TypeError('Choose a valid due date.');
     next.dueAt = patch.dueAt;
   }
-  return put(owner, item.kind === 'watch' ? 'watch' : 'followup', next, id);
+  const kind = item.kind === 'watch' ? 'watch' : 'followup';
+  if (Object.keys(next).length) {
+    await db().prepare('UPDATE records SET data=json_patch(data,?),updated_at=MAX(updated_at+1,?) WHERE owner=? AND kind=? AND id=?')
+      .bind(JSON.stringify(next), Date.now(), owner, kind, id).run();
+  }
+  return get(owner, kind, id);
 }
 
 async function setStatus(owner: string, id: string, status: FollowupStatus, extra: Record<string, unknown> = {}) {
   const item = await findFollowup(owner, id);
   if (!item) return null;
   const kind = item.kind === 'watch' ? 'watch' : 'followup';
-  return put(owner, kind, { ...item, status, ...extra }, id);
+  if (kind === 'watch') return put(owner, kind, { ...item, status, ...extra }, id);
+  await db().prepare('UPDATE records SET data=json_patch(data,?),updated_at=MAX(updated_at+1,?) WHERE owner=? AND kind=? AND id=?')
+    .bind(JSON.stringify({status, ...extra}), Date.now(), owner, kind, id).run();
+  return get(owner, kind, id);
 }
 
 export async function snoozeFollowup(owner: string, id: string, until?: number, expectedRevision?: number) {

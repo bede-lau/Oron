@@ -89,13 +89,15 @@ async function dueGoalFixture(t:Parameters<typeof fixture>[0]){
 }
 test('a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok',async t=>{
  const {sqlite,telegram,errors}=await dueGoalFixture(t);
- const seen=logStatements(t);
- const restore=overloadWhen(sql=>/kind='watch'/.test(sql));t.after(restore);
+ const restore=overloadWhen(sql=>/kind='watch'/.test(sql));
+ const seen=logStatements(t);t.after(restore);
  const degraded=await signedTick();
  assert.equal(degraded.status,503);assert.equal(degraded.headers.get('Retry-After'),'120');assert.equal(degraded.body.ok,false);
  assert.deepEqual(degraded.body.degraded,{segment:'delivery',category:'database_overload',retryAfterMs:120000,skippedRemaining:true},JSON.stringify(degraded.body));
  assert.equal(telegram.length,1,'the due check-in was already delivered by the goal-jobs segment, which runs before anything that can overload');
- assert.ok(!seen.some(sql=>/memory-learning-job|inbox-image-cleanup|workflow-run/.test(sql)),'later segments issue no statements after an overload');
+ const rejected=seen.findIndex(sql=>/kind='watch'/.test(sql));
+ assert.ok(rejected>=0);
+ assert.ok(!seen.slice(rejected+1).some(sql=>/memory-learning-job|inbox-image-cleanup|workflow-run/.test(sql)),'later segments issue no statements after an overload');
  const receipt=JSON.parse(String((sqlite.prepare("SELECT value FROM keys WHERE key='last-service-tick-error:owner'").get() as {value:string}).value)) as Record<string,unknown>;
  assert.equal(receipt.segment,'delivery');assert.equal(receipt.category,'database_overload');assert.equal(receipt.name,'Error');assert.equal(receipt.skippedRemaining,true);
  assert.ok(!JSON.stringify(receipt).includes('10 second'),'the receipt never carries the database message');
@@ -108,6 +110,22 @@ test('a database overload inside the tick is reported as degraded with a retry w
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job-run' AND json_extract(data,'$.status')='sent'").get()!.n,1,'exactly one sent run across the goal-jobs pass, the general jobs pass and two ticks');
  assert.equal(sqlite.prepare("SELECT value FROM keys WHERE key='last-service-tick-error:owner'").get(),undefined,'the receipt clears on a clean tick');
 });
+test('an overload while checking commitment outcomes trips the delivery breaker before sending reminders',async t=>{
+ const {telegram}=await dueGoalFixture(t);
+ const now=Date.now();
+ await createFollowup('owner',{title:'Reminder after the commitment check',dueAt:now-1000});
+ const outcomeCheck=(sql:string)=>sql.includes("commitment.completionPlan.runId");
+ const restore=overloadWhen(outcomeCheck);
+ const seen=logStatements(t);t.after(restore);
+ const failed=await signedTick();
+ assert.equal(failed.status,503);
+ assert.equal((failed.body.degraded as {segment:string}).segment,'delivery');
+ const rejected=seen.findIndex(outcomeCheck);
+ assert.ok(rejected>=0);
+ assert.ok(!seen.slice(rejected+1).some(sql=>sql.includes("reminderSentAt")||/memory-learning-job|inbox-image-cleanup/.test(sql)));
+ assert.ok(!telegram.some(message=>message.includes('Reminder after the commitment check')));
+});
+
 test('overload inside the Telegram and sources segments (which keep their own catches) still trips the breaker',async t=>{
  const {telegram}=await dueGoalFixture(t);
  const restoreTelegram=throwWhen((sql,binds)=>/SELECT value FROM keys WHERE key=\?/.test(sql)&&binds[0]==='telegram-offset:owner');

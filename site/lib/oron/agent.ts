@@ -1200,7 +1200,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     (args.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof args[field]==='string'&&args[field].trim()));
    const unrelatedWrite=tool==='prepare_external_action'&&['email','task','notion'].includes(String(args.kind));
    const pendingEventNeedsSelection=eventChain&&!standaloneRequest&&
-    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking','read_workflow_progress','capture_personal_commitment'].includes(tool)&&
+    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking','read_workflow_progress','capture_personal_commitment','track_commitment_outcome'].includes(tool)&&
     !unrelatedWrite&&!(tool==='search_personal_sources'&&inferredSourceRead)&&
     !(tool!=='reply_directly'&&isQuestionDetour(message));
    if(badStandaloneBooking){
@@ -1242,6 +1242,20 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
   if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
   return await handleCommitment(commitmentFromModel(message,dispatch.arguments,commitmentOptions),{stages:dispatchReceipts});
+ }
+ if(dispatch?.tool==='track_commitment_outcome'){
+  const {commitmentOutcomeForTurn}=await import('./commitment-outcome');
+  const outcome=await commitmentOutcomeForTurn(owner,conversation.id,message,dispatch.arguments,!!options.turn);
+  const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
+  if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
+  const run=outcome.run;
+  return await saveDeterministicAnswer({reply:outcome.reply,
+   completion:{status:outcome.snapshot?'evidence_ready':'needs_input',checks:[],limitations:[]},reason:'commitment_outcome',
+   details:{commitmentSnapshot:outcome.snapshot,commitmentCompletionPlan:outcome.plan,
+    workflowProgressGuard:run&&{id:run.id,updatedAt:run.updatedAt,status:run.status,privacyRevision:run.privacyRevision},
+    actionGuards:outcome.actions},
+   sourceRevisions:[],...outcome.provenance,anchor:false,modelAccounting:{stages:dispatchReceipts},
+   conflict:'That commitment or its plan changed while I was checking. Try again'});
  }
  if(currentClassRead&&(!modelFirst||dispatch?.tool==='read_calendar_agenda')){
   operationFor('calendar.agenda.read');

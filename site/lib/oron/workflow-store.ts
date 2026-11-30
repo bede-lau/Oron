@@ -117,7 +117,12 @@ export async function getRun(owner: string, id: string): Promise<WorkflowRun | n
 }
 
 /** Only owner-visible, committed write plans can be recalled by conversation. */
-export async function committedReviewedRuns(owner: string, conversationId: string, title: string | null) {
+export async function committedReviewedRuns(owner: string, conversationId: string, title: string | null, exact = false) {
+  const request = "lower(json_extract(run.data,'$.requestText'))";
+  const matchTitle = exact
+    ? `(instr(${request},'“'||lower(?)||'”')>0 OR instr(${request},'"'||lower(?)||'"')>0 OR instr(${request},'‘'||lower(?)||'’')>0 OR instr(${request},char(39)||lower(?)||char(39))>0)`
+    : `(? IS NULL OR instr(${request},lower(?))>0)`;
+  const titleBindings = exact ? [title, title, title, title] : [title, title];
   const rows = (await db().prepare(`SELECT run.id,run.data,run.created_at,run.updated_at, message.id AS anchorId, original.id AS originId
     FROM records run JOIN records message ON message.owner=run.owner AND message.kind='message'
       AND json_extract(message.data,'$.role')='assistant' AND json_extract(message.data,'$.conversationId')=?
@@ -130,9 +135,9 @@ export async function committedReviewedRuns(owner: string, conversationId: strin
     WHERE run.owner=? AND run.kind='workflow-run' AND json_extract(run.data,'$.conversationId')=?
     AND json_extract(run.data,'$.realWorld')=1 AND json_extract(run.data,'$.plan.family')='research-and-capture'
     AND json_extract(run.data,'$.privacyRevision')=${PRIVACY_SQL('run.owner')}
-    AND (? IS NULL OR instr(lower(json_extract(run.data,'$.requestText')),lower(?))>0)
+    AND ${matchTitle}
     ORDER BY run.created_at DESC,run.id DESC LIMIT 2`)
-    .bind(conversationId, conversationId, owner, conversationId, title, title).all<Row & { anchorId: string; originId: string }>()).results || [];
+    .bind(conversationId, conversationId, owner, conversationId, ...titleBindings).all<Row & { anchorId: string; originId: string }>()).results || [];
   return rows.flatMap(item => {
     const run = parse<WorkflowRun>(item);
     return run?.owner === owner && run.conversationId === conversationId ? [{ run, anchorId: item.anchorId, originId: item.originId }] : [];

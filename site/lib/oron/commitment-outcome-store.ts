@@ -1,0 +1,51 @@
+import { db, type RecordItem } from './store';
+
+export type CommitmentSnapshot = { id: string; updatedAt: number; status: string };
+export type CompletionPlan = {
+  runId: string;
+  planHash: string;
+  commitmentTitle: string;
+  privacyRevision: number;
+  evidenceMessageIds: string[];
+};
+export type SavedCompletionPlan = CompletionPlan & {
+  instructionMessageId: string;
+  state: 'tracking' | 'verified' | 'unavailable';
+};
+
+/** Only the saved commitment and its committed confirmation in this chat. */
+export async function confirmedCommitments(owner: string, conversationId: string, title: string) {
+  const result = await db().prepare(`SELECT f.id,f.data,f.updated_at,f.created_at,confirmation.id AS confirmation_id
+    FROM records f JOIN records confirmation ON confirmation.owner=f.owner AND confirmation.kind='message'
+      AND confirmation.data ->> '$.conversationId'=?
+      AND json_extract(confirmation.data,'$.role')='assistant' AND json_extract(confirmation.data,'$.commitmentId')=f.id
+    WHERE f.owner=? AND f.kind='followup' AND CASE WHEN json_valid(f.data) THEN
+      json_extract(f.data,'$.commitment.conversationId')=? AND json_extract(f.data,'$.title')=? COLLATE NOCASE ELSE 0 END
+    GROUP BY f.id ORDER BY f.created_at DESC,f.id DESC LIMIT 2`).bind(conversationId, owner, conversationId, title)
+    .all<{ id: string; data: string; created_at: number; updated_at: number; confirmation_id: string }>();
+  return (result.results ?? []).map(row => ({
+    item: { ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at } as RecordItem,
+    confirmationId: row.confirmation_id,
+  }));
+}
+
+/** Validate the same saved record in the chat transaction, including status reads. */
+export function commitmentSnapshotGuard(owner: string, conversationId: string, snapshot?: CommitmentSnapshot) {
+  if (!snapshot) return { sql: '', bindings: [] };
+  return {
+    sql: ` AND EXISTS (SELECT 1 FROM records commitment WHERE commitment.owner=? AND commitment.kind='followup'
+      AND commitment.id=? AND commitment.updated_at=? AND json_extract(commitment.data,'$.status')=?
+      AND json_extract(commitment.data,'$.commitment.conversationId')=?)`,
+    bindings: [owner, snapshot.id, snapshot.updatedAt, snapshot.status, conversationId],
+  };
+}
+
+/** The acknowledging chat pair and the new finish condition commit together. */
+export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionPlan, messageId: string, now: number) {
+  const binding: SavedCompletionPlan = { ...plan, instructionMessageId: messageId, state: 'tracking' };
+  return database.prepare(`UPDATE records SET data=json_set(data,'$.commitment.completionPlan',json(?)),
+    updated_at=MAX(updated_at+1,?) WHERE owner=? AND kind='followup' AND id=? AND updated_at=?
+    AND json_extract(data,'$.status') IN ('active','snoozed')
+    AND EXISTS (SELECT 1 FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.id=?)`)
+    .bind(JSON.stringify(binding), now, owner, snapshot.id, snapshot.updatedAt, messageId);
+}

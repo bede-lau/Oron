@@ -407,3 +407,9 @@ Add a typed capture command to the shared model router. The handler checks that 
 ## 2026-11-30 · Keep explicit privacy and exact times in reviewed Calendar plans
 
 The model still selects the reviewed workflow. Its Calendar request reader accepts a compound “no-guests” modifier and preserves an explicit “private” before it. A spoken range like “3 to 3:15 pm” uses the same bounded shared-meridiem rule as “3–3:15 pm”. A request that actually names attendees or requests an invite still needs clarification. The Calendar write keeps the existing exact review and provider readback.
+
+## 2026-11-30 · Finish a named commitment from its verified plan
+
+An owner can explicitly ask Oron to mark a saved commitment done once a named reviewed plan in the same chat is verified. The shared model router selects the operation. The handler resolves the two names against the saved commitment confirmation and the committed plan. The chat transaction attaches the plan to the open commitment and saves the owner's instruction together. This changes only the private finish condition. Every external action retains its own approval.
+
+The existing workflow and action stores supply proof. The commitment closes only once the current run succeeds and every action has its matching independently verified provider receipt. A cancelled or unverified plan leaves it open. The scheduled action watcher and plan runner continue using their existing recovery rules. A bounded pass can close a verified commitment after a restart. Forgetting a source, changing a commitment's title, or replacing its plan makes old evidence ineligible. The plan, messages and saved commitment keep their original storage identities.

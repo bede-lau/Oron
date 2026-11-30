@@ -1,0 +1,221 @@
+import { actionHash } from './actions-store';
+import type { ActionProviderReceipt } from './action-types';
+import { HttpError } from './auth';
+import { autoMemorySnapshots } from './auto-memory';
+import { confirmedCommitments, type CompletionPlan, type SavedCompletionPlan } from './commitment-outcome-store';
+import { redactCredentials } from './credential-guard';
+import { evidenceAnchorScopeSql } from './evidence-anchor-sql';
+import type { AssistantReply } from './format';
+import { forgottenContextGuard } from './private-context-guard';
+import { sourceContextGuard } from './source-context-guard';
+import { db, get, type Data, type RecordItem } from './store';
+import { contextMessagesGuard, currentPrivacyRevisionSql } from './turn-guard';
+import { stripQuotedData, WORKFLOW_MODULES, type ActionKind, type WorkflowRun } from './workflow-contracts';
+import { connectionGuardFor, lineageCurrent } from './workflow-lineage';
+import { verifiedSuccess } from './workflow-runner';
+import { committedReviewedRuns, getRun } from './workflow-store';
+
+const providers = { calendar: 'calendar', email: 'gmail', task: 'tasks', notion: 'notion' } satisfies Record<ActionKind, ActionProviderReceipt['provider']>;
+const reply = (summary: string, sources: AssistantReply['sources'] = []): AssistantReply => ({ summary, sources, sections: [], followUp: null });
+const active = (item: RecordItem) => item.status === 'active' || item.status === 'snoozed';
+
+function namedTitle(message: string, role: 'plan' | 'commitment', value: unknown) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 240 || redactCredentials(value) !== value) return null;
+  const title = value.trim();
+  const titles = message.matchAll(new RegExp(String.raw`\b${role}\s+(?:(?:called|named|titled)\s+)?(?:“([^”\n]+)”|"([^"\n]+)"|‘([^’\n]+)’|'([^'\n]+)')`, 'gi'));
+  const literal = [...titles].flatMap(match => match.slice(1).filter(Boolean));
+  if (literal.length) return literal.length === 1 && literal[0].normalize('NFC').toLowerCase() === title.normalize('NFC').toLowerCase() ? literal[0] : null;
+  const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const next = role === 'commitment' ? String.raw`(?:as\s+)?(?:done|complete|finished|closed|doing|going)\b`
+    : String.raw`(?:(?:is|gets|was|has been)\s+)?verified\b`;
+  return new RegExp(String.raw`\b${role}\s+(?:(?:to|called|named|titled)\s+)?(${escaped})(?=\s*(?:[.,!?;]|$)|\s+${next})`, 'iu')
+    .exec(stripQuotedData(message))?.[1] ?? null;
+}
+
+// The model selects the operation, but an invitation to link, a hypothetical
+// question or quoted text cannot set the condition.
+function explicitlyCompletesWhenVerified(message: string) {
+  const directive = stripQuotedData(message).replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  const command = /^(?:(?:please|could you|can you|would you|i want you to)\s+)*(mark|complete|close)\b/i.exec(directive);
+  const condition = /\b(?:when|once|after)\b.+\bplan\b.+\b(?:verified|verification)\b/i.exec(directive);
+  return !!command && !!condition && /\bcommitment\b/i.test(directive.slice(0, condition.index))
+    && (command[1].toLowerCase() !== 'mark' || /\b(?:done|complete|finished|closed)(?:\s+for me)?\s*$/i.test(directive.slice(0, condition.index)))
+    && !/\b(?:don't|do not|not|never|unless|if|maybe|example|rather than|instead of)\b/i.test(directive);
+}
+
+function actionSteps(run: WorkflowRun) {
+  return run.plan.steps.flatMap(step => {
+    const contract = WORKFLOW_MODULES[step.module];
+    return contract?.actionKind ? [{ kind: contract.actionKind, title: contract.label.replace(/^Prepare /, ''), state: run.steps[step.id] }] : [];
+  });
+}
+
+async function currentRun(owner: string, conversationId: string, plan: SavedCompletionPlan) {
+  const run = await getRun(owner, plan.runId);
+  return run?.conversationId === conversationId && run.planHash === plan.planHash
+    && run.privacyRevision === plan.privacyRevision && run.realWorld === true && await lineageCurrent(owner, run) ? run : null;
+}
+
+async function receiptProofs(owner: string, run: WorkflowRun) {
+  if (!verifiedSuccess(run)) return null;
+  const steps = actionSteps(run);
+  if (!steps.length) return null;
+  const proof = await Promise.all(steps.map(async ({ kind, state, title }) => {
+    if (!state?.actionId || state.status !== 'succeeded' || state.verified !== true) return null;
+    const action = await get(owner, 'action', state.actionId);
+    const receipt = action?.receipt as ActionProviderReceipt | undefined;
+    if (!action || action.workflowRunId !== run.id || action.conversationId !== run.conversationId
+      || action.status !== 'succeeded' || action.payload?.kind !== kind || receipt?.verified !== true || !Number.isSafeInteger(action.revision)
+      || receipt.provider !== providers[kind] || !receipt.externalId || !receipt.url
+      || state.output?.externalId !== receipt.externalId || state.output?.receiptUrl !== receipt.url
+      || action.initialPayloadHash !== await actionHash(action.payload)) return null;
+    return { id: action.id, revision: action.revision as number, provider: receipt.provider,
+      externalId: receipt.externalId, url: receipt.url, title };
+  }));
+  return proof.every(item => item !== null) ? proof : null;
+}
+
+/** Supplies the original private proof to the chat append guards and UI. */
+async function runProvenance(owner: string, run: WorkflowRun, contextMessageRefs: { id: string; conversationId: string }[]) {
+  const memoryRevisions = run.lineage.memoryRevisions ?? [];
+  const memories = await Promise.all(memoryRevisions.map(ref => get(owner, 'memory', ref.id)));
+  if (memories.some(memory => !memory)) return null;
+  const autoMemoryGuards = await autoMemorySnapshots(owner, memories as RecordItem[]);
+  if (!autoMemoryGuards) return null;
+  let guard;
+  try { guard = await connectionGuardFor(owner, run.lineage); }
+  catch (error) { if (error instanceof HttpError && error.status === 409) return null; throw error; }
+  return { guard, memoryRevisions, autoMemoryGuards,
+    wikiRevisions: run.lineage.wikiRevisions ?? [], sourceRevisions: run.lineage.sourceRevisions,
+    contextMessageRefs: [...contextMessageRefs, ...run.lineage.contextMessageRefs] };
+}
+
+export async function commitmentOutcomeForTurn(owner: string, conversationId: string, message: string, args: Data, durable: boolean) {
+  if (args.operation !== 'link' && args.operation !== 'status') return { reply: reply('Which saved commitment should I check?') };
+  const title = namedTitle(message, 'commitment', args.commitmentTitle);
+  if (!title) return { reply: reply('Which commitment should I check?') };
+  const found = await confirmedCommitments(owner, conversationId, title);
+  if (!found.length) return { reply: reply('I couldn’t find that saved commitment in this chat') };
+  if (found.length !== 1) return { reply: reply('I found more than one commitment with that title') };
+  const { item, confirmationId } = found[0];
+  const snapshot = { id: item.id, updatedAt: item.updatedAt, status: String(item.status) };
+  const captureIds = [confirmationId, item.commitment.reviewMessageId].filter((id): id is string => typeof id === 'string');
+  const contextMessageRefs = captureIds.map(id => ({ id, conversationId }));
+  const attached = item.commitment.completionPlan as SavedCompletionPlan | undefined;
+  if (args.operation === 'status') {
+    if (!attached || attached.commitmentTitle !== item.title || attached.state === 'unavailable') {
+      const summary = item.status === 'completed' ? 'That commitment is marked done' : !active(item) ? 'That commitment is closed'
+        : attached ? 'Still open. I couldn’t verify the linked plan for this commitment' : 'That commitment is still open';
+      return { reply: reply(summary), snapshot, provenance: { contextMessageRefs } };
+    }
+    const run = await currentRun(owner, conversationId, attached);
+    const provenance = run && await runProvenance(owner, run, [...contextMessageRefs, ...attached.evidenceMessageIds.map(id => ({ id, conversationId })), { id: attached.instructionMessageId, conversationId }]);
+    if (!run || !provenance) return { reply: reply(item.status === 'completed' ? 'That commitment is marked done' : 'Still open. I couldn’t verify the linked plan here'), snapshot, provenance: { contextMessageRefs } };
+    const proof = item.status === 'completed' && attached.state === 'verified' ? await receiptProofs(owner, run) : null;
+    const summary = proof ? 'Done. I verified the linked plan'
+      : item.status === 'completed' ? 'That commitment is marked done'
+      : !active(item) ? 'That commitment is closed'
+      : run.status === 'awaiting_approval' ? 'Still open. The plan is waiting for your approval'
+      : run.status === 'paused_unknown' ? 'Still open. I couldn’t confirm the provider result yet'
+      : ['cancelled', 'stale', 'partial', 'failed'].includes(run.status) ? 'Still open. The plan stopped before I could verify it'
+      : 'Still open. I’ll check the linked plan before marking it done';
+    return { reply: reply(summary, proof?.map(({title, url}) => ({title, url}))), snapshot, provenance, run,
+      actions: proof?.map(({id,revision}) => ({id,revision,status:'succeeded'})) };
+  }
+  if (!active(item)) return { reply: reply('That commitment is already closed'), snapshot, provenance: { contextMessageRefs } };
+  const planTitle = namedTitle(message, 'plan', args.planTitle);
+  const refersToCurrentPlan = args.planTitle === null && /\b(?:this|that|the current|my current) plan\b/i.test(stripQuotedData(message));
+  if (!durable || (!planTitle && !refersToCurrentPlan) || !explicitlyCompletesWhenVerified(message)) {
+    return { reply: reply('Which reviewed plan should finish this commitment?') };
+  }
+  const candidates = await committedReviewedRuns(owner, conversationId, planTitle, !!planTitle);
+  if (candidates.length !== 1) return { reply: reply(candidates.length ? 'Which reviewed plan did you mean? Send its name' : 'I couldn’t find that reviewed plan in this chat') };
+  const { run, anchorId, originId } = candidates[0];
+  if (!actionSteps(run).length || !['awaiting_approval', 'paused_unknown', 'running', 'succeeded'].includes(run.status) || !await lineageCurrent(owner, run)) {
+    return { reply: reply('I can’t verify that plan for this commitment') };
+  }
+  const evidenceMessageIds = [...new Set([...captureIds, anchorId, originId])];
+  const provenance = await runProvenance(owner, run, evidenceMessageIds.map(id => ({ id, conversationId })));
+  if (!provenance) return { reply: reply('I can’t verify that plan for this commitment') };
+  const plan: CompletionPlan = { runId: run.id, planHash: run.planHash, commitmentTitle: item.title, privacyRevision: run.privacyRevision, evidenceMessageIds };
+  return { reply: reply('I’ll mark it done once I’ve verified the whole plan'), snapshot, run, plan, provenance };
+}
+
+/** Close only committed links with current, byte-matched workflow and provider evidence. */
+export async function settleCommitmentOutcomes(owner: string, now = Date.now(), runId: string | null = null) {
+  const rows = await db().prepare(`SELECT f.id FROM records f JOIN records run ON run.owner=f.owner AND run.kind='workflow-run'
+    AND run.id=CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.completionPlan.runId') END
+    WHERE f.owner=? AND f.kind='followup'
+      AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.status') IN ('active','snoozed')
+        AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking' ELSE 0 END
+      AND CASE WHEN json_valid(run.data) THEN json_extract(run.data,'$.status')='succeeded'
+        AND json_extract(run.data,'$.privacyRevision')=${currentPrivacyRevisionSql('run.owner')} ELSE 0 END
+      AND (? IS NULL OR run.id=?) ORDER BY f.updated_at,f.id LIMIT 4`).bind(owner, runId, runId).all<{id:string}>();
+  for (const { id } of rows.results ?? []) {
+    const item = await get(owner, 'followup', id);
+    const plan = item?.commitment?.completionPlan as SavedCompletionPlan | undefined;
+    if (!item || !plan || !active(item) || plan.state !== 'tracking') continue;
+    const conversationId = String(item.commitment.conversationId);
+    const run = await currentRun(owner, conversationId, plan);
+    const proof = run && plan.commitmentTitle === item.title ? await receiptProofs(owner, run) : null;
+    const where = ` WHERE owner=? AND kind='followup' AND id=?
+      AND json_extract(data,'$.status') IN ('active','snoozed')
+      AND json_extract(data,'$.commitment.completionPlan')=json(?)`;
+    const binding = [now, owner, id, JSON.stringify(plan)];
+    const markUnavailable = (guard = '', bindings: (string | number)[] = []) => db().prepare(
+      "UPDATE records SET data=json_set(data,'$.commitment.completionPlan.state','unavailable'),updated_at=MAX(updated_at+1,?)" + where + guard
+    ).bind(...binding, ...bindings).run();
+    if (!run || !proof) {
+      // These are terminal outcomes, not a temporary fetch failure. Clear the
+      // eligible marker so one stale plan cannot starve the next batch.
+      await markUnavailable();
+      continue;
+    }
+    const anchors = [...plan.evidenceMessageIds, plan.instructionMessageId].map(id => ({ id, conversationId }));
+    const provenance = await runProvenance(owner, run, anchors);
+    if (!provenance) { await markUnavailable(); continue; }
+    const refs = provenance.contextMessageRefs;
+    const messageGuard = contextMessagesGuard(owner, refs);
+    const evidence = [...refs.map(ref => ({kind:'message',id:ref.id})), ...run.lineage.sourceRevisions.map(ref => ({kind:'source',id:ref.id})),
+      ...provenance.memoryRevisions.map(ref => ({kind:'memory',id:ref.id})), ...provenance.wikiRevisions.map(ref => ({kind:'wiki-page',id:ref.id}))];
+    const forget = forgottenContextGuard(owner, evidence);
+    const sources = sourceContextGuard(owner, evidence, now);
+    const connection = provenance.guard;
+    const connectionSql = connection ? " AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)" : '';
+    const lineageSql = `${messageGuard.sql} ${forget.sql} ${sources.sql}`;
+    const lineageBindings = [...messageGuard.bindings, ...forget.bindings, ...sources.bindings];
+    const settled = await db().prepare(
+      "UPDATE records SET data=json_set(data,'$.status','completed','$.completedAt',?,'$.commitment.completionPlan.state','verified'),updated_at=MAX(updated_at+1,?)" + where + `
+      AND json_extract(data,'$.title')=?
+      AND EXISTS (SELECT 1 FROM records wf WHERE wf.owner=records.owner AND wf.kind='workflow-run' AND wf.id=? AND wf.updated_at=?
+        AND json_extract(wf.data,'$.status')='succeeded' AND json_extract(wf.data,'$.planHash')=?
+        AND json_extract(wf.data,'$.privacyRevision')=${currentPrivacyRevisionSql('wf.owner')})
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM records a
+        WHERE a.owner=records.owner AND a.kind='action' AND a.id=json_extract(r.value,'$.id')
+        AND json_extract(a.data,'$.revision')=json_extract(r.value,'$.revision') AND json_extract(a.data,'$.status')='succeeded'
+        AND json_extract(a.data,'$.workflowRunId')=? AND json_extract(a.data,'$.receipt.verified')=1
+        AND json_extract(a.data,'$.receipt.provider')=json_extract(r.value,'$.provider')
+        AND json_extract(a.data,'$.receipt.externalId')=json_extract(r.value,'$.externalId')
+        AND json_extract(a.data,'$.receipt.url')=json_extract(r.value,'$.url')))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM records s
+        WHERE s.owner=records.owner AND s.kind='source' AND s.id=json_extract(r.value,'$.id')
+        AND CAST(COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at) AS TEXT)=CAST(json_extract(r.value,'$.revision') AS TEXT)
+        AND COALESCE(json_extract(r.value,'$.expiresAt'),?)>?))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM records m
+        WHERE m.owner=records.owner AND m.kind=json_extract(r.value,'$.kind') AND m.id=json_extract(r.value,'$.id')
+        AND m.updated_at=json_extract(r.value,'$.updatedAt')))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM records m
+        WHERE m.owner=records.owner AND m.kind=json_extract(r.value,'$.kind') AND m.id=json_extract(r.value,'$.id')
+        AND m.data=json_extract(r.value,'$.raw') AND ${evidenceAnchorScopeSql('m')}))
+      ${lineageSql}${connectionSql}`).bind(
+      now, ...binding, plan.commitmentTitle, run.id, run.updatedAt, run.planHash,
+      JSON.stringify(proof), run.id, JSON.stringify(run.lineage.sourceRevisions), now+1, now,
+      JSON.stringify([...provenance.memoryRevisions.map(ref=>({...ref,kind:'memory'})), ...provenance.wikiRevisions.map(ref=>({...ref,kind:'wiki-page'}))]),
+      JSON.stringify(provenance.autoMemoryGuards), ...lineageBindings,
+      ...(connection ? ['settings:'+owner, '$.'+connection.field, connection.value] : [])
+    ).run();
+    // A deleted or revoked anchor should not keep competing for the eligible
+    // batch. A concurrent progress save or title change is re-read next time.
+    if (!settled.meta.changes) await markUnavailable(` AND NOT (1=1${lineageSql})`, lineageBindings);
+  }
+}
