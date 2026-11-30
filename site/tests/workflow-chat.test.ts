@@ -1452,6 +1452,10 @@ test('Telegram closes a captured commitment only after both separately approved 
    };
    if(text.startsWith('Can you keep track of my promise'))return selection('capture_personal_commitment',{task:commitmentTitle,person:'Maya',deadlineDay:'17 December 2026',reminderRequested:true,reminderDay:'tmr',reminderTime:'5 pm',timeZone:null});
    if(text==='confirm commitment')return selection('review_personal_commitment');
+   if(text.endsWith('after cancelling the Calendar draft?')){
+    assert.match(String(body.instructions),/Route status questions by what the owner is asking about/);
+    assert.ok(names.includes('check_action_status'),'the model decides which of the eligible status tools fits');
+   }
    if(text.includes('my commitment “'))return selection('track_commitment_outcome',{operation:text.includes('plan “')?'link':'status',commitmentTitle,planTitle:text.includes('plan “')?'Oron Cross-app QA 306':null});
    if(text.includes('the commitment “'))return selection('track_commitment_outcome',{operation:'link',commitmentTitle,planTitle:'Oron Cross-app QA'});
    if(text.includes('my commitment to coordinate'))return selection('track_commitment_outcome',{operation:'link',commitmentTitle,planTitle:null});
@@ -1555,9 +1559,10 @@ test('Telegram closes a captured commitment only after both separately approved 
  const originalDraft=f.sqlite.prepare('SELECT data,updated_at FROM records WHERE id=?').get(draft.id) as {data:string;updated_at:number};
  await ownerActions().cancel('owner',draft.id,null,draft.revision);
  assert.equal((await getRun('owner',runId))?.status,'awaiting_approval','a cancelled action can precede the next plan update');
- await say(799,commitmentStatus);
+ await say(799,commitmentStatus.replace(/\?$/,' after cancelling the Calendar draft?'));
  assert.match(lastReply(),/Still open\. The plan stopped before I could verify it/);
  assert.equal((await readCommitment()).status,'active');
+ assert.deepEqual([calendar.length,calendarReads,tasks.length,approvals().length],[0,0,0,1],'a commitment status check reads the existing draft without calling Calendar or asking for another approval');
  f.sqlite.prepare('UPDATE records SET data=?,updated_at=? WHERE id=?').run(originalDraft.data,originalDraft.updated_at,draft.id);
  await say(804,'Hey');
  await say(805,'What happened to the “Oron Cross-app QA 306” plan?');
