@@ -536,6 +536,9 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  const canCheck=watch.canCheckActionOutcome(updated);
  if(!canCheck||['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
  await sendActionOutcome(owner,updated,chatId,userId,token,armed&&canCheck);
+ if(!workflowRunId&&finished&&updated.payload.kind==='calendar'&&updated.receipt?.verified){
+  await (await import('./commitment-calendar-outcome')).settleCalendarCommitmentOutcomes(owner,Date.now(),updated.id).catch(()=>undefined);
+ }
  if(workflowRunId&&finished&&updated.receipt?.verified){
   await watch.continueActionOutcomeWatch(owner,updated.id,{
    text:(text,pair)=>sendPlainText(owner,text,pair),review:linkedActionReviewDelivery(owner),

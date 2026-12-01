@@ -208,6 +208,7 @@ export async function tickScheduled(owner: string, now = Date.now()) {
     review: linkedActionReviewDelivery(owner),
   });
   await (await import('./commitment-outcome')).settleCommitmentOutcomes(owner, now);
+  await (await import('./commitment-calendar-outcome')).settleCalendarCommitmentOutcomes(owner, now);
   if (!quietNow) {
     report.followups = await deliverDueFollowups(owner, now, timeZone, hours);
     report.watches = await checkDueWatches(owner, now, timeZone, hours);

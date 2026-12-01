@@ -1699,3 +1699,130 @@ test('cancelling a workflow invalidates the write authority of its already revie
  assert.equal(state.writes,0);
  assert.equal(f.rows('action').find(candidate=>candidate.id===action.id)?.receipt,undefined);
 });
+
+test('Telegram can finish a named commitment after independent verification of a single reviewed Calendar event',async t=>{
+ const start=Date.UTC(2026,10,30,12);
+ t.mock.timers.enable({apis:['Date'],now:start});
+ const f=await captureFixture(t);
+ const prior={token:environment.TELEGRAM_BOT_TOKEN,secret:environment.TELEGRAM_WEBHOOK_SECRET,router:environment.MODEL_FIRST_ROUTER};
+ environment.MODEL_FIRST_ROUTER='true';
+ environment.TELEGRAM_BOT_TOKEN='12345:synthetic_workflow_bot_token_12345';
+ environment.TELEGRAM_WEBHOOK_SECRET='synthetic-calendar-commitment';
+ t.after(()=>{environment.TELEGRAM_BOT_TOKEN=prior.token;environment.TELEGRAM_WEBHOOK_SECRET=prior.secret;environment.MODEL_FIRST_ROUTER=prior.router;});
+ f.sqlite.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
+ const {keySet,saveSettings,settings}=await import('../lib/oron/store.ts');
+ await keySet('owner','owner');
+ await saveSettings('owner',{...await settings('owner'),timeZone:'Europe/London',telegramChatId:'123',telegramUserId:'456',googleExpires:start+3_600_000});
+ const {webhookRequest}=await import('../lib/oron/telegram.ts');
+ const {tickScheduled}=await import('../lib/oron/scheduling.ts');
+ const {listFollowups}=await import('../lib/oron/followups.ts');
+ const {settleCalendarCommitmentOutcomes}=await import('../lib/oron/commitment-calendar-outcome.ts');
+ const commitmentTitle='schedule Maya’s demo', eventTitle='Maya Demo QA Telegram';
+ const booking='Schedule a private calendar event called “'+eventTitle+'” on 17 December 2026 from 3 to 3:15 pm London time.';
+ const link='Mark my commitment “'+commitmentTitle+'” done once the Calendar event “'+eventTitle+'” is verified as added.';
+ const status='What’s the status of my commitment “'+commitmentTitle+'”?';
+ const telegram:Data[]=[], events:Data[]=[];
+ let calendarReadable=false, calendarReads=0;
+ const delegated=captureFetch({planner:0,writes:0,gmail:0});
+ globalThis.fetch=(async(input,init)=>{
+  const url=new URL(String(input)), method=init?.method??'GET';
+  const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
+  if(url.hostname==='api.openai.com'&&Array.isArray(body?.tools)){
+   const tools=body.tools.map((tool:Data)=>tool.name);
+   const message=String(JSON.parse(body.input).message);
+   const select=(name:string,args:Data)=>{
+    assert.ok(tools.includes(name),name+' must be available to the model');
+    return Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
+   };
+   if(message.startsWith('Can you keep track of my promise'))return select('capture_personal_commitment',
+    {task:commitmentTitle,person:'Maya',deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null});
+   if(message==='confirm commitment')return select('review_personal_commitment',{});
+   if(message===booking)return select('prepare_calendar_booking',{request:booking,contextMode:'new_event',title:eventTitle,date:'2026-12-17',
+    startTime:'15:00',endTime:'15:15',durationMinutes:null,timeZone:'Europe/London',location:null,description:null,venueSearchQuery:null});
+   if(/my commitment/.test(message))return select('track_commitment_outcome',{operation:message.startsWith('What’s')?'status':'link',
+    commitmentTitle,planTitle:null,calendarEventTitle:message.startsWith('What’s')?null:eventTitle});
+  }
+  if(url.hostname==='api.telegram.org'){
+   const name=url.pathname.split('/').at(-1)!;
+   telegram.push({name,body});
+   return Response.json({ok:true,result:name==='sendMessage'?{message_id:telegram.length}:true});
+  }
+  if(url.hostname==='www.googleapis.com'){
+   const calendar='/calendar/v3/calendars/primary/events';
+   if(url.pathname.endsWith('/freeBusy'))return Response.json({calendars:{primary:{busy:[]}}});
+   if(url.pathname===calendar&&method==='POST'){
+    events.push(body!);
+    return Response.json({id:body!.id});
+   }
+   if(events.length&&url.pathname===calendar+'/'+events[0].id){
+    calendarReads++;
+    return calendarReadable?Response.json({...events[0],status:'confirmed',htmlLink:'https://calendar.google.com/event?eid='+events[0].id}):new Response('{}',{status:404});
+   }
+  }
+  return delegated(input,init);
+ }) as typeof fetch;
+ const chat={id:123,type:'private'},from={id:456};
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example.test/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'synthetic-calendar-commitment'},body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+ };
+ const say=(id:number,text:string)=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
+ const lastMessage=()=>telegram.findLast(call=>call.name==='sendMessage')?.body;
+ const lastReply=()=>String(lastMessage()?.text);
+ const savedCommitment=async()=>(await listFollowups('owner'))[0]!;
+ await say(910,'Can you keep track of my promise to schedule Maya’s demo?');
+ await say(911,'confirm commitment');
+ assert.equal((await savedCommitment()).status,'active');
+ await say(912,link);
+ assert.match(lastReply(),/couldn’t find that reviewed Calendar event/);
+ await say(913,booking);
+ const approval=telegram.findLast(call=>call.name==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0]?.[0]?.text==='Approve & run')?.body;
+ const [draft]=f.rows('action');
+ assert.equal(draft?.payload.title,eventTitle);
+ assert.ok(approval,'the signed draft should include the approval callback');
+ await say(914,link.replace('Mark','Do not mark'));
+ await say(915,link.replace(eventTitle,'Another title'));
+ assert.equal((await savedCommitment()).commitment.completionPlan,undefined,'no link from negation or a name the owner did not supply');
+ await say(916,link);
+ assert.match(lastReply(),/I’ll mark it done once I’ve verified it was added to your calendar/);
+ const armed=await savedCommitment();
+ assert.equal(armed.commitment.completionPlan.actionId,draft.id);
+ assert.equal(events.length,0,'linking a finish condition grants no approval');
+ const pending=f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(armed.id) as {data:string};
+ const callback={update_id:918,callback_query:{id:'918',from,message:{chat,message_id:approval.message_id},data:approval.reply_markup.inline_keyboard[0][0].callback_data}};
+ await deliver(callback);
+ await deliver(callback);
+ assert.deepEqual([events.length,calendarReads,f.rows('action')[0].status],[1,1,'unknown']);
+ await say(919,status);
+ assert.match(lastReply(),/Still open.*couldn’t confirm the Calendar result/);
+ assert.equal((await savedCommitment()).status,'active');
+ const tick=start+16*60_000;
+ t.mock.timers.setTime(tick);
+ calendarReadable=true;
+ await tickScheduled('owner',tick);
+ assert.deepEqual([events.length,calendarReads,(await savedCommitment()).status],[1,2,'completed']);
+ await say(925,status+' Include exact sources.');
+ assert.match(lastReply(),/Done\. I verified it was added to your calendar/);
+ assert.ok(lastMessage()?.entities?.some((entry:Data)=>entry.url==='https://calendar.google.com/event?eid='+events[0].id));
+ await say(926,status);
+ assert.doesNotMatch(lastReply(),/Sources/);
+ const reset=()=>f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(pending.data,armed.id);
+ reset();
+ const good=f.rows('action')[0];
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.payload.title','Different payload') WHERE id=?").run(draft.id);
+ await settleCalendarCommitmentOutcomes('owner',tick);
+ assert.equal((await savedCommitment()).status,'active','a receipt from a changed payload does not close the commitment');
+ assert.equal((await savedCommitment()).commitment.completionPlan.state,'unavailable');
+ const boundReview=armed.commitment.completionPlan.evidenceMessageIds.at(-2);
+ assert.ok(boundReview);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.payload.title',?) WHERE id=?").run(good.payload.title,draft.id);
+ reset();
+ f.sqlite.prepare("DELETE FROM records WHERE kind='message' AND id=?").run(boundReview);
+ await settleCalendarCommitmentOutcomes('owner',tick);
+ assert.equal((await savedCommitment()).status,'active','the original committed review must still exist');
+ assert.equal(events.length,1,'settlement never repeats a provider write');
+});
