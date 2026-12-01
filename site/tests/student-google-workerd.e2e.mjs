@@ -58,6 +58,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(ledger)bindings.STUDENT_LEDGER_PARTICIPANTS=roster;
  if(capture)bindings.STUDENT_CALENDAR_CAPTURE_PARTICIPANTS=roster;
  if(groups)bindings.GROUP_COORDINATION_PREVIEW='true';
+ if(groups&&telegram)bindings.STUDENT_GROUP_TELEGRAM_PARTICIPANTS=roster;
  if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
   TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
  if(agendaScheduler)Object.assign(bindings,{SCHEDULER_SECRET:agendaSchedulerSecret,SERVICE_TICKS_ENABLED:'true'});
@@ -1196,6 +1197,45 @@ test('compiled shared task release leaves the agreed plan and membership intact'
  assert.deepEqual(other.tasks,released.tasks);
  assert.equal(other.plan.agreed,true);
  assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled scheduler sends only withdrawal after a group plan changes and is withdrawn',{timeout:35_000},async t=>{
+ const f=await setup(t,{groups:true,telegram:true,agendaScheduler:true});
+ await f.linkTelegram(a,101);await f.linkTelegram(b,202);
+ const offset=12-new Date().getUTCHours();
+ const timeZone=offset===0?'UTC':'Etc/GMT'+(offset>0?'-':'+')+Math.abs(offset);
+ await f.request(b,base+'/notification-preferences',{grantVersion:null,version:null,timeZone,quietHours:{start:'22:00',end:'07:00'}});
+ const group=await f.request(a,'/api/group-coordination',{title:'Private fixture group'},201);
+ const path='/api/group-coordination/'+group.id;
+ let revision=group.revision;
+ async function act(actor,operation,fields={}){
+  const result=await f.request(actor,path,{operation,revision,...fields});
+  revision=result.revision;
+  return result;
+ }
+ await act(a,'invite',{participant:b});await act(b,'join');
+ await act(b,'set-plan-notices',{enabled:true});
+ const route=await f.request(b,path);
+ await act(b,'set-telegram-notices',{enabled:true,binding:route.telegramDestination.version});
+ const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000,hour=3_600_000;
+ for(const actor of [a,b])await act(actor,'share-availability',{start,end:start+3*hour});
+ const first=await act(a,'propose-plan',{title:'Private fixture plan',start,end:start+hour});
+ const second=await act(a,'reschedule-plan',{planId:first.plan.id,start:start+hour,end:start+2*hour});
+ await act(a,'withdraw-plan',{planId:second.plan.id});
+ const before=await f.request(b,path);
+ assert.equal(before.plan,null);
+ assert.equal(before.notices.filter(notice=>notice.delivery==='queued').length,3);
+ const outbound=f.telegramSends.length;
+ for(let count=0;count<2;count++){
+  const response=await f.tick();assert.equal(response.status,200,await response.text());
+ }
+ assert.deepEqual(f.telegramSends.slice(outbound),[{chatId:'202',text:'There is a new plan update on one of your Oron group boards. Open the board to review it.'}]);
+ const after=await f.request(b,path);
+ assert.deepEqual(after.notices.map(notice=>[notice.kind,notice.delivery]).sort(),[
+  ['proposed','cancelled'],['time-changed','cancelled'],['withdrawn','sent'],
+ ]);
+ assert.deepEqual((await f.request(a,path)).notices,[]);
  assert.deepEqual(f.unexpected,[]);
 });
 
