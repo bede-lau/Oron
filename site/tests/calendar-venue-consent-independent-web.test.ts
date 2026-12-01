@@ -1,10 +1,9 @@
-import test from 'node:test';
+import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {ask,ownerActions,venueFixture,bookingArgs,venueWebResult} from './calendar-venue-harness.ts';
 import type {ActionPayload,ActionRecord} from '../lib/oron/action-types.ts';
 import {independentPublicSearchQuery,withoutIanaTimeZones} from '../lib/oron/independent-public-search.ts';
 
-type TestContext={after:(fn:()=>void)=>void};
 const updatePayloadCanaries=['UPDATE-TITLE-CANARY-173','UPDATE-EVENT-ID-CANARY-284','UPDATE-LOCATION-CANARY-395','UPDATE-OLD-LOCATION-CANARY-406','UPDATE-ETAG-CANARY-517','2038-04-05T08:17:00.000Z','2038-04-05T09:23:00.000Z','2038-04-06T10:29:00.000Z','2038-04-06T11:31:00.000Z','2038-04-07T12:41:00.000Z'];
 const privateCanaries=[
  'PRIVATE-VENUE-CANARY-771',
@@ -26,6 +25,9 @@ const consentState=(fixture:ReturnType<typeof venueFixture>)=>{
 const stableConsent=(state:Record<string,unknown>|undefined)=>state&&Object.fromEntries(['v','actionId','revision','query','baseQuery','areaName','validatedPublicQuery','payloadHash','mode','status'].filter(key=>key in state).map(key=>[key,state[key]]));
 
 async function createPendingConsent(context:TestContext,kind:'calendar'|'calendar-update'='calendar',options:{area?:string;privateTitle?:string;originalRequestIncludesLondonTimezone?:boolean}={}){
+ // The live clock in router instructions can incidentally contain a substring
+ // used as a private event canary. Keep the permitted clock stable in this fixture.
+ context.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,9,28,9,37,24)});
  const fixture=venueFixture(context);await fixture.connect();
  const seeded=await fixture.seedDraft(kind);
  if(options.originalRequestIncludesLondonTimezone){

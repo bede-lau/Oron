@@ -1543,7 +1543,7 @@ async function cancellationFixture(t:Context){
  const event:Data={id:'personal-1',summary:'Private rehearsal',status:'confirmed',eventType:'default',organizer:{self:true},etag:'"snapshot-1"',
   start:{dateTime:'2026-10-31T19:00:00Z'},end:{dateTime:'2026-10-31T20:30:00Z'},htmlLink:'https://calendar.google.com/calendar/event?eid=personal-1'};
  const state={event,requests:[] as {method:string,url:URL,headers:Headers}[],listCopy:false,lost:false,absent:false,wrongTombstone:false,precondition:false,disconnect:false,
-  providerEvents:null as null|Map<string,Data>,loseInsert:false,rejectInsert:false};
+  providerEvents:null as null|Map<string,Data>,loseInsert:false,rejectInsert:false,wrongUpdate:false,patched:false};
  const delegate=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
@@ -1571,6 +1571,15 @@ async function cancellationFixture(t:Context){
    if(state.disconnect){const linked=await settings('owner');delete linked.googleAccessToken;await saveSettings('owner',linked);}
    if(state.absent)return new Response(null,{status:404});
    if(selected.status==='cancelled')return Response.json({id:state.wrongTombstone?'personal-2':selected.id,status:'cancelled'});
+   if(state.patched&&state.wrongUpdate)return Response.json({...selected,location:'different place'});
+   return Response.json(selected);
+  }
+  if(method==='PATCH'){
+   assert.equal(new Headers(init?.headers).get('If-Match'),selected.etag);
+   const patch=JSON.parse(String(init?.body));
+   assert.deepEqual(Object.keys(patch).sort(),['end','start']);
+   Object.assign(selected,patch,{etag:'"snapshot-2"',updated:new Date().toISOString()});
+   state.patched=true;
    return Response.json(selected);
   }
   assert.equal(method,'DELETE');
@@ -1894,4 +1903,108 @@ test('Calendar rebooking recovers its identity after a stale approval or a defin
  assert.equal(result.status,'succeeded');
  assert.notEqual(result.receipt?.externalId,originalId);
  assert.equal(f.inserted.length,2);
+});
+
+test('a Telegram commitment closes only after the exact Calendar cancellation is independently verified',async t=>{
+ const {f,state,message,texts,approve,action}=await cancellationFixture(t);
+ const siteOrigin=environment.SITE_ORIGIN;
+ environment.SITE_ORIGIN='https://oron-fixture.chatgpt.site';
+ t.after(()=>{environment.SITE_ORIGIN=siteOrigin;});
+ const commitmentTitle='clear the rehearsal';
+ await message(2011,'Can you keep track of my promise to clear the rehearsal?', 'capture_personal_commitment',{
+  task:commitmentTitle,person:null,deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null,
+ });
+ await message(2012,'confirm commitment','review_personal_commitment');
+ await message(2013,CANCEL_TEXT);
+ const pending=await action();
+ const status=()=>f.sqlite.prepare("SELECT json_extract(data,'$.status') AS status FROM records WHERE kind='followup' AND json_extract(data,'$.title')=?").get(commitmentTitle)?.status;
+ assert.equal(status(),'active');
+
+ const link='Mark my commitment “clear the rehearsal” done after the Calendar event “Private rehearsal” is cancelled';
+ await message(2014,link,'track_commitment_outcome',{operation:'link',commitmentTitle,planTitle:null,calendarCancellationTitle:'A different event'});
+ assert.match(texts().at(-1)??'',/Which Calendar cancellation/);
+ assert.equal(status(),'active');
+ await message(2015,link,'track_commitment_outcome',{operation:'link',commitmentTitle,planTitle:null,calendarCancellationTitle:'Private rehearsal'});
+ assert.match(texts().at(-1)??'',/mark it done once I’ve verified the cancellation/);
+ const linkCall=f.requests.find(r=>r.body?.tools?.some((tool:Data)=>tool.name==='track_commitment_outcome'&&tool.parameters.properties.calendarCancellationTitle));
+ assert.ok(linkCall,'model must choose the exact Calendar cancellation condition');
+ assert.equal(state.requests.filter(item=>item.method==='DELETE').length,0);
+
+ state.lost=true;
+ await approve(2016);
+ assert.equal((await action()).status,'unknown');
+ assert.equal(status(),'active');
+ const tick=async(now:number)=>{t.mock.timers.setTime(now);await tickScheduled('owner',now);};
+ const morning=Date.UTC(2026,9,31,9);
+ state.absent=true;
+ await tick(morning);
+ assert.equal(status(),'active','a missing event proves nothing');
+ state.absent=false;
+ state.wrongTombstone=true;
+ await tick(morning+16*60_000);
+ assert.equal(status(),'active','another event’s tombstone cannot close the commitment');
+ state.wrongTombstone=false;
+ await tick(morning+32*60_000);
+ await tick(morning+48*60_000);
+ assert.equal((await action()).receipt?.externalId,'personal-1');
+ assert.equal(status(),'completed');
+ assert.equal(state.requests.filter(item=>item.method==='DELETE').length,1);
+ assert.equal(texts().filter(line=>line==='Cancelled').length,1);
+ await message(2017,'What’s the status of my commitment “clear the rehearsal”? Cite the source','track_commitment_outcome',{
+  operation:'status',commitmentTitle,planTitle:null,
+ });
+ assert.match(texts().at(-1)??'',/I verified the cancellation in Calendar/);
+ const receipt=f.telegram.filter(item=>item.method==='sendMessage').at(-1)?.body;
+ assert.ok(receipt?.entities?.some((entity:Data)=>entity.type==='text_link'&&entity.url==='https://oron-fixture.chatgpt.site/?action='+pending.id+'#drafts'));
+});
+
+
+test('a Telegram commitment stays open until Google confirms the exact reviewed new Calendar time',async t=>{
+ const {f,state,message,texts,approve,action}=await cancellationFixture(t);
+ Object.assign(state.event,{summary:'Dinner with Maya',updated:'2026-10-30T08:00:00Z',location:'Same place',
+  start:{...state.event.start,timeZone:'Europe/London'},end:{...state.event.end,timeZone:'Europe/London'}});
+ const title='move dinner with Maya';
+ await message(2111,'Can you keep track of my promise to move dinner with Maya?', 'capture_personal_commitment',{
+  task:title,person:null,deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null,
+ });
+ await message(2112,'confirm commitment','review_personal_commitment');
+ const edit='Move my dinner with Maya on 2026-10-31 to 8 pm';
+ await message(2113,edit,'prepare_external_action',{kind:'calendar',request:edit});
+ assert.match(texts().at(-1)??'',/calendar update/i);
+ const draft=await action();
+ assert.equal(draft.payload.kind,'calendar-update');
+ if(draft.payload.kind!=='calendar-update')throw new Error('expected an update draft');
+ assert.equal(draft.payload.start,'2026-10-31T20:00:00.000Z');
+ assert.equal(draft.payload.end,'2026-10-31T21:30:00.000Z');
+ const completion=()=>f.sqlite.prepare("SELECT json_extract(data,'$.status') AS status, json_extract(data,'$.commitment.completionPlan.target') AS target FROM records WHERE kind='followup' AND json_extract(data,'$.title')=?").get(title);
+ const link='Mark my commitment “move dinner with Maya” done once the Calendar event “Dinner with Maya” is rescheduled';
+ await message(2114,link,'track_commitment_outcome',{operation:'link',commitmentTitle:title,planTitle:null,calendarEventTitle:'Dinner with Maya'});
+ assert.equal(completion()?.target,null,'an update cannot be verified by an event-creation receipt');
+ await message(2115,link,'track_commitment_outcome',{operation:'link',commitmentTitle:title,planTitle:null,calendarUpdateTitle:'Dinner with Maya'});
+ assert.match(texts().at(-1)??'',/mark it done once I’ve verified the Calendar update/);
+ assert.equal(completion()?.target,'calendar-update');
+ assert.equal(state.requests.filter(item=>item.method==='PATCH').length,0);
+
+ state.wrongUpdate=true;
+ await approve(2116,456,'Approve & run');
+ assert.equal((await action()).status,'unknown');
+ assert.equal(completion()?.status,'active');
+ const morning=Date.UTC(2026,9,31,9);
+ t.mock.timers.setTime(morning);
+ await tickScheduled('owner',morning);
+ assert.equal(completion()?.status,'active');
+ state.wrongUpdate=false;
+ t.mock.timers.setTime(morning+16*60_000);
+ await tickScheduled('owner',morning+16*60_000);
+ assert.equal(completion()?.status,'completed');
+ assert.equal((await action()).receipt?.externalId,'personal-1');
+ assert.equal(state.requests.filter(item=>item.method==='PATCH').length,1);
+ assert.equal(state.requests.filter(item=>item.method==='POST').length,0);
+ assert.equal(state.requests.filter(item=>item.method==='DELETE').length,0);
+ await message(2117,'What’s the status of my commitment “move dinner with Maya”? Cite the source','track_commitment_outcome',{
+  operation:'status',commitmentTitle:title,planTitle:null,
+ });
+ assert.match(texts().at(-1)??'',/I verified the update in Calendar/);
+ const receipt=f.telegram.filter(item=>item.method==='sendMessage').at(-1)?.body;
+ assert.ok(receipt?.entities?.some((entity:Data)=>entity.type==='text_link'&&entity.url===state.event.htmlLink));
 });

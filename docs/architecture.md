@@ -477,3 +477,9 @@ A signed text turn in the owner’s web chat or private Telegram chat can ask th
 The shared web and Telegram chat router recognizes when an answer could belong to an open grocery review. In that case the scoped model selector receives the actual owner message and a hint saying whether the review is recent or earlier. It can choose the grocery tool or hand the message to ordinary chat. The grocery adapter still owns accepted packs, offer freshness, the read-only quote and the merchant link.
 
 The conversation store holds the latest review marker and, if open, its existing ten-minute expiry and selection. An unrelated reply does not inherit this state. When a later grocery turn resumes it, use the newest marker in that owner's conversation and honor the conversation privacy fence. A result that closes the review also records a marker, so an older offer cannot reappear.
+
+## Complete a commitment after a Calendar change
+
+The shared outcome registry distinguishes an event creation, an update and a cancellation. The chat selector proposes the typed condition and a review title. The commitment service matches exactly one committed owner review in the same conversation, then binds its payload hash and provenance. Neither the model nor the link can approve or execute a Calendar write.
+
+Updates finish only when the existing verified receipt matches the exact reviewed event and its requested fields. Cancellations finish only when Google returns the exact reviewed event ID as cancelled. After uncertain provider responses, the existing scheduler checks the saved action with a read. Commitment status keeps its proof. An update uses the verified event link. A cancellation uses the exact authenticated Oron receipt.

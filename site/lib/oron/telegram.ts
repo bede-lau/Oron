@@ -1,3 +1,4 @@
+import { actionReviewUrl } from './action-review-link';
 import {directCompletionKinds} from './commitment-action-contract';
 import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
 import {ask} from './agent';
@@ -272,10 +273,6 @@ type TelegramActionChallenge={kind:'confirm'|'reconcile';owner:string;actionId:s
 const challengePrefix='telegram-action-challenge:';
 const actionChallengeLifetimeMs=10*60*1000;
 const actionCallbackPattern=/^oa:([a-f0-9]{48})$/;
-function safeSiteReviewUrl(actionId:string){
- const value=runtime().SITE_ORIGIN?.trim()||'';if(!value)return '';
- try{const site=new URL(value);if(site.protocol!=='https:'||site.username||site.password||site.port||!(site.hostname==='chatgpt.site'||site.hostname.endsWith('.chatgpt.site')))return '';return `${site.origin}/?action=${encodeURIComponent(actionId)}#drafts`;}catch{return '';}
-}
 function actionPayloadSize(payload:ActionPayload){return JSON.stringify(payload).length;}
 function calendarDate(value:string,timeZone:string){
  const date=new Date(value);
@@ -348,7 +345,7 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
  }
  // Status replies keep action IDs for the web receipt, not a second Telegram message.
  if(options.pendingOnly&&!['draft','approved'].includes(action.status))return;
- const handoff=safeSiteReviewUrl(action.id);
+ const handoff=actionReviewUrl(action.id);
  if(actionPayloadSize(action.payload)>10000){await sendActionText(token,chatId,`That action’s too long to show here. Open it in Oron: ${handoff||'Action review.'}`);return;}
  if(!['draft','approved'].includes(action.status)){await sendActionText(token,chatId,`That draft’s no longer waiting for approval. Check its status in Oron${handoff?`: ${handoff}`:''}`);return;}
  try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't confirm where this goes. Check the action in Oron${handoff?`: ${handoff}`:''}`);return;}
