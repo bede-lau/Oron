@@ -1,7 +1,8 @@
 import { notFound } from "next/navigation";
 import { requireChatGPTUser } from "@/app/chatgpt-auth";
 import { HttpError } from "@/lib/oron/auth";
-import { groupPreviewEnabled, readGroup } from "@/lib/oron/group-coordination";
+import { groupPreviewEnabled } from "@/lib/oron/group-access";
+import { readGroup } from "@/lib/oron/group-coordination";
 import { GroupBoard } from "../group-board";
 
 export const dynamic = "force-dynamic";

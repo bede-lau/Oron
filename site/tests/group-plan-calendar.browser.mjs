@@ -37,7 +37,7 @@ test('an unanimously agreed group plan opens an exact private review and preserv
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());origin='http://localhost:'+server.address().port;
  f=googleFixture(origin);f.enableWrites();t.after(f.close);
- Object.assign(f.config,{GROUP_COORDINATION_PREVIEW:'true'});
+ Object.assign(f.config,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
  await f.connect('student-a','100000000000001001');
  const post=async(actor,path,body)=>{const r=await f.request(actor,path,'POST',body);return {status:r.status,data:await r.json()};};
  const initial=await post('student-a','/api/group-coordination',{title:'Physics revision'});assert.equal(initial.status,201);const group={id:initial.data.id};

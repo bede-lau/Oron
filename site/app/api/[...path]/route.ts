@@ -739,9 +739,11 @@ async function handle(request:Request){
    return result;
   }
   if(path[0]==='group-coordination'){
-   const groups=await import('@/lib/oron/group-coordination');
-   if(!groups.groupPreviewEnabled())throw new HttpError(404,'Not found.');
+   const {groupPreviewEnabled,groupPilotAllowed}=await import('@/lib/oron/group-access');
+   if(!groupPreviewEnabled())throw new HttpError(404,'Not found.');
    const actor=(await authenticatedRequest(request)).userId;
+   if(!groupPilotAllowed(actor))throw new HttpError(404,'Group or invitation not found.');
+   const groups=await import('@/lib/oron/group-coordination');
    if(method==='POST'&&!path[1])return json(await groups.createGroup(actor,await jsonBody(request)),201);
    if(path[1]&&!path[2]){
     if(method==='GET')return json(await groups.readGroup(actor,path[1]));

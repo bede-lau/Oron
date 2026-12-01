@@ -90,7 +90,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  // source refresh, delivery and time-sensitive jobs on every signed tick.
  if(budgeted){await proactiveEmail();await telegram();await sources();await delivery();await jobs();}
  const tasks=budgeted?[events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning]:[proactiveEmail,telegram,sources,delivery,jobs,events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning];
- if(schedulerCredential&&runtime().GROUP_COORDINATION_PREVIEW==='true'&&studentGroupNoticeActors().length)tasks.push(async()=>{result.groupNotices=await segment('student-group-notices',async()=>(await import('./group-notice-delivery')).tickGroupNotices(owner),{error:'Private group notices need attention.'});});
+ if(schedulerCredential&&studentGroupNoticeActors().length)tasks.push(async()=>{result.groupNotices=await segment('student-group-notices',async()=>(await import('./group-notice-delivery')).tickGroupNotices(owner),{error:'Private group notices need attention.'});});
  if(studentWatchActors().length)tasks.push(async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner),{error:'Student watches need attention.'});});
  const cursorKey='scheduler:segment-cursor:'+owner;
  let cursor=0;

@@ -232,7 +232,9 @@ The student reviews the source filename, fingerprint, event title, location and 
 
 A joined member can accept, choose **Can’t make this time**, or clear their own response. The board shows the number accepted, unavailable and still to respond, alongside the viewer’s own answer. Small groups can sometimes infer individual answers from counts. Choosing unavailable leaves shared availability and membership intact. A newly proposed time needs fresh responses from everyone. Each member can download a personal calendar file only while all current members accept the current proposal. These choices follow the distinction between unanswered, accepted and declined participation in [iCalendar](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.2.12) and the yes/no scheduling option in [Rallly](https://github.com/lukevella/rallly/releases/tag/v4.16.0).
 
-Only members who enabled board notices see response-change notices. Private Telegram delivery requires its separate existing consent. A queued response alert can be sent while it is the latest response for a current future plan. The board retains earlier notices as history. Leave `GROUP_COORDINATION_PREVIEW` unset to keep the group feature off.
+Only members who enabled board notices see response-change notices. Private Telegram delivery requires its separate existing consent. A queued response alert can be sent while it is the latest response for a current future plan. The board retains earlier notices as history.
+
+Set `GROUP_COORDINATION_PREVIEW=pilot` to open the signed account ID page at `/group-coordination/access`. A person can share their own ID privately to opt in. Set `GROUP_COORDINATION_PILOT_PARTICIPANTS` to the exact JSON list of consenting IDs. The board stays closed with an empty roster. An enrolled person still needs to accept their group invitation. Keep the preview flag unset to disable the pilot.
 
 ### Shared group tasks
 

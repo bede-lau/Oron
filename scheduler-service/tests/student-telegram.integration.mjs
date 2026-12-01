@@ -40,7 +40,7 @@ test('unattended service timer sends each due student goal and one opted-in grou
   const algebra = await createGoal('student-a', 'Private algebra', true);
   const history = await createGoal('student-b', 'Private history', true);
   await createGoal('student-a', 'Web only biology', false);
-  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'["student-b"]'});
+  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'pilot',GROUP_COORDINATION_PILOT_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'["student-b"]'});
   const groupPath='/api/group-coordination';
   const created=await (await fixture.request('student-a',groupPath,'POST',{title:'Confidential group'})).json();
   const board=groupPath+'/'+created.id;

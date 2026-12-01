@@ -1,4 +1,5 @@
 import { db, keyGet, runtime } from './store';
+import {groupPilotActors} from './group-access';
 
 type StudentBinding='STUDENT_APPOINTMENT_PARTICIPANTS'|'STUDENT_CONTACTS_PARTICIPANTS'|'STUDENT_SEC_FILINGS_PARTICIPANTS'|'STUDENT_TUBE_TIMETABLE_PARTICIPANTS'|'STUDENT_GROCERY_PARTICIPANTS'|'STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS'|'STUDENT_CALENDAR_CAPTURE_PARTICIPANTS'|'STUDENT_GROUP_TELEGRAM_PARTICIPANTS'|'STUDENT_GOOGLE_CALENDAR_PARTICIPANTS'|'STUDENT_GOOGLE_EVENT_PARTICIPANTS'|'STUDENT_SOCIAL_READ_PARTICIPANTS'|'STUDENT_GMAIL_PARTICIPANTS'|'STUDENT_GMAIL_CONTENT_PARTICIPANTS'|'STUDENT_WEB_SOCIAL_READ_PARTICIPANTS'|'STUDENT_SHOE_COMPARISON_PARTICIPANTS'|'STUDENT_TUBE_STATUS_PARTICIPANTS'|'STUDENT_BUS_ARRIVALS_PARTICIPANTS'|'STUDENT_GMAIL_DRAFT_WRITE_PARTICIPANTS'|'STUDENT_GMAIL_LABEL_WRITE_PARTICIPANTS';
 function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):string[]{
@@ -34,7 +35,10 @@ export const studentTelegramEnabled=(actor:string)=>studentDeliveryActors().incl
 export const studentShoeComparisonEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_SHOE_COMPARISON_PARTICIPANTS').includes(actor);
 export const studentWebSocialReadEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_WEB_SOCIAL_READ_PARTICIPANTS').includes(actor);
 export const studentSocialReadEnabled=(actor:string)=>studentTelegramEnabled(actor)&&participants('STUDENT_SOCIAL_READ_PARTICIPANTS').includes(actor);
-export const studentGroupNoticeActors=()=>participants('STUDENT_GROUP_TELEGRAM_PARTICIPANTS').filter(studentTelegramEnabled);
+export function studentGroupNoticeActors(){
+ const admitted=groupPilotActors();
+ return participants('STUDENT_GROUP_TELEGRAM_PARTICIPANTS').filter(actor=>admitted.includes(actor)&&studentTelegramEnabled(actor));
+}
 export async function studentWorkspaceScope(owner:string,actor:string){
  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,actor])));
  return 'student-journal:'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');

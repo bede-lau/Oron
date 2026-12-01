@@ -9,7 +9,7 @@ type Reply={id:string;status:string;token:string;expires:number;title:string;ent
 
 test('a signed student can leave only their own private workspace and the owner can restore saved work',async t=>{
  const f=studentFixture();t.after(f.close);
- Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true'});
+ Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify([a,b])});
  const call=async(actor:string|null,url:string,expect:number,body?:object,origin?:string)=>{
   const res=await f.request(actor,url,body?'POST':'GET',body,origin),reply=await res.json() as Reply;
   assert.equal(res.status,expect,JSON.stringify(reply));

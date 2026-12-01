@@ -1,5 +1,6 @@
 import {HttpError} from './auth';
-import {db,keyGet,runtime} from './store';
+import {db,keyGet} from './store';
+import {groupPilotActors} from './group-access';
 import {studentGroupNoticeActors,studentWorkspace,studentWorkspaceScope} from './student-workspace';
 import {studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin} from './student-telegram';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
@@ -24,10 +25,12 @@ const permittedNotice=`SELECT CASE WHEN ${currentPlanNotice} THEN json_extract(g
  WHERE g.kind='coordination-group' AND g.id=? AND json_extract(m.value,'$.actor')=? AND json_extract(m.value,'$.state')='joined'
  AND json_extract(m.value,'$.telegram.id')=? AND json_extract(m.value,'$.telegram.scope')=?
  AND json_extract(m.value,'$.telegram.binding')=? AND json_extract(n.value,'$.id')=? AND COALESCE(json_extract(n.value,'$.superseded'),0)<>1
+ AND NOT EXISTS (SELECT 1 FROM json_each(g.data,'$.members') member
+ WHERE json_extract(member.value,'$.state')='joined' AND json_extract(member.value,'$.actor') NOT IN (SELECT value FROM json_each(?)))
  AND (NOT ${currentPlanNotice} OR (json_extract(g.data,'$.plan.id')=json_extract(n.value,'$.planId') AND json_extract(g.data,'$.plan.start') IS NOT NULL))
  AND (NOT (${responseNotice}) OR json_extract(g.data,'$.plan.latestResponseNotice')=json_extract(n.value,'$.id'))`;
 const boardGate=` AND EXISTS (${permittedNotice})`;
-const allowed=(actor:string)=>runtime().GROUP_COORDINATION_PREVIEW==='true'&&studentGroupNoticeActors().includes(actor);
+const allowed=(actor:string)=>studentGroupNoticeActors().includes(actor);
 
 export async function groupChannelConsent(actor:string,expected:unknown){
  if(!allowed(actor))throw new HttpError(404,'Private group alerts are unavailable.');
@@ -71,7 +74,7 @@ async function processJob(owner:string,row:Row,now:number){
  const binding=await studentDeliveryBinding(access.grant);
  if(!binding||binding.version!==job.binding){await cancel();return;}
  const delivery=studentDeliveryGuard(access.grant,binding),policy=await studentNotificationPolicy(access.grant);
- const boardValues=[job.group,job.actor,job.consent,row.owner,job.binding,job.notice];
+ const boardValues=[job.group,job.actor,job.consent,row.owner,job.binding,job.notice,JSON.stringify(groupPilotActors())];
  const guard={sql:boardGate+delivery.sql+policy.guard.sql,bindings:[...boardValues,...delivery.bindings,...policy.guard.bindings]};
  const valid=await db().prepare(permittedNotice).bind(...boardValues).first<{cutoff:number|null}>();
  if(!valid||(valid.cutoff!==null&&clock()>=valid.cutoff)){await cancel();return;}
@@ -97,9 +100,9 @@ async function processJob(owner:string,row:Row,now:number){
  }
 }
 export async function tickGroupNotices(owner:string,now=Date.now()){
- if(runtime().GROUP_COORDINATION_PREVIEW!=='true'||await keyGet('owner')!==owner)return {checked:0};
- const scopes=await Promise.all(studentGroupNoticeActors().map(actor=>studentWorkspaceScope(owner,actor)));
- if(!scopes.length)return {checked:0};
+ const actors=studentGroupNoticeActors();
+ if(!actors.length||await keyGet('owner')!==owner)return {checked:0};
+ const scopes=await Promise.all(actors.map(actor=>studentWorkspaceScope(owner,actor)));
  const result=await db().prepare(`SELECT id,owner,data,created_at FROM records WHERE owner IN (${scopes.map(()=>'?').join(',')}) AND kind=? AND json_valid(data)
  AND json_extract(data,'$.status') IN ('queued','deferred') AND (json_extract(data,'$.due')<=?
  OR (json_extract(data,'$.status')='deferred' AND json_extract(data,'$.quietVersion') IS NOT

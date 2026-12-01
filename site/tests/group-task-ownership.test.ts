@@ -5,7 +5,7 @@ import {studentTelegramFixture} from './student-telegram-fixture.ts';
 import type {Data} from '../lib/oron/store.ts';
 
 async function setup(t:{after:(f:()=>void)=>void}){
- const f=await studentTelegramFixture();t.after(f.close);Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true'});
+ const f=await studentTelegramFixture();t.after(f.close);Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify([a,b,c])});
  const api='/api/group-coordination';
  const start=await f.request('student-a',api,'POST',{title:'Workshop partners'});assert.equal(start.status,201);
  const created=await start.json() as Data,path=api+'/'+created.id;
