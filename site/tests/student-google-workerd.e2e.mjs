@@ -38,7 +38,7 @@ const telegramWebhook=origin+'/api/telegram/webhook';
 const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-20000300004';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false,contactConfirmation=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -271,10 +271,37 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
    if(url.origin==='https://people.googleapis.com'&&url.pathname==='/v1/people:searchContacts'&&identity?.lane===lanes.contacts&&request.method==='GET'){
     calls.push('contacts');
     assert.equal(url.searchParams.get('sources'),'READ_SOURCE_TYPE_CONTACT');
-    assert.equal(url.searchParams.get('readMask'),'names');
+    const mask=url.searchParams.get('readMask');
+    assert.ok(mask==='names'||contactConfirmation&&mask==='names,emailAddresses');
     if(blocked.has('contacts'))return redirect({results:[]});
     if(!url.searchParams.get('query'))return Response.json({});
+    if(contactConfirmation){
+     assert.equal(url.searchParams.get('query'),fixtureName);
+     const contact=(suffix)=>({person:{
+      resourceName:'people/'+identity.actor+'-'+suffix,
+      metadata:{sources:[{type:'CONTACT',id:identity.actor+'-'+suffix}]},
+      names:[{metadata:{source:{type:'CONTACT',id:identity.actor+'-'+suffix}},displayName:fixtureName}],
+      ...(mask==='names,emailAddresses'?{emailAddresses:[{
+       metadata:{source:{type:'CONTACT',id:identity.actor+'-'+suffix}},value:suffix+'-'+identity.actor+'@example.invalid',
+      }]}:{})
+     }});
+     return Response.json({results:[contact('first'),contact('second')]});
+    }
     return Response.json({results:[{person:{resourceName:'people/fixture',names:[{metadata:{source:{type:'CONTACT'}},displayName:fixtureName}]}}]});
+   }
+   if(contactConfirmation&&url.origin==='https://people.googleapis.com'&&identity?.lane===lanes.contacts&&request.method==='GET'){
+    const id=identity.actor+'-second';
+    assert.equal(url.pathname,'/v1/people/'+id);
+    assert.equal(url.searchParams.get('sources'),'READ_SOURCE_TYPE_CONTACT');
+    const mask=url.searchParams.get('personFields').split(',');
+    assert.ok(mask.includes('names')&&mask.includes('emailAddresses'));
+    assert.ok(mask.every(field=>['names','emailAddresses','metadata'].includes(field)));
+    calls.push('contact-confirm-'+identity.actor);
+    if(blocked.has('contact-confirm-redirect'))return redirect({});
+    const person={resourceName:'people/'+id,metadata:{sources:[{type:'CONTACT',id}]},
+     names:[{metadata:{source:{type:'CONTACT',id}},displayName:fixtureName}],
+     emailAddresses:[{metadata:{source:{type:'CONTACT',id}},value:(blocked.has('contact-confirm-changed')?'changed-':'second-')+identity.actor+'@example.invalid'}]};
+    return Response.json(person);
    }
    unexpected.push({host:url.host,path:url.pathname,hasCredential:!!auth});
    throw new Error('Unexpected fixture provider request');
@@ -357,6 +384,39 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const tick=()=>worker.dispatchFetch(origin+'/api/scheduler/tick',{method:'POST',headers:tickHeaders(agendaSchedulerSecret,Date.now(),{automationId:'compiled-calendar-agenda-fixture'}),body:'{}'});
  return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,telegramSends,tick,receivedAt:new Date(Number(received)).toISOString()};
 }
+
+test('compiled student Contacts confirms only the explicitly chosen current saved contact',{timeout:35_000},async t=>{
+ const f=await setup(t,{contactConfirmation:true}),path=lanes.contacts.path;
+ const v1=await f.connect(a,lanes.contacts),peer=await f.connect(b,lanes.contacts);
+ const search={operation:'search',version:v1,name:fixtureName,includeSelection:true};
+ const hidden=await f.request(a,path,search);
+ assert.deepEqual(hidden.matches,[{name:fixtureName},{name:fixtureName}]);
+ assert.equal(f.calls.filter(call=>call.startsWith('contact-confirm-')).length,0);
+ const shown=await f.request(a,path,{...search,includeEmail:true});
+ assert.deepEqual(shown.matches.map(match=>match.emails),[
+  ['first-student-a@example.invalid'],['second-student-a@example.invalid'],
+ ]);
+ const selected=shown.matches[1];
+ assert.ok(typeof selected.selection==='string'&&selected.selection);
+ assert.doesNotMatch(JSON.stringify(shown),/people\/student-a/);
+ const choice={operation:'confirmMatch',version:v1,selection:selected.selection};
+ await f.request(b,path,{...choice,version:peer},409);
+ assert.equal(f.calls.filter(call=>call.startsWith('contact-confirm-')).length,0);
+ const result=await f.request(a,path,choice);
+ assert.ok(result.checkedAt>=shown.checkedAt);
+ assert.deepEqual(result.match,{name:fixtureName,emails:['second-student-a@example.invalid']});
+ assert.deepEqual(f.calls.filter(call=>call.startsWith('contact-confirm-')),['contact-confirm-student-a']);
+ f.blocked.add('contact-confirm-changed');
+ const changed=await f.request(a,path,choice,409);
+ assert.equal(changed.match,undefined);assert.doesNotMatch(JSON.stringify(changed),/changed-student-a|example\.invalid/);
+ const count=f.calls.length;
+ await f.request(a,path,{operation:'disconnect',version:v1});
+ const disconnected=await f.request(a,path,choice,409);
+ assert.equal(disconnected.match,undefined);
+ assert.equal(f.calls.length,count);
+ assert.deepEqual(f.unexpected,[]);
+ assert.equal((await f.db.prepare('SELECT count(*) AS count FROM records').first()).count,0);
+});
 
 test('compiled signed agenda reads an opted-in Calendar count with no provider title projection',{timeout:40_000},async t=>{
  const f=await setup(t,{telegram:true,agendaScheduler:true});
