@@ -234,6 +234,26 @@ async function handle(request:Request){
    const {studentWorkspaceSelfLeave}=await import('@/lib/oron/student-workspace-self-leave');
    return json(await studentWorkspaceSelfLeave(access.grant,await jsonBody(request)));
   }
+  if(path[0]==='student-workspace'&&path[1]==='gmail-label'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentGmailLabelWriteEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentGmailLabelWriteEnabled(actor))throw new HttpError(404,'Student Gmail label application is unavailable.');
+   const service=await import('@/lib/oron/student-gmail-label');
+   if(method==='GET'&&path.length===3&&path[2]==='callback'){
+    try{await service.studentGmailLabelCallback(access.grant,new URL(request.url));}
+    catch(error){
+     if(!(error instanceof HttpError)||!request.headers.get('accept')?.includes('text/html'))throw error;
+     return new Response('<!doctype html><html lang="en"><title>Gmail label permission incomplete</title><h1>Gmail label permission incomplete</h1><p>Choose the same Google account as your connected Inbox.</p><a href="/#student-gmail">Return to the student Inbox</a></html>',{status:error.status,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'"}});
+    }
+    return new Response(null,{status:303,headers:{Location:'/#student-gmail','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
+   }
+   if(path.length!==2)throw new HttpError(404,'Unknown Gmail label operation.');
+   if(method!=='POST')throw new HttpError(405,'Use the reviewed Gmail label controls.');
+   const result=await service.studentGmailLabel(access.grant,await jsonBody(request));
+   if(!studentGmailLabelWriteEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student Gmail label application is unavailable.');
+   return json(result);
+  }
   if(path[0]==='student-workspace'&&path[1]==='gmail-provider-draft'){
    const actor=(await authenticatedRequest(request)).userId;
    const {studentWorkspace,studentGrantCurrent,studentGmailDraftWriteEnabled}=await import('@/lib/oron/student-workspace');
