@@ -61,9 +61,10 @@ import {assertOperation,operationFor,sourceProviderFor} from './integration-oper
 import {readCalendarAgenda} from './calendar-agenda';
 import {formatCalendarAgendaReply,type AgendaRowShape} from './calendar-agenda-reply';
 import {exactPublicUrl} from './telegram-rich-layouts';
+import {coordinatedCalendarOmissions} from './calendar-location';
 import {currentClassReply,isCurrentClassQuestion} from './calendar-class';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
-import {bookingConflictReply,describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,latestBookingConflict,looksLikeBookingRequest,parseBookingRequest,priorPendingBooking,isoWithOffset,slotLabel,type BookingSlot,type PendingBooking,type BookingPlan} from './calendar-booking';
+import {bookingConflictReply,describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,latestBookingConflict,looksLikeBookingRequest,parseBookingRequest,requestsPrivateCalendarEvent,priorPendingBooking,isoWithOffset,slotLabel,type BookingSlot,type PendingBooking,type BookingPlan} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
 import {actionIntentFor,findActionContinuation,isActionCancellation,isActionCheckFollowup,isActionDetailAnswer,isActionStatusQuestion,isPendingActionResearchFollowup,isFreshCalendarScheduleRequest,isPausedReadDetour,type ActionIntent} from './action-continuation';
@@ -1351,7 +1352,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(dispatch?.tool==='search_public_web'&&!pendingPublicLocationConsent)web=true;
  if(pendingPublicLocationConsent)web=false;
  const venueAnchor=initialVenueAnchor;
- const routedVenueQuery=!exactCalendarPlan&&dispatch?.tool==='prepare_calendar_booking'?dispatch.arguments.venueSearchQuery:undefined;
+ const calendarOmissions=coordinatedCalendarOmissions(message);
+ const routedVenueQuery=!exactCalendarPlan&&!calendarOmissions.location&&dispatch?.tool==='prepare_calendar_booking'?dispatch.arguments.venueSearchQuery:undefined;
  const answerVenueLookup=async(action:ActionRecord,rawQuery:unknown,request:string,previous:PendingLocationLookup|null=null,anchorId?:string,newDraft=false,inheritedQuery='')=>{
   type VenueCandidate=NonNullable<PendingLocationLookup['candidate']>;
   type CandidateLookup=PendingLocationLookup&{candidates?:VenueCandidate[]};
@@ -1626,7 +1628,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const availabilityCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(dispatch?dispatch.tool==='check_calendar_availability':(looksLikeAvailabilityRequest(requestText)||priorAvailabilityIntent(priorTurns)!==null||priorPendingAvailability(priorTurns)!==null));
  const ownerSettings=availabilityCandidate?await turnSettings():null;
  const ownerZone=validTimeZone(ownerSettings?.timeZone)?ownerSettings!.timeZone as string:'Europe/London';
- const availabilityParse=availabilityCandidate?parseAvailabilityRequest(requestText,{now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))}):null;
+ const availabilityParse=availabilityCandidate?(()=>{
+  const context={now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))};
+  return parseAvailabilityRequest(message,context)??(message===requestText?null:parseAvailabilityRequest(requestText,context));
+ })():null;
  const availabilityClarification=isAvailabilityClarification(availabilityParse)?availabilityParse:null;
  const availability=availabilityParse&&!isAvailabilityClarification(availabilityParse)?availabilityParse:null;
  // Agenda questions need event titles and times, so they use a distinct bounded
@@ -1649,7 +1654,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const bookingZone=validTimeZone(bookingSettings?.timeZone)?bookingSettings!.timeZone as string:'Europe/London';
  const bookingRequestText=freshCalendarTask?currentNewEventText:requestText;
  const bookingHistory=freshCalendarTask?[]:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}));
- const retainedVenueQuery=freshCalendarTask?null:priorPendingBooking(bookingHistory)?.venueSearchQuery;
+ const retainedVenueQuery=freshCalendarTask||calendarOmissions.location?null:priorPendingBooking(bookingHistory)?.venueSearchQuery;
  let bookingPlan=exactCalendarPlan??eventChainDraft??(bookingCandidate?parseBookingRequest(bookingRequestText,{now:Date.now(),timeZone:bookingZone,priorTurns:bookingHistory}):null);
  if(bookingPlan?.kind==='clarify'&&(routedVenueQuery||retainedVenueQuery)){
   const query=publicVenueQuery(routedVenueQuery||retainedVenueQuery,message,bookingPlan.pending.title||'',retainedVenueQuery||'',bookingPlan.pending.description||'');
@@ -1691,6 +1696,21 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const locationWords=routedLocation.normalize('NFKC').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
   const ownerSupported=!negatesLocation&&!negatedPreceder&&locationWords.length>0&&ownerWords.some((_,index)=>locationWords.every((word,offset)=>ownerWords[index+offset]===word));
   if(ownerSupported)bookingPlan={...bookingPlan,payload:{...bookingPlan.payload,location:routedLocation}};
+ }
+ if(bookingPlan?.kind==='draft'&&(calendarOmissions.location||calendarOmissions.description)){
+  bookingPlan={...bookingPlan,payload:{...bookingPlan.payload,
+   ...(calendarOmissions.location?{location:'',literalLocation:undefined}:{}),
+   ...(calendarOmissions.description?{description:''}:{})}};
+ }
+ if(bookingPlan?.kind==='clarify'&&(calendarOmissions.location||calendarOmissions.description)){
+  const pending=bookingPlan.pending;
+  const omitted=[...new Set([...pending.omitted,...(calendarOmissions.location?['location' as const]:[]),...(calendarOmissions.description?['description' as const]:[])])];
+  bookingPlan={...bookingPlan,pending:{...pending,omitted,
+   ...(calendarOmissions.location?{location:null,venueSearchQuery:null}:{}),
+   ...(calendarOmissions.description?{description:null}:{})}};
+ }
+ if(bookingPlan?.kind==='draft'&&requestsPrivateCalendarEvent(message)){
+  bookingPlan={...bookingPlan,payload:{...bookingPlan.payload,visibility:'private'}};
  }
  const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(requestText.trim());
  const knownReadOnly=deterministicRead||(dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):!continuation&&!requestsSupportedAction(requestText)&&(pureAcknowledgement||directSourceRequest(requestText)!==null||availabilityParse!==null||calendarAgendaParse!==null));
@@ -1971,7 +1991,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const blocked={...pendingAgain(options.length?'choice':'time',options),conflict:{slot,payload:plan.payload}};
    return await saveBooking(plain(describeBookingConflict(slot,alternatives)),'needs_input','The selected interval is busy. The exact event is retained for a follow-up.',{availability:availabilityIntent,booking:blocked},[],bookingGuard,'needs_input',calendarSourceRevisions);
   }
-  const newVenueQuery=evidenceRefs.length&&plan.payload.location?null:(eventChainState?.venueSearchQuery||routedVenueQuery||retainedVenueQuery||publicBookingVenueQuery(message));
+  const newVenueQuery=calendarOmissions.location||evidenceRefs.length&&plan.payload.location?null:(eventChainState?.venueSearchQuery||routedVenueQuery||retainedVenueQuery||publicBookingVenueQuery(message));
   const normalized=normalizeAction(newVenueQuery?{...plan.payload,location:''}:plan.payload);
   const generation=await ownerActions().cancelledGeneration(owner,conversation.id,normalized);
   const payloadHash=await actionHash(normalized);

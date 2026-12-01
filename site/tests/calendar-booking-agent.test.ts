@@ -1246,3 +1246,24 @@ for(const [extension,mime] of [['pdf','application/pdf'],['png','image/png']]){
   t.diagnostic('Real '+extension+' extraction and correction: '+payload.title+' · '+payload.start+' to '+payload.end+' · '+payload.timeZone+' · '+payload.location);
  });
 }
+
+test('a calendar draft leaves coordinated no-guests, location or notes fields empty before review',async t=>{
+ const f=fixture(t);
+ await f.connect();
+ f.insert('current','conversation',{title:'Calendar draft',preview:'',messageCount:0});
+ const prior=environment.MODEL_FIRST_ROUTER;
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
+ const title='Oron Calendar Commitment QA';
+ const message='Draft a separate private Google Calendar event called “'+title+'” for Thursday 17 December 2026 from 3:45 pm to 4 pm London time. No guests, location or notes. Stop for review.';
+ f.enqueueModelDecision('prepare_calendar_booking',{contextMode:'new_event',request:message,title,date:'2026-12-17',
+  startTime:'15:45',endTime:'16:00',location:'or notes',description:'model supplied notes',venueSearchQuery:'or notes'});
+ const result=await ask('owner',message,false,undefined,'current');
+ assert.equal(result.completion.status,'approval_required');
+ const record=await ownerActions().get('owner',result.actionIds[0]);
+ const payload=calendarPayload(record.payload);
+ assert.deepEqual([payload.title,payload.start,payload.end,payload.location,payload.description,payload.visibility],
+  [title,'2026-12-17T15:45:00.000Z','2026-12-17T16:00:00.000Z','','','private']);
+ assert.equal(f.modelCalls(),1,'a fabricated venue query must not initiate search');
+ assert.equal(f.inserted.length,0);
+});

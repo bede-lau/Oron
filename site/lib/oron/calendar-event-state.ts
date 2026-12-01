@@ -1,12 +1,12 @@
 import type {CalendarAction} from './action-types';
 import type {BookingDraft} from './calendar-booking';
-import {bookingConflictReply,extractExplicitCalendarTitle,isoWithOffset,priorPendingBooking,type BookingTurn} from './calendar-booking';
+import {bookingConflictReply,extractExplicitCalendarTitle,isoWithOffset,priorPendingBooking,requestsPrivateCalendarEvent,type BookingTurn} from './calendar-booking';
 import {readIntent,shortDate} from './calendar-availability';
 import {calendarColorIdFor,isCalendarEventColorId,CALENDAR_EVENT_COLORS,CALENDAR_COLOR_WORDS} from './calendar-colors';
 import {calendarEndSuggestionForLocalStart,parseExplicitCalendarDate,requestsSupportedAction} from './action-preparation';
 import {isFreshCalendarScheduleRequest,isPausedReadDetour} from './action-continuation';
 import {isHighConfidenceCalendarRead} from './calendar-agenda-intent';
-import {NO_LOCATION_PHRASE,isNoLocationWord,ownerLocation} from './calendar-location';
+import {coordinatedCalendarOmissions,NO_LOCATION_PHRASE,isNoLocationWord,ownerLocation} from './calendar-location';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 
 /**
@@ -18,12 +18,12 @@ import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedul
  * `sourceMessageIds` are the human turns that supplied its fields; they become
  * the context-message guard of every later clarification and the draft.
  */
-export type PendingEventState={v:1;calendarId:string;timeZone:string;title:string|null;date:string|null;startTime:string|null;endTime:string|null;durationMinutes:number|null;location:string|null;description:string|null;colorId:string|null;/** The owner said the event has no location; a later venue clears this. */noLocation?:boolean;/** The location is a venue whose name is also a no-location word. */literalLocation?:boolean;/** The owner asked for a Google Meet link on this event. */meet?:boolean;/** The owner explicitly asked for no title, which differs from not having given one yet. */noTitle?:boolean;venueSearchQuery?:string|null;anchorMessageId?:string;sourceMessageIds:string[]};
+export type PendingEventState={v:1;calendarId:string;timeZone:string;title:string|null;date:string|null;startTime:string|null;endTime:string|null;durationMinutes:number|null;location:string|null;description:string|null;colorId:string|null;visibility?:'private';/** The owner said the event has no location; a later venue clears this. */noLocation?:boolean;/** The location is a venue whose name is also a no-location word. */literalLocation?:boolean;/** The owner asked for a Google Meet link on this event. */meet?:boolean;/** The owner explicitly asked for no title, which differs from not having given one yet. */noTitle?:boolean;venueSearchQuery?:string|null;anchorMessageId?:string;sourceMessageIds:string[]};
 /** An unanswered event clarification older than this is not resumed by a later short reply. */
 export const PENDING_EVENT_TTL_MS=12*3_600_000;
 const MAX_SOURCE_MESSAGES=24;
-const MERGEABLE=['title','date','startTime','endTime','durationMinutes','location','description','colorId','venueSearchQuery','meet','noTitle','noLocation','literalLocation'] as const;
-export type PendingEventUpdate=Partial<Pick<PendingEventState,typeof MERGEABLE[number]>>;
+const MERGEABLE=['title','date','startTime','endTime','durationMinutes','location','description','colorId','visibility','venueSearchQuery','meet','noTitle','noLocation','literalLocation'] as const;
+export type PendingEventUpdate=Partial<Pick<PendingEventState,typeof MERGEABLE[number]>> & {noDescription?:true};
 export type EventField='title'|'date'|'startTime'|'end';
 export type ActiveEventChain={state:PendingEventState;request:string;anchorMessageId?:string;refs:string[];turnId?:string};
 type Turn={id?:unknown;role?:unknown;content?:unknown;completion?:unknown;actionIntent?:unknown;booking?:unknown;calendarTask?:unknown;createdAt?:unknown;pausedEvent?:unknown};
@@ -41,7 +41,7 @@ export function readPendingEvent(value:unknown):PendingEventState|null{
  if(!isRecord(value)||value.v!==1||!validTimeZone(value.timeZone)||typeof value.calendarId!=='string'||!value.calendarId||value.calendarId.length>254)return null;
  // A saved no-location word is a location only when it was saved as a literal venue.
  const raw=str(value.location,500),literal=!!raw&&isNoLocationWord(raw)&&value.literalLocation===true,stored={location:raw&&(literal||!isNoLocationWord(raw))?raw:null,literal,noLocation:value.noLocation===true||(!!raw&&isNoLocationWord(raw)&&!literal)};
- return {v:1,calendarId:value.calendarId,timeZone:value.timeZone,title:str(value.title,200),date:validDate(value.date)?value.date:null,startTime:clock(value.startTime),endTime:clock(value.endTime),durationMinutes:duration(value.durationMinutes),location:stored.location,description:str(value.description,8000),colorId:isCalendarEventColorId(value.colorId)?value.colorId:null,...(stored.noLocation?{noLocation:true}:{}),...(stored.literal?{literalLocation:true}:{}),...(value.meet===true?{meet:true}:{}),...(value.noTitle===true&&!str(value.title,200)?{noTitle:true}:{}),...(str(value.venueSearchQuery,200)?{venueSearchQuery:str(value.venueSearchQuery,200)}:{}),...(typeof value.anchorMessageId==='string'?{anchorMessageId:value.anchorMessageId}:{}),sourceMessageIds:Array.isArray(value.sourceMessageIds)?value.sourceMessageIds.filter((id):id is string=>typeof id==='string'&&!!id&&id.length<=200).slice(-MAX_SOURCE_MESSAGES):[]};
+ return {v:1,calendarId:value.calendarId,timeZone:value.timeZone,title:str(value.title,200),date:validDate(value.date)?value.date:null,startTime:clock(value.startTime),endTime:clock(value.endTime),durationMinutes:duration(value.durationMinutes),location:stored.location,description:str(value.description,8000),colorId:isCalendarEventColorId(value.colorId)?value.colorId:null,...(value.visibility==='private'?{visibility:'private' as const}:{}),...(stored.noLocation?{noLocation:true}:{}),...(stored.literal?{literalLocation:true}:{}),...(value.meet===true?{meet:true}:{}),...(value.noTitle===true&&!str(value.title,200)?{noTitle:true}:{}),...(str(value.venueSearchQuery,200)?{venueSearchQuery:str(value.venueSearchQuery,200)}:{}),...(typeof value.anchorMessageId==='string'?{anchorMessageId:value.anchorMessageId}:{}),sourceMessageIds:Array.isArray(value.sourceMessageIds)?value.sourceMessageIds.filter((id):id is string=>typeof id==='string'&&!!id&&id.length<=200).slice(-MAX_SOURCE_MESSAGES):[]};
 }
 
 export function emptyEventState(timeZone:string):PendingEventState{
@@ -51,7 +51,8 @@ export function emptyEventState(timeZone:string):PendingEventState{
 /** Typed fields the router extracted from the current human turn only. */
 export function eventFieldsFromArgs(args:Record<string,unknown>,message=''):PendingEventUpdate{
  const update:PendingEventUpdate={};
- const venueSearchQuery=str(args.venueSearchQuery,200);
+ const coordinated=coordinatedCalendarOmissions(message);
+ const venueSearchQuery=coordinated.location?null:str(args.venueSearchQuery,200);
  if(venueSearchQuery)update.venueSearchQuery=venueSearchQuery;
  const title=str(args.title,200),named=ownerLocation(args.location,message),location=named.location,description=str(args.description,8000),colorId=calendarColorIdFor(args.colour);
  if(title)update.title=title;
@@ -60,9 +61,10 @@ export function eventFieldsFromArgs(args:Record<string,unknown>,message=''):Pend
  if(clock(args.endTime))update.endTime=clock(args.endTime);
  if(duration(args.durationMinutes))update.durationMinutes=duration(args.durationMinutes);
  // The router sometimes fills the location with the owner's "none" or "blank". That is no location, not a place.
- if(named.none)update.noLocation=true;
+ if(named.none||coordinated.location&&!named.literal)update.noLocation=true;
  else if(location&&!venueSearchQuery){update.location=location;if(named.literal)update.literalLocation=true;}
- if(description)update.description=description;
+ if(coordinated.description)update.noDescription=true;
+ else if(description)update.description=description;
  if(colorId)update.colorId=colorId;
  if(args.meet===true)update.meet=true;
  if(args.meet===false)update.meet=false;
@@ -199,6 +201,7 @@ export function eventFieldsFromText(text:string,state:Pick<PendingEventState,'st
  if(!value)return update;
  const title=extractExplicitCalendarTitle(text);
  if(title)update.title=title;
+ if(requestsPrivateCalendarEvent(text))update.visibility='private';
  const outside=value.replace(/[“"][^”"\n]*[”"]|(?<![\p{L}\d])'[^'\n]*'(?![\p{L}\d])/gu,' ');
  const date=parseExplicitCalendarDate(outside,new Date(now).toISOString());
  if(date)update.date=date;
@@ -222,10 +225,12 @@ export function eventFieldsFromText(text:string,state:Pick<PendingEventState,'st
  const location=/\b(?:location|venue|place|address)\s*(?:is|:|=|for|at|to|of)?\s+(?:the\s+)?([^,;\n]{1,120}?)(?=\s*(?:[,;.\n]|$|\s+and\s+(?:make|description|it|the)\b))/i.exec(outside);
  const quotedVenue=new RegExp(`\\b(?:location|venue|place|address)\\s*(?:is|:|=|at|to)?\\s+(?:called\\s+|named\\s+)?(?:the\\s+)?["“‘']([^"”’'\\n]{1,120})["”’']`,'i').exec(text);
  const named=ownerLocation(quotedVenue?.[1]??location?.[1]?.replace(/^(?:called|named)\s+/i,'')??null,text);
- if(!named.literal&&(NO_LOCATION_PHRASE.test(outside)||named.none))update.noLocation=true;
+ const coordinated=coordinatedCalendarOmissions(text);
+ if(!named.literal&&(coordinated.location||NO_LOCATION_PHRASE.test(outside)||named.none))update.noLocation=true;
  else if(named.location&&!/^(?:a|an)$/i.test(named.location)){update.location=named.location;if(named.literal)update.literalLocation=true;}
  const description=/\b(?:description|notes?)\s*(?:is|:|=|says?|should\s+say)\s+([^;\n]{1,500})/i.exec(outside);
- if(description)update.description=str(description[1],8000)!;
+ if(coordinated.description)update.noDescription=true;
+ else if(description)update.description=str(description[1],8000)!;
  const meet=meetRequestIn(outside);
  if(meet!==null)update.meet=meet;
  if(!update.title&&NO_TITLE.test(outside))update.noTitle=true;
@@ -249,6 +254,7 @@ export function mergeEventState(state:PendingEventState,update:PendingEventUpdat
  // "No location" clears a venue given earlier; a venue given later replaces "no location". Within one update the explicit removal wins.
  if(update.noLocation===true){next.location=null;next.venueSearchQuery=null;next.literalLocation=false;}
  else if(update.location||update.venueSearchQuery){next.noLocation=false;next.literalLocation=update.location?update.literalLocation===true:false;}
+ if(update.noDescription)next.description=null;
  if(!next.noLocation)delete next.noLocation;
  if(!next.literalLocation)delete next.literalLocation;
  if(update.title)next.noTitle=false;
@@ -309,7 +315,7 @@ export function eventStateDraft(state:PendingEventState,request:string):BookingD
  if(!range||(!state.title&&!state.noTitle))return null;
  const literal=!!state.location&&state.literalLocation===true&&isNoLocationWord(state.location);
  const slot={start:range.start,end:range.end,timeZone:state.timeZone,calendarId:state.calendarId,kind:'general' as const,from:'explicit' as const,durationMinutes:Math.round((range.end-range.start)/60_000)};
- const payload:CalendarAction={kind:'calendar',calendarId:state.calendarId,title:state.title??'',start:isoWithOffset(range.start,state.timeZone),end:isoWithOffset(range.end,state.timeZone),timeZone:state.timeZone,description:state.description??'',location:literal||!isNoLocationWord(state.location)?state.location??'':'',...(literal?{literalLocation:true}:{}),...(state.colorId&&isCalendarEventColorId(state.colorId)?{colorId:state.colorId}:{}),...(state.meet?{meet:true}:{})};
+ const payload:CalendarAction={kind:'calendar',calendarId:state.calendarId,title:state.title??'',start:isoWithOffset(range.start,state.timeZone),end:isoWithOffset(range.end,state.timeZone),timeZone:state.timeZone,description:state.description??'',location:literal||!isNoLocationWord(state.location)?state.location??'':'',...(literal?{literalLocation:true}:{}),...(state.colorId&&isCalendarEventColorId(state.colorId)?{colorId:state.colorId}:{}),...(state.meet?{meet:true}:{}),...(state.visibility==='private'?{visibility:state.visibility}:{})};
  return {kind:'draft',payload,slot,assumed:[],availabilityMessageId:null,request:request.slice(0,12000),omitted:[]};
 }
 
