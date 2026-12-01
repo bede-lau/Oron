@@ -1358,3 +1358,176 @@ test('signed Telegram browser read returns one private result from the backgroun
  assert.equal(messages().length,beforeRelink);
  assert.equal(byJob('cj_3').delivery,'pending');
 });
+
+test('reviewed Telegram Gmail decision watch verifies the exact reply and stops at the deadline', async t => {
+ const f=fixture(t);
+ await f.connect();
+ await keySet('owner','owner');
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+ const linked={...await settings('owner'),timeZone:'Europe/London',telegramChatId:'123',telegramUserId:'456',googleExpires:NOW+12*3_600_000,quietHours:{start:'22:00',end:'23:00'}};
+ await saveSettings('owner',linked);
+ const upstream=globalThis.fetch;
+ const base='https://mail.google.com/mail/u/0/#all/';
+ const sender='maya@example.net';
+ const address=(id:string)=>base+id;
+ const anchorAt=NOW-10*60_000;
+ const header=(name:string,value:string)=>({name,value});
+ const anchor=(id:string)=>({id,threadId:'thread-'+id,internalDate:String(anchorAt),labelIds:['SENT'],
+   payload:{headers:[header('Subject','Project greenlight'),header('Message-ID','<'+id+'@example.org>')]}});
+ const inbound=(id:string,anchorId:string,from:string,offset:number,body:string,mode='normal')=>({
+   id,threadId:'thread-'+anchorId,internalDate:String(NOW+offset),labelIds:['INBOX'],
+   payload:{mimeType:'text/plain',body:{data:b64(body)},headers:[
+     header('From',from),header('In-Reply-To',mode==='unrelated'?'<other@example.org>':'<'+anchorId+'@example.org>'),
+     header('Authentication-Results','mx.google.com; dkim=pass; dmarc=pass header.from='+(mode==='spoofed'?'spoof.example':from.split('@')[1])),
+     ...(mode==='automatic'?[header('Auto-Submitted','auto-replied')]:[]),
+   ]},
+ });
+ const decisions:Data[][]=[], reads:{kind:string;id:string}[]=[];
+ const byThread=new Map<string,ReturnType<typeof inbound>[]>();
+ let unavailable=false;
+ globalThis.fetch=async(input,init)=>{
+   const url=new URL(String(input));
+   if(url.hostname==='api.openai.com'&&url.pathname.endsWith('/decisions')){
+     const {questions}=JSON.parse(String(init?.body));
+     decisions.push(questions);
+     return Response.json({model:'gpt-6-luna',answers:questions.map((question:Data)=>({
+       name:question.name,type:'choice',confidence:0.99,choice:question.instructions.includes('I approve the project')?'approved':'pending',
+     }))});
+   }
+   const match=/\/gmail\/v1\/users\/me\/(messages|threads)\/([^/]+)$/.exec(url.pathname);
+   if(url.hostname!=='gmail.googleapis.com'||!match)return upstream(input,init);
+   assert.equal(init?.method??'GET','GET');
+   const [,kind,id]=match;
+   reads.push({kind,id});
+   if(kind==='threads'){
+     if(unavailable)return Response.json({error:{code:503}},{status:503});
+     assert.equal(url.searchParams.get('format'),'metadata');
+     assert.ok(url.searchParams.getAll('metadataHeaders').includes('Authentication-Results'));
+     const parent=id.replace(/^thread-/,'');
+     return Response.json({id,messages:[anchor(parent),...(byThread.get(parent)??[])]});
+   }
+   if(id.startsWith('start-')){
+     assert.equal(url.searchParams.get('format'),'metadata');
+     return Response.json(anchor(id));
+   }
+   const message=[...byThread.values()].flat().find(item=>item.id===id);
+   assert.ok(message,'only exact eligible messages can be read');
+   assert.equal(url.searchParams.get('format'),'full');
+   return Response.json(message);
+ };
+ const {getPendingDecisions}=await import('../lib/oron/followups.ts');
+ const latest=()=>f.telegram.filter(item=>item.method==='sendMessage').at(-1)?.body;
+ const newMessages=()=>f.telegram.filter(item=>item.method==='sendMessage').length;
+ let n=820;
+ const send=async(text:string,route=true,user=456)=>{
+   if(route)f.router.push({tool:'manage_decision_watch',args:{}});
+   const id=n++,work:Promise<unknown>[]=[];
+   const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+     method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+     body:JSON.stringify({update_id:id,message:{message_id:id,text,chat:{id:123,type:'private'},from:{id:user}}}),
+   }),{waitUntil(promise){work.push(promise);}});
+   await Promise.all(work);
+   assert.equal(response.status,200,await response.text());
+   return latest();
+ };
+ const store=(id:string)=>{
+   const row=f.sqlite.prepare("SELECT data FROM records WHERE kind='gmail-decision-watch' AND json_extract(data,'$.anchor.id')=?").get(id) as {data:string}|undefined;
+   return row?JSON.parse(row.data) as Data:null;
+ };
+ const clock=async(minutes:number)=>{
+   const now=NOW+minutes*60_000;
+   t.mock.timers.setTime(now);
+   await Promise.all([tickScheduled('owner',now),tickScheduled('owner',now)]);
+ };
+ const start=(id:string,deadline:string,withSource=false)=>`Watch Gmail for a decision from ${sender} on ${address(id)} by ${deadline}${withSource?' and include the exact source':''}`;
+ await send(start('start-approve','2026-10-31'),false,999);
+ assert.equal(reads.length,0);
+ const review=await send(start('start-approve','2026-10-31',true));
+ const decisionRoute=f.requests.find(request=>request.body?.tools?.some((tool:Data)=>tool.name==='manage_decision_watch'));
+ assert.match(String(decisionRoute?.body?.instructions),/Gmail thread supplies the topic/);
+ assert.match(String(decisionRoute?.body?.instructions),/review starts no monitoring/);
+ assert.match(String(review?.text),/30 Oct|31 Oct/);
+ assert.match(String(review?.text),/confirm decision watch/);
+ assert.equal(store('start-approve'),null);
+ await clock(0);
+ assert.equal(reads.length,1,'review only reads the supplied message header');
+ assert.match(String((await send('confirm decision watch'))?.text),/I’ll watch for a decision/);
+ assert.equal(store('start-approve')?.state,'watching');
+ assert.equal((await getPendingDecisions('owner')).filter(item=>item.decisionWatch).length,1);
+ assert.equal((await getPendingDecisions('another-owner')).length,0);
+
+ byThread.set('start-approve',[
+   inbound('wrong-person','start-approve','another@example.net',-40_000,'I approve the project'),
+   inbound('wrong-reference','start-approve',sender,-35_000,'I approve the project','unrelated'),
+   inbound('spoofed','start-approve',sender,-30_000,'I approve the project','spoofed'),
+   inbound('away','start-approve',sender,-20_000,'I approve the project','automatic'),
+   inbound('pending','start-approve',sender,-10_000,'I still need to decide.\nOn Monday, Sam wrote:\n> I approve the project'),
+ ]);
+ await clock(1);
+ assert.equal(store('start-approve')?.state,'watching');
+ assert.equal(decisions.length,1);
+ assert.equal(decisions[0].length,1);
+ assert.doesNotMatch(decisions[0][0].instructions,/I approve the project/);
+ assert.deepEqual(reads.filter(item=>item.kind==='messages').map(item=>item.id),['start-approve','pending']);
+ byThread.get('start-approve')!.push(inbound('decision-reply','start-approve',sender,5*60_000,'I approve the project'));
+ const count=newMessages();
+ await clock(6);
+ assert.equal(store('start-approve')?.state,'resolved');
+ assert.equal((await getPendingDecisions('owner')).filter(item=>item.decisionWatch).length,0);
+ assert.equal(store('start-approve')?.proof.messageId,'decision-reply');
+ assert.equal(newMessages(),count,'quiet hours retain the outcome without sending');
+ const normal=await send('decision watch status');
+ assert.match(String(normal?.text),/approval/);
+ assert.doesNotMatch(JSON.stringify(normal),/mail\.google\.com/);
+ const withSource=await send('decision watch status and include the exact source');
+ assert.match(JSON.stringify(withSource),/decision-reply/);
+
+ const beforeNotice=newMessages();
+ await clock(50);
+ await clock(51);
+ assert.equal(newMessages(),beforeNotice+1);
+ assert.match(String(latest()?.text),new RegExp(address('decision-reply')));
+ assert.equal(store('start-approve')?.notice,'sent');
+
+ await send(start('start-expire','2026-10-30 23:06 UTC'));
+ await send('confirm decision watch');
+ byThread.set('start-expire',[inbound('late-decision','start-expire',sender,56*60_000,'I approve the project')]);
+ const beforeDeadline=decisions.length;
+ await clock(56);
+ assert.equal(decisions.length,beforeDeadline,'a decision received after the deadline cannot change the result');
+ assert.equal(store('start-expire')?.state,'expired');
+ assert.match(String(latest()?.text),/deadline passed/i);
+ assert.doesNotMatch(String(latest()?.text),/mail\.google\.com/);
+
+ await send(start('start-error','2026-10-30 23:10 UTC'));
+ await send('confirm decision watch');
+ unavailable=true;
+ await clock(60);
+ assert.equal(store('start-error')?.state,'unavailable');
+ assert.match(String(latest()?.text),/couldn’t finish checking Gmail/);
+ unavailable=false;
+
+ await send(start('start-stop','2026-10-31'));
+ await send('confirm decision watch');
+ await send('stop decision watch');
+ assert.equal(store('start-stop')?.state,'stopped');
+ const threadReads=reads.filter(item=>item.kind==='threads').length;
+ await clock(65);
+ assert.equal(reads.filter(item=>item.kind==='threads').length,threadReads);
+ await send(start('start-relink','2026-10-31'));
+ await send('confirm decision watch');
+ await saveSettings('owner',{...linked,telegramUserId:'789'});
+ await clock(70);
+ assert.equal(reads.filter(item=>item.kind==='threads').length,threadReads);
+ assert.equal((await getPendingDecisions('owner')).filter(item=>item.decisionWatch).length,0);
+ await saveSettings('owner',linked);
+ const reviewId=store('start-relink')?.reviewId;
+ f.sqlite.prepare("DELETE FROM records WHERE owner='owner' AND kind='message' AND id=?").run(reviewId);
+ await clock(75);
+ assert.equal(reads.filter(item=>item.kind==='threads').length,threadReads,'forgetting the review blocks even the exact provider read');
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const {db}=await import('../lib/oron/store.ts');
+ assert.equal(await conversationStore(db()).remove('owner',store('start-relink')?.conversationId),true);
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='gmail-decision-watch'").get()?.n,0);
+});

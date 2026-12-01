@@ -237,6 +237,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const commitmentTurn=unscopedOwnerTurn&&!options.voiceDerived;
  const commitmentOutcomeApi=commitmentTurn&&modelFirst&&/\bcommitment\b/i.test(message)?await import('./commitment-outcome'):null;
  const privateReplyRequest=commitmentOutcomeApi?.asksToTrackCommitmentReply(message)===true;
+ const decisionWatchModule=commitmentTurn&&modelFirst&&options.turn
+  &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
+  &&/\bdecision\b/i.test(message)?await import('./decision-watch'):null;
+ const decisionWatchRequest=decisionWatchModule?.decisionWatchDirective(message);
+
  const lumaSignupApi=commitmentTurn&&modelFirst&&/\bluma\b/i.test(message)?await import('./luma-signup'):null;
  const lumaSignupRequest=!!options.turn&&lumaSignupApi?.offersLumaSignup(message)===true;
  const lastCommitmentTurn=unscopedOwnerTurn?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&
@@ -386,6 +391,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(newLabel)workspaceCandidates.push('prepare_gmail_label');
  if(labelSummary)workspaceCandidates.push('read_gmail_label');
  if(commitment)workspaceCandidates.push('review_personal_commitment');
+ if(decisionWatchRequest)workspaceCandidates.push('manage_decision_watch');
  if(priorAdmin||admin)workspaceCandidates.push('prepare_life_admin_request');
  if(!privateReplyRequest&&!lumaSignupRequest&&(goalReply||transition))workspaceCandidates.push('manage_goal_conversation');
  if(!privateReplyRequest&&!lumaSignupRequest&&watchAdmission)workspaceCandidates.push(watchTool);
@@ -401,8 +407,15 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const privateHandoff=callRequest?'The owner requested or answered an explicit call handoff review.'
   :ride?'The owner requested or answered an explicit ride handoff review.'
   :budget?'The owner requested a calculation with the budget figures they supplied.':undefined;
- const workspaceSelection=await routeWorkspace(workspaceCandidates,privateHandoff,!!privateHandoff||Object.values(providerRequests).some(Boolean));
+ const workspaceSelection=await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
  if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
+ if(workspaceSelection?.tool==='manage_decision_watch'&&decisionWatchRequest&&decisionWatchModule&&options.turn){
+  const watch=await decisionWatchModule.decisionWatchForTurn({owner,turn:options.turn,directive:decisionWatchRequest,
+   timeZone:ownerTimeZone,previousAssistant,expectedPair:options.telegramCommitmentPair});
+  return saveDeterministicAnswer({reply:watch.reply,details:watch.details??{},contextMessageRefs:watch.refs,guard:watch.guard,
+   completion:{status:'incomplete',checks:[],limitations:[]},reason:'decision_watch',sourceRevisions:[],anchor:false});
+ }
+
  const allowsWorkspace=(tool:WorkspaceTaskTool)=>!modelFirst||workspaceSelection?.tool===tool;
  const handleCommitment=async(transition:ReturnType<typeof commitmentFromModel>, modelAccounting?:Data)=>{
   let summary:string;
@@ -912,6 +925,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    {title:'Calendar',items:calendarAvailable?(calendarRows.length?[...calendarRows,...notes]:[shown.length?'Open Google Calendar to see the full agenda.':'No events found.']):notes},
    {title:'Open commitments',items:actions.length?actions:['No open commitments due by this date.']},
   ];
+  const watchedDecisions=pending.filter(item=>item.decisionWatch===true).slice(0,4);
+  if(watchedDecisions.length)sections.push({title:'Waiting on decisions',items:watchedDecisions.map(item=>`${item.title} · ${item.detail}`)});
   const sources=calendarAvailable?[{title:`Google Calendar · ${label}`,url:`https://calendar.google.com/calendar/u/0/r/day/${briefDate.replace(/-/g,'/')}`}]:[];
   const checks=[{id:'calendar_events_read',status:calendarAvailable?'satisfied':'missing',detail:calendarAvailable?'Calendar returned a complete read.':read.reason},{id:'open_commitments_read',status:'satisfied',detail:'Read confirmed open commitments.'}];
   const limitations=calendarAvailable?[]:['Calendar is unavailable.'];

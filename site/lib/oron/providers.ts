@@ -952,6 +952,25 @@ export class GoogleClient extends ReadOnlyProvider {
     return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, false, true));
   }
 
+  /** Read only selected headers and IDs in one known Gmail message or thread. */
+  async readGmailHeaders(resource: 'messages' | 'threads', id: string, headers: readonly string[]): Promise<Data[]> {
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new TypeError('Invalid Gmail message or thread ID.');
+    const fields = 'id,threadId,internalDate,labelIds,payload(headers(name,value))';
+    const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/${resource}/${encodeURIComponent(id)}`);
+    url.searchParams.set('format', 'metadata');
+    url.searchParams.set('fields', resource === 'threads' ? `id,messages(${fields})` : fields);
+    for (const header of headers) url.searchParams.append('metadataHeaders', header);
+    const response = await this.requestJson(url, this.accessToken);
+    const messages: unknown = resource === 'threads' ? response.messages : [response];
+    if (response.id !== id || !Array.isArray(messages) || !messages.length || messages.length > 80
+      || messages.some(message => typeof message?.id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(message.id)
+        || resource === 'threads' && message.threadId !== id)
+      || new Set(messages.map(message => message.id)).size !== messages.length) {
+      throw new ProviderApiError('Google', 'Gmail returned invalid or incomplete thread metadata.', 502);
+    }
+    return messages;
+  }
+
   /**
    * Bounded search that also captures text/calendar MIME parts and .ics attachments
    * (metadata.calendarParts, metadata.attachmentsRead) for invitation evidence.
