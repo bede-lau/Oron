@@ -1125,7 +1125,8 @@ test('deleting a Telegram-created watch clears only its matching pending setup t
  const {studentWatchChat}=await import('../lib/oron/student-public-watch.ts');
  const prompted=await studentWatchChat(workspace.grant,binding,1,'watch https://www.gov.uk/student-finance every 1 hours and alert me here');
  assert.ok(prompted);const code=/confirm watch ([a-f0-9]{8})/.exec(prompted)?.[1];assert.ok(code);
- assert.match(await studentWatchChat(workspace.grant,binding,2,'confirm watch '+code),/^Watching /);
+ const confirmation=await studentWatchChat(workspace.grant,binding,2,'confirm watch '+code);
+ assert.ok(confirmation);assert.match(confirmation,/^Watching /);
  const [saved]=await f.list(a),key='student-public-watch-review:'+workspace.grant.scope;
  const before=JSON.parse(String(f.sqlite.prepare('SELECT value FROM keys WHERE key=?').get(key)!.value));assert.equal(before.code,code);assert.ok(before.token);
  const review=await f.api<WatchDeleteReview>(a,{operation:'reviewDelete',id:saved.id,version:saved.version});assert.equal(review.status,200);
