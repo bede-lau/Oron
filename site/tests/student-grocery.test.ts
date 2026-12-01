@@ -3,6 +3,7 @@ import test from 'node:test';
 import {env} from 'cloudflare:workers';
 import {groceryFixture} from './grocery-basket-fixture.ts';
 import type {GroceryView} from '../lib/oron/student-grocery.ts';
+import type {GroceryInterpretation} from '../lib/oron/grocery-basket.ts';
 const path='/api/student-workspace/grocery',a='student-a',b='student-b';
 const items=[{product:'oats',pack:'500g',quantity:2},{product:'yellow',pack:'1kg',quantity:1}];
 async function setup(t:import('node:test').TestContext){
@@ -28,6 +29,35 @@ test('grocery enrollment and explicit consent precede any merchant read, bounded
  assert.equal(quote.data.href,undefined);assert.deepEqual(f.requests,['/api/2026-10/graphql.json','/api/2026-10/graphql.json']);
  const stored=JSON.parse(String(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-grocery:*'").get()!.value));
  assert.deepEqual(Object.keys(stored).sort(),['expires','generation','sealed','version']);assert.equal(typeof stored.sealed,'string');assert.doesNotMatch(stored.sealed,/Jumbo Oats|7\.36|"product"/);
+});
+test('natural text interpretation is private and read-only, keeps unmatched lines and blocks unsupported constraints',async t=>{
+ const f=await setup(t);f.allow(a);
+ const before=Number(f.sqlite.prepare("SELECT count(*) n FROM keys WHERE key GLOB 'student-grocery:*'").get()!.n);
+ const interpreted=await f.api(a,{operation:'interpret',text:'2 bags of oats and lentils, under £10'});
+ assert.equal(interpreted.status,200);
+ assert.deepEqual(interpreted.data as unknown as GroceryInterpretation,{
+  items:[{product:'oats',pack:null,quantity:2}],unmatched:['lentils'],budget:{amount:'10.00',strict:true}
+ });
+ const multiline=await f.api(a,{operation:'interpret',text:'Milk\nSoy sauce'});
+ assert.deepEqual((multiline.data as unknown as GroceryInterpretation).unmatched,['Milk','Soy sauce']);
+ for(const text of ['2 x 500g oats, deliver tomorrow','1kg oats, gluten-free','oats at Sainsbury’s','2 x 500g oats, under £abc','2 x 500g oats, under £0']){
+  const blocked=await f.api(a,{operation:'interpret',text});
+  const data=blocked.data as unknown as GroceryInterpretation;
+  assert.equal(blocked.status,200);assert.deepEqual(data.items,[]);assert.ok(data.notice,text);
+ }
+ assert.deepEqual(f.requests,[]);
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) n FROM keys WHERE key GLOB 'student-grocery:*'").get()!.n),before);
+ for(const body of [{operation:'interpret',text:'milk',version:null},{operation:'interpret',text:'x'.repeat(601)}])assert.equal((await f.api(a,body)).status,400);
+});
+test('strict budget rejects equality, inclusive default remains unchanged, and strict cannot be edited on open or cancel',async t=>{
+ const f=await setup(t);f.allow(a);
+ const blocked=await f.api(a,{...f.review(null,'7.36'),strict:true});assert.equal(blocked.status,200);assert.match(blocked.data.message!,/outside your £7\.36/);assert.equal(blocked.data.review,null);
+ const inclusive=await f.api(a,f.review(blocked.data.version,'7.36'));assert.equal(inclusive.status,200);assert.ok(inclusive.data.review);
+ assert.equal((await f.api(a,{...f.review(inclusive.data.version),strict:'true'} as unknown as object)).status,400);
+ const saved=await f.api(a,f.review(inclusive.data.version));assert.ok(saved.data.review);
+ assert.equal((await f.api(a,{...f.open(saved.data.version),strict:false})).status,400);
+ assert.equal((await f.api(a,{operation:'cancel',version:saved.data.version,strict:false})).status,400);
+ assert.deepEqual((await f.api(a)).data.review,saved.data.review);
 });
 test('two independent reviews, real identity guard, concurrent/replayed clicks and unchanged offers',async t=>{
  const f=await setup(t);f.allow(a,b);

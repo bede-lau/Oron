@@ -14,6 +14,7 @@ type Product=keyof typeof catalogue;
 type Pack='500g'|'1kg';
 type Line={product:Product;pack:Pack|null;quantity:number};
 type Selection={lines:Line[];budget:number|null;strict:boolean};
+export type GroceryInterpretation={items:{product:string;pack:Pack|null;quantity:number}[];unmatched:string[];budget:{amount:string;strict:boolean}|null;notice?:string};
 type Offer={variant:string;sku:string;pack:Pack;product:Product;quantity:number;pence:number};
 export type GroceryBasketState={selection:Selection;offers?:Offer[];expires:number};
 type State=GroceryBasketState;
@@ -77,6 +78,57 @@ function parse(text:string):Selection|null{
   s.lines.push({product:match[0],pack:pack?size(pack[0]):null,quantity});
  }
  return s.lines.length?s:null;
+}
+
+const normalized=(value:string)=>value.toLowerCase().replace(/[’']/g,'').replace(/\s+/g,' ').trim();
+const unsupportedConstraint=(text:string)=>{
+ if(/\b(?:deliver(?:ed|y)?|shipping|postage|arrive|arrival|collect(?:ion)?|allerg(?:en|y|ic|ies)|gluten[- ]free|nut[- ]free|dairy[- ]free|vegan|vegetarian|organic only)\b/i.test(text))return 'Delivery, collection and dietary requirements are not checked by this item quote.';
+ if(/\b(?:at|from)\s+(?!most\b|hodmedod[’']?s\b)[a-z]/i.test(text))return 'This item quote only checks the Hodmedod’s UK shop.';
+ return undefined;
+};
+function requestParts(text:string){
+ let input=text.trim().replace(/[.!?]$/,'').trim(),budget:{amount:string;strict:boolean}|null=null,invalidBudget=false;
+ const cap=input.match(/(?:[,;]\s*|\s+)(under|below|up to|at most)\s*£\s*([^\s,;]*)\s*$/i);
+ if(cap){
+  const pennies=price(cap[2]);
+  if(Number.isSafeInteger(pennies)&&pennies>0&&pennies<=99999)budget={amount:(pennies/100).toFixed(2),strict:/^(under|below)$/i.test(cap[1])};
+  else invalidBudget=true;
+  input=input.slice(0,cap.index).trim();
+ }
+ input=input.replace(/^(?:(?:please|can you|could you)\s+)*(?:(?:grocery\s+basket)\s*[:;,]?\s*|(?:(?:buy|get|order|add|make|prepare)\s+(?:me\s+)?(?:a\s+)?(?:grocery\s+)?(?:list|basket)?\s*(?:of|with)?\s*))/i,'');
+ input=input.replace(/\s+(?:from|at) hodmedods(?: wholefoods)?$/i,'').replace(/\b(jumbo oats), organic\b/i,'organic $1');
+ return {input,budget,invalidBudget};
+}
+function parseRequestLine(raw:string):{line:Line}|{unmatched:string}{
+ let part=normalized(raw).replace(/^[\s:*-]+|[\s:*-]+$/g,'');
+ if(!part)return {unmatched:''};
+ let quantity=1;
+ const count=part.match(/^(\d+)\s*(?:[x×]\s*|(?:packs?|bags?)\s+(?:of\s+)?)/);
+ if(count){quantity=Number(count[1]);part=part.slice(count[0].length).trim();}
+ else {
+  const trailing=part.match(/\s+[x×]\s*(\d+)$/);
+  if(trailing){quantity=Number(trailing[1]);part=part.slice(0,trailing.index).trim();}
+ }
+ if(!Number.isInteger(quantity)||quantity<1||quantity>6)return {unmatched:raw.trim().slice(0,180)};
+ const packMatch=part.match(/\b(500\s*g|1\s*kg)\b/i),pack=packMatch?size(packMatch[0]):null;
+ const label=part.replace(/\b(500\s*g|1\s*kg)\b/i,'').replace(/\b(?:of|pack|bag)\b/g,'').replace(/\s+/g,' ').trim();
+ const match=(Object.entries(catalogue) as [Product,typeof catalogue[Product]][]).find(([,v])=>(v.aliases as readonly string[]).includes(label));
+ return match?{line:{product:match[0],pack,quantity}}:{unmatched:raw.trim().slice(0,180)};
+}
+export function interpretGroceryRequest(text:string):GroceryInterpretation{
+ if(typeof text!=='string'||text.length>600||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text))throw new Error('Use a grocery request under 600 characters.');
+ const {input,budget,invalidBudget}=requestParts(text),constraint=unsupportedConstraint(text),parts=input.split(/\s*(?:,|;|\n|\band\b|\+)\s*/i).filter(Boolean),lines:Line[]=[],unmatched:string[]=[];
+ const notice=constraint??(invalidBudget?'I couldn’t safely interpret that budget, so no items were sent for a quote.':undefined);
+ if(notice)return {items:[],unmatched:[],budget,notice};
+ for(const raw of parts){
+  const parsed=parseRequestLine(raw);
+  if('unmatched' in parsed){if(parsed.unmatched)unmatched.push(parsed.unmatched);continue;}
+  const previous=lines.find(row=>row.product===parsed.line.product);
+  if(!previous){if(lines.length<4)lines.push(parsed.line);else unmatched.push(raw.trim().slice(0,180));continue;}
+  if(previous.pack===parsed.line.pack&&previous.quantity+parsed.line.quantity<=6)previous.quantity+=parsed.line.quantity;
+  else unmatched.push(raw.trim().slice(0,180));
+ }
+ return {items:lines.map(line=>({product:line.product,pack:line.pack,quantity:line.quantity})),unmatched,budget};
 }
 const confirm=/^(?:prepare (?:the |my )?(?:grocery )?basket link|confirm grocery basket)[.!]?$/i;
 const cancelBasket=/^(?:cancel (?:grocery )?basket|never mind)[.!]?$/i;

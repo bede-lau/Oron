@@ -569,9 +569,15 @@ async function handle(request:Request){
    if(access.mode!=='student'||!studentGroceryEnabled(actor))throw new HttpError(404,'Student grocery baskets are unavailable.');
    if(method!=='GET'&&method!=='POST')throw new HttpError(405,'Use your private grocery panel.');
    const {studentGrocery}=await import('@/lib/oron/student-grocery');
-   const result=await studentGrocery(access.grant,method==='POST'?await jsonBody(request):undefined);
-   if(!studentGroceryEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student grocery baskets are unavailable.');
-   return json(result);
+   const allowed=async()=>studentGroceryEnabled(actor)&&await studentGrantCurrent(access.grant);
+   try{
+    const result=await studentGrocery(access.grant,method==='POST'?await jsonBody(request):undefined);
+    if(!await allowed())throw new HttpError(404,'Student grocery baskets are unavailable.');
+    return json(result);
+   }catch(error){
+    if(!await allowed())throw new HttpError(404,'Student grocery baskets are unavailable.');
+    throw error;
+   }
   }
   if(path.join('/')==='student-workspace/shoe-comparison'){
    const actor=(await authenticatedRequest(request)).userId;

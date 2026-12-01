@@ -10,6 +10,8 @@ const webhook=origin+'/api/telegram/webhook';
 const owner='fixture-owner',a='student-a',b='student-b',roster=JSON.stringify([a,b]);
 const bank='/api/bank-sandbox';
 const appointments='/api/student-workspace/appointments';
+const grocery='/api/student-workspace/grocery',grocer='https://hodmedods.co.uk';
+const groceryCatalogue='/api/2026-10/graphql.json';
 const telegram='/api/student-workspace/telegram';
 const telegramSecret='private-provider-fixture-webhook';
 const bot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
@@ -29,7 +31,7 @@ async function openWorker(t,handle,allowCancellation=false){
   d1Databases:['DB'],log:new Log(LogLevel.WARN),
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,28).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify({...bridge,...(allowCancellation?{allowCancellation:true}:{})}),
-   STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,
+   STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_GROCERY_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
   async outboundService(req){
@@ -75,6 +77,102 @@ async function openWorker(t,handle,allowCancellation=false){
  }
  return {api,db,update,hook,link,unexpected};
 }
+
+test('compiled grocery interpretation keeps unmatched text private and review preserves the exact budget condition',{timeout:30_000},async t=>{
+ const product='gid://shopify/Product/2223503769654',variant='20904720433206',reads=[];
+ const f=await openWorker(t,async(req,url)=>{
+  assert.equal(url.origin,grocer);
+  assert.equal(req.headers.get('authorization'),null);
+  assert.equal(req.headers.get('cookie'),null);
+  reads.push(url.pathname);
+  if(url.pathname==='/.well-known/ucp'){
+   assert.equal(req.method,'GET');
+   return Response.json({ucp:{capabilities:{'dev.ucp.shopping.permalink':[{version:'2026-08-25',config:{endpoint:grocer+'/buy'}}]}}});
+  }
+  assert.equal(url.pathname,groceryCatalogue);
+  assert.equal(req.method,'POST');
+  const body=await req.json();
+  assert.deepEqual(body.variables,{ids:[product]});
+  assert.match(body.query,/^query OronGrocery/);
+  assert.doesNotMatch(body.query,/mutation\b|checkout|cartCreate/i);
+  const pack='500g';
+  return Response.json({data:{localization:{country:{isoCode:'GB'}},nodes:[{
+   id:product,handle:'jumbo-oats-organic',title:'Jumbo Oats, Organic',onlineStoreUrl:grocer+'/products/jumbo-oats-organic',
+   requiresSellingPlan:false,variants:{pageInfo:{hasNextPage:false},nodes:[{id:'gid://shopify/ProductVariant/'+variant,
+    sku:'OKJO/500G',title:pack,selectedOptions:[{name:'Size - buy more & save',value:pack}],
+    availableForSale:true,currentlyNotInStock:false,quantityRule:{minimum:1,maximum:null,increment:1},price:{amount:'5.00',currencyCode:'GBP'}}]},
+  }]}});
+ });
+ const request={operation:'interpret',text:'2 bags of oats and lentils, under £10'};
+ await f.api('outside-student',grocery,request,404);
+ const draft=await f.api(a,grocery,request);
+ assert.deepEqual(draft.items,[{product:'oats',pack:null,quantity:2}]);
+ assert.deepEqual(draft.unmatched,['lentils']);
+ assert.deepEqual(draft.budget,{amount:'10.00',strict:true});
+ assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM keys WHERE key LIKE 'student-grocery:%'").first('n'),0);
+ assert.deepEqual(reads,[]);
+ const items=draft.items.map(item=>({...item,pack:'500g'}));
+ const check={operation:'review',consent:true,items,budget:draft.budget.amount,strict:draft.budget.strict,version:null};
+ const blocked=await f.api(a,grocery,check);
+ assert.equal(blocked.review,null);
+ assert.match(blocked.message,/outside/i);
+ assert.equal(blocked.href,undefined);
+ const reviewed=await f.api(a,grocery,{...check,budget:'10.01',version:blocked.version});
+ assert.equal(reviewed.review.strict,true);
+ assert.deepEqual(reviewed.review.items,items);
+ assert.equal(reviewed.href,undefined);
+ const reinterpreted=await f.api(a,grocery,{operation:'interpret',text:'one litre of milk'});
+ assert.deepEqual(reinterpreted.items,[]);
+ assert.deepEqual(reinterpreted.unmatched,['one litre of milk']);
+ assert.equal((await f.api(a,grocery)).version,reviewed.version);
+ assert.equal((await f.api(b,grocery)).review,null);
+ await f.api(b,grocery,{operation:'open',consent:true,version:reviewed.version},409);
+ await f.api(a,grocery,{operation:'open',consent:true,version:reviewed.version,strict:false},400);
+ assert.deepEqual(reads,[groceryCatalogue,groceryCatalogue]);
+ const handoff=await f.api(a,grocery,{operation:'open',consent:true,version:reviewed.version});
+ assert.equal(handoff.href,grocer+'/buy/'+variant+':2?continue_to=%2Fcart');
+ assert.deepEqual(reads,[groceryCatalogue,groceryCatalogue,groceryCatalogue,'/.well-known/ucp']);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled grocery request checks one real retailer pack after explicit selection',{
+ timeout:30_000,skip:process.env.ORON_VERIFY_GROCERY_REQUEST_LIVE!=='1',
+},async t=>{
+ const productId=456602732,profilePath='/products/split-yellow-peas.js',reads=[];
+ const f=await openWorker(t,async(req,url)=>{
+  assert.equal(url.origin,grocer);
+  assert.equal(url.pathname,groceryCatalogue);
+  assert.equal(req.method,'POST');
+  assert.equal(req.headers.has('authorization'),false);
+  assert.equal(req.headers.has('cookie'),false);
+  const body=await req.json();
+  assert.deepEqual(body.variables,{ids:['gid://shopify/Product/'+productId]});
+  assert.match(body.query,/^query OronGrocery/);
+  reads.push(url.pathname);
+  const response=await fetch(url,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},
+   body:JSON.stringify(body),redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(8_000)});
+  return new Response(response.body,{status:response.status,headers:{'content-type':response.headers.get('content-type')??''}});
+ });
+ const draft=await f.api(a,grocery,{operation:'interpret',text:'500g split yellow peas and milk, under £20'});
+ assert.deepEqual(draft.items,[{product:'yellow',pack:'500g',quantity:1}]);
+ assert.deepEqual(draft.unmatched,['milk']);
+ assert.deepEqual(draft.budget,{amount:'20.00',strict:true});
+ assert.deepEqual(reads,[]);
+ const result=await f.api(a,grocery,{operation:'review',version:null,consent:true,items:draft.items,budget:draft.budget.amount,strict:draft.budget.strict});
+ assert.ok(result.review,result.message);
+ assert.equal(result.href,undefined);
+ assert.deepEqual(reads,[groceryCatalogue]);
+ const exact=await fetch(grocer+profilePath,{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(8_000)});
+ assert.equal(exact.status,200);
+ const offer=await exact.json();
+ assert.equal(offer.id,productId);
+ const pack=offer.variants.find(candidate=>candidate.title==='500g'&&candidate.available===true);
+ assert.ok(pack);
+ const quoted=JSON.stringify(result.review.sections);
+ assert.ok(quoted.includes(pack.sku)&&quoted.includes('£'+(pack.price/100).toFixed(2)));
+ assert.deepEqual(f.unexpected,[]);
+ t.diagnostic(offer.title+' '+pack.title+' · '+pack.sku+' · £'+(pack.price/100).toFixed(2));
+});
 
 test('compiled test appointment cancellation confirms one exact provider absence without replay',{timeout:40_000},async t=>{
  let row,attempted=0,marked=false;
