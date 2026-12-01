@@ -7,8 +7,8 @@ import { diningKey, diningWorkflowKey } from './telegram-dining';
 import { isWhatsAppAdvisoryLookupCandidate, isWhatsAppMeetingBookingCandidate, matchTelegramReviewCommand } from './telegram-natural-language';
 import { routeUserTurn, type TelegramTaskTool } from './turn-router';
 
-type OwnerText = { text: string; replyTo: number; chatId: string; userId: string; timeZone: unknown; forwarded: boolean };
-type Decision = { tool: TelegramTaskTool } | { notice: string };
+type OwnerText = { text: string; replyTo: number; chatId: string; userId: string; timeZone: unknown; forwarded: boolean; inboxEditAvailable?: boolean };
+type Decision = { tool: TelegramTaskTool } | { notice: string } | { continueChat: true };
 
 function binding(raw: string | null): Record<string, unknown> | null {
   try {
@@ -82,6 +82,7 @@ export async function routeOwnerTelegramTask(owner: string, input: OwnerText): P
     ]);
     registered = input.forwarded ? pending.filter(tool => tool === 'supply_whatsapp_source') : pending;
     if (!input.forwarded) {
+      if (input.inboxEditAvailable) registered.push('edit_inbox_reply');
       if (advisory) registered.push('continue_whatsapp_advisory');
       if (isFormRequest(text)) registered.push('start_form_review');
       if (isDiningLookup(diningIntentOf(text))) registered.push('start_dining_lookup');
@@ -90,6 +91,7 @@ export async function routeOwnerTelegramTask(owner: string, input: OwnerText): P
     }
   }
   if (!registered.length) return null;
+  if (!input.forwarded && !text.startsWith('/')) registered.push('continue_owner_conversation');
   try {
     const choice = await routeUserTurn({
       message, priorTurns: [], attachments: [], selectedSources: false,
@@ -102,7 +104,7 @@ export async function routeOwnerTelegramTask(owner: string, input: OwnerText): P
       if (typeof message === 'string' && message.trim()) return { notice: message.trim().slice(0, 500) };
     }
     const selected = registered.find(candidate => candidate === tool);
-    if (selected && Object.keys(args).length === 0) return { tool: selected };
+    if (selected && Object.keys(args).length === 0) return selected === 'continue_owner_conversation' ? { continueChat: true } : { tool: selected };
   } catch { /* No task or claim on an invalid or failed model response. */ }
   return { notice: 'I couldn’t tell which step you want. Try again or tell me what to check' };
 }
