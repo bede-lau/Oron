@@ -26,7 +26,6 @@ const telegramPairGuard = (owner: string, pair: CommitmentReplyPair): ProofGuard
   sql: " AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.telegramChatId')=? AND json_extract(value,'$.telegramUserId')=?)",
   bindings: ['settings:' + owner, pair.chatId, pair.userId],
 });
-const proofUrl = (id: string) => 'https://mail.google.com/mail/u/0/#all/' + encodeURIComponent(id);
 
 function planGuard(owner: string, item: RecordItem, plan: SavedCompletionDirectAction, statusSql: string) {
   return {
@@ -117,12 +116,13 @@ export async function readDirectCompletion(owner:string, conversationId:string, 
   const { action, guard, contextMessageRefs } = evidence;
   const contract = directActionContract(plan.target);
   const confirmed = item.status === 'completed' && plan.state === 'verified' && evidence.verified;
-  const replyProof = confirmed && contract.observation ? plan.observation?.proof : undefined;
-  const connectionGuard = replyProof ? await observationConnectionGuard(owner, replyProof.connection) : null;
+  const observer = contract.observation ? commitmentObservers[contract.observation] : null;
+  const observedProof = confirmed && observer ? plan.observation?.proof : undefined;
+  const connectionGuard = observedProof ? await observationConnectionGuard(owner, observedProof.connection) : null;
   const proofGuard = connectionGuard ? combined(guard, connectionGuard) : guard;
-  const url = contract.observation ? replyProof && connectionGuard ? proofUrl(replyProof.id) : undefined
+  const url = observer ? observedProof && connectionGuard ? observer.source(observedProof) : undefined
     : confirmed ? action.receipt?.url : undefined;
-  const summary = url ? contract.verified
+  const summary = (observer ? !!connectionGuard : confirmed) ? contract.verified
     : item.status === 'completed' ? 'That commitment is marked done'
     : !['active','snoozed'].includes(item.status) ? 'That commitment is closed'
     : ['cancelled','failed'].includes(action.status) ? `Still open. The ${contract.draft} stopped before I could verify it`
@@ -209,7 +209,7 @@ export async function settleObservedCommitmentOutcomes(owner: string, now: numbe
       .bind(JSON.stringify(claimedPlan), now, ...where.bindings, ...evidence.guard.bindings).first<{ updated_at: number }>();
     if (!claim) return;
     // Failed reads and services with no reply remain due on a later tick.
-    const proof = await commitmentObservers[observation](owner, evidence.action).catch(() => null);
+    const proof = await commitmentObservers[observation].read(owner, evidence.action).catch(() => null);
     if (!proof) return;
     const connection = await observationConnectionGuard(owner, proof.connection);
     if (!connection) return;
@@ -237,6 +237,8 @@ export async function deliverObservedCommitmentNotices(owner: string, now: numbe
     const watch = plan?.observation;
     if (!item || !plan || !isDirectActionTarget(plan.target) || plan.state !== 'verified' || !watch?.proof
       || !watch.telegram || watch.noticeClaimedAt !== undefined) continue;
+    const observation = directActionContract(plan.target).observation;
+    if (!observation) continue;
     const where = planGuard(owner, item, plan, "'completed'");
     const evidence = item.title === plan.commitmentTitle ? await currentDirectEvidence(owner, String(item.commitment.conversationId), plan, now) : null;
     const connection = await observationConnectionGuard(owner, watch.proof.connection);
@@ -251,6 +253,6 @@ export async function deliverObservedCommitmentNotices(owner: string, now: numbe
       continue;
     }
     const claim = await claimNotice(guard);
-    if (claim.meta.changes) await send(`Gmail shows a reply. I marked “${item.title}” done`, watch.telegram).catch(() => undefined);
+    if (claim.meta.changes) await send(commitmentObservers[observation].notice(item.title), watch.telegram).catch(() => undefined);
   }
 }

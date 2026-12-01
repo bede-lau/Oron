@@ -425,6 +425,23 @@ function taskDueMatches(value:unknown,due:string|null):boolean {
 function taskMatches(task:Json,action:TaskAction,notes:string):boolean {
   return task.title===action.title&&String(task.notes??"")===notes&&taskDueMatches(task.due,action.due);
 }
+export async function readReviewedTaskCompletion(input: {
+  action: TaskAction; listId: string; id: string; executionId: string; since: number; token: string;
+}): Promise<{ id: string; url?: string } | null> {
+  if (!/^[A-Za-z0-9_-]{1,1024}$/.test(input.id) || !input.listId || input.listId === "@default") return null;
+  const base = "https://tasks.googleapis.com/tasks/v1/lists/";
+  const target = new URL(base + encodeURIComponent(input.listId) + "/tasks/" + encodeURIComponent(input.id));
+  target.searchParams.set("fields", "id,title,notes,due,status,completed,deleted,webViewLink");
+  const task = await request("tasks", target, input.token);
+  const markerText = marker(input.executionId);
+  const notes = input.action.notes ? input.action.notes + "\n" + markerText : markerText;
+  const completed = typeof task.completed === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(task.completed)
+    ? Date.parse(task.completed) : NaN;
+  if (task.id !== input.id || task.deleted === true || task.status !== "completed" || !taskMatches(task, input.action, notes)
+    || !Number.isFinite(completed) || completed < Math.floor(input.since / 1000) * 1000 || completed > Date.now() + 60_000) return null;
+  const link = safeReceiptUrl(task.webViewLink, "tasks.google.com", "");
+  return { id: input.id, ...(link && link !== "https://tasks.google.com/" ? { url: link } : {}) };
+}
 async function tasks(action:TaskAction,token:string,executionId:string):Promise<ActionProviderReceipt>{
   const markerText=marker(executionId),notes=action.notes?`${action.notes}\n${markerText}`:markerText;
   const base=`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(action.taskListId)}`;
