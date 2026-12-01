@@ -44,6 +44,8 @@ Read the selected month's due occurrences → offer review for an unrecorded row
 
 Successful alert → a directly typed native reply → verify the current receipt → one watch state transition. A pause clears queued alert delivery. Snooze and resume reuse the existing fresh-baseline rules. Stop keeps the watch record and ends its schedule. Forwarded replies and messages from another chat, bot, or student cannot select a watch.
 
+For Google News, choose public search terms and review the source in the workspace or send a direct private watch request. Confirm the exact pending review before tracking starts. A new dated item can alert after the silent baseline. The notification links to the Google News result and can identify its reported publisher.
+
 | Component | Contract | Evidence |
 | --- | --- | --- |
 | Telegram ingress | Existing webhook identity and update receipt. Route explicit watch commands to the watch boundary. | Signed tests exercise watch and goal routing, replay and cross-chat refusal. |
