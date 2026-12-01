@@ -8,10 +8,14 @@ import {request} from './oron-shared';
 
 type Choice={pack:''|'500g'|'1kg';quantity:number};
 type Interpretation={items:{product:string;pack:'500g'|'1kg'|null;quantity:number}[];unmatched:string[];budget:{amount:string;strict:boolean}|null;notice?:string};
+type Reminder={id:string;status:'active';title:string;date:string;time:string;timeZone:string;nextDueAt:number};
+type FollowUp={phase:'review';version:string;token:string;expires:number;task:Omit<Reminder,'id'|'status'>}|{phase:'saved'|'conflict';reminder:Reminder}|{phase:'removed'}|{phase:'reviewable'|'changed'|'expired'};
 const endpoint='/api/student-workspace/grocery',none:Choice={pack:'',quantity:0};
 export default function StudentGroceries(){
  const [view,setView]=useState<GroceryView|null>(null),[choices,setChoices]=useState<Record<string,Choice>>({});
  const [budget,setBudget]=useState(''),[strict,setStrict]=useState(false),[consent,setConsent]=useState(false),[partialAcknowledged,setPartialAcknowledged]=useState(false),[requestText,setRequestText]=useState(''),[interpretation,setInterpretation]=useState<Interpretation|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [followUp,setFollowUp]=useState<FollowUp|null>(null),[followUpOpen,setFollowUpOpen]=useState(false),[followUpDate,setFollowUpDate]=useState(''),[followUpTime,setFollowUpTime]=useState(''),[followUpTimeZone,setFollowUpTimeZone]=useState('Europe/London');
+ const [followUpUncertain,setFollowUpUncertain]=useState(false);
  useEffect(()=>{
   const controller=new AbortController();
   request<GroceryView>(endpoint,{signal:controller.signal}).then(response=>{
@@ -48,6 +52,29 @@ export default function StudentGroceries(){
    setError(e instanceof Error?e.message:'The basket could not be checked.');
    try{setView(await request<GroceryView>(endpoint));}catch{setView(null);}
   }finally{setBusy(false);}
+ }
+ async function followUpAction(operation:'review'|'confirm'|'status'){
+  if(busy||!view)return;
+  const token=followUp?.phase==='review'?followUp.token:'';
+  if(operation==='review'&&(!view.version||!followUpDate||!followUpTime||!followUpTimeZone.trim()))return;
+  if(operation!=='review'&&!token)return;
+  setBusy(true);setError('');
+  try{
+   const body=operation==='review'?{operation:'reviewFollowUp',version:view.version,date:followUpDate,time:followUpTime,timeZone:followUpTimeZone.trim()}:operation==='confirm'?{operation:'confirmFollowUp',token,approved:true}:{operation:'followUpStatus',token};
+   const result=await request<FollowUp>(endpoint,{method:'POST',body:JSON.stringify(body)});
+   setFollowUp(result);setFollowUpUncertain(false);
+   setFollowUpOpen(result.phase==='reviewable');
+  }catch(e){if(operation==='confirm'&&followUp?.phase==='review'){setFollowUpUncertain(true);setError('This follow-up confirmation was not acknowledged. Check its status before trying again.');}else setError(e instanceof Error?e.message:'The private follow-up could not be reviewed.');}
+  finally{setBusy(false);}
+ }
+ async function refreshBasket(){
+  if(busy)return;
+  setBusy(true);setError('');
+  try{
+   const next=await request<GroceryView>(endpoint);setView(next);setFollowUp(null);setFollowUpOpen(false);setFollowUpUncertain(false);
+   if(next.review){setChoices(Object.fromEntries(next.review.items.map(i=>[i.product,{pack:i.pack,quantity:i.quantity}])));setBudget(next.review.budget??'');setStrict(next.review.strict===true);}
+  }catch(e){setError(e instanceof Error?e.message:'The current grocery basket could not be refreshed.');}
+  finally{setBusy(false);}
  }
  const selected=Object.values(choices).filter(v=>v.quantity>0),hasUnmatched=(interpretation?.unmatched.length??0)>0,hasNotice=!!interpretation?.notice,missingPack=selected.some(v=>!v.pack);
  const requestNeedsInterpretation=!!requestText.trim()&&!interpretation;
@@ -86,6 +113,12 @@ export default function StudentGroceries(){
    {view.review.sections.map(s=><div key={s.title}><h3>{s.title}</h3><ul>{s.items.map(i=><li key={i}>{i}</li>)}</ul></div>)}
    <p>Open reviewed basket checks the offer again, then opens Hodmedod’s with the approved quantities. Complete any purchase in the shop.</p>
    <Button type="button" disabled={busy} onClick={()=>void run('open')}>Open reviewed basket</Button>
+   {view.followUpAvailable&&!followUpOpen&&!followUp&&<Button type="button" variant="outline" disabled={busy} onClick={()=>setFollowUpOpen(true)}>Set a private basket follow-up</Button>}
+   {view.followUpAvailable&&followUpOpen&&<section aria-label="Private basket follow-up"><h3>Check your basket later</h3><p>Your day · only you can see it.</p><label>Date <input type="date" disabled={busy} value={followUpDate} onChange={e=>{setFollowUp(null);setFollowUpUncertain(false);setFollowUpDate(e.target.value);}}/></label><label>Time <input type="time" disabled={busy} value={followUpTime} onChange={e=>{setFollowUp(null);setFollowUpUncertain(false);setFollowUpTime(e.target.value);}}/></label><label>Time zone <input maxLength={80} disabled={busy} value={followUpTimeZone} onChange={e=>{setFollowUp(null);setFollowUpUncertain(false);setFollowUpTimeZone(e.target.value);}}/></label><Button type="button" disabled={busy||!followUpDate||!followUpTime||!followUpTimeZone.trim()} onClick={()=>void followUpAction('review')}>Review private follow-up</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>{setFollowUpOpen(false);setFollowUp(null);setFollowUpUncertain(false);}}>Cancel follow-up</Button></section>}
+   {view.followUpAvailable&&followUp?.phase==='review'&&<section aria-label="Review private basket follow-up"><h3>Review private follow-up</h3><p><strong>{followUp.task.title}</strong></p><p>{followUp.task.date} · {followUp.task.time} · {followUp.task.timeZone}</p><p>Your day · only you can see it.</p>{!followUpUncertain?<Button type="button" disabled={busy} onClick={()=>void followUpAction('confirm')}>Confirm and save follow-up</Button>:<Button type="button" variant="outline" disabled={busy} onClick={()=>void followUpAction('status')}>Check follow-up status</Button>}<Button type="button" variant="outline" disabled={busy} onClick={()=>{setFollowUp(null);setFollowUpOpen(true);setFollowUpUncertain(false);}}>Back and edit</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>{setFollowUp(null);setFollowUpOpen(false);setFollowUpUncertain(false);}}>Cancel follow-up</Button></section>}
+   {view.followUpAvailable&&followUp&&'reminder' in followUp&&<section aria-label="Private basket follow-up receipt"><p>{followUp.phase==='saved'?'Private follow-up saved.':'A current private follow-up already exists for this basket. Check Your day for its current state.'}</p><p>{followUp.reminder.title} · {followUp.reminder.date} · {followUp.reminder.time} · {followUp.reminder.timeZone}</p></section>}
+   {view.followUpAvailable&&followUp?.phase==='removed'&&<p role="status">That private follow-up was removed.</p>}
+   {view.followUpAvailable&&followUp&&['reviewable','changed','expired'].includes(followUp.phase)&&<><p role="status">{followUp.phase==='reviewable'?'Review this follow-up again before saving.':followUp.phase==='changed'?'This basket changed. Refresh it before reviewing a new follow-up.':'This basket follow-up expired. Refresh it before reviewing a new one.'}</p>{followUp.phase!=='reviewable'&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void refreshBasket()}>Refresh grocery basket</Button>}</>}
    <Button type="button" variant="outline" disabled={busy} onClick={()=>void run('cancel')}>Discard review</Button>
   </section>}
   {view?.message&&<p role="status">{view.message}</p>}{error&&<p role="alert">{error}</p>}

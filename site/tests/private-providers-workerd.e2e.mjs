@@ -135,6 +135,55 @@ test('compiled grocery interpretation keeps unmatched text private and review pr
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled grocery follow-up saves one open private commitment from an exact basket review',{timeout:30_000},async t=>{
+ const product='gid://shopify/Product/2223503769654',variant='20904720433206',reads=[];
+ const f=await openWorker(t,async(req,url)=>{
+  reads.push(url.pathname);
+  assert.equal(url.origin,grocer);assert.equal(url.pathname,groceryCatalogue);assert.equal(req.method,'POST');
+  assert.deepEqual((await req.json()).variables,{ids:[product]});
+  return Response.json({data:{localization:{country:{isoCode:'GB'}},nodes:[{
+   id:product,handle:'jumbo-oats-organic',title:'Jumbo Oats, Organic',onlineStoreUrl:grocer+'/products/jumbo-oats-organic',
+   requiresSellingPlan:false,variants:{pageInfo:{hasNextPage:false},nodes:[{id:'gid://shopify/ProductVariant/'+variant,
+    sku:'OKJO/500G',title:'500g',selectedOptions:[{name:'Size - buy more & save',value:'500g'}],
+    availableForSale:true,currentlyNotInStock:false,quantityRule:{minimum:1,maximum:null,increment:1},price:{amount:'5.00',currencyCode:'GBP'}}]},
+  }]}});
+ });
+ const quote=actor=>f.api(actor,grocery,{operation:'review',version:null,consent:true,items:[{product:'oats',pack:'500g',quantity:1}],budget:'10'});
+ const own=await quote(a),peer=await quote(b);
+ assert.ok(own.review,own.message);assert.ok(peer.review,peer.message);
+ const day=actor=>f.api(actor,'/api/student-workspace/day?day=tomorrow&zone=UTC');
+ assert.deepEqual((await day(a)).commitments,[],'quoting a basket does not create a task');
+ const date=new Date(Date.now()+86400_000).toISOString().slice(0,10),time='17:30';
+ const review=(actor,version,at=time)=>f.api(actor,grocery,{operation:'reviewFollowUp',version,date,time:at,timeZone:'UTC'});
+ const reviewed=await review(a,own.version),different=await review(a,own.version,'18:30'),pending=await review(b,peer.version);
+ assert.equal(typeof reviewed.token,'string');
+ const confirm=(actor,token,status=200)=>f.api(actor,grocery,{operation:'confirmFollowUp',token,approved:true},status);
+ const receipt=(actor,token,status=200)=>f.api(actor,grocery,{operation:'followUpStatus',token},status);
+ assert.deepEqual((await day(a)).commitments,[],'reviewing the time does not create a task');
+ await confirm(b,reviewed.token,409);
+ await receipt(b,reviewed.token,409);
+ await f.api(a,grocery,{operation:'confirmFollowUp',token:reviewed.token,approved:false},400);
+ assert.equal((await receipt(a,reviewed.token)).phase,'reviewable');
+ assert.equal((await confirm(a,reviewed.token)).phase,'saved');
+ const conflict=await confirm(a,different.token);
+ assert.equal(conflict.phase,'conflict');assert.equal(conflict.reminder.time,time);
+ await f.api(a,grocery,{operation:'cancel',version:own.version});
+ assert.equal((await receipt(a,reviewed.token)).phase,'saved');
+ assert.equal((await confirm(a,reviewed.token)).phase,'saved');
+ await f.api(b,grocery,{operation:'cancel',version:peer.version});
+ assert.equal((await receipt(b,pending.token)).phase,'changed');
+ await confirm(b,pending.token,409);
+ const saved=await day(a);
+ assert.equal(saved.commitments.length,1);
+ assert.match(saved.commitments[0].fields.task,/^Check whether I /);
+ assert.equal(saved.commitments[0].fields.time,time);
+ assert.equal(saved.commitments[0].status,'Unfinished');
+ assert.equal(saved.reminders.length,1);assert.equal(saved.reminders[0].telegram,false);
+ assert.deepEqual((await day(b)).commitments,[]);
+ assert.deepEqual(reads,[groceryCatalogue,groceryCatalogue]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled grocery request checks one real retailer pack after explicit selection',{
  timeout:30_000,skip:process.env.ORON_VERIFY_GROCERY_REQUEST_LIVE!=='1',
 },async t=>{
