@@ -735,7 +735,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
      if(!await beginDelivery('Telegram task no longer available'))return;deliveryStarted=true;
      await sendActionText(token,String(message.chat.id),'I couldn’t use that reply. Try again from the latest prompt');
     }
-    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',voiceDerived,ownerTelegramText:!voiceDerived&&!message.text.startsWith('/'),deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
+    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',voiceDerived,ownerTelegramText:!voiceDerived&&!message.text.startsWith('/'),telegramCommitmentPair:{chatId:String(message.chat.id),userId:String(message.from.id)},deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.
     // Completed and replayed outcomes both carry the original user-message ID, so

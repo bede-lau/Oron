@@ -9,6 +9,9 @@ type DirectActionContract = {
   finish: string;
   ownerVerb: string;
   pastVerb: string;
+  replyVerb?: string;
+  observation?: 'gmail-thread-reply';
+  awaiting?: string;
   draft: string;
   missing: string;
   duplicate: string;
@@ -40,9 +43,23 @@ export const directActionCompletions = {
     link: 'I’ll mark it done once Gmail confirms the send',
     verified: 'Done. Gmail confirms it was sent', sourceLabel: 'Sent email', service: 'Gmail',
   },
+  'gmail-reply': {
+    kind: 'email', provider: 'gmail', nameField: 'subject', argument: 'emailReplySubject',
+    role: String.raw`(?:gmail\s+(?:email|draft)|(?:gmail\s+)?email(?:\s+draft)?)(?:\s+with\s+(?:the\s+)?subject)?`,
+    finish: String.raw`(?:gets|receives|has)\s+a\s+reply(?:\s+from\s+(?:the\s+)?recipient)?`,
+    ownerVerb: '', pastVerb: '',
+    replyVerb: String.raw`(?:(?:(?:the\s+)?recipient|they)\s+repl(?:y|ies)\s+to|(?:i|we)\s+(?:get|receive)\s+a\s+reply\s+to)`,
+    observation: 'gmail-thread-reply',
+    draft: 'email draft', missing: 'I couldn’t find that reviewed email in this chat',
+    duplicate: 'I found more than one email draft with that subject',
+    link: 'I’ll mark it done once Gmail shows a reply from the recipient',
+    awaiting: 'Still open. I haven’t verified a reply from the recipient yet',
+    verified: 'Done. Gmail shows a reply from the recipient', sourceLabel: 'Gmail reply', service: 'Gmail',
+  },
 } as const satisfies Record<string, DirectActionContract>;
 
 export type DirectActionTarget = keyof typeof directActionCompletions;
+export const directActionContract = (target: DirectActionTarget): DirectActionContract => directActionCompletions[target];
 export const directActionTargets = Object.keys(directActionCompletions) as DirectActionTarget[];
 export const directCompletionKinds: ReadonlySet<ActionPayload['kind']> = new Set(directActionTargets.map(target => directActionCompletions[target].kind));
 

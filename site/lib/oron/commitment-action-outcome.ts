@@ -1,6 +1,7 @@
 import { ownerActions } from './actions';
-import { directActionCompletions, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
-import type { CompletionDirectAction, SavedCompletionDirectAction } from './commitment-outcome-store';
+import { directActionContract, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
+import type { CommitmentReplyPair, CompletionDirectAction, SavedCompletionDirectAction } from './commitment-outcome-store';
+import { commitmentObservers, observationConnectionGuard } from './commitment-action-observers';
 import { forgottenContextGuard } from './private-context-guard';
 import { sourceContextGuard } from './source-context-guard';
 import { db, get, type RecordItem } from './store';
@@ -16,11 +17,29 @@ const combined = (...guards: ProofGuard[]): ProofGuard => ({
   sql: guards.map(guard => guard.sql).join(' '), bindings: guards.flatMap(guard => guard.bindings),
 });
 const eligible = (guard: ProofGuard) => db().prepare('SELECT 1 AS ok WHERE 1=1'+guard.sql).bind(...guard.bindings).first();
+const observationTargets = directActionTargets.filter(target => directActionContract(target).observation);
+const actionEffectTargets = directActionTargets.filter(target => !directActionContract(target).observation);
+const nextObservationMs = 30 * 60_000;
+const batchSize = 4;
+
+const telegramPairGuard = (owner: string, pair: CommitmentReplyPair): ProofGuard => ({
+  sql: " AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.telegramChatId')=? AND json_extract(value,'$.telegramUserId')=?)",
+  bindings: ['settings:' + owner, pair.chatId, pair.userId],
+});
+const proofUrl = (id: string) => 'https://mail.google.com/mail/u/0/#all/' + encodeURIComponent(id);
+
+function planGuard(owner: string, item: RecordItem, plan: SavedCompletionDirectAction, statusSql: string) {
+  return {
+    sql: ` WHERE owner=? AND kind='followup' AND id=? AND updated_at=?
+      AND json_extract(data,'$.status') IN (${statusSql}) AND json_extract(data,'$.commitment.completionPlan')=json(?)`,
+    bindings: [owner,item.id,item.updatedAt,JSON.stringify(plan)],
+  };
+}
 
 async function reviewedActions(owner: string, conversationId: string, target: DirectActionTarget, name: string) {
   // Anchor to the first committed review for each action, rather than a later
   // status reply or button reissue which also happens to point at that draft.
-  const { kind, nameField } = directActionCompletions[target];
+  const { kind, nameField } = directActionContract(target);
   const result = await db().prepare(`SELECT action.id,
     (SELECT review.id FROM records review JOIN records origin
       ON origin.owner=review.owner AND origin.kind='message' AND origin.created_at=review.created_at-1
@@ -51,9 +70,9 @@ function referencedMessages(owner: string, conversationId: string, ids: string[]
 }
 
 export async function bindDirectCompletion(
-  owner: string, conversationId: string, commitmentTitle: string, target: DirectActionTarget, name: string, captureIds: string[],
+  owner: string, conversationId: string, commitmentTitle: string, target: DirectActionTarget, name: string, captureIds: string[], telegram?: CommitmentReplyPair,
 ) {
-  const contract = directActionCompletions[target];
+  const contract = directActionContract(target);
   const matches = await reviewedActions(owner, conversationId, target, name);
   if (matches.length !== 1) return { error: matches.length ? contract.duplicate : contract.missing };
   const {id,reviewId} = matches[0]!;
@@ -74,8 +93,11 @@ export async function bindDirectCompletion(
   const evidenceMessageIds = [...captureIds,reviewId,origin!.id];
   const context = referencedMessages(owner,conversationId,evidenceMessageIds);
   const plan: CompletionDirectAction = { target, actionId:id, payloadHash:evidence.hash,
-    commitmentTitle, privacyRevision, evidenceMessageIds };
-  const proofGuard = combined(evidence.guard,context.guard,privacyGuard(owner,privacyRevision));
+    commitmentTitle, privacyRevision, evidenceMessageIds,
+    ...(contract.observation ? { observation: { checkAfter: 0, ...(telegram ? {telegram} : {}) } } : {}) };
+  const guards = [evidence.guard,context.guard,privacyGuard(owner,privacyRevision)];
+  if (contract.observation && telegram) guards.push(telegramPairGuard(owner,telegram));
+  const proofGuard = combined(...guards);
   if (!await eligible(proofGuard)) return unavailable;
   return { plan, contextMessageRefs:context.contextMessageRefs, proofGuard };
 }
@@ -92,18 +114,23 @@ async function currentDirectEvidence(owner:string, conversationId:string, plan:S
 export async function readDirectCompletion(owner:string, conversationId:string, item:RecordItem, plan:SavedCompletionDirectAction) {
   const evidence = await currentDirectEvidence(owner,conversationId,plan,Date.now());
   if (!evidence || !await eligible(evidence.guard)) return null;
-  const { action, guard:proofGuard, contextMessageRefs } = evidence;
-  const contract = directActionCompletions[plan.target];
-  const receipt = item.status === 'completed' && plan.state === 'verified' && evidence.verified ? action.receipt : undefined;
-  const summary = receipt ? contract.verified
+  const { action, guard, contextMessageRefs } = evidence;
+  const contract = directActionContract(plan.target);
+  const confirmed = item.status === 'completed' && plan.state === 'verified' && evidence.verified;
+  const replyProof = confirmed && contract.observation ? plan.observation?.proof : undefined;
+  const connectionGuard = replyProof ? await observationConnectionGuard(owner, replyProof.connection) : null;
+  const proofGuard = connectionGuard ? combined(guard, connectionGuard) : guard;
+  const url = contract.observation ? replyProof && connectionGuard ? proofUrl(replyProof.id) : undefined
+    : confirmed ? action.receipt?.url : undefined;
+  const summary = url ? contract.verified
     : item.status === 'completed' ? 'That commitment is marked done'
     : !['active','snoozed'].includes(item.status) ? 'That commitment is closed'
     : ['cancelled','failed'].includes(action.status) ? `Still open. The ${contract.draft} stopped before I could verify it`
     : ['unknown','executing'].includes(action.status) ? `Still open. I couldn’t confirm the ${contract.service} result yet`
     : action.status === 'draft' ? `Still open. The ${contract.draft} is waiting for your approval`
     : action.status === 'approved' ? `Still open. The approved ${contract.draft} hasn’t run yet`
-    : `Still open. I’ll check the ${contract.service} result before marking it done`;
-  return { summary, sources:receipt ? [{title:contract.sourceLabel,url:receipt.url}] : [], proofGuard, contextMessageRefs };
+    : contract.awaiting ?? `Still open. I’ll check the ${contract.service} result before marking it done`;
+  return { summary, sources:url ? [{title:contract.sourceLabel,url}] : [], proofGuard, contextMessageRefs };
 }
 
 /** The signed approval and scheduled repair both use the same readback-only settlement. */
@@ -117,7 +144,7 @@ export async function settleDirectCommitmentOutcomes(owner:string, now = Date.no
         AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking' ELSE 0 END
       AND CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.status')='succeeded' ELSE 0 END
       AND (? IS NULL OR a.id=?) ORDER BY f.updated_at,f.id LIMIT 4`)
-    .bind(owner, JSON.stringify(directActionTargets), actionId??null, actionId??null).all<{id:string}>();
+    .bind(owner, JSON.stringify(actionEffectTargets), actionId??null, actionId??null).all<{id:string}>();
   for (const {id} of result.results ?? []) {
     const item = await get(owner, 'followup', id);
     const plan = item?.commitment?.completionPlan as SavedCompletionDirectAction | undefined;
@@ -145,5 +172,85 @@ export async function settleDirectCommitmentOutcomes(owner:string, now = Date.no
       await database.prepare(`UPDATE records SET data=json_set(data,'$.commitment.completionPlan.state','unavailable'),
         updated_at=MAX(updated_at+1,?)`+where+` AND NOT (1=1${refs.sql})`).bind(...bindings,...refs.bindings).run();
     }
+  }
+}
+
+/** A bounded, read-only verification pass. Claim before going to a provider. */
+export async function settleObservedCommitmentOutcomes(owner: string, now: number) {
+  const database = db();
+  const rows = await database.prepare(`SELECT f.id FROM records f JOIN records a ON a.owner=f.owner AND a.kind='action'
+    AND a.id=CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.completionPlan.actionId') END
+    WHERE f.owner=? AND f.kind='followup' AND CASE WHEN json_valid(f.data) THEN
+      json_extract(f.data,'$.status') IN ('active','snoozed')
+      AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking'
+      AND json_extract(f.data,'$.commitment.completionPlan.target') IN (SELECT value FROM json_each(?))
+      AND json_extract(f.data,'$.commitment.completionPlan.observation.checkAfter')<=? ELSE 0 END
+      AND CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.status')='succeeded' ELSE 0 END
+    ORDER BY json_extract(f.data,'$.commitment.completionPlan.observation.checkAfter'),f.updated_at,f.id LIMIT ?`)
+    .bind(owner, JSON.stringify(observationTargets), now, batchSize).all<{ id: string }>();
+  await Promise.all((rows.results ?? []).map(async ({ id }) => {
+    const item = await get(owner, 'followup', id);
+    const plan = item?.commitment?.completionPlan as SavedCompletionDirectAction | undefined;
+    if (!item || !plan || !isDirectActionTarget(plan.target) || plan.state !== 'tracking'
+      || !plan.observation || plan.observation.checkAfter > now) return;
+    const observation = directActionContract(plan.target).observation;
+    if (!observation) return;
+    const where = planGuard(owner, item, plan, "'active','snoozed'");
+    const conversationId = String(item.commitment.conversationId);
+    const evidence = item.title === plan.commitmentTitle ? await currentDirectEvidence(owner, conversationId, plan, now) : null;
+    if (!evidence?.verified || !await eligible(evidence.guard)) {
+      await database.prepare("UPDATE records SET data=json_set(data,'$.commitment.completionPlan.state','unavailable'),updated_at=MAX(updated_at+1,?)" + where.sql)
+        .bind(now, ...where.bindings).run();
+      return;
+    }
+    const claimedPlan = { ...plan, observation: { ...plan.observation, checkAfter:now + nextObservationMs } };
+    const claim = await database.prepare("UPDATE records SET data=json_set(data,'$.commitment.completionPlan',json(?)),updated_at=MAX(updated_at+1,?)"
+      + where.sql + evidence.guard.sql + ' RETURNING updated_at')
+      .bind(JSON.stringify(claimedPlan), now, ...where.bindings, ...evidence.guard.bindings).first<{ updated_at: number }>();
+    if (!claim) return;
+    // Failed reads and services with no reply remain due on a later tick.
+    const proof = await commitmentObservers[observation](owner, evidence.action).catch(() => null);
+    if (!proof) return;
+    const connection = await observationConnectionGuard(owner, proof.connection);
+    if (!connection) return;
+    const current = planGuard(owner, { ...item, updatedAt:claim.updated_at }, claimedPlan, "'active','snoozed'");
+    const completed = { ...claimedPlan, state:'verified', observation:{ ...claimedPlan.observation, proof } };
+    await database.prepare("UPDATE records SET data=json_set(data,'$.status','completed','$.completedAt',?,'$.commitment.completionPlan',json(?)),updated_at=MAX(updated_at+1,?)"
+      + current.sql + evidence.guard.sql + connection.sql)
+      .bind(now, JSON.stringify(completed), now, ...current.bindings, ...evidence.guard.bindings, ...connection.bindings).run();
+  }));
+}
+
+/** Claim each private notice once; an ambiguous Telegram response is never replayed. */
+export async function deliverObservedCommitmentNotices(owner: string, now: number, send: (text: string, pair: CommitmentReplyPair) => Promise<void>) {
+  const database = db();
+  const rows = await database.prepare(`SELECT id FROM records WHERE owner=? AND kind='followup'
+    AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='completed'
+      AND json_extract(data,'$.commitment.completionPlan.state')='verified'
+      AND json_type(data,'$.commitment.completionPlan.observation.proof')='object'
+      AND json_type(data,'$.commitment.completionPlan.observation.telegram')='object'
+      AND json_extract(data,'$.commitment.completionPlan.observation.noticeClaimedAt') IS NULL ELSE 0 END
+    ORDER BY updated_at,id LIMIT ?`).bind(owner, batchSize).all<{ id: string }>();
+  for (const { id } of rows.results ?? []) {
+    const item = await get(owner, 'followup', id);
+    const plan = item?.commitment?.completionPlan as SavedCompletionDirectAction | undefined;
+    const watch = plan?.observation;
+    if (!item || !plan || !isDirectActionTarget(plan.target) || plan.state !== 'verified' || !watch?.proof
+      || !watch.telegram || watch.noticeClaimedAt !== undefined) continue;
+    const where = planGuard(owner, item, plan, "'completed'");
+    const evidence = item.title === plan.commitmentTitle ? await currentDirectEvidence(owner, String(item.commitment.conversationId), plan, now) : null;
+    const connection = await observationConnectionGuard(owner, watch.proof.connection);
+    const pair = telegramPairGuard(owner,watch.telegram);
+    const guard = evidence?.verified && connection ? combined(evidence.guard,connection,pair) : null;
+    const claimNotice = (onlyIf: ProofGuard) => database.prepare(
+      "UPDATE records SET data=json_set(data,'$.commitment.completionPlan.observation.noticeClaimedAt',?),updated_at=MAX(updated_at+1,?)"
+      + where.sql + onlyIf.sql).bind(now, now, ...where.bindings, ...onlyIf.bindings).run();
+    if (!guard || !await eligible(guard)) {
+      // Disconnected, forgotten, or relinked notices must never wait for a new chat.
+      await claimNotice(guard ? { sql: ` AND NOT (1=1${guard.sql})`, bindings:guard.bindings } : {sql:'',bindings:[]});
+      continue;
+    }
+    const claim = await claimNotice(guard);
+    if (claim.meta.changes) await send(`Gmail shows a reply. I marked “${item.title}” done`, watch.telegram).catch(() => undefined);
   }
 }
