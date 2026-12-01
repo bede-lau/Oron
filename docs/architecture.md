@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Cancel a confirmed test appointment
+
+A current future appointment can move through cancellation review, one claimed provider call, and verified, failed or uncertain receipt. The isolated connection and exact original booking remain pinned throughout. When the provider response is lost, a check reads the same receipt without sending the cancellation again. The original interval stays reserved until the isolated provider returns its marked absence response. The historical receipt survives rebooking that slot. Cancellation and reschedule each require a current review and exclude a competing review or unresolved write. [`student-appointment-sandbox.ts`](../site/lib/oron/student-appointment-sandbox.ts)
+
 ## Include Calendar counts in a scheduled student agenda
 
 Enable the option in an exact private Telegram agenda review. Bind the selected Google Calendar connection before confirming the encrypted schedule. On its due local day, the authenticated scheduler reads one bounded Calendar projection per wake, alongside the existing private local counts. Repeat or next-wake work preserves the normal agenda receipt fence. A changed Calendar, chat, schedule or delivery policy invalidates evidence before dispatch. Store the Calendar status and check time. Only the resulting count or an explicit partial or unavailable notice enters the Telegram message. [`student-daily-agenda.ts`](../site/lib/oron/student-daily-agenda.ts) · [`student-daily-agenda-delivery.ts`](../site/lib/oron/student-daily-agenda-delivery.ts)
