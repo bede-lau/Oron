@@ -1442,7 +1442,7 @@ test('reviewed Telegram Gmail decision watch verifies the exact reply and stops 
  };
  const start=(id:string,deadline:string,withSource=false)=>`Watch Gmail for a decision from ${sender} on ${address(id)} by ${deadline}${withSource?' and include the exact source':''}`;
  await send(start('start-approve','2026-10-31'),false,999);
- assert.deepEqual(reads,[]);
+ assert.equal(reads.length,0);
  const review=await send(start('start-approve','2026-10-31',true));
  assert.match(String(review?.text),/30 Oct|31 Oct/);
  assert.match(String(review?.text),/confirm decision watch/);
