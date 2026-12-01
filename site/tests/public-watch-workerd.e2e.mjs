@@ -51,6 +51,7 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
   d1Databases:['DB'],log:new Log(LogLevel.WARN),
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,41).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_PUBLIC_WATCH_PARTICIPANTS:roster,STUDENT_BUS_ARRIVALS_PARTICIPANTS:roster,
+   STUDENT_TUBE_STATUS_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',...(openAI?{OPENAI_API_KEY:'synthetic-search-provider-key'}:{}),
    ...(topicWatches?{STUDENT_TOPIC_WATCHES_ENABLED:'true'}:{})},
@@ -135,6 +136,70 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
  async function result(actor){return (await api(actor,watchPath)).watches[0];}
  return {worker,db,sends,unexpected,api,link,save,result,message};
 }
+
+const tubeArrivalsPath='/api/student-workspace/tube-arrivals',tflRoot='https://api.tfl.gov.uk';
+const tubeSearchUrl=query=>tflRoot+'/StopPoint/Search/'+encodeURIComponent(query)+'?modes=tube&maxResults=8&includeHubs=false';
+const tubePredictionUrl=id=>tflRoot+'/StopPoint/'+id+'/Arrivals';
+
+test('compiled Tube arrivals accepts one scoped station and drops expired cached predictions',{timeout:35_000},async t=>{
+ const stationId='940GZZLUBNK',source=tubePredictionUrl(stationId),search=tubeSearchUrl('Bank');
+ const reads=[],reportedAt=Date.now()-30_000,expectedAt=Date.now()+240_000;
+ let expiredOnly=false;
+ const entry={id:'fixture-central-1',modeName:'tube',naptanId:stationId,lineId:'central',lineName:'Central',destinationName:'Epping',
+  platformName:'Eastbound - Platform 5',timestamp:new Date(reportedAt).toISOString(),expectedArrival:new Date(expectedAt).toISOString(),timeToLive:new Date(expectedAt).toISOString()};
+ const expired={...entry,id:'fixture-expired',timeToLive:new Date(Date.now()-1000).toISOString()};
+ const f=await openWorker(t,async address=>{
+  reads.push(address);
+  if(address===search)return Response.json({matches:[
+   {id:'HUBBAN',name:'Bank',modes:['tube','bus']},
+   {id:stationId,name:'Bank Underground Station',modes:['tube']},
+   {id:'940GZZDLBNK',name:'Bank DLR Station',modes:['dlr']},
+  ]});
+  return Response.json(expiredOnly?[expired]:[entry,{...entry},{...entry,id:'fixture-wrong-stop',naptanId:'940GZZLUEMB'},expired]);
+ },[search,source]);
+ await f.api('outside-roster',tubeArrivalsPath,{operation:'search',query:'Bank'},404);
+ assert.deepEqual(reads,[]);
+ const {stations}=await f.api(a,tubeArrivalsPath,{operation:'search',query:'Bank'});
+ assert.deepEqual(stations.map(station=>station.name),['Bank Underground Station']);
+ const input={operation:'arrivals',token:stations[0].token};
+ await f.api(b,tubeArrivalsPath,input,409);
+ assert.deepEqual(reads,[search]);
+ const arrival=await f.api(a,tubeArrivalsPath,input);
+ assert.equal(arrival.station.name,'Bank Underground Station');
+ assert.equal(arrival.source,source);
+ assert.ok(arrival.checkedAt>reportedAt);
+ assert.deepEqual(arrival.arrivals,[{line:'Central',destination:'Epping',platform:'Eastbound - Platform 5',reportedAt,expectedAt}]);
+ expiredOnly=true;
+ const refreshed=await f.api(a,tubeArrivalsPath,input);
+ assert.equal(refreshed.source,source);
+ assert.deepEqual(refreshed.arrivals,[]);
+ assert.deepEqual(reads,[search,source,source]);
+ assert.deepEqual(f.sends,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled Tube arrivals reads an exact station and the real official TfL predictions',{
+ timeout:30_000,skip:process.env.ORON_VERIFY_TUBE_ARRIVALS_LIVE!=='1',
+},async t=>{
+ const query='Westminster Underground Station',source=tubePredictionUrl('940GZZLUWSM');
+ const search=tubeSearchUrl(query),reads=[];
+ const f=await openWorker(t,async(address)=>{
+  reads.push(address);
+  const response=await fetch(address,{redirect:'manual',headers:{Accept:'application/json'},signal:AbortSignal.timeout(8_000)});
+  assert.equal(response.status,200);
+  return new Response(response.body,{headers:{'content-type':response.headers.get('content-type')??''}});
+ },[search,source]);
+ const {stations}=await f.api(a,tubeArrivalsPath,{operation:'search',query});
+ const station=stations.find(item=>item.name===query);
+ assert.ok(station,'TfL must return the exact Westminster Underground stop');
+ const result=await f.api(a,tubeArrivalsPath,{operation:'arrivals',token:station.token});
+ assert.equal(result.station.name,query);
+ assert.equal(result.source,source);
+ assert.ok(result.arrivals.length<=6&&result.arrivals.every(item=>item.expectedAt>=result.checkedAt));
+ assert.deepEqual(reads,[search,source]);
+ assert.deepEqual(f.unexpected,[]);
+ assert.deepEqual(f.sends,[]);
+});
 
 test('compiled cycle hire makes one scoped exact read and keeps the reported and checked times distinct',{timeout:45_000},async t=>{
  const path='/api/student-workspace/cycle-hire',root='https://api.tfl.gov.uk';

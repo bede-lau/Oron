@@ -4,6 +4,7 @@ import StudentContacts from './student-contacts';
 import StudentSecFilings from './student-sec-filings';
 import StudentTubeTimetable from './student-tube-timetable';
 import StudentTubeLineStatus from './student-tube-line-status';
+import StudentTubeArrivals from './student-tube-arrivals';
 import StudentBusArrivals from './student-bus-arrivals';
 import StudentCycleHire from './student-cycle-hire';
 import StudentGroceries from './student-groceries';
@@ -35,6 +36,7 @@ export default function StudentJournal({scope,socialRead=false,appointments=fals
    {healthImport&&<HealthKitReview endpoint="/api/student-workspace/healthkit"/>}
    {calendarCapture&&<StudentCalendarCapture googleEvent={googleCalendar&&googleEvent}/>}
    {tubeStatus&&<StudentTubeLineStatus/>}
+   {tubeStatus&&<StudentTubeArrivals/>}
    {tube&&<StudentTubeTimetable/>}
    {busArrivals&&<StudentBusArrivals/>}
    {busArrivals&&<StudentCycleHire/>}

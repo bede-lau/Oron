@@ -92,6 +92,10 @@ The student requests an expiring review for their current access grant. Confirmi
 
 Student search produces an expiring location ticket. Choosing the location produces tickets for the exact physical stops returned by TfL. Choosing one stop retrieves up to six future predictions and a source link. Each request uses the shared TfL rate limits and checks student access before retrieval and before returning results. Expiry returns the student to search. A location or direction change clears the view and discards late results.
 
+## London Underground station arrivals
+
+An enrolled student searches by station name. The bounded TfL search asks for Tube stops with hubs excluded. It issues a short signed ticket for each exact Underground station. Choosing or refreshing that station reads its fixed Arrivals endpoint. Validate the station and mode before keeping up to six fresh predictions. Preserve their reported times and show the separate check time. An empty result states that TfL supplied no current predictions.
+
 ## Scheduled study step outcomes
 
 An active recurring goal exposes the current due occurrence calculated from the goal’s local calendar and saved due time. Workspace completion and deferral update the encrypted latest outcome and advance the regular cadence in one revision-checked write. The Telegram webhook adds its current signed recipient, sent parent receipt and attempt fence to the same write. Telegram advances its own delivery schedule independently. An unanswered older slot cannot turn a current reply into a change to a past one. Read-only reconciliation recovers a committed change after a browser response is lost.
