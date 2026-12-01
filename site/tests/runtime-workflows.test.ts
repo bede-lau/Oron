@@ -395,6 +395,80 @@ test('Google action consent is opt-in and callback persists the returned scopes 
  }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.SITE_ORIGIN;fake.close();}
 });
 
+test('Google Tasks consent adds only Tasks to the same current owner grant',async t=>{
+ const fake=await fixture(),originalFetch=globalThis.fetch;
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('c'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='fixture-google-secret';runtimeEnv.SITE_ORIGIN='https://oron.example';
+ t.after(()=>{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.SITE_ORIGIN;fake.close();});
+ const tasks='https://www.googleapis.com/auth/tasks';
+ const existing=['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/drive.readonly','https://www.googleapis.com/auth/calendar.events'];
+ const stored=await seal('old-access',owner),refresh=await seal('old-refresh',owner);
+ const original={googleAccessToken:stored,googleRefreshToken:refresh,googleExpires:Date.now()+600_000,
+  googleScopes:existing,googleConnectionId:'original-connection',theme:'light',googleLive:{status:'connected'}};
+ await saveSettings(owner,original);
+ let mode='success',exchanges=0;
+ const load=async()=>JSON.parse((await keyGet('settings:'+owner))!);
+ const restore=()=>saveSettings(owner,original);
+ globalThis.fetch=(async(input,init)=>{
+  const target=new URL(String(input));assert.equal(init?.redirect,'manual');
+  if(target.href==='https://oauth2.googleapis.com/token'){
+   exchanges++;
+   const params=new URLSearchParams(String(init?.body));
+   assert.equal(params.get('redirect_uri'),'https://oron.example/api/google/callback');
+   assert.ok(params.get('code_verifier'));
+   const scope=mode==='no-tasks'?existing:mode==='lost-scope'?[existing[0],tasks]
+    :mode==='extra'?[...existing,tasks,'https://www.googleapis.com/auth/gmail.send']:[tasks,...existing];
+   return Response.json({access_token:'new-access',expires_in:3600,scope:scope.join(' '),
+    ...(mode==='no-refresh'?{}:{refresh_token:'old-refresh'})});
+  }
+  assert.equal(target.href,'https://gmail.googleapis.com/gmail/v1/users/me/profile?fields=emailAddress');
+  const authorization=new Headers(init?.headers).get('authorization');
+  if(authorization==='Bearer old-access')return Response.json({emailAddress:'owner@example.test'});
+  assert.equal(authorization,'Bearer new-access');
+  if(mode==='replace')await saveSettings(owner,{...original,googleConnectionId:'newer-connection'});
+  if(mode==='new-start')await googleStart(owner,'https://oron.example','tasks');
+  if(mode==='success')await saveSettings(owner,{...await load(),theme:'dark'});
+  return Response.json({emailAddress:mode==='wrong-account'?'other@example.test':'Owner@example.test'});
+ }) as typeof fetch;
+ const start=async()=>{
+  const {url}=await googleStart(owner,'https://spoofed.example','tasks');
+  const authorize=new URL(url);
+  assert.equal(authorize.origin,'https://accounts.google.com');
+  assert.equal(authorize.searchParams.get('scope'),tasks);
+  assert.equal(authorize.searchParams.get('include_granted_scopes'),'true');
+  assert.equal(authorize.searchParams.get('access_type'),'offline');
+  assert.equal(authorize.searchParams.get('code_challenge_method'),'S256');
+  assert.doesNotMatch((await keyGet('google-oauth:'+owner))!,/owner@example\.test/);
+  return (tail='code=fixture-code')=>new URL('https://oron.example/api/google/callback?state='+authorize.searchParams.get('state')+'&'+tail);
+ };
+ const decline=await start();
+ await assert.rejects(googleCallback(owner,decline('error=access_denied')),/not granted/);
+ assert.equal(exchanges,0);
+ assert.deepEqual(await load(),original);
+ for(const [scenario,error] of [['no-tasks',/permission was not granted/],['lost-scope',/different set of permissions/],
+  ['extra',/different set of permissions/],['wrong-account',/same Google account/],['no-refresh',/ongoing access/]] as const){
+  mode=scenario;const callback=await start();
+  await assert.rejects(googleCallback(owner,callback()),error);
+  assert.deepEqual(await load(),original,scenario);
+ }
+ mode='replace';const replaced=await start();
+ await assert.rejects(googleCallback(owner,replaced()),/connection changed/);
+ assert.equal((await load()).googleConnectionId,'newer-connection');
+ await restore();
+ mode='new-start';const superseded=await start();
+ await assert.rejects(googleCallback(owner,superseded()),/connection changed/);
+ assert.deepEqual(await load(),original);
+ mode='success';const accept=await start();
+ assert.equal(await googleCallback(owner,accept()),'tasks');
+ const saved=await load();
+ assert.equal(await unseal(saved.googleAccessToken,owner),'new-access');
+ assert.equal(saved.googleRefreshToken,refresh);
+ assert.equal(saved.googleConnectionId,original.googleConnectionId);
+ assert.deepEqual(saved.googleScopes,[...existing,tasks]);
+ assert.equal(saved.theme,'dark');
+ assert.equal(saved.googleLive,undefined);
+ await assert.rejects(googleCallback(owner,accept()),/connection expired/);
+});
+
 test('a Google token refresh merges unrelated concurrent settings without losing preferences',async()=>{
  const fake=await fixture(),originalFetch=globalThis.fetch;
  runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('e'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='fixture-google-secret';

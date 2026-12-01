@@ -1,7 +1,7 @@
 import {contactsWriteScope} from './contact-create';
 import {inspectContactTarget} from './action-providers';
 import {db,settings,unseal} from './store';
-import {googleToken} from './google';
+import {googleToken,googleTasksScope as tasksScope} from './google';
 import {actionsStore,actionHash,ActionError,type ActionConnection} from './actions-store';
 import {executeProviderAction,reconcileProviderAction,inspectNotionActionTarget,inspectGoogleTaskListTarget,ActionProviderError} from './action-providers';
 import type {ActionCapabilities,ActionPayload,AvailabilityCheck} from './action-types';
@@ -11,7 +11,7 @@ import type {EventIdentity} from './action-types';
 import {localDateTime} from './schedule-time';
 export {ActionError};
 const labelScope='https://www.googleapis.com/auth/gmail.labels';
-const sendScope='https://www.googleapis.com/auth/gmail.send',calendarScope='https://www.googleapis.com/auth/calendar.events',tasksScope='https://www.googleapis.com/auth/tasks';
+const sendScope='https://www.googleapis.com/auth/gmail.send',calendarScope='https://www.googleapis.com/auth/calendar.events';
 export async function actionCapabilities(owner:string):Promise<ActionCapabilities>{
  const s=await settings(owner),scopes=Array.isArray(s.googleScopes)?s.googleScopes:[];
  let liveGoogleToken='';if(s.googleAccessToken&&[sendScope,calendarScope,tasksScope,labelScope,contactsWriteScope].some(scope=>scopes.includes(scope))){try{liveGoogleToken=await googleToken(owner);}catch{/* The provider capabilities below are unavailable while the token is unusable. */}}
