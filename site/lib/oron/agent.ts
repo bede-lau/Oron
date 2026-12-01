@@ -297,14 +297,23 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const appointment=publicOwnerTurn?calAvailabilityRequest(message,ownerTimeZone):null;
  const contactRequest=publicOwnerTurn?(await import('./contact-lookup')).contactLookupRequest(message):null;
  const telegramBrowser=options.ownerTelegramText&&!options.voiceDerived&&!options.generatedPrompt?options.telegramComputerOrigin:undefined;
+ // Inspect the newest marker before applying the privacy fence. A closed or
+ // forgotten review must not expose an older basket in the same thread.
+ const latestGroceryReply=publicOwnerTurn?(earlyThread?.messages as Data[]|undefined)?.findLast(turn=>
+  turn.role==='assistant'&&(turn.groceryReviewHandled===true||turn.groceryBasket)):undefined;
+ const groceryReview=latestGroceryReply?.groceryBasket&&!earlyFenced.has(latestGroceryReply.id)&&
+  (latestGroceryReply.id===previousAssistant?.id||modelFirst&&latestGroceryReply.groceryReviewHandled===true)&&
+  latestGroceryReply.groceryBasket.expires>Date.now()?latestGroceryReply:undefined;
+ let groceryAdmission:ReturnType<typeof import('./grocery-basket').groceryBasketAdmission>=null;
  const shoppingApi=publicOwnerTurn?(await import('./shopping-api')).shoppingApi(db(),runtime().SITE_ORIGIN||'https://oron.invalid'):null;
  if(shoppingApi){
   const [grocery,shopping,hotel,retail,appointmentHandoff]=await Promise.all([
    import('./grocery-basket'),import('./shopping'),import('./hotel-availability'),import('./retail-variants'),import('./appointment-sandbox'),
   ]);
   const browser=options.turn&&(options.ownerWebChat||telegramBrowser)?await import('./computer/site-api'):null;
+  groceryAdmission=grocery.groceryBasketAdmission(message,groceryReview?.groceryBasket);
   providerRequests={
-   scout_grocery_basket:grocery.isGroceryBasketTurn(message,previousAssistant?.groceryBasket),
+   scout_grocery_basket:!!groceryAdmission,
    read_with_cloud_browser:!!browser?.asksForCloudComputer(message),
    scout_shopping_offers:!!shopping.parseShoppingRequest(message,[shoppingApi.testShop]),
    compare_app_store_prices:!!priceLinks,
@@ -327,6 +336,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    message:redactCredentials(request),priorTurns:isolateHistory?[]:priorTurns.slice(-4) as Data[],
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
    selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,activeCalendarDraft,
+   ...(tasks.includes('continue_workspace_chat')?{groceryReview:groceryReview?.id===previousAssistant?.id?'latest':'earlier'}:{}),
   }));
   workspaceStage=modelStageReceipt('intent_dispatch',selection.model,'completed',{usage:(selection.attempts||1)>1?undefined:selection.usage});
   operationModel=selection.model;
@@ -349,7 +359,6 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    confirm_public_watch:['watchProposal'],
    prepare_call_handoff:['callReview'],
    prepare_ride_handoff:['rideReview'],
-   scout_grocery_basket:['groceryBasket'],
    read_rail_options:['swissRailSelection'],
    read_hotel_availability:['hotelAvailabilityPending'],
    read_retail_variants:['retailVariantPending'],
@@ -410,9 +419,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const privateHandoff=callRequest?'The owner requested or answered an explicit call handoff review.'
   :ride?'The owner requested or answered an explicit ride handoff review.'
   :budget?'The owner requested a calculation with the budget figures they supplied.':undefined;
- const workspaceSelection=calendarCancellation
+ // Only a real owner message can go back to the ordinary chat selector.
+ // Neutral private-operation prompts never offer this handoff.
+ if(groceryAdmission==='continue'&&!privateHandoff&&!calendarCancellation)
+  workspaceCandidates.push('continue_workspace_chat');
+ const workspaceChoice=calendarCancellation
   ?await routeWorkspace(['review_calendar_cancellation'],'The owner wants to review cancellation of an existing Google Calendar event. The original request and exact target stay with the resolver.',true)
   :await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
+ const workspaceSelection=workspaceChoice?.tool==='continue_workspace_chat'?null:workspaceChoice;
  if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
  if(workspaceSelection?.tool==='review_calendar_cancellation'&&calendarCancellation&&options.turn){
   const result=await prepareCalendarCancellation(owner,message,ownerTimeZone);
@@ -639,9 +653,18 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  if(shoppingApi){
   const selected=(tool:WorkspaceTaskTool)=>providerRequests[tool]&&allowsWorkspace(tool);
-  const grocery=selected('scout_grocery_basket')?await (await import('./grocery-basket')).groceryBasketTurn(owner,message,previousAssistant?.groceryBasket):null;
-  if(grocery)return await saveDeterministicAnswer({reply:grocery.reply,completion:{status:grocery.status,checks:[],limitations:[]},
-   details:grocery.pending?{groceryBasket:grocery.pending}:{},reason:'grocery_basket_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  if(selected('scout_grocery_basket')){
+   const review=groceryAdmission==='start'?undefined:groceryReview;
+   const currentReview=async()=>!review||review.groceryBasket.expires>Date.now()&&
+    !(await chats.fencedMessageIds(owner,[review.id],1)).has(review.id);
+   if(!await currentReview())throw new HttpError(409,'That basket review changed. Start a fresh one.');
+   const {groceryBasketTurn}=await import('./grocery-basket');
+   const grocery=await groceryBasketTurn(owner,message,review?.groceryBasket,Date.now(),currentReview);
+   if(grocery)return await saveDeterministicAnswer({reply:grocery.reply,completion:{status:grocery.status,checks:[],limitations:[]},
+    details:{groceryReviewHandled:true,...(grocery.pending?{groceryBasket:grocery.pending}:{})},
+    reason:'grocery_basket_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true,
+    contextMessageRefs:review?[{id:review.id,conversationId:conversation.id}]:[]});
+  }
   // A request that names what to buy and which stores to check runs the shopping flow: real product pages are read
   // and the reply names only what those pages showed. Anything else falls through untouched.
   // An explicit owner request can read one public HTTPS page or start a supported Shopping search.
@@ -1153,7 +1176,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  let dispatch:TurnDispatch|null=null;
  let selectedVenueReview=false;
- const dispatchReceipts:ModelStageReceipt[]=[];
+ const dispatchReceipts:ModelStageReceipt[]=workspaceChoice?.tool==='continue_workspace_chat'&&workspaceStage?[workspaceStage]:[];
+ if(dispatchReceipts.length)workspaceStage=undefined;
  const dispatchTurn=async(input:Parameters<typeof routeUserTurn>[0])=>{
   try{
    const result=await routeUserTurn(input);
