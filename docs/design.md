@@ -2,6 +2,16 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Draft a commitment from a selected Gmail message
+
+Verify the selected message and both Gmail connections → choose Draft private commitment → inspect and edit the proposed fields → review the exact commitment → approve a private Your day save. A complete literal detail can prefill a field. A missing date or time, an unresolved person or a competing date stays open for review. Show the sender alongside the message subject. A current proof comes from the explicitly selected message body. Quote text and email instructions have no authority over a save. An expired proof, a different message body or a changed connection requires reopening the selected message. A dropped save response permits retrying the same approval. The save uses the existing private commitment lifecycle and stores only the reviewed fields and opaque Gmail origin.
+
+| Component | Contract and check |
+| --- | --- |
+| Selected Gmail body | The commitment proof and the calendar proof have separate purposes. Validate the current message, exact consent, content digest and student scope. Verify another signed student and a changed or disconnected source. |
+| Draft editor | Existing commitment fields remain editable. Check literal people, an unmatched sender name, missing schedule details, and no save before review. |
+| Private commitment | Approve one exact goal and provenance. Recover the same save after a lost response. Verify structured fields and zero model, Telegram or provider writes. |
+
 ## Watch one club’s upcoming matches
 
 Select the exact club and cadence → review the source and private destination → confirm → establish a silent first baseline. A verified change to an exact match ID can add an update. A queued update waits through quiet hours, rechecks the fixture and then sends once through the approved private destination. A past or missing kickoff closes that alert. The next matchweek can become visible without an alert for fixtures already published before Oron started tracking that round.

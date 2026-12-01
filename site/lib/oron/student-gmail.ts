@@ -171,12 +171,13 @@ export async function selectedGmailReplyTarget(g:StudentGrant,selection:unknown,
  });
 }
 
-export async function withSelectedGmailHeader<T>(g:StudentGrant,selection:unknown,version:unknown,read:(id:string,header:MailHeader,check:()=>Promise<MailHeader>,digest:string)=>Promise<T>){
+export async function withSelectedGmailHeader<T>(g:StudentGrant,selection:unknown,version:unknown,read:(id:string,header:MailHeader,check:()=>Promise<MailHeader>,digest:string,studySelection:()=>Promise<string>)=>Promise<T>){
  let pick:HeaderPick;
  try{if(typeof selection!=='string'||selection.length>3000)throw stale();pick=JSON.parse(await unseal(selection,context(g,'content')));}catch{throw stale();}
  if(pick.generation!==g.generation||pick.version!==version||pick.expires<=Date.now()||typeof pick.id!=='string'||!/^[-a-zA-Z0-9_]{1,128}$/.test(pick.id))throw stale();
  return withStudentReadToken({...g,readService:'gmail'},version,async(access,connected)=>{
   const check=async()=>{await connected();if(pick.expires<=Date.now())throw stale();const result=await message(access,pick.id,null);if(!result.header||result.digest!==pick.digest)throw stale();await connected();return result.header;};
-  const header=await check();const result=await read(pick.id,header,check,pick.digest);await check();return result;
+  const studySelection=async()=>{await connected();if(!studentStudyEnabled(g.actor)||pick.expires<=Date.now())throw stale();return seal(JSON.stringify(pick),context(g,'study'));};
+  const header=await check();const result=await read(pick.id,header,check,pick.digest,studySelection);await check();return result;
  });
 }

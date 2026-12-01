@@ -280,7 +280,7 @@ async function handle(request:Request){
   }
   if(path[0]==='student-workspace'&&(path[1]==='google-calendar'||path[1]==='gmail'||path[1]==='gmail-content'||path[1]==='contacts')){
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
    const mail=path[1]==='gmail',content=path[1]==='gmail-content',contacts=path[1]==='contacts';
    const enabled=contacts?studentContactsEnabled:content?studentGmailContentEnabled:mail?studentGmailEnabled:studentGoogleEnabled;
    const anchor=contacts?'student-contacts':mail||content?'student-gmail':'student-google-calendar';
@@ -305,8 +305,9 @@ async function handle(request:Request){
     const replyDraft=mail&&['openReplyDraft','reviewReplyDraft','confirmReplyDraft','cancelReplyDraft'].includes(b?.operation);
     const suggestion=mail&&b?.operation==='suggestReplyDraft';
     const followup=mail&&['reviewFollowup','confirmFollowup','cancelFollowup','followupSource'].includes(b?.operation);
+    const bodyCommitment=content&&['draftBodyCommitment','reviewBodyCommitment','confirmBodyCommitment'].includes(b?.operation);
     if(mail&&!followup&&!replyDraft&&!suggestion&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
-    if(content){
+    if(content&&!bodyCommitment){
      const keys=b?.operation==='searchInbox'?['operation','version','metadataVersion','query','consent','cursor']:b?.operation==='summarizeContent'?['operation','version','metadataVersion','selection','summaryProof','consent']:b?.operation==='readContent'?['operation','version','metadataVersion','selection','consent']:b?.operation==='start'?['operation']:['operation','version'];
      if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','readContent','summarizeContent','searchInbox'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your message content controls.');
     }
@@ -314,7 +315,11 @@ async function handle(request:Request){
      const keys=b?.operation==='search'?['operation','version','name','includeEmail','includeSelection']:b?.operation==='confirmMatch'?['operation','version','selection']:b?.operation==='start'?['operation']:['operation','version'];
      if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','search','confirmMatch'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your Contacts search and connection controls.');
     }
-    if(content&&b.operation==='searchInbox')data=await (await import('@/lib/oron/student-gmail-search')).searchStudentGmail(g,b.version,b.metadataVersion,b.query,b.consent,b.cursor,request.signal);
+    if(bodyCommitment){
+     if(!studentStudyEnabled(actor.userId))throw new HttpError(404,'Private commitments from Gmail are unavailable.');
+     data=await (await import('@/lib/oron/student-gmail-commitment')).gmailBodyCommitment(access.grant,b);
+     if(!studentStudyEnabled(actor.userId))throw new HttpError(404,'Private commitments from Gmail are unavailable.');
+    }else if(content&&b.operation==='searchInbox')data=await (await import('@/lib/oron/student-gmail-search')).searchStudentGmail(g,b.version,b.metadataVersion,b.query,b.consent,b.cursor,request.signal);
     else if(content&&b.operation==='readContent')data=await (await import('@/lib/oron/student-gmail-summary')).readGmailContentForSummary(g,b.version,b.metadataVersion,b.selection,b.consent);
     else if(content&&b.operation==='summarizeContent')data=await (await import('@/lib/oron/student-gmail-summary')).summarizeGmailContent(g,b,request.signal);
     else if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,b.includeSelection,request.signal);
