@@ -61,7 +61,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(study||telegram)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
  if(ledger)bindings.STUDENT_LEDGER_PARTICIPANTS=roster;
  if(capture)bindings.STUDENT_CALENDAR_CAPTURE_PARTICIPANTS=roster;
- if(groups)Object.assign(bindings,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:roster});
+ if(groups)Object.assign(bindings,{GROUP_COORDINATION_PREVIEW:'pilot',GROUP_COORDINATION_PILOT_PARTICIPANTS:roster});
  if(groups&&telegram)bindings.STUDENT_GROUP_TELEGRAM_PARTICIPANTS=roster;
  if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
   TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});

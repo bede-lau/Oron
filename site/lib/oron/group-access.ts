@@ -4,7 +4,10 @@ export function isGroupSubject(value: unknown): value is string {
  return typeof value==='string' && /^[a-zA-Z0-9_:.-]{1,160}$/.test(value);
 }
 
-export const groupPreviewEnabled=()=>runtime().GROUP_COORDINATION_PREVIEW==='true';
+export function groupPreviewEnabled(){
+ const mode=runtime().GROUP_COORDINATION_PREVIEW;
+ return mode==='pilot'||mode==='true';
+}
 
 export function groupPilotActors(): string[] {
  const value=runtime().GROUP_COORDINATION_PILOT_PARTICIPANTS;
