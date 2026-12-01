@@ -625,6 +625,13 @@ async function handle(request:Request){
     }else if(input?.operation==='review-reminder-as-commitment'){
      if(Object.keys(input).length!==2||typeof input.version!=='string'||!input.version||input.version.length>100)throw new HttpError(400,'Choose the current reminder review.');
      data=await studentDayTurn(access.grant,'review reminder as commitment',{version:input.version,reviewReminderAsCommitment:true});
+    }else if(input?.operation==='review-pasted-commitment'){
+     const allowed=['operation','text','timeZone','version'];
+     if(Object.keys(input).length!==allowed.length||Object.keys(input).some(key=>!allowed.includes(key)))throw new HttpError(400,'Submit only the note, time zone and current draft version.');
+     if(typeof input.text!=='string'||!input.text.trim()||input.text.length>600)throw new HttpError(400,'Enter a note of up to 600 characters.');
+     if(typeof input.timeZone!=='string'||input.timeZone.length>90)throw new HttpError(400,'Choose a valid deadline time zone.');
+     if(input.version!==null)throw new HttpError(409,'Start a pasted commitment from an empty reminder review.');
+     data=await studentDayTurn(access.grant,input.text,{version:null,timeZone:input.timeZone,pastedCommitment:true});
     }else if(input?.operation==='dismiss'){
      const {changeStudyGoal}=await import('@/lib/oron/student-study-goals');
      data=await changeStudyGoal(access.grant,{operation:'dismiss',id:input.id,version:input.version});

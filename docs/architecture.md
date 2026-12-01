@@ -16,6 +16,10 @@ Enable the option in an exact private Telegram agenda review. Bind the selected 
 
 The ordinary web reminder review can show a candidate person, day, time and zone parsed from the request. A missing clock stays empty. A separate action pins the current draft version and signed student, then opens the existing editable commitment form. A transition has no calendar, contact or delivery side effects. The explicit private save uses the current field review and the same grant and draft guards. An expired or replaced draft, a peer version, and a reminder reschedule cannot convert. [`student-reminder-brief.ts`](../site/lib/oron/student-reminder-brief.ts)
 
+## Review a pasted note as a private commitment
+
+In Your day, a student can explicitly review a pasted note through a signed action. Ordinary reminder messages keep their existing grammar. The review keeps the original note in the sealed temporary draft and lets the student fill uncertain fields before a separate review and save. If the response is lost, the same note and requested time zone read the existing unreviewed draft. A different note keeps the current draft intact. A note that looks like a command stays literal. Opening the review sends no message and creates no saved commitment.
+
 ## Reply to a current student check-in
 
 A signed private Telegram reply to the latest eligible recurring receipt can receive ordinary coaching in the selected tone or urgent human-support guidance. The matching active goal, receipt, occurrence, bot and binding must still be current at dispatch. The urgent direct response can be sent during quiet hours. Ordinary coaching respects the quiet-hours policy checked before dispatch. Neither records a step or changes cadence. An explicit `step done` reply uses the existing outcome transition. [`student-study-delivery.ts`](../site/lib/oron/student-study-delivery.ts) · [Signed checks](../site/tests/student-study-delivery.test.ts)

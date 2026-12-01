@@ -11,7 +11,7 @@ try{playwright=require('playwright');}catch{playwright=require(join(process.env.
 
 test('two independent Chromium sessions review, correct and reopen a private named commitment',async t=>{
  const f=studentFixture();t.after(f.close);f.allowGoals(['student-a','student-b']);
- const external=[],reviewVersions=[],commitmentConversions=[];let failNextCommitmentConversion=false;
+ const external=[],reviewVersions=[],commitmentConversions=[],pastedReviews=[];let failNextCommitmentConversion=false,failNextPastedReview=false;
  t.mock.method(globalThis,'fetch',async target=>{external.push(String(target));throw Error('Unexpected provider request');});
  let holdForgetReload=false;
  const forgetReloadStarted=Promise.withResolvers(),releaseForgetReload=Promise.withResolvers();
@@ -32,6 +32,7 @@ test('two independent Chromium sessions review, correct and reopen a private nam
     commitmentConversions.push({actor,body});
     if(failNextCommitmentConversion){failNextCommitmentConversion=false;await r.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'This reminder review changed. Refresh your workspace.'})});return;}
    }
+   if(body?.operation==='review-pasted-commitment')pastedReviews.push({actor,body});
    if(body?.operation==='load-voice-commitment'){
     voiceLoads.push({actor,body});
     if(failNextVoiceLoad){failNextVoiceLoad=false;await r.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'No voice commitment is ready.'})});return;}
@@ -39,6 +40,7 @@ test('two independent Chromium sessions review, correct and reopen a private nam
     await r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({text:voiceText})});return;
    }
    const res=await f.request(actor,url.pathname+url.search,req.method(),body);
+   if(body?.operation==='review-pasted-commitment'&&failNextPastedReview){failNextPastedReview=false;await r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Review connection was interrupted.'})});return;}
    if(actor==='student-a'&&body?.operation==='review-commitment'){const data=await res.clone().json();if(data.version)reviewVersions.push(data.version);}
    let responseBody=await res.text();
    if(actor==='student-a'&&req.method()==='GET'&&url.pathname==='/api/student-workspace/day'&&holdForgetReload){
@@ -215,5 +217,31 @@ test('two independent Chromium sessions review, correct and reopen a private nam
  assert.deepEqual((await (await f.request('student-b','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments,beforePeer,'the saved commitment is private to the requesting student');
  assert.equal(commitmentConversions.length,2);
  for(const call of commitmentConversions){assert.equal(call.actor,'student-a');assert.deepEqual(Object.keys(call.body).sort(),['operation','version']);assert.equal(call.body.operation,'review-reminder-as-commitment');assert.ok(call.body.version);}
+ const beforePasted=(await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments;
+ const paste=a.getByRole('button',{name:'Paste a note to review privately'});
+ await paste.click();const pasted=a.getByRole('form',{name:'Paste a private note'}),noteInput=pasted.getByLabel('Note to review privately');
+ assert.equal(await noteInput.evaluate(element=>element===document.activeElement),true);
+ await noteInput.fill('Maya — group project tomorrow');assert.equal(pastedReviews.length,0,'opening and editing a note does not extract or save it');
+ await pasted.getByRole('button',{name:'Cancel pasted note'}).click();assert.equal(pastedReviews.length,0);
+ assert.equal(await paste.evaluate(element=>element===document.activeElement),true,'cancelling returns focus to the paste entry point');
+ assert.equal(await input.inputValue(),'','cancelling leaves the ordinary composer unchanged');
+ await paste.click();await noteInput.fill('Maya — group project tomorrow');failNextPastedReview=true;await pasted.getByRole('button',{name:'Review this note as a private commitment'}).click();
+ await a.getByRole('alert').filter({hasText:'Review connection was interrupted.'}).waitFor();
+ assert.equal(await noteInput.inputValue(),'Maya — group project tomorrow','a lost acknowledgement keeps the exact editable note for recovery');assert.equal(await noteInput.isDisabled(),false);
+ await pasted.getByRole('button',{name:'Review this note as a private commitment'}).click();
+ const pastedFields=a.getByRole('group',{name:'Commitment details'});await pastedFields.waitFor();
+ assert.deepEqual(pastedReviews,[
+  {actor:'student-a',body:{operation:'review-pasted-commitment',text:'Maya — group project tomorrow',timeZone:'Europe/London',version:null}},
+  {actor:'student-a',body:{operation:'review-pasted-commitment',text:'Maya — group project tomorrow',timeZone:'Europe/London',version:null}},
+ ],'an interrupted response retries the same sealed draft instead of creating a different request');
+ await pastedFields.getByText('Maya — group project tomorrow',{exact:true}).waitFor();assert.equal(await pastedFields.getByLabel('Person',{exact:true}).inputValue(),'none');
+ assert.equal(await a.getByRole('button',{name:'Save private commitment'}).count(),0,'the explicit extraction still does not save');
+ await pastedFields.getByLabel('Person',{exact:true}).selectOption('named');await pastedFields.getByLabel('Literal person name').fill('Maya');
+ await pastedFields.getByLabel('Deadline date').fill(tomorrow);await pastedFields.getByLabel('Deadline time',{exact:true}).fill('16:00');
+ await a.getByRole('button',{name:'Review commitment',exact:true}).click();await a.getByRole('button',{name:'Save private commitment',exact:true}).waitFor();
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,beforePasted.length,'field review remains non-persistent');
+ await a.getByRole('button',{name:'Save private commitment',exact:true}).click();await a.getByRole('region',{name:'Unfinished commitments'}).getByText(/Maya — group project tomorrow.*Maya/i).waitFor();
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,beforePasted.length+1);
+ assert.doesNotMatch(JSON.stringify((await (await f.request('student-b','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments),/Maya — group project/,'a pasted commitment remains private to its student');
  assert.deepEqual(external,[]);
 });
