@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {env} from 'cloudflare:workers';
 import {groceryFixture} from './grocery-basket-fixture.ts';
-import type {GroceryView} from '../lib/oron/student-grocery.ts';
+import type {GroceryFollowUpResult,GroceryView} from '../lib/oron/student-grocery.ts';
 import type {GroceryInterpretation} from '../lib/oron/grocery-basket.ts';
 const path='/api/student-workspace/grocery',a='student-a',b='student-b';
 const items=[{product:'oats',pack:'500g',quantity:2},{product:'yellow',pack:'1kg',quantity:1}];
@@ -14,7 +14,12 @@ async function setup(t:import('node:test').TestContext){
  };
  const review=(version:string|null=null,budget='7.36')=>({operation:'review',items,budget,version,consent:true});
  const open=(version:string|null)=>({operation:'open',version,consent:true});
- return {...f,api,review,open,allow};
+ const allowFollowUps=(...actors:string[])=>{allow(...actors);f.allowGoals(actors);};
+ const followUp=async(actor:string,body:object)=>{
+  const response=await f.request(actor,'/api/student-workspace/grocery','POST',body);
+  return {status:response.status,data:await response.json() as GroceryFollowUpResult};
+ };
+ return {...f,api,review,open,allow,allowFollowUps,followUp};
 }
 test('grocery enrollment and explicit consent precede any merchant read, bounded selections and inclusive GBP ceiling',async t=>{
  const f=await setup(t);f.allow(a);assert.equal((await f.api(a)).status,200);assert.equal((await f.landing(a)).props.grocery,true);assert.equal((await f.landing(b)).props.grocery,false);
@@ -58,6 +63,82 @@ test('strict budget rejects equality, inclusive default remains unchanged, and s
  assert.equal((await f.api(a,{...f.open(saved.data.version),strict:false})).status,400);
  assert.equal((await f.api(a,{operation:'cancel',version:saved.data.version,strict:false})).status,400);
  assert.deepEqual((await f.api(a)).data.review,saved.data.review);
+});
+test('a reviewed basket can create one exact private follow-up with read-only status and no merchant work',async t=>{
+ const f=await setup(t);const now=Date.parse('2026-12-01T12:00:00Z');t.mock.method(Date,'now',()=>now);
+ f.allow(a,b);f.allowGoals([a]);
+ const quote=await f.api(a,f.review(null,'20.00'));assert.equal(quote.status,200);assert.ok(quote.data.review);assert.equal(quote.data.followUpAvailable,true);
+ assert.equal((await f.api(b)).data.followUpAvailable,undefined,'grocery-only participant is not offered study reminders');
+ const afterQuote=f.requests.length;
+ const intent={operation:'reviewFollowUp',version:quote.data.version,date:'2026-12-03',time:'15:30',timeZone:'Europe/London'};
+ const review=await f.followUp(a,intent);assert.equal(review.status,200);assert.equal(review.data.phase,'review');
+ if(review.data.phase!=='review')throw new Error('expected follow-up review');
+ assert.deepEqual(review.data.task,{title:'Check whether I completed my reviewed grocery basket',date:'2026-12-03',time:'15:30',timeZone:'Europe/London',nextDueAt:Date.parse('2026-12-03T15:30:00Z')});
+ assert.equal(f.requests.length,afterQuote,'follow-up review makes no retailer calls');
+ assert.equal((await f.followUp(a,{operation:'followUpStatus',token:review.data.token})).data.phase,'reviewable');
+ assert.equal((await f.followUp(a,{operation:'confirmFollowUp',token:review.data.token})).status,400,'approval must be explicit');
+ const saved=await f.followUp(a,{operation:'confirmFollowUp',token:review.data.token,approved:true});assert.equal(saved.status,200);assert.equal(saved.data.phase,'saved');
+ if(saved.data.phase!=='saved')throw new Error('expected a saved follow-up receipt');
+ assert.equal(saved.data.reminder.id,quote.data.version);assert.equal(saved.data.reminder.date,'2026-12-03');assert.equal(saved.data.reminder.time,'15:30');
+ assert.equal((await f.followUp(a,{operation:'confirmFollowUp',token:review.data.token,approved:true})).data.phase,'saved','same quote/time retry acknowledges the actual saved goal');
+ const status=await f.followUp(a,{operation:'followUpStatus',token:review.data.token});assert.equal(status.data.phase,'saved');
+ const goals=await f.request(a,'/api/student-workspace/study-goals');assert.equal(goals.status,200);
+ const list=await goals.json() as {goals:{id:string;title:string;nextStep:string;status:string;workspaceOnly?:true;commitment?:{person:string|null};schedule:{type:string;date:string;time:string};timeZone:string;telegram?:unknown}[]};
+ assert.equal(list.goals.length,1);assert.equal(list.goals[0].id,quote.data.version);assert.equal(list.goals[0].title,'Check whether I completed my reviewed grocery basket');assert.equal(list.goals[0].nextStep,list.goals[0].title);
+ assert.equal(list.goals[0].status,'active');assert.equal(list.goals[0].workspaceOnly,true);assert.deepEqual(list.goals[0].commitment,{person:null});assert.equal(list.goals[0].schedule.type,'once');assert.equal(list.goals[0].timeZone,'Europe/London');assert.equal(list.goals[0].telegram,undefined);
+ assert.equal(f.requests.length,afterQuote,'confirmation and status are local signed reads/writes only');
+});
+
+test('one quote cannot claim two follow-up times; conflict status shows actual schedule after edits',async t=>{
+ const f=await setup(t);const now=Date.parse('2026-12-01T12:00:00Z');t.mock.method(Date,'now',()=>now);f.allowFollowUps(a);
+ const quote=await f.api(a,f.review(null,'20.00'));assert.ok(quote.data.review);
+ const first=await f.followUp(a,{operation:'reviewFollowUp',version:quote.data.version,date:'2026-12-03',time:'15:30',timeZone:'Europe/London'});
+ const second=await f.followUp(a,{operation:'reviewFollowUp',version:quote.data.version,date:'2026-12-04',time:'16:00',timeZone:'Europe/London'});
+ assert.equal(first.data.phase,'review');assert.equal(second.data.phase,'review');
+ if(first.data.phase!=='review'||second.data.phase!=='review')throw new Error('expected two competing local reviews');
+ assert.equal((await f.followUp(a,{operation:'confirmFollowUp',token:first.data.token,approved:true})).data.phase,'saved');
+ const conflict=await f.followUp(a,{operation:'confirmFollowUp',token:second.data.token,approved:true});assert.equal(conflict.status,200);assert.equal(conflict.data.phase,'conflict');
+ if(conflict.data.phase!=='conflict')throw new Error('expected actual schedule conflict');
+ assert.equal(conflict.data.reminder.date,'2026-12-03');assert.equal(conflict.data.reminder.time,'15:30');
+ const goalResponse=await f.request(a,'/api/student-workspace/study-goals');const goal=(await goalResponse.json() as {goals:{id:string;version:string;title:string;timeZone:string;commitment:object;status:string;schedule:{type:string;date:string;time:string}}[]}).goals[0];
+ const edit=await f.request(a,'/api/student-workspace/day','POST',{operation:'review-commitment-change',action:'edit',id:goal.id,version:goal.version,fields:{task:goal.title,person:'',personState:'none',date:'2026-12-03',time:'17:00',timeZone:'Europe/London'}});
+ assert.equal(edit.status,200);const editReview=await edit.json() as {id:string;version:string;review:string;token:string};
+ const applied=await f.request(a,'/api/student-workspace/day','POST',{operation:'confirm-commitment-change',id:editReview.id,version:editReview.version,review:editReview.review,token:editReview.token});assert.equal(applied.status,200);
+ const status=await f.followUp(a,{operation:'followUpStatus',token:second.data.token});assert.equal(status.data.phase,'conflict');
+ if(status.data.phase==='conflict'){assert.equal(status.data.reminder.date,'2026-12-03');assert.equal(status.data.reminder.time,'17:00');}
+ const reReview=await f.followUp(a,{operation:'reviewFollowUp',version:quote.data.version,date:'2026-12-04',time:'16:00',timeZone:'Europe/London'});
+ assert.equal(reReview.data.phase,'conflict','an edited reminder is reported as its current receipt, not overwritten');
+});
+
+test('follow-up tokens are private, source-bound, expire at the due time, and cannot revive a forgotten commitment',async t=>{
+ const f=await setup(t);let now=Date.parse('2026-12-01T12:00:00Z');t.mock.method(Date,'now',()=>now);f.allowFollowUps(a,b);
+ const quote=await f.api(a,f.review(null,'20.00'));assert.ok(quote.data.review);
+ const reviewed=await f.followUp(a,{operation:'reviewFollowUp',version:quote.data.version,date:'2026-12-03',time:'15:30',timeZone:'Europe/London'});
+ assert.equal(reviewed.data.phase,'review');if(reviewed.data.phase!=='review')throw new Error('expected review');
+ assert.equal((await f.followUp(b,{operation:'followUpStatus',token:reviewed.data.token})).status,409);
+ const reads=f.requests.length;now=reviewed.data.expires+1;
+ assert.equal((await f.followUp(a,{operation:'followUpStatus',token:reviewed.data.token})).data.phase,'expired');
+ assert.equal((await f.followUp(a,{operation:'confirmFollowUp',token:reviewed.data.token,approved:true})).status,409);
+ assert.equal(f.requests.length,reads,'status/confirm expiry checks do not call the retailer');
+});
+
+test('a confirmed follow-up stays acknowledged after basket change and forgetting leaves a non-revivable tombstone',async t=>{
+ const f=await setup(t);const now=Date.parse('2026-12-01T12:00:00Z');t.mock.method(Date,'now',()=>now);f.allowFollowUps(a);
+ const quote=await f.api(a,f.review(null,'20.00'));assert.ok(quote.data.review);
+ const review=await f.followUp(a,{operation:'reviewFollowUp',version:quote.data.version,date:'2026-12-03',time:'15:30',timeZone:'Europe/London'});
+ if(review.data.phase!=='review')throw new Error('expected review');
+ const saved=await f.followUp(a,{operation:'confirmFollowUp',token:review.data.token,approved:true});assert.equal(saved.data.phase,'saved');
+ const changed=await f.api(a,{operation:'cancel',version:quote.data.version});assert.equal(changed.status,200);
+ assert.equal((await f.followUp(a,{operation:'followUpStatus',token:review.data.token})).data.phase,'saved','committed receipt is checked before the quote version/expiry');
+ const goals=await f.request(a,'/api/student-workspace/study-goals'),goal=(await goals.json() as {goals:{id:string;version:string;title:string}[]}).goals[0];
+ const forgetting=await f.request(a,'/api/student-workspace/day','POST',{operation:'review-commitment-change',action:'forget',id:goal.id,version:goal.version});assert.equal(forgetting.status,200);
+ const forget=await forgetting.json() as {id:string;version:string;review:string;token:string};
+ assert.equal((await f.request(a,'/api/student-workspace/day','POST',{operation:'confirm-commitment-change',id:forget.id,version:forget.version,review:forget.review,token:forget.token})).status,200);
+ assert.equal((await f.followUp(a,{operation:'followUpStatus',token:review.data.token})).data.phase,'removed');
+ assert.equal((await f.followUp(a,{operation:'confirmFollowUp',token:review.data.token,approved:true})).data.phase,'removed');
+ const tombstone=f.sqlite.prepare('SELECT kind,data FROM records WHERE id=?').get(quote.data.version) as {kind:string;data:string};
+ assert.equal(tombstone.kind,'student-study-goal-removed');assert.deepEqual(Object.keys(JSON.parse(tombstone.data)).sort(),['commitmentReceipt','receiptGeneration']);
+ assert.equal(f.sqlite.prepare("SELECT count(*) n FROM records WHERE owner LIKE 'student%' AND kind='student-study-goal'").get()!.n,0);
 });
 test('two independent reviews, real identity guard, concurrent/replayed clicks and unchanged offers',async t=>{
  const f=await setup(t);f.allow(a,b);
