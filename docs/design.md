@@ -47,6 +47,10 @@ Successful alert → a directly typed native reply → verify the current receip
 
 Select a saved next step → review an editable title and exact time → approve → one private reminder. Changes to consent or the source entry invalidate the pending review. A successful save creates a separate workspace copy that the student can dismiss. A retry returns the exact save result.
 
+## Journal consent lifecycle
+
+Read current preferences → choose enable, pause or toggle the overview → write against the reviewed revision → render the refreshed view. An uncertain or changed revision hides the old controls and overview. The next signed read restores the appropriate controls and retained entries. A report read spanning a consent change returns no overview for that read.
+
 ## Official venue reminder lifecycle
 
 Read current listings → select an exact event → choose a reminder time → review → confirm. The venue reader treats the published start as a calendar time that may mean doors. Moved, omitted and cancelled listings require a fresh choice before saving. After a saved response is lost, retry that review to recover its receipt. Travel planning opens TfL's official planner.
