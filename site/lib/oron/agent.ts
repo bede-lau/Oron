@@ -423,7 +423,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return saveDeterministicAnswer({
    reply:{summary:result.summary,sections:[],sources:result.source?[result.source]:[],followUp:null},
    completion:{status:action?'approval_required':'needs_input',checks:[],limitations:[]},
-   details:action?{actionIntent:actionIntentFor(message,'drafted',action.id)}:{},actionIds:action?[action.id]:[],
+   details:action?{actionIntent:actionIntentFor(message,'drafted',action.id),calendarCancellationReview:true}:{},actionIds:action?[action.id]:[],
    guard:result.guard,reason:'calendar_cancellation_review',sourceRevisions:[],anchor:false,
   });
  }
@@ -2048,7 +2048,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   // Outside-event drafts carry an owner-scoped canonical identity: one active draft or booking per
   // identity (checked inside the insert), and the execute-time reservation uses the same key.
   const identity=evidenceIdentity&&normalized.kind==='calendar'?await eventIdentity(owner,{uid:evidenceIdentity.uid,title:normalized.title,start:normalized.start,end:normalized.end,calendarId:normalized.calendarId,calendars:evidenceIdentity.calendars,allDay:normalized.allDay,timeZone:normalized.timeZone}):undefined;
-  const activeSibling=async()=>identity?(await ownerActions().list(owner)).find(item=>item.eventIdentity?.key===identity.key&&['draft','approved','executing','succeeded'].includes(item.status)):undefined;
+  const activeSibling=async()=>identity?ownerActions().findActiveCalendarSibling(owner,identity.key):null;
   const sibling=await activeSibling();
   if(sibling)return await saveControlReply(sibling.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(sibling),[sibling]);
   let action:ActionRecord;

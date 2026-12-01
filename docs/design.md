@@ -549,3 +549,12 @@ The direct request may be written as `Cancel Calendar event “Dinner” on 2026
 | Model selector and agenda | Register an empty-argument review tool. One complete read of the requested local day and one exact event read. The shared selector and read-only Calendar entry points keep their existing authority. | Signed Telegram checks cover no provider reads for a missing date, ambiguity, invited/recurring events, exact matching and no private title in the selector. |
 | Approval store and provider adapter | One new action kind under the existing one-shot approval loop. Drafts cannot be fabricated through the generic action editor. Provider reconciliation checks the exact Calendar event and never retries a write. | Signed Telegram checks cover a different user, replay, stale snapshots, a conditional race, lost responses, a wrong tombstone and bare absence. |
 | Chat and Drafts reviews | Same snapshot is rendered on each surface with separate labels for approving a cancellation and discarding a review. | Signed Telegram checks cover local time, all-day review, discarding and rejection of a stale review button. |
+
+### Rebook the same slot
+
+Make a fresh booking request with the title and time after Oron verifies the cancellation. The booking requires a separate approval. The proof applies to the exact original Calendar ID and account. A cancelled draft, a different account or provider ID, or an unresolved write cannot open that slot for an identical booking. Oron still checks live Calendar for a restored event. An event deleted directly in Google Calendar does not create an Oron cancellation receipt.
+
+| Component | Contract and compatibility | Evidence |
+| --- | --- | --- |
+| Calendar reservation | Keep one canonical slot identity. Compare-and-swap transfers a verified old primary-account reservation to one replacement. Fresh receipts and readback bind a new execution ID. Old reservations and earlier receipts retain their identity. | Signed fixtures cover an old-format reservation, two competing replacements, stale pre-write approval, a definitive rejection, and one read-only recovery after a dropped response. |
+| Telegram dialogue | A cancellation review has no venue-edit state. A new private event request goes to the booking tool and requires a fresh approval. | Signed fixture goes from verified cancellation to new review, then verifies the new Google event ID after one insert. Exact wrong-account, stale, unverified and restored-event checks block the write. |

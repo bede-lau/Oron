@@ -1542,28 +1542,43 @@ async function cancellationFixture(t:Context){
  await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London',googleExpires:NOW+3*86_400_000});
  const event:Data={id:'personal-1',summary:'Private rehearsal',status:'confirmed',eventType:'default',organizer:{self:true},etag:'"snapshot-1"',
   start:{dateTime:'2026-10-31T19:00:00Z'},end:{dateTime:'2026-10-31T20:30:00Z'},htmlLink:'https://calendar.google.com/calendar/event?eid=personal-1'};
- const state={event,requests:[] as {method:string,url:URL,headers:Headers}[],listCopy:false,lost:false,absent:false,wrongTombstone:false,precondition:false,disconnect:false};
+ const state={event,requests:[] as {method:string,url:URL,headers:Headers}[],listCopy:false,lost:false,absent:false,wrongTombstone:false,precondition:false,disconnect:false,
+  providerEvents:null as null|Map<string,Data>,loseInsert:false,rejectInsert:false};
  const delegate=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
   if(url.hostname!=='www.googleapis.com'||!url.pathname.startsWith('/calendar/v3/calendars/primary/events'))return delegate(input,init);
   state.requests.push({method,url,headers:new Headers(init?.headers)});
   if(url.pathname.endsWith('/events')&&method==='GET'){
-   return Response.json({items:state.listCopy?[event,{...event,id:'personal-2'}]:[event]});
+   const items=state.providerEvents?[...state.providerEvents.values()]:state.listCopy?[event,{...event,id:'personal-2'}]:[event];
+   return Response.json({items});
   }
-  assert.ok(url.pathname.endsWith('/events/personal-1'));
+  if(url.pathname.endsWith('/events')&&method==='POST'&&state.providerEvents){
+   assert.ok(typeof init?.body==='string');
+   const body=JSON.parse(init.body) as Data;
+   if(state.rejectInsert)return Response.json({error:{code:403}},{status:403});
+   if(state.providerEvents.has(body.id))return Response.json({error:{code:409}},{status:409});
+   const saved={...body,summary:body.summary??'',status:'confirmed',eventType:'default',organizer:{self:true},etag:'"new-event"',htmlLink:'https://calendar.google.com/calendar/event?eid='+body.id};
+   state.providerEvents.set(body.id,saved);
+   f.inserted.push(body);
+   if(state.loseInsert)throw new Error('fixture lost the replacement POST response');
+   return Response.json(saved);
+  }
+  const selected=state.providerEvents?state.providerEvents.get(url.pathname.split('/').at(-1)!):event;
+  if(!selected)return new Response(null,{status:404});
+  assert.ok(url.pathname.endsWith('/events/'+selected.id));
   if(method==='GET'){
    if(state.disconnect){const linked=await settings('owner');delete linked.googleAccessToken;await saveSettings('owner',linked);}
    if(state.absent)return new Response(null,{status:404});
-   if(event.status==='cancelled')return Response.json({id:state.wrongTombstone?'personal-2':event.id,status:'cancelled'});
-   return Response.json(event);
+   if(selected.status==='cancelled')return Response.json({id:state.wrongTombstone?'personal-2':selected.id,status:'cancelled'});
+   return Response.json(selected);
   }
   assert.equal(method,'DELETE');
   assert.equal(url.searchParams.get('sendUpdates'),'none');
-  assert.equal(new Headers(init?.headers).get('If-Match'),event.etag);
+  assert.equal(new Headers(init?.headers).get('If-Match'),selected.etag);
   assert.equal(init?.body,undefined);
   if(state.precondition)return Response.json({error:{code:412}},{status:412});
-  event.status='cancelled';
+  selected.status='cancelled';
   if(state.lost)throw new Error('fixture lost the Calendar DELETE response');
   return new Response(null,{status:204});
  };
@@ -1574,16 +1589,17 @@ async function cancellationFixture(t:Context){
    method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},body:JSON.stringify(update),
   }),{waitUntil(promise){jobs.push(promise);}});
   await Promise.all(jobs);
-  assert.equal(response.status,200,await response.text());
+  const lastSelection=f.requests.filter(item=>item.url.hostname==='api.openai.com').at(-1)?.body;
+  assert.equal(response.status,200,(await response.text())+'; offered tools: '+lastSelection?.tools?.map((item:Data)=>item.name).join(', '));
  };
- const message=async(id:number,text:string)=>{
-  f.router.push({tool:'review_calendar_cancellation',args:{}});
+ const message=async(id:number,text:string,tool='review_calendar_cancellation',args:Data={})=>{
+  f.router.push({tool,args});
   await deliver({update_id:id,message:{message_id:id,chat,from,text}});
  };
  const texts=()=>f.telegram.filter(item=>item.method==='sendMessage').map(item=>String(item.body.text));
- const approve=async(id:number,user=456)=>{
-  const markup=f.telegram.filter(item=>item.method==='editMessageReplyMarkup'&&item.body.reply_markup?.inline_keyboard?.[0]?.[0]?.text==='Approve cancellation').at(-1)?.body;
-  assert.ok(markup,'a signed cancellation review must exist before approval');
+ const approve=async(id:number,user=456,label='Approve cancellation')=>{
+  const markup=f.telegram.filter(item=>item.method==='editMessageReplyMarkup'&&item.body.reply_markup?.inline_keyboard?.[0]?.[0]?.text===label).at(-1)?.body;
+  assert.ok(markup,'a signed review must exist before approval');
   const update={update_id:id,callback_query:{id:String(id),from:{id:user},message:{message_id:markup.message_id,chat},data:markup.reply_markup.inline_keyboard[0][0].callback_data}};
   await deliver(update);
   await deliver(update);
@@ -1721,4 +1737,161 @@ test('Calendar cancellation stops before DELETE if the Google connection is revo
  assert.equal((await action()).status,'failed');
  assert.deepEqual(state.requests.map(item=>item.method),['GET','GET','GET']);
  assert.equal(state.event.status,'confirmed');
+});
+
+const FIRST_BOOKING={
+ kind:'calendar' as const,calendarId:'primary',title:'Private rehearsal',
+ start:'2026-10-31T19:00:00.000Z',end:'2026-10-31T20:30:00.000Z',timeZone:'Europe/London',
+ location:'',description:'',visibility:'private' as const,
+};
+const BOOKING_REQUEST='Draft a separate private Google Calendar event called “Private rehearsal” on 31 October 2026 from 7 pm to 8:30 pm London time. Leave location and notes blank.';
+const bookingChoice={request:BOOKING_REQUEST,contextMode:'new_event',title:FIRST_BOOKING.title,date:'2026-10-31',startTime:'19:00',endTime:'20:30',durationMinutes:null,location:null,description:null,colour:null,meet:null,noTitle:null,venueSearchQuery:null};
+
+async function rebookingFixture(t:Context){
+ const fixture=await cancellationFixture(t);
+ const {f,state}=fixture;
+ state.providerEvents=new Map();
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const conversation=await conversationStore(environment.DB).defaultConversation('owner');
+ const create=()=>ownerActions().create('owner',FIRST_BOOKING,{conversationId:conversation.id});
+ const originalDraft=await ownerActions().create('owner',FIRST_BOOKING,{conversationId:conversation.id,idempotencyKey:'first-booking'});
+ await f.approve(originalDraft.id);
+ const original=await f.execute(originalDraft.id);
+ assert.equal(original.status,'succeeded');
+ const originalId=original.receipt!.externalId;
+ const providerOriginal=state.providerEvents.get(originalId)!;
+ // Simulate the reservation written before this release saved its execution ID.
+ f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.executionId') WHERE kind='calendar-reservation'").run();
+ const lookup=async(kind:string,status?:string)=>(await ownerActions().list('owner')).find(action=>action.payload.kind===kind&&(!status||action.status===status));
+ return {...fixture,original,originalId,providerOriginal,create,lookup,conversation};
+}
+
+test('signed Telegram rebooking follows a verified cancellation and reconciles a new Google event ID',async t=>{
+ const {f,state,texts,message,approve,original,originalId,providerOriginal,create,lookup,conversation}=await rebookingFixture(t);
+ const actions=ownerActions(),duplicate=/open draft or booked copy/;
+ await assert.rejects(create(),duplicate);
+ await message(951,CANCEL_TEXT);
+ state.lost=true;
+ await approve(952);
+ const cancellation=await lookup('calendar-cancel','unknown');
+ assert.ok(cancellation);
+ assert.equal(providerOriginal.status,'cancelled');
+ await assert.rejects(create(),duplicate,'a missing DELETE response is still uncertain');
+ await actions.reconcile('owner',cancellation.id);
+ assert.equal((await actions.get('owner',cancellation.id)).receipt?.externalId,originalId);
+ assert.equal(await actions.cancelledGeneration('owner',conversation.id,FIRST_BOOKING),1);
+ assert.equal(await actions.findActiveCalendarSibling('owner',original.eventIdentity!.key),null);
+
+ await message(953,BOOKING_REQUEST,'prepare_calendar_booking',bookingChoice);
+ const replacement=await lookup('calendar','draft');
+ assert.ok(replacement,texts().at(-1));
+ assert.equal(replacement.eventIdentity?.key,original.eventIdentity?.key);
+ assert.equal(f.inserted.length,1,'a fresh replacement needs owner approval');
+ state.loseInsert=true;
+ await approve(954,456,'Approve & run');
+ const attempted=await actions.get('owner',replacement.id);
+ assert.equal(attempted.status,'unknown');
+ assert.equal(f.inserted.length,2);
+ const secondId=String(f.inserted[1].id);
+ assert.notEqual(secondId,originalId,'Google still has the original ID as a cancellation tombstone');
+ assert.equal(JSON.parse(f.reservations()[0].data).executionId,attempted.executionId);
+ const morning=Date.UTC(2026,9,31,9);
+ t.mock.timers.setTime(morning);
+ await tickScheduled('owner',morning);
+ await tickScheduled('owner',morning+20*60_000);
+ assert.equal((await actions.get('owner',replacement.id)).receipt?.externalId,secondId);
+ assert.equal(f.inserted.length,2,'readback does not create a third event');
+ assert.equal(state.requests.filter(item=>item.method==='DELETE').length,1);
+ assert.equal(texts().filter(text=>text==='Booked').length,1);
+ assert.deepEqual((await actions.get('owner',original.id)).receipt,original.receipt);
+ await assert.rejects(create(),duplicate);
+});
+
+test('Calendar rebooking keeps the fence for wrong proof and a restored live event',async t=>{
+ const {f,state,message,approve,original,originalId,providerOriginal,create,lookup}=await rebookingFixture(t);
+ const duplicate=/open draft or booked copy/;
+ await message(961,CANCEL_TEXT);
+ await approve(962);
+ const cancellation=await lookup('calendar-cancel','succeeded');
+ assert.ok(cancellation);
+ const data=f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(cancellation.id) as {data:string};
+ const save=(record:Data)=>f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(record),cancellation.id);
+ const proof=JSON.parse(data.data);
+ save({...proof,approval:{...proof.approval,accountId:'someone-else@example.com'}});
+ await assert.rejects(create(),duplicate);
+ save({...proof,receipt:{...proof.receipt,externalId:'other-event'}});
+ await assert.rejects(create(),duplicate);
+ save({...proof,receipt:{...proof.receipt,verified:false}});
+ await assert.rejects(create(),duplicate);
+ save({...proof,executionStartedAt:NOW-1});
+ await assert.rejects(create(),duplicate);
+ save(proof);
+ const target=await create();
+ await f.approve(target.id);
+ providerOriginal.status='confirmed';
+ const rejected=await f.execute(target.id);
+ assert.equal(rejected.status,'cancelled');
+ assert.equal(rejected.duplicateOf?.id,originalId);
+ assert.equal(f.inserted.length,1);
+ assert.equal(state.requests.filter(item=>item.method==='DELETE').length,1);
+ assert.equal(JSON.parse(f.reservations()[0].data).actionId,original.id);
+});
+
+test('concurrent Calendar replacements can claim the retired reservation only once',async t=>{
+ const {f,state,message,approve,originalId,create}=await rebookingFixture(t);
+ await message(971,CANCEL_TEXT);
+ await approve(972);
+ const replacement=await create();
+ const row=f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(replacement.id) as {data:string};
+ f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('competing-replacement','owner','action',row.data,NOW,NOW);
+ await Promise.all([f.approve(replacement.id),f.approve('competing-replacement')]);
+ state.loseInsert=true;
+ await Promise.allSettled([f.execute(replacement.id),f.execute('competing-replacement')]);
+ assert.equal(f.inserted.length,2);
+ assert.notEqual(f.inserted[1].id,originalId);
+ const actions=ownerActions();
+ const records=await Promise.all([actions.get('owner',replacement.id),actions.get('owner','competing-replacement')]);
+ const [winner]=records.filter(action=>action.status==='unknown');
+ assert.ok(winner);
+ assert.equal(JSON.parse(f.reservations()[0].data).actionId,winner.id);
+ assert.equal((await actions.reconcile('owner',winner.id)).receipt?.externalId,f.inserted[1].id);
+ assert.equal(f.inserted.length,2);
+});
+
+test('Calendar rebooking recovers its identity after a stale approval or a definitive rejection',async t=>{
+ const {f,state,message,approve,originalId,create}=await rebookingFixture(t);
+ await message(981,CANCEL_TEXT);
+ await approve(982);
+ const stale=await create();
+ await f.approve(stale.id);
+ const database=environment.DB;
+ const prepare=database.prepare as (sql:string)=>Statement;
+ database.prepare=(sql:string)=>{
+  const statement=prepare(sql);
+  if(!sql.includes("kind='calendar-reservation' AND id=? AND data=?"))return statement;
+  return {...statement,bind:(...values:SQLInputValue[])=>{
+   const bound=statement.bind(...values);
+   return {...bound,run:async()=>{
+    const result=await bound.run();
+    if(result.meta.changes)f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','cancelled') WHERE id=?").run(stale.id);
+    return result;
+   }};
+  }};
+ };
+ try{await assert.rejects(f.execute(stale.id),/action, connection, or source context changed/i);}
+ finally{database.prepare=prepare;}
+ assert.equal(f.reservations().length,0);
+ assert.equal(f.inserted.length,1);
+ const denied=await create();
+ await f.approve(denied.id);
+ state.rejectInsert=true;
+ assert.equal((await f.execute(denied.id)).status,'failed');
+ assert.equal(f.reservations().length,0);
+ state.rejectInsert=false;
+ const fresh=await create();
+ await f.approve(fresh.id);
+ const result=await f.execute(fresh.id);
+ assert.equal(result.status,'succeeded');
+ assert.notEqual(result.receipt?.externalId,originalId);
+ assert.equal(f.inserted.length,2);
 });

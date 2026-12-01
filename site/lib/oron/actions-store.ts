@@ -12,6 +12,7 @@ import {isNoLocationWord} from './calendar-location';
 import {eventIdentity as canonicalEventIdentity} from './calendar-evidence.ts';
 import {calendarCancellationEventId,calendarCancellationTag,cancellationInterval} from './calendar-cancellation-provider';
 import {validTimeZone} from './schedule-time';
+import {activeCalendarSibling,calendarReservationGuard,releaseUnclaimedCalendarIdentity,reservationRecordId,reserveCalendarIdentity,verifiedCalendarRemoval} from './calendar-reservations';
 
 type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
 /** Durable, content-free evidence refs persisted on a draft (no raw source snapshot). */
@@ -34,7 +35,6 @@ export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=
 export type AvailabilityRecheck={status:'free'}|{status:'busy';detail:string}|{status:'unavailable';detail:string};
 export type DuplicateRecheck={status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'ambiguous';detail:string;candidates:{id:string;url:string;title:string}[]}|{status:'unavailable';detail:string};
 export const DUPLICATE_IDENTITY_MESSAGE='An open draft or booked copy of this event already exists. Review that one instead of creating another.';
-const ACTIVE_STATUSES="('draft','approved','executing','succeeded')";
 const SUPERSEDED_MESSAGE='Superseded: its source context changed before approval, so a fresh identical draft replaced it.';
 type SourceRef={id:string;revision:number;fence?:'access'};
 /** Access-fenced refs (saved Calendar collections an explicit booking only needs access to) match by id; snapshot refs must match exactly. */
@@ -42,7 +42,7 @@ function sameSourceRefs(left:SourceRef[]|undefined,right:SourceRef[]|undefined){
  const key=(ref:SourceRef)=>ref.fence==='access'?`${ref.id}:access`:`${ref.id}:${ref.revision}`;
  return JSON.stringify((left||[]).map(key))===JSON.stringify((right||[]).map(key));
 }
-export const reservationRecordId=(owner:string,identityKey:string)=>`calendar-reservation:${owner}:${identityKey}`;
+export {reservationRecordId} from './calendar-reservations';
 type Row={id:string;data:string;created_at:number;updated_at:number};
 const text=(v:unknown,name:string,max:number,empty=false)=>{if(typeof v!=='string'||v.length>max||!empty&&!v.trim()||v.includes('\0'))throw new ActionError(400,`Provide ${name} under ${max} characters.`);return v.trim();};
 function only(input:Record<string,unknown>,keys:string[]){if(Object.keys(input).some(k=>!keys.includes(k)))throw new ActionError(400,'Unsupported action fields. Review the exact supported fields.');}
@@ -132,6 +132,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
  const now=deps.now||Date.now;
  async function row(owner:string,id:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();if(!r)throw new ActionError(404,'Action not found.');return r;}
  const record=(r:Row):ActionRecord=>({...JSON.parse(r.data),id:r.id,createdAt:r.created_at,updatedAt:r.updated_at});
+ const siblingPolicy=activeCalendarSibling('sibling');
+ const calendarSiblingRow=(owner:string,key:string,except='')=>database.prepare(`SELECT sibling.* FROM records sibling WHERE ${siblingPolicy} LIMIT 1`).bind(owner,except,key).first<Row>();
  /** Durable recalled-message lineage of a draft (validated, never trusted blindly). */
  const lineageOf=(a:ActionRecord):ContextMessageRef[]=>{const value=(a as ActionRecord&{contextMessageRefs?:unknown}).contextMessageRefs;return Array.isArray(value)?value.flatMap(ref=>ref&&typeof ref==='object'&&typeof (ref as ContextMessageRef).id==='string'&&typeof (ref as ContextMessageRef).conversationId==='string'?[{id:(ref as ContextMessageRef).id,conversationId:(ref as ContextMessageRef).conversationId}]:[]):[];};
  const guards=(a:ActionRecord,owner:string)=>[JSON.stringify(a.sourceRevisions||[]),owner,now(),JSON.stringify(a.memoryRevisions||[]),owner,JSON.stringify(a.wikiRevisions||[]),owner];
@@ -249,7 +251,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   // Every calendar create carries an owner-scoped canonical identity, so no entry point (API, workflow,
   // model-prepared or booking) can hold two active copies of one event. Evidence-backed callers supply theirs.
   const eventIdentity=suppliedIdentity??(normalizedPayload.kind==='calendar'?{...(await canonicalEventIdentity(owner,{title:normalizedPayload.title,start:normalizedPayload.start,end:normalizedPayload.end,calendarId:normalizedPayload.calendarId,calendars:[normalizedPayload.calendarId],allDay:normalizedPayload.allDay,timeZone:normalizedPayload.timeZone})),source:'payload' as const}:undefined);
-  const identityGuard=eventIdentity?{sql:` AND NOT EXISTS (SELECT 1 FROM records sibling WHERE sibling.owner=? AND sibling.kind='action' AND sibling.id<>? AND json_extract(sibling.data,'$.eventIdentity.key')=? AND json_extract(sibling.data,'$.status') IN ${ACTIVE_STATUSES})`,bindings:[owner,'',eventIdentity.key] as (string|number)[]}:null;
+  const identityGuard=eventIdentity?{sql:` AND NOT EXISTS (SELECT 1 FROM records sibling WHERE ${siblingPolicy})`,bindings:[owner,'',eventIdentity.key] as (string|number)[]}:null;
   const extraGuard=identityGuard||callerGuard?{sql:`${callerGuard?.sql??''}${identityGuard?.sql??''}`,bindings:[...(callerGuard?.bindings??[]),...(identityGuard?.bindings??[])]}:undefined;
   // Learned-memory evidence read for this draft must be byte-identical at insert time
   // (checked only, never persisted: the raw snapshots stay out of action data).
@@ -278,7 +280,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   // A same-key retry replays its own matching draft first; only a distinct active sibling is a duplicate.
   const existing=key===undefined?null:await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
   if(!existing&&eventIdentity){
-   const sibling=await database.prepare(`SELECT * FROM records WHERE owner=? AND kind='action' AND id<>? AND json_extract(data,'$.eventIdentity.key')=? AND json_extract(data,'$.status') IN ${ACTIVE_STATUSES} LIMIT 1`).bind(owner,id,eventIdentity.key).first<Row>();
+   const sibling=await calendarSiblingRow(owner,eventIdentity.key,id);
    // An unattempted sibling whose own provenance no longer holds can never be approved; it is superseded
    // (cancelled with the reason, same conditional-write discipline) and the fresh draft is inserted once more.
    if(sibling&&await supersedeStale(owner,sibling)){const retried=await insert();if(retried.meta.changes)return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});}
@@ -331,7 +333,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   return actions.filter((_,index)=>states[index]==='intact');}
  async function cancelledGeneration(owner:string,conversationId:string,payload:unknown){
   const normalized=normalizeAction(payload);
-  const result=await database.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.status')='cancelled' AND json_extract(data,'$.keyedCreate')=1 AND (json_extract(data,'$.initialPayloadHash')=? OR (json_extract(data,'$.initialPayloadHash') IS NULL AND json_extract(data,'$.payload')=json(?)))").bind(owner,conversationId,await actionHash(normalized),JSON.stringify(normalized)).first<{count:number}>();
+  const eligible=normalized.kind==='calendar'?`OR ${verifiedCalendarRemoval('booked')}`:'';
+  const result=await database.prepare(`SELECT COUNT(*) AS count FROM records booked WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND (json_extract(data,'$.status')='cancelled' ${eligible}) AND json_extract(data,'$.keyedCreate')=1 AND (json_extract(data,'$.initialPayloadHash')=? OR (json_extract(data,'$.initialPayloadHash') IS NULL AND json_extract(data,'$.payload')=json(?)))`).bind(owner,conversationId,await actionHash(normalized),JSON.stringify(normalized)).first<{count:number}>();
   return Number(result?.count)||0;
  }
  async function edit(owner:string,id:string,v:unknown,payload:unknown,expectedStatus?:'draft',turn?:TurnFence|null){
@@ -354,11 +357,11 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    if(!same||!a.eventIdentity){
     const identity={...(await canonicalEventIdentity(owner,{title:next.title,start:next.start,end:next.end,calendarId:next.calendarId,calendars:a.eventIdentity?.calendars??[next.calendarId],allDay:next.allDay,timeZone:next.timeZone})),source:'payload' as const};
     data.eventIdentity=identity;delete data.evidenceRefs;
-    extra={sql:` AND NOT EXISTS (SELECT 1 FROM records sibling WHERE sibling.owner=? AND sibling.kind='action' AND sibling.id<>? AND json_extract(sibling.data,'$.eventIdentity.key')=? AND json_extract(sibling.data,'$.status') IN ${ACTIVE_STATUSES})`,bindings:[owner,id,identity.key]};
+    extra={sql:` AND NOT EXISTS (SELECT 1 FROM records sibling WHERE ${siblingPolicy})`,bindings:[owner,id,identity.key]};
    }
   }else{delete data.eventIdentity;delete data.evidenceRefs;}
   try{return await update(owner,old,{...data,payload:next,status:'draft',revision:a.revision+1},undefined,false,true,turn,extra);}
-  catch(error){if(extra&&error instanceof ActionError){const sibling=await database.prepare(`SELECT id FROM records WHERE owner=? AND kind='action' AND id<>? AND json_extract(data,'$.eventIdentity.key')=? AND json_extract(data,'$.status') IN ${ACTIVE_STATUSES} LIMIT 1`).bind(owner,id,String(extra.bindings[2])).first<{id:string}>();if(sibling)throw new ActionError(409,DUPLICATE_IDENTITY_MESSAGE);}throw error;}
+  catch(error){if(extra&&error instanceof ActionError&&await calendarSiblingRow(owner,String(extra.bindings[2]),id))throw new ActionError(409,DUPLICATE_IDENTITY_MESSAGE);throw error;}
  }
  /**
   * Verify the destination for review. Passive re-inspection of an unchanged draft
@@ -424,20 +427,15 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    if(recheck.status==='busy'){await update(owner,old,{...JSON.parse(old.data),status:'failed',error:recheck.detail,revision:a.revision+1},connection,true);return get(owner,id);}
   }
   const executionGuard=await deps.executionGuard?.(owner,a);
+  const calendarGuard=identity&&payload.kind==='calendar'?calendarReservationGuard(owner,identity.key,id):undefined;
   // Evidence-backed events: a live duplicate recheck, then the owner-scoped atomic reservation.
   // The reservation row (one per owner + canonical identity) is the cross-action race guard;
   // it binds the exact approved payload hash, target calendar and connection identity.
   if(identity&&payload.kind==='calendar'){
-   const reservationId=reservationRecordId(owner,identity.key),t=now();
-   const reservation={identityKey:identity.key,source:identity.source,actionId:id,payloadHash:a.approval.hash,calendarId:payload.calendarId,connectionHash:a.approval.connectionHash,...(a.approval.accountId!==undefined?{accountId:a.approval.accountId}:{}),createdAt:t};
-   const reserved=await database.prepare("INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'calendar-reservation',?,?,? WHERE NOT EXISTS (SELECT 1 FROM records WHERE id=?)").bind(reservationId,owner,JSON.stringify(reservation),t,t,reservationId).run();
-   if(!reserved.meta.changes){
-    const held=await database.prepare("SELECT data FROM records WHERE owner=? AND kind='calendar-reservation' AND id=?").bind(owner,reservationId).first<{data:string}>();
-    const current=held?JSON.parse(held.data) as Record<string,unknown>:null;
-    if(!current||current.actionId!==id){await update(owner,old,{...JSON.parse(old.data),status:'failed',approval:undefined,error:'Another approved copy of this event was already being added to your calendar, so this one was not sent. Check that event before trying again.',revision:a.revision+1},connection,true);return get(owner,id);}
-    if(current.payloadHash!==a.approval.hash||current.calendarId!==payload.calendarId||current.connectionHash!==a.approval.connectionHash)throw new ActionError(409,'This event’s reservation belongs to a different approved payload or connection. Review a fresh draft.');
-   }
-   executionId='calendar-identity:'+identity.key;
+   const claim=await reserveCalendarIdentity(database,owner,{identityKey:identity.key,source:identity.source,actionId:id,payloadHash:a.approval.hash,calendarId:payload.calendarId,connectionHash:a.approval.connectionHash,accountId:a.approval.accountId,createdAt:now()});
+   if(claim.status==='held'){await update(owner,old,{...JSON.parse(old.data),status:'failed',approval:undefined,error:'Another approved copy of this event was already being added to your calendar, so this one was not sent. Check that event before trying again.',revision:a.revision+1},connection,true);return get(owner,id);}
+   if(claim.status!=='claimed')throw new ActionError(409,'This event’s reservation belongs to a different approved payload or connection. Review a fresh draft.');
+   executionId=claim.executionId;
   }
   // Google requests per address book run sequentially. Distinct drafts for the same identity
   // stay fenced during uncertain execution and while Google's search index catches up.
@@ -447,7 +445,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
     ((json_extract(peer.data,'$.status') IN ('unknown','executing') OR (json_extract(peer.data,'$.status')='succeeded' AND peer.updated_at>?)) AND
       (json_extract(peer.data,'$.contactNameKey')=? OR json_extract(peer.data,'$.contactEmailKey')=?))))`,
     bindings:[owner,id,connection.accountId??'',now()-120_000,now()-600_000,contactKeys.contactNameKey,contactKeys.contactEmailKey]}:undefined;
-  const claimed=await update(owner,old,{...JSON.parse(old.data),...contactKeys,status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true,true,undefined,{sql:(contactGuard?.sql??'')+(executionGuard?.sql??''),bindings:[...(contactGuard?.bindings??[]),...(executionGuard?.bindings??[])]}).catch(async error=>{
+  const claimed=await update(owner,old,{...JSON.parse(old.data),...contactKeys,status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true,true,undefined,{sql:(contactGuard?.sql??'')+(executionGuard?.sql??'')+(calendarGuard?.sql??''),bindings:[...(contactGuard?.bindings??[]),...(executionGuard?.bindings??[]),...(calendarGuard?.bindings??[])]}).catch(async error=>{
+   if(calendarGuard&&identity&&error instanceof ActionError)await releaseUnclaimedCalendarIdentity(database,owner,identity.key,id);
    if(contactGuard && !await database.prepare('SELECT 1 AS available WHERE 1=1'+contactGuard.sql).bind(...contactGuard.bindings).first()){
     throw new ActionError(409,'Another contact creation is in progress, or a matching name or email was already submitted. Check its status before trying again.');
    }
@@ -490,5 +489,11 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!['draft','approved'].includes(a.status))throw new ActionError(409,'Attempted actions retain their receipt history.');
   return update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,revision:a.revision+1},undefined,false,false,turn);
  }
- return {create,get,list,cancelledGeneration,edit,inspect,approve,execute,confirmAndExecute,reconcile,cancel,directCompletionEvidence};
+ async function findActiveCalendarSibling(owner:string,key:string){
+  const sibling=await calendarSiblingRow(owner,key);
+  if(!sibling)return null;
+  try{return await get(owner,sibling.id);}
+  catch(error){if(error instanceof ActionError&&[404,409,503].includes(error.status))return null;throw error;}
+ }
+ return {create,get,list,cancelledGeneration,edit,inspect,approve,execute,confirmAndExecute,reconcile,cancel,directCompletionEvidence,findActiveCalendarSibling};
 }

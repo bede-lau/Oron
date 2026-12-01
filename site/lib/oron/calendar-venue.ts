@@ -192,7 +192,9 @@ export function locationLookupFromTurns(turns:Data[],message=''):{actionId:strin
    if(turn.role==='assistant'&&turn.actionIntent?.actionId){last=turn;intent=turn.actionIntent as Data;break;}
   }
  }
- if(!intent||intent.pendingCalendarAction||intent.pendingCalendarUpdateLocation)return null;
+ // An existing-event cancellation is immutable and never owns a venue lookup.
+ // Recognize the old cancellation phrasing for reviews saved before the marker.
+ if(!intent||last?.calendarCancellationReview===true||isActionCancellation(text(intent.request,12000))||intent.pendingCalendarAction||intent.pendingCalendarUpdateLocation)return null;
  if(typeof last?.createdAt==='number'&&Date.now()-last.createdAt>12*3_600_000)return null;
  const state=readLocationLookup(intent.pendingLocationLookup);
  if(intent.pendingLocationLookup&&!state||state&&intent.actionId&&state.actionId!==intent.actionId)return null;
