@@ -237,7 +237,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const admin=adminApi?.lifeAdminRequest(message,previousAssistant?.lifeAdminPending,ownerTimeZone,telegramReady);
  const commitmentTurn=unscopedOwnerTurn&&!options.voiceDerived;
  const commitmentOutcomeApi=commitmentTurn&&modelFirst&&/\bcommitment\b/i.test(message)?await import('./commitment-outcome'):null;
- const privateReplyRequest=commitmentOutcomeApi?.asksToTrackCommitmentReply(message)===true;
+ const privateCommitmentWatch=commitmentOutcomeApi?.asksToObserveCommitment(message)===true;
  const decisionWatchModule=commitmentTurn&&modelFirst&&options.turn
   &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
   &&/\bdecision\b/i.test(message)?await import('./decision-watch'):null;
@@ -396,8 +396,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(commitment)workspaceCandidates.push('review_personal_commitment');
  if(decisionWatchRequest)workspaceCandidates.push('manage_decision_watch');
  if(priorAdmin||admin)workspaceCandidates.push('prepare_life_admin_request');
- if(!privateReplyRequest&&!lumaSignupRequest&&(goalReply||transition))workspaceCandidates.push('manage_goal_conversation');
- if(!privateReplyRequest&&!lumaSignupRequest&&watchAdmission)workspaceCandidates.push(watchTool);
+ if(!privateCommitmentWatch&&!lumaSignupRequest&&(goalReply||transition))workspaceCandidates.push('manage_goal_conversation');
+ if(!privateCommitmentWatch&&!lumaSignupRequest&&watchAdmission)workspaceCandidates.push(watchTool);
  if(venue)workspaceCandidates.push('read_public_venue_listings');
  if(newsQuery||currency)workspaceCandidates.push('read_public_market_reference');
  if(pastedSocial)workspaceCandidates.push('read_public_social_post');

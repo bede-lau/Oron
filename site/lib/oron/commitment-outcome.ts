@@ -48,12 +48,12 @@ function namedTitle(message: string, role: 'plan' | 'commitment', value: unknown
 }
 
 function directFinishCondition(directive: string, target: DirectActionTarget) {
-  const { role, finish, ownerVerb, pastVerb, replyVerb } = directActionContract(target);
+  const { role, finish, ownerVerb, pastVerb, observationVerb } = directActionContract(target);
   const named = String.raw`(?:(?:the|my|that)\s+)?${role}\b\s*(?:(?:called|named|titled)\s+)?\s+`;
-  const passive = replyVerb ? String.raw`${named}${finish}` : String.raw`${named}(?:is|was|gets|has\s+been)\s+${finish}`;
-  const active = replyVerb ? String.raw`${replyVerb}\s+${named}`
+  const passive = observationVerb ? String.raw`${named}${finish}` : String.raw`${named}(?:is|was|gets|has\s+been)\s+${finish}`;
+  const active = observationVerb ? String.raw`${observationVerb}\s+${named}`
     : String.raw`you(?:(?:'ve|\s+have)\s+(?:${pastVerb})|\s+(?:${ownerVerb}))\s+${named}`;
-  return new RegExp(String.raw`\b(?:when|once|after)\s+(?:${passive}|${active})(?:\s*,?\s+please)?\s*[.!?]?\s*$`, 'i').exec(directive);
+  return new RegExp(String.raw`\b(?:when|once|after${observationVerb ? '|until' : ''})\s+(?:${passive}|${active})(?:\s*,?\s+please)?\s*[.!?]?\s*$`, 'i').exec(directive);
 }
 
 // The model selects the operation, but an invitation to link, a hypothetical
@@ -72,15 +72,16 @@ function explicitFinishCondition(message: string, target: 'plan' | DirectActionT
   return message.slice(condition.index, condition.index + condition[0].length);
 }
 
-function stopReplyCondition(message: string) {
+function stopObservationCondition(message: string) {
   const directive = stripQuotedData(message).trim().replace(/[.!?]+$/, '').trim();
-  return /^(?:(?:please|could you|can you|would you)\s+)*stop\s+(?:checking|tracking|watching|following up on)(?:\s+(?:for\s+replies\s+to|the\s+reply\s+for))?\s+(?:my|that|the)\s+commitment$/i.test(directive);
+  return /^(?:(?:please|could you|can you|would you)\s+)*stop\s+(?:checking|tracking|watching|following up on)(?:\s+(?:for\s+replies\s+to|the\s+reply\s+for|(?:for\s+)?task\s+completion\s+for))?\s+(?:my|that|the)\s+commitment$/i.test(directive);
 }
 
 /** An explicitly named private follow-up should reach the shared selector even when generic monitors also match. */
-export function asksToTrackCommitmentReply(message: string) {
+export function asksToObserveCommitment(message: string) {
   return literalTitles(message,'commitment').length === 1
-    && (stopReplyCondition(message) || explicitFinishCondition(message,'gmail-reply') !== null);
+    && (stopObservationCondition(message) || directActionTargets.some(target =>
+      directActionContract(target).observation && explicitFinishCondition(message, target)));
 }
 
 function actionSteps(run: WorkflowRun) {
@@ -143,22 +144,24 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const contextMessageRefs = captureIds.map(id => ({ id, conversationId }));
   const attached = item.commitment.completionPlan as SavedCompletionBinding | undefined;
   if (args.operation === 'stop') {
-    if (!durable || !stopReplyCondition(message)) {
+    if (!durable || !stopObservationCondition(message)) {
       return { reply:reply('Which commitment should I stop tracking?') };
     }
     if (!active(item) || !attached?.target || !isDirectActionTarget(attached.target)
       || attached.state !== 'tracking' || !attached.observation) {
-      return { reply:reply('There’s no active reply watch for that commitment'), snapshot, provenance:{contextMessageRefs} };
+      return { reply:reply('There’s no active watch for that commitment'), snapshot, provenance:{contextMessageRefs} };
     }
     const { instructionMessageId, state, ...saved } = attached;
     void instructionMessageId;
     void state;
     const plan = { ...saved, stopTracking:true as const };
-    return { reply:reply('I’ll stop checking for a reply. The commitment stays open'), snapshot, plan, provenance:{contextMessageRefs} };
+    const subject = directActionContract(attached.target).watchingFor ?? 'the result';
+    return { reply:reply(`I’ll stop checking for ${subject}. The commitment stays open`), snapshot, plan, provenance:{contextMessageRefs} };
   }
   if (args.operation === 'status') {
     if (attached?.state === 'stopped' && active(item)) {
-      return { reply:reply('Still open. I stopped checking for a reply'), snapshot, provenance:{contextMessageRefs} };
+      const subject = isDirectActionTarget(attached.target) ? directActionContract(attached.target).watchingFor : null;
+      return { reply:reply(`Still open. I stopped checking for ${subject ?? 'the result'}`), snapshot, provenance:{contextMessageRefs} };
     }
     if (!attached || attached.commitmentTitle !== item.title || attached.state === 'unavailable') {
       const summary = item.status === 'completed' ? 'That commitment is marked done' : !active(item) ? 'That commitment is closed'

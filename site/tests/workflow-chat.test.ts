@@ -2051,3 +2051,148 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  assert.doesNotMatch(last().text,/Sources/);
  assert.equal(sent.length,1,'checking or repairing a commitment never repeats the send');
 });
+
+test('Telegram follows the exact reviewed Google Task until the original account verifies completion',async t=>{
+ const start=Date.UTC(2026,11,1,12);
+ t.mock.timers.enable({apis:['Date'],now:start});
+ const f=await captureFixture(t);
+ const prior={token:environment.TELEGRAM_BOT_TOKEN,secret:environment.TELEGRAM_WEBHOOK_SECRET,router:environment.MODEL_FIRST_ROUTER};
+ environment.MODEL_FIRST_ROUTER='true';
+ environment.TELEGRAM_BOT_TOKEN='12345:synthetic_workflow_bot_token_12345';
+ environment.TELEGRAM_WEBHOOK_SECRET='synthetic-task-commitment';
+ t.after(()=>{environment.TELEGRAM_BOT_TOKEN=prior.token;environment.TELEGRAM_WEBHOOK_SECRET=prior.secret;environment.MODEL_FIRST_ROUTER=prior.router;});
+ f.sqlite.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
+ const {keySet,saveSettings,settings}=await import('../lib/oron/store.ts');
+ await keySet('owner','owner');
+ const initial=await settings('owner');
+ const scopes=[...initial.googleScopes!,'https://www.googleapis.com/auth/tasks'];
+ await saveSettings('owner',{...initial,timeZone:'Europe/London',telegramChatId:'123',telegramUserId:'456',
+   googleConnectionId:'fixture-tasks-account',googleScopes:scopes,googleExpires:start+12*3_600_000});
+ const {webhookRequest}=await import('../lib/oron/telegram.ts');
+ const {tickScheduled}=await import('../lib/oron/scheduling.ts');
+ const title='submit the slides', taskTitle='Final slide export', url='https://tasks.google.com/task/final-slide-export';
+ const task={kind:'task',taskListId:'@default',title:taskTitle,notes:'Verify page numbers.',due:'2026-12-10'};
+ const draft='Create the Google Task “Final slide export”, due 10 December 2026, with notes “Verify page numbers.”';
+ const link='Track my commitment “submit the slides” until the Google Task “Final slide export” is marked complete.';
+ const status='What’s the status of my commitment “submit the slides”?';
+ const notice='Google Tasks shows it’s complete. I marked “submit the slides” done';
+ const telegram:Data[]=[], writes:Data[]=[];
+ let mode='pending', checks=0;
+ const fallback=captureFetch({planner:0,writes:0,gmail:0});
+ globalThis.fetch=(async(input,init)=>{
+  const target=new URL(String(input)),method=init?.method??'GET';
+  const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
+  if(target.hostname==='api.openai.com'){
+   const select=(name:string,args:Data)=>Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
+   const tools=body?.tools??[],names=tools.map((tool:Data)=>tool.name);
+   if(typeof body?.input==='string'&&Array.isArray(body?.tools)){
+    const message=String(JSON.parse(body.input).message);
+    if(message.startsWith('Can you keep track of my promise'))return select('capture_personal_commitment',
+     {task:title,person:null,deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null});
+    if(message==='confirm commitment')return select('review_personal_commitment',{});
+    if(message===draft)return select('prepare_external_action',{request:draft,kind:'task'});
+    if(message.includes('my commitment')){
+     const tool=tools.find((entry:Data)=>entry.name==='track_commitment_outcome');
+     if(!tool){
+      assert.notEqual(message,link,'the model should receive the task watch tool for exact owner consent');
+      return select('clarify_request',{question:'Which outcome should finish this commitment?'});
+     }
+     assert.ok(tool.parameters.required.includes('taskCompletionTitle'));
+     if(message===link)assert.ok(!names.includes('manage_goal_conversation'),'explicit private tracking should not route to generic goals');
+     const operation=message.startsWith('What’s')?'status':message.startsWith('Stop')?'stop':'link';
+     return select('track_commitment_outcome',{operation,commitmentTitle:title,planTitle:null,calendarEventTitle:null,
+      emailSubject:null,emailReplySubject:null,taskCompletionTitle:operation==='link'?taskTitle:null});
+    }
+   }
+   if(names.includes('prepare_external_action'))return select('prepare_external_action',{requestedAction:true,...task});
+   if(body?.text?.format?.name!=='personal_memory_facts')return out({summary:'Preparing your task',sections:[],sources:[],followUp:null});
+  }
+  if(target.hostname==='api.telegram.org'){
+   const name=target.pathname.split('/').at(-1)!;telegram.push({name,body});
+   return Response.json({ok:true,result:name==='sendMessage'?{message_id:telegram.length}:true});
+  }
+  if(target.hostname==='tasks.googleapis.com'){
+   if(target.pathname==='/tasks/v1/users/@me/lists/%40default')return Response.json({id:'approved-list',title:'My Tasks'});
+   if(target.pathname==='/tasks/v1/lists/%40default/tasks'&&method==='POST'){
+    writes.push(body!);
+    return Response.json({id:'final-slide-export'});
+   }
+   if(target.pathname==='/tasks/v1/lists/%40default/tasks/final-slide-export'&&!target.search)
+    return Response.json({...writes[0],id:'final-slide-export',status:'needsAction',webViewLink:url});
+   if(target.pathname==='/tasks/v1/lists/approved-list/tasks/final-slide-export'){
+    assert.equal(method,'GET');
+    assert.equal(target.searchParams.get('fields'),'id,title,notes,due,status,completed,deleted,webViewLink');
+    checks++;
+    if(mode==='missing')return new Response(null,{status:404});
+    if(mode==='rotated')await saveSettings('owner',{...await settings('owner'),googleConnectionId:'different-account'});
+    return Response.json({...writes[0],...(mode==='edited'?{notes:'Replaced review marker'}:{}),id:mode==='different'?'different-task':'final-slide-export',
+      status:mode==='pending'?'needsAction':'completed',
+      completed:new Date(start+(mode==='too-early'?-60_000:1_000)).toISOString(),deleted:mode==='deleted',webViewLink:url});
+   }
+  }
+  return fallback(input,init);
+ }) as typeof fetch;
+ const chat={id:123,type:'private'},from={id:456};
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example.test/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'synthetic-task-commitment'},body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+ };
+ const say=(id:number,text:string)=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
+ const last=()=>telegram.findLast(call=>call.name==='sendMessage')!.body;
+ const current=()=>f.rows('followup').find(item=>item.title===title)!;
+ const advance=async(minutes:number)=>{
+  const now=start+minutes*60_000;t.mock.timers.setTime(now);await tickScheduled('owner',now);
+ };
+ await say(1200,'Can you keep track of my promise to submit the slides?');
+ await say(1201,'confirm commitment');
+ await say(1202,draft);
+ const approval=telegram.findLast(call=>call.name==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0]?.[0]?.text==='Approve & run')?.body;
+ assert.ok(approval,JSON.stringify(last()));
+ assert.deepEqual(f.rows('action')[0]?.payload,task);
+ await say(1203,link.replace('marked complete','created'));
+ await say(1204,link.replace(taskTitle,'Another task'));
+ assert.equal(current().commitment.completionPlan,undefined);
+ await say(1205,link);
+ assert.match(last().text,/once Google Tasks shows that task is complete/);
+ assert.equal(current().commitment.completionPlan.target,'google-task-complete');
+ assert.equal(writes.length,0);
+ const approve={update_id:1206,callback_query:{id:'1206',from,message:{chat,message_id:approval.message_id},data:approval.reply_markup.inline_keyboard[0][0].callback_data}};
+ await deliver(approve);
+ await deliver(approve);
+ assert.equal(writes.length,1);
+ assert.equal(f.rows('action')[0]?.status,'succeeded');
+ await say(1207,status);
+ assert.match(last().text,/Google Tasks hasn’t confirmed completion yet/);
+ await advance(5);
+ assert.equal(current().status,'active');
+ await say(1210,'Stop tracking my commitment “submit the slides”.');
+ assert.match(last().text,/stop checking for task completion/);
+ assert.equal(current().commitment.completionPlan.state,'stopped');
+ await advance(36);
+ assert.equal(checks,1);
+ await say(1211,link);
+ assert.equal(current().commitment.completionPlan.state,'tracking');
+ for(const [index,outcome] of ['missing','different','deleted','edited','too-early','rotated','complete'].entries()){
+  mode=outcome;
+  await advance(37+index*31);
+  if(outcome!=='complete')assert.equal(current().status,'active',outcome+' cannot finish the commitment');
+  if(outcome==='rotated')await saveSettings('owner',{...await settings('owner'),googleConnectionId:'fixture-tasks-account'});
+ }
+ assert.equal(checks,8);
+ assert.equal(current().status,'completed');
+ assert.equal(current().commitment.completionPlan.observation.proof.id,'final-slide-export');
+ assert.equal(current().commitment.completionPlan.observation.proof.url,url);
+ await advance(260);
+ assert.equal(checks,8);
+ assert.equal(writes.length,1);
+ assert.equal(telegram.filter(call=>call.name==='sendMessage'&&call.body.text===notice).length,1);
+ await say(1208,status+' Include exact sources.');
+ assert.match(last().text,/verified the task was completed/);
+ assert.ok(last().entities.some((entity:Data)=>entity.url===url));
+ await say(1209,status);
+ assert.doesNotMatch(last().text,/Sources/);
+});
