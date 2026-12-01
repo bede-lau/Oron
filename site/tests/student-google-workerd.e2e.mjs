@@ -16,6 +16,7 @@ const lanes={
  gmail:{path:base+'/gmail',env:'STUDENT_GMAIL_',project:'661144',scope:'gmail.metadata'},
  gmailContent:{path:base+'/gmail-content',env:'STUDENT_GMAIL_CONTENT_',project:'662244',scope:'gmail.readonly'},
  gmailDraft:{path:base+'/gmail-provider-draft',env:'STUDENT_GMAIL_DRAFT_WRITE_',project:'663355',scope:'gmail.compose'},
+ gmailLabel:{path:base+'/gmail-label',env:'STUDENT_GMAIL_LABEL_WRITE_',project:'664455',scope:'gmail.modify'},
  contacts:{path:base+'/contacts',env:'STUDENT_CONTACTS_',project:'550011',scope:'contacts.readonly'},
  event:{path:base+'/google-event',env:'STUDENT_GOOGLE_WRITE_',project:'881133',scope:'calendar.events.owned'},
 };
@@ -28,6 +29,8 @@ const certsUrl='https://www.googleapis.com/oauth2/v3/certs';
 const userInfo='https://openidconnect.googleapis.com/v1/userinfo';
 const collection='/calendar/v3/calendars/primary/events';
 const inbox='/gmail/v1/users/me/messages';
+const labels='/gmail/v1/users/me/labels';
+const fixtureLabel={id:'Label_1042',type:'user',name:'Coursework'};
 const drafts='/gmail/v1/users/me/drafts';
 const draftRelay='https://draft-runtime-fixture.invalid',relaySecret='synthetic-assist-relay-signing-secret-000';
 const fixtureName='Ali Fixture';
@@ -38,7 +41,7 @@ const telegramWebhook=origin+'/api/telegram/webhook';
 const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-20000300004';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false,contactConfirmation=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -47,6 +50,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const jwk={...await exportJWK(publicKey),kid:'compiled-fixture-key',alg:'RS256',use:'sig'};
  const roster=JSON.stringify([a,b]),flows=new Map(),tokens=new Map(),events=new Map(),calls=[],unexpected=[];
  const providerDrafts=new Map();
+ const appliedLabels=new Set(),labelWrites=[];
  const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set(),telegramSends=[],dayReads=[];
  const received=String(Date.now());
  let calendarGate;
@@ -64,12 +68,14 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(agendaScheduler)Object.assign(bindings,{SCHEDULER_SECRET:agendaSchedulerSecret,SERVICE_TICKS_ENABLED:'true'});
  if(content)bindings.STUDENT_GMAIL_CONTENT_PARTICIPANTS=roster;
  if(draftWrite)bindings.STUDENT_GMAIL_DRAFT_WRITE_PARTICIPANTS=roster;
+ if(labelWrite)bindings.STUDENT_GMAIL_LABEL_WRITE_PARTICIPANTS=roster;
  if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
  if(summary)bindings.STUDENT_GMAIL_SUMMARY_MODEL='gpt-6.1-terra';
  if(assist==='runtime')Object.assign(bindings,{ORON_AGENT_RUNTIME_URL:draftRelay,ORON_AGENT_RUNTIME_SECRET:relaySecret});
  else if(assist||summary)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
  const modelRequests=[];
- for(const lane of Object.values(lanes).filter(lane=>(content||lane!==lanes.gmailContent)&&(draftWrite||lane!==lanes.gmailDraft)))Object.assign(bindings,{
+ for(const lane of Object.values(lanes).filter(lane=>(content||lane!==lanes.gmailContent)&&
+  (draftWrite||lane!==lanes.gmailDraft)&&(labelWrite||lane!==lanes.gmailLabel)))Object.assign(bindings,{
   [lane.env+'PROJECT_NUMBER']:lane.project,[lane.env+'CLIENT_ID']:client(lane),[lane.env+'CLIENT_SECRET']:secret(lane),
  });
  const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:cfg.compatibility_flags,compatibilityDate:cfg.compatibility_date,
@@ -154,11 +160,22 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     const id=await new SignJWT({nonce}).setProtectedHeader({alg:'RS256',kid:jwk.kid}).setIssuer('https://accounts.google.com')
      .setAudience(client(lane)).setSubject(sub).setIssuedAt(now).setExpirationTime(now+300).sign(privateKey);
     return Response.json({access_token:access,token_type:'Bearer',expires_in:3600,id_token:id,scope:grants(lane),
-     ...(lane===lanes.event||lane===lanes.gmailDraft?{}:{refresh_token:'fixture-refresh-'+crypto.randomUUID()})});
+     ...(lane===lanes.event||lane===lanes.gmailDraft||lane===lanes.gmailLabel?{}:{refresh_token:'fixture-refresh-'+crypto.randomUUID()})});
    }
    if(url.href===userInfo&&identity){
     calls.push('identity');
     return Response.json({sub:identity.sub});
+   }
+   if(labelWrite&&url.origin==='https://gmail.googleapis.com'&&identity?.lane===lanes.gmailLabel){
+    assert.equal(request.method,'POST');
+    assert.equal(url.pathname,inbox+'/fixture-header/modify');
+    const body=await request.json();
+    assert.deepEqual(body,{addLabelIds:[fixtureLabel.id]});
+    labelWrites.push({actor:identity.actor,body});
+    assert.equal(appliedLabels.has(identity.actor),false,'an approval must only dispatch once');
+    appliedLabels.add(identity.actor);
+    if(blocked.has('label-lost-ack'))return new Response(null,{status:502});
+    return Response.json({id:'fixture-header',labelIds:['INBOX',fixtureLabel.id]});
    }
    if(url.origin==='https://gmail.googleapis.com'&&url.pathname===drafts&&request.method==='POST'&&identity?.lane===lanes.gmailDraft){
     calls.push('gmail-draft-create');
@@ -218,6 +235,11 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
    }
    if(url.origin==='https://gmail.googleapis.com'&&identity?.lane===lanes.gmail&&request.method==='GET'){
     calls.push('gmail');
+    if(labelWrite&&(url.pathname===labels||url.pathname.startsWith(labels+'/'))){
+     if(url.pathname===labels)return Response.json({labels:[{id:'INBOX',name:'INBOX',type:'system'},fixtureLabel]});
+     assert.equal(url.pathname,labels+'/'+fixtureLabel.id);
+     return Response.json(blocked.has('label-renamed')?{...fixtureLabel,name:'Different folder'}:fixtureLabel);
+    }
     if(url.pathname===inbox){
      assert.equal(url.searchParams.get('labelIds'),'INBOX');
      return blocked.has('gmail')?redirect({messages:[]}):Response.json({messages:[{id:'fixture-header'}]});
@@ -229,6 +251,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     }
     assert.equal(url.pathname,inbox+'/fixture-header');
     assert.equal(url.searchParams.get('format'),'metadata');
+    if(labelWrite&&appliedLabels.has(identity.actor)&&blocked.has('label-delayed-readback'))return new Response(null,{status:503});
     if(draftWrite&&url.searchParams.get('fields')==='id,threadId,labelIds,internalDate,payload/headers'){
      calls.push('gmail-draft-source');
      assert.deepEqual(url.searchParams.getAll('metadataHeaders'),['Subject','From','Reply-To','Message-ID']);
@@ -236,7 +259,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
       payload:{headers:[{name:'Subject',value:(changedInbox.has(identity.actor)?'Updated header ':'Header ')+identity.actor},
        {name:'From',value:'example@example.invalid'},{name:'Reply-To',value:'Course team <course@example.invalid>'},{name:'Message-ID',value:'<original-'+identity.actor+'@fixture.invalid>'}]}});
     }
-    return Response.json({id:'fixture-header',labelIds:archivedInbox.has(identity.actor)?[]:['INBOX'],internalDate:received,
+    return Response.json({id:'fixture-header',labelIds:archivedInbox.has(identity.actor)?[]:['INBOX',...(appliedLabels.has(identity.actor)?[fixtureLabel.id]:[])],internalDate:received,
      payload:{headers:[{name:'Subject',value:(changedInbox.has(identity.actor)?'Updated header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],body:{data:'fixture mail body excluded'}}});
    }
    if(url.origin==='https://gmail.googleapis.com'&&identity?.lane===lanes.gmailContent&&request.method==='GET'){
@@ -335,14 +358,14 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   assert.equal(res.status,expected,JSON.stringify({status:res.status,error:data.error}));
   return data;
  }
- function callback(actor,lane,authUrl){
+ function callback(actor,lane,authUrl,subject=actor+'-synthetic-subject'){
   const auth=new URL(authUrl),q=auth.searchParams;
   assert.equal(auth.origin,'https://accounts.google.com');
   assert.equal(q.get('scope'),grants(lane));
   assert.equal(q.get('code_challenge_method'),'S256');
   assert.equal(q.get('include_granted_scopes'),'false');
   const code=crypto.randomUUID();
-  flows.set(code,{lane,actor,challenge:q.get('code_challenge'),nonce:q.get('nonce'),sub:actor+'-synthetic-subject'});
+  flows.set(code,{lane,actor,challenge:q.get('code_challenge'),nonce:q.get('nonce'),sub:subject});
   return lane.path+'/callback?'+new URLSearchParams({state:q.get('state'),code});
  }
  async function start(actor,lane){
@@ -382,8 +405,56 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   assert.equal((await request(actor,path,{operation:'confirm',version:review.version})).status,'linked');
  }
  const tick=()=>worker.dispatchFetch(origin+'/api/scheduler/tick',{method:'POST',headers:tickHeaders(agendaSchedulerSecret,Date.now(),{automationId:'compiled-calendar-agenda-fixture'}),body:'{}'});
- return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,telegramSends,tick,receivedAt:new Date(Number(received)).toISOString()};
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,
+  holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,telegramSends,tick,labelWrites,receivedAt:new Date(Number(received)).toISOString()};
 }
+
+test('compiled student Gmail applies one exact label and recovers a lost response with a read',{timeout:45_000},async t=>{
+ const f=await setup(t,{labelWrite:true}),lane=lanes.gmailLabel,path=lane.path;
+ const version=await f.connect(a,lanes.gmail),other=await f.connect(b,lanes.gmail);
+ const mailbox=await f.request(a,lanes.gmail.path,{operation:'read',version,mode:'recent'});
+ const selected=mailbox.headers?.[0];
+ assert.equal(typeof selected?.labelSelection,'string','an enrolled Inbox row must offer a purpose-bound selection');
+ const proof={version,selection:selected.labelSelection};
+ assert.equal(f.labelWrites.length,0);
+ await f.request(b,path,{operation:'open',version:other,selection:proof.selection},409);
+ const options=await f.request(a,path,{operation:'open',...proof});
+ assert.equal(options.phase,'select');
+ assert.equal(options.header.subject,'Header student-a');
+ assert.equal(options.header.from,'example@example.invalid');
+ assert.deepEqual(options.labels.map(({name,applied})=>({name,applied})),[{name:'Coursework',applied:false}]);
+ assert.doesNotMatch(JSON.stringify(options),/Label_1042|fixture-header|body excluded/);
+ const {selection:labelSelection}=options.labels[0];
+ const review=await f.request(a,path,{operation:'review',...proof,labelSelection});
+ assert.equal(review.phase,'review');
+ assert.equal(review.review.label,'Coursework');
+ assert.equal(review.review.header.subject,'Header student-a');
+ const wrongAuth=await f.request(a,path,{operation:'authorize',...proof,revision:review.revision});
+ const wrongCallback=f.callback(a,lane,wrongAuth.url,b+'-synthetic-subject');
+ await f.request(a,wrongCallback,undefined,409);
+ assert.equal(f.labelWrites.length,0,'the same student cannot authorize a different Google account');
+ const retry=await f.request(a,path,{operation:'open',...proof});
+ assert.equal(retry.phase,'review','a rejected account selection can return to the original review');
+ const auth=await f.request(a,path,{operation:'authorize',...proof,revision:retry.revision});
+ assert.equal(new URL(auth.url).searchParams.get('access_type'),'online');
+ const exchanges=f.calls.filter(call=>call==='exchange').length;
+ await f.request(a,wrongCallback,undefined,409);
+ assert.equal(f.calls.filter(call=>call==='exchange').length,exchanges,'superseded callback is refused before OAuth exchange');
+ await f.request(a,f.callback(a,lane,auth.url),undefined,303);
+ const ready=await f.request(a,path,{operation:'open',...proof});
+ assert.equal(ready.phase,'ready');
+ assert.equal(f.labelWrites.length,0,'OAuth consent does not assign a label');
+ f.blocked.add('label-lost-ack');f.blocked.add('label-delayed-readback');
+ const pending=await f.request(a,path,{operation:'apply',...proof,revision:ready.revision,approved:true});
+ assert.ok(['checking','uncertain'].includes(pending.phase));
+ assert.deepEqual(f.labelWrites,[{actor:a,body:{addLabelIds:[fixtureLabel.id]}}]);
+ f.blocked.delete('label-delayed-readback');
+ const final=await f.request(a,path,{operation:'check',...proof,revision:pending.revision});
+ assert.equal(final.phase,'applied');
+ await f.request(a,path,{operation:'open',...proof});
+ assert.equal(f.labelWrites.length,1,'readback and reopening must never repeat modify');
+ assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled student Contacts confirms only the explicitly chosen current saved contact',{timeout:35_000},async t=>{
  const f=await setup(t,{contactConfirmation:true}),path=lanes.contacts.path;
@@ -834,11 +905,20 @@ test('compiled day Inbox check stays scoped, uses metadata only and leaves other
 test('compiled signed self-leave disconnects one student and restoration requires a fresh connection',{timeout:45_000},async t=>{
  const f=await setup(t),self=base+'/self-access',admin='/api/student-workspace-access',owner='fixture-owner';
  await f.connect(a,lanes.gmail);await f.connect(b,lanes.gmail);
+ const labelPrefix=async actor=>{
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,actor])));
+  return 'student-gmail-label:student-journal:'+Buffer.from(digest).toString('hex');
+ };
+ const own=await labelPrefix(a),peer=await labelPrefix(b);
+ const removed=[own+':one',own+':two'],retained=[own,own+';adjacent',peer+':one'];
+ for(const key of [...removed,...retained])await f.db.prepare('INSERT INTO keys(key,value,updated_at) VALUES(?,?,?)').bind(key,'{}',Date.now()).run();
  const review=await f.request(a,self,{operation:'review'});
  assert.equal(review.status,'review');
  assert.equal((await f.request(a,lanes.gmail.path)).phase,'connected');
  await f.request(b,self,{operation:'leave',token:review.token},409);
  assert.deepEqual(await f.request(a,self,{operation:'leave',token:review.token}),{status:'left'});
+ for(const key of removed)assert.equal(await f.db.prepare('SELECT key FROM keys WHERE key=?').bind(key).first(),null);
+ for(const key of retained)assert.equal((await f.db.prepare('SELECT key FROM keys WHERE key=?').bind(key).first()).key,key);
  await f.request(a,lanes.gmail.path,undefined,404);
  assert.equal((await f.request(b,lanes.gmail.path)).phase,'connected');
  const state=(await f.request(owner,admin)).participants.find(item=>item.actor===a);
