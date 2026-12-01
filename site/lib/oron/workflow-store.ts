@@ -117,7 +117,7 @@ export async function getRun(owner: string, id: string): Promise<WorkflowRun | n
 }
 
 /** Only owner-visible, committed write plans can be recalled by conversation. */
-export async function committedReviewedRuns(owner: string, conversationId: string, title: string | null, exact = false) {
+export async function committedReviewedRuns(owner: string, conversationId: string, title: string | null, exact = false, activeOnly = false) {
   const request = "lower(json_extract(run.data,'$.requestText'))";
   const matchTitle = exact
     ? `(instr(${request},'“'||lower(?)||'”')>0 OR instr(${request},'"'||lower(?)||'"')>0 OR instr(${request},'‘'||lower(?)||'’')>0 OR instr(${request},char(39)||lower(?)||char(39))>0)`
@@ -135,9 +135,10 @@ export async function committedReviewedRuns(owner: string, conversationId: strin
     WHERE run.owner=? AND run.kind='workflow-run' AND json_extract(run.data,'$.conversationId')=?
     AND json_extract(run.data,'$.realWorld')=1 AND json_extract(run.data,'$.plan.family')='research-and-capture'
     AND json_extract(run.data,'$.privacyRevision')=${PRIVACY_SQL('run.owner')}
-    AND ${matchTitle}
+    AND ${matchTitle}${activeOnly ? " AND json_extract(run.data,'$.status') NOT IN (SELECT value FROM json_each(?))" : ""}
     ORDER BY run.created_at DESC,run.id DESC LIMIT 2`)
-    .bind(conversationId, conversationId, owner, conversationId, ...titleBindings).all<Row & { anchorId: string; originId: string }>()).results || [];
+    .bind(conversationId, conversationId, owner, conversationId, ...titleBindings,
+      ...(activeOnly ? [JSON.stringify(TERMINAL_RUN_STATUSES)] : [])).all<Row & { anchorId: string; originId: string }>()).results || [];
   return rows.flatMap(item => {
     const run = parse<WorkflowRun>(item);
     return run?.owner === owner && run.conversationId === conversationId ? [{ run, anchorId: item.anchorId, originId: item.originId }] : [];
@@ -239,11 +240,31 @@ export async function markStale(owner: string, id: string, reason: string) {
     .bind(reason, Date.now(), owner, id, terminal).run();
 }
 
+const cancelWorkflowUpdate = `UPDATE records SET data=json_set(data,'$.status','cancelled',
+  '$.lease.fence',COALESCE(json_extract(data,'$.lease.fence'),0)+1,'$.lease.until',0),updated_at=MAX(updated_at+1,?)
+  WHERE owner=? AND kind='workflow-run' AND id=? AND json_extract(data,'$.status') NOT IN (SELECT value FROM json_each(?))`;
+
 /** Cancel atomically revokes any active worker's lease by advancing the fence. */
 export async function cancelRun(owner: string, id: string) {
   const terminal = JSON.stringify(TERMINAL_RUN_STATUSES);
-  const result = await db().prepare(`UPDATE records SET data=json_set(data,'$.status','cancelled','$.lease.fence',COALESCE(json_extract(data,'$.lease.fence'),0)+1,'$.lease.until',0),updated_at=? WHERE owner=? AND kind='workflow-run' AND id=? AND json_extract(data,'$.status') NOT IN (SELECT value FROM json_each(?))`).bind(Date.now(), owner, id, terminal).run();
+  const result = await db().prepare(cancelWorkflowUpdate).bind(Date.now(), owner, id, terminal).run();
   return result.meta.changes > 0;
+}
+
+export type WorkflowStopChange = {
+  run: Pick<WorkflowRun,'id'|'updatedAt'|'status'|'privacyRevision'>;
+  telegram?: NonNullable<WorkflowRun['telegramOutcomePair']>;
+};
+
+/** Apply only in the transaction that saved the guarded acknowledgement. */
+export function stopWorkflowStatement(database: D1Database, owner: string, conversationId: string, change: WorkflowStopChange, assistantId: string, now: number) {
+  const run = change.run;
+  return database.prepare(cancelWorkflowUpdate + ` AND updated_at=? AND json_extract(data,'$.conversationId')=?
+    AND json_extract(data,'$.status')=? AND json_extract(data,'$.privacyRevision')=?
+    AND EXISTS (SELECT 1 FROM records message WHERE message.owner=? AND message.kind='message' AND message.id=?
+      AND json_extract(message.data,'$.role')='assistant' AND json_extract(message.data,'$.conversationId')=?)`)
+    .bind(now, owner, run.id, JSON.stringify(TERMINAL_RUN_STATUSES), run.updatedAt, conversationId, run.status, run.privacyRevision,
+      owner, assistantId, conversationId);
 }
 
 /** SQL guard (prefixed with AND) for an action draft: the run is live, nonterminal and this worker holds its fence. */

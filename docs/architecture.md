@@ -483,3 +483,9 @@ The conversation store holds the latest review marker and, if open, its existing
 The shared outcome registry distinguishes an event creation, an update and a cancellation. The chat selector proposes the typed condition and a review title. The commitment service matches exactly one committed owner review in the same conversation, then binds its payload hash and provenance. Neither the model nor the link can approve or execute a Calendar write.
 
 Updates finish only when the existing verified receipt matches the exact reviewed event and its requested fields. Cancellations finish only when Google returns the exact reviewed event ID as cancelled. After uncertain provider responses, the existing scheduler checks the saved action with a read. Commitment status keeps its proof. An update uses the verified event link. A cancellation uses the exact authenticated Oron receipt.
+
+## Stop a reviewed workflow from Telegram or web chat
+
+The owner’s explicit stop instruction admits a private workspace tool. The model sees only that operation. The server resolves the original text to one committed, current same-conversation reviewed plan. The durable chat write checks its review anchors and current run and action snapshots. A Telegram turn also checks its exact pairing. The same transaction saves the acknowledgement and revokes the plan lease. The pending provider action can no longer be approved or claimed. Provider work that was already attempted keeps its receipt and uncertainty state.
+
+The scheduler can use verified results to prepare the next approval while quiet hours are active. The Telegram outcome watch stops operating on a cancelled plan, and quiet hours defer the status and approval card to the original current pair.

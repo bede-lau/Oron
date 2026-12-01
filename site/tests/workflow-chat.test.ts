@@ -1206,7 +1206,7 @@ test('empty public research suggests a better public query and leaves dependent 
  assert.deepEqual(result.actionIds,[]);
 });
 
-for (const mode of ['normal', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'web approval during quiet hours', 'web approval on an older plan'] as const) {
+for (const mode of ['normal', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan'] as const) {
 test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (${mode})`, async t => {
  const viaWeb=mode.startsWith('web approval');
  const start=Date.UTC(2031,3,1,12);
@@ -1236,6 +1236,14 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
   const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
   if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='reopen_action_review')){
    return Response.json({output:[{type:'function_call',name:'reopen_action_review',arguments:'{}'}]});
+  }
+  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='stop_reviewed_workflow')){
+   assert.deepEqual(JSON.parse(String(body.input)).recentTurns,[],'private plan context stays out of the stop selector');
+   assert.doesNotMatch(String(body.input),/Example Expo|friend@example/);
+   if(mode==='Telegram stop during relink'){
+    await saveSettings('owner',{...await settings('owner'),telegramChatId:'987',telegramUserId:'654'});
+   }
+   return Response.json({output:[{type:'function_call',name:'stop_reviewed_workflow',arguments:'{}'}]});
   }
   if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')){
    routerCalls++;
@@ -1316,6 +1324,34 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  assert.equal(buttons('Approve & run').length,1);
  assert.deepEqual([calendar.length,mail.length],[0,0]);
  const approval=callback(702,buttons('Approve & run')[0].body);
+ const stop=async(id:number,text='Stop this plan')=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
+ if(mode==='Telegram stop before approval'||mode==='Telegram stop during relink'){
+  if(mode==='Telegram stop before approval'){
+   await deliver({update_id:707,message:{message_id:707,chat,from,text:'Stop this plan',forward_date:Math.floor(start/1000)}});
+   assert.equal((await getRun('owner',runId))?.status,'awaiting_approval','forwarded text has no cancellation authority');
+   await stop(708,'Stop the plan “a different fixture plan”');
+   assert.equal((await getRun('owner',runId))?.status,'awaiting_approval','a wrong name cannot stop the current plan');
+  }
+  await stop(710);
+  if(mode==='Telegram stop during relink'){
+   assert.equal((await getRun('owner',runId))?.status,'awaiting_approval');
+   assert.equal(sendTexts().filter(text=>text.includes('Stopped')).length,0);
+   assert.ok(f.rows('message').every(row=>row.workflowStoppedId!==runId),'the old pair cannot persist a stop acknowledgement');
+   assert.deepEqual([calendar.length,mail.length],[0,0]);
+   return;
+  }
+  assert.equal((await getRun('owner',runId))?.status,'cancelled');
+  assert.ok(sendTexts().includes('Stopped the remaining steps'));
+  const acknowledgement=f.rows('message').find(row=>row.workflowStoppedId===runId);
+  assert.ok(acknowledgement);
+  assert.equal(acknowledgement.workflowStopChange,undefined,'pairing or guard snapshots are not persisted into chat');
+  await stop(710);
+  assert.equal(sendTexts().filter(text=>text==='Stopped the remaining steps').length,1);
+  await deliver(approval);
+  await deliver(approval);
+  assert.deepEqual([calendar.length,mail.length],[0,0],'an earlier button cannot start a write after stopping the plan');
+  return;
+ }
  const postOwner=async(path:string, body:Data)=>{
   const {POST}=await import('../app/api/[...path]/route.ts');
   return POST(new Request('https://oron.example.test/api/'+path,{method:'POST',
@@ -1350,8 +1386,13 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  if(mode==='web approval then cancel'||mode==='Telegram then cancel'){
   environment.webUser={userId:'owner'};
   t.after(()=>{delete environment.webUser;});
-  const cancelled=await postOwner('workflows/runs/'+runId+'/cancel',{});
-  assert.equal(cancelled.status,200,await cancelled.clone().text());
+  if(mode==='Telegram then cancel'){
+   await stop(711);
+   assert.ok(sendTexts().includes('Stopped the remaining steps. The earlier action still needs checking'));
+  }else{
+   const cancelled=await postOwner('workflows/runs/'+runId+'/cancel',{});
+   assert.equal(cancelled.status,200,await cancelled.clone().text());
+  }
   calendarVisible=true;
   await tickAt(start+32*60_000);
   assert.equal(calGets,1,'canceling an armed plan stops later provider reads');
@@ -1364,10 +1405,10 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  assert.equal((await advanceWorkflowRun('owner',runId))?.status,'paused_unknown');
  calendarVisible=true;
  const verifiedAt=start+32*60_000;
- if(mode==='web approval during quiet hours'){
+ if(mode.endsWith('approval during quiet hours')){
   await saveSettings('owner',{...await settings('owner'),timeZone:'UTC',quietHours:{start:'12:00',end:'13:00'}});
   await tickAt(verifiedAt);
-  assert.equal(f.rows('action').find(a=>a.payload.kind==='email')?.status,'draft','quiet hours do not delay web progress');
+  assert.equal(f.rows('action').find(a=>a.payload.kind==='email')?.status,'draft','quiet hours defer only delivery of the new approval');
   assert.deepEqual([calGets,emailPosts,mail.length],[2,0,0]);
   await tickAt(start+61*60_000);
   assert.deepEqual([calGets,emailPosts,mail.length],[2,1,0]);
