@@ -5,7 +5,8 @@ const {db}=await import('../lib/oron/store.ts'),{conversationStore}=await import
 const host='https://hodmedods.co.uk';
 const products=[
  {id:'2223503769654',handle:'jumbo-oats-organic',title:'Jumbo Oats, Organic',variant:'20904720433206',sku:'OKJO/500G',pack:'500g',price:'1.89'},
- {id:'456602732',handle:'split-yellow-peas',title:'Split Yellow Peas',variant:'11497076677',sku:'NSYP/1K',pack:'1kg - SAVE 10%',price:'3.58'}
+ {id:'456602732',handle:'split-yellow-peas',title:'Split Yellow Peas',variant:'11497076677',sku:'NSYP/1K',pack:'1kg - SAVE 10%',price:'3.58'},
+ {id:'15757633257846',handle:'speckled-green-lentils',title:'Speckled Green Lentils',variant:'53277251629414',sku:'SGL/1K',pack:'1kg',price:'4.49'}
 ];
 export async function groceryFixture(mock=true){
  const f=studentFixture(),network=globalThis.fetch,room=await conversationStore(db()).create('private-owner');

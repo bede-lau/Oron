@@ -7,53 +7,82 @@ import type {GroceryView} from '@/lib/oron/student-grocery';
 import {request} from './oron-shared';
 
 type Choice={pack:''|'500g'|'1kg';quantity:number};
+type Interpretation={items:{product:string;pack:'500g'|'1kg'|null;quantity:number}[];unmatched:string[];budget:{amount:string;strict:boolean}|null;notice?:string};
 const endpoint='/api/student-workspace/grocery',none:Choice={pack:'',quantity:0};
 export default function StudentGroceries(){
  const [view,setView]=useState<GroceryView|null>(null),[choices,setChoices]=useState<Record<string,Choice>>({});
- const [budget,setBudget]=useState(''),[consent,setConsent]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [budget,setBudget]=useState(''),[strict,setStrict]=useState(false),[consent,setConsent]=useState(false),[partialAcknowledged,setPartialAcknowledged]=useState(false),[requestText,setRequestText]=useState(''),[interpretation,setInterpretation]=useState<Interpretation|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{
   const controller=new AbortController();
   request<GroceryView>(endpoint,{signal:controller.signal}).then(response=>{
    if(controller.signal.aborted)return;
    setView(response);
-   if(response.review){setChoices(Object.fromEntries(response.review.items.map(i=>[i.product,{pack:i.pack,quantity:i.quantity}])));setBudget(response.review.budget);}
+   if(response.review){setChoices(Object.fromEntries(response.review.items.map(i=>[i.product,{pack:i.pack,quantity:i.quantity}])));setBudget(response.review.budget??'');setStrict(response.review.strict===true);}
   }).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
   return ()=>controller.abort();
  },[]);
- function setChoice(id:string,next:Partial<Choice>){setConsent(false);setChoices(current=>({...current,[id]:{...(current[id]??none),...next}}));}
+ function resetApproval(){setConsent(false);setPartialAcknowledged(false);}
+ function setChoice(id:string,next:Partial<Choice>){resetApproval();setChoices(current=>({...current,[id]:{...(current[id]??none),...next}}));}
+ async function interpret(){
+  if(busy||!requestText.trim())return;
+  setBusy(true);setError('');
+  try{
+   const result=await request<Interpretation>(endpoint,{method:'POST',body:JSON.stringify({operation:'interpret',text:requestText})});
+   setInterpretation(result);setChoices(Object.fromEntries(result.items.map(item=>[item.product,{pack:item.pack??'',quantity:item.quantity}])));setBudget(result.budget?.amount??'');setStrict(result.budget?.strict===true);resetApproval();
+  }catch(e){setError(e instanceof Error?e.message:'That grocery request could not be interpreted.');}
+  finally{setBusy(false);}
+ }
  async function run(operation:'review'|'open'|'cancel'){
-  if(busy||!view)return;
+  if(busy||!view||operation==='review'&&!canReview)return;
   setBusy(true);setError('');
   try{
    const items=view.menu.map(p=>({product:p.id,...(choices[p.id]??none)})).filter(i=>i.quantity>0);
-   const result=await request<GroceryView>(endpoint,{method:'POST',body:JSON.stringify({operation,version:view.version,consent:operation==='open'||consent,...(operation==='review'?{items,budget}:{})})});
+   const result=await request<GroceryView>(endpoint,{method:'POST',body:JSON.stringify({operation,version:view.version,consent:operation==='open'||consent,...(operation==='review'?{items,budget,...(strict?{strict:true}:{})}:{})})});
    setView(result);
    if(operation==='open'&&result.href&&/^https:\/\/hodmedods\.co\.uk\/buy\/\d+:\d+(?:,\d+:\d+){0,3}\?continue_to=%2Fcart$/.test(result.href)){
     // Only this explicit click can transfer reviewed items. Same-tab navigation avoids popup blocking.
     const link=document.createElement('a');link.href=result.href;link.rel='noreferrer noopener';link.referrerPolicy='no-referrer';document.body.appendChild(link);link.click();link.remove();
    }
-   if(operation==='cancel')setConsent(false);
+   if(operation==='cancel')resetApproval();
   }catch(e){
    setError(e instanceof Error?e.message:'The basket could not be checked.');
    try{setView(await request<GroceryView>(endpoint));}catch{setView(null);}
   }finally{setBusy(false);}
  }
- const selected=Object.values(choices).filter(v=>v.quantity>0);
+ const selected=Object.values(choices).filter(v=>v.quantity>0),hasUnmatched=(interpretation?.unmatched.length??0)>0,hasNotice=!!interpretation?.notice,missingPack=selected.some(v=>!v.pack);
+ const requestNeedsInterpretation=!!requestText.trim()&&!interpretation;
+ const canReview=!requestNeedsInterpretation&&!hasNotice&&consent&&!!budget&&selected.length>0&&!missingPack&&(!hasUnmatched||partialAcknowledged);
  return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-groceries-heading">
   <h2 id="student-groceries-heading" className="text-lg font-semibold">Grocery basket</h2>
   <p>Check packs from Hodmedod’s UK shop against your item budget. Shipping, delivery dates and the final total are confirmed in the shop.</p>
-  {view&&!view.review&&<form className="grid gap-3" onSubmit={e=>{e.preventDefault();void run('review');}}>
-   {view.menu.map(p=><fieldset key={p.id} disabled={busy} className="flex flex-wrap gap-2">
+  {view&&!view.review&&<>
+   <form className="grid gap-2" onSubmit={e=>{e.preventDefault();void interpret();}}>
+    <label>Describe a grocery request from the supported catalogue<textarea value={requestText} maxLength={400} disabled={busy} onChange={e=>{setRequestText(e.currentTarget.value);if(interpretation){setInterpretation(null);setChoices({});setBudget('');setStrict(false);resetApproval();}}} placeholder="2 bags of oats and lentils, under £10" rows={3}/></label>
+    <p className="text-sm text-muted-foreground">Match your request to the four products below. Check current shop prices when you review the basket.</p>
+    <Button type="submit" disabled={busy||!requestText.trim()}>Interpret grocery request</Button>
+   </form>
+   {interpretation&&<section aria-label="Interpreted grocery request" className="space-y-2">
+    <h3 className="font-medium">Request to correct</h3>
+    {interpretation.items.length>0&&<p>Matched supported items are filled into the controls below. Check their pack sizes and quantities before reviewing.</p>}
+    {hasUnmatched&&<><p>Not included in a Hodmedod’s quote:</p><ul>{interpretation.unmatched.map(item=><li key={item}>{item}</li>)}</ul></>}
+    {interpretation.notice&&<p role="alert">{interpretation.notice}</p>}
+   </section>}
+   <form className="grid gap-3" onSubmit={e=>{e.preventDefault();void run('review');}}>
+   {view.menu.map(p=><fieldset key={p.id} disabled={busy||hasNotice} className="flex flex-wrap gap-2">
     <legend>{p.name}</legend>
     <label>Quantity <select aria-label={p.name+' quantity'} value={choices[p.id]?.quantity??0} onChange={e=>setChoice(p.id,{quantity:Number(e.target.value)})}>{[0,1,2,3,4,5,6].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
     <label>Pack <select aria-label={p.name+' pack'} value={choices[p.id]?.pack??''} onChange={e=>setChoice(p.id,{pack:e.target.value as Choice['pack']})}><option value="">Choose pack</option><option>500g</option><option>1kg</option></select></label>
    </fieldset>)}
-   <label>Item budget (£)<input required type="number" step="0.01" min="0.01" max="999.99" disabled={busy} value={budget} onChange={e=>{setBudget(e.target.value);setConsent(false);}}/></label>
-   <label><input type="checkbox" disabled={busy} checked={consent} onChange={e=>setConsent(e.target.checked)}/> Allow Oron to check these product IDs against Hodmedod’s public catalogue. My budget stays in my workspace.</label>
-   <Button type="submit" disabled={busy||!consent||!selected.length||selected.some(v=>!v.pack)}>Review grocery basket</Button>
-  </form>}
+   <label>Item budget (£)<input required type="number" inputMode="decimal" step="0.01" min="0.01" max="999.99" disabled={busy||hasNotice} value={budget} onChange={e=>{setBudget(e.target.value);if(!e.target.value)setStrict(false);resetApproval();}}/></label>
+   <label><input type="checkbox" disabled={busy||hasNotice||!budget} checked={strict} onChange={e=>{setStrict(e.target.checked);resetApproval();}}/> {strict?'Total must be under this amount':'Total can be up to this amount'}</label>
+   {hasUnmatched&&<label><input type="checkbox" disabled={busy||hasNotice} checked={partialAcknowledged} onChange={e=>setPartialAcknowledged(e.target.checked)}/> I understand these unmatched request lines are excluded from this review</label>}
+   <label><input type="checkbox" disabled={busy||hasNotice} checked={consent} onChange={e=>setConsent(e.target.checked)}/> Allow Oron to check these selected product IDs against Hodmedod’s public catalogue. My budget stays in my workspace.</label>
+   <Button type="submit" disabled={busy||!canReview}>Review grocery basket</Button>
+  </form>
+  </>}
   {view?.review&&<section aria-label="Reviewed grocery basket" className="space-y-2">
-   <p>Your item budget is £{view.review.budget}.</p>
+   <p>{view.review.strict?'Your item total must be under £'+view.review.budget+'.':'Your item budget is up to £'+view.review.budget+'.'}</p>
+   {hasUnmatched&&<p>This quote includes supported items only. Excluded request lines: {interpretation!.unmatched.join(', ')}.</p>}
    {view.review.sections.map(s=><div key={s.title}><h3>{s.title}</h3><ul>{s.items.map(i=><li key={i}>{i}</li>)}</ul></div>)}
    <p>Open reviewed basket checks the offer again, then opens Hodmedod’s with the approved quantities. Complete any purchase in the shop.</p>
    <Button type="button" disabled={busy} onClick={()=>void run('open')}>Open reviewed basket</Button>
