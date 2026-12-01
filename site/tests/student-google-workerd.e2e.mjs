@@ -1417,6 +1417,40 @@ test('compiled journal next step becomes one private workspace reminder and stay
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled journal consent keeps a paused report off after old and repeated requests',{timeout:35_000},async t=>{
+ const f=await setup(t,{study:true});
+ const journal='/api/student-workspace/journal',preferences=journal+'/preferences';
+ const read=actor=>f.request(actor,journal);
+ const save=(actor,view,enabled,overview,status=200)=>
+  f.request(actor,preferences,{enabled,overview,preferencesRevision:view.preferencesRevision},status);
+ const emptyA=await read(a),emptyB=await read(b);
+ await save(a,emptyA,true,true);
+ await save(b,emptyB,true,true);
+ const first=await read(a);
+ const add=(actor,date,note)=>f.request(actor,journal,{date,mood:3,note,requestId:crypto.randomUUID()},201);
+ await add(a,first.today,'Private paused reflection');
+ await add(b,emptyB.today,'Independent current reflection');
+ assert.equal((await read(a)).overview.ratingCount,1);
+ await save(a,first,false,false);
+ await save(a,first,true,true,409);
+ const paused=await read(a);
+ assert.deepEqual(paused.preferences,{enabled:false,overview:false});
+ assert.deepEqual(paused.entries.map(row=>row.note),['Private paused reflection']);
+ assert.equal(paused.overview,null);
+ await save(a,paused,true,false);
+ await save(a,paused,true,true,409);
+ const resumed=await read(a);
+ assert.deepEqual(resumed.preferences,{enabled:true,overview:false});
+ assert.equal(resumed.overview,null);
+ await save(a,resumed,true,true);
+ assert.equal((await read(a)).overview.ratingCount,1);
+ const other=await read(b);
+ assert.equal(other.overview.ratingCount,1);
+ assert.deepEqual(other.entries.map(row=>row.note),['Independent current reflection']);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled journal withdrawal removes exact evidence and invalidates its unapproved reminder',{timeout:35_000},async t=>{
  const f=await setup(t,{study:true});
  const journal='/api/student-workspace/journal';

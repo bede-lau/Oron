@@ -40,6 +40,10 @@ The spending ledger can be closed, open, or open with an export read in flight. 
 
 The signed journal view is the source for saved reflections, goal history and weekly evidence. A confirmed removal targets one entry and revision. The next successful read recomputes evidence from the remaining entries. Export starts a fresh signed read before building the local JSON. A failed or cancelled read yields no file. Leaving the panel cancels the response. A deleted edit or stale reminder review clears with the newly read rows. A separately approved private reminder is a distinct workspace record.
 
+## Change journal and overview consent
+
+Journal off, journal on and journal with overview have separate consent revisions. A signed preference change checks the revision shown when the choice was made. An outdated choice can only reduce current access. After the first versioned choice, older clients have the same restriction. A rejected response leaves the old controls and overview hidden until a current read. A report read that crosses a consent change returns current preferences and withholds its earlier evidence. Pausing retains the student's saved entries and their existing export controls.
+
 ## Withdraw one current availability window
 
 A signed member can withdraw one normalized interval at the current board revision. Recompute overlap in the same group update. A plan that still fits keeps its identity and votes. If the plan no longer fits, the same update withdraws it and invalidates obsolete pending proposal notices. Delivery receipts preserve any outcome already observed.

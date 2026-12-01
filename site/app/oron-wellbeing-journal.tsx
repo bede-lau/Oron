@@ -68,7 +68,7 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
   function applyFreshJournal(next:JournalView,editing=entry) {
     setView(next);
     setSelectedHistoryGoal(goal=>goal&&!next.entries.some(item=>item.growthGoal===goal)?"":goal);
-    if (editing&&!next.entries.some(item=>item.id===editing.id)) {
+    if (!next.preferences.enabled || (editing&&!next.entries.some(item=>item.id===editing.id))) {
       setEntry(null);setDate(next.today);setMood("");setNote("");setPrompt("");setGrowthGoal("");setNextStep("");
     }
     setGrowthReminderEntry(current=>current&&!next.entries.some(item=>item.id===current.id&&item.revision===current.revision)?null:current);
@@ -92,7 +92,7 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
     return () => controller.abort();
   }, [apiPath, refresh]);
 
-  async function change(operation: () => Promise<unknown>, message: string, reset = false) {
+  async function change(operation: () => Promise<unknown>, message: string, reset = false, preferenceChange = false) {
     if (busy || exportController.current) return;
     const version = ++readVersion.current;
     setBusy(true); setError(""); setNotice("");
@@ -106,21 +106,29 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
       }
       try {
         const next=await request<JournalView>(apiPath);
-        if (readVersion.current === version) setView(next);
+        if (!journalView(next)) throw Error("Journal response changed.");
+        if (readVersion.current === version) applyFreshJournal(next,reset?null:entry);
       } catch {
         if (readVersion.current === version) { setView(null); setError("Your change was saved. Refresh to see the latest entries."); }
       }
     } catch (reason) {
-      if (readVersion.current === version) setError(reason instanceof Error ? reason.message : "I couldn’t update your journal.");
+      if (readVersion.current === version) {
+        if (preferenceChange) setView(null);
+        setError(reason instanceof Error ? reason.message : "I couldn’t update your journal.");
+      }
     } finally { setBusy(false); }
   }
 
   function storePreferences(enabled: boolean, overview: boolean) {
+    if (!view) return;
     if (!enabled) { setGrowthReminderEntry(null); setSelectedHistoryGoal(""); }
     void change(
-      () => request(apiPath+"/preferences",{ method:"POST",body:JSON.stringify({enabled,overview}) }),
+      () => request(apiPath+"/preferences",{
+        method:"POST",body:JSON.stringify({enabled,overview,preferencesRevision:view.preferencesRevision??null}),
+      }),
       enabled ? (overview ? "Weekly overview enabled." : "Journal preferences saved.") : "Journal paused. Your saved entries are still here.",
       !enabled,
+      true,
     );
   }
 
@@ -255,6 +263,11 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
             </Button>
           </li>)}</ul>}
       </section>}
+      {view.preferences.overview && !view.overview && !error && (
+        <Button type="button" variant="outline" disabled={busy} onClick={()=>setRefresh(previous=>previous+1)}>
+          Refresh weekly overview
+        </Button>
+      )}
       {view.overview && <section aria-label="Seven-day overview">
         <h3>Seven-day overview</h3>
         <p>{view.overview.entryCount ? `${view.overview.entryCount} entries on ${view.overview.dates.length} days. ${view.overview.ratingCount} included a mood rating.` : "Add an entry to see your weekly overview."}</p>
