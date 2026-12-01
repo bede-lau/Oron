@@ -1194,7 +1194,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   };
   const freshBooking=isFreshCalendarScheduleRequest(message);
   try{
-   dispatch=await select({...routeInput,scope});
+   const confirmedCommitment = routeInput.allowCommitmentCapture && /\bcommitment\b/i.test(routeInput.message)
+    ? await (await import('./commitment-outcome')).confirmedCommitmentName(owner,conversation.id,routeInput.message) : null;
+   dispatch=await select({...routeInput,scope,confirmedCommitment});
    const {tool,arguments:args}=dispatch;
    const badStandaloneBooking=standaloneRequest&&tool==='prepare_calendar_booking'&&
     (args.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof args[field]==='string'&&args[field].trim()));

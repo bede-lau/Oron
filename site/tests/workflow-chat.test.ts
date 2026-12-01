@@ -1453,6 +1453,9 @@ test('Telegram closes a captured commitment only after both separately approved 
    if(text.startsWith('Can you keep track of my promise'))return selection('capture_personal_commitment',{task:commitmentTitle,person:'Maya',deadlineDay:'17 December 2026',reminderRequested:true,reminderDay:'tmr',reminderTime:'5 pm',timeZone:null});
    if(text==='confirm commitment')return selection('review_personal_commitment');
    if(text.endsWith('after cancelling the Calendar draft?')){
+    const payload=JSON.parse(body.input);
+    assert.equal(payload.confirmedCommitment,commitmentTitle,'an older saved commitment is confirmed by the owner-scoped store');
+    assert.match(String(body.instructions),/Do not ask where the commitment was saved/);
     assert.match(String(body.instructions),/Route status questions by what the owner is asking about/);
     assert.ok(names.includes('check_action_status'),'the model decides which of the eligible status tools fits');
    }

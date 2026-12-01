@@ -21,12 +21,25 @@ const providers = { calendar: 'calendar', email: 'gmail', task: 'tasks', notion:
 const reply = (summary: string, sources: AssistantReply['sources'] = []): AssistantReply => ({ summary, sources, sections: [], followUp: null });
 const active = (item: RecordItem) => item.status === 'active' || item.status === 'snoozed';
 
-function namedTitle(message: string, role: 'plan' | 'commitment' | 'calendar (?:event|draft)', value: unknown) {
+type NamedRole = 'plan' | 'commitment' | 'calendar (?:event|draft)';
+function literalTitles(message: string, role: NamedRole) {
+  const quoted = new RegExp(String.raw`\b${role}\s+(?:(?:called|named|titled)\s+)?(?:“([^”\n]+)”|"([^"\n]+)"|‘([^’\n]+)’|'([^'\n]+)')`, 'gi');
+  return [...message.matchAll(quoted)].flatMap(match => match.slice(1).filter(Boolean));
+}
+
+/** Give the selector only the name the owner already supplied, after a same-chat existence check. */
+export async function confirmedCommitmentName(owner: string, conversationId: string, message: string) {
+  if (!/\bcommitment\b/i.test(message)) return null;
+  const [title, second] = literalTitles(message, 'commitment');
+  if (!title?.trim() || second || title.length > 240 || redactCredentials(title) !== title) return null;
+  return (await confirmedCommitments(owner, conversationId, title.trim())).length === 1 ? title.trim() : null;
+}
+
+function namedTitle(message: string, role: NamedRole, value: unknown) {
   if (typeof value !== 'string' || !value.trim() || value.length > 240 || redactCredentials(value) !== value) return null;
   const title = value.trim();
-  const titles = message.matchAll(new RegExp(String.raw`\b${role}\s+(?:(?:called|named|titled)\s+)?(?:“([^”\n]+)”|"([^"\n]+)"|‘([^’\n]+)’|'([^'\n]+)')`, 'gi'));
-  const literal = [...titles].flatMap(match => match.slice(1).filter(Boolean));
-  if (literal.length) return literal.length === 1 && literal[0].normalize('NFC').toLowerCase() === title.normalize('NFC').toLowerCase() ? literal[0] : null;
+  const literal = literalTitles(message, role);
+  if (literal.length) return literal.length === 1 && literal[0].trim().normalize('NFC').toLowerCase() === title.normalize('NFC').toLowerCase() ? literal[0].trim() : null;
   if (role === 'calendar (?:event|draft)') return null;
   const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const next = role === 'commitment' ? String.raw`(?:as\s+)?(?:done|complete|finished|closed|doing|going)\b`
