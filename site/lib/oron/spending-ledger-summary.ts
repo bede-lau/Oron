@@ -1,5 +1,13 @@
 import type {LedgerCurrency,LedgerEntry} from './spending-ledger';
 
+export const ledgerCurrencies={GBP:2,EUR:2,USD:2,JPY:0,KWD:3} as const;
+
+export function validLedgerDate(value:unknown):value is string {
+  if(typeof value!=='string'||!/^\d{4}-\d\d-\d\d$/.test(value)||value<'1900-01-01')return false;
+  const at=Date.parse(value+'T00:00:00Z');
+  return Number.isFinite(at)&&new Date(at).toISOString().slice(0,10)===value;
+}
+
 export type CurrencyTotals={currency:LedgerCurrency;recordedExpense:number;recordedIncome:number;estimatedExpense:number;estimatedIncome:number};
 type CategoryTotals={currency:LedgerCurrency;category:string;recordedExpense:number;estimatedExpense:number};
 

@@ -449,7 +449,8 @@ async function handle(request:Request){
      else if(input?.operation==='confirm')report=await bills.confirmStudentBill(access.grant,input);
      else throw new HttpError(400,'Review the bill reminder first.');
     }else throw new HttpError(405,'Use the private bill reminder controls.');
-   }else if(!path[2]&&method==='GET')report=await ledger.spendingLedger(scope,access.grant);
+   }else if(path[2]==='import-review'&&method==='POST')report=await ledger.reviewStudentCsvExpense(access.grant,await jsonBody(request));
+   else if(!path[2]&&method==='GET')report=await ledger.spendingLedger(scope,access.grant);
    else if(path[2]==='review'&&method==='POST')report=await ledger.reviewSpending(scope,await jsonBody(request),Date.now(),access.grant);
    else if(path[2]==='confirm'&&method==='POST')report=await ledger.confirmSpending(scope,await jsonBody(request),Date.now(),access.grant);
    else throw new HttpError(404,'Unknown ledger operation.');
