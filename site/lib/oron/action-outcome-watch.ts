@@ -75,10 +75,16 @@ const commitmentIsCurrent = `EXISTS (
       OR (json_extract(f.data,'$.status')='completed' AND json_extract(f.data,'$.commitment.completionPlan.state')='verified'))
     ELSE 0 END
 )`;
+const workflowIsOpenForOutcomes = `(json_extract(w.data,'$.workflowRunId') IS NULL OR EXISTS (
+  SELECT 1 FROM records run WHERE run.owner=w.owner AND run.kind='workflow-run'
+    AND run.id=json_extract(w.data,'$.workflowRunId')
+    AND json_extract(run.data,'$.conversationId')=json_extract(w.data,'$.conversationId')
+    AND json_extract(run.data,'$.status') NOT IN ('cancelled','stale')
+))`;
 const isCurrent = `json_extract(w.data,'$.privacyRevision')=${currentPrivacyRevisionSql('w.owner')}
   AND (CASE WHEN json_type(w.data,'$.commitment')='object' THEN ${commitmentIsCurrent}
     WHEN json_type(w.data,'$.workflowReceipt')='object' THEN ${workflowReceiptIsCurrent('w')}
-    ELSE ${pairMatches('w.owner', "json_extract(w.data,'$.telegram')")} AND ${invitationIsCurrent} END)
+    ELSE ${pairMatches('w.owner', "json_extract(w.data,'$.telegram')")} AND ${invitationIsCurrent} AND ${workflowIsOpenForOutcomes} END)
   AND EXISTS (SELECT 1 FROM records c WHERE c.owner=w.owner AND c.kind='conversation'
     AND c.id=json_extract(w.data,'$.conversationId'))`;
 
@@ -330,7 +336,8 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
     if (!await recordTrackedInvitationOutcome(owner, action, watch.inviteCommitmentId, now)) return;
   }
   if (quiet && pair && (claimed.noticePending || watch.workflowRunId)) {
-    if (watch.workflowReceipt && watch.workflowRunId) await nextReview(owner, watch.workflowRunId, watch.conversationId, action.id);
+    // Quiet hours gate delivery. Both Telegram and web approvals can advance to a reviewable draft.
+    if (!expired && watch.workflowRunId) await nextReview(owner, watch.workflowRunId, watch.conversationId, action.id);
     return;
   }
   if (pair && claimed.noticePending) {

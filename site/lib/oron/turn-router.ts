@@ -30,6 +30,7 @@ export type TelegramTaskTool = keyof typeof TELEGRAM_TASKS;
 const telegramTools = Object.keys(TELEGRAM_TASKS) as TelegramTaskTool[];
 
 const WORKSPACE_TASKS = {
+  stop_reviewed_workflow: "Stop a reviewed cross-app plan on the owner’s explicit instruction. Use the plan bound to this conversation. This never rolls back or runs an external action.",
   continue_workspace_chat: "Return to the ordinary conversation for a reply or request that does not address the offered workspace review.",
   read_repository_graph: 'Read evidence about code from the locally selected repository when the owner expressly asks about it.',
   review_sourced_calendar_event: 'Review an event from a supplied attachment, selected document or named public link, or continue the exact event review awaiting a detail. Never create a Calendar event directly.',
