@@ -145,7 +145,7 @@ function notionSectionTextMatches(content:string,title:string):boolean{
  const pattern=`(?:^| )${[...words.map(escape),lastPattern].join(' ')}(?: |$)`;
  return new RegExp(pattern,'u').test(directSourceTitleKey(content));
 }
-type AskOptions={ownerTelegramText?:boolean;ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;voiceDerived?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
+type AskOptions={ownerTelegramText?:boolean;telegramCommitmentPair?:import('./commitment-outcome-store').CommitmentReplyPair;ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;voiceDerived?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
  /** A claimed durable turn. Every write below re-checks its fence; the final append commits its receipt. */
  turn?:TurnFence};
 function reportStage(callback:AskOptions['onStage'],entered:OronAgentStage[],stage:OronAgentStage){entered.push(stage);try{callback?.(stage);}catch{/* UI observers never change assistant behaviour. */}}
@@ -235,6 +235,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const priorAdmin=adminStatus?[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&(turn as Data).lifeAdminAction&&(adminStatus==='latest'||(turn as Data).lifeAdminAction.kind===adminStatus)) as Data|undefined:undefined;
  const admin=adminApi?.lifeAdminRequest(message,previousAssistant?.lifeAdminPending,ownerTimeZone,telegramReady);
  const commitmentTurn=unscopedOwnerTurn&&!options.voiceDerived;
+ const commitmentOutcomeApi=commitmentTurn&&modelFirst&&/\bcommitment\b/i.test(message)?await import('./commitment-outcome'):null;
+ const privateReplyRequest=commitmentOutcomeApi?.asksToTrackCommitmentReply(message)===true;
  const lastCommitmentTurn=unscopedOwnerTurn?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&
   (turn.commitmentProposal||turn.commitmentClosed||turn.commitmentId)):undefined;
  const commitmentAnchor=lastCommitmentTurn?.commitmentProposal?lastCommitmentTurn:undefined;
@@ -382,8 +384,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(labelSummary)workspaceCandidates.push('read_gmail_label');
  if(commitment)workspaceCandidates.push('review_personal_commitment');
  if(priorAdmin||admin)workspaceCandidates.push('prepare_life_admin_request');
- if(goalReply||transition)workspaceCandidates.push('manage_goal_conversation');
- if(watchAdmission)workspaceCandidates.push(watchTool);
+ if(!privateReplyRequest&&(goalReply||transition))workspaceCandidates.push('manage_goal_conversation');
+ if(!privateReplyRequest&&watchAdmission)workspaceCandidates.push(watchTool);
  if(venue)workspaceCandidates.push('read_public_venue_listings');
  if(newsQuery||currency)workspaceCandidates.push('read_public_market_reference');
  if(pastedSocial)workspaceCandidates.push('read_public_social_post');
@@ -1195,8 +1197,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   };
   const freshBooking=isFreshCalendarScheduleRequest(message);
   try{
-   const confirmedCommitment = routeInput.allowCommitmentCapture && /\bcommitment\b/i.test(routeInput.message)
-    ? await (await import('./commitment-outcome')).confirmedCommitmentName(owner,conversation.id,routeInput.message) : null;
+   const confirmedCommitment = await commitmentOutcomeApi?.confirmedCommitmentName(owner,conversation.id,routeInput.message) ?? null;
    dispatch=await select({...routeInput,scope,confirmedCommitment});
    const {tool,arguments:args}=dispatch;
    const badStandaloneBooking=standaloneRequest&&tool==='prepare_calendar_booking'&&
@@ -1248,7 +1249,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  if(dispatch?.tool==='track_commitment_outcome'){
   const {commitmentOutcomeForTurn}=await import('./commitment-outcome');
-  const outcome=await commitmentOutcomeForTurn(owner,conversation.id,message,dispatch.arguments,!!options.turn);
+  const outcome=await commitmentOutcomeForTurn(owner,conversation.id,message,dispatch.arguments,!!options.turn,options.telegramCommitmentPair);
   const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
   if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
   const run=outcome.run;

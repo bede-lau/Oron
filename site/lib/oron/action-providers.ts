@@ -198,10 +198,96 @@ function notionRichText(content: string): Json[] {
   return rich;
 }
 
+const gmailExecutionMessageId = async (executionId: string) => `<oron.${await digest(executionId)}@oron.local>`;
+const gmailId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
+
+function mailHeaders(payload: unknown) {
+  const headers = object(payload).headers;
+  const fields = new Map<string, string[]>();
+  for (const item of Array.isArray(headers) ? headers : []) {
+    const { name, value } = object(item);
+    if (typeof name !== 'string' || typeof value !== 'string') continue;
+    const key = name.toLowerCase();
+    const values = fields.get(key) ?? [];
+    values.push(value.trim());
+    fields.set(key, values);
+  }
+  return fields;
+}
+
+function singleMailHeader(fields: Map<string, string[]>, name: string) {
+  const values = fields.get(name);
+  return values?.length === 1 ? values[0] : undefined;
+}
+
+function singleMailbox(fields: Map<string, string[]>, header: string) {
+  const value = singleMailHeader(fields, header);
+  const mailbox = value?.match(/^(?:[^<>]*<([^<>]+)>|([^<>,]+))$/);
+  return (mailbox?.[1] ?? mailbox?.[2] ?? '').trim().toLowerCase();
+}
+
+function mailMetadata(url: URL, headers: string[], fields: string) {
+  url.searchParams.set('format', 'metadata');
+  url.searchParams.set('fields', fields);
+  for (const header of headers) url.searchParams.append('metadataHeaders', header);
+  return url;
+}
+
+const threadReplyFields = ['From', 'In-Reply-To', 'References', 'Auto-Submitted', 'Precedence', 'List-Id',
+  'X-Autoreply', 'X-Autorespond', 'Return-Path'];
+const mailFields = 'id,threadId,internalDate,labelIds,payload(headers)';
+
+/** A read-only observation of a reply to this exact Oron send. No bodies or subject searches. */
+export async function readReviewedGmailReply(input: {
+  sentId: string; executionId: string; sender: string; recipient: string; token: string;
+}): Promise<string | null> {
+  const { sentId, executionId, sender, recipient, token } = input;
+  const toward = normalizedAddress(recipient);
+  if (!gmailId(sentId) || !toward || toward === normalizedAddress(sender)) return null;
+  const marker = await gmailExecutionMessageId(executionId);
+  const base = 'https://gmail.googleapis.com/gmail/v1/users/me/';
+  const sentUrl = mailMetadata(new URL('messages/' + encodeURIComponent(sentId), base), ['Message-ID', 'From', 'To'], mailFields);
+  const sent = await request('gmail', sentUrl, token);
+  const sentFields = mailHeaders(sent.payload);
+  const sentAt = Number(sent.internalDate);
+  if (sent.id !== sentId || !gmailId(sent.threadId) || !Number.isSafeInteger(sentAt) || sentAt <= 0
+    || !Array.isArray(sent.labelIds) || !sent.labelIds.includes('SENT')
+    || sent.labelIds.some(label => label === 'TRASH' || label === 'SPAM')
+    || singleMailbox(sentFields, 'from') !== normalizedAddress(sender)
+    || singleMailbox(sentFields, 'to') !== toward
+    || singleMailHeader(sentFields, 'message-id') !== marker) return null;
+
+  const threadUrl = mailMetadata(new URL('threads/' + encodeURIComponent(sent.threadId), base), threadReplyFields, 'id,messages(' + mailFields + ')');
+  const thread = await request('gmail', threadUrl, token);
+  if (thread.id !== sent.threadId || !Array.isArray(thread.messages)) return null;
+  const messages = thread.messages.map(object);
+  if (!messages.some(message => message.id === sentId && message.threadId === sent.threadId)) return null;
+  let earliest: {id: string; receivedAt: number} | undefined;
+  for (const message of messages) {
+    const receivedAt = Number(message.internalDate);
+    if (!gmailId(message.id) || message.id === sentId || message.threadId !== sent.threadId
+      || !Number.isSafeInteger(receivedAt) || receivedAt <= sentAt
+      || message.labelIds != null && !Array.isArray(message.labelIds)
+      || (Array.isArray(message.labelIds) && message.labelIds.some(label => ['SENT', 'DRAFT', 'TRASH', 'SPAM'].includes(label)))) continue;
+    const headers = mailHeaders(message.payload);
+    const automated = headers.has('list-id') || headers.has('x-autoreply') || headers.has('x-autorespond')
+      || headers.get('return-path')?.includes('<>')
+      || headers.get('auto-submitted')?.some(value => !/^no(?:\s*;|$)/i.test(value))
+      || headers.get('precedence')?.some(value => /^(?:bulk|list|junk|auto[_-]reply)\b/i.test(value));
+    const references = [...(headers.get('in-reply-to') ?? []), ...(headers.get('references') ?? [])];
+    if (automated || singleMailbox(headers, 'from') !== toward
+      || !references.some(value => value.match(/<[^<>\s]+>/g)?.includes(marker))) continue;
+    if (!earliest || receivedAt < earliest.receivedAt || (receivedAt === earliest.receivedAt && message.id < earliest.id)) {
+      earliest = { id: message.id, receivedAt };
+    }
+  }
+  return earliest?.id ?? null;
+}
+
 async function gmail(action: EmailAction, token: string, executionId: string): Promise<ActionProviderReceipt> {
   const profile = await request("gmail", new URL("https://gmail.googleapis.com/gmail/v1/users/me/profile"), token);
   if (typeof profile.emailAddress !== "string" || !/^[^\s<>@]+@[^\s<>@]+$/.test(profile.emailAddress)) throw new ActionProviderError(502, "failed", "Gmail could not confirm the connected sender address.");
-  const messageId = `<oron.${await digest(executionId)}@oron.local>`;
+  const messageId = await gmailExecutionMessageId(executionId);
   const raw = [
     `To: ${action.to.replace(/[\r\n]/g, "")}`,
     `From: ${profile.emailAddress}`,
@@ -455,7 +541,7 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
       return readById(options.receipt.externalId, options.manual === true);
     }
     if (options.manual) throw new ActionProviderError(400, "failed", "Manual Gmail reconciliation requires a selected message ID.");
-    const rfcId = `<oron.${await digest(executionId)}@oron.local>`;
+    const rfcId = await gmailExecutionMessageId(executionId);
     const list = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(`rfc822msgid:${rfcId}`)}&maxResults=2`), token);
     if (list.nextPageToken) return null;
     let verified: ActionProviderReceipt | null = null;

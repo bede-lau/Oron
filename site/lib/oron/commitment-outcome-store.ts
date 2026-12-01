@@ -1,3 +1,4 @@
+import type { ObservationProof } from './commitment-action-observers';
 import type { DirectActionTarget } from './commitment-action-contract';
 import { db, type RecordItem } from './store';
 
@@ -12,15 +13,24 @@ export type CompletionPlan = CompletionContext & {
   runId: string;
   planHash: string;
 };
+export type CommitmentReplyPair = { chatId: string; userId: string };
+type CompletionObservation = {
+  checkAfter: number;
+  telegram?: CommitmentReplyPair;
+  proof?: ObservationProof;
+  noticeClaimedAt?: number;
+};
 export type CompletionDirectAction = CompletionContext & {
   target: DirectActionTarget;
   actionId: string;
   payloadHash: string;
+  observation?: CompletionObservation;
+  stopTracking?: true;
 };
 export type CompletionBinding = CompletionPlan | CompletionDirectAction;
 type SavedBindingState = {
   instructionMessageId: string;
-  state: 'tracking' | 'verified' | 'unavailable';
+  state: 'tracking' | 'verified' | 'unavailable' | 'stopped';
 };
 export type SavedCompletionPlan = CompletionPlan & SavedBindingState;
 export type SavedCompletionDirectAction = CompletionDirectAction & SavedBindingState;
@@ -56,6 +66,10 @@ export function commitmentSnapshotGuard(owner: string, conversationId: string, s
 /** The acknowledging chat pair and the new finish condition commit together. */
 export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionBinding, messageId: string, now: number) {
   const binding: SavedCompletionBinding = { ...plan, instructionMessageId: messageId, state: 'tracking' };
+  if ('stopTracking' in binding) {
+    if (binding.stopTracking) binding.state = 'stopped';
+    delete binding.stopTracking;
+  }
   return database.prepare(`UPDATE records SET data=json_set(data,'$.commitment.completionPlan',json(?)),
     updated_at=MAX(updated_at+1,?) WHERE owner=? AND kind='followup' AND id=? AND updated_at=?
     AND json_extract(data,'$.status') IN ('active','snoozed')

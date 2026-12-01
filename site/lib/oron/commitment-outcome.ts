@@ -2,9 +2,9 @@ import { actionHash } from './actions-store';
 import type { ActionProviderReceipt } from './action-types';
 import { HttpError } from './auth';
 import { autoMemorySnapshots } from './auto-memory';
-import { confirmedCommitments, type CompletionPlan, type SavedCompletionPlan, type SavedCompletionBinding } from './commitment-outcome-store';
+import { confirmedCommitments, type CommitmentReplyPair, type CompletionPlan, type SavedCompletionPlan, type SavedCompletionBinding } from './commitment-outcome-store';
 import { bindDirectCompletion, readDirectCompletion } from './commitment-action-outcome';
-import { directActionCompletions, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
+import { directActionContract, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
 import { redactCredentials } from './credential-guard';
 import { evidenceAnchorScopeSql } from './evidence-anchor-sql';
 import type { AssistantReply } from './format';
@@ -48,10 +48,11 @@ function namedTitle(message: string, role: 'plan' | 'commitment', value: unknown
 }
 
 function directFinishCondition(directive: string, target: DirectActionTarget) {
-  const { role, finish, ownerVerb, pastVerb } = directActionCompletions[target];
+  const { role, finish, ownerVerb, pastVerb, replyVerb } = directActionContract(target);
   const named = String.raw`(?:(?:the|my|that)\s+)?${role}\b\s*(?:(?:called|named|titled)\s+)?\s+`;
-  const passive = String.raw`${named}(?:is|was|gets|has\s+been)\s+${finish}`;
-  const active = String.raw`you(?:(?:'ve|\s+have)\s+(?:${pastVerb})|\s+(?:${ownerVerb}))\s+${named}`;
+  const passive = replyVerb ? String.raw`${named}${finish}` : String.raw`${named}(?:is|was|gets|has\s+been)\s+${finish}`;
+  const active = replyVerb ? String.raw`${replyVerb}\s+${named}`
+    : String.raw`you(?:(?:'ve|\s+have)\s+(?:${pastVerb})|\s+(?:${ownerVerb}))\s+${named}`;
   return new RegExp(String.raw`\b(?:when|once|after)\s+(?:${passive}|${active})(?:\s*,?\s+please)?\s*[.!?]?\s*$`, 'i').exec(directive);
 }
 
@@ -59,7 +60,9 @@ function directFinishCondition(directive: string, target: DirectActionTarget) {
 // question or quoted text cannot set the condition.
 function explicitFinishCondition(message: string, target: 'plan' | DirectActionTarget) {
   const directive = stripQuotedData(message).replace(/[’‘]/g, "'");
-  const command = /^\s*(?:(?:please|could you|can you|would you|i want you to)\s+)*(mark|complete|close)\b/i.exec(directive);
+  const command = /^\s*(?:(?:please|could you|can you|would you|i want you to)\s+)*(mark|complete|close|watch|track|follow up on)\b/i.exec(directive);
+  if (command && /^(?:watch|track|follow up on)$/i.test(command[1])
+    && (target === 'plan' || !directActionContract(target).observation)) return null;
   const condition = target === 'plan'
     ? /\b(?:when|once|after)\b[\s\S]+\bplan\b[\s\S]+\b(?:verified|verification)\b/i.exec(directive)
     : directFinishCondition(directive,target);
@@ -67,6 +70,17 @@ function explicitFinishCondition(message: string, target: 'plan' | DirectActionT
     || (command[1].toLowerCase() === 'mark' && !/\b(?:done|complete|finished|closed)(?:\s+for me)?\s*$/i.test(directive.slice(0, condition.index)))
     || /\b(?:don't|do not|not|never|unless|if|maybe|example|rather than|instead of)\b/i.test(directive)) return null;
   return message.slice(condition.index, condition.index + condition[0].length);
+}
+
+function stopReplyCondition(message: string) {
+  const directive = stripQuotedData(message).trim().replace(/[.!?]+$/, '').trim();
+  return /^(?:(?:please|could you|can you|would you)\s+)*stop\s+(?:checking|tracking|watching|following up on)(?:\s+(?:for\s+replies\s+to|the\s+reply\s+for))?\s+(?:my|that|the)\s+commitment$/i.test(directive);
+}
+
+/** An explicitly named private follow-up should reach the shared selector even when generic monitors also match. */
+export function asksToTrackCommitmentReply(message: string) {
+  return literalTitles(message,'commitment').length === 1
+    && (stopReplyCondition(message) || explicitFinishCondition(message,'gmail-reply') !== null);
 }
 
 function actionSteps(run: WorkflowRun) {
@@ -116,8 +130,8 @@ async function runProvenance(owner: string, run: WorkflowRun, contextMessageRefs
     contextMessageRefs: [...contextMessageRefs, ...run.lineage.contextMessageRefs] };
 }
 
-export async function commitmentOutcomeForTurn(owner: string, conversationId: string, message: string, args: Data, durable: boolean) {
-  if (args.operation !== 'link' && args.operation !== 'status') return { reply: reply('Which saved commitment should I check?') };
+export async function commitmentOutcomeForTurn(owner: string, conversationId: string, message: string, args: Data, durable: boolean, telegram?: CommitmentReplyPair) {
+  if (args.operation !== 'link' && args.operation !== 'status' && args.operation !== 'stop') return { reply: reply('Which saved commitment should I check?') };
   const title = namedTitle(message, 'commitment', args.commitmentTitle);
   if (!title) return { reply: reply('Which commitment should I check?') };
   const found = await confirmedCommitments(owner, conversationId, title);
@@ -128,7 +142,24 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const captureIds = [confirmationId, item.commitment.reviewMessageId].filter((id): id is string => typeof id === 'string');
   const contextMessageRefs = captureIds.map(id => ({ id, conversationId }));
   const attached = item.commitment.completionPlan as SavedCompletionBinding | undefined;
+  if (args.operation === 'stop') {
+    if (!durable || !stopReplyCondition(message)) {
+      return { reply:reply('Which commitment should I stop tracking?') };
+    }
+    if (!active(item) || !attached?.target || !isDirectActionTarget(attached.target)
+      || attached.state !== 'tracking' || !attached.observation) {
+      return { reply:reply('There’s no active reply watch for that commitment'), snapshot, provenance:{contextMessageRefs} };
+    }
+    const { instructionMessageId, state, ...saved } = attached;
+    void instructionMessageId;
+    void state;
+    const plan = { ...saved, stopTracking:true as const };
+    return { reply:reply('I’ll stop checking for a reply. The commitment stays open'), snapshot, plan, provenance:{contextMessageRefs} };
+  }
   if (args.operation === 'status') {
+    if (attached?.state === 'stopped' && active(item)) {
+      return { reply:reply('Still open. I stopped checking for a reply'), snapshot, provenance:{contextMessageRefs} };
+    }
     if (!attached || attached.commitmentTitle !== item.title || attached.state === 'unavailable') {
       const summary = item.status === 'completed' ? 'That commitment is marked done' : !active(item) ? 'That commitment is closed'
         : attached ? 'Still open. I couldn’t verify what was linked to this commitment' : 'That commitment is still open';
@@ -161,13 +192,13 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
       actions: proof ? proof.map(({id,revision}) => ({id,revision,status:'succeeded'})) : currentActions };
   }
   if (!active(item)) return { reply: reply('That commitment is already closed'), snapshot, provenance: { contextMessageRefs } };
-  const targets = directActionTargets.filter(target => args[directActionCompletions[target].argument] != null);
+  const targets = directActionTargets.filter(target => args[directActionContract(target).argument] != null);
   if (targets.length) {
     if (!durable || args.planTitle != null || targets.length !== 1) {
       return { reply:reply('Which one reviewed action should finish that commitment?') };
     }
     const target = targets[0]!;
-    const contract = directActionCompletions[target];
+    const contract = directActionContract(target);
     const condition = explicitFinishCondition(message,target);
     const literal = condition ? literalTitles(condition,contract.role) : [];
     const supplied = args[contract.argument];
@@ -176,8 +207,8 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
       || typeof supplied !== 'string' || name.trim().normalize('NFC').toLowerCase() !== supplied.trim().normalize('NFC').toLowerCase()) {
       return { reply:reply(`Which ${contract.draft} should finish that commitment after I verify it?`) };
     }
-    const result = await bindDirectCompletion(owner,conversationId,title,target,name.trim(),captureIds);
-    if ('error' in result) return { reply:reply(result.error) };
+    const result = await bindDirectCompletion(owner,conversationId,title,target,name.trim(),captureIds,telegram);
+    if (result.error !== undefined) return { reply:reply(result.error) };
     return { reply:reply(contract.link), snapshot, plan:result.plan, proofGuard:result.proofGuard,
       provenance:{contextMessageRefs:result.contextMessageRefs} };
   }
