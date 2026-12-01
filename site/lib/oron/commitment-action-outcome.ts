@@ -145,7 +145,7 @@ export async function readDirectCompletion(owner:string, conversationId:string, 
   const connectionGuard = observedProof ? await observationConnectionGuard(owner, observedProof.connection) : null;
   const proofGuard = connectionGuard ? combined(guard, connectionGuard) : guard;
   const url = observer ? observedProof && connectionGuard ? observer.source(observedProof) : undefined
-    : confirmed ? action.receipt?.url : undefined;
+    : confirmed ? (contract.receiptSource ? contract.receiptSource(action) : action.receipt?.url) : undefined;
   const summary = (observer ? !!connectionGuard : confirmed) ? contract.verified
     : item.status === 'completed' ? 'That commitment is marked done'
     : !['active','snoozed'].includes(item.status) ? 'That commitment is closed'
