@@ -25,8 +25,10 @@ export type OutcomeReviewResult = { status: 'done' | 'uncertain' } | { status: '
 type PendingReview = { actionId: string } & (
   { stage: 'queued' | 'posting' } | { stage: 'button'; button: OutcomeReviewButton }
 );
+type CommitmentScope = { id: string; instructionId: string };
 type Watch = {
-  actionId: string; conversationId: string; payloadHash: string; telegram: Pair;
+  actionId: string; conversationId: string; payloadHash: string; telegram?: Pair;
+  commitment?: CommitmentScope;
   nextCheckAt: number; expiresAt: number; privacyRevision: number;
   noticePending?: boolean; observedUncertain?: boolean;
   workflowRunId?: string; leaseUntil?: number; inviteCommitmentId?: string;
@@ -59,10 +61,22 @@ const invitationIsCurrent = `(json_extract(w.data,'$.inviteCommitmentId') IS NUL
     AND json_extract(t.data,'$.telegram.chatId')=json_extract(w.data,'$.telegram.chatId')
     AND json_extract(t.data,'$.telegram.userId')=json_extract(w.data,'$.telegram.userId')
 ))`;
+const commitmentIsCurrent = `EXISTS (
+  SELECT 1 FROM records f WHERE f.owner=w.owner AND f.kind='followup'
+    AND f.id=json_extract(w.data,'$.commitment.id')
+    AND json_extract(f.data,'$.commitment.conversationId')=json_extract(w.data,'$.conversationId')
+    AND json_extract(f.data,'$.commitment.completionPlan.actionId')=json_extract(w.data,'$.actionId')
+    AND json_extract(f.data,'$.commitment.completionPlan.payloadHash')=json_extract(w.data,'$.payloadHash')
+    AND json_extract(f.data,'$.commitment.completionPlan.instructionMessageId')=json_extract(w.data,'$.commitment.instructionId')
+    AND json_extract(f.data,'$.commitment.completionPlan.privacyRevision')=json_extract(w.data,'$.privacyRevision')
+    AND ((json_extract(f.data,'$.status') IN ('active','snoozed') AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking')
+      OR (json_extract(f.data,'$.status')='completed' AND json_extract(f.data,'$.commitment.completionPlan.state')='verified'))
+)`;
 const isCurrent = `json_extract(w.data,'$.privacyRevision')=${currentPrivacyRevisionSql('w.owner')}
-  AND ${pairMatches('w.owner', "json_extract(w.data,'$.telegram')")}
+  AND (CASE WHEN json_type(w.data,'$.commitment')='object' THEN ${commitmentIsCurrent}
+    ELSE ${pairMatches('w.owner', "json_extract(w.data,'$.telegram')")} AND ${invitationIsCurrent} END)
   AND EXISTS (SELECT 1 FROM records c WHERE c.owner=w.owner AND c.kind='conversation'
-    AND c.id=json_extract(w.data,'$.conversationId')) AND ${invitationIsCurrent}`;
+    AND c.id=json_extract(w.data,'$.conversationId'))`;
 
 export function canCheckActionOutcome(action: ActionRecord) {
   // A Gmail label doesn't have an execution marker. Only its returned provider ID is proof.
@@ -101,6 +115,48 @@ export async function armActionOutcomeWatch(owner: string, action: ActionRecord,
   return !!tracked.meta.changes;
 }
 
+/** Discover actions approved elsewhere or whose original Telegram watch was lost. */
+async function armCommitmentRecoveries(owner: string, now: number) {
+  const database = db();
+  const result = await database.prepare(`SELECT f.id,json_extract(f.data,'$.commitment.completionPlan.instructionMessageId') AS instructionId
+    FROM records f JOIN records a ON a.owner=f.owner AND a.kind='action'
+      AND a.id=json_extract(f.data,'$.commitment.completionPlan.actionId')
+    WHERE f.owner=? AND f.kind='followup' AND json_extract(f.data,'$.status') IN ('active','snoozed')
+      AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking'
+      AND json_extract(f.data,'$.commitment.completionPlan.privacyRevision')=${currentPrivacyRevisionSql('f.owner')}
+      AND json_extract(a.data,'$.status') IN ('executing','unknown') AND json_type(a.data,'$.executionId')='text'
+      AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)>?
+      AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)<=?
+      AND NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=f.owner AND w.kind=? AND w.id='calendar-outcome:'||a.id
+        AND ((${isCurrent}) OR json_extract(w.data,'$.leaseUntil')>?))
+    ORDER BY a.updated_at,a.id,f.id LIMIT 4`).bind(owner, now - LIFETIME, now - INTERVAL, KIND, now).all<CommitmentScope>();
+  if (!result.results?.length) return;
+  const { linkedActionRecovery } = await import('./commitment-action-outcome');
+  for (const scope of result.results) {
+    const proof = await linkedActionRecovery(owner, scope, now, true);
+    if (!proof) continue;
+    const { action } = proof;
+    if (!action.conversationId || !canCheckActionOutcome(action) || !['executing','unknown'].includes(action.status)) continue;
+    const watch: Omit<Watch, 'privacyRevision'> = {
+      actionId: action.id, conversationId: action.conversationId, payloadHash: proof.hash, commitment: scope,
+      telegram: proof.telegram, nextCheckAt: now, expiresAt: (action.executionStartedAt ?? action.createdAt) + LIFETIME,
+      noticePending: !!proof.telegram,
+    };
+    await database.prepare(`INSERT INTO records AS w (id,owner,kind,data,created_at,updated_at)
+      SELECT ?,?,?,json_set(?,'$.privacyRevision',${currentPrivacyRevisionSql('?')}),?,?
+      WHERE EXISTS (SELECT 1 FROM records w WHERE w.id=? AND w.owner=? AND w.kind='followup'
+        AND json_extract(w.data,'$.status') IN ('active','snoozed')
+        AND json_extract(w.data,'$.commitment.completionPlan.state')='tracking'
+        AND json_extract(w.data,'$.commitment.completionPlan.instructionMessageId')=?)
+        ${proof.guard.sql}
+      ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at
+      WHERE w.owner=excluded.owner AND w.kind=excluded.kind
+        AND COALESCE(json_extract(w.data,'$.leaseUntil'),0)<=? AND NOT (${isCurrent})`)
+      .bind(watchId(action.id), owner, KIND, JSON.stringify(watch), owner, now, now, scope.id, owner, scope.instructionId,
+        ...proof.guard.bindings, now).run();
+  }
+}
+
 export async function stopActionOutcomeWatch(owner: string, actionId: string) {
   await db().prepare('DELETE FROM records WHERE owner=? AND kind=? AND id=?').bind(owner, KIND, watchId(actionId)).run();
 }
@@ -136,6 +192,8 @@ async function nextReview(owner: string, runId: string, conversationId: string, 
 }
 
 async function finishReview(owner: string, row: Row, watch: Watch, id: string, now: number, delivery: Delivery) {
+  const pair = watch.telegram;
+  if (!pair) return;
   let current = row;
   let pending = watch.review;
   if (pending && pending.actionId !== id) { await consume(owner, row); return; }
@@ -147,7 +205,7 @@ async function finishReview(owner: string, row: Row, watch: Watch, id: string, n
     const posting = await replace(owner, current, { ...watch, review: pending, leaseUntil: postLease, nextCheckAt: postLease }, now);
     if (!posting) return;
     current = posting;
-    result = await delivery.review.post(id, watch.telegram, async button => {
+    result = await delivery.review.post(id, pair, async button => {
       const saved: PendingReview = { actionId: id, stage: 'button', button };
       const savedAt = Date.now(), attachLease = savedAt + LEASE;
       const updated = await replace(owner, current, { ...watch, review: saved, leaseUntil: attachLease, nextCheckAt: attachLease }, savedAt);
@@ -159,7 +217,7 @@ async function finishReview(owner: string, row: Row, watch: Watch, id: string, n
   }
   // The text is now known to exist. Edits address just that message and reuse its exact callback.
   if (pending?.stage === 'button') {
-    result = pending.button.expiresAt > Date.now() ? await delivery.review.attach(id, watch.telegram, pending.button) : { status: 'uncertain' };
+    result = pending.button.expiresAt > Date.now() ? await delivery.review.attach(id, pair, pending.button) : { status: 'uncertain' };
   }
   if (result.status === 'retry') {
     const retryAt = Math.min(watch.expiresAt, Date.now() + Math.max(WORKFLOW_RETRY, result.delayMs ?? 0));
@@ -168,13 +226,14 @@ async function finishReview(owner: string, row: Row, watch: Watch, id: string, n
       nextCheckAt: retryAt, leaseUntil: 0,
     }, now);
   } else if (await consume(owner, current) && result.status === 'uncertain') {
-    await delivery.text(REVIEW_RECOVERY_TEXT, watch.telegram);
+    await delivery.text(REVIEW_RECOVERY_TEXT, pair);
   }
 }
 
 async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, delivery: Delivery, replyAlreadySent = false) {
   const watch = JSON.parse(row.data) as Watch;
   if ((watch.leaseUntil ?? 0) > now) return;
+  const pair = watch.telegram;
   const expired = watch.expiresAt <= now;
   const actions = ownerActions();
   let action = await actions.get(owner, watch.actionId);
@@ -193,9 +252,12 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
   };
   let current = await replace(owner, row, claimed, now);
   if (!current) return;
+  const scope = watch.commitment;
+  const validateCommitment = scope && (await import('./commitment-action-outcome')).linkedActionRecovery;
+  if (scope && validateCommitment && (await validateCommitment(owner, scope, now, true))?.action.id !== action.id) return;
   if (endedUnverified) {
-    if (!quiet && await consume(owner, current)) {
-      await delivery.text('I still couldn’t verify that action. Check its status in Oron.', watch.telegram);
+    if ((!quiet || !pair) && await consume(owner, current) && pair) {
+      await delivery.text('I still couldn’t verify that action. Check its status in Oron.', pair);
     }
     return;
   }
@@ -205,19 +267,21 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
     const { recordTrackedInvitationOutcome } = await import('./calendar-commitment');
     if (!await recordTrackedInvitationOutcome(owner, action, watch.inviteCommitmentId, now)) return;
   }
-  if (quiet && (claimed.noticePending || watch.workflowRunId)) return;
-  if (claimed.noticePending) {
+  if (quiet && pair && (claimed.noticePending || watch.workflowRunId)) return;
+  if (pair && claimed.noticePending) {
     // Consume the notice before calling Telegram. Uncertain delivery does not cause a duplicate.
     claimed.noticePending = false;
     current = await replace(owner, current, claimed, now);
     if (!current) return;
     const summary = (action.inviteCommitment || action.whatsAppMeeting) && action.payload.kind === 'calendar'
       ? `Booked “${action.payload.title}”` : actionStatusReply(action).summary;
-    await delivery.text(summary, watch.telegram).catch(() => undefined);
+    if (!scope || !validateCommitment || (await validateCommitment(owner, scope, now))?.action.id === action.id) {
+      await delivery.text(summary, pair).catch(() => undefined);
+    }
   }
   if (!watch.workflowRunId || expired) {
-    if (await consume(owner, current) && expired && watch.review) {
-      await delivery.text(REVIEW_RECOVERY_TEXT, watch.telegram);
+    if (await consume(owner, current) && expired && watch.review && pair) {
+      await delivery.text(REVIEW_RECOVERY_TEXT, pair);
     }
     return;
   }
@@ -237,6 +301,7 @@ export async function continueActionOutcomeWatch(owner: string, actionId: string
 }
 
 export async function checkActionOutcomeWatches(owner: string, now: number, zone: string, hours: QuietHours, delivery: Delivery) {
+  await armCommitmentRecoveries(owner, now);
   const rows = await db().prepare(`SELECT id,data FROM records w WHERE owner=? AND kind=? AND
     json_extract(data,'$.nextCheckAt')<=? AND json_extract(data,'$.expiresAt')>? AND ${isCurrent}
     ORDER BY json_extract(data,'$.nextCheckAt') LIMIT 4`).bind(owner, KIND, now, now - DELIVERY_GRACE).all<Row>();

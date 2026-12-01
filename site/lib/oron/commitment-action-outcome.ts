@@ -96,9 +96,10 @@ export async function bindDirectCompletion(
   const context = referencedMessages(owner,conversationId,evidenceMessageIds);
   const plan: CompletionDirectAction = { target, actionId:id, payloadHash:evidence.hash,
     commitmentTitle, privacyRevision, evidenceMessageIds,
-    ...(contract.observation ? { observation: { checkAfter: 0, ...(telegram ? {telegram} : {}) } } : {}) };
+    ...(contract.observation ? { observation: { checkAfter: 0, ...(telegram ? {telegram} : {}) } }
+      : telegram ? { recoveryTelegram: telegram } : {}) };
   const guards = [evidence.guard,context.guard,privacyGuard(owner,privacyRevision)];
-  if (contract.observation && telegram) guards.push(telegramPairGuard(owner,telegram));
+  if (telegram) guards.push(telegramPairGuard(owner,telegram));
   const proofGuard = combined(...guards);
   if (!await eligible(proofGuard)) return unavailable;
   return { plan, contextMessageRefs:context.contextMessageRefs, proofGuard };
@@ -111,6 +112,26 @@ async function currentDirectEvidence(owner:string, conversationId:string, plan:S
   const context = referencedMessages(owner,conversationId,[...plan.evidenceMessageIds,plan.instructionMessageId],now);
   const guard = combined(evidence.guard,context.guard,privacyGuard(owner,plan.privacyRevision));
   return { ...evidence, guard, contextMessageRefs:context.contextMessageRefs };
+}
+
+/** Authorize background readback from the original saved instruction and reviewed action. */
+export async function linkedActionRecovery(owner: string, context: { id: string; instructionId: string }, now: number, retireStale = false) {
+  const item = await get(owner, 'followup', context.id);
+  const plan = item?.commitment?.completionPlan as SavedCompletionDirectAction | undefined;
+  if (!item || !plan || !isDirectActionTarget(plan.target) || plan.instructionMessageId !== context.instructionId
+    || !(plan.state === 'tracking' && ['active', 'snoozed'].includes(item.status) || plan.state === 'verified' && item.status === 'completed')) return null;
+  const evidence = item.title === plan.commitmentTitle
+    ? await currentDirectEvidence(owner, String(item.commitment.conversationId), plan, now) : null;
+  if (!evidence || !await eligible(evidence.guard)) {
+    if (retireStale && plan.state === 'tracking') {
+      const where = planGuard(owner, item, plan, "'active','snoozed'");
+      await db().prepare("UPDATE records SET data=json_set(data,'$.commitment.completionPlan.state','unavailable'),updated_at=MAX(updated_at+1,?)"
+        + where.sql).bind(now, ...where.bindings).run();
+    }
+    return null;
+  }
+  return { action: evidence.action, hash: evidence.hash, guard: evidence.guard,
+    telegram: plan.recoveryTelegram ?? plan.observation?.telegram };
 }
 
 export async function readDirectCompletion(owner:string, conversationId:string, item:RecordItem, plan:SavedCompletionDirectAction) {

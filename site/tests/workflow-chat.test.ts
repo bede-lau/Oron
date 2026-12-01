@@ -7,7 +7,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const environment:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example.test',MODEL_FIRST_ROUTER:'false'};(globalThis as unknown as Data).__oronWorkflowTestEnv=environment;
-registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-workflow-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-workflow-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-workflow-test:env')return {format:'module',source:'export const env=globalThis.__oronWorkflowTestEnv;export const waitUntil=()=>{};',shortCircuit:true};if(url==='oron-workflow-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};return next(url,context);}});
+registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-workflow-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-workflow-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-workflow-test:env')return {format:'module',source:'export const env=globalThis.__oronWorkflowTestEnv;export const waitUntil=()=>{};',shortCircuit:true};if(url==='oron-workflow-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return globalThis.__oronWorkflowTestEnv.webUser??null;}',shortCircuit:true};return next(url,context);}});
 const {ask:rawAsk}=await import('../lib/oron/agent.ts');
 const ask=async(...args:Parameters<typeof rawAsk>)=>await rawAsk(...args) as Awaited<ReturnType<typeof rawAsk>>&{workflow?:{requestId:string;runId:string|null;status:string;reused:string|null}};
 const {seal}=await import('../lib/oron/store.ts');
@@ -2197,7 +2197,9 @@ test('Telegram follows the exact reviewed Google Task until the original account
  assert.doesNotMatch(last().text,/Sources/);
 });
 
-test('Telegram links one reviewed Notion append and stays open until the exact block is independently verified',async t=>{
+for(const scenario of ['Telegram','web','Telegram with a new pairing','web with a forgotten chat'] as const)
+test(`A reviewed Notion commitment keeps exact receipt and channel boundaries with ${scenario}`,async t=>{
+ const viaWeb=scenario.startsWith('web');
  const start=Date.UTC(2026,11,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -2295,7 +2297,9 @@ test('Telegram links one reviewed Notion append and stays open until the exact b
  const last=()=>telegram.findLast(call=>call.name==='sendMessage')!.body;
  const current=()=>f.rows('followup').find(item=>item.title===title)!;
  const advance=async(minutes:number)=>{
-  const now=start+minutes*60_000;t.mock.timers.setTime(now);await tickScheduled('owner',now);
+  const now=start+minutes*60_000;t.mock.timers.setTime(now);
+  if(viaWeb)await Promise.all([tickScheduled('owner',now),tickScheduled('owner',now)]);
+  else await tickScheduled('owner',now);
  };
  await say(1301,'Can you keep track of my promise to log the design decision?');
  await say(1302,'confirm commitment');
@@ -2329,19 +2333,53 @@ test('Telegram links one reviewed Notion append and stays open until the exact b
  const approvedNote=()=>f.rows('action').find(candidate=>candidate.id===action.id)!;
  assert.equal(writes.length,0);
  const approve={update_id:1308,callback_query:{id:'1308',from,message:{chat,message_id:approval.message_id},data:approval.reply_markup.inline_keyboard[0][0].callback_data}};
- await deliver(approve);
- await deliver(approve);
+ if(!viaWeb){
+  await deliver(approve);
+  await deliver(approve);
+ }else{
+  const {POST}=await import('../app/api/[...path]/route.ts');
+  environment.webUser={userId:'owner'};
+  t.after(()=>{delete environment.webUser;});
+  const request=new Request('https://oron.example.test/api/actions/'+action.id+'/confirm',{
+   method:'POST',headers:{'Content-Type':'application/json',Origin:'https://oron.example.test'},
+   body:JSON.stringify({revision:approvedNote().revision}),
+  });
+  const response=await POST(request);
+  assert.equal(response.status,200,await response.clone().text());
+  assert.equal((await response.json() as {status:string}).status,'unknown');
+  assert.equal(f.count('calendar-outcome-watch'),0,'the scheduled repair must discover a web approval without a Telegram callback');
+ }
  assert.deepEqual([writes.length,reads,approvedNote().status],[1,1,'unknown']);
  await say(1309,status);
  assert.match(last().text,/Still open.*couldn’t confirm the Notion result/);
+ const notices=()=>telegram.filter(call=>call.name==='sendMessage'&&call.body.text==='Saved');
+ assert.equal(notices().length,0);
+ await advance(14);
+ assert.equal(lists,0,'allow time for the original execution to finish');
+ if(scenario==='web with a forgotten chat'){
+  const {db}=await import('../lib/oron/store.ts');
+  assert.ok(await conversationStore(db()).remove('owner',approvedNote().conversationId));
+  mode='verified';
+  await advance(30);
+  assert.deepEqual([lists,reads,writes.length,approvedNote().status,notices().length],[0,1,1,'unknown',0]);
+  return;
+ }
+ if(scenario==='Telegram with a new pairing'){
+  await saveSettings('owner',{...await settings('owner'),telegramChatId:'789',telegramUserId:'987'});
+ }
  mode='duplicate';
  await advance(16);
  assert.deepEqual([lists,reads,current().status],[2,1,'active']);
  mode='trashed';
  await advance(32);
  assert.deepEqual([lists,reads,current().status],[3,2,'active']);
+ if(scenario==='web')await saveSettings('owner',{...await settings('owner'),quietHours:{start:'12:00',end:'13:00'}});
  mode='verified';
  await advance(48);
+ if(scenario==='web'||scenario==='Telegram with a new pairing')assert.equal(notices().length,0);
+ if(scenario==='Telegram with a new pairing'){
+  await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456'});
+ }
  assert.deepEqual([lists,reads,writes.length,current().status],[4,3,1,'completed']);
  assert.equal(approvedNote().receipt.url,proofUrl);
  await say(1310,status+' Include exact sources.');
@@ -2350,5 +2388,7 @@ test('Telegram links one reviewed Notion append and stays open until the exact b
  await say(1311,status);
  assert.doesNotMatch(last().text,/Sources|notion\.so/);
  await advance(64);
+ await advance(81);
  assert.deepEqual([lists,reads,writes.length],[4,3,1]);
+ assert.deepEqual(notices().map(call=>call.body.chat_id),scenario==='Telegram with a new pairing'?[]:['123']);
 });
