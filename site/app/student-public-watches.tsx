@@ -11,7 +11,7 @@ import StudentVortexReminder from './student-vortex-reminder';
 const path='/api/student-workspace/watches';
 const techCrunchFeedUrl='https://techcrunch.com/feed/';
 type Source=NonNullable<StudentWatchReview['source']>|'page';
-const reviewNames:Record<Source,string>={'public-topic':'Review topic watch','vortex-concerts':'Review concert watch','sec-filings':'Review filing watch',page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','techcrunch-news':'Review TechCrunch news watch','google-news':'Review Google News watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
+const reviewNames:Record<Source,string>={'public-topic':'Review topic watch','vortex-concerts':'Review concert watch','sec-filings':'Review filing watch',page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','techcrunch-news':'Review TechCrunch news watch','google-news':'Review Google News watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch','premier-league-results':'Review Premier League results watch'};
 const filingIssuers={
  AAPL:{name:'Apple (AAPL)',cik:'0000320193'},
  MSFT:{name:'Microsoft (MSFT)',cik:'0000789019'},
@@ -26,12 +26,28 @@ function verifiesChannel(source:Source){return source==='sec-filings'||source===
 const topicName=(row:StudentWatchView)=>row.query||'Public topic watch';
 function wordpressBlogName(value:StudentWatchReview|StudentWatchView){return value.blog?.title||(value.url==='https://terrytao.wordpress.com/'?'What’s new by Terence Tao':'WordPress.com blog');}
 function googleNewsName(value:{query?:string}){return value.query?'Google News (UK) · '+value.query:'Google News (UK)';}
+type FootballBinding={id:number;name:string;season:number};
+type FootballFinal={kind:'FootballFinal';id:string;url:string;title:string;playedAt:number;home:string;away:string;homeGoals:number;awayGoals:number;correction?:boolean};
+type FootballWatchValue={football?:FootballBinding};
+const footballOf=(value:unknown)=>{
+ const football=(value as FootballWatchValue|null)?.football;
+ return football&&Number.isInteger(football.id)&&typeof football.name==='string'&&football.name.trim()&&Number.isInteger(football.season)?football:null;
+};
+const isFootballFinal=(value:unknown):value is FootballFinal=>{
+ const item=value as Partial<FootballFinal>|null;
+ return !!item&&item.kind==='FootballFinal'&&typeof item.id==='string'&&typeof item.url==='string'&&typeof item.title==='string'&&
+  typeof item.playedAt==='number'&&Number.isFinite(item.playedAt)&&typeof item.home==='string'&&typeof item.away==='string'&&
+  Number.isInteger(item.homeGoals)&&Number.isInteger(item.awayGoals)&&(item.correction===undefined||typeof item.correction==='boolean');
+};
+function footballName(value:StudentWatchReview|StudentWatchView){return footballOf(value)?.name||'Premier League results';}
+function footballSeason(value:StudentWatchReview|StudentWatchView){const football=footballOf(value);return football?'Season '+football.season+'/'+String(football.season+1).slice(-2):null;}
 function deleteWatchName(value:DeleteWatch){
  if(value.source==='public-topic')return value.query||'Public topic watch';
  if(value.source==='vortex-concerts')return 'Vortex Jazz Club · '+(value.phrase?'Title contains “'+value.phrase+'”':'All new listings');
  if(value.source==='wordpress-posts')return 'WordPress.com blog';
  if(value.source==='techcrunch-news')return 'TechCrunch news';
  if(value.source==='google-news')return googleNewsName(value);
+ if(value.source==='premier-league-results')return footballOf(value)?.name||'Premier League results';
  if(value.source==='slc-news')return 'Student Loans Company news';
  if(value.source==='youtube-uploads')return 'YouTube channel uploads';
  if(value.source==='tfl-line')return tubeName(value.url);
@@ -42,6 +58,7 @@ function newsSourceName(item:unknown){
  return typeof value==='string'&&value.trim()?value:null;
 }
 const filedDay=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'UTC'});
+const footballDay=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'Europe/London'});
 const tubeName=(url:string)=>tubeLines[exactTubeLine(url)!]+' line status';
 const watchTimeText=(date:Date)=>date.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 function watchTime(timestamp:number){
@@ -55,7 +72,15 @@ type ManualResult={kind:'checked'|'unavailable'|'checking'|'interrupted'|'cooldo
 type TopicSourceResult={title:string;url:string;watchable:boolean};
 type TopicSourceResponse={results:TopicSourceResult[];checkedAt:string;partial:boolean};
 type WatchList={watches:StudentWatchView[];topicWatches?:true};
-type DeleteWatch={id:string;url:string;source?:Source;query?:string;phrase?:string;hours:number;telegram:boolean;status:string};
+type PremierLeagueTeam={id:number;name:string};
+type PremierLeagueTeams={season:number;teams:PremierLeagueTeam[];checkedAt:number};
+function isPremierLeagueTeams(value:unknown):value is PremierLeagueTeams{
+ const roster=value as Partial<PremierLeagueTeams>|null;
+ return !!roster&&Number.isInteger(roster.season)&&typeof roster.checkedAt==='number'&&Number.isFinite(roster.checkedAt)&&Array.isArray(roster.teams)&&
+  roster.teams.length>0&&roster.teams.every(team=>team&&Number.isInteger(team.id)&&typeof team.name==='string'&&team.name.trim())&&
+  new Set(roster.teams.map(team=>team.id)).size===roster.teams.length;
+}
+type DeleteWatch={id:string;url:string;source?:Source;query?:string;phrase?:string;football?:FootballBinding;hours:number;telegram:boolean;status:string};
 type DeleteReview={token:string;watch:DeleteWatch;expires:number};
 type PendingDelete={review:DeleteReview;version:string};
 function isDeleteReview(value:unknown,row:StudentWatchView):value is DeleteReview{
@@ -64,9 +89,11 @@ function isDeleteReview(value:unknown,row:StudentWatchView):value is DeleteRevie
  return typeof review.token==='string'&&review.token.length>0&&typeof review.expires==='number'&&Number.isFinite(review.expires)&&
   !!watch&&typeof watch==='object'&&watch.id===row.id&&typeof watch.url==='string'&&typeof watch.hours==='number'&&
   typeof watch.telegram==='boolean'&&typeof watch.status==='string'&&
-  (watch.source===undefined||typeof watch.source==='string')&&(watch.query===undefined||typeof watch.query==='string')&&(watch.phrase===undefined||typeof watch.phrase==='string');
+  (watch.source===undefined||typeof watch.source==='string')&&(watch.query===undefined||typeof watch.query==='string')&&(watch.phrase===undefined||typeof watch.phrase==='string')&&
+  (watch.football===undefined||footballOf({football:watch.football})!==null);
 }
 const sourceSearchPath='/api/student-workspace/watch-sources';
+const premierLeagueTeamsPath='/api/student-workspace/premier-league-teams';
 function publicSearchUrl(value:string){try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url.href:null;}catch{return null;}}
 function ManualSourceCheck({row,disabled,onUpdate}:{row:StudentWatchView;disabled:boolean;onUpdate:(before:string,row:StudentWatchView)=>void}){
  const [waiting,setWaiting]=useState<ManualRequest|null>(null),[running,setRunning]=useState(false),[feedback,setFeedback]=useState('');
@@ -153,10 +180,13 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
  const [source,setSource]=useState<Source>('page');
  const [phrase,setPhrase]=useState('');
  const [topicWatches,setTopicWatches]=useState(false),[watchTopic,setWatchTopic]=useState(''),[newsQuery,setNewsQuery]=useState('');
+ const [premierLeagueTeams,setPremierLeagueTeams]=useState<PremierLeagueTeams|null>(null),[premierLeagueTeamId,setPremierLeagueTeamId]=useState('');
+ const [premierLeagueBusy,setPremierLeagueBusy]=useState(false),[premierLeagueError,setPremierLeagueError]=useState('');
  const [linkedChannel,setLinkedChannel]=useState(false);
  const [topic,setTopic]=useState(''),[sourceResults,setSourceResults]=useState<TopicSourceResponse|null>(null);
  const [sourceSearchBusy,setSourceSearchBusy]=useState(false),[sourceSearchError,setSourceSearchError]=useState(''),[sourceSearchNotice,setSourceSearchNotice]=useState('');
  const sourceSearchSequence=useRef(0),sourceSearchController=useRef<AbortController|null>(null),publicPageUrlInput=useRef<HTMLInputElement|null>(null),watchTopicInput=useRef<HTMLInputElement|null>(null);
+ const premierLeagueSequence=useRef(0),premierLeagueController=useRef<AbortController|null>(null);
  const canNotify=telegram&&(!verifiesChannel(source)||linkedChannel);
  useEffect(()=>{
   if(!verifiesChannel(source)||(source==='sec-filings'&&!secFilings)||!telegram)return;
@@ -200,9 +230,24 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
  }
  const refresh=async()=>{await readWatchList();};
  const selectSource=(next:Source)=>{
+  premierLeagueSequence.current++;premierLeagueController.current?.abort();premierLeagueController.current=null;
+  setPremierLeagueTeams(null);setPremierLeagueTeamId('');setPremierLeagueBusy(false);setPremierLeagueError('');
   if(next!==source&&(verifiesChannel(next)||verifiesChannel(source))){setLinkedChannel(false);setNotify(false);}
   if(next==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);
   setSource(next);setUrl(next==='wordpress-posts'?'https://terrytao.wordpress.com/':'');setPhrase('');setWatchTopic('');setNewsQuery('');
+ };
+ const loadPremierLeagueTeams=async()=>{
+  if(source!=='premier-league-results'||premierLeagueBusy)return;
+  premierLeagueController.current?.abort();const controller=new AbortController();premierLeagueController.current=controller;
+  const sequence=++premierLeagueSequence.current;
+  setPremierLeagueBusy(true);setPremierLeagueError('');setPremierLeagueTeams(null);setPremierLeagueTeamId('');
+  try{
+   const roster=await request<unknown>(premierLeagueTeamsPath,{signal:controller.signal});
+   if(!isPremierLeagueTeams(roster))throw new Error('The Premier League team list was incomplete. Try again.');
+   if(sequence===premierLeagueSequence.current&&!controller.signal.aborted)setPremierLeagueTeams(roster);
+  }catch(error){
+   if(sequence===premierLeagueSequence.current&&!controller.signal.aborted)setPremierLeagueError(error instanceof Error?error.message:'Could not load Premier League teams. Try again.');
+  }finally{if(sequence===premierLeagueSequence.current){setPremierLeagueBusy(false);premierLeagueController.current=null;}}
  };
  const monitorSearchedTopic=()=>{
   if(!topicWatches||!topic.trim()||review||busy)return;
@@ -240,6 +285,7 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
   window.requestAnimationFrame(()=>publicPageUrlInput.current?.focus());
  };
  useEffect(()=>()=>{sourceSearchSequence.current++;sourceSearchController.current?.abort();},[]);
+ useEffect(()=>()=>{premierLeagueSequence.current++;premierLeagueController.current?.abort();},[]);
  const change=(row:StudentWatchView,operation:string,hours?:number)=>act(async()=>{
   const origin=document.activeElement;
   const updated=await post<StudentWatchView>({operation,id:row.id,version:row.version,hours});
@@ -308,13 +354,13 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
   {error&&<p role="alert">{error}</p>}
   <p role="status" className="sr-only">{notice?.message}</p>
   {review?<section aria-label={reviewNames[review.source??'page']}>
-  <h3>Review your watch</h3>{review.source==='public-topic'?<p>{review.query}</p>:review.source==='wordpress-posts'?<><p>{wordpressBlogName(review)}</p><p>Canonical blog URL: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:review.source==='techcrunch-news'?<><p>TechCrunch news</p><p>Official RSS feed: <a href={techCrunchFeedUrl} target="_blank" rel="noopener noreferrer">{techCrunchFeedUrl}</a></p></>:review.source==='google-news'?<><p>{googleNewsName(review)}</p><p>UK English RSS: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:<>{review.source&&<p>{review.source==='vortex-concerts'?venueWatchName(review.phrase):review.source==='sec-filings'?filingWatchName(review.url):review.source==='retail-price'?'SwiSh UK price watch':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p></>}<p>{review.coverage}</p>{review.source==='wordpress-posts'&&<p>Only this verified blog is monitored.</p>}<p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
+  <h3>Review your watch</h3>{review.source==='public-topic'?<p>{review.query}</p>:review.source==='wordpress-posts'?<><p>{wordpressBlogName(review)}</p><p>Canonical blog URL: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:review.source==='techcrunch-news'?<><p>TechCrunch news</p><p>Official RSS feed: <a href={techCrunchFeedUrl} target="_blank" rel="noopener noreferrer">{techCrunchFeedUrl}</a></p></>:review.source==='google-news'?<><p>{googleNewsName(review)}</p><p>UK English RSS: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:review.source==='premier-league-results'?<><p>{footballName(review)} · {footballSeason(review)}</p><p>Final scores from the current and previous matchweeks only · <a href={review.url} target="_blank" rel="noopener noreferrer">OpenLigaDB</a> · ODbL 1.0</p></>:<>{review.source&&<p>{review.source==='vortex-concerts'?venueWatchName(review.phrase):review.source==='sec-filings'?filingWatchName(review.url):review.source==='retail-price'?'SwiSh UK price watch':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p></>}<p>{review.coverage}</p>{review.source==='wordpress-posts'&&<p>Only this verified blog is monitored.</p>}<p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
    {review.end&&<p>Watch through {review.end.date} in {review.end.zone}. Checks and alerts stop at <time dateTime={new Date(review.end.at).toISOString()}>{new Date(review.end.at).toISOString()}</time>.</p>}
    <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
    <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});if(review.source==='public-topic')setNotify(false);setReview(null);setUrl('');setPhrase('');setWatchTopic('');setNewsQuery('');setEndDate('');await refresh();})}>Confirm watch</Button>
    <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Edit watch review</Button>
-  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();const context=source==='public-topic'?{query:watchTopic.trim()}:source==='google-news'?{query:newsQuery.trim()}:source==='vortex-concerts'?{phrase:phrase.trim()}:source==='slc-news'||source==='techcrunch-news'?{}:{url};void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...context,hours,telegram:canNotify&&notify,...(endDate?{endDate,endZone}:{})})));}}>
-   <label>Watch source<select value={source} onChange={e=>selectSource(e.target.value as Source)}><option value="page">Public page text</option>{(topicWatches||source==='public-topic')&&<option value="public-topic" disabled={!topicWatches}>Public topic</option>}<option value="vortex-concerts">Vortex Jazz Club concerts (London)</option>{secFilings&&<option value="sec-filings">SEC company filings</option>}<option value="retail-price">SwiSh UK men’s basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="techcrunch-news">TechCrunch news</option><option value="google-news">Google News (UK)</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">WordPress.com blog posts</option><option value="tfl-line">TfL Tube line status</option></select></label>
+  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();const team=premierLeagueTeams?.teams.find(item=>String(item.id)===premierLeagueTeamId);const context=source==='public-topic'?{query:watchTopic.trim()}:source==='google-news'?{query:newsQuery.trim()}:source==='vortex-concerts'?{phrase:phrase.trim()}:source==='premier-league-results'&&team?{teamId:team.id}:source==='slc-news'||source==='techcrunch-news'?{}:{url};void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...context,hours,telegram:canNotify&&notify,...(endDate?{endDate,endZone}:{})})));}}>
+   <label>Watch source<select value={source} onChange={e=>selectSource(e.target.value as Source)}><option value="page">Public page text</option>{(topicWatches||source==='public-topic')&&<option value="public-topic" disabled={!topicWatches}>Public topic</option>}<option value="vortex-concerts">Vortex Jazz Club concerts (London)</option>{secFilings&&<option value="sec-filings">SEC company filings</option>}<option value="retail-price">SwiSh UK men’s basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="techcrunch-news">TechCrunch news</option><option value="google-news">Google News (UK)</option><option value="premier-league-results">Premier League results</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">WordPress.com blog posts</option><option value="tfl-line">TfL Tube line status</option></select></label>
    {source==='public-topic'&&<><label>Public topic to monitor<input ref={watchTopicInput} required minLength={3} maxLength={200} value={watchTopic} onChange={e=>setWatchTopic(e.target.value)} placeholder="Free pop-ups in London"/></label><p>Oron sends this public topic to the search provider at the selected interval. Use the public terms you want it to look for.</p></>}
    {source==='google-news'&&<><label>Google News search terms<input required type="search" autoComplete="off" minLength={3} maxLength={200} aria-describedby="google-news-watch-coverage" value={newsQuery} onChange={event=>setNewsQuery(event.target.value)} placeholder="London student concerts"/></label><p id="google-news-watch-coverage">These terms go to Google&apos;s UK English news index. Its coverage can lag or omit publishers; inspect each linked result before relying on it.</p></>}
    {source==='vortex-concerts'&&<>
@@ -337,6 +383,12 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    {source==='youtube-uploads'&&<label>YouTube channel URL or ID<input required value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://www.youtube.com/channel/UC…"/></label>}
    {source==='wordpress-posts'&&<><label>Public WordPress.com blog homepage or feed URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://NAME.wordpress.com/"/></label><p>Enter a public HTTPS homepage or feed on NAME.wordpress.com. Terence Tao’s blog is prefilled; replace the URL to choose another blog. Only this verified blog’s latest public posts are monitored.</p></>}
    {source==='techcrunch-news'&&<><p>Follow new headlines from TechCrunch’s official RSS feed.</p><p>Feed: <a href={techCrunchFeedUrl} target="_blank" rel="noopener noreferrer">{techCrunchFeedUrl}</a></p></>}
+   {source==='premier-league-results'&&<section className="grid gap-2"><h3>Premier League team selection</h3><p>Choose one Premier League team. Oron shows finished scores only; it does not report live play.</p>
+    {!premierLeagueTeams&&<Button type="button" variant="outline" disabled={premierLeagueBusy} onClick={()=>void loadPremierLeagueTeams()}>{premierLeagueBusy?'Loading Premier League teams…':'Load Premier League teams'}</Button>}
+    {premierLeagueBusy&&<p role="status">Loading Premier League teams…</p>}
+    {premierLeagueError&&<p role="alert">{premierLeagueError}</p>}
+    {premierLeagueTeams&&<><label>Premier League team<select required value={premierLeagueTeamId} onChange={event=>setPremierLeagueTeamId(event.target.value)}><option value="">Choose a team</option>{premierLeagueTeams.teams.map(team=><option key={team.id} value={team.id}>{team.name}</option>)}</select></label><p>Season {premierLeagueTeams.season} roster checked {watchTime(premierLeagueTeams.checkedAt)}. Results are from OpenLigaDB · ODbL 1.0.</p></>}
+   </section>}
    {source==='page'&&<><label>Public page URL<input ref={publicPageUrlInput} required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
     <p>Use a public HTTPS link without a query string at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com.</p></>}
    <label>Check frequency<select aria-label="Check frequency" value={hours} onChange={e=>setHours(Number(e.target.value))}>{(source==='tfl-line'?[5/60,0.25,1]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
@@ -345,14 +397,15 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    {source==='vortex-concerts'&&!canNotify&&<p>Concert updates appear in your workspace.</p>}
    {source==='sec-filings'&&!canNotify&&<p>Filing updates appear in your workspace.</p>}
    {canNotify&&<label><input type="checkbox" checked={notify} onChange={e=>setNotify(e.target.checked)}/> Alert my verified private Telegram when this watch changes</label>}
-   <Button type="submit" disabled={busy||(source==='public-topic'&&!topicWatches)||(source==='google-news'&&!newsQuery.trim())}>{reviewNames[source]}</Button>
+   <Button type="submit" disabled={busy||(source==='public-topic'&&!topicWatches)||(source==='google-news'&&!newsQuery.trim())||(source==='premier-league-results'&&!premierLeagueTeams?.teams.some(item=>String(item.id)===premierLeagueTeamId))}>{reviewNames[source]}</Button>
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
-  {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.source==='public-topic'?topicName(row):row.source==='vortex-concerts'?venueRowName(row):row.source==='wordpress-posts'&&row.blog?wordpressBlogName(row):row.source==='techcrunch-news'?'TechCrunch news':row.source==='google-news'?googleNewsName(row):row.url}>
-   {row.source==='public-topic'?<h3>{topicName(row)}</h3>:row.url?<a href={row.url} target="_blank" rel="noreferrer">{row.source==='vortex-concerts'?venueRowName(row):row.source==='sec-filings'?filingWatchName(row.url):row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?wordpressBlogName(row):row.source==='techcrunch-news'?'TechCrunch news':row.source==='google-news'?googleNewsName(row):row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a>:<h3>Unavailable watch</h3>}
+  {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.source==='public-topic'?topicName(row):row.source==='vortex-concerts'?venueRowName(row):row.source==='wordpress-posts'&&row.blog?wordpressBlogName(row):row.source==='techcrunch-news'?'TechCrunch news':row.source==='google-news'?googleNewsName(row):row.source==='premier-league-results'?footballName(row):row.url}>
+   {row.source==='public-topic'?<h3>{topicName(row)}</h3>:row.url?<a href={row.url} target="_blank" rel="noreferrer">{row.source==='vortex-concerts'?venueRowName(row):row.source==='sec-filings'?filingWatchName(row.url):row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?wordpressBlogName(row):row.source==='techcrunch-news'?'TechCrunch news':row.source==='google-news'?googleNewsName(row):row.source==='premier-league-results'?footballName(row):row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a>:<h3>Unavailable watch</h3>}
    {row.source==='wordpress-posts'&&<p>Only public posts from this WordPress.com blog are monitored.</p>}
    {row.source==='techcrunch-news'&&<p>Official TechCrunch RSS feed: {techCrunchFeedUrl}</p>}
    {row.source==='google-news'&&<p>Google&apos;s UK English index may be incomplete or delayed.</p>}
+   {row.source==='premier-league-results'&&<p>{footballSeason(row)} · final scores from the current and previous matchweeks only · OpenLigaDB · ODbL 1.0</p>}
    {(row.url||row.source==='public-topic')&&<p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p>}
    {row.end&&<p>Watch through {row.end.date} in {row.end.zone}. Cutoff <time dateTime={new Date(row.end.at).toISOString()}>{new Date(row.end.at).toISOString()}</time>.</p>}
    <p>{row.outcome}</p>
@@ -360,7 +413,7 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    {row.failureAt!=null&&<p>Last failed read {watchTime(row.failureAt)}{row.failureReason?' · '+row.failureReason:''}{row.consecutiveFailures>0?' · consecutive failed checks: '+row.consecutiveFailures:''}</p>}
    {row.nextAt!=null&&(row.status==='snoozed'?<p>Snooze ends {watchTime(row.nextAt)}. The next successful check sets a fresh baseline. Changes during the snooze are skipped.</p>:row.checkingSince!=null?<p>Check started {watchTime(row.checkingSince)}. Retry eligible {watchTime(row.nextAt)} if interrupted.</p>:<p>Next source check due {watchTime(row.nextAt)}</p>)}
    {row.source==='vortex-concerts'&&row.status!=='revoked'&&row.verifiedAt!=null&&!row.news?.length&&<p>No new matching listing recorded since the baseline.</p>}
-   {!!row.news?.length&&<ul aria-label={row.source==='public-topic'?'Latest cited topic matches':row.source==='vortex-concerts'?'New matching Vortex listings':row.source==='sec-filings'?'Verified SEC filings':row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':row.source==='techcrunch-news'?'Latest TechCrunch headlines':row.source==='google-news'?'Latest Google News matches':'Latest verified news changes'}>{row.news.map(item=>item.kind==='Topic'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · Found {watchTime(item.observed)}</li>:item.kind==='Listed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · Calendar start <time dateTime={item.listedStart.replace(' ','T')}>{item.listedStart}</time> (London)</li>:item.kind==='Filed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.issuer} Form {item.form}</a> · Filed <time dateTime={item.filedDate}>{filedDay.format(new Date(item.filedDate))}</time></li>:<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}{row.source==='google-news'&&newsSourceName(item)&&<> · {newsSourceName(item)}</>}</li>)}</ul>}
+   {!!row.news?.length&&<ul aria-label={row.source==='public-topic'?'Latest cited topic matches':row.source==='vortex-concerts'?'New matching Vortex listings':row.source==='sec-filings'?'Verified SEC filings':row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':row.source==='techcrunch-news'?'Latest TechCrunch headlines':row.source==='google-news'?'Latest Google News matches':row.source==='premier-league-results'?'Latest Premier League final scores':'Latest verified news changes'}>{row.news.map(item=>isFootballFinal(item)?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.home} {item.homeGoals}–{item.awayGoals} {item.away}</a> · {item.correction?'Corrected final':'Final'} · Played <time dateTime={new Date(item.playedAt).toISOString()}>{footballDay.format(new Date(item.playedAt))}</time> · OpenLigaDB</li>:item.kind==='Topic'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · Found {watchTime(item.observed)}</li>:item.kind==='Listed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · Calendar start <time dateTime={item.listedStart.replace(' ','T')}>{item.listedStart}</time> (London)</li>:item.kind==='Filed'?<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.issuer} Form {item.form}</a> · Filed <time dateTime={item.filedDate}>{filedDay.format(new Date(item.filedDate))}</time></li>:<li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}{row.source==='google-news'&&newsSourceName(item)&&<> · {newsSourceName(item)}</>}</li>)}</ul>}
    {row.source==='tfl-line'&&<p>Powered by TfL Open Data · line-wide status</p>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. {row.end&&row.pending.releaseAt>=row.end.at?'The current delivery window opens after this watch ends.':'Next delivery check '+new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})+' ('+row.pending.zone+').'}</p>}

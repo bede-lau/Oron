@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Watch the final scores of one Premier League team
+
+The signed roster endpoint exposes club IDs, names and the current season. An exact roster selection or an unambiguous private Telegram request starts the existing watch review. Confirmation binds the exact ID and season, check interval and destination. The ordinary scheduler checks access before source reads. OpenLigaDB gets fixed public paths for the roster, current round and two exact rounds. Public payloads can share a short cache. The first verified read establishes a silent baseline. A later recorded final or correction follows the existing per-watch persistence, quiet-hours and recipient checks. A failed provider read preserves the previous verified score and check time. [Provider adapter](../site/lib/oron/student-premier-league.ts) · [Scoped watch lifecycle](../site/lib/oron/student-public-watch.ts)
+
 ## Cancel a confirmed test appointment
 
 A current future appointment can move through cancellation review, one claimed provider call, and verified, failed or uncertain receipt. The isolated connection and exact original booking remain pinned throughout. When the provider response is lost, a check reads the same receipt without sending the cancellation again. The original interval stays reserved until the isolated provider returns its marked absence response. The historical receipt survives rebooking that slot. Cancellation and reschedule each require a current review and exclude a competing review or unresolved write. [`student-appointment-sandbox.ts`](../site/lib/oron/student-appointment-sandbox.ts)
