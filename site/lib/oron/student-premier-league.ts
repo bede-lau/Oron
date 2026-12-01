@@ -10,6 +10,8 @@ const cacheLimit=64;
 const maxPayloadBytes=900_000;
 const maxMatches=100;
 const maxSeasonResults=40;
+const maxFixtureHistory=80;
+const fixtureSnapshotTtlMs=6*60*60_000;
 const upstream=()=>new HttpError(503,'OpenLigaDB could not verify current Premier League results. Try again shortly.');
 const unavailable=()=>new HttpError(404,'Premier League results are unavailable.');
 const limited=()=>new HttpError(429,'Too many football checks. Try again in a minute.');
@@ -18,11 +20,17 @@ type Json=Record<string,unknown>;
 type RosterTeam={id:number;name:string;aliases:string[]};
 export type PremierLeagueTeam={id:number;name:string;season:number};
 export type PremierLeagueResult={kind:'FootballFinal';id:string;url:string;title:string;playedAt:number;home:string;away:string;homeGoals:number;awayGoals:number;correction?:boolean};
+export type PremierLeagueFixture={kind:'FootballFixture';id:string;url:string;title:string;round:number;kickoffAt:number;home:string;away:string;change?:'added'|'updated';previous?:{round:number;kickoffAt:number;home:string;away:string}};
 type RoundResult={round:number;result:PremierLeagueResult};
 type Baseline={version:1;teamId:number;season:number;round:number;markers:Record<string,string>;results:RoundResult[]};
+type PublicFixtureRow={id:string;round:number;kickoffAt:number;homeId:number;awayId:number;home:string;away:string;finished:boolean};
+type FixtureRound={round:number;marker:string;matches:PublicFixtureRow[]};
+type FixtureBaseline={version:1;kind:'fixtures';teamId:number;season:number;round:number;rounds:number[];markers:Record<string,string>;history:PremierLeagueFixture[]};
+type FixtureSnapshot={season:number;round:number;checkedAt:number;markers:Record<string,string>;rounds:FixtureRound[]};
 
 // Public provider payloads are shared across students; never put a grant, query or private row in this cache.
 const publicCachePrefix='student-premier-league-public-cache:';
+const fixtureSnapshotPrefix='student-premier-league-fixture-snapshot:';
 export const premierLeagueSourceTitle='Premier League results · OpenLigaDB';
 export const premierLeagueAttribution='OpenLigaDB data is available under the Open Database Licence (ODbL 1.0).';
 
@@ -72,15 +80,15 @@ async function cachePublic(path:string,payload:unknown,now:number){
  await db().prepare('DELETE FROM keys WHERE key IN (SELECT key FROM keys WHERE key GLOB ? ORDER BY updated_at DESC LIMIT -1 OFFSET ?)')
   .bind(publicCachePrefix+'*',cacheLimit).run();
 }
-async function readPublic(grant:StudentGrant,path:string,now:number,allowed?:()=>boolean|Promise<boolean>,deadline?:AbortSignal):Promise<unknown>{
+async function readPublic(grant:StudentGrant,path:string,now:number,allowed?:()=>boolean|Promise<boolean>,deadline?:AbortSignal,force=false):Promise<unknown>{
  if(!permittedPath(path))throw upstream();
  if(deadline?.aborted)throw upstream();
  if(!await current(grant,allowed))throw unavailable();
- const url=origin+path,cached=await cachedPublic(path,now);
+ const url=origin+path,cached=force?undefined:await cachedPublic(path,now);
  if(cached!==undefined){if(deadline?.aborted)throw upstream();if(!await current(grant,allowed))throw unavailable();return cached;}
  if(!await reserveMonitorRead('football',now,grant.scope))throw limited();
  let response:Response;
- try{response=await fetch(url,{method:'GET',headers:{Accept:'application/json'},credentials:'omit',cache:'no-store',redirect:'manual',referrerPolicy:'no-referrer',signal:deadline?AbortSignal.any([deadline,AbortSignal.timeout(8_000)]):AbortSignal.timeout(8_000)});}
+ try{response=await fetch(url,{method:'GET',headers:{Accept:'application/json','User-Agent':'OronWatch/1.0 (+https://github.com/bede-lau/Oron/issues)'},credentials:'omit',cache:'no-store',redirect:'manual',referrerPolicy:'no-referrer',signal:deadline?AbortSignal.any([deadline,AbortSignal.timeout(8_000)]):AbortSignal.timeout(8_000)});}
  catch{throw upstream();}
  if(response.status>=300&&response.status<400){await response.body?.cancel();throw upstream();}
  if(!response.ok||!/^application\/json(?:;|$)/i.test(response.headers.get('content-type')||'')){await response.body?.cancel();throw upstream();}
@@ -90,6 +98,40 @@ async function readPublic(grant:StudentGrant,path:string,now:number,allowed?:()=
  if(!await current(grant,allowed))throw unavailable();
  try{await cachePublic(path,parsed,now);}catch{}
  return parsed;
+}
+function validFixtureSnapshot(value:unknown,season:number):value is FixtureSnapshot{
+ if(!isObject(value)||value.season!==season||!Number.isSafeInteger(value.round)||Number(value.round)<1||Number(value.round)>38||
+   !Number.isSafeInteger(value.checkedAt)||!isObject(value.markers)||!Array.isArray(value.rounds)||value.rounds.length<1||value.rounds.length>2)return false;
+ const seen=new Set<number>(),markers=value.markers;
+ for(const round of value.rounds){
+  if(!isObject(round)||!Number.isSafeInteger(round.round)||Number(round.round)<1||Number(round.round)>38||seen.has(Number(round.round))||
+   typeof round.marker!=='string'||!Array.isArray(round.matches)||round.matches.length>maxMatches)return false;
+  try{changedMarker(round.marker);}catch{return false;}
+  for(const match of round.matches){
+   if(!isObject(match)||typeof match.id!=='string'||!new RegExp('^pl:'+season+':\\d+$').test(match.id)||match.round!==round.round||
+    !Number.isSafeInteger(match.kickoffAt)||!Number.isSafeInteger(match.homeId)||Number(match.homeId)<=0||!Number.isSafeInteger(match.awayId)||Number(match.awayId)<=0||
+    typeof match.finished!=='boolean'||!text(match.home,100)||!text(match.away,100))return false;
+  }
+  seen.add(Number(round.round));
+ }
+ return value.rounds.every(round=>markers[String((round as FixtureRound).round)]===(round as FixtureRound).marker);
+}
+async function readFixtureSnapshotCache(season:number):Promise<FixtureSnapshot|null>{
+ const raw=await keyGet(fixtureSnapshotPrefix+season);
+ if(!raw)return null;
+ try{
+  const entry=JSON.parse(raw) as {snapshot?:unknown};
+  // Even an expired but valid snapshot supplies marker/match baselines. It is
+  // only returned directly by fixtureSnapshot while its six-hour TTL is live.
+  if(validFixtureSnapshot(entry.snapshot,season))return entry.snapshot;
+ }catch{}
+ return null;
+}
+async function writeFixtureSnapshotCache(snapshot:FixtureSnapshot){
+ const value=JSON.stringify({expires:snapshot.checkedAt+fixtureSnapshotTtlMs,snapshot});
+ if(new TextEncoder().encode(value).length>maxPayloadBytes)throw upstream();
+ await db().prepare("INSERT INTO keys(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE COALESCE(CAST(json_extract(keys.value,'$.snapshot.checkedAt') AS INTEGER),0)<=excluded.updated_at")
+  .bind(fixtureSnapshotPrefix+snapshot.season,value,snapshot.checkedAt).run();
 }
 function rosterPayload(value:unknown):RosterTeam[]{
  if(!Array.isArray(value)||value.length!==20)throw upstream();
@@ -147,6 +189,47 @@ function timestamp(value:unknown){
  const at=Date.parse(value);
  return Number.isFinite(at)&&new Date(at).toISOString().slice(0,10)===value.slice(0,10)?at:NaN;
 }
+function fixtureMatches(value:unknown,season:number,round:number):PublicFixtureRow[]{
+ if(!Array.isArray(value)||value.length>maxMatches)throw upstream();
+ const rows:PublicFixtureRow[]=[],ids=new Set<number>();
+ for(const entry of value){
+  if(!isObject(entry)||!Number.isSafeInteger(entry.matchID)||Number(entry.matchID)<=0||ids.has(Number(entry.matchID))||
+    entry.leagueName!=='Premier League '+season+'/'+(season+1)||!isObject(entry.group)||entry.group.groupOrderID!==round||typeof entry.matchIsFinished!=='boolean')throw upstream();
+  const kickoffAt=timestamp(entry.matchDateTimeUTC),home=entry.team1,away=entry.team2;
+  if(!Number.isFinite(kickoffAt)||!isObject(home)||!isObject(away)||!Number.isSafeInteger(home.teamId)||Number(home.teamId)<=0||
+    !Number.isSafeInteger(away.teamId)||Number(away.teamId)<=0||home.teamId===away.teamId)throw upstream();
+  const homeName=text(home.teamName,100),awayName=text(away.teamName,100);if(!homeName||!awayName)throw upstream();
+  const matchId=Number(entry.matchID);ids.add(matchId);
+  // Shared cache holds only a minimal public fixture projection; scores, goals and player data are discarded.
+  rows.push({id:'pl:'+season+':'+matchId,round,kickoffAt,homeId:Number(home.teamId),awayId:Number(away.teamId),home:homeName,away:awayName,finished:entry.matchIsFinished});
+ }
+ return rows;
+}
+async function fixtureSnapshot(grant:StudentGrant,season:number,now:number,allowed?:()=>boolean|Promise<boolean>,freshAfter?:number):Promise<FixtureSnapshot>{
+ const cached=await readFixtureSnapshotCache(season);
+ if(cached&&cached.checkedAt+fixtureSnapshotTtlMs>now&&(!Number.isFinite(freshAfter)||cached.checkedAt>=freshAfter!))return cached;
+ const deadline=AbortSignal.timeout(12_000),currentGroup=groupOrder(await Promise.race([
+  readPublic(grant,'/getcurrentgroup/pl',now,allowed,deadline),beforeDeadline(deadline),
+ ]));
+ const rounds=[...new Set([currentGroup,Math.min(currentGroup+1,38)])];
+ const markerValues=await settled(rounds.map(round=>Promise.race([
+  readPublic(grant,'/getlastchangedate/pl/'+season+'/'+round,now,allowed,deadline),beforeDeadline(deadline),
+ ])));
+ const markerRows=rounds.map((round,index)=>[String(round),changedMarker(markerValues[index])] as const),markers=Object.fromEntries(markerRows);
+ const previous=new Map((cached?.rounds??[]).map(round=>[round.round,round]));
+ const data=await settled(rounds.map(round=>{
+  const marker=markers[String(round)],old=previous.get(round);
+  if(old?.marker===marker)return Promise.resolve(old.matches);
+  return Promise.race([
+   readPublic(grant,'/getmatchdata/pl/'+season+'/'+round,now,allowed,deadline,true).then(value=>fixtureMatches(value,season,round)),
+   beforeDeadline(deadline),
+  ]);
+ }));
+ const snapshot:FixtureSnapshot={season,round:currentGroup,checkedAt:now,markers,rounds:rounds.map((round,index)=>({round,marker:markers[String(round)],matches:data[index]}))};
+ if(!await current(grant,allowed))throw unavailable();
+ await writeFixtureSnapshotCache(snapshot);
+ return snapshot;
+}
 function matchResults(value:unknown,team:PremierLeagueTeam,season:number,round:number,now:number):PremierLeagueResult[]{
  if(!Array.isArray(value)||value.length>maxMatches)throw upstream();
  const results:PremierLeagueResult[]=[];
@@ -170,6 +253,23 @@ function matchResults(value:unknown,team:PremierLeagueTeam,season:number,round:n
    title:'Full time: '+homeName+' '+homeGoals+'–'+awayGoals+' '+awayName,playedAt,home:homeName,away:awayName,homeGoals,awayGoals});
  }
  return results;
+}
+function readFixtureBaseline(previous:string|null|undefined,team:PremierLeagueTeam):FixtureBaseline|null{
+ if(previous==null)return null;
+ try{
+  if(previous.length>100_000)return null;
+  const value=JSON.parse(previous) as FixtureBaseline;
+  if(value?.version!==1||value.kind!=='fixtures'||value.teamId!==team.id||value.season!==team.season||!Number.isSafeInteger(value.round)||
+   !Array.isArray(value.rounds)||value.rounds.length<1||value.rounds.length>2||value.rounds.some(round=>!Number.isSafeInteger(round)||round<1||round>38)||
+   !isObject(value.markers)||!Array.isArray(value.history)||value.history.length>maxFixtureHistory||
+   value.history.some(item=>!item||item.kind!=='FootballFixture'||typeof item.id!=='string'||typeof item.url!=='string'||!Number.isSafeInteger(item.round)||
+    item.round<1||item.round>38||!Number.isSafeInteger(item.kickoffAt)||!text(item.home,100)||!text(item.away,100)))throw upstream();
+  return value;
+ }catch{throw upstream();}
+}
+function fixtureView(row:PublicFixtureRow):PremierLeagueFixture{
+ return {kind:'FootballFixture',id:row.id,url:origin+'/getmatchdata/'+row.id.slice(row.id.lastIndexOf(':')+1),
+  title:row.home+' vs '+row.away,round:row.round,kickoffAt:row.kickoffAt,home:row.home,away:row.away};
 }
 function readBaseline(previous:string|null|undefined,team:PremierLeagueTeam):Baseline|null{
  if(previous==null)return null;
@@ -224,4 +324,41 @@ export async function observeStudentPremierLeague(
  const baseline:Baseline={version:1,teamId:team.id,season:team.season,round:currentGroup,markers,results};
  if(!await current(grant,allowed))throw unavailable();
  return {baseline:JSON.stringify(baseline),changes,latest};
+}
+
+/** Observe only upcoming fixtures for one selected team, without mixing result-watch history. */
+export async function observeStudentPremierLeagueFixtures(
+ grant:StudentGrant,team:PremierLeagueTeam,previous:string|null|undefined,now=Date.now(),allowed?:()=>boolean|Promise<boolean>,freshAfter?:number
+):Promise<{baseline:string;changes:PremierLeagueFixture[];latest:PremierLeagueFixture[];checkedAt:number}>{
+ if(!Number.isSafeInteger(team?.id)||team.id<=0||!Number.isSafeInteger(team?.season)||team.season!==seasonOf(now)||!text(team?.name,100)||!await current(grant,allowed))throw unavailable();
+ const prior=readFixtureBaseline(previous,team),snapshot=await fixtureSnapshot(grant,team.season,now,allowed,freshAfter);
+ const rounds=snapshot.rounds.map(round=>round.round),currentRows=snapshot.rounds.flatMap(round=>round.matches)
+  .filter(row=>(row.homeId===team.id||row.awayId===team.id)&&!row.finished&&row.kickoffAt>now);
+ const currentById=new Map<string,PublicFixtureRow>();
+ for(const row of currentRows){
+  const existing=currentById.get(row.id);
+  if(existing&&(existing.round!==row.round||existing.kickoffAt!==row.kickoffAt||existing.home!==row.home||existing.away!==row.away))throw upstream();
+  currentById.set(row.id,row);
+ }
+ const before=new Map((prior?.history??[]).map(item=>[item.id,item])),changes:PremierLeagueFixture[]=[],latest:PremierLeagueFixture[]=[];
+ for(const row of [...currentById.values()].sort((a,b)=>a.kickoffAt-b.kickoffAt)){
+  const fixture=fixtureView(row);latest.push(fixture);
+  const old=before.get(row.id);
+  if(!old){
+   if(prior&&prior.rounds.includes(row.round)&&prior.markers[String(row.round)]!==snapshot.markers[String(row.round)])changes.push({...fixture,change:'added'});
+   continue;
+  }
+  if(old.round!==row.round||old.kickoffAt!==row.kickoffAt||old.home!==row.home||old.away!==row.away){
+   changes.push({...fixture,change:'updated',previous:{round:old.round,kickoffAt:old.kickoffAt,home:old.home,away:old.away}});
+  }
+ }
+ const history=new Map((prior?.history??[]).map(item=>[item.id,item]));
+ for(const round of snapshot.rounds)for(const row of round.matches){
+  if(row.homeId!==team.id&&row.awayId!==team.id)continue;
+  history.set(row.id,fixtureView(row));
+ }
+ const sortedHistory=[...history.values()].sort((a,b)=>b.kickoffAt-a.kickoffAt).slice(0,maxFixtureHistory);
+ const baseline:FixtureBaseline={version:1,kind:'fixtures',teamId:team.id,season:team.season,round:snapshot.round,rounds,markers:snapshot.markers,history:sortedHistory};
+ if(!await current(grant,allowed))throw unavailable();
+ return {baseline:JSON.stringify(baseline),changes:changes.slice(0,maxFixtureHistory),latest:latest.slice(0,maxFixtureHistory),checkedAt:snapshot.checkedAt};
 }

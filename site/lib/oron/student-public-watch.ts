@@ -3,7 +3,7 @@ import {studentNotificationPolicy,studentQuietUntil} from './student-notificatio
 import {observeStudentFeed,studentBlogHome,studentChannelId,studentFeedCoverage,studentFeedLabel,studentFeedNames,studentFeedUrl,verifyStudentWordPress,type StudentFeedChange,type StudentFeedSource,type StudentWordPressBinding} from './student-watch-feeds';
 import {concertFilterHash,concertPhrase,concertStillUpcoming,pendingConcerts,type ConcertListing} from './student-vortex-watch';
 import {priceTarget,ukShoeSize,verifiedTerms,type PriceTerms} from './retail-variants';
-import {premierLeagueTeam,observeStudentPremierLeague} from './student-premier-league';
+import {premierLeagueTeam,observeStudentPremierLeague,observeStudentPremierLeagueFixtures,type PremierLeagueFixture} from './student-premier-league';
 import {gbp,priceDescription,studentVariant} from './student-price-watch';
 import {savedSecWatchPermission,secWatchChanged,secWatchPermission} from './student-sec-watch';
 import {watchInterval} from './tube-lines';
@@ -28,7 +28,7 @@ function receiptText(receipt:Transport){
  return receipt.status==='sent'?'Sent · Telegram message '+receipt.messageId:receipt.status==='not-sent'?'Not sent':'Uncertain';
 }
 export const studentWatchCoverage='Visible text at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com. Public HTTPS links without query parameters only.';
-type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string;priceFailures?:number;concertFailures?:number;blogFailures?:number};
+type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string;priceFailures?:number;concertFailures?:number;fixtureFailures?:number;blogFailures?:number};
 type WatchEnd={date:string;zone:string;at:number};
 type ReceiptView={at:number;zone:string;outcome:string};
 const beforeEndSql="(json_extract(data,'$.endAt') IS NULL OR json_extract(data,'$.endAt')>?)";
@@ -100,7 +100,10 @@ const newsContext=(g:StudentGrant,id:string)=>aad(g)+id+':articles';
 async function newsOf(g:StudentGrant,id:string,sealed?:string):Promise<StudentFeedChange[]>{
  return sealed?JSON.parse(await unseal(sealed,newsContext(g,id))):[];
 }
-const intervals=(source:unknown)=>source==='tfl-line'?[5/60,15/60,1]:[1,6,24];
+const fixtureSource='premier-league-fixtures';
+const footballSource=(source:unknown):source is 'premier-league-results'|typeof fixtureSource=>source==='premier-league-results'||source===fixtureSource;
+const footballName=(source:unknown)=>studentFeedNames[footballSource(source)?source:'premier-league-results'];
+const intervals=(source:unknown)=>source==='tfl-line'?[5/60,15/60,1]:source===fixtureSource?[6,24]:[1,6,24];
 const supportError=()=>new HttpError(400,studentWatchCoverage);
 const changed=()=>new HttpError(409,'Your watch, access or Telegram connection changed. Refresh and review it again.');
 async function access(g:StudentGrant){
@@ -112,7 +115,7 @@ function gate(g:StudentGrant,channel?:StudentDeliveryBinding):Gate{
 }
 async function configOf(g:StudentGrant,row:RecordItem):Promise<SavedSettings>{
  const cfg:SavedSettings=JSON.parse(await unseal(String(row.config),aad(g)+row.id));
- const topic=cfg.source==='public-topic',googleNews=cfg.source==='google-news',football=cfg.source==='premier-league-results';
+ const topic=cfg.source==='public-topic',googleNews=cfg.source==='google-news',football=footballSource(cfg.source);
  if(topic&&(row.lane!=='public-topic'||typeof cfg.query!=='string'||!safePublicQuery(cfg.query)||cfg.url!==''))throw changed();
  if(googleNews&&(row.lane==='public-topic'||!safePublicQuery(cfg.query)))throw changed();
  if(football?!validFootballTeam(cfg.football):cfg.football!==undefined)throw changed();
@@ -125,7 +128,7 @@ async function configOf(g:StudentGrant,row:RecordItem):Promise<SavedSettings>{
  return cfg;
 }
 const unavailable='Source unavailable; previous baseline retained';
-const verifiedOutcomes=new Set(['Baseline saved','No change','Tube line status changed','Price crossed your target','New channel uploads','New blog posts','New TechCrunch posts','New Google News results','New Premier League results','New SEC filings in the feed','New Vortex listings','New cited topic matches','Verified news changed','Visible text changed']);
+const verifiedOutcomes=new Set(['Baseline saved','No change','Tube line status changed','Price crossed your target','New channel uploads','New blog posts','New TechCrunch posts','New Google News results','New Premier League results','Premier League fixture updates','New SEC filings in the feed','New Vortex listings','New cited topic matches','Verified news changed','Visible text changed']);
 function readHistory(row:RecordItem):ReadHistory{
  return {failureReason:row.failureReason??null,verifiedAt:row.verifiedAt??(verifiedOutcomes.has(row.outcome)?row.checkedAt:null),
   failureAt:row.failureAt??(row.outcome===unavailable?row.checkedAt:null),
@@ -142,7 +145,8 @@ async function view(g:StudentGrant,row:RecordItem,now=Date.now()):Promise<Studen
   pending:active?pending:null,alertAt:row.alertAt??null,alertZone:row.alertZone??null};
  try{
   const cfg=await configOf(g,row);
-  const news=cfg.source&&active?await newsOf(g,row.id,row.news):[];
+  const evidence=cfg.source&&active?await newsOf(g,row.id,row.news):[];
+  const news=cfg.source===fixtureSource?evidence.filter(item=>item.kind==='FootballFixture'&&item.kickoffAt>now):evidence;
   if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding))return {...base,source:cfg.source,url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,status:base.status==='active'?'paused':base.status,outcome:secWatchChanged,nextAt:null,pending:null,news:[]};
   const manual=active?manualReceipt(row,now):undefined;
   return {...base,...(manual?{manualCheck:manual}:{}),...(active&&row.status==='active'?{manualEligibleAt:manualEligibleAt(row,cfg.hours)}:{}),...(cfg.phrase&&active?{phrase:cfg.phrase}:{}),...(cfg.query&&active?{query:cfg.query}:{}),...(cfg.end?{end:cfg.end}:{}),...(cfg.terms?{terms:cfg.terms}:{}),...(cfg.blog?{blog:cfg.blog}:{}),...(cfg.football&&active?{football:cfg.football}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news}: {})};
@@ -208,12 +212,13 @@ export async function purgeStudentWatchTombstones(now=Date.now()){
 }
 export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentDeliveryBinding,now=Date.now()):Promise<StudentWatchReview>{
  await access(g);
- const topic=input.source==='public-topic',googleNews=input.source==='google-news',footballSource=input.source==='premier-league-results';
+ const topic=input.source==='public-topic',googleNews=input.source==='google-news',football=footballSource(input.source);
  if(topic&&(!studentTopicWatchesEnabled()||Object.keys(input).some(k=>!['operation','source','query','hours','telegram','endDate','endZone'].includes(k))))throw new HttpError(404,'Public topic watches unavailable.');
  if(topic&&!safePublicQuery(input.query))throw new HttpError(400,'Choose a short public topic without links, email addresses or credentials.');
  if(googleNews&&Object.keys(input).some(k=>!['operation','source','query','hours','telegram','endDate','endZone'].includes(k)))throw new HttpError(400,'Review one Google News query without a custom feed URL.');
  if(googleNews&&!safePublicQuery(input.query))throw new HttpError(400,'Choose a short Google News query without links, email addresses or credentials.');
- if(footballSource){
+ if(input.source===fixtureSource&&(!intervals(input.source).includes(input.hours)||typeof input.telegram!=='boolean'))throw new HttpError(400,'Choose every 6 or 24 hours and a notification destination.');
+ if(football){
   const teamField=via?'teamName':'teamId';
   if(Object.keys(input).some(key=>!['operation','source',teamField,'hours','telegram','endDate','endZone'].includes(key))||
    (via?!safePublicQuery(input.teamName):!Number.isSafeInteger(input.teamId)||input.teamId<=0))
@@ -229,14 +234,14 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  const sec=input.source==='sec-filings'?await secWatchPermission(g):null;
  if(sec&&Object.keys(input).some(key=>!['operation','source','url','hours','telegram','endDate','endZone'].includes(key)))throw new HttpError(400,'Review one exact SEC issuer and notification destination.');
  const end=watchEnd(input,now);
- let url:string,football:FootballTeam|undefined;
+ let url:string,team:FootballTeam|undefined;
  if(topic)url='';
  else if(googleNews){const verified=studentFeedUrl('google-news',input.query);if(!verified)throw new HttpError(400,'Choose a valid Google News query.');url=verified;}
- else if(footballSource){
-  try{football=await premierLeagueTeam(g,via?{phrase:input.teamName}:{id:input.teamId},now);}
+ else if(football){
+  try{team=await premierLeagueTeam(g,via?{phrase:input.teamName}:{id:input.teamId},now);}
   catch(error){if(error instanceof HttpError)throw error;throw new HttpError(409,'OpenLigaDB could not verify this Premier League team. Try again shortly.');}
-  if(!validFootballTeam(football))throw new HttpError(400,'Choose one team from the current Premier League roster.');
-  url=premierLeagueRoster(football.season);
+  if(!validFootballTeam(team))throw new HttpError(400,'Choose one team from the current Premier League roster.');
+  url=premierLeagueRoster(team.season);
  }
  else if(input.source===undefined){try{url=publicWatchUrl(input.url);}catch{throw supportError();}}
  else{
@@ -266,7 +271,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
   terms={title:quote.title,productId:quote.productId,size:input.size,targetPence};
   priceAtReview=' '+priceDescription(terms)+'. '+(quote.available?'In stock at '+gbp(quote.pence)+' GBP':'This size is unavailable')+' at '+new Date(quote.observed).toISOString().slice(0,16).replace('T',' ')+' UTC.';
  }
- const cfg:Settings={url,...(topic||googleNews?{query:input.query.trim()}:{}),...(phrase?{phrase}:{}),...(end?{end}:{}),...(terms?{terms}:{}),...(blog?{blog}:{}),...(football?{football}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
+ const cfg:Settings={url,...(topic||googleNews?{query:input.query.trim()}:{}),...(phrase?{phrase}:{}),...(end?{end}:{}),...(terms?{terms}:{}),...(blog?{blog}:{}),...(team?{football:team}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
  const proposal:Proposal={...cfg,...(sec?{secBinding:sec.binding}:{}),id:crypto.randomUUID(),generation:g.generation,via:via?.version??null,expires:now+600_000};
  return {...cfg,coverage:cfg.source?studentFeedCoverage[cfg.source]+priceAtReview:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
 }
@@ -274,7 +279,7 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  await access(g);let p:Proposal;
  try{if(typeof token!=='string'||token.length>8000)throw changed();p=JSON.parse(await unseal(token,aad(g)+':review'));}catch{throw changed();}
  if(p.source==='public-topic'&&!studentTopicWatchesEnabled())throw changed();
- if(!verifiedBlog(p)||(p.source==='premier-league-results'?!validFootballTeam(p.football):p.football!==undefined))throw changed();
+ if(!verifiedBlog(p)||(footballSource(p.source)?!validFootballTeam(p.football):p.football!==undefined))throw changed();
  if(p.generation!==g.generation||p.via!==(via?.version??null))throw changed();
  const sec=p.source==='sec-filings'?await savedSecWatchPermission(g,p.secBinding):null;
  if(p.source==='sec-filings'&&!sec)throw new HttpError(409,secWatchChanged);
@@ -433,7 +438,7 @@ type TickReport={checked:number;changes:number;sent:number;failed:number};
 async function pauseSecWatch(g:StudentGrant,row:RecordItem,now:number){
  await edit(g,row,{...dataOf(row),version:crypto.randomUUID(),status:'paused',nextAt:null,checkingSince:null,pending:null,baseline:null,news:undefined,outcome:secWatchChanged,alert:'Monitoring paused'},now);
 }
-async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:number,report:TickReport,priceObservation?:StudentFeedChange,concertsVerified=false,blogVerified=false){
+async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:number,report:TickReport,priceObservation?:StudentFeedChange,upcomingVerified=false,blogVerified=false){
  const pending=row.pending as PendingChange|null;
  if(!pending||hasEnded(row,Math.max(now,Date.now())))return;
  const sec=cfg.source==='sec-filings'?await savedSecWatchPermission(g,cfg.secBinding):null;
@@ -456,7 +461,7 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
   return;
  }
  // Pending changes for these sources require a verified read before release.
- if((cfg.source==='retail-price'&&!priceObservation)||(cfg.source==='vortex-concerts'&&!concertsVerified)||(cfg.blog&&!blogVerified)){
+ if((cfg.source==='retail-price'&&!priceObservation)||((cfg.source==='vortex-concerts'||cfg.source===fixtureSource)&&!upcomingVerified)||(cfg.blog&&!blogVerified)){
   await readWatch(g,row,cfg,now,report,{channel,policy:policy.guard});return;
  }
  // Claim before external I/O. An interrupted or ambiguous provider send cannot replay this group of changes.
@@ -467,7 +472,7 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
  try{
   const date=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:policy.timeZone}).format(pending.lastAt);
   const headlines=cfg.source?await newsOf(g,row.id,pending.news):[];
-  const text=cfg.football?'Premier League results · '+cfg.football.name+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+'\nData: OpenLigaDB · ODbL 1.0':cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='vortex-concerts'?(pending.count===1?'new listing':'new listings'):cfg.source==='sec-filings'?(pending.count===1?'filing new in the feed':'filings new in the feed'):cfg.source==='google-news'?(pending.count===1?'result':'results'):cfg.source==='wordpress-posts'||cfg.source==='techcrunch-news'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
+  const text=cfg.football?footballName(cfg.source)+' · '+cfg.football.name+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+'\nData: OpenLigaDB · ODbL 1.0':cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='vortex-concerts'?(pending.count===1?'new listing':'new listings'):cfg.source==='sec-filings'?(pending.count===1?'filing new in the feed':'filings new in the feed'):cfg.source==='google-news'?(pending.count===1?'result':'results'):cfg.source==='wordpress-posts'||cfg.source==='techcrunch-news'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
    (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
   const verified=priceObservation&&pending.lastAt<now?'\nVerified again · '+studentFeedLabel(priceObservation):'';
   const controls='\nReply to this alert: pause watch, snooze watch for 24 hours, or snooze watch for 7 days. Reply watch controls for more options';
@@ -480,8 +485,8 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
     .bind(g.scope,KIND,row.id,sending.version,Date.now(),...fence.bindings,...policy.guard.bindings).first();
    const sendAt=Date.now();
    const quoteExpired=priceObservation?.kind==='Observed'&&sendAt-priceObservation.observed>300_000;
-   const concertStarted=headlines.some(item=>item.kind==='Listed'&&!concertStillUpcoming(item,sendAt));
-   recheck=concertStarted||(row.lane==='public-topic'&&!studentTopicWatchesEnabled())||!studentWatchEnabled(g.actor)||!permitted||sendAt>=attempt.at+leaseMs||quoteExpired||studentQuietUntil(sendAt,policy)!==null;
+   const alreadyStarted=headlines.some(item=>item.kind==='Listed'&&!concertStillUpcoming(item,sendAt)||item.kind==='FootballFixture'&&item.kickoffAt<=sendAt);
+   recheck=alreadyStarted||(row.lane==='public-topic'&&!studentTopicWatchesEnabled())||!studentWatchEnabled(g.actor)||!permitted||sendAt>=attempt.at+leaseMs||quoteExpired||studentQuietUntil(sendAt,policy)!==null;
    expiredBeforeSend=hasEnded(row,sendAt);
    secChanged=!!sec&&!sec.current();
    return !recheck&&!expiredBeforeSend&&!secChanged;
@@ -527,8 +532,8 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
  if(!await edit(g,row,reading,now,deliveryRecheck?.channel,deliveryRecheck?.policy)||hasEnded(row,Date.now()))return;
  const claimed={...row,...reading};
  if(manual)await access(g);
- let listings:ConcertListing[]|undefined;
- let observed:string,news:StudentFeedChange[]|null=null,latest:StudentFeedChange[]|undefined,suppressPending=false;
+ let listings:ConcertListing[]|undefined,fixtures:PremierLeagueFixture[]|undefined;
+ let observed:string,news:StudentFeedChange[]|null=null,latest:StudentFeedChange[]|undefined,suppressPending=false,providerCheckedAt=now;
  try{
   if(cfg.source){
    const context=aad(g)+row.id+':news-baseline';
@@ -539,37 +544,48 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
     const current=await get(g.scope,KIND,row.id);
     return (cfg.source!=='public-topic'||studentTopicWatchesEnabled())&&studentWatchEnabled(g.actor)&&!!current&&current.version===reading.version&&current.status==='active'&&!hasEnded(current,Date.now());
    };
-   const result:{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean}=cfg.source==='public-topic'
+   const result:{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean;checkedAt?:number}=cfg.source==='public-topic'
     ?await (await import('./student-topic-observation')).observeStudentTopic(g.scope,cfg.query!,previous,row.createdAt,now,allowed)
-    :cfg.football?await observeStudentPremierLeague(g,cfg.football,previous,now,allowed):await observeStudentFeed(g,cfg.source,cfg.url,previous,now,cfg.terms,cfg.secBinding,cfg.phrase,cfg.blog);
+    :cfg.football?(cfg.source===fixtureSource
+     ?await observeStudentPremierLeagueFixtures(g,cfg.football,previous,now,allowed,deliveryRecheck?Math.max(now,Date.now())-30_000:undefined)
+     :await observeStudentPremierLeague(g,cfg.football,previous,now,allowed))
+    :await observeStudentFeed(g,cfg.source,cfg.url,previous,now,cfg.terms,cfg.secBinding,cfg.phrase,cfg.blog);
    listings=result.listings;
    if(cfg.source==='retail-price'&&result.latest?.[0]?.kind!=='Observed')throw Error('Missing fresh variant observation.');
    observed=await seal(result.baseline,context);news=result.changes;latest=result.latest??news;suppressPending=!!result.suppressPending;
+   if(cfg.source===fixtureSource){
+    fixtures=result.latest?.filter(item=>item.kind==='FootballFixture')??[];
+    providerCheckedAt=result.checkedAt??now;
+    const updates=new Map(result.changes.map(item=>[item.id,item]));
+    latest=fixtures.map(item=>updates.get(item.id)??item);
+   }
   }else observed=await digest((await readStudentPublicPage(g.scope,cfg.url)).content);
  }
  catch(error){
   if(cfg.source==='public-topic'&&(!studentTopicWatchesEnabled()||!await studentGrantCurrent(g)||!studentTopicWatchesEnabled()))return;
   if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding)){await pauseSecWatch(g,claimed,now);return;}
-  const retryAt=now+Math.min(cfg.hours*60,15)*60_000;
+  const retryMinutes=cfg.source===fixtureSource?15*2**Math.min(original.consecutiveFailures,2):Math.min(cfg.hours*60,15);
+  const retryAt=now+retryMinutes*60_000;
   const failed={...reading,pending:original.pending,version:crypto.randomUUID(),outcome:original.baseline?unavailable:'Source unavailable before baseline',checkedAt:now,checkingSince:null,failureReason:readFailureReason(error),failureAt:now,consecutiveFailures:original.consecutiveFailures+1,nextAt:retryAt};
   if(manual){
    const ended=Date.now();
    const early=row.nextAt>ended;
-   failed.nextAt=early?row.nextAt:ended+Math.min(cfg.hours*60,15)*60_000;
+   failed.nextAt=early?row.nextAt:ended+retryMinutes*60_000;
    failed.failureAt=ended;failed.checkedAt=ended;
    failed.manual={...manual,state:'unavailable',completedAt:ended,outcome:failed.outcome};
    await edit(g,claimed,failed,ended);report.failed++;return;
   }
-  if((cfg.source==='retail-price'||cfg.source==='vortex-concerts'||cfg.blog)&&original.pending){
+  if((cfg.source==='retail-price'||cfg.source==='vortex-concerts'||cfg.source===fixtureSource||cfg.blog)&&original.pending){
    const pending=original.pending;
    const concert=cfg.source==='vortex-concerts';
-   const failureField=cfg.blog?'blogFailures':concert?'concertFailures':'priceFailures';
+   const failureField=cfg.blog?'blogFailures':concert?'concertFailures':cfg.source===fixtureSource?'fixtureFailures':'priceFailures';
    const failures=(pending[failureField]??0)+(deliveryRecheck||pending.releaseAt<=now?1:0);
    const changedPublisher=!!cfg.blog&&blogIdentityChanged(error);
    // Both scheduler deadlines must advance during an outage, including legacy overdue pending rows.
    failed.pending=failures>=3||changedPublisher?null:{...pending,[failureField]:failures,releaseAt:deliveryRecheck?retryAt:Math.max(retryAt,pending.releaseAt)};
    failed.alert=cfg.blog?(changedPublisher?'Publisher changed; pending alert cleared':failed.pending?'Waiting to verify the blog publisher':'Blog alert expired after three unsuccessful release checks'):
-    concert?(failed.pending?'Waiting for verified listings':'Listing alert expired after three unsuccessful release checks'):(failed.pending?'Waiting for a verified price':'Price alert expired after three unsuccessful release checks');
+    concert?(failed.pending?'Waiting for verified listings':'Listing alert expired after three unsuccessful release checks'):
+    cfg.source===fixtureSource?(failed.pending?'Waiting to verify the fixture schedule':'Fixture alert expired after three unsuccessful release checks'):(failed.pending?'Waiting for a verified price':'Price alert expired after three unsuccessful release checks');
    if(!failed.pending)failed.nextAt=now+cfg.hours*3_600_000;
    else if(deliveryRecheck)failed.nextAt=Math.max(row.nextAt,retryAt);
    await edit(g,claimed,failed,now);
@@ -578,13 +594,23 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
  }
  if(cfg.source==='public-topic'&&(!studentTopicWatchesEnabled()||!await studentGrantCurrent(g)||!studentTopicWatchesEnabled()))return;
  const different=news!==null?news.length>0:!!row.baseline&&row.baseline!==observed;
- const next={...reading,pending:suppressPending?null:original.pending,...(suppressPending&&original.pending?{alert:'Price condition no longer met'}:{}),version:crypto.randomUUID(),baseline:observed,checkingSince:null,verifiedAt:now,consecutiveFailures:0,nextAt:deliveryRecheck?row.nextAt:now+cfg.hours*3_600_000,checkedAt:now,
-  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='public-topic'?'New cited topic matches':cfg.football?'New Premier League results':cfg.source==='vortex-concerts'?'New Vortex listings':cfg.source==='sec-filings'?'New SEC filings in the feed':cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':cfg.source==='techcrunch-news'?'New TechCrunch posts':cfg.source==='google-news'?'New Google News results':news?'Verified news changed':'Visible text changed'):'No change',...(latest?.length?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
+ const next={...reading,pending:suppressPending?null:original.pending,...(suppressPending&&original.pending?{alert:'Price condition no longer met'}:{}),version:crypto.randomUUID(),baseline:observed,checkingSince:null,verifiedAt:providerCheckedAt,consecutiveFailures:0,nextAt:deliveryRecheck?row.nextAt:now+cfg.hours*3_600_000,checkedAt:now,
+  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='public-topic'?'New cited topic matches':cfg.source===fixtureSource?'Premier League fixture updates':cfg.football?'New Premier League results':cfg.source==='vortex-concerts'?'New Vortex listings':cfg.source==='sec-filings'?'New SEC filings in the feed':cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':cfg.source==='techcrunch-news'?'New TechCrunch posts':cfg.source==='google-news'?'New Google News results':news?'Verified news changed':'Visible text changed'):'No change',...(latest&&(latest.length||fixtures)?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
  if(cfg.channel&&listings&&(different||original.pending)){
   const prior=await newsOf(g,row.id,original.pending?.news);
   const eligible=pendingConcerts([...(news??[]),...prior],listings).filter(item=>concertStillUpcoming(item,Math.max(now,Date.now())));
   next.pending=eligible.length?{count:eligible.length,news:await seal(JSON.stringify(eligible),newsContext(g,row.id)),firstAt:original.pending?.firstAt??now,lastAt:different?now:original.pending!.lastAt,releaseAt:now,zone:original.pending?.zone??'Europe/London',policyVersion:original.pending?.policyVersion??null}:null;
   next.alert=next.pending?'Pending':'No upcoming matched listing to send';
+ }else if(cfg.channel&&fixtures&&(different||original.pending)){
+  const current=new Map(fixtures.map(item=>[item.id,item])),releaseAt=Math.max(now,Date.now());
+  const candidates=[...(news??[]),...await newsOf(g,row.id,original.pending?.news)];
+  const eligible=candidates.filter((item,index,items)=>{
+   if(item.kind!=='FootballFixture'||item.kickoffAt<=releaseAt||items.findIndex(previous=>previous.id===item.id)!==index)return false;
+   const fresh=current.get(item.id);
+   return fresh?.kickoffAt===item.kickoffAt&&fresh.home===item.home&&fresh.away===item.away;
+  }).slice(0,3);
+  next.pending=eligible.length?{count:eligible.length,news:await seal(JSON.stringify(eligible),newsContext(g,row.id)),firstAt:original.pending?.firstAt??now,lastAt:different?now:original.pending!.lastAt,releaseAt:now,zone:original.pending?.zone??'Europe/London',policyVersion:original.pending?.policyVersion??null}:null;
+  next.alert=next.pending?'Pending':'No upcoming verified fixture to send';
  }else if(different&&cfg.channel){
   const priorNews=news?await newsOf(g,row.id,reading.pending?.news):[];
   const combined=[...(news??[]),...priorNews];
@@ -598,7 +624,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
   // An early check leaves the cadence intact. If it spans a scheduled slot,
   // advance from that nominal slot, even when the source took time to respond.
   next.nextAt=row.nextAt>finished?row.nextAt:row.nextAt+(Math.floor((finished-row.nextAt)/interval)+1)*interval;
-  next.checkedAt=finished;next.verifiedAt=finished;
+  next.checkedAt=finished;next.verifiedAt=fixtures?providerCheckedAt:finished;
   next.manual={...manual,state:'checked',completedAt:finished,outcome:next.outcome};
   if(next.pending&&original.pending&&original.pending.releaseAt>finished){
    next.pending.releaseAt=original.pending.releaseAt;next.alert=original.alert;
@@ -607,7 +633,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
  if(!await edit(g,claimed,next,now))return;
  if(manual)return;
  report.checked++;if(different)report.changes++;
- await dispatchPending(g,{...row,...next},cfg,now,report,cfg.source==='retail-price'?latest?.[0]:undefined,!!listings,!!cfg.blog);
+ await dispatchPending(g,{...row,...next},cfg,now,report,cfg.source==='retail-price'?latest?.[0]:undefined,!!listings||!!fixtures&&providerCheckedAt>=Math.max(now,Date.now())-30_000,!!cfg.blog);
 }
 type CheckResult={kind:ManualReceipt['state']|'cooldown';watch:StudentWatchView;retryAt:number|null};
 export async function checkStudentWatchNow(g:StudentGrant,input:Data):Promise<CheckResult>{
@@ -684,7 +710,8 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const topic=/^(?:please )?(?:watch|monitor) public topic:\s*(.+?)\s+every\s+(?:(1|one|6|six|24|twenty-four)\s+hours?|(day|one day))(?:(?:\s+and\s+)(?:alert|notify) me here)?$/i.exec(message);
  const google=/^(?:please )?(?:watch|monitor) Google News for\s+(.+?)\s+every\s+(1|6|24)\s+hours?(?:\s+(and alert me here))?$/i.exec(message);
  const googleIntent=/^(?:please )?(?:watch|monitor) Google News\b/i.test(message);
- const football=/^(?:please )?(?:watch|monitor) Premier League results for\s+(.+?)\s+every\s+(1|6|24)\s+hours?(?:\s+(and alert me here))?$/i.exec(message);
+ const fixtures=/^(?:please )?(?:watch|monitor) Premier League fixtures for\s+(.+?)\s+every\s+(6|24)\s+hours?(?:\s+(and alert me here))?$/i.exec(message);
+ const football=/^(?:please )?(?:watch|monitor) Premier League results for\s+(.+?)\s+every\s+(1|6|24)\s+hours?(?:\s+(and alert me here))?$/i.exec(message)??fixtures;
  const footballIntent=/^(?:please )?(?:watch|monitor) Premier League\b/i.test(message);
  const tube=/^(?:please )?(?:watch|monitor) (?:TfL )?([a-z &-]{2,30}) line status(?: every ((?:5|15|60) minutes?|1 hour))?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  const deal=/^(?:please )?(?:watch|monitor) (https:\/\/swishbasketball\.co\.uk\/\S+) UK (?:shoe )?size (\d{1,2}(?:\.5)?) at or below £(\d{1,5}(?:\.\d{1,2})?)(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
@@ -699,7 +726,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  if(footballIntent&&forwarded)return 'Type your Premier League watch request directly in this chat.';
  if(topicPrefix&&!topic)return 'Use “watch public topic: student finance every 6 hours” and add “and alert me here” if you want Telegram alerts.';
  if(googleIntent&&!google)return 'Use “watch Google News for Blackpink concert London every 6 hours and alert me here” to review a query watch.';
- if(footballIntent&&!football)return 'Use “watch Premier League results for Chelsea every 6 hours and alert me here” to review a team watch.';
+ if(footballIntent&&!football)return /\bfixtures\b/i.test(message)?'Use “watch Premier League fixtures for Chelsea every 6 hours and alert me here” to review a fixture watch.':'Use “watch Premier League results for Chelsea every 6 hours and alert me here” to review a team watch.';
  const key='student-public-watch-review:'+g.scope;
  const guard=gate(g,binding),at=Date.now();
  if(decision){
@@ -713,7 +740,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
    return res.meta.changes?'Watch review cancelled.':'That watch review changed.';
   }
   let fence=raw,searchReview=false,footballReview=false;
-  try{const proposal=JSON.parse(await unseal(stored.token,aad(g)+':review')) as Proposal;footballReview=proposal.source==='premier-league-results';searchReview=proposal.source==='public-topic'||proposal.source==='google-news'||footballReview;}catch{return 'That watch review is unavailable. Send the page again.';}
+  try{const proposal=JSON.parse(await unseal(stored.token,aad(g)+':review')) as Proposal;footballReview=footballSource(proposal.source);searchReview=proposal.source==='public-topic'||proposal.source==='google-news'||footballReview;}catch{return 'That watch review is unavailable. Send the page again.';}
   if(searchReview){
    fence=JSON.stringify({...stored,claim:crypto.randomUUID()});
    const claimed=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(fence,at,key,raw,...guard.bindings).run();
@@ -722,7 +749,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
   try{
    const watch=await confirmStudentWatch(g,stored.token,binding,at,{sql:' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[key,fence]});
    if(searchReview)await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),Date.now(),key,fence,...guard.bindings).run();
-   return watch.status==='active'?(watch.football?'Watching Premier League results for '+watch.football.name+' every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.source==='public-topic'?'Watching public topic “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful search sets the baseline.':watch.source==='google-news'?'Watching Google News for “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':'Watching '+watch.url+'. The first successful read sets the baseline.'):'That watch is '+watch.status+'.';
+   return watch.status==='active'?(watch.football?'Watching '+footballName(watch.source)+' for '+watch.football.name+' every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.source==='public-topic'?'Watching public topic “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful search sets the baseline.':watch.source==='google-news'?'Watching Google News for “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':'Watching '+watch.url+'. The first successful read sets the baseline.'):'That watch is '+watch.status+'.';
   }catch(error){
    if(searchReview)await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),Date.now(),key,fence,...guard.bindings).run();
    if(error instanceof HttpError&&error.status===409)return error.message;
@@ -735,7 +762,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  let review:StudentWatchReview;
  const target=topic?topic[1]:google?google[1]:football?football[1]:deal?deal[1]:tube?tube[1]:capture![1].replace(/^YouTube channel\s+/i,'');
  const wordpress=studentFeedUrl('wordpress-posts',target),techcrunch=studentFeedUrl('techcrunch-news',target);
- const source=topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
+ const source=topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:fixtures?fixtureSource:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
   /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)?{source:'youtube-uploads',url:target}:{url:target};
  const named=google??football;
  const hours=topic?(topic[3]?24:/^(?:one|1)$/i.test(topic[2])?1:/^(?:six|6)$/i.test(topic[2])?6:24):named?Number(named[2]):deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
@@ -747,5 +774,5 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE COALESCE(json_extract(keys.value,'$.update'),-1)<? OR json_extract(keys.value,'$.binding') IS NOT ?`)
   .bind(key,stored,at,...guard.bindings,updateId,binding.version).run();
  if(!res.meta.changes)return 'A newer watch review is waiting.';
- return 'Review '+(review.football?'Premier League results for '+review.football.name+' ('+review.football.season+'/'+(review.football.season+1)+')':review.source==='public-topic'?'public topic “'+review.query+'”':review.source==='google-news'?'Google News query “'+review.query+'”':review.url)+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+(review.end?' Watch through '+review.end.date+' in '+review.end.zone+'. Checks and alerts stop at '+new Date(review.end.at).toISOString()+'.':'')+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
+ return 'Review '+(review.football?footballName(review.source)+' for '+review.football.name+' ('+review.football.season+'/'+(review.football.season+1)+')':review.source==='public-topic'?'public topic “'+review.query+'”':review.source==='google-news'?'Google News query “'+review.query+'”':review.url)+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+(review.end?' Watch through '+review.end.date+' in '+review.end.zone+'. Checks and alerts stop at '+new Date(review.end.at).toISOString()+'.':'')+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
 }

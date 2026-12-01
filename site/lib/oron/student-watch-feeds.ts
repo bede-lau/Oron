@@ -11,7 +11,7 @@ import {readWordPressPosts,wordPressFeedFromUrl,wordPressHome} from './wordpress
 import {readYouTubeAtom} from './youtube-atom';
 import {isYouTubeFeedId,youtubeChannelUrl,youtubeFeedFromUrl,type YouTubeFeedId} from './youtube-uploads';
 import {PUBLISHER_FEEDS,googleNewsFeedUrl,readGoogleNewsFeed,readPublisherFeed} from './publisher-feed';
-import type {PremierLeagueResult} from './student-premier-league';
+import type {PremierLeagueFixture,PremierLeagueResult} from './student-premier-league';
 
 import {observeStudentTube,type TubeObservation} from './student-tube-status';
 import {exactTubeLine,tubeApiUrl} from './tube-lines';
@@ -19,14 +19,15 @@ import {exactTubeLine,tubeApiUrl} from './tube-lines';
 export const studentBlogHome='https://terrytao.wordpress.com/';
 export type StudentWordPressBinding={siteId:number;title:string};
 const legacyStudentBlog:StudentWordPressBinding={siteId:817149,title:'What’s new by Terence Tao'};
-export type StudentFeedSource='google-news'|'slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'techcrunch-news'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic'|'premier-league-results';
+export type StudentFeedSource='google-news'|'slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'techcrunch-news'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic'|'premier-league-results'|'premier-league-fixtures';
 type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number;publisher?:'techcrunch'|'google-news';sourceName?:string};
 type TopicChange={kind:'Topic';id:string;url:string;title:string;observed:number};
-export type StudentFeedChange=TopicChange|StudentNewsChange|Publication|TubeObservation|StudentFilingNotice|ConcertListing|PremierLeagueResult;
+export type StudentFeedChange=TopicChange|StudentNewsChange|Publication|TubeObservation|StudentFilingNotice|ConcertListing|PremierLeagueResult|PremierLeagueFixture;
 export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'public-topic':'Public indexed search results can be incomplete or delayed; the first qualifying search is a silent baseline.',
  'google-news':'Up to 50 recent Google News indexed results for this query; coverage may be incomplete or delayed. Your query is sent to Google. The first successful check sets a quiet baseline; links open the Google News result.',
  'premier-league-results':'Final Premier League scores for one selected team from the current and previous round. OpenLigaDB data is community-maintained and can be delayed. The first successful check sets a quiet baseline.',
+ 'premier-league-fixtures':'Upcoming Premier League fixtures and schedule changes for one club in the current and next matchweeks. OpenLigaDB is community-maintained, and fixture times can change or arrive late. The first successful check sets a quiet baseline.',
  'vortex-concerts':vortexCoverage,
  'sec-filings':secWatchCoverage,
  'slc-news':slcCoverage,
@@ -36,7 +37,7 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'google-news':'Google News','public-topic':'Public topic search','premier-league-results':'Premier League results','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'google-news':'Google News','public-topic':'Public topic search','premier-league-results':'Premier League results','premier-league-fixtures':'Premier League fixtures','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
  if(typeof input!=='string'||input.length>200)return null;
@@ -63,6 +64,14 @@ export function studentFeedUrl(source:unknown,input:unknown):string|null {
 }
 export function studentFeedLabel(item:StudentFeedChange) {
  if(item.kind==='FootballFinal')return (item.correction?'Corrected final':'Final')+' · '+item.home+' '+item.homeGoals+'–'+item.awayGoals+' '+item.away+' · '+new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'Europe/London'}).format(item.playedAt);
+ if(item.kind==='FootballFixture'){
+  const clock=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/London'});
+  const pairing=item.home+' v '+item.away;
+  const teams=/https?:\/\/|www\.|(?:^|\s)@[\w]+|\b[a-z\d-]+\.[a-z]{2,}\b/i.test(pairing)?'Premier League match':pairing;
+  const title=item.change==='updated'?'Fixture updated':item.change==='added'?'Fixture added':'Upcoming fixture';
+  const previous=item.previous&&item.previous.kickoffAt!==item.kickoffAt?' · Was '+clock.format(item.previous.kickoffAt):'';
+  return title+' · '+teams+' · '+clock.format(item.kickoffAt)+' London'+previous;
+ }
  if(item.kind==='Topic')return 'Public search result · '+(/https?:\/\/|www\.|(?:^|\s)@[\w]+/i.test(item.title)?'Source':item.title);
  if(item.kind==='Listed'){
   const title=/https?:\/\/|www\.|(?:^|\s)@[\w]+|\b[a-z\d-]+\.[a-z]{2,}\b/i.test(item.title)?'Venue listing':item.title;

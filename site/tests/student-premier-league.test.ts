@@ -3,7 +3,7 @@ import test,{type TestContext} from 'node:test';
 import {studentFixture} from './student-workspace-fixture.ts';
 
 const {studentWorkspace}=await import('../lib/oron/student-workspace.ts');
-const {premierLeagueTeam,premierLeagueTeams,observeStudentPremierLeague}=await import('../lib/oron/student-premier-league.ts');
+const {premierLeagueTeam,premierLeagueTeams,observeStudentPremierLeague,observeStudentPremierLeagueFixtures}=await import('../lib/oron/student-premier-league.ts');
 const season=2026,teamId=2617,now=Date.parse('2026-12-01T12:00:00Z');
 const names=['Arsenal FC','Aston Villa','Bournemouth','Brentford','Brighton','Burnley','Chelsea','Crystal Palace','Everton','Fulham','Leeds United','Liverpool','Manchester City','Manchester United','Newcastle United','Nottingham Forest','Sunderland','Tottenham Hotspur','West Ham United','Wolverhampton Wanderers'];
 const roster=()=>names.map((teamName,index)=>({teamId:index===0?teamId:3000+index,teamName,shortName:index===0?'Arsenal':teamName}));
@@ -23,7 +23,7 @@ async function setup(t:TestContext,seasonYear=season,ambiguous=false){
  const calls:string[]=[];
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input));assert.equal(url.origin,'https://api.openligadb.de');calls.push(url.pathname);
-  assert.equal(init?.method,'GET');assert.equal(init?.credentials,'omit');assert.equal(init?.cache,'no-store');assert.equal(init?.redirect,'manual');assert.equal(init?.referrerPolicy,'no-referrer');assert.deepEqual(init?.headers,{Accept:'application/json'});
+  assert.equal(init?.method,'GET');assert.equal(init?.credentials,'omit');assert.equal(init?.cache,'no-store');assert.equal(init?.redirect,'manual');assert.equal(init?.referrerPolicy,'no-referrer');assert.deepEqual(init?.headers,{Accept:'application/json','User-Agent':'OronWatch/1.0 (+https://github.com/bede-lau/Oron/issues)'});
   if(failPath===url.pathname)return Response.json({error:'synthetic outage'},{status:503});
   if(url.pathname==='/getavailableteams/pl/'+seasonYear)return Response.json(teams);
   if(url.pathname==='/getcurrentgroup/pl')return Response.json({groupOrderID:currentGroup,groupID:19,groupName:'Premier League 2026/2027'});
@@ -101,4 +101,55 @@ test('provider failures preserve the baseline and a revoked observation permissi
  allowed=false;const previousCalls=f.calls.length;
  await assert.rejects(observeStudentPremierLeague(f.grant,team,result.baseline,now+180_001,()=>allowed),/unavailable/);
  assert.equal(f.calls.length,previousCalls);
+});
+
+test('fixture watch quietly seeds, reports exact additions and schedule changes, and uses fresh cache only for release verification',async t=>{
+ const f=await setup(t),team=await premierLeagueTeam(f.grant,{id:teamId},now);
+ const futureA=fixtureMatch(7201,12,'2026-12-02T12:00:00Z',arsenal,opponent,[],false);
+ const futureB=fixtureMatch(7202,13,'2026-12-03T12:00:00Z',opponent,arsenal,[],false);
+ const finished=fixtureMatch(7203,12,'2026-11-30T12:00:00Z',arsenal,opponent,[final(2,0)],true);
+ const unrelated=fixtureMatch(7204,12,'2026-12-02T13:00:00Z',opponent,{teamId:3002,teamName:'Aston Villa'},[],false);
+ f.matches({11:[],12:[futureA,finished,unrelated],13:[futureB]});
+ const first=await observeStudentPremierLeagueFixtures(f.grant,team,null,now);
+ assert.deepEqual(first.changes,[]);assert.deepEqual(first.latest.map(item=>item.id),['pl:2026:7201','pl:2026:7202']);
+ assert.equal(first.checkedAt,now);assert.equal(first.latest[0].url,'https://api.openligadb.de/getmatchdata/7201');
+ assert.equal(first.latest.some(item=>'homeGoals'in item||'matchResults'in item),false);
+ const raw=f.f.sqlite.prepare("SELECT value FROM keys WHERE key='student-premier-league-fixture-snapshot:2026'").get() as {value:string};
+ assert.equal(raw.value.includes('pointsTeam'),false);assert.equal(raw.value.includes('matchResults'),false);
+ const calls=f.calls.length,repeat=await observeStudentPremierLeagueFixtures(f.grant,team,first.baseline,now+1);
+ assert.deepEqual(repeat.changes,[]);assert.equal(repeat.checkedAt,now);assert.equal(f.calls.length,calls);
+ const fresh=await observeStudentPremierLeagueFixtures(f.grant,team,first.baseline,now+2,undefined,now+1);
+ assert.equal(fresh.checkedAt,now+2);assert.equal(f.calls.length,calls);
+
+ const later=now+6*60*60_000+60_000,changed='2026-12-01T19:00:00.00';
+ const moved=fixtureMatch(7201,13,'2026-12-03T15:00:00Z',arsenal,opponent,[],false);
+ const added=fixtureMatch(7205,13,'2026-12-04T12:00:00Z',arsenal,opponent,[],false);
+ const newlyCovered=fixtureMatch(7206,14,'2026-12-05T12:00:00Z',arsenal,opponent,[],false);
+ f.group(13);f.markers({10:'2026-11-10T04:00:00.00',11:'2026-11-17T04:00:00.00',12:changed,13:'2026-12-01T19:01:00.00',14:'2026-12-01T19:02:00.00'});
+ f.matches({11:[],12:[],13:[moved,futureB,added],14:[newlyCovered]});
+ const update=await observeStudentPremierLeagueFixtures(f.grant,team,fresh.baseline,later);
+ assert.deepEqual(update.changes.map(item=>[item.id,item.change,item.previous?.round]),[
+  ['pl:2026:7201','updated',12],['pl:2026:7205','added',undefined],
+ ],JSON.stringify({latest:update.latest,baseline:JSON.parse(update.baseline)}));
+ assert.deepEqual(update.latest.map(item=>item.id),['pl:2026:7202','pl:2026:7201','pl:2026:7205','pl:2026:7206']);
+ assert.equal(update.latest.some(item=>item.id==='pl:2026:7206'&&item.change),false,'newly covered round seeds quietly');
+ const omitted=f.calls.length;
+ const unchanged=await observeStudentPremierLeagueFixtures(f.grant,team,update.baseline,later+1);
+ assert.deepEqual(unchanged.changes,[]);assert.equal(unchanged.latest.some(item=>item.id==='pl:2026:7203'),false);
+ assert.equal(f.calls.length,omitted,'a fresh aggregate snapshot avoids repeat provider reads');
+});
+
+test('fixture watch outage preserves prior state and revoked permissions prevent reads',async t=>{
+ const f=await setup(t),team=await premierLeagueTeam(f.grant,{id:teamId},now);
+ f.matches({11:[],12:[fixtureMatch(7211,12,'2026-12-02T12:00:00Z',arsenal,opponent,[],false)],13:[]});
+ const first=await observeStudentPremierLeagueFixtures(f.grant,team,null,now),before=f.calls.length;
+ f.fail('/getlastchangedate/pl/2026/13');
+ await assert.rejects(observeStudentPremierLeagueFixtures(f.grant,team,first.baseline,now+6*60*60_001),/OpenLigaDB/);
+ assert.equal(f.calls.length,before+3);
+ f.fail(null);let allowed=true;
+ const recovered=await observeStudentPremierLeagueFixtures(f.grant,team,first.baseline,now+12*60*60_001,()=>allowed);
+ assert.deepEqual(recovered.changes,[]);
+ allowed=false;const calls=f.calls.length;
+ await assert.rejects(observeStudentPremierLeagueFixtures(f.grant,team,recovered.baseline,now+18*60*60_001,()=>allowed),/unavailable/);
+ assert.equal(f.calls.length,calls);
 });
