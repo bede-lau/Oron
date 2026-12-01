@@ -18,12 +18,14 @@ type Job={group:string;actor:string;notice:string;consent:string;binding:string;
 type Row={id:string;owner:string;data:string;created_at:number};
 const pending=(s:GroupNoticeStatus)=>s==='queued'||s==='deferred';
 const responseNotice="json_extract(n.value,'$.kind') IN ('accepted','agreed','vote-withdrawn','response-changed')";
-const permittedNotice=`SELECT CASE WHEN ${responseNotice} THEN json_extract(g.data,'$.plan.start') END AS cutoff FROM records g,json_each(g.data,'$.members') m,json_each(m.value,'$.notices') n
+const planNotice="json_extract(n.value,'$.kind') IN ('proposed','time-changed')";
+const currentPlanNotice=`(${responseNotice} OR ${planNotice})`;
+const permittedNotice=`SELECT CASE WHEN ${currentPlanNotice} THEN json_extract(g.data,'$.plan.start') END AS cutoff FROM records g,json_each(g.data,'$.members') m,json_each(m.value,'$.notices') n
  WHERE g.kind='coordination-group' AND g.id=? AND json_extract(m.value,'$.actor')=? AND json_extract(m.value,'$.state')='joined'
  AND json_extract(m.value,'$.telegram.id')=? AND json_extract(m.value,'$.telegram.scope')=?
  AND json_extract(m.value,'$.telegram.binding')=? AND json_extract(n.value,'$.id')=? AND COALESCE(json_extract(n.value,'$.superseded'),0)<>1
- AND (NOT (${responseNotice}) OR (json_extract(g.data,'$.plan.id')=json_extract(n.value,'$.planId')
- AND json_extract(g.data,'$.plan.latestResponseNotice')=json_extract(n.value,'$.id')))`;
+ AND (NOT ${currentPlanNotice} OR (json_extract(g.data,'$.plan.id')=json_extract(n.value,'$.planId') AND json_extract(g.data,'$.plan.start') IS NOT NULL))
+ AND (NOT (${responseNotice}) OR json_extract(g.data,'$.plan.latestResponseNotice')=json_extract(n.value,'$.id'))`;
 const boardGate=` AND EXISTS (${permittedNotice})`;
 const allowed=(actor:string)=>runtime().GROUP_COORDINATION_PREVIEW==='true'&&studentGroupNoticeActors().includes(actor);
 

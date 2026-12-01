@@ -34,6 +34,10 @@ The student feed selector and private Telegram review pin TechCrunch to its offi
 
 Join, decline and leave still use the exact signed group revision. The board can show a current invitation, member view, closed access or an unresolved check. After an ambiguous mutation response, remove the old view and ask for the current signed state once. A fresh invitation or member response becomes current. A definitive denial closes access. A second unavailable response leaves the retry action as a membership read. The existing group data and applicable notices remain governed by the server’s membership revision.
 
+## Deliver a current group plan notice
+
+Before claiming a queued proposal, time change or response alert, require the exact current plan and a future start. Check the same plan and recipient again immediately before sending. For vote responses also require the latest response notice. Withdrawing a plan can send its own generic board update. It makes pending alerts for that earlier plan cancel and preserves the history of alerts already sent or uncertain.
+
 ## Download a selected period of the private manual ledger
 
 The spending ledger can be closed, open, or open with an export read in flight. Export captures the selected month or all entries, then reads the current signed ledger. It writes the chosen rows to a local JSON file with currency and basis. An invalid or failed snapshot leaves the file absent. Closing the ledger cancels an in-progress export. Entry review, confirmation, forecasts and bank consent keep their separate states.

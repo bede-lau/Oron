@@ -174,7 +174,7 @@ test('the signed worker processes eight at most and only still-visible notices; 
  assert.equal((await f.get(b)).notices.length,12);
  assert.equal((await f.tick()).checked,8);assert.ok(f.sends.length<=8);
  assert.equal((await f.tick()).checked,5);
- assert.equal(f.sends.length,12);assert.equal(f.receipts().filter(r=>r.status==='cancelled').length,1);
+ assert.equal(f.sends.length,1,'only the latest current plan time is eligible');assert.equal(f.receipts().filter(r=>r.status==='cancelled').length,12);
  await f.tick(noon+15*24*hour);assert.equal(f.receipts().length,0);
  assert.equal((await f.get(b)).access,'member');
 });
@@ -194,6 +194,50 @@ test('removing a plan window cancels obsolete queued proposals and delivers the 
  assert.equal(lost.plan,null);assert.equal(f.receipts().length,3);await f.tick();await f.tick();
  assert.deepEqual(f.receipts().map(r=>r.status).sort(),['cancelled','cancelled','sent']);assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
  const notices=(await f.get(b)).notices;assert.equal(notices.find((n:Data)=>n.kind==='proposed').delivery,'cancelled');assert.equal(notices.find((n:Data)=>n.kind==='time-changed').delivery,'cancelled');assert.equal(notices.find((n:Data)=>n.kind==='withdrawn').delivery,'sent');
+});
+
+test('explicitly withdrawing a plan cancels the queued proposal alert and delivers only the withdrawal',async t=>{
+ t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);await f.enable(b);
+ const plan=(await f.propose()).plan;
+ await f.post(a,{operation:'withdraw-plan',planId:plan.id});
+ assert.equal(f.receipts().length,2);
+ await f.tick();
+ assert.deepEqual(f.receipts().map(r=>r.status).sort(),['cancelled','sent']);
+ assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
+ const notices=(await f.get(b)).notices;
+ assert.equal(notices.find((n:Data)=>n.kind==='proposed').delivery,'cancelled');
+ assert.equal(notices.find((n:Data)=>n.kind==='withdrawn').delivery,'sent');
+});
+
+test('rescheduling before delivery cancels the old proposal and delivers only the current time change',async t=>{
+ t.mock.method(Date,'now',()=>noon);const f=await fixture();t.after(f.close);await f.enable(b);
+ const original=(await f.propose()).plan;
+ const changed=await f.post(a,{operation:'reschedule-plan',planId:original.id,start:original.start+hour,end:original.end+hour});
+ assert.notEqual(changed.plan.id,original.id);
+ await f.tick();
+ assert.deepEqual(f.receipts().map(r=>r.status).sort(),['cancelled','sent']);
+ assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
+ const notices=(await f.get(b)).notices;
+ assert.equal(notices.find((n:Data)=>n.kind==='proposed').delivery,'cancelled');
+ assert.equal(notices.find((n:Data)=>n.kind==='time-changed').delivery,'sent');
+});
+
+test('a plan alert expires when the start passes before the scheduler claims it',async t=>{
+ let now=noon;t.mock.method(Date,'now',()=>now);const f=await fixture();t.after(f.close);await f.enable(b);
+ const plan=(await f.propose()).plan;now=plan.start;
+ await f.tick(now);
+ assert.deepEqual(f.receipts().map(r=>r.status),['cancelled']);
+ assert.deepEqual(f.sends,[]);
+});
+
+test('a plan alert whose start passes after claim is withheld before Telegram dispatch',async t=>{
+ let now=noon;t.mock.method(Date,'now',()=>now);const f=await fixture();t.after(f.close);await f.enable(b);
+ const plan=(await f.propose()).plan;
+ f.onNext('SELECT 1 AS ok FROM records WHERE id=? AND owner=? AND kind=? AND data=?',()=>{now=plan.start;});
+ await f.tick(noon);
+ assert.deepEqual(f.sends,[]);
+ await f.tick(plan.start);
+ assert.deepEqual(f.receipts().map(r=>r.status),['cancelled']);
 });
 
 test('window withdrawal preserves previously sent and uncertain delivery receipts',async t=>{
