@@ -1370,7 +1370,6 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
   assert.equal(f.rows('action').find(a=>a.payload.kind==='email')?.status,'draft','quiet hours do not delay web progress');
   assert.deepEqual([calGets,emailPosts,mail.length],[2,0,0]);
   await tickAt(start+61*60_000);
-  await tickAt(start+77*60_000);
   assert.deepEqual([calGets,emailPosts,mail.length],[2,1,0]);
   assert.equal(buttons('Approve & run').length,2);
   const secondApproval=callback(704,buttons('Approve & run')[1].body);
@@ -1378,6 +1377,8 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
   await deliver(secondApproval);
   assert.deepEqual([calendar.length,mail.length],[1,1]);
   assert.equal((await getRun('owner',runId))?.status,'succeeded');
+  await tickAt(start+77*60_000);
+  assert.deepEqual([calGets,emailPosts,calendar.length,mail.length],[2,1,1,1]);
   return;
  }
  const {claimRun}=await import('../lib/oron/workflow-store.ts');
