@@ -21,7 +21,7 @@ async function setup(t){
  const outbound=[];
  const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:config.compatibility_flags,compatibilityDate:config.compatibility_date,
   d1Databases:['DB'],log:new Log(LogLevel.WARN),bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,57).toString('base64'),
-   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster},
+   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster},
   async outboundService(request){outbound.push(new URL(request.url).host);throw new Error('Unexpected external request');},
  });
  t.after(()=>worker.dispose());
@@ -56,6 +56,46 @@ async function setup(t){
  }
  return {api,day,action,review,confirm,capture,change,apply,outbound,db};
 }
+
+test('compiled student CSV expense imports one approved row and fences exact repeats per workspace',{timeout:30_000},async t=>{
+ const f=await setup(t),ledger='/api/student-workspace/spending-ledger';
+ const record={digest:'27'.repeat(32),row:2,fields:{date:'2026-11-25',amount:'12.80',currency:'GBP',category:'Books'}};
+ const importReview=(actor,data=record,status=200)=>f.api(actor,ledger+'/import-review',data,status);
+ const confirm=(actor,{token},status=200)=>f.api(actor,ledger+'/confirm',{token,confirmed:true},status);
+ const read=actor=>f.api(actor,ledger);
+ await importReview('outside-student',record,404);
+ await importReview(a,{...record,filename:'never-upload-this.csv'},400);
+ await importReview(a,{...record,fields:{...record.fields,description:'Private source description'}},400);
+ const pending=await importReview(a);
+ assert.deepEqual(pending.source,{kind:'csv',row:2});
+ assert.deepEqual(pending.fields,{date:'2026-11-25',amountMinor:1280,currency:'GBP',kind:'expense',basis:'recorded',category:'Books'});
+ assert.deepEqual((await read(a)).entries,[]);
+ await confirm(b,pending,409);
+ const saved=await confirm(a,pending);
+ assert.equal(saved.entries.length,1);
+ assert.deepEqual((await confirm(a,pending)).entries,saved.entries);
+ await importReview(a,record,409);
+ const matchingValues=await importReview(a,{...record,row:3});
+ assert.notEqual(matchingValues.id,pending.id);
+ const peer=await importReview(b);
+ assert.notEqual(peer.id,pending.id);
+ await confirm(a,matchingValues);
+ await confirm(b,peer);
+ const own=await read(a),other=await read(b);
+ assert.deepEqual(own.entries.map(item=>item.source.row).sort((left,right)=>left-right),[2,3]);
+ assert.equal(own.totals[0].recordedExpense,2560);
+ assert.deepEqual(other.entries.map(item=>item.source),[{kind:'csv',row:2}]);
+ assert.equal(other.totals[0].recordedExpense,1280);
+ const original=own.entries.find(item=>item.id===pending.id);
+ const edit=await f.api(a,ledger+'/review',{operation:'edit',id:original.id,expectedVersion:original.version,
+  fields:{...record.fields,category:'Course materials',basis:'recorded',kind:'expense'}});
+ const updated=await confirm(a,edit);
+ assert.deepEqual(updated.entries.find(item=>item.id===original.id).source,{kind:'csv',row:2});
+ const raw=await f.db.prepare("SELECT value FROM keys WHERE key LIKE 'private-manual-ledger:%'").all();
+ assert.equal(raw.results.length,2);
+ assert.ok(raw.results.every(item=>!item.value.includes(record.digest)&&!item.value.includes('Course materials')));
+ assert.deepEqual(f.outbound,[]);
+});
 
 test('compiled private memory recap rechecks all exact sources through a content-free read',{timeout:30_000},async t=>{
  const f=await setup(t),memory='/api/student-workspace/memory';

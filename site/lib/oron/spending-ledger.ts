@@ -1,21 +1,22 @@
 import {HttpError} from './auth';
-import {ledgerCurrencyTotals,parseLedgerMinor} from './spending-ledger-summary';
+import {ledgerCurrencies,ledgerCurrencyTotals,parseLedgerMinor,validLedgerDate} from './spending-ledger-summary';
 import {db,keyGet,seal,unseal} from './store';
 import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,type StudentGrant} from './student-workspace';
 
-const currencies={GBP:2,EUR:2,USD:2,JPY:0,KWD:3} as const;
+const currencies=ledgerCurrencies;
 export type LedgerCurrency=keyof typeof currencies;
 type Kind='expense'|'income';
 type Basis='recorded'|'estimated';
 type Operation='add'|'edit'|'forget';
 type Fields={date:string;amountMinor:number;currency:LedgerCurrency;kind:Kind;basis:Basis;category:string};
-export type LedgerEntry=Fields&{id:string;version:string};
+export type LedgerSource={kind:'csv';row:number};
+export type LedgerEntry=Fields&{id:string;version:string;source?:LedgerSource};
 type SubscriptionOccurrence={id:string;occurrenceDate:string};
 type SubscriptionSource=SubscriptionOccurrence&{version:string};
 type StoredEntry=LedgerEntry&{lastReview:string;subscriptionSource?:SubscriptionSource};
 type Removed={id:string;review:string;until:number};
 type Contents={entries:StoredEntry[];removed:Removed[]};
-type Draft={operation:Operation;id:string;expectedVersion:string|null;fields:Fields|null};
+type Draft={operation:Operation;id:string;expectedVersion:string|null;fields:Fields|null;source?:LedgerSource};
 type Approval=Draft&{reviewId:string;expires:number};
 export type LedgerReview=Draft&{token:string};
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(v);
@@ -50,7 +51,7 @@ function validated(body:unknown):Draft {
   const base={operation,id:input.id,expectedVersion:input.expectedVersion as string|null};
   if(operation==='forget')return {...base,fields:null};
   const {date,currency,amount,kind,basis,category=''}=object(input.fields);
-  if(typeof date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(date)||date<'1900-01-01'||!Number.isFinite(Date.parse(date+'T00:00:00Z'))||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date)throw fail('Choose a valid calendar date.');
+  if(!validLedgerDate(date))throw fail('Choose a valid calendar date.');
   if(typeof currency!=='string'||!Object.hasOwn(currencies,currency))throw fail('Choose a supported currency.');
   const code=currency as LedgerCurrency,scale=currencies[code];
   const amountMinor=parseLedgerMinor(amount,scale);
@@ -79,8 +80,8 @@ export async function studentBillSource(grant:StudentGrant,id:string,version:str
   const {date,amountMinor,currency,kind,basis,category}=entry;
   return {entry:{id,version,date,amountMinor,currency,kind,basis,category},guard:{sql:' AND (SELECT value FROM keys WHERE key=?) IS ?',bindings:[key(grant.scope),raw]}};
 }
-function publicEntry({id,version,date,amountMinor,currency,kind,basis,category}:StoredEntry):LedgerEntry {
-  return {id,version,date,amountMinor,currency,kind,basis,category};
+function publicEntry({id,version,date,amountMinor,currency,kind,basis,category,source}:StoredEntry):LedgerEntry {
+  return {id,version,date,amountMinor,currency,kind,basis,category,...(source?{source}:{})};
 }
 function view(contents:Contents) {
   const entries=contents.entries.map(publicEntry);
@@ -146,8 +147,9 @@ export async function recordSubscriptionExpense(grant:StudentGrant,input:{
   }
   throw conflict();
 }
-export async function reviewSpending(owner:string,body:unknown,now=Date.now(),student?:StudentGrant):Promise<LedgerReview> {
+export async function reviewSpending(owner:string,body:unknown,now=Date.now(),student?:StudentGrant,source?:LedgerSource):Promise<LedgerReview> {
   const draft=validated(body),{value}=await read(owner,student);
+  if(source)draft.source=source;
   const entry=value.entries.find(e=>e.id===draft.id);
   if(draft.operation==='add'?entry||value.removed.some(r=>r.id===draft.id&&r.until>now):!entry||entry.version!==draft.expectedVersion)throw conflict();
   if(draft.operation==='add'&&value.entries.length>=maxEntries)throw fail('The ledger supports up to 500 entries.');
@@ -155,6 +157,29 @@ export async function reviewSpending(owner:string,body:unknown,now=Date.now(),st
   const token=await seal(JSON.stringify(approval),approvalScope(owner,student));
   await currentLedger(owner,student);
   return {...draft,fields:draft.operation==='forget'&&entry?{date:entry.date,amountMinor:entry.amountMinor,currency:entry.currency,kind:entry.kind,basis:entry.basis,category:entry.category}:draft.fields,token};
+}
+async function csvEntryId(scope:string,digest:string,row:number):Promise<string>{
+  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-ledger-csv-v1',scope,digest,row])))).slice(0,16);
+  bytes[6]=(bytes[6]&0x0f)|0x40;bytes[8]=(bytes[8]&0x3f)|0x80;
+  const hex=Array.from(bytes,value=>value.toString(16).padStart(2,'0')).join('');
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+}
+export async function reviewStudentCsvExpense(grant:StudentGrant,body:unknown,now=Date.now()):Promise<LedgerReview>{
+  await currentLedger(grant.scope,grant);
+  const input=object(body),fields=object(input.fields);
+  if(Object.keys(input).sort().join(',')!=='digest,fields,row'||typeof input.digest!=='string'||!/^[a-f0-9]{64}$/i.test(input.digest)||!Number.isInteger(input.row)||Number(input.row)<2||Number(input.row)>201||
+    Object.keys(fields).some(name=>!['amount','category','currency','date'].includes(name))||!Object.hasOwn(fields,'date')||!Object.hasOwn(fields,'amount')||!Object.hasOwn(fields,'currency'))throw fail('Choose one valid CSV expense row to review.');
+  if(Object.hasOwn(fields,'category')&&typeof fields.category!=='string')throw fail('Choose a plain-text category or leave it blank.');
+  const row=Number(input.row),source:LedgerSource={kind:'csv',row},id=await csvEntryId(grant.scope,input.digest.toLowerCase(),row);
+  const alreadySaved=async()=>{
+    const {value}=await read(grant.scope,grant);
+    return value.entries.some(entry=>entry.id===id&&entry.source?.kind==='csv'&&entry.source.row===row);
+  };
+  const duplicate=()=>new HttpError(409,'This CSV row is already in your ledger.');
+  if(await alreadySaved())throw duplicate();
+  const draft={operation:'add',id,expectedVersion:null,fields:{date:fields.date,amount:fields.amount,currency:fields.currency,kind:'expense',basis:'recorded',category:fields.category??''}};
+  try{return await reviewSpending(grant.scope,draft,now,grant,source);}
+  catch(error){if(error instanceof HttpError&&error.status===409&&await alreadySaved())throw duplicate();throw error;}
 }
 export async function confirmSpending(owner:string,body:unknown,now=Date.now(),student?:StudentGrant):Promise<SpendingLedger> {
   await currentLedger(owner,student);const input=object(body);
@@ -172,7 +197,7 @@ export async function confirmSpending(owner:string,body:unknown,now=Date.now(),s
     if(approval.operation==='add'){
       if(entry||removed||!approval.fields)throw conflict();
       if(value.entries.length>=maxEntries)throw fail('The ledger supports up to 500 entries.');
-      value.entries.push({...approval.fields,id:approval.id,version:crypto.randomUUID(),lastReview:approval.reviewId});
+      value.entries.push({...approval.fields,id:approval.id,version:crypto.randomUUID(),lastReview:approval.reviewId,...(approval.source?{source:approval.source}:{})});
     }else{
       if(!entry||entry.version!==approval.expectedVersion)throw conflict();
       if(approval.operation==='forget'){
