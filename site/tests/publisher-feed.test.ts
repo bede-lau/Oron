@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   PUBLISHER_FEEDS,
+  googleNewsFeedUrl,
+  readGoogleNewsFeed,
   readPublisherFeed,
   type PublisherFeedId,
 } from '../lib/oron/publisher-feed';
@@ -54,6 +56,25 @@ test('publisher registry exposes the fixed TechCrunch and ECB RSS endpoints with
   assert.equal(PUBLISHER_FEEDS.techcrunch.feedUrl, 'https://techcrunch.com/feed/');
   assert.match(PUBLISHER_FEEDS.techcrunch.attribution, /TechCrunch/);
   assert.match(PUBLISHER_FEEDS.techcrunch.attribution, /attribution and link/);
+});
+
+test('Google News query RSS uses fixed UK parameters and only normalized result URLs with publisher names', async () => {
+  const query='Blackpink concert London',feed=googleNewsFeedUrl(query),link='https://news.google.com/rss/articles/CBMiFixture/?oc=5&amp;hl=en-GB';
+  assert.equal(feed,'https://news.google.com/rss/search?q=Blackpink+concert+London&hl=en-GB&gl=GB&ceid=GB%3Aen');
+  const body=rss('<item><guid>fixture-guid</guid><title>London concert announced</title><link>'+link+'</link><pubDate>'+published+'</pubDate><source url="https://publisher.example/story">Fixture Music Desk</source></item>','Google News').replace('?>',' standalone="yes"?>');
+  const snapshot=await readGoogleNewsFeed(query,async(input,request)=>{
+    assert.equal(String(input),feed);assert.equal(request?.method,'GET');assert.equal(request?.redirect,'manual');
+    return new Response(body,{headers:{'content-type':'application/rss+xml'}});
+  });
+  assert.equal(snapshot.feedId,'google-news');assert.equal(snapshot.feedUrl,feed);
+  assert.deepEqual(snapshot.items[0],{id:'fixture-guid',title:'London concert announced',url:'https://news.google.com/rss/articles/CBMiFixture',summary:'',publishedAt:'2026-10-27T10:15:00.000Z',updatedAt:null,publisher:'Google News',sourceName:'Fixture Music Desk'});
+  assert.throws(()=>googleNewsFeedUrl('https://evil.example'),/short public Google News query/);
+  await assert.rejects(()=>readGoogleNewsFeed(query,async()=>new Response(rss(rssItem({link:'https://news.google.com/other/path'})),{headers:{'content-type':'application/rss+xml'}})),/unsafe result link/);
+  const unsafeSource=rss('<item><guid>unsafe-source</guid><title>Another headline</title><link>https://news.google.com/rss/articles/CBMiOther</link><source url="https://theverge.com/">theverge.com</source></item>');
+  const withoutLink=await readGoogleNewsFeed(query,async()=>new Response(unsafeSource,{headers:{'content-type':'application/rss+xml'}}));
+  assert.equal(withoutLink.items[0].sourceName,undefined);
+  const invalidDeclaration=rss(rssItem({})).replace('?>',' standalone="maybe"?>');
+  await assert.rejects(()=>readPublisherFeed('techcrunch',fetchFor(invalidDeclaration)),/unsupported XML declaration/);
 });
 
 test('reads RSS 2.0 items with stable ID, normalized same-host URL, source title and dates', async () => {

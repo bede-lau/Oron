@@ -10,7 +10,7 @@ import {observeStudentPrice,priceCoverage} from './student-price-watch';
 import {readWordPressPosts,wordPressFeedFromUrl,wordPressHome} from './wordpress-posts';
 import {readYouTubeAtom} from './youtube-atom';
 import {isYouTubeFeedId,youtubeChannelUrl,youtubeFeedFromUrl,type YouTubeFeedId} from './youtube-uploads';
-import {PUBLISHER_FEEDS,readPublisherFeed} from './publisher-feed';
+import {PUBLISHER_FEEDS,googleNewsFeedUrl,readGoogleNewsFeed,readPublisherFeed} from './publisher-feed';
 
 import {observeStudentTube,type TubeObservation} from './student-tube-status';
 import {exactTubeLine,tubeApiUrl} from './tube-lines';
@@ -18,12 +18,13 @@ import {exactTubeLine,tubeApiUrl} from './tube-lines';
 export const studentBlogHome='https://terrytao.wordpress.com/';
 export type StudentWordPressBinding={siteId:number;title:string};
 const legacyStudentBlog:StudentWordPressBinding={siteId:817149,title:'What’s new by Terence Tao'};
-export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'techcrunch-news'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic';
-type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number;publisher?:'techcrunch'};
+export type StudentFeedSource='google-news'|'slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'techcrunch-news'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic';
+type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number;publisher?:'techcrunch'|'google-news';sourceName?:string};
 type TopicChange={kind:'Topic';id:string;url:string;title:string;observed:number};
 export type StudentFeedChange=TopicChange|StudentNewsChange|Publication|TubeObservation|StudentFilingNotice|ConcertListing;
 export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'public-topic':'Public indexed search results can be incomplete or delayed; the first qualifying search is a silent baseline.',
+ 'google-news':'Up to 50 recent Google News indexed results for this query; coverage may be incomplete or delayed. Your query is sent to Google. The first successful check sets a quiet baseline; links open the Google News result.',
  'vortex-concerts':vortexCoverage,
  'sec-filings':secWatchCoverage,
  'slc-news':slcCoverage,
@@ -33,7 +34,7 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'public-topic':'Public topic search','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'google-news':'Google News','public-topic':'Public topic search','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
  if(typeof input!=='string'||input.length>200)return null;
@@ -43,6 +44,7 @@ export function studentChannelId(input:unknown):YouTubeFeedId|null {
  return youtubeFeedFromUrl(value);
 }
 export function studentFeedUrl(source:unknown,input:unknown):string|null {
+ if(source==='google-news'){if(typeof input!=='string')return null;try{return googleNewsFeedUrl(input);}catch{return null;}}
  if(source==='vortex-concerts')return input===undefined||input===vortexListing?vortexListing:null;
  if(source==='sec-filings'){const issuer=secWatchIssuer(input);return issuer?secIssuerPage(issuer):null;}
  if(source==='retail-price')return swishVariantUrl(input);
@@ -67,8 +69,8 @@ export function studentFeedLabel(item:StudentFeedChange) {
  if(item.kind==='Observed')return item.title+' · Observed '+new Date(item.observed).toISOString().slice(0,16).replace('T',' ')+' UTC';
  if(item.kind==='Published'||item.kind==='Updated')return studentNewsLabel(item);
  // Keep creator-supplied URLs and Telegram mentions out of notification text.
- const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?(item.kind==='Posted'&&item.publisher==='techcrunch'?'Publisher post':item.kind==='Posted'?'WordPress post':'YouTube video'):item.title;
- return item.kind+' '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
+ const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?(item.kind==='Posted'&&item.publisher==='techcrunch'?'Publisher post':item.kind==='Posted'&&item.publisher==='google-news'?'News headline':item.kind==='Posted'?'WordPress post':'YouTube video'):item.title;
+ return (item.kind==='Posted'&&item.publisher==='google-news'?'Google News'+(item.sourceName?' · '+item.sourceName:'')+' · ':'')+item.kind+' '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
 }
 async function publisherRead<T>(grant:StudentGrant,read:(fetcher:typeof fetch)=>Promise<T>){
  const allowed=async()=>studentWatchEnabled(grant.actor)&&await studentGrantCurrent(grant);
@@ -99,26 +101,29 @@ export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSo
  if(source==='retail-price')return observeStudentPrice(scope,url,terms,raw,now);
  if(source==='tfl-line')return observeStudentTube(scope,url,raw,now);
  if(source==='slc-news')return observeSlcNews(raw,await readStudentSlcNews(scope,now),now);
- const wordpress=source==='wordpress-posts',techcrunch=source==='techcrunch-news',channel=studentChannelId(url),blogId=wordpress?wordPressFeedFromUrl(url):null;
+ const wordpress=source==='wordpress-posts',techcrunch=source==='techcrunch-news',googleNews=source==='google-news',channel=studentChannelId(url),blogId=wordpress?wordPressFeedFromUrl(url):null;
+ const googleQuery=googleNews?new URL(url).searchParams.get('q')??'':null;
  const binding=blog??(url===studentBlogHome?legacyStudentBlog:null);
- if(source==='vortex-concerts'?url!==vortexListing:wordpress?!blogId||!binding||wordPressHome(blogId)!==url:techcrunch?url!==PUBLISHER_FEEDS.techcrunch.feedUrl:!channel||youtubeChannelUrl(channel)!==url)throw new Error('Invalid public publisher address.');
+ if(source==='vortex-concerts'?url!==vortexListing:wordpress?!blogId||!binding||wordPressHome(blogId)!==url:techcrunch?url!==PUBLISHER_FEEDS.techcrunch.feedUrl:googleNews?googleQuery===null||studentFeedUrl('google-news',googleQuery)!==url:!channel||youtubeChannelUrl(channel)!==url)throw new Error('Invalid public publisher address.');
  return publisherRead(grant,async boundedRead=>{
   if(source==='vortex-concerts')return observeConcerts(raw,await readVortex(boundedRead,now),phrase);
   const snapshot=wordpress
    ?await readWordPressPosts(blogId!,boundedRead,binding!.siteId,new URL(url).origin)
    :techcrunch
    ?await readPublisherFeed('techcrunch',boundedRead)
+   :googleNews
+   ?await readGoogleNewsFeed(googleQuery!,boundedRead)
    :await readYouTubeAtom(channel!,boundedRead);
   const previous:{asOf:number;seen:string[];urls?:string[]}=raw?JSON.parse(raw):{asOf:now,seen:[]};
-  const seen=new Set(previous.seen),urls=new Set(techcrunch?previous.urls??[]:[]),changes:Publication[]=[];
+  const seen=new Set(previous.seen),urls=new Set(techcrunch||googleNews?previous.urls??[]:[]),changes:Publication[]=[];
   for(const item of snapshot.items){
    const published=Date.parse(item.publishedAt!);
-   if(raw && !seen.has(item.id) && (!techcrunch||!urls.has(item.url)) && published>previous.asOf && published<=now)
-    changes.push({kind:wordpress||techcrunch?'Posted':'Uploaded',id:item.id,url:item.url,title:item.title,published,...(techcrunch?{publisher:'techcrunch' as const}:{})});
+   if(raw && !seen.has(item.id) && (!(techcrunch||googleNews)||!urls.has(item.url)) && published>previous.asOf && published<=now)
+    changes.push({kind:wordpress||techcrunch||googleNews?'Posted':'Uploaded',id:item.id,url:item.url,title:item.title,published,...(techcrunch?{publisher:'techcrunch' as const}:googleNews?{publisher:'google-news' as const,...(item.sourceName?{sourceName:item.sourceName}:{})}:{})});
    seen.delete(item.id);seen.add(item.id);
-   if(techcrunch){urls.delete(item.url);urls.add(item.url);}
+   if(techcrunch||googleNews){urls.delete(item.url);urls.add(item.url);}
   }
   changes.sort((a,b)=>b.published-a.published);
-  return {baseline:JSON.stringify({asOf:Math.max(now,previous.asOf),seen:[...seen].slice(-200),...(techcrunch?{urls:[...urls].slice(-200)}:{})}),changes};
+  return {baseline:JSON.stringify({asOf:Math.max(now,previous.asOf),seen:[...seen].slice(-200),...(techcrunch||googleNews?{urls:[...urls].slice(-200)}:{})}),changes};
  });
 }
