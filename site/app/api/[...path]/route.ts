@@ -895,7 +895,10 @@ async function handle(request:Request){
   if(path[0]==='metrics'&&method==='GET')return json(aggregateMetrics(await list(owner,'task-outcome',100)));
   if(path[0]==='google'){
    if(path[1]==='start'&&method==='POST')return json(await googleStart(owner,new URL(request.url).origin,(await jsonBody(request)).purpose));
-   if(path[1]==='callback'&&method==='GET'){await googleCallback(owner,new URL(request.url));return Response.redirect(new URL('/?connected=google',request.url));}
+   if(path[1]==='callback'&&method==='GET'){
+    const purpose=await googleCallback(owner,new URL(request.url));
+    return Response.redirect(new URL(purpose==='tasks'?'/?connected=google#settings':'/?connected=google',request.url));
+   }
   }
   if(path[0]==='state'&&method==='GET'){
    const workspace=await loadWorkspaceState(user,owner);

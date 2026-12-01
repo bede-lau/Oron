@@ -23,6 +23,7 @@ import {
 
 type GoogleSettings = {
   googleConnected?: boolean;
+  googleTasksEnabled?: boolean;
   googleLiveStatus?: "connected" | "needs_attention" | "unverified" | "not_connected";
   googleLiveDetail?: string;
   googleConfigured?: boolean;
@@ -111,7 +112,7 @@ export function GoogleConnection({
     }
   }
 
-  async function connect(purpose?: "contacts-read" | "contacts-create") {
+  async function connect(purpose?: "contacts-read" | "contacts-create" | "tasks") {
     setConnecting(true);
     try {
       const { url } = await postJson<{ url: string }>("/api/google/start", purpose ? {purpose} : {});
@@ -167,7 +168,9 @@ export function GoogleConnection({
                   : "Connect Google"}
             </Button>
             {settings.googleConnected && <><Button type="button" variant="outline" disabled={connecting} onClick={()=>void connect("contacts-read")}>Authorize read-only contact search</Button><Button type="button" variant="outline" disabled={connecting} onClick={()=>void connect("contacts-create")}>Authorize Google Contacts creation</Button></>}
+            {settings.googleConnected && !settings.googleTasksEnabled && <Button type="button" variant="outline" disabled={connecting} onClick={()=>void connect("tasks")}>Enable Google Tasks</Button>}
           </div>
+          {settings.googleTasksEnabled && <p className="field-hint" role="status">Google Tasks permission enabled</p>}
           <Collapsible className="disclosure google-credential-disclosure">
             <CollapsibleTrigger render={<Button variant="ghost" />}>
               <ChevronRight size={14} aria-hidden="true" />

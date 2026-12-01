@@ -78,6 +78,10 @@ Status recorded 11 October 2026. Canonical site: [Oron](https://oron-assistant-2
 - Still pending: the client secret and the owner's OAuth authorization. The Google app is observed in **Testing** status; no longevity assumption is made.
 - After credentials are entered in Oron Settings, complete Google authorization and verify all three services.
 
+### Enable Google Tasks
+
+With your Google account already connected, open **Settings → Google → Enable Google Tasks**. Oron asks Google for the Tasks permission in addition to your existing grants. Select the same Google account and review the consent. After Google returns to Settings, open Action review and select **Google Task** to check provider availability. Each task you create still needs an exact approval. For an end-to-end Telegram check, link a named private commitment to that reviewed task, then complete the exact task in Google Tasks and check for one verified Telegram notice. [Google incremental authorization](https://developers.google.com/identity/protocols/oauth2/web-server#incrementalAuth)
+
 ## Notion
 
 - The workspace-specific internal **Oron** connection has been created and verified. Read content is enabled; Update content, Insert content, comment access and agent capabilities are disabled, with No user information selected. The Notion UI confirmed the update.
