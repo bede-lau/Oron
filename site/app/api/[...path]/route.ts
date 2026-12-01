@@ -287,13 +287,14 @@ async function handle(request:Request){
      if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','readContent','summarizeContent','searchInbox'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your message content controls.');
     }
     if(contacts){
-     const keys=b?.operation==='search'?['operation','version','name','includeEmail']:b?.operation==='start'?['operation']:['operation','version'];
-     if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','search'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your Contacts search and connection controls.');
+     const keys=b?.operation==='search'?['operation','version','name','includeEmail','includeSelection']:b?.operation==='confirmMatch'?['operation','version','selection']:b?.operation==='start'?['operation']:['operation','version'];
+     if(!b||typeof b!=='object'||Array.isArray(b)||!['start','confirm','disconnect','search','confirmMatch'].includes(b.operation)||Object.keys(b).some(k=>!keys.includes(k)))throw new HttpError(400,'Use your Contacts search and connection controls.');
     }
     if(content&&b.operation==='searchInbox')data=await (await import('@/lib/oron/student-gmail-search')).searchStudentGmail(g,b.version,b.metadataVersion,b.query,b.consent,b.cursor,request.signal);
     else if(content&&b.operation==='readContent')data=await (await import('@/lib/oron/student-gmail-summary')).readGmailContentForSummary(g,b.version,b.metadataVersion,b.selection,b.consent);
     else if(content&&b.operation==='summarizeContent')data=await (await import('@/lib/oron/student-gmail-summary')).summarizeGmailContent(g,b,request.signal);
-    else if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,request.signal);
+    else if(contacts&&b.operation==='search')data=await (await import('@/lib/oron/student-contacts')).searchStudentContacts(g,b.version,b.name,b.includeEmail,b.includeSelection,request.signal);
+    else if(contacts&&b.operation==='confirmMatch')data=await (await import('@/lib/oron/student-contacts')).confirmStudentContactMatch(g,b.version,b.selection,request.signal);
     else if(suggestion)data=await (await import('@/lib/oron/student-gmail-draft-suggestion')).suggestGmailReplyDraft(g,b,request.signal);
     else if(replyDraft)data=await (await import('@/lib/oron/student-gmail-reply-drafts')).gmailReplyDraft(g,b);
     else if(followup)data=await (await import('@/lib/oron/student-gmail-followup')).gmailFollowup(g,b);

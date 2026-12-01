@@ -26,6 +26,8 @@ export function googleFixture(origin='http://localhost'){
  }
  const enableContacts=()=>Object.assign(config,{STUDENT_CONTACTS_PARTICIPANTS:'["student-a","student-b"]',STUDENT_CONTACTS_PROJECT_NUMBER:'550011',STUDENT_CONTACTS_CLIENT_ID:contactsClient,STUDENT_CONTACTS_CLIENT_SECRET:'fixture-contacts-secret'});
  let peopleResponse:((url:URL,sub:string)=>Response|Promise<Response>)|undefined;
+ let peopleGetResponse:((url:URL,sub:string)=>Response|Promise<Response>)|undefined;
+ const peopleGetCalls:{url:URL;sub:string}[]=[];
  const mailCalls:string[]=[];let onInbox:(()=>Promise<void>)|undefined;
  function enableMail(){Object.assign(config,{STUDENT_GMAIL_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GMAIL_PROJECT_NUMBER:'661144',STUDENT_GMAIL_CLIENT_ID:mailClient,STUDENT_GMAIL_CLIENT_SECRET:'fixture-mail-secret'});}
  const contentCalls:string[]=[],searchCalls:string[]=[];
@@ -61,8 +63,10 @@ export function googleFixture(origin='http://localhost'){
   const who=access.get(token);
   if(url.href==='https://openidconnect.googleapis.com/v1/userinfo'&&who)return Response.json({sub:who.options.accessSub??who.sub});
   if(url.hostname==='people.googleapis.com'){
-   if(!who?.contacts||url.pathname!=='/v1/people:searchContacts'||init?.method!=='GET'||!peopleResponse)throw new Error('Unexpected People request');
-   return peopleResponse(url,who.sub);
+   if(!who?.contacts||init?.method!=='GET')throw new Error('Unexpected People request');
+   if(url.pathname==='/v1/people:searchContacts'&&peopleResponse)return peopleResponse(url,who.sub);
+   if(/^\/v1\/people\/[a-zA-Z0-9_-]{1,128}$/.test(url.pathname)&&peopleGetResponse){peopleGetCalls.push({url,sub:who.sub});return peopleGetResponse(url,who.sub);}
+   throw new Error('Unexpected People request');
   }
   if(url.hostname==='gmail.googleapis.com'){
    if(!(who?.mail||who?.content)||init?.method&&init.method!=='GET')throw new Error('Unexpected Inbox credential or method');
@@ -144,5 +148,5 @@ export function googleFixture(origin='http://localhost'){
   const result=await op(actor,{operation:'confirm',version:review.version});if(result.status!==200)throw new Error('Confirm failed');
   return status(actor);
  }
- return {...f,config,op,status,begin,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},enableMail,mailCalls,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},enableContent,contentCalls,atContentRead:(fn:typeof onContentRead)=>{onContentRead=fn;},searchCalls,atInboxSearch:(fn:typeof onInboxSearch)=>{onInboxSearch=fn;},connect,calls,enableWrites,providerEvents,inserts,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},redirectInsert:(v:boolean)=>{redirectInsert=v;},redirectRead:(v:boolean)=>{redirectRead=v;},loseInsert:(v:boolean)=>{failInsert=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
+ return {...f,config,op,status,begin,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},peopleGetResponse:(fn:typeof peopleGetResponse)=>{peopleGetResponse=fn;},peopleGetCalls,enableMail,mailCalls,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},enableContent,contentCalls,atContentRead:(fn:typeof onContentRead)=>{onContentRead=fn;},searchCalls,atInboxSearch:(fn:typeof onInboxSearch)=>{onInboxSearch=fn;},connect,calls,enableWrites,providerEvents,inserts,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},redirectInsert:(v:boolean)=>{redirectInsert=v;},redirectRead:(v:boolean)=>{redirectRead=v;},loseInsert:(v:boolean)=>{failInsert=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
 }
