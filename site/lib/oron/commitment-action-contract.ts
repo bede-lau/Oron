@@ -1,4 +1,5 @@
 import type { ActionPayload, ActionProviderReceipt } from './action-types';
+import type { commitmentObservers } from './commitment-action-observers';
 
 type DirectActionContract = {
   kind: ActionPayload['kind'];
@@ -9,8 +10,9 @@ type DirectActionContract = {
   finish: string;
   ownerVerb: string;
   pastVerb: string;
-  replyVerb?: string;
-  observation?: 'gmail-thread-reply';
+  observationVerb?: string;
+  observation?: keyof typeof commitmentObservers;
+  watchingFor?: string;
   awaiting?: string;
   draft: string;
   missing: string;
@@ -48,20 +50,36 @@ export const directActionCompletions = {
     role: String.raw`(?:gmail\s+(?:email|draft)|(?:gmail\s+)?email(?:\s+draft)?)(?:\s+with\s+(?:the\s+)?subject)?`,
     finish: String.raw`(?:gets|receives|has)\s+a\s+reply(?:\s+from\s+(?:the\s+)?recipient)?`,
     ownerVerb: '', pastVerb: '',
-    replyVerb: String.raw`(?:(?:(?:the\s+)?recipient|they)\s+repl(?:y|ies)\s+to|(?:i|we)\s+(?:get|receive)\s+a\s+reply\s+to)`,
+    observationVerb: String.raw`(?:(?:(?:the\s+)?recipient|they)\s+repl(?:y|ies)\s+to|(?:i|we)\s+(?:get|receive)\s+a\s+reply\s+to)`,
     observation: 'gmail-thread-reply',
+    watchingFor: 'a reply',
     draft: 'email draft', missing: 'I couldn’t find that reviewed email in this chat',
     duplicate: 'I found more than one email draft with that subject',
     link: 'I’ll mark it done once Gmail shows a reply from the recipient',
     awaiting: 'Still open. I haven’t verified a reply from the recipient yet',
     verified: 'Done. Gmail shows a reply from the recipient', sourceLabel: 'Gmail reply', service: 'Gmail',
   },
+  'google-task-complete': {
+    kind: 'task', provider: 'tasks', nameField: 'title', argument: 'taskCompletionTitle',
+    role: String.raw`(?:(?:google(?:\s+tasks)?\s+)?task)`,
+    finish: String.raw`(?:(?:is|was|gets|has\s+been)\s+(?:marked\s+(?:as\s+)?)?|shows\s+as\s+)(?:complete(?:d)?|done)`,
+    ownerVerb: '', pastVerb: '',
+    observationVerb: String.raw`(?:i|we)\s+(?:complete|finish)`,
+    observation: 'google-task-complete',
+    watchingFor: 'task completion',
+    draft: 'Google Task', missing: 'I couldn’t find that reviewed Google Task in this chat',
+    duplicate: 'I found more than one reviewed Google Task with that title',
+    link: 'I’ll mark it done once Google Tasks shows that task is complete',
+    awaiting: 'Still open. Google Tasks hasn’t confirmed completion yet',
+    verified: 'Done. I verified the task was completed in Google Tasks', sourceLabel: 'Completed Google Task', service: 'Google Tasks',
+  },
 } as const satisfies Record<string, DirectActionContract>;
 
 export type DirectActionTarget = keyof typeof directActionCompletions;
 export const directActionContract = (target: DirectActionTarget): DirectActionContract => directActionCompletions[target];
 export const directActionTargets = Object.keys(directActionCompletions) as DirectActionTarget[];
-export const directCompletionKinds: ReadonlySet<ActionPayload['kind']> = new Set(directActionTargets.map(target => directActionCompletions[target].kind));
+export const directCompletionKinds: ReadonlySet<ActionPayload['kind']> = new Set(directActionTargets
+  .map(directActionContract).filter(contract => !contract.observation).map(contract => contract.kind));
 
 export function isDirectActionTarget(value: unknown): value is DirectActionTarget {
   return typeof value === 'string' && Object.hasOwn(directActionCompletions, value);
