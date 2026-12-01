@@ -16,7 +16,8 @@ type Configuration={client:string;secret:string;redirect:string;project:string;o
 export type ReadService='gmail'|'gmail-content'|'contacts'|'calendar';
 const readServices={calendar:{prefix:'STUDENT_GOOGLE_',scope:calendarScope,path:callbackPath},gmail:{prefix:'STUDENT_GMAIL_',scope:gmailMetadataScope,path:'/api/student-workspace/gmail/callback'},'gmail-content':{prefix:'STUDENT_GMAIL_CONTENT_',scope:'https://www.googleapis.com/auth/gmail.readonly',path:'/api/student-workspace/gmail-content/callback'},contacts:{prefix:'STUDENT_CONTACTS_',scope:'https://www.googleapis.com/auth/contacts.readonly',path:'/api/student-workspace/contacts/callback'}} as const;
 const draftWritePrefix='STUDENT_GMAIL_DRAFT_WRITE_';
-const separateProjectPrefixes=['STUDENT_GOOGLE_','STUDENT_GMAIL_','STUDENT_GMAIL_CONTENT_','STUDENT_CONTACTS_','STUDENT_GOOGLE_WRITE_',draftWritePrefix];
+const gmailLabelWritePrefix='STUDENT_GMAIL_LABEL_WRITE_';
+const separateProjectPrefixes=['STUDENT_GOOGLE_','STUDENT_GMAIL_','STUDENT_GMAIL_CONTENT_','STUDENT_CONTACTS_','STUDENT_GOOGLE_WRITE_',draftWritePrefix,gmailLabelWritePrefix];
 function configuredStudentClient(prefix:string,scope:string,path:string,write=false):Configuration{
  const env=runtime() as ReturnType<typeof runtime>&Record<string,string|undefined>;
  const client=env[prefix+'CLIENT_ID']??'',project=env[prefix+'PROJECT_NUMBER']??'',secret=env[prefix+'CLIENT_SECRET'],ownerProject=env.OWNER_GOOGLE_PROJECT_NUMBER??'';
@@ -36,12 +37,15 @@ export function studentGoogleConfiguration(service:ReadService='calendar'):Confi
 export function studentGmailDraftWriteConfiguration():Configuration{
  return configuredStudentClient(draftWritePrefix,'https://www.googleapis.com/auth/gmail.compose','/api/student-workspace/gmail-provider-draft/callback',true);
 }
+export function studentGmailLabelWriteConfiguration():Configuration{
+ return configuredStudentClient(gmailLabelWritePrefix,'https://www.googleapis.com/auth/gmail.modify','/api/student-workspace/gmail-label/callback',true);
+}
 export function studentGoogleWriteConfiguration():Configuration{
  const read=studentGoogleConfiguration();
  const env=runtime() as ReturnType<typeof runtime>&Partial<Record<'STUDENT_GOOGLE_WRITE_PROJECT_NUMBER'|'STUDENT_GOOGLE_WRITE_CLIENT_ID'|'STUDENT_GOOGLE_WRITE_CLIENT_SECRET'|'STUDENT_GMAIL_PROJECT_NUMBER'|'STUDENT_GMAIL_CLIENT_ID'|'STUDENT_CONTACTS_PROJECT_NUMBER'|'STUDENT_CONTACTS_CLIENT_ID',string>>;
  const project=env.STUDENT_GOOGLE_WRITE_PROJECT_NUMBER??'',client=env.STUDENT_GOOGLE_WRITE_CLIENT_ID??'',secret=env.STUDENT_GOOGLE_WRITE_CLIENT_SECRET;
  const draftEnv=runtime() as Record<string,string|undefined>;
- if(project&&(project===draftEnv[draftWritePrefix+'PROJECT_NUMBER']||project===clientProject(draftEnv[draftWritePrefix+'CLIENT_ID']??'')))throw new HttpError(503,'Set up a separate student calendar write client and project.');
+ if(project&&(project===draftEnv[draftWritePrefix+'PROJECT_NUMBER']||project===clientProject(draftEnv[draftWritePrefix+'CLIENT_ID']??'')||project===draftEnv[gmailLabelWritePrefix+'PROJECT_NUMBER']||project===clientProject(draftEnv[gmailLabelWritePrefix+'CLIENT_ID']??'')))throw new HttpError(503,'Set up a separate student calendar write client and project.');
  if(!/^\d{3,30}$/.test(project)||project===read.project||project===read.ownerProject||project===env.STUDENT_CONTACTS_PROJECT_NUMBER||project===clientProject(env.STUDENT_CONTACTS_CLIENT_ID??'')||project===(runtime() as Record<string,string>).STUDENT_GMAIL_CONTENT_PROJECT_NUMBER||project===clientProject((runtime() as Record<string,string>).STUDENT_GMAIL_CONTENT_CLIENT_ID??'')||project===env.STUDENT_GMAIL_PROJECT_NUMBER||project===clientProject(env.STUDENT_GMAIL_CLIENT_ID??'')||clientProject(client)!==project||!/^\d+-[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)||!secret)throw new HttpError(503,'Set up a separate student calendar write client and project.');
  return {project,client,secret,ownerProject:read.ownerProject,scope:createScope,write:true,redirect:new URL('/api/student-workspace/google-event/callback',read.redirect).href};
 }

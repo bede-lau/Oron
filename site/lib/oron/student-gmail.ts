@@ -1,7 +1,7 @@
 import {decodeMailHeader} from './mail-header';
 import {HttpError} from './auth';
 import {studentGoogleStatus,withStudentReadToken} from './student-google-calendar';
-import {studentStudyEnabled,studentGmailContentEnabled,studentGmailEnabled,type StudentGrant} from './student-workspace';
+import {studentStudyEnabled,studentGmailContentEnabled,studentGmailLabelWriteEnabled,studentGmailEnabled,type StudentGrant} from './student-workspace';
 import {hash} from './student-google-provider';
 import {seal,unseal} from './store';
 import {singleGmailAddress,validGmailReplyTarget} from './student-gmail-draft-provider';
@@ -25,16 +25,16 @@ async function gmailGet(url:URL,access:string,mayDisappear=false){
 export type MailHeader={subject:string;from:string;received:string};
 export type StudentGmailDayBrief={state:'not-enabled'}|{state:'disconnected'}|{state:'unavailable'}|{state:'checked';checkedAt:number;partial:boolean;headers:MailHeader[]};
 type HeaderPick={id:string;version:string;generation:string|null;digest:string;expires:number};
-const context=(g:StudentGrant,purpose:'study'|'draft'|'content'='study')=>g.scope+':gmail-header-pick'+(purpose==='study'?'':':'+purpose);
+const context=(g:StudentGrant,purpose:'study'|'draft'|'content'|'label'='study')=>g.scope+':gmail-header-pick'+(purpose==='study'?'':':'+purpose);
 const stale=()=>new HttpError(409,'The selected Inbox message or connection changed. Read the Inbox again.');
-async function message(access:string,id:string,exact:string|null):Promise<{header?:MailHeader;digest?:string;skipped?:boolean}>{
+async function message(access:string,id:string,exact:string|null):Promise<{header?:MailHeader;digest?:string;skipped?:boolean;labelIds?:string[]}>{
  const url=new URL(collection+'/'+id);
  url.search=new URLSearchParams([['format','metadata'],['metadataHeaders','Subject'],['metadataHeaders','From'],['fields','id,labelIds,internalDate,payload/headers']]).toString();
  const mail=await gmailGet(url,access,true);
  if(!mail)return {skipped:true};
  if(mail.id!==id||!Array.isArray(mail.labelIds))throw unavailable();
  if(!mail.labelIds.includes('INBOX')||mail.labelIds.includes('SPAM')||mail.labelIds.includes('TRASH'))return {skipped:true};
- return parseGmailHeader(mail,id,exact);
+ return {...await parseGmailHeader(mail,id,exact),labelIds:mail.labelIds as string[]};
 }
 
 export async function parseGmailHeader(mail:Record<string,unknown>,id:string,exact:string|null=null):Promise<{header?:MailHeader;digest?:string;skipped?:boolean}>{
@@ -65,8 +65,9 @@ export async function projectGmailSearchHeader(grant:StudentGrant,version:unknow
  const selection=studentStudyEnabled(grant.actor)?await seal(pick,context(grant)):undefined;
  const draftSelection=await seal(pick,context(grant,'draft'));
  const contentSelection=studentGmailContentEnabled(grant.actor)?await seal(pick,context(grant,'content')):undefined;
+ const labelSelection=studentGmailLabelWriteEnabled(grant.actor)?await seal(pick,context(grant,'label')):undefined;
  const resultKey=await hash(JSON.stringify([grant.scope,grant.generation,id]));
- return {header:{...result.header,resultKey,...(selection?{selection}:{}),draftSelection,...(contentSelection?{contentSelection}:{})}};
+ return {header:{...result.header,resultKey,...(selection?{selection}:{}),draftSelection,...(contentSelection?{contentSelection}:{}),...(labelSelection?{labelSelection}:{})}};
 }
 
 type InboxHeader={id:string;header:MailHeader;digest:string};
@@ -118,21 +119,22 @@ export async function studentInbox(grant:StudentGrant,version:unknown,mode:unkno
   const selection=studentStudyEnabled(grant.actor)?await seal(pick,context(grant)):undefined;
   const draftSelection=await seal(pick,context(grant,'draft'));
   const contentSelection=studentGmailContentEnabled(grant.actor)?await seal(pick,context(grant,'content')):undefined;
-  return {...row.header,...(selection?{selection}:{}),draftSelection,...(contentSelection?{contentSelection}:{})};
+  const labelSelection=studentGmailLabelWriteEnabled(grant.actor)?await seal(pick,context(grant,'label')):undefined;
+  return {...row.header,...(selection?{selection}:{}),draftSelection,...(contentSelection?{contentSelection}:{}),...(labelSelection?{labelSelection}:{})};
  });
 }
 
-export async function originalGmailHeader(g:StudentGrant,selection:unknown,version:unknown,stored=false,purpose:'study'|'draft'='study'){
+export async function originalGmailHeader(g:StudentGrant,selection:unknown,version:unknown,stored=false,purpose:'study'|'draft'|'label'='study'){
  let pick:HeaderPick;
  try{if(typeof selection!=='string'||selection.length>3000)throw stale();pick=JSON.parse(await unseal(selection,context(g,purpose)));}catch{throw stale();}
  if(pick.generation!==g.generation||(!stored&&(pick.version!==version||pick.expires<=Date.now())))throw stale();
- const header=await withStudentReadToken({...g,readService:'gmail'},pick.version,async access=>{
+ const verified=await withStudentReadToken({...g,readService:'gmail'},pick.version,async access=>{
   const result=await message(access,pick.id,null);
   if(!result.header||result.digest!==pick.digest)throw stale();
-  return result.header;
+  return {header:result.header,labelIds:result.labelIds??[]};
  });
  if(!stored&&pick.expires<=Date.now())throw stale();
- return {header,version:pick.version,expires:pick.expires,sourceKey:await hash(JSON.stringify([pick.id,pick.version,pick.generation,pick.digest]))};
+ return {header:verified.header,labelIds:verified.labelIds,id:pick.id,version:pick.version,expires:pick.expires,sourceKey:await hash(JSON.stringify([pick.id,pick.version,pick.generation,pick.digest]))};
 }
 
 export async function selectedGmailReplyTarget(g:StudentGrant,selection:unknown,version:unknown){

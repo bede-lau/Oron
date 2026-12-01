@@ -53,6 +53,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
   await segment('student-memory-review-expiry',async()=>(await import('./student-memory')).purgeStudentMemoryReviews(Date.now()),null);
   await segment('student-google-event-expiry',async()=>(await import('./student-google-event')).purgeStudentEvents(Date.now()),null);
   await segment('student-gmail-draft-expiry',async()=>(await import('./student-gmail-provider-draft')).purgeStudentGmailDraftReviews(Date.now()),null);
+  await segment('student-gmail-label-expiry',async()=>(await import('./student-gmail-label')).purgeStudentGmailLabelReviews(Date.now()),null);
   await segment('student-google-review-expiry',async()=>(await import('./student-google-calendar')).purgeStudentGoogleReviews(Date.now()),null);
   await segment('student-calendar-review-expiry',async()=>(await import('./student-calendar-import')).purgeStudentCalendarReviews(Date.now()),null);
   await segment('student-voice-expiry',async()=>(await import('./student-voice-reminder')).purgeStudentVoiceState(Date.now()),null);

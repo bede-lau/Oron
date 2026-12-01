@@ -8,10 +8,11 @@ import StudentGoogleEvent from './student-google-event';
 import {GmailFollowup} from './student-gmail-followup';
 import {GmailReplyDraft} from './student-gmail-reply-draft';
 import {GmailContent} from './student-gmail-content';
+import {GmailMessageLabel} from './student-gmail-message-label';
 
 type Link={phase:'disconnected'|'pending'|'review'|'connected'|'stale';version?:string;account?:string};
 type Day={date:string;zone:string;events:{time:string;title:string}[];partial:boolean};
-type InboxHeader={subject:string;from:string;received:string;selection?:string;draftSelection?:string;contentSelection?:string};
+type InboxHeader={subject:string;from:string;received:string;selection?:string;draftSelection?:string;contentSelection?:string;labelSelection?:string};
 type SearchHeader=InboxHeader&{resultKey:string};
 type Inbox={headers:InboxHeader[];checked:number;skipped:number;more:boolean};
 type SearchInbox={headers:SearchHeader[];checked:number;skipped:number;checkedAt:number;cursor?:string};
@@ -98,13 +99,13 @@ export default function StudentGoogleCalendar({canCreate=false,gmail=false,calen
    <Button disabled={busy} onClick={()=>void run('read','tomorrow')}>Read tomorrow</Button></>}</>}
   {inbox&&<section aria-label="Inbox results" aria-live="polite"><p>Checked {inbox.checked} Inbox {inbox.checked===1?'header':'headers'}.{inbox.more?' Google has more messages beyond this page.':''}</p>
    {inbox.skipped>0&&<p>{inbox.skipped} {inbox.skipped===1?'message changed':'messages changed'} before the read finished.</p>}
-   {inbox.headers.length?<ul>{inbox.headers.map((item,i)=><li key={i}><bdi>{item.subject}</bdi> · <bdi>{item.from}</bdi> · <time dateTime={item.received}>{new Date(item.received).toLocaleString()}</time>{item.selection&&link?.version&&<GmailFollowup key={item.selection} selection={item.selection} version={link.version}/>}{item.draftSelection&&link?.version&&<GmailReplyDraft key={item.draftSelection} selection={item.draftSelection} version={link.version}/>} {gmail&&item.contentSelection&&<Button type="button" variant="outline" onClick={()=>setContentSelection(item)}>Select this message to read</Button>}</li>)}</ul>:<p>No matching messages on this Inbox page.</p>}
+   {inbox.headers.length?<ul>{inbox.headers.map((item,i)=><li key={i}><bdi>{item.subject}</bdi> · <bdi>{item.from}</bdi> · <time dateTime={item.received}>{new Date(item.received).toLocaleString()}</time>{item.selection&&link?.version&&<GmailFollowup key={item.selection} selection={item.selection} version={link.version}/>}{item.draftSelection&&link?.version&&<GmailReplyDraft key={item.draftSelection} selection={item.draftSelection} version={link.version}/>} {item.labelSelection&&link?.version&&<GmailMessageLabel key={item.labelSelection} selection={item.labelSelection} version={link.version}/>} {gmail&&item.contentSelection&&<Button type="button" variant="outline" onClick={()=>setContentSelection(item)}>Select this message to read</Button>}</li>)}</ul>:<p>No matching messages on this Inbox page.</p>}
    {contentSelection&&!('resultKey' in contentSelection)&&selectedContent}
   </section>}
   {searchInbox&&<section aria-label="Gmail search results" aria-live="polite"><h3>Search results for <bdi>{query}</bdi></h3><p>Google Gmail search · checked {searchInbox.checked} matching Inbox {searchInbox.checked===1?'header':'headers'} · source checked <time dateTime={new Date(searchInbox.checkedAt).toISOString()}>{new Date(searchInbox.checkedAt).toLocaleString()}</time>.</p>
    {searchInbox.cursor&&<p>This page may be partial; Google has more matching messages.</p>}
    {searchInbox.skipped>0&&<p>{searchInbox.skipped} {searchInbox.skipped===1?'result changed':'results changed'} while checking this page. Results may be partial.</p>}
-   {searchInbox.headers.length?<ul>{searchInbox.headers.map(item=><li key={item.resultKey}><bdi>{item.subject}</bdi> · <bdi>{item.from}</bdi> · <time dateTime={item.received}>{new Date(item.received).toLocaleString()}</time>{item.selection&&link?.version&&<GmailFollowup key={item.selection} selection={item.selection} version={link.version}/>}{item.draftSelection&&link?.version&&<GmailReplyDraft key={item.draftSelection} selection={item.draftSelection} version={link.version}/>} {item.contentSelection&&<Button type="button" variant="outline" onClick={()=>setContentSelection(item)}>Select this message to read</Button>}</li>)}</ul>:<p>No matching Inbox headers were returned for this page.</p>}
+   {searchInbox.headers.length?<ul>{searchInbox.headers.map(item=><li key={item.resultKey}><bdi>{item.subject}</bdi> · <bdi>{item.from}</bdi> · <time dateTime={item.received}>{new Date(item.received).toLocaleString()}</time>{item.selection&&link?.version&&<GmailFollowup key={item.selection} selection={item.selection} version={link.version}/>}{item.draftSelection&&link?.version&&<GmailReplyDraft key={item.draftSelection} selection={item.draftSelection} version={link.version}/>} {item.labelSelection&&link?.version&&<GmailMessageLabel key={item.labelSelection} selection={item.labelSelection} version={link.version}/>} {item.contentSelection&&<Button type="button" variant="outline" onClick={()=>setContentSelection(item)}>Select this message to read</Button>}</li>)}</ul>:<p>No matching Inbox headers were returned for this page.</p>}
    {searchInbox.cursor&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void run('more')}>Load more results</Button>}
    {contentSelection&&'resultKey' in contentSelection&&selectedContent}
   </section>}
