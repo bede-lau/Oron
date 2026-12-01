@@ -38,7 +38,8 @@ function planGuard(owner: string, item: RecordItem, plan: SavedCompletionDirectA
 async function reviewedActions(owner: string, conversationId: string, target: DirectActionTarget, name: string) {
   // Anchor to the first committed review for each action, rather than a later
   // status reply or button reissue which also happens to point at that draft.
-  const { kind, nameField } = directActionContract(target);
+  const { kind, name: selector } = directActionContract(target);
+  const named = selector.startsWith ? "instr(json_extract(action.data,?),?)=1" : "json_extract(action.data,?)=? COLLATE NOCASE";
   const result = await db().prepare(`SELECT action.id,
     (SELECT review.id FROM records review JOIN records origin
       ON origin.owner=review.owner AND origin.kind='message' AND origin.created_at=review.created_at-1
@@ -52,12 +53,12 @@ async function reviewedActions(owner: string, conversationId: string, target: Di
     FROM records action WHERE action.owner=? AND action.kind='action'
       AND CASE WHEN json_valid(action.data) THEN
         json_extract(action.data,'$.conversationId')=? AND json_extract(action.data,'$.payload.kind')=?
-        AND json_extract(action.data,?)=? COLLATE NOCASE
+        AND ${named}
         AND json_extract(action.data,'$.workflowRunId') IS NULL
         AND json_extract(action.data,'$.inviteCommitment') IS NULL
         AND json_extract(action.data,'$.whatsAppMeeting') IS NULL ELSE 0 END
       AND reviewId IS NOT NULL ORDER BY action.created_at DESC,action.id DESC LIMIT 2`)
-    .bind(conversationId,conversationId,owner,conversationId,kind,'$.payload.'+nameField,name).all<{id:string;reviewId:string}>();
+    .bind(conversationId,conversationId,owner,conversationId,kind,selector.path,name).all<{id:string;reviewId:string}>();
   return result.results ?? [];
 }
 
@@ -82,9 +83,11 @@ export async function bindDirectCompletion(
     AND COALESCE(json_extract(origin.data,'$.generatedPrompt'),0)=0`)
     .bind(owner,reviewId,conversationId,conversationId).first<{id:string}>();
   const evidence = origin && await ownerActions().directCompletionEvidence(owner, conversationId, id, target);
-  const savedName = evidence && Object.getOwnPropertyDescriptor(evidence.action.payload, contract.nameField)?.value;
+  const savedName = evidence && contract.name.read(evidence.action);
   const unavailable = { error: `I can’t verify that ${contract.draft} for this commitment` };
-  if (!evidence || typeof savedName !== 'string' || savedName.toLowerCase() !== name.toLowerCase() || !['draft','approved','executing','unknown','succeeded'].includes(evidence.action.status)
+  const exactName = typeof savedName === 'string' && (contract.name.startsWith
+    ? savedName.startsWith(name) : savedName.toLowerCase() === name.toLowerCase());
+  if (!evidence || !exactName || !['draft','approved','executing','unknown','succeeded'].includes(evidence.action.status)
     || evidence.action.status === 'succeeded' && !evidence.verified) {
     return unavailable;
   }

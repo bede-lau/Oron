@@ -1,10 +1,24 @@
-import type { ActionPayload, ActionProviderReceipt } from './action-types';
+import { notionBlockUrl } from './notion-action-link';
+import type { ActionPayload, ActionProviderReceipt, ActionRecord } from './action-types';
 import type { commitmentObservers } from './commitment-action-observers';
+
+type ReviewedName = {
+  path: string;
+  read: (action: ActionRecord) => string | undefined;
+  startsWith?: true;
+};
+
+const reviewedNames = {
+  title: { path: '$.payload.title', read: (action: ActionRecord) => 'title' in action.payload ? action.payload.title : undefined },
+  subject: { path: '$.payload.subject', read: (action: ActionRecord) => 'subject' in action.payload ? action.payload.subject : undefined },
+  pageTitle: { path: '$.target.title', read: (action: ActionRecord) => action.target?.type === 'page' ? action.target.title : undefined },
+  noteStart: { path: '$.payload.text', read: (action: ActionRecord) => action.payload.kind === 'notion' ? action.payload.text : undefined, startsWith: true },
+} satisfies Record<string, ReviewedName>;
 
 type DirectActionContract = {
   kind: ActionPayload['kind'];
   provider: ActionProviderReceipt['provider'];
-  nameField: 'title' | 'subject';
+  name: ReviewedName;
   argument: string;
   role: string;
   finish: string;
@@ -20,13 +34,24 @@ type DirectActionContract = {
   link: string;
   verified: string;
   sourceLabel: string;
+  verifyReceipt?: (action: ActionRecord, receipt: ActionProviderReceipt) => boolean;
   service: string;
 };
+
+const notionAppend = {
+  kind: 'notion', provider: 'notion',
+  finish: String.raw`(?:verified\s+as\s+)?(?:appended|added|saved)`,
+  ownerVerb: 'append|add|save', pastVerb: 'appended|added|saved',
+  draft: 'Notion note', link: 'I’ll mark it done once I’ve verified the note on that Notion page',
+  verified: 'Done. I verified the note in Notion', sourceLabel: 'Appended Notion note', service: 'Notion',
+  verifyReceipt: (action, receipt) => action.payload.kind === 'notion'
+    && receipt.url === notionBlockUrl(action.payload.pageId, receipt.externalId),
+} satisfies Omit<DirectActionContract, 'name' | 'argument' | 'role' | 'missing' | 'duplicate'>;
 
 /** These conditions refer to the effect of the exact reviewed provider action. */
 export const directActionCompletions = {
   'calendar-event': {
-    kind: 'calendar', provider: 'calendar', nameField: 'title', argument: 'calendarEventTitle',
+    kind: 'calendar', provider: 'calendar', name: reviewedNames.title, argument: 'calendarEventTitle',
     role: String.raw`calendar\s+(?:event|draft)`,
     finish: String.raw`(?:verified\s+as\s+|actually\s+)?(?:added|created)(?:\s+(?:to|on)\s+(?:my|the)\s+(?:Google\s+)?calendar)?`,
     ownerVerb: 'add|create', pastVerb: 'added|created',
@@ -36,7 +61,7 @@ export const directActionCompletions = {
     verified: 'Done. I verified it was added to your calendar', sourceLabel: 'Calendar event', service: 'Calendar',
   },
   'gmail-send': {
-    kind: 'email', provider: 'gmail', nameField: 'subject', argument: 'emailSubject',
+    kind: 'email', provider: 'gmail', name: reviewedNames.subject, argument: 'emailSubject',
     role: String.raw`(?:gmail\s+(?:email|draft)|(?:gmail\s+)?email(?:\s+draft)?)(?:\s+with\s+(?:the\s+)?subject)?`,
     finish: String.raw`(?:verified\s+as\s+|actually\s+)?sent(?:\s+(?:from|via|in)\s+gmail)?`,
     ownerVerb: 'send', pastVerb: 'sent',
@@ -46,7 +71,7 @@ export const directActionCompletions = {
     verified: 'Done. Gmail confirms it was sent', sourceLabel: 'Sent email', service: 'Gmail',
   },
   'gmail-reply': {
-    kind: 'email', provider: 'gmail', nameField: 'subject', argument: 'emailReplySubject',
+    kind: 'email', provider: 'gmail', name: reviewedNames.subject, argument: 'emailReplySubject',
     role: String.raw`(?:gmail\s+(?:email|draft)|(?:gmail\s+)?email(?:\s+draft)?)(?:\s+with\s+(?:the\s+)?subject)?`,
     finish: String.raw`(?:gets|receives|has)\s+a\s+reply(?:\s+from\s+(?:the\s+)?recipient)?`,
     ownerVerb: '', pastVerb: '',
@@ -59,8 +84,22 @@ export const directActionCompletions = {
     awaiting: 'Still open. I haven’t verified a reply from the recipient yet',
     verified: 'Done. Gmail shows a reply from the recipient', sourceLabel: 'Gmail reply', service: 'Gmail',
   },
+  'notion-append': {
+    ...notionAppend,
+    name: reviewedNames.pageTitle, argument: 'notionPageTitle',
+    role: String.raw`(?:notion\s+note\s+(?:on|to)\s+(?:the\s+)?page|note\s+(?:on|to)\s+(?:the\s+)?notion\s+page)`,
+    missing: 'I couldn’t find a reviewed note for that Notion page in this chat',
+    duplicate: 'I found multiple reviews for that page. Quote the exact start of the note you mean',
+  },
+  'notion-append-by-text': {
+    ...notionAppend,
+    name: reviewedNames.noteStart, argument: 'notionNoteStart',
+    role: String.raw`notion\s+note\s+(?:starting|beginning)\s+with`,
+    missing: 'I couldn’t find a reviewed Notion note starting with that text',
+    duplicate: 'More than one reviewed note starts like that. Quote a little more of the opening text',
+  },
   'google-task-complete': {
-    kind: 'task', provider: 'tasks', nameField: 'title', argument: 'taskCompletionTitle',
+    kind: 'task', provider: 'tasks', name: reviewedNames.title, argument: 'taskCompletionTitle',
     role: String.raw`(?:(?:google(?:\s+tasks)?\s+)?task)`,
     finish: String.raw`(?:(?:is|was|gets|has\s+been)\s+(?:marked\s+(?:as\s+)?)?|shows\s+as\s+)(?:complete(?:d)?|done)`,
     ownerVerb: '', pastVerb: '',

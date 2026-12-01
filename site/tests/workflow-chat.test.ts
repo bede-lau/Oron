@@ -2196,3 +2196,159 @@ test('Telegram follows the exact reviewed Google Task until the original account
  await say(1209,status);
  assert.doesNotMatch(last().text,/Sources/);
 });
+
+test('Telegram links one reviewed Notion append and stays open until the exact block is independently verified',async t=>{
+ const start=Date.UTC(2026,11,1,12);
+ t.mock.timers.enable({apis:['Date'],now:start});
+ const f=await captureFixture(t);
+ const prior={token:environment.TELEGRAM_BOT_TOKEN,secret:environment.TELEGRAM_WEBHOOK_SECRET,router:environment.MODEL_FIRST_ROUTER};
+ environment.MODEL_FIRST_ROUTER='true';
+ environment.TELEGRAM_BOT_TOKEN='12345:synthetic_workflow_bot_token_12345';
+ environment.TELEGRAM_WEBHOOK_SECRET='synthetic-notion-commitment';
+ t.after(()=>{environment.TELEGRAM_BOT_TOKEN=prior.token;environment.TELEGRAM_WEBHOOK_SECRET=prior.secret;environment.MODEL_FIRST_ROUTER=prior.router;});
+ f.sqlite.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
+ const {keySet,saveSettings,settings}=await import('../lib/oron/store.ts');
+ await keySet('owner','owner');
+ await saveSettings('owner',{...await settings('owner'),timeZone:'Europe/London',telegramChatId:'123',telegramUserId:'456',
+   notionToken:await seal('synthetic-notion-token','owner'),googleExpires:start+12*3_600_000});
+ const {webhookRequest}=await import('../lib/oron/telegram.ts');
+ const {tickScheduled}=await import('../lib/oron/scheduling.ts');
+ const title='log the design decision', pageTitle='Project Notes';
+ const pageId='12345678-1234-5678-9234-567812345678', blockId='87654321-4321-4785-8321-876543218765';
+ const blockCopy='87654321-4321-4785-8321-876543218766';
+ const pageUrl='https://www.notion.so/'+pageId.replaceAll('-','');
+ const proofUrl=pageUrl+'#'+blockId.replaceAll('-','');
+ const reviewedNote={kind:'notion',pageId,text:'The dashboard ships with the accessible layout.'};
+ const draft='Append “The dashboard ships with the accessible layout.” to the Notion page '+pageUrl;
+ const secondNote={...reviewedNote,text:'The dashboard checklist is ready for review.'};
+ const secondDraft='Append “The dashboard checklist is ready for review.” to the Notion page '+pageUrl;
+ const prefixLink=(opening:string)=>'Mark my commitment “log the design decision” done once the Notion note starting with “'+opening+'” is appended.';
+ const link='Mark my commitment “log the design decision” done once the note on Notion page “Project Notes” is appended.';
+ const status='What’s the status of my commitment “log the design decision”?';
+ const telegram:Data[]=[], writes:Data[]=[];
+ let mode='wrong-parent', reads=0, lists=0, writingSecond=false;
+ const fallback=captureFetch({planner:0,writes:0,gmail:0});
+ globalThis.fetch=(async(input,init)=>{
+  const url=new URL(String(input)),method=init?.method??'GET';
+  const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
+  if(url.hostname==='api.openai.com'){
+   const select=(name:string,args:Data)=>Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
+   const tools=body?.tools??[],names=tools.map((tool:Data)=>tool.name);
+   if(typeof body?.input==='string'&&Array.isArray(body?.tools)){
+    const message=String(JSON.parse(body.input).message);
+    if(message.startsWith('Can you keep track of my promise'))return select('capture_personal_commitment',
+     {task:title,person:null,deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null});
+    if(message==='confirm commitment')return select('review_personal_commitment',{});
+    if(message===draft||message===secondDraft)return select('prepare_external_action',{request:message,kind:'notion'});
+    if(message.includes('my commitment')){
+     const tool=tools.find((entry:Data)=>entry.name==='track_commitment_outcome');
+     assert.ok(tool?.parameters.required.includes('notionPageTitle'), JSON.stringify(names));
+     const operation=message.startsWith('What’s')?'status':'link';
+     const opening=message.match(/starting with “([^”]+)”/)?.[1]??null;
+     assert.ok(tool.parameters.required.includes('notionNoteStart'));
+     return select('track_commitment_outcome',{operation,commitmentTitle:title,planTitle:null,calendarEventTitle:null,
+      emailSubject:null,emailReplySubject:null,taskCompletionTitle:null,notionPageTitle:operation==='link'&&!opening?pageTitle:null,notionNoteStart:opening});
+    }
+   }
+   if(names.includes('prepare_external_action'))return select('prepare_external_action',{requestedAction:true,...(writingSecond?secondNote:reviewedNote)});
+   if(body?.text?.format?.name!=='personal_memory_facts')return out({summary:'Drafting your note',sections:[],sources:[],followUp:null});
+  }
+  if(url.hostname==='api.telegram.org'){
+   const name=url.pathname.split('/').at(-1)!;telegram.push({name,body});
+   return Response.json({ok:true,result:name==='sendMessage'?{message_id:telegram.length}:true});
+  }
+  if(url.hostname==='api.notion.com'){
+   if(url.pathname==='/v1/users/me')return Response.json({object:'user',id:'private-notion-integration'});
+   if(url.pathname==='/v1/pages/'+pageId.replaceAll('-',''))return Response.json({object:'page',id:pageId,in_trash:false,
+    properties:{Name:{type:'title',title:[{plain_text:pageTitle}]}}});
+   const paragraph=(id:string,parent=pageId,inTrash=false)=>({object:'block',id,type:'paragraph',in_trash:inTrash,
+    parent:{type:'page_id',page_id:parent},paragraph:writes[0]?.children[0].paragraph});
+   if(url.pathname==='/v1/blocks/'+pageId.replaceAll('-','')+'/children'){
+    if(method==='PATCH'){writes.push(body!);return Response.json({results:[{id:blockId}]});}
+    assert.equal(method,'GET');
+    lists++;
+    const second=url.searchParams.get('start_cursor');
+    if(mode==='duplicate'){
+     if(second)assert.equal(second,'second-page');
+     return Response.json({results:[paragraph(second?blockCopy:blockId)],has_more:!second,next_cursor:second?null:'second-page'});
+    }
+    return Response.json({results:[paragraph(blockId)],has_more:false,next_cursor:null});
+   }
+   if(url.pathname==='/v1/blocks/'+blockId){
+    assert.equal(method,'GET');
+    reads++;
+    return Response.json(paragraph(blockId,mode==='wrong-parent'?blockCopy:pageId,mode==='trashed'));
+   }
+  }
+  return fallback(input,init);
+ }) as typeof fetch;
+ const chat={id:123,type:'private'},from={id:456};
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example.test/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'synthetic-notion-commitment'},body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+ };
+ const say=(id:number,text:string)=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
+ const last=()=>telegram.findLast(call=>call.name==='sendMessage')!.body;
+ const current=()=>f.rows('followup').find(item=>item.title===title)!;
+ const advance=async(minutes:number)=>{
+  const now=start+minutes*60_000;t.mock.timers.setTime(now);await tickScheduled('owner',now);
+ };
+ await say(1301,'Can you keep track of my promise to log the design decision?');
+ await say(1302,'confirm commitment');
+ await say(1303,link);
+ assert.match(last().text,/couldn’t find a reviewed note/);
+ await say(1304,draft);
+ const approval=telegram.findLast(call=>call.name==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0]?.[0]?.text==='Approve & run')?.body;
+ assert.ok(approval,JSON.stringify(last()));
+ const [action]=f.rows('action');
+ assert.deepEqual(action.payload,reviewedNote);
+ assert.equal(action.target.title,pageTitle);
+ await say(1305,link.replace('is appended','is appended and approved by Maya'));
+ await say(1306,link.replace('Project Notes','Different Page'));
+ assert.equal(current().commitment.completionPlan,undefined);
+ await say(1307,link);
+ assert.match(last().text,/once I’ve verified the note on that Notion page/);
+ assert.equal(current().commitment.completionPlan.actionId,action.id);
+ assert.equal(current().commitment.completionPlan.target,'notion-append');
+ writingSecond=true;
+ await say(1320,secondDraft);
+ assert.equal(f.rows('action').length,2,'the Telegram inbox can contain several reviewed notes on one page');
+ await say(1321,link);
+ assert.match(last().text,/multiple reviews.*Quote the exact start/);
+ await say(1322,prefixLink('The dashboard'));
+ assert.match(last().text,/More than one reviewed note starts like that/);
+ await say(1323,prefixLink('the dashboard ships'));
+ assert.match(last().text,/couldn’t find a reviewed Notion note starting with that text/);
+ await say(1324,prefixLink('The dashboard ships'));
+ assert.equal(current().commitment.completionPlan.target,'notion-append-by-text');
+ assert.equal(current().commitment.completionPlan.actionId,action.id);
+ const approvedNote=()=>f.rows('action').find(candidate=>candidate.id===action.id)!;
+ assert.equal(writes.length,0);
+ const approve={update_id:1308,callback_query:{id:'1308',from,message:{chat,message_id:approval.message_id},data:approval.reply_markup.inline_keyboard[0][0].callback_data}};
+ await deliver(approve);
+ await deliver(approve);
+ assert.deepEqual([writes.length,reads,approvedNote().status],[1,1,'unknown']);
+ await say(1309,status);
+ assert.match(last().text,/Still open.*couldn’t confirm the Notion result/);
+ mode='duplicate';
+ await advance(16);
+ assert.deepEqual([lists,reads,current().status],[2,1,'active']);
+ mode='trashed';
+ await advance(32);
+ assert.deepEqual([lists,reads,current().status],[3,2,'active']);
+ mode='verified';
+ await advance(48);
+ assert.deepEqual([lists,reads,writes.length,current().status],[4,3,1,'completed']);
+ assert.equal(approvedNote().receipt.url,proofUrl);
+ await say(1310,status+' Include exact sources.');
+ assert.match(last().text,/Done\. I verified the note in Notion/);
+ assert.deepEqual(last().entities.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url),[proofUrl]);
+ await say(1311,status);
+ assert.doesNotMatch(last().text,/Sources|notion\.so/);
+ await advance(64);
+ assert.deepEqual([lists,reads,writes.length],[4,3,1]);
+});

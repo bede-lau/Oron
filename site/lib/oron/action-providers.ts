@@ -1,3 +1,4 @@
+import {isNotionBlockId, notionBlockUrl} from './notion-action-link';
 import {decodeMailHeader} from './mail-header';
 import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, CalendarUpdateAction, TaskAction, NotionAction } from "./action-types";
 import {assertOperation, operationForAction} from './integration-operations';
@@ -173,18 +174,37 @@ async function notionPage(pageId: string, token: string): Promise<{id:string;tit
   const id = `${pageId.slice(0, 8)}-${pageId.slice(8, 12)}-${pageId.slice(12, 16)}-${pageId.slice(16, 20)}-${pageId.slice(20)}`.toLowerCase();
   return { id, title: notionPageTitle(page), url: `https://www.notion.so/${pageId}`, type: "page" };
 }
+function matchesNotionBlock(block: Json, pageId: string, expected: string): boolean {
+  const parent = object(block.parent);
+  return block.type === "paragraph" && block.in_trash === false && block.archived !== true
+    && parent.type === "page_id" && String(parent.page_id ?? "").replace(/-/g, "").toLowerCase() === pageId.toLowerCase()
+    && notionContent(block) === expected;
+}
+
+async function readNotionAppend(pageId: string, blockId: string, token: string, expected: string) {
+  const url = new URL(`https://api.notion.com/v1/blocks/${blockId}`);
+  const block = await uncertainReadback(request("notion", url, token), "Notion may have appended the note, but verification could not be completed.");
+  if (block.id !== blockId || !matchesNotionBlock(block, pageId, expected)) return null;
+  return receipt("notion", blockId, notionBlockUrl(pageId, blockId)!, "Note appended to the selected Notion page and verified.");
+}
+
 async function findNotionMarker(pageId: string, token: string, expected: string): Promise<{blockId?: string; complete: boolean}> {
   let cursor: string | undefined;
+  let blockId: string | undefined;
   const seen = new Set<string>();
   for (let page = 0; page < NOTION_READ_PAGES; page++) {
     const url = new URL(`https://api.notion.com/v1/blocks/${pageId}/children`);
     url.searchParams.set("page_size", String(NOTION_PAGE_SIZE));
     if (cursor) url.searchParams.set("start_cursor", cursor);
     const result = await request("notion", url, token);
-    for (const row of Array.isArray(result.results) ? result.results as Json[] : []) {
-      if (notionContent(row) === expected && typeof row.id === "string") return { blockId: row.id, complete: true };
+    if (!Array.isArray(result.results) || typeof result.has_more !== "boolean") return { complete: false };
+    for (const raw of result.results) {
+      const row = object(raw);
+      if (!matchesNotionBlock(row, pageId, expected) || !isNotionBlockId(row.id)) continue;
+      if (blockId && blockId !== row.id) return { complete: true };
+      blockId = row.id;
     }
-    if (!result.has_more) return { complete: true };
+    if (!result.has_more) return { blockId, complete: true };
     if (typeof result.next_cursor !== "string" || !result.next_cursor || seen.has(result.next_cursor)) return { complete: false };
     cursor = result.next_cursor;
     seen.add(cursor);
@@ -471,13 +491,11 @@ async function notion(action: NotionAction, token: string, executionId: string):
   const appendUrl = new URL(`https://api.notion.com/v1/blocks/${pageId}/children`);
   const appended = await request("notion", appendUrl, token, { method: "PATCH", body: JSON.stringify({ children: [{ object: "block", type: "paragraph", paragraph: { rich_text: notionRichText(content) } }] }) }, true);
   const results = Array.isArray(appended.results) ? appended.results as Json[] : [];
-  const block = results.find(row => typeof row.id === "string");
-  if (!block || typeof block.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(block.id)) throw new ActionProviderError(502, "unknown", "Notion may have appended the note, but did not return a verifiable block identifier.");
-  const verifyUrl = new URL(`https://api.notion.com/v1/blocks/${block.id}`);
-  const verified = await uncertainReadback(request("notion", verifyUrl, token), "Notion may have appended the note, but verification could not be completed.");
-  const parent = object(verified.parent);
-  if (verified.id !== block.id || verified.type !== "paragraph" || String(parent.page_id ?? "").replace(/-/g, "").toLowerCase() !== pageId.toLowerCase() || notionContent(verified) !== content) throw new ActionProviderError(502, "unknown", "Notion appended the note, but its contents could not be verified.");
-  return receipt("notion", block.id, notionPageUrl(pageId), "Note appended to the selected Notion page and verified.");
+  const blockId = object(results[0]).id;
+  if (results.length !== 1 || !isNotionBlockId(blockId)) throw new ActionProviderError(502, "unknown", "Notion may have appended the note, but did not return a verifiable block identifier.");
+  const proof = await readNotionAppend(pageId, blockId, token, content);
+  if (!proof) throw new ActionProviderError(502, "unknown", "Notion appended the note, but its contents could not be verified.");
+  return proof;
 }
 
 /** Reads the exact selected page for approval-time target identity and display. */
@@ -628,8 +646,9 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
   const pageId = action.pageId.replace(/-/g, "");
   if (!/^[0-9a-f]{32}$/i.test(pageId)) throw new ActionProviderError(400, "failed", "The selected Notion page ID is invalid.");
   const id = marker(executionId);
-  const found = await findNotionMarker(pageId, token, `${id}\n${action.text}`);
-  if (found.blockId) return receipt("notion", found.blockId, notionPageUrl(pageId), "Note found and verified on the Notion page.");
+  const expected = `${id}\n${action.text}`;
+  const found = await findNotionMarker(pageId, token, expected);
+  if (found.blockId) return readNotionAppend(pageId, found.blockId, token, expected);
   if (!found.complete) return receipt("notion", id, notionPageUrl(pageId), "Verification is pending because the page exceeds the safe read limit.", false);
   return null;
 }
