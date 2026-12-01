@@ -3,8 +3,9 @@ import { actionStatusReply } from './action-replies';
 import { actionHash } from './actions-store';
 import type { ActionProviderReceipt, ActionRecord } from './action-types';
 import { isQuietTime, type QuietHours } from './schedule-time';
-import { db } from './store';
+import { db, settings } from './store';
 import { currentPrivacyRevisionSql } from './turn-guard';
+import { workflowReceiptIsCurrent, workflowReceiptProof, type WorkflowReceiptScope } from './workflow-outcome-recovery';
 
 // Keep the original storage identity so in-flight checks survive a release.
 const KIND = 'calendar-outcome-watch';
@@ -29,6 +30,7 @@ type CommitmentScope = { id: string; instructionId: string };
 type Watch = {
   actionId: string; conversationId: string; payloadHash: string; telegram?: Pair;
   commitment?: CommitmentScope;
+  workflowReceipt?: WorkflowReceiptScope;
   nextCheckAt: number; expiresAt: number; privacyRevision: number;
   noticePending?: boolean; observedUncertain?: boolean;
   workflowRunId?: string; leaseUntil?: number; inviteCommitmentId?: string;
@@ -75,6 +77,7 @@ const commitmentIsCurrent = `EXISTS (
 )`;
 const isCurrent = `json_extract(w.data,'$.privacyRevision')=${currentPrivacyRevisionSql('w.owner')}
   AND (CASE WHEN json_type(w.data,'$.commitment')='object' THEN ${commitmentIsCurrent}
+    WHEN json_type(w.data,'$.workflowReceipt')='object' THEN ${workflowReceiptIsCurrent('w')}
     ELSE ${pairMatches('w.owner', "json_extract(w.data,'$.telegram')")} AND ${invitationIsCurrent} END)
   AND EXISTS (SELECT 1 FROM records c WHERE c.owner=w.owner AND c.kind='conversation'
     AND c.id=json_extract(w.data,'$.conversationId'))`;
@@ -116,6 +119,19 @@ export async function armActionOutcomeWatch(owner: string, action: ActionRecord,
   return !!tracked.meta.changes;
 }
 
+/** Reserve the exact same action watch key and preserve any live claim. */
+async function saveRecoveryWatch(owner: string, now: number, watch: Omit<Watch,'privacyRevision'>,
+  guard: { sql: string; bindings: (string | number)[] }) {
+  await db().prepare(`INSERT INTO records AS w (id,owner,kind,data,created_at,updated_at)
+    SELECT ?,candidate.owner,?,candidate.data,?,? FROM (
+      SELECT ? AS owner,json_set(?,'$.privacyRevision',${currentPrivacyRevisionSql('?')}) AS data
+    ) candidate WHERE 1=1 ${guard.sql}
+    ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at
+    WHERE w.owner=excluded.owner AND w.kind=excluded.kind
+      AND COALESCE(json_extract(w.data,'$.leaseUntil'),0)<=? AND NOT (${isCurrent})`)
+    .bind(watchId(watch.actionId), KIND, now, now, owner, JSON.stringify(watch), owner, ...guard.bindings, now).run();
+}
+
 /** Discover actions approved elsewhere or whose original Telegram watch was lost. */
 async function armCommitmentRecoveries(owner: string, now: number) {
   const database = db();
@@ -145,18 +161,51 @@ async function armCommitmentRecoveries(owner: string, now: number) {
       telegram: proof.telegram, nextCheckAt: now, expiresAt: (action.executionStartedAt ?? action.createdAt) + LIFETIME,
       noticePending: !!proof.telegram,
     };
-    await database.prepare(`INSERT INTO records AS w (id,owner,kind,data,created_at,updated_at)
-      SELECT ?,?,?,json_set(?,'$.privacyRevision',${currentPrivacyRevisionSql('?')}),?,?
-      WHERE EXISTS (SELECT 1 FROM records f WHERE f.id=? AND f.owner=? AND f.kind='followup'
+    await saveRecoveryWatch(owner, now, watch, {
+      sql: `AND EXISTS (SELECT 1 FROM records f WHERE f.id=? AND f.owner=? AND f.kind='followup'
         AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.status') IN ('active','snoozed')
           AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking'
           AND json_extract(f.data,'$.commitment.completionPlan.instructionMessageId')=? ELSE 0 END)
-        ${proof.guard.sql}
-      ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at
-      WHERE w.owner=excluded.owner AND w.kind=excluded.kind
-        AND COALESCE(json_extract(w.data,'$.leaseUntil'),0)<=? AND NOT (${isCurrent})`)
-      .bind(watchId(action.id), owner, KIND, JSON.stringify(watch), owner, now, now, scope.id, owner, scope.instructionId,
-        ...proof.guard.bindings, now).run();
+        ${proof.guard.sql}`,
+      bindings: [scope.id, owner, scope.instructionId, ...proof.guard.bindings],
+    });
+  }
+}
+
+/** A web approval has no Telegram callback to arm the action, so recover from the durable run. */
+async function armWorkflowRecoveries(owner: string, now: number) {
+  const result = await db().prepare(`SELECT a.id FROM records a JOIN records run ON run.owner=a.owner AND run.kind='workflow-run'
+    AND run.id=CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.workflowRunId') END
+    WHERE a.owner=? AND a.kind='action'
+      AND CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.status') IN ('unknown','executing')
+        AND json_type(a.data,'$.executionId')='text'
+        AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)>?
+        AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)<=? ELSE 0 END
+      AND CASE WHEN json_valid(run.data) THEN json_extract(run.data,'$.status') IN ('running','awaiting_approval','paused_unknown')
+        AND json_extract(run.data,'$.realWorld')=1
+        AND json_extract(run.data,'$.privacyRevision')=${currentPrivacyRevisionSql('run.owner')} ELSE 0 END
+      AND NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=a.owner AND w.kind=? AND w.id='calendar-outcome:'||a.id
+        AND ((${isCurrent}) OR json_extract(w.data,'$.leaseUntil')>?))
+    ORDER BY a.updated_at,a.id LIMIT 4`).bind(owner, now-LIFETIME, now-INTERVAL, KIND, now).all<{ id: string }>();
+  const actions = ownerActions();
+  for (const { id } of result.results ?? []) {
+    const action = await actions.get(owner,id).catch(error => {
+      if (error?.status === 404) return null;
+      throw error;
+    });
+    if (!action?.conversationId || !canCheckActionOutcome(action) || !['unknown','executing'].includes(action.status)) continue;
+    const proof = await workflowReceiptProof(owner, action);
+    if (!proof) continue;
+    await saveRecoveryWatch(owner, now, {
+      actionId:id, conversationId:action.conversationId, payloadHash:proof.hash, workflowRunId:action.workflowRunId,
+      workflowReceipt:proof.scope, telegram:proof.telegram, nextCheckAt:now,
+      expiresAt:(action.executionStartedAt ?? action.createdAt)+LIFETIME, noticePending:!!proof.telegram,
+    }, {
+      sql: `AND ${workflowReceiptIsCurrent('candidate')} AND EXISTS (SELECT 1 FROM records a WHERE a.owner=candidate.owner
+        AND a.id=? AND a.kind='action' AND CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.revision')=?
+          AND json_extract(a.data,'$.status') IN ('unknown','executing') ELSE 0 END)`,
+      bindings:[id, action.revision],
+    });
   }
 }
 
@@ -236,7 +285,6 @@ async function finishReview(owner: string, row: Row, watch: Watch, id: string, n
 async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, delivery: Delivery, replyAlreadySent = false) {
   const watch = JSON.parse(row.data) as Watch;
   if ((watch.leaseUntil ?? 0) > now) return;
-  const pair = watch.telegram;
   const expired = watch.expiresAt <= now;
   const actions = ownerActions();
   let action = await actions.get(owner, watch.actionId);
@@ -244,6 +292,11 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
     || ['draft','approved','cancelled','failed'].includes(action.status)) {
     await consume(owner, row);
     return;
+  }
+  let pair = watch.telegram;
+  if (watch.workflowReceipt && pair) {
+    const current = await settings(owner);
+    if (current.telegramChatId !== pair.chatId || current.telegramUserId !== pair.userId) pair = undefined;
   }
   const uncertain = action.status === 'unknown' || action.status === 'executing';
   const endedUnverified = uncertain && (expired || !canCheckActionOutcome(action));
@@ -258,6 +311,12 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
   const scope = watch.commitment;
   const validateCommitment = scope && (await import('./commitment-action-outcome')).linkedActionRecovery;
   if (scope && validateCommitment && (await validateCommitment(owner, scope, now, true))?.action.id !== action.id) return;
+  if (watch.workflowReceipt && !await workflowReceiptProof(owner, action, watch.workflowReceipt)) return;
+  if (canReconcile && !watch.workflowReceipt && action.workflowRunId && action.workflowRunId === watch.workflowRunId
+    && !await workflowReceiptProof(owner, action)) {
+    await consume(owner, current);
+    return;
+  }
   if (endedUnverified) {
     if ((!quiet || !pair) && await consume(owner, current) && pair) {
       await delivery.text('I still couldn’t verify that action. Check its status in Oron.', pair);
@@ -270,7 +329,10 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
     const { recordTrackedInvitationOutcome } = await import('./calendar-commitment');
     if (!await recordTrackedInvitationOutcome(owner, action, watch.inviteCommitmentId, now)) return;
   }
-  if (quiet && pair && (claimed.noticePending || watch.workflowRunId)) return;
+  if (quiet && pair && (claimed.noticePending || watch.workflowRunId)) {
+    if (watch.workflowReceipt && watch.workflowRunId) await nextReview(owner, watch.workflowRunId, watch.conversationId, action.id);
+    return;
+  }
   if (pair && claimed.noticePending) {
     // Consume the notice before calling Telegram. Uncertain delivery does not cause a duplicate.
     claimed.noticePending = false;
@@ -293,7 +355,7 @@ async function checkWatch(owner: string, row: Row, now: number, quiet: boolean, 
     await replace(owner, current, { ...claimed, nextCheckAt: now + WORKFLOW_RETRY, leaseUntil: 0 }, now);
     return;
   }
-  if (followOn.next) await finishReview(owner, current, claimed, followOn.next, now, delivery);
+  if (followOn.next && pair) await finishReview(owner, current, claimed, followOn.next, now, delivery);
   else await consume(owner, current);
 }
 
@@ -305,6 +367,7 @@ export async function continueActionOutcomeWatch(owner: string, actionId: string
 
 export async function checkActionOutcomeWatches(owner: string, now: number, zone: string, hours: QuietHours, delivery: Delivery) {
   await armCommitmentRecoveries(owner, now);
+  await armWorkflowRecoveries(owner, now);
   const rows = await db().prepare(`SELECT id,data FROM records w WHERE owner=? AND kind=? AND
     json_extract(data,'$.nextCheckAt')<=? AND json_extract(data,'$.expiresAt')>? AND ${isCurrent}
     ORDER BY json_extract(data,'$.nextCheckAt') LIMIT 4`).bind(owner, KIND, now, now - DELIVERY_GRACE).all<Row>();

@@ -323,7 +323,7 @@ export async function tickWorkflows(owner: string) {
 
 export type WorkflowTurnContext = {
   owner: string; message: string; conversation: { id: string }; sourceIds?: string[]; web: boolean; attachments: unknown[];
-  options: { turn?: TurnFence; generatedPrompt?: boolean; deferMemoryJob?: boolean; allowAutoWeb?: boolean; waitUntil?: (work: Promise<unknown>) => void; workflowRequestId?: string; workflowPlanner?: Planner | null };
+  options: { turn?: TurnFence; ownerTelegramText?: boolean; telegramCommitmentPair?: WorkflowRun['telegramOutcomePair']; generatedPrompt?: boolean; deferMemoryJob?: boolean; allowAutoWeb?: boolean; waitUntil?: (work: Promise<unknown>) => void; workflowRequestId?: string; workflowPlanner?: Planner | null };
   controlIntent: boolean; continuation: boolean; linkedResearch: boolean; stages: string[];
   reviewedOrder?: readonly ActionKind[];
 };
@@ -409,10 +409,11 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
       } else note = outcome.kind === 'needs_input' ? { kind: 'needs_input', text: outcome.question } : outcome.kind === 'unsupported' ? { kind: 'unsupported', text: outcome.capabilities.length ? `This needs capabilities that are not connected or not supported here: ${outcome.capabilities.join(', ')}.` : 'This request needs a capability Oron cannot use here.' } : { kind: 'failed', text: outcome.reason };
     }
     if (plan) {
+      const telegramOutcomePair = ctx.options.turn && ctx.options.ownerTelegramText ? ctx.options.telegramCommitmentPair : undefined;
       const zone = plan.steps.some(step => step.module === 'request.calendar_event') ? (await settings(owner)).timeZone : undefined;
       const requestTimeZone = zone === undefined ? undefined : validTimeZone(zone) ? zone : 'Europe/London';
       // A head-bound request is admitted only at its original conversation head (atomically at insert).
-      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), requestText: message, requestTimeZone, lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(headBound ? { head: { id: request.originalHead } } : {}) }); }
+      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), requestText: message, requestTimeZone, telegramOutcomePair, lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(headBound ? { head: { id: request.originalHead } } : {}) }); }
       catch (error) { if (headBound && await conversationHead(owner, conversation.id) !== request.originalHead) throw new HttpError(409, HEAD_CHANGED); throw error; }
     }
     // A no-plan outcome keeps the planning lease until its answer commits, so a concurrent same-ID

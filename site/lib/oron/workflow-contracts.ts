@@ -51,6 +51,8 @@ export type WorkflowRun = {
   realWorld: boolean; learningRecorded?: boolean;
   /** Immutable learning identity snapshotted at initial request admission; learning writes require it unchanged. */
   learning?: WorkflowLearningIdentity;
+  /** Original signed Telegram thread for private receipt and next-review delivery, when present. */
+  telegramOutcomePair?: { chatId: string; userId: string };
   /** Direct client-ID runs: until their own answer commits, every claim/progress/draft requires this conversation head. */
   headBinding?: { id: string | null };
   /** Immutable original owner request; the only authority for child public queries (never the model-written objective). */
