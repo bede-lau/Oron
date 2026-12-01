@@ -89,7 +89,7 @@ test('C-02/C-15: a known Drive-backed Notion target refuses missing permission, 
     if (url.hostname !== 'api.notion.com') throw new Error(`unexpected provider ${url}`);
     if (url.pathname === `/v1/pages/${compactPage}`) return shared ? Response.json({ object: 'page', id: page, in_trash: false, archived: false, properties: { Name: { type: 'title', title: [{ plain_text: 'Project Log' }] } } }) : new Response('not shared', { status: 403 });
     if (url.pathname === `/v1/blocks/${compactPage}/children` && method === 'PATCH') { writes++; capture = String((JSON.parse(String(init?.body)) as Data).children[0].paragraph.rich_text[0].text.content); return Response.json({ results: [{ id: '11111111-2222-3333-4444-555555555555' }] }); }
-    if (url.pathname === '/v1/blocks/11111111-2222-3333-4444-555555555555') return Response.json({ id: '11111111-2222-3333-4444-555555555555', parent: { page_id: page }, type: 'paragraph', paragraph: { rich_text: [{ text: { content: capture } }] } });
+    if (url.pathname === '/v1/blocks/11111111-2222-3333-4444-555555555555') return Response.json({ id: '11111111-2222-3333-4444-555555555555', in_trash: false, parent: { type: 'page_id', page_id: page }, type: 'paragraph', paragraph: { rich_text: [{ text: { content: capture } }] } });
     throw new Error(`unexpected Notion fixture request ${method} ${url}`);
   }) as typeof fetch;
   const actions = ownerActions();

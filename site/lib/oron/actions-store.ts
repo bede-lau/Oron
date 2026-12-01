@@ -1,4 +1,4 @@
-import { directActionCompletions, type DirectActionTarget } from './commitment-action-contract';
+import { directActionContract, type DirectActionTarget } from './commitment-action-contract';
 import {contactInput} from './contact-create';
 import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOptions,AvailabilityCheck,EventIdentity,EvidenceRef} from './action-types';
 import {forgottenContextGuard} from './private-context-guard.ts';
@@ -194,7 +194,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   let saved:Row;
   try{saved=await row(owner,id);}catch(error){if(error instanceof ActionError&&error.status===404)return null;throw error;}
   const action=record(saved);
-  const contract=directActionCompletions[target];
+  const contract=directActionContract(target);
   if(action.payload?.kind!==contract.kind||action.conversationId!==conversationId||action.workflowRunId||action.inviteCommitment||action.whatsAppMeeting)return null;
   const hash=await actionHash(action.payload);
   if(payloadHash&&hash!==payloadHash)return null;
@@ -214,7 +214,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const receipt=action.receipt;
   const verified=action.status==='succeeded'&&!!action.executionId&&action.approval?.hash===hash
    &&!!action.target&&JSON.stringify(action.approval.target)===JSON.stringify(action.target)&&receipt?.verified===true
-   &&receipt.provider===contract.provider&&!!receipt.externalId&&!!receipt.url;
+   &&receipt.provider===contract.provider&&!!receipt.externalId&&!!receipt.url
+   &&(contract.verifyReceipt?.(action,receipt)??true);
   return {action,hash,verified,guard};
  }
  async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true,turn?:TurnFence|null,extra?:{sql:string;bindings:(string|number)[]}){
