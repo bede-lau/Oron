@@ -1,7 +1,7 @@
 import {studentMutationGuard,type StudentGrant} from './student-workspace';
 import { HttpError } from './auth';
 import { addLocalDays, localDateTime, validTimeZone } from './schedule-time';
-import { db, get, keyGet, keySet, seal, settings, unseal } from './store';
+import { db, get, keyGet, seal, settings, unseal } from './store';
 
 const KIND = 'wellbeing-journal';
 const LIMIT = 200;
@@ -11,27 +11,52 @@ const encryptionScope = (owner: string) => `${owner}:wellbeing-journal`;
 const consentSql = "EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.enabled')=1)";
 
 type Preferences = { enabled: boolean; overview: boolean };
+type StoredPreferences = Preferences & { revision?: string; revisionAware?: boolean };
 type JournalInput = { date: string; mood: number | null; note: string; prompt?: string; growthGoal?: string; nextStep?: string };
 export type JournalEntry = JournalInput & { id: string; revision: string };
 type Target = { id: string; revision: string };
 
-async function preferences(owner: string): Promise<Preferences> {
+type ConsentSnapshot = { raw: string | null; preferences: Preferences; revision: string | null; revisionAware: boolean };
+async function consentSnapshot(owner: string): Promise<ConsentSnapshot> {
   const raw = await keyGet(consentKey(owner));
-  if (!raw) return {enabled:false,overview:false};
-  const value = JSON.parse(raw) as Preferences;
-  return { enabled:value.enabled === true, overview:value.enabled === true && value.overview === true };
+  if (!raw) return {raw:null,preferences:{enabled:false,overview:false},revision:null,revisionAware:false};
+  const value = JSON.parse(raw) as StoredPreferences;
+  const revision = typeof value.revision === 'string' && ID.test(value.revision)
+    ? value.revision
+    : 'legacy:' + Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))),byte=>byte.toString(16).padStart(2,'0')).join('');
+  return {raw,preferences:{enabled:value.enabled === true,overview:value.enabled === true && value.overview === true},revision,revisionAware:value.revisionAware === true};
+}
+async function preferences(owner: string): Promise<Preferences> { return (await consentSnapshot(owner)).preferences; }
+
+function noMorePermissive(next:Preferences,current:Preferences) {
+  return (!next.enabled||current.enabled)&&(!next.overview||current.overview);
 }
 
-export async function saveJournalPreferences(owner: string, value: Partial<Preferences>,grant?:StudentGrant) {
+async function writePreferences(owner:string,oldRaw:string|null,stored:string,grant?:StudentGrant) {
+  const guard=studentMutationGuard(grant),key=consentKey(owner);
+  const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+    .bind(key,stored,Date.now(),key,oldRaw,...guard.bindings).run();
+  if(!result.meta.changes)throw new HttpError(409,'Your journal preferences changed. Refresh before trying again.');
+}
+
+export async function saveJournalPreferences(owner: string, value: Partial<Preferences> & {preferencesRevision?:unknown},grant?:StudentGrant) {
   if (typeof value?.enabled !== 'boolean' || typeof value?.overview !== 'boolean') throw new HttpError(400,'Choose your journal and overview preferences.');
   const next = { enabled:value.enabled, overview:value.enabled && value.overview };
-  // A fresh revision prevents disable/re-enable from reviving an earlier source review.
-  const stored=JSON.stringify({...next,revision:crypto.randomUUID()});
-  if(grant){
-    const guard=studentMutationGuard(grant);
-    const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(consentKey(owner),stored,Date.now(),...guard.bindings).run();
-    if(!result.meta.changes)throw new HttpError(409,'Workspace access changed.');
-  }else await keySet(consentKey(owner),stored);
+  const versioned=Object.prototype.hasOwnProperty.call(value,'preferencesRevision');
+  if(versioned&&value.preferencesRevision!==null&&(typeof value.preferencesRevision!=='string'||value.preferencesRevision.length>200))throw new HttpError(400,'Refresh your journal before changing preferences.');
+  const current=await consentSnapshot(owner);
+  if(versioned&&value.preferencesRevision!==current.revision&&!noMorePermissive(next,current.preferences))throw new HttpError(409,'Your journal preferences changed. Refresh before trying again.');
+  if(!versioned&&current.revisionAware&&!noMorePermissive(next,current.preferences))throw new HttpError(409,'Refresh your journal before enabling a paused journal or weekly overview.');
+  if(next.enabled===current.preferences.enabled&&next.overview===current.preferences.overview){
+    if(versioned&&!current.revisionAware){
+      const revision=current.revision&&ID.test(current.revision)?current.revision:crypto.randomUUID();
+      await writePreferences(owner,current.raw,JSON.stringify({...next,revision,revisionAware:true}),grant);
+      return next;
+    }
+    return next;
+  }
+  const revision=crypto.randomUUID();
+  await writePreferences(owner,current.raw,JSON.stringify({...next,revision,...(versioned||current.revisionAware?{revisionAware:true}:{})}),grant);
   return next;
 }
 
@@ -178,8 +203,8 @@ function describeWeek(entries: JournalEntry[], today: string) {
 }
 
 export async function readJournal(owner: string, now = Date.now()) {
-  const [selected,today,list] = await Promise.all([
-    preferences(owner),
+  const selected=await consentSnapshot(owner);
+  const [today,list] = await Promise.all([
     journalDate(owner,now),
     db().prepare('SELECT id,data FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC,id LIMIT ?').bind(owner,KIND,LIMIT).all<{id:string;data:string}>(),
   ]);
@@ -192,8 +217,9 @@ export async function readJournal(owner: string, now = Date.now()) {
   }
   entries.sort((a,b)=>b.date.localeCompare(a.date));
   // A consent change in flight cannot turn a finished read into a new report.
-  const current = await preferences(owner);
-  return {preferences:current,today,entries,overview:selected.overview && current.overview ? describeWeek(entries,today) : null};
+  const current = await consentSnapshot(owner);
+  const stableConsent=selected.raw===current.raw;
+  return {preferences:current.preferences,preferencesRevision:current.revision,today,entries,overview:stableConsent&&selected.preferences.overview&&current.preferences.overview ? describeWeek(entries,today) : null};
 }
 export type JournalView = Awaited<ReturnType<typeof readJournal>>;
 
