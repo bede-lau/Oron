@@ -34,6 +34,8 @@ Choose a support action → see a tone-appropriate response → close it or choo
 
 Add, edit or stop → review exact schedule → confirm → update one private schedule. Changing the ledger period selects a month for the upcoming forecast. A bill that falls past the end of a shorter month moves to that month's last day. The following occurrence starts from the original billing day again. Stop removes future projections while keeping the stopped schedule in Oron.
 
+Read the selected month's due occurrences → offer review for an unrecorded row or show its current linked ledger entry. Confirming one occurrence keeps its own receipt across reloads and retries. Correcting the ledger changes the visible linked fields. The forecast keeps the scheduled amount separate.
+
 ## Telegram watch alert and reply
 
 Successful alert → a directly typed native reply → verify the current receipt → one watch state transition. A pause clears queued alert delivery. Snooze and resume reuse the existing fresh-baseline rules. Stop keeps the watch record and ends its schedule. Forwarded replies and messages from another chat, bot, or student cannot select a watch.

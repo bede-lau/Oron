@@ -100,6 +100,18 @@ export async function subscriptionExpenseReceipt(grant:StudentGrant,id:string,so
   await currentLedger(grant.scope,grant);
   return entry?publicEntry(entry):null;
 }
+export async function subscriptionOccurrenceLedgerStatus(grant:StudentGrant,occurrences:readonly (SubscriptionOccurrence&{entryId:string})[],now=Date.now()){
+  if(!occurrences.length)return [];
+  const {value}=await read(grant.scope,grant);
+  const entriesById=new Map(value.entries.map(item=>[item.id,item]));
+  const removedIds=new Set(value.removed.filter(item=>item.until>now).map(item=>item.id));
+  const status=occurrences.map(source=>{
+    const candidate=entriesById.get(source.entryId),entry=candidate&&sameOccurrence(candidate,source)?candidate:undefined;
+    return {ledgerEntry:entry?publicEntry(entry):null,recordingBlocked:!entry&&removedIds.has(source.entryId)};
+  });
+  await currentLedger(grant.scope,grant);
+  return status;
+}
 export async function recordSubscriptionExpense(grant:StudentGrant,input:{
   id:string;date:string;amountMinor:number;currency:LedgerCurrency;category:string;
   source:SubscriptionSource;expires:number;guard:{sql:string;bindings:(string|null)[]};
