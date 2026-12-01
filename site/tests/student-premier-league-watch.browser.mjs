@@ -11,28 +11,30 @@ const require=createRequire(import.meta.url);
 let playwright;
 try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
-test('students explicitly select one Premier League team and see final scores only', {timeout:60_000},async t=>{
+test('students explicitly select one Premier League team for final scores or future kickoff updates', {timeout:60_000},async t=>{
  const f=await studentTelegramFixture();t.after(f.close);Object.assign(env,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
  const entry='/premier-league-watch.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{name:'premier-league-watch-fixture',resolveId(id){if(id===entry)return '\0premier-league-watch';},load(id){if(id==='\0premier-league-watch')return `import React from 'react';import {createRoot} from 'react-dom/client';import Watches from '/app/student-public-watches.tsx';createRoot(document.getElementById('root')).render(React.createElement(Watches,{telegram:true}));`;}}],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
  let now=Date.parse('2026-12-01T12:00:00Z');const season=2026,roster=Array.from({length:20},(_,index)=>({teamId:index+1,teamName:index===0?'Chelsea':'Fixture Team '+(index+1),shortName:index===0?'Chelsea':'Team '+(index+1)}));
- let rosterReads=0,failRoster=false,holdRoster=false,releaseRoster;
+ let rosterReads=0,failRoster=false,holdRoster=false,releaseRoster,fixtureKickoff='2026-12-04T20:00:00Z',fixtureMarker='2026-12-01T10:00:00';
  const priorFetch=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   const url=String(input);
   if(url==='https://api.openligadb.de/getavailableteams/pl/'+season){rosterReads++;if(holdRoster)await new Promise(resolve=>{releaseRoster=resolve;});if(failRoster)return new Response('unavailable',{status:503,headers:{'content-type':'text/plain'}});return Response.json(roster);}
   if(url==='https://api.openligadb.de/getcurrentgroup/pl')return Response.json({groupOrderID:14,groupID:14,groupName:'Matchday 14'});
   if(url==='https://api.openligadb.de/getlastchangedate/pl/'+season+'/14'||url==='https://api.openligadb.de/getlastchangedate/pl/'+season+'/13')return Response.json('2026-12-01T10:00:00');
+  if(url==='https://api.openligadb.de/getlastchangedate/pl/'+season+'/15')return Response.json(fixtureMarker);
   if(url==='https://api.openligadb.de/getmatchdata/pl/'+season+'/14')return Response.json([{matchID:7001,leagueName:'Premier League 2026/2027',group:{groupOrderID:14},matchIsFinished:true,matchDateTimeUTC:'2026-11-29T15:00:00Z',team1:{teamId:1,teamName:'Chelsea'},team2:{teamId:2,teamName:'Fixture Team 2'},matchResults:[{resultTypeKind:'After90Minutes',pointsTeam1:2,pointsTeam2:1}]}]);
+  if(url==='https://api.openligadb.de/getmatchdata/pl/'+season+'/15')return Response.json([{matchID:7002,leagueName:'Premier League 2026/2027',group:{groupOrderID:15},matchIsFinished:false,matchDateTimeUTC:fixtureKickoff,team1:{teamId:1,teamName:'Chelsea'},team2:{teamId:3,teamName:'Fixture Team 3'},matchResults:[]}]);
   if(url==='https://api.openligadb.de/getmatchdata/pl/'+season+'/13')return Response.json([]);
   return priorFetch(input,init);
  };
  t.after(()=>{globalThis.fetch=priorFetch;});t.mock.method(Date,'now',()=>now);
  const requests=[];
  async function open(actor){
-  const context=await browser.newContext(),page=await context.newPage();
+  const context=await browser.newContext(),page=await context.newPage();page.setDefaultTimeout(8_000);
   await page.route('https://student.example.test/',async route=>{
    assert.equal((await f.landing(actor)).props.watches,true);
    await route.fulfill({contentType:'text/html',body:'<!doctype html><div id="root"></div><script type="module" src="'+entry+'"></script>'});
@@ -67,4 +69,23 @@ test('students explicitly select one Premier League team and see final scores on
  holdRoster=true;await b.getByLabel('Watch source').selectOption('premier-league-results');const loading=b.getByRole('button',{name:'Load Premier League teams'}).click();await b.getByRole('status').getByText('Loading Premier League teams…').waitFor();await b.getByLabel('Watch source').selectOption('page');releaseRoster?.();holdRoster=false;await loading;
  assert.equal(await b.getByLabel('Premier League team').count(),0,'a late roster cannot populate a changed source');
  await b.getByLabel('Watch source').selectOption('premier-league-results');now+=21_000;failRoster=true;await b.getByRole('button',{name:'Load Premier League teams'}).click();await b.getByRole('alert').getByText(/OpenLigaDB could not verify/).waitFor();assert.equal(await b.getByRole('button',{name:'Review Premier League results watch'}).isDisabled(),true);
+ failRoster=false;
+ now+=61_000;
+ await a.getByLabel('Watch source').selectOption('premier-league-fixtures');
+ assert.deepEqual(await a.getByLabel('Check frequency').locator('option').allTextContents(),['Every 6 hours','Every 24 hours']);
+ await a.getByRole('button',{name:'Load Premier League teams'}).click();await a.getByLabel('Premier League team').selectOption('1');
+ await a.getByRole('button',{name:'Review Premier League fixtures watch'}).click();
+ const fixtureReview=a.getByRole('region',{name:'Review Premier League fixtures watch'});
+ await fixtureReview.getByText(/Chelsea.*Season 2026\/27/).waitFor();await fixtureReview.getByText(/OpenLigaDB is community-maintained, and fixture times can change or arrive late\./).waitFor();
+ const fixtureReviewRequest=requests.findLast(request=>request.actor==='student-a'&&request.path==='/api/student-workspace/watches'&&request.input?.operation==='review');
+ assert.deepEqual(fixtureReviewRequest?.input,{operation:'review',source:'premier-league-fixtures',teamId:1,hours:6,telegram:false});
+ await fixtureReview.getByRole('button',{name:'Confirm watch'}).click();
+ const fixtureCard=a.getByRole('article',{name:'Chelsea'}).filter({hasText:'upcoming fixtures and kickoff changes from the current and next matchweeks'});await fixtureCard.getByText('Awaiting first check').waitFor();
+ await b.reload();assert.equal(await b.getByRole('article',{name:'Chelsea'}).count(),0,'a peer cannot see the saved fixture watch');
+ await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();await fixtureCard.getByText('Baseline saved').waitFor();
+ const fixtures=fixtureCard.getByRole('list',{name:'Latest Premier League fixtures and kickoff changes'}),upcoming=fixtures.getByRole('link',{name:'Chelsea v Fixture Team 3'});
+ assert.equal(await upcoming.getAttribute('href'),'https://api.openligadb.de/getmatchdata/7002');await fixtures.getByText(/Upcoming fixture.*4 Dec 2026.*20:00.*London.*OpenLigaDB/).waitFor();
+ fixtureKickoff='2026-12-04T21:00:00Z';fixtureMarker='2026-12-01T10:01:00';now+=6*3600_000+21_000;
+ await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
+ await fixtures.getByText(/Kickoff changed from.*4 Dec 2026.*20:00.*to.*4 Dec 2026.*21:00.*London/).waitFor();
 });
