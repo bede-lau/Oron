@@ -176,6 +176,33 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!['draft','approved'].includes(a.status)||!(a.memoryRevisions||[]).length)return 'intact';
   try{await memoryEvidenceChain(owner,a);return 'intact';}catch(error){return error instanceof ActionError?'invalid':'unknown';}
  }
+ /** Return the exact snapshot and a predicate for the caller to validate its lineage in the same statement. */
+ async function calendarCompletionEvidence(owner:string,conversationId:string,id:string,payloadHash?:string){
+  let saved:Row;
+  try{saved=await row(owner,id);}catch(error){if(error instanceof ActionError&&error.status===404)return null;throw error;}
+  const action=record(saved);
+  if(action.payload?.kind!=='calendar'||action.conversationId!==conversationId||action.workflowRunId||action.inviteCommitment||action.whatsAppMeeting)return null;
+  const hash=await actionHash(action.payload);
+  if(payloadHash&&hash!==payloadHash)return null;
+  const refs=contextReferences(action);
+  const lineage=lineageOf(action);
+  const forget=forgottenContextGuard(owner,refs);
+  const sources=sourceContextGuard(owner,refs,now());
+  const messages=contextMessagesGuard(owner,lineage);
+  let snapshots:EvidenceSnapshot[];
+  try{snapshots=await memoryEvidence(owner,action);}catch(error){if(error instanceof ActionError&&error.status===409)return null;throw error;}
+  const evidence=evidenceGuard(owner,snapshots);
+  const guard={
+   sql: ` AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='action' AND id=? AND data=? AND updated_at=?
+     ${provenanceGuard} ${forget.sql} ${sources.sql} ${messages.sql} ${evidence.sql})`,
+   bindings:[owner,id,saved.data,saved.updated_at,...guards(action,owner),...forget.bindings,...sources.bindings,...messages.bindings,...evidence.bindings],
+  };
+  const receipt=action.receipt;
+  const verified=action.status==='succeeded'&&!!action.executionId&&action.approval?.hash===hash
+   &&!!action.target&&JSON.stringify(action.approval.target)===JSON.stringify(action.target)&&receipt?.verified===true
+   &&receipt.provider==='calendar'&&!!receipt.externalId&&!!receipt.url;
+  return {action,hash,verified,guard};
+ }
  async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true,turn?:TurnFence|null,extra?:{sql:string;bindings:(string|number)[]}){
   const a=record(old),updated=now(),refs=contextReferences(a),forgetGuard=checkProvenance?forgottenContextGuard(owner,refs):{sql:'',bindings:[]},sourceGuard=checkProvenance?sourceContextGuard(owner,refs,updated):{sql:'',bindings:[]};
   // Recalled chat messages the draft was derived from must still exist for every edit/approval/execution,
@@ -449,5 +476,5 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!['draft','approved'].includes(a.status))throw new ActionError(409,'Attempted actions retain their receipt history.');
   return update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,revision:a.revision+1},undefined,false,false,turn);
  }
- return {create,get,list,cancelledGeneration,edit,inspect,approve,execute,confirmAndExecute,reconcile,cancel};
+ return {create,get,list,cancelledGeneration,edit,inspect,approve,execute,confirmAndExecute,reconcile,cancel,calendarCompletionEvidence};
 }
