@@ -497,7 +497,7 @@ function tokenFor(action: ActionPayload, credentials: { googleAccessToken?: stri
   return { provider, token };
 }
 
-export async function executeProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string; beforeContactCreate?:()=>Promise<void> }, executionId: string): Promise<ActionProviderReceipt> {
+export async function executeProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string; beforeContactCreate?:()=>Promise<void>; beforeCalendarCancellation?:()=>Promise<void> }, executionId: string): Promise<ActionProviderReceipt> {
   // Every provider write runs under its registered owner-review operation; an unregistered kind cannot execute.
   assertOperation(operationForAction(action.kind).id, { kind: 'write', approval: 'owner_review', executor: 'action.provider' });
   const { token } = tokenFor(action, credentials);
@@ -509,7 +509,11 @@ export async function executeProviderAction(action: ActionPayload, credentials: 
   if (action.kind === "calendar-update") return calendarUpdate(action, token);
   if (action.kind === "calendar-cancel") {
     const calendarRequest=calendarCancellationRequest(token);
-    if(!await deleteReviewedCalendarEvent(calendarRequest,action))throw new ActionProviderError(409,'failed','This event changed. Check the current event for a fresh cancellation review.');
+    const cancelRequest:typeof calendarRequest=async(url,init,mutation)=>{
+      if(mutation)await credentials.beforeCalendarCancellation?.();
+      return calendarRequest(url,init,mutation);
+    };
+    if(!await deleteReviewedCalendarEvent(cancelRequest,action))throw new ActionProviderError(409,'failed','This event changed. Check the current event for a fresh cancellation review.');
     const verified=await uncertainReadback(verifyCalendarCancellation(calendarRequest,action),'Google Calendar has yet to confirm the cancellation.');
     if(!verified)throw new ActionProviderError(502,'unknown','Google Calendar has yet to confirm the cancellation.');
     return verified;

@@ -1542,7 +1542,7 @@ async function cancellationFixture(t:Context){
  await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London',googleExpires:NOW+3*86_400_000});
  const event:Data={id:'personal-1',summary:'Private rehearsal',status:'confirmed',eventType:'default',organizer:{self:true},etag:'"snapshot-1"',
   start:{dateTime:'2026-10-31T19:00:00Z'},end:{dateTime:'2026-10-31T20:30:00Z'},htmlLink:'https://calendar.google.com/calendar/event?eid=personal-1'};
- const state={event,requests:[] as {method:string,url:URL,headers:Headers}[],listCopy:false,lost:false,absent:false,wrongTombstone:false,precondition:false};
+ const state={event,requests:[] as {method:string,url:URL,headers:Headers}[],listCopy:false,lost:false,absent:false,wrongTombstone:false,precondition:false,disconnect:false};
  const delegate=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
@@ -1553,6 +1553,7 @@ async function cancellationFixture(t:Context){
   }
   assert.ok(url.pathname.endsWith('/events/personal-1'));
   if(method==='GET'){
+   if(state.disconnect){const linked=await settings('owner');delete linked.googleAccessToken;await saveSettings('owner',linked);}
    if(state.absent)return new Response(null,{status:404});
    if(event.status==='cancelled')return Response.json({id:state.wrongTombstone?'personal-2':event.id,status:'cancelled'});
    return Response.json(event);
@@ -1709,5 +1710,15 @@ test('an all-day Calendar cancellation review can be discarded without removing 
  assert.ok(texts().includes('Draft discarded'));
  await approve(934);
  assert.equal(state.requests.filter(item=>item.method==='DELETE').length,0);
+ assert.equal(state.event.status,'confirmed');
+});
+
+test('Calendar cancellation stops before DELETE if the Google connection is revoked during write preflight',async t=>{
+ const {state,message,approve,action}=await cancellationFixture(t);
+ await message(941,CANCEL_TEXT);
+ state.disconnect=true;
+ await approve(942);
+ assert.equal((await action()).status,'failed');
+ assert.deepEqual(state.requests.map(item=>item.method),['GET','GET','GET']);
  assert.equal(state.event.status,'confirmed');
 });

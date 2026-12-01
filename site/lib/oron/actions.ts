@@ -68,6 +68,10 @@ async function credentials(owner:string,payload:ActionPayload,approved:ActionCon
  return {googleAccessToken:actualGoogleToken,beforeContactCreate:payload.kind==='contact'?async()=>{
   const latest=await settings(owner);
   if(!latest.googleAccessToken || !latest.googleConnectionId || !latest.googleScopes?.includes(contactsWriteScope) || await actionHash({identity:latest.googleConnectionId,scopes:latest.googleScopes})!==approved.fingerprint)throw new ActionProviderError(409,'failed','The Google address book or permission changed during the duplicate check. Review again.');
+ }:undefined,beforeCalendarCancellation:payload.kind==='calendar-cancel'?async()=>{
+  const latest=await settings(owner);
+  const identity=latest.googleConnectionId||latest.googleRefreshToken||latest.googleAccessToken;
+  if(!latest.googleAccessToken||!latest.googleScopes?.includes(calendarScope)||await actionHash({identity,scopes:latest.googleScopes})!==approved.fingerprint)throw new ActionProviderError(409,'failed','The Google Calendar connection changed before cancellation. Review again.');
  }:undefined,notionToken:payload.kind==='notion'?await unseal(s.notionToken,owner):undefined};
 }
 

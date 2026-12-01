@@ -21,3 +21,9 @@ A timeout, worker interruption, 5xx or unverifiable read-back leaves an executin
 `GET /api/actions` returns owner actions and scope capabilities. `POST /api/actions` saves a draft. `PATCH /api/actions/:id` with revision/payload revises draft or approved content. `POST /:id/inspect`, `/approve`, and `/execute` require the current revision; `/reconcile` only reads provider state. `DELETE /:id` cancels an unattempted action and retains its history. No action endpoint is exposed to the MCP/service automation gateway.
 
 Provider references: [Gmail send](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send), [Calendar insert](https://developers.google.com/workspace/calendar/api/v3/reference/events/insert), [Notion append](https://developers.notion.com/reference/patch-block-children).
+
+## Cancellation of an existing Calendar event
+
+Request `Cancel Calendar event “Dinner” on 2026-12-15` in the private web or Telegram chat. Add the start time if more than one event matches. This finds one event organized by the primary Google Calendar. It supports timed and all-day events with no guests, outside recurring series.
+
+Use **Approve cancellation** on the exact saved review to remove the event. **Discard draft** in the web chat, or `Cancel the “Dinner” Calendar draft` in Telegram, closes the review. Oron checks the connected account and event revision before sending one conditional cancellation. If the result is unclear, **Check status** reads the exact event again. Only a matching Google Calendar cancellation record verifies the result.
