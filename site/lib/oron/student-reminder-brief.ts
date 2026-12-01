@@ -1,7 +1,7 @@
 import {commitmentItem,type CommitmentItem} from './student-commitment-lifecycle';
 import {studentGoogleEnabled} from './student-workspace';
 import {HttpError} from './auth';
-import {exactCommitmentZone,extractStudentCommitment,literalPerson,startsStudentCommitment,type CommitmentFields} from './student-commitment-capture';
+import {exactCommitmentZone,extractPastedStudentCommitment,extractStudentCommitment,literalPerson,startsStudentCommitment,type CommitmentFields} from './student-commitment-capture';
 import {studentCalendarDay} from './student-calendar-import';
 import {exactReminderTime,commitmentFromTurn,type CommitmentProposal} from './commitment-conversation';
 import {nextOccurrence} from './jobs';
@@ -15,8 +15,8 @@ export const studentChatHelp='I can show your private brief for today or tomorro
 export type DayItem={id:string;version:string;title:string;kind:'Reminder'|'Study goal'|'Imported calendar';time:string;at:number;file?:string};
 type ReminderCommitmentCandidate=Pick<CommitmentFields,'person'|'date'|'time'|'timeZone'>;
 export type StudentDayResult={message:string;commitments?:CommitmentItem[];captureText?:string;commitmentFields?:CommitmentFields;reminderCommitment?:ReminderCommitmentCandidate;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean;workspaceOnly?:true;overdue?:boolean;commitment?:{person:string|null}}[];date?:string;timeZone?:string;calendarVersion?:string|null};
-type Options={commitmentFields?:CommitmentFields;reviewReminderAsCommitment?:boolean;sourceGuard?:ReturnType<typeof studentMutationGuard>;binding?:StudentDeliveryBinding;updateId?:number;version?:string;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
-type Pending={captureText?:string;retainedPerson?:{person:string|null};draft:CommitmentProposal;commitmentFields?:CommitmentFields;token?:string;notify:boolean;target?:ReminderTarget};
+type Options={commitmentFields?:CommitmentFields;reviewReminderAsCommitment?:boolean;pastedCommitment?:boolean;sourceGuard?:ReturnType<typeof studentMutationGuard>;binding?:StudentDeliveryBinding;updateId?:number;version?:string|null;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
+type Pending={captureText?:string;captureKind?:{type:'pasted';timeZone:string};retainedPerson?:{person:string|null};draft:CommitmentProposal;commitmentFields?:CommitmentFields;token?:string;notify:boolean;target?:ReminderTarget};
 type Envelope={targetId?:string;savedVersion?:string;version:string;generation:string|null;channel:string;expires:number;update:number;sealed:string|null};
 const keyFor=(grant:StudentGrant,binding?:StudentDeliveryBinding)=>'student-reminder-chat:'+(binding?'telegram:':'web:')+grant.scope;
 
@@ -56,12 +56,14 @@ export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',
 
 export async function studentDayTurn(grant:StudentGrant,text:string,options:Options={},now=Date.now()):Promise<StudentDayResult|null>{
  if(typeof text!=='string'||!text.trim()||text.length>600)return null;
+ const pastedCommitment=options.pastedCommitment===true;
+ if(pastedCommitment&&options.binding)throw new HttpError(400,'Pasted commitments are available only in Your day.');
  const message=text.trim();
- const calendar=/^(?:what(?:’s|'s| is) on my calendar|show (?:me )?my calendar)(?: (?:for )?(today|tomorrow))?[?!.]?$/i.exec(message);
+ const calendar=!pastedCommitment&&/^(?:what(?:’s|'s| is) on my calendar|show (?:me )?my calendar)(?: (?:for )?(today|tomorrow))?[?!.]?$/i.exec(message);
  if(calendar)return studentDayBrief(grant,(calendar[1]?.toLowerCase()??'today') as 'today'|'tomorrow',options.timeZone,now,!!options.binding);
- const brief=/^(?:please\s+)?(?:(?:what(?:’s|'s| is) (?:on |my (?:schedule|agenda) (?:for )?)?|(?:show|give) me (?:my |a )?(?:brief (?:for )?)?|(?:my )?(?:brief|agenda)(?: for)? )?)(today|tomorrow)(?:[’']s? (?:brief|agenda)| (?:brief|agenda))?(?: in (UTC|[A-Za-z_]+\/[A-Za-z_+/-]+))?[?!.]?$/i.exec(message);
+ const brief=!pastedCommitment&&/^(?:please\s+)?(?:(?:what(?:’s|'s| is) (?:on |my (?:schedule|agenda) (?:for )?)?|(?:show|give) me (?:my |a )?(?:brief (?:for )?)?|(?:my )?(?:brief|agenda)(?: for)? )?)(today|tomorrow)(?:[’']s? (?:brief|agenda)| (?:brief|agenda))?(?: in (UTC|[A-Za-z_]+\/[A-Za-z_+/-]+))?[?!.]?$/i.exec(message);
  if(brief)return studentDayBrief(grant,brief[1].toLowerCase() as 'today'|'tomorrow',brief[2]??options.timeZone,now,!!options.binding);
- const dismiss=/^dismiss (?:my |the )?reminder\s*[: ]\s*(.+?)\s*[.!]?$/i.exec(message);
+ const dismiss=!pastedCommitment&&/^dismiss (?:my |the )?reminder\s*[: ]\s*(.+?)\s*[.!]?$/i.exec(message);
  if(dismiss){
   const name=dismiss[1].replace(/^["“]|["”]$/g,'').toLowerCase();
   const matched=(await studentStudyGoals(grant,now)).filter(g=>g.schedule.type==='once'&&g.status==='active'&&g.nextDueAt!==null&&g.title.toLowerCase()===name&&(!options.binding||!g.commitment&&!g.workspaceOnly));
@@ -74,7 +76,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
  const rename=/^(?:change|correct) (?:the |my )?(?:reminder )?task to (.+)$/i.exec(message);
  const command=/^(confirm|cancel) reminder[.!]?$/i.exec(message)?.[1].toLowerCase();
  const begins=/^(?:please )?remind me to\b/i.test(message);
- const capture=!options.binding&&startsStudentCommitment(message),edit=!options.binding&&!!options.commitmentFields;
+ const capture=!options.binding&&(pastedCommitment||startsStudentCommitment(message)),edit=!options.binding&&!!options.commitmentFields;
  const convert=!options.binding&&options.reviewReminderAsCommitment===true;
  const correction=/^(?:actually[, ]+|(?:change|move) (?:it|the reminder) to\s+|(?:make it|instead)\s+)(.+?)[.!]?$/i.exec(message);
  const dayAndTime=/^(?:today|tomorrow|\d{4}-\d{2}-\d{2}) at \S/i.test(message);
@@ -91,6 +93,12 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
  if(envelope?.channel===channel&&options.updateId!==undefined&&envelope.update>=options.updateId)return null;
  const pending=envelope?.channel===channel&&envelope.generation===grant.generation&&envelope.expires>now&&envelope.sealed
   ?JSON.parse(await unseal(envelope.sealed,context)) as Pending:null;
+ if(pastedCommitment&&pending){
+  if(pending.captureKind?.type==='pasted'&&pending.captureText===text&&pending.captureKind.timeZone===options.timeZone&&pending.commitmentFields){
+   return {version:envelope!.version,stage:'pending',captureText:pending.captureText,commitmentFields:pending.commitmentFields,message:'Your pasted note is ready to review. Check the task, person and deadline before saving.'};
+  }
+  throw new HttpError(409,'Finish or cancel your current reminder review before opening a pasted commitment.');
+ }
  async function save(next:Pending|null,savedVersion?:string,savedTarget?:string){
   const version=crypto.randomUUID();
   const value=JSON.stringify({version,savedVersion,targetId:next?.target?.id??savedTarget,generation:grant.generation,channel,expires:now+10*60_000,update:options.updateId??0,sealed:next?await seal(JSON.stringify(next),context):null} satisfies Envelope);
@@ -112,7 +120,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   if(convert&&!candidate)throw new HttpError(409,'Open the current reminder review with a suggested person first.');
   const zone=options.timeZone??'Europe/London';
   if(!validTimeZone(zone))throw new HttpError(400,'Choose a valid deadline time zone.');
-  const fields:CommitmentFields=edit?options.commitmentFields!:candidate?{...candidate,task:pending!.draft.title,personState:'named',followUp:null}:extractStudentCommitment(message,zone,now);
+  const fields:CommitmentFields=edit?options.commitmentFields!:candidate?{...candidate,task:pending!.draft.title,personState:'named',followUp:null}:pastedCommitment?extractPastedStudentCommitment(text,zone,now):extractStudentCommitment(message,zone,now);
   const {task,person,personState,date,time,timeZone}=fields;
   const rawFollowUp=fields.followUp;
   if(rawFollowUp!==undefined&&rawFollowUp!==null&&(!rawFollowUp||typeof rawFollowUp!=='object'||typeof rawFollowUp.date!=='string'||typeof rawFollowUp.time!=='string'||typeof rawFollowUp.timeZone!=='string'||Object.keys(rawFollowUp).some(k=>!['date','time','timeZone'].includes(k))))throw new HttpError(400,'Check the follow-up date, time and time zone.');
@@ -140,8 +148,8 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
    draft.deadline=date;const chosen=followUp??{date,time,timeZone};draft.reminder=followUp===null?null:{date:chosen.date,time:chosen.time,at:review.nextDueAt};
    feedback='Review your private commitment\nTask: '+draft.title+'\nPerson: '+(draft.person??'No person')+'\nDue: '+date+' at '+time+' '+timeZone+'\n'+(followUp===null?'No follow-up':followUp?'Follow-up: '+followUp.date+' at '+followUp.time+' '+followUp.timeZone:'Follow-up at the deadline')+'\nSaving adds this to your workspace.';
   }
-  const captureText=edit||convert?pending?.captureText:message;
-  const version=await save({draft,captureText,commitmentFields:cleanFields,notify:false,token:review?.token});
+  const captureText=edit||convert?pending?.captureText:pastedCommitment?text:message;
+  const version=await save({draft,captureText,commitmentFields:cleanFields,notify:false,token:review?.token,...(pastedCommitment?{captureKind:{type:'pasted' as const,timeZone:zone}}:{})});
   return {version,stage:review?'review':'pending',captureText,commitmentFields:cleanFields,message:feedback};
  }
  if(command){

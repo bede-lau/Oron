@@ -103,6 +103,55 @@ test('an exact person-bearing web reminder can be deliberately converted into a 
  assert.ok(!f.sends.some(item=>item.chatId==='202'));
 });
 
+test('an explicitly submitted pasted note opens only a private commitment review',async t=>{
+ const f=await setup(t);
+ const note='what is on my calendar tomorrow';
+ const ordinary=await f.call(one,{text:note,timeZone:'UTC'});
+ assert.equal(ordinary.data.stage,undefined,'ordinary chat keeps treating this exact phrase as a calendar request');
+ const before=f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n;
+ const result=await f.call(one,{operation:'review-pasted-commitment',text:note,timeZone:'UTC',version:null});
+ assert.equal(result.status,200);
+ assert.equal(result.data.stage,'pending');
+ assert.equal(result.data.captureText,note);
+ assert.equal(result.data.commitmentFields?.task,note);
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n,before);
+ assert.equal(f.sends.length,0,'pasted-note capture does not send Telegram messages');
+ const replay=await f.call(one,{operation:'review-pasted-commitment',text:note,timeZone:'UTC',version:null});
+ assert.equal(replay.data.version,result.data.version,'lost-ACK retry reads back the same sealed draft without rotating its version');
+ assert.equal(replay.data.captureText,note);
+ assert.equal((await f.call(one,{operation:'review-pasted-commitment',text:'a different note',timeZone:'UTC',version:null})).status,409,'another note cannot replace the active draft');
+ assert.equal((await f.call(one,{operation:'review-pasted-commitment',text:note,timeZone:'UTC',version:result.data.version})).status,409,'the initial operation cannot overwrite or replay an existing draft version');
+ assert.equal((await f.call(one,{operation:'review-pasted-commitment',text:note,timeZone:'UTC',version:null,binding:{version:'forged'}})).status,400,'binding-shaped extra fields are rejected');
+ assert.equal((await f.call(two,{text:'confirm reminder',version:result.data.version})).status,409,'a peer cannot confirm this private draft');
+ const corrected={task:'ask Maya about the group project',person:'Maya',personState:'named' as const,date:'2026-11-26',time:'16:00',timeZone:'UTC',followUp:null};
+ const reviewed=await f.call(one,{operation:'review-commitment',version:result.data.version,fields:corrected});
+ assert.equal(reviewed.data.stage,'review');
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n,before,'field review still requires the separate explicit save');
+ assert.equal((await f.call(one,{text:'confirm reminder',version:reviewed.data.version})).data.stage,'saved');
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n,Number(before)+1);
+ const multiline='Maya asked me to share the seminar slides\nby tomorrow at 16:00 Europe/London';
+ const captured=await f.call(one,{operation:'review-pasted-commitment',text:multiline,timeZone:'UTC',version:null});
+ assert.equal(captured.data.captureText,multiline,'the sealed provenance retains the exact bounded multiline source');
+ assert.equal(captured.data.commitmentFields?.task,'share the seminar slides');
+ assert.equal(captured.data.commitmentFields?.person,'Maya');
+ assert.equal(captured.data.commitmentFields?.personState,'named');
+ assert.equal(captured.data.commitmentFields?.timeZone,'Europe/London');
+ assert.equal((await f.call(one,{operation:'review-pasted-commitment',text:multiline,timeZone:'UTC',version:null})).data.version,captured.data.version,'retry compares the original request zone, not the parsed note zone');
+ assert.equal((await f.call(one,{operation:'review-pasted-commitment',text:multiline,timeZone:'Europe/London',version:null})).status,409,'same source with a different requested zone is not the same initial request');
+ assert.equal((await f.call(one,{text:'cancel reminder',version:captured.data.version})).data.stage,'cancelled');
+ const vague=await f.call(one,{operation:'review-pasted-commitment',text:'Someone asked me to share the seminar slides',timeZone:'UTC',version:null});
+ assert.equal(vague.data.commitmentFields?.personState,'unresolved','uncertain subjects are not attributed as literal people');
+ assert.equal((await f.call(one,{text:'cancel reminder',version:vague.data.version})).data.stage,'cancelled');
+ assert.equal((await f.call(one,{operation:'review-pasted-commitment',text:' ',timeZone:'UTC',version:null})).status,400);
+ assert.equal((await f.call(one,{operation:'review-pasted-commitment',text:'x'.repeat(601),timeZone:'UTC',version:null})).status,400);
+ assert.equal((await f.call(one,{operation:'review-pasted-commitment',text:'valid note',timeZone:'Not/AZone',version:null})).status,400);
+ assert.equal((await f.call(one,{operation:'review-pasted-commitment',text:'valid note',timeZone:'UTC',version:null,notifyTelegram:true})).status,400);
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-study-goal'").get()?.n,Number(before)+1,'cancelling an unreviewed pasted note does not create another record');
+ assert.equal(f.sends.length,0,'note capture, replay, correction, and cancellation have no messaging egress');
+ assert.equal((await f.call(two,{operation:'review-pasted-commitment',text:'ordinary pending reminder conflict',timeZone:'UTC',version:null})).data.stage,'pending');
+ assert.equal((await f.call(two,{operation:'review-pasted-commitment',text:'pasted note conflict',timeZone:'UTC',version:null})).status,409,'a pasted note cannot replace an ordinary reminder draft');
+});
+
 test('verified Telegram reminder asks for a time, corrects, sends once, supports exact dismissal and gives private help',async t=>{
  const f=await setup(t);await f.link(one,101);await f.link(two,202);
  assert.match(await f.say(101,'Remind me to return my teal workbook today'),/What time.*return my teal workbook/);

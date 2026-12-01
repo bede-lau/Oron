@@ -18,6 +18,10 @@ Choose one forecasted date → set a London reminder time → review the amount 
 
 Choose a saved goal → read its available dated entries, newest first → open one original reflection or clear the selection. The filter uses the current signed student's journal view. It stays private and works without weekly-report consent. Editing a reflection or pausing the journal clears the current selection.
 
+## Review a pasted commitment
+
+Open the note box → paste one note → explicitly extract an editable commitment → complete the required fields → review → save. Opening, typing or cancelling before extraction performs no request. A current draft must be resolved before opening another. A stale or failed review keeps the unsaved text available for correction.
+
 ## Reschedule a test appointment
 
 Select a verified booking → choose an available time → review old and new details → confirm once → verify the existing receipt. During uncertainty the student can check the receipt again. A changed or expired review keeps the current booking visible. A verified update shows the new time and frees the old slot.

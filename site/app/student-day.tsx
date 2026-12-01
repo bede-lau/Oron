@@ -31,16 +31,19 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
  const brief=loadedBrief?.selection===day+'|'+zone&&loadedBrief.timeZone===zone?loadedBrief:null;
  const [version,setVersion]=useState<string>(),[stage,setStage]=useState<StudentDayResult['stage']>();
  const [fields,setFields]=useState<CommitmentFields>(),[captureText,setCaptureText]=useState('');
+ const [pasteOpen,setPasteOpen]=useState(false),[pastedText,setPastedText]=useState('');
  const [reminderCandidate,setReminderCandidate]=useState<NonNullable<StudentDayResult['reminderCommitment']>&{version:string;captureText:string}>();
  const [target,setTarget]=useState<{id:string;version:string;workspaceOnly?:true}>();
  const [notify,setNotify]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [voiceLoading,setVoiceLoading]=useState(false),[voiceError,setVoiceError]=useState(''),[voiceSource,setVoiceSource]=useState(false);
  const readVersion=useRef(0),briefGeneration=useRef(0);
- const composerRevision=useRef(0),voiceFocus=useRef(false),commitmentFocus=useRef(false),composerInput=useRef<HTMLInputElement>(null),commitmentFieldsRoot=useRef<HTMLDivElement>(null);
+ const composerRevision=useRef(0),voiceFocus=useRef(false),commitmentFocus=useRef(false),pasteFocus=useRef(false),pasteTriggerFocus=useRef(false),composerInput=useRef<HTMLInputElement>(null),pasteInput=useRef<HTMLTextAreaElement>(null),pasteTrigger=useRef<HTMLButtonElement>(null),commitmentFieldsRoot=useRef<HTMLDivElement>(null);
  useLayoutEffect(()=>{
+  if(pasteFocus.current){pasteFocus.current=false;pasteInput.current?.focus();}
+  if(pasteTriggerFocus.current){pasteTriggerFocus.current=false;pasteTrigger.current?.focus();}
   if(voiceFocus.current){voiceFocus.current=false;composerInput.current?.focus();const end=composerInput.current?.value.length??0;composerInput.current?.setSelectionRange(end,end);}
   if(commitmentFocus.current){commitmentFocus.current=false;commitmentFieldsRoot.current?.querySelector('input')?.focus();}
- },[text,fields]);
+ },[text,fields,pasteOpen]);
  const read=useCallback((signal?:AbortSignal)=>{
   briefGeneration.current++;
   const selected=++readVersion.current;
@@ -65,7 +68,7 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
   return ()=>{controller.abort();window.removeEventListener('oron-student-goal-changed',refresh);};
  },[read]);
  async function post<T=StudentDayResult>(body:object){return request<T>(endpoint,{method:'POST',body:JSON.stringify(body)});}
- const composerHasDraft=!!(text.trim()||fields||stage==='pending'||stage==='review'||target);
+ const composerHasDraft=!!(text.trim()||pasteOpen||pastedText.trim()||fields||stage==='pending'||stage==='review'||target);
  async function loadVoiceCommitment(){
   if(!telegram||busy||voiceLoading||composerHasDraft)return;
   const revision=composerRevision.current;
@@ -109,6 +112,20 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
    setReminderCandidate(undefined);setVersion(undefined);setStage(undefined);setFields(undefined);setCaptureText('');setNotify(false);
    setText(candidate.captureText);setFeedback(candidate.captureText?'':'Enter the full reminder again to retry the commitment review.');
    setError(reason instanceof Error?reason.message:'Could not open the commitment review.');
+  }finally{setBusy(false);}
+ }
+ async function reviewPastedCommitment(){
+  if(busy||!pasteOpen||!pastedText.trim())return;
+  const revision=++composerRevision.current,note=pastedText;
+  setBusy(true);setError('');
+  try{
+   const result=await post({operation:'review-pasted-commitment',text:note,timeZone:zone,version:null});
+   if(revision!==composerRevision.current){setError('Your note changed while it was being reviewed. Review the current note again.');return;}
+   if(!result.version||!result.commitmentFields)throw new Error('The commitment review was incomplete. Review the note again.');
+   setVersion(result.version);setStage(result.stage);setFields(result.commitmentFields);setCaptureText(result.captureText??note);
+   setPasteOpen(false);setPastedText('');setVoiceSource(false);setFeedback(result.message);commitmentFocus.current=true;
+  }catch(reason){
+   if(revision===composerRevision.current)setError(reason instanceof Error?reason.message:'Could not review this note as a commitment.');
   }finally{setBusy(false);}
  }
  async function dismiss(id:string,v:string){
@@ -156,13 +173,18 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
    {voiceSource&&<p role="status">Text transcribed from your Telegram voice note. Edit the wording, then review it to save.</p>}
    {voiceError&&<p role="alert">{voiceError}</p>}
   </section>}
-  <form className="grid gap-2" onSubmit={e=>{e.preventDefault();if(fields)void send('review commitment',fields);else void send(text);}}>
+  {pasteOpen?<form aria-label="Paste a private note" className="grid gap-2" onSubmit={event=>{event.preventDefault();void reviewPastedCommitment();}}>
+   <label>Note to review privately<textarea ref={pasteInput} required maxLength={600} rows={4} disabled={busy} value={pastedText} onChange={event=>{composerRevision.current++;setPastedText(event.target.value);}} placeholder="Maya — ask about the group project tomorrow"/></label>
+   <p>This opens editable commitment details. Nothing is saved until you review the fields and choose Save private commitment.</p>
+   <div className="flex gap-2"><Button type="submit" disabled={busy||!pastedText.trim()}>Review this note as a private commitment</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>{composerRevision.current++;setPasteOpen(false);setPastedText('');setError('');pasteTriggerFocus.current=true;}}>Cancel pasted note</Button></div>
+  </form>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();if(fields)void send('review commitment',fields);else void send(text);}}>
    {fields?<div ref={commitmentFieldsRoot}><StudentCommitmentFields fields={fields} source={captureText} disabled={busy} change={next=>{setFields(next);setStage('pending');setFeedback('Review your changes before saving.');}}/></div>:<>
     <label>One-time reminder or commitment<input ref={composerInput} required maxLength={600} value={text} onChange={e=>{composerRevision.current++;setText(e.target.value);setReminderCandidate(undefined);if(!e.target.value.trim())setVoiceSource(false);}} placeholder="I promised Maya I’d send the slides by tomorrow at 4pm"/></label>
     <p>Start with “Remind me to”, “I promised”, or “Capture a commitment:”.</p></>}
    {target?.workspaceOnly?<p>This reminder stays in your workspace.</p>:telegram&&!fields&&!startsStudentCommitment(text)&&<label><input type="checkbox" checked={notify} disabled={stage==='review'||stage==='pending'} onChange={e=>setNotify(e.target.checked)}/> Send this reminder to my linked Telegram chat</label>}
    {(!fields||stage!=='review')&&<Button type="submit" disabled={busy||(fields?fields.personState==='unresolved':!text.trim())}>{fields?'Review commitment':stage==='pending'||stage==='review'?'Update reminder review':startsStudentCommitment(text)?'Review commitment':'Review reminder'}</Button>}
-  </form>
+  </form>}
+  {!pasteOpen&&!fields&&<Button ref={pasteTrigger} type="button" variant="outline" disabled={busy||voiceLoading||composerHasDraft} onClick={()=>{composerRevision.current++;setPasteOpen(true);setPastedText('');setError('');setFeedback('');pasteFocus.current=true;}}>Paste a note to review privately</Button>}
   {reminderCandidate&&<section aria-label="Private commitment option" className="space-y-2">
    <h3>Possible private commitment</h3>
    <dl><div><dt>Person mentioned</dt><dd>{reminderCandidate.person}</dd></div><div><dt>Proposed date</dt><dd>{reminderCandidate.date}</dd></div>
@@ -178,7 +200,7 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
    {activeCommitments.map(item=><StudentCommitmentRow key={item.id+item.version} item={item} changed={changedCommitment}/>)}
   </ul></section>}
   {!!ordinaryReminders.length&&<section aria-label="Active reminders"><h3>Active reminders</h3><ul>
-   {ordinaryReminders.map(r=><li key={r.id} className="flex items-center justify-between gap-2"><span>{r.title}{r.commitment&&<> · {r.commitment.person??'No person'}{r.overdue?' · Overdue':''}</>} · {new Date(r.at).toLocaleString(undefined,{timeZone:brief?.timeZone??zone})} {brief?.timeZone??zone}</span><Button type="button" variant="outline" disabled={busy||!!fields} aria-label={'Reschedule '+r.title} onClick={()=>{composerRevision.current++;setText('Move reminder “'+r.title+'” to ');setTarget({id:r.id,version:r.version,workspaceOnly:r.workspaceOnly});setNotify(r.telegram);setFeedback('Enter the new day and time, then review the change.');}}>Reschedule</Button><Button type="button" variant="outline" disabled={busy} aria-label={'Dismiss '+r.title} onClick={()=>void dismiss(r.id,r.version)}>Dismiss</Button></li>)}
+   {ordinaryReminders.map(r=><li key={r.id} className="flex items-center justify-between gap-2"><span>{r.title}{r.commitment&&<> · {r.commitment.person??'No person'}{r.overdue?' · Overdue':''}</>} · {new Date(r.at).toLocaleString(undefined,{timeZone:brief?.timeZone??zone})} {brief?.timeZone??zone}</span><Button type="button" variant="outline" disabled={busy||!!fields||pasteOpen} aria-label={'Reschedule '+r.title} onClick={()=>{composerRevision.current++;setText('Move reminder “'+r.title+'” to ');setTarget({id:r.id,version:r.version,workspaceOnly:r.workspaceOnly});setNotify(r.telegram);setFeedback('Enter the new day and time, then review the change.');}}>Reschedule</Button><Button type="button" variant="outline" disabled={busy} aria-label={'Dismiss '+r.title} onClick={()=>void dismiss(r.id,r.version)}>Dismiss</Button></li>)}
   </ul></section>}
   {!!closed.length&&<details><summary>Completed and dismissed commitments ({closed.length})</summary><ul>
    {closed.map(c=><StudentCommitmentRow key={c.id+c.version} item={c} changed={changedCommitment}/>)}
