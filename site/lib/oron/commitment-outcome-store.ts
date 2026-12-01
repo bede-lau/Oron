@@ -25,6 +25,7 @@ export type CompletionDirectAction = CompletionContext & {
   actionId: string;
   payloadHash: string;
   observation?: CompletionObservation;
+  recoveryTelegram?: CommitmentReplyPair;
   stopTracking?: true;
 };
 export type CompletionBinding = CompletionPlan | CompletionDirectAction;
