@@ -1,3 +1,4 @@
+import { actionReviewUrl } from './action-review-link';
 import { notionBlockUrl } from './notion-action-link';
 import type { ActionPayload, ActionProviderReceipt, ActionRecord } from './action-types';
 import type { commitmentObservers } from './commitment-action-observers';
@@ -35,6 +36,7 @@ type DirectActionContract = {
   verified: string;
   sourceLabel: string;
   verifyReceipt?: (action: ActionRecord, receipt: ActionProviderReceipt) => boolean;
+  receiptSource?: (action: ActionRecord) => string | undefined;
   service: string;
 };
 
@@ -59,6 +61,29 @@ export const directActionCompletions = {
     duplicate: 'I found more than one Calendar draft with that title',
     link: 'I’ll mark it done once I’ve verified it was added to your calendar',
     verified: 'Done. I verified it was added to your calendar', sourceLabel: 'Calendar event', service: 'Calendar',
+  },
+  'calendar-update': {
+    kind: 'calendar-update', provider: 'calendar', name: reviewedNames.title, argument: 'calendarUpdateTitle',
+    role: String.raw`calendar\s+(?:event|update\s+(?:for|to))`,
+    finish: String.raw`(?:verified\s+as\s+|actually\s+)?(?:updated|moved|rescheduled)(?:\s+(?:in|on)\s+(?:my|the)\s+(?:Google\s+)?calendar)?`,
+    ownerVerb: 'update|move|reschedule', pastVerb: 'updated|moved|rescheduled',
+    draft: 'Calendar update', missing: 'I couldn’t find that reviewed Calendar update in this chat',
+    duplicate: 'I found more than one Calendar update for that title',
+    link: 'I’ll mark it done once I’ve verified the Calendar update',
+    verified: 'Done. I verified the update in Calendar', sourceLabel: 'Updated Calendar event', service: 'Calendar',
+    verifyReceipt: (action, receipt) => action.payload.kind === 'calendar-update' && receipt.externalId === action.payload.eventId,
+  },
+  'calendar-cancel': {
+    kind: 'calendar-cancel', provider: 'calendar', name: reviewedNames.title, argument: 'calendarCancellationTitle',
+    role: String.raw`calendar\s+(?:event|cancell?ation\s+(?:for|of))`,
+    finish: String.raw`(?:verified\s+as\s+|actually\s+)?(?:cancelled|canceled|removed)(?:\s+from\s+(?:my|the)\s+(?:Google\s+)?calendar)?`,
+    ownerVerb: 'cancel|remove', pastVerb: 'cancelled|canceled|removed',
+    draft: 'Calendar cancellation', missing: 'I couldn’t find that reviewed Calendar cancellation in this chat',
+    duplicate: 'I found more than one Calendar cancellation for that title',
+    link: 'I’ll mark it done once I’ve verified the cancellation',
+    verified: 'Done. I verified the cancellation in Calendar', sourceLabel: 'Verified cancellation receipt', service: 'Calendar',
+    verifyReceipt: (action, receipt) => action.payload.kind === 'calendar-cancel' && receipt.externalId === action.payload.eventId,
+    receiptSource: action => actionReviewUrl(action.id) || undefined,
   },
   'gmail-send': {
     kind: 'email', provider: 'gmail', name: reviewedNames.subject, argument: 'emailSubject',
