@@ -247,12 +247,16 @@ queued -> leasing -> running -> finishing -> done | blocked | failed | cancelled
 
 | Case | Required behavior |
 | --- | --- |
-| Feature switched off or ineligible chat | No executor admission. The owner must explicitly ask for the browser and name one supported shop. |
+| Feature switched off or ineligible chat | No executor admission. An eligible owner chat explicitly asks for the browser and names one public HTTPS page or, on the web, one supported shop. |
 | Same durable chat turn | Return the job already recorded for this turn. If the earlier dispatch lacks a confirmed response, report that uncertainty and avoid dispatching again. |
 | Link changes after a screenshot | Compare the visible link layout and current location again. Stale targets stop the action. |
 | Browser sees a product | Its title and price remain observations. Read the same product URL independently, resolve the exact option when available, and confirm title and explicit currency amount before showing evidence. |
 | Verification retry | Return the saved receipt for the same owner and job. Verification never starts a second browser job. |
 | Browser cleanup still pending | Report cleanup separately. The runtime must confirm removal, and the executor reconciles failed cleanup. |
+| Telegram acknowledgment delivered and browser pending | The signed scheduler reads status in bounded batches. An unavailable status endpoint retries on the next tick. |
+| Terminal Telegram result | Send one concise outcome to the original linked pair, even with the web app closed. When requested, label the original URL as the page requested. |
+| Chat deleted, privacy revision changed or Telegram account relinked | Suppress the old update before sending to the current chat. |
+| Telegram acceptance unknown | Keep the browser result in the owner’s web chat and leave delivery unconfirmed. Concurrent ticks cannot send it again. |
 
 The browser runtime and executor stay separate from Vercel or Sites hosting. Enable the Playwright provider in a qualified environment only after testing the external isolation and expiry contract.
 

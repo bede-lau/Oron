@@ -220,7 +220,9 @@ Oron's own OpenAI API executor carries out bounded, real, multi-step work on a d
 
 The optional Playwright provider implements the same driver and lease contract for Chromium. A dedicated runtime provides isolation, egress controls, and leases that can be enumerated independently of the executor process. The adapter checks the live origin and the link layout of the observed page, opens a specific inspected address without running the link's click handler, and verifies the resulting location. Provider selection stays at the composition root.
 
-The Site keeps the existing signed job API and uses an owner web-chat turn to issue a single start. The chat card uses the owner-authenticated status, cancellation and verification routes. Independent verification calls Shopping's product reader and stores an owner-scoped receipt in D1. The signed executor job remains the authority for the browser observation and lease state. The receipt is the authority for independently confirmed product and price.
+The Site uses the signed job API to dispatch once per eligible owner chat turn. The chat card uses the owner-authenticated status, cancellation and verification routes. For a public read requested by the paired Telegram owner, the same model-selected tool starts the job and records the exact pair, update and turn. The signed delivery tick requests terminal status by owner and job ID. It requires a committed chat receipt, a delivered acknowledgement, a current privacy revision and a matching pair before sending the result. The Telegram adapter accepts one public HTTPS address without query parameters or credentials. It sends no conversation history to the executor.
+
+Independent Shopping verification calls the product reader and stores an owner-scoped receipt in D1. The signed executor job is the authority for the browser observation and lease state. The verification receipt is the authority for independently confirmed product and price.
 
 ### Layers and dependency direction
 
