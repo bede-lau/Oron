@@ -1252,3 +1252,108 @@ test('an exact reviewed companion form can start Luma tracking after its manual 
  const revoked=f.sqlite.prepare("SELECT data FROM records WHERE kind='luma-signup'").get() as {data:string};
  assert.equal(JSON.parse(revoked.data).state,'stopped');
 });
+
+test('signed Telegram browser read returns one private result from the background tick', async t => {
+ const f=fixture(t);
+ const {ownerRef,sign}=await import('../lib/oron/computer/wire.ts');
+ const secret='fixture-browser-signing-secret-0001';
+ const env={COMPUTER_EXECUTOR:'on',COMPUTER_EXECUTOR_URL:'https://executor.example',COMPUTER_EXECUTOR_SECRET:secret,MODEL_FIRST_ROUTER:'true'};
+ Object.assign(environment,env);
+ t.after(()=>{for(const key of Object.keys(env))delete environment[key];environment.MODEL_FIRST_ROUTER='false';});
+ await keySet('owner','owner');
+ await saveSettings('owner',{telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London'});
+ const ref=await ownerRef(secret,'owner'), requested='https://www.iana.org/domains/reserved';
+ const jobs=new Map<string,Data>();
+ const upstream=globalThis.fetch;
+ let nextState='done', reads=0, outcomeUncertain=false, loseRead=false, beforeRead:(()=>void)|null=null;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(url.hostname==='api.telegram.org'&&outcomeUncertain&&url.pathname.endsWith('/sendMessage')){
+   await upstream(input,init);
+   throw new Error('Lost acknowledgement after Telegram accepted the result');
+  }
+  if(url.hostname!=='executor.example')return upstream(input,init);
+  const target=url.pathname+url.search, method=init?.method||'GET';
+  const headers=new Headers(init?.headers), body=String(init?.body??'');
+  assert.equal(headers.get('x-oron-signature'),await sign(secret,headers.get('x-oron-timestamp')!,method,target,body));
+  if(method==='POST'){
+   const packet=JSON.parse(body);
+   assert.equal(packet.owner,ref);
+   assert.deepEqual(Object.keys(packet.input).sort(),['instruction','key','kind','startUrl']);
+   assert.equal(packet.input.startUrl,requested);
+   assert.equal(packet.input.kind,'general');
+   assert.match(packet.input.instruction,/main heading/);
+   const id='cj_'+(jobs.size+1);
+   jobs.set(id,{id,kind:'general',site:'www.iana.org',status:nextState,
+    result:{summary:'The main heading is “IANA-managed Reserved Domains.” https://ignored.example/untrusted',blocker:null,leads:[]}});
+   return Response.json({job:{id,status:'queued'}});
+  }
+  reads++;
+  assert.equal(url.searchParams.get('owner'),ref);
+  beforeRead?.();
+  if(loseRead)throw new Error('temporary lookup outage');
+  return Response.json({job:jobs.get(url.searchParams.get('id')!)});
+ };
+ const prompt='Use the cloud browser to read the main heading at '+requested;
+ const messages=()=>f.telegram.filter(call=>call.method==='sendMessage').map(call=>call.body);
+ const send=async(id:number,prompt:string,user=456,type='private',route=true)=>{
+  if(route)f.router.push({tool:'read_with_cloud_browser',args:{}});
+  const work:Promise<unknown>[]=[];
+  const res=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+   body:JSON.stringify({update_id:id,message:{message_id:id,text:prompt,chat:{id:123,type},from:{id:user}}}),
+  }),{waitUntil(promise){work.push(promise);}});
+  await Promise.all(work);
+  assert.equal(res.status,200,await res.text());
+ };
+ const tick=async()=>{await Promise.all([tickScheduled('owner'),tickScheduled('owner')]);};
+ await send(710,prompt,999,'private',false);
+ await send(711,prompt,456,'group',false);
+ assert.equal(jobs.size,0);
+ await send(712,prompt+'?session=fixture');
+ assert.equal(jobs.size,0);
+ assert.match(String(messages().at(-1)?.text),/one public HTTPS page/);
+ nextState='running';
+ await send(713,prompt);
+ await send(713,prompt,456,'private',false);
+ assert.equal(jobs.size,1);
+ assert.match(String(messages().at(-1)?.text),/I’ll send what I find here/);
+ const afterAck=messages().length;
+ await tick();
+ assert.equal(messages().length,afterAck);
+ jobs.get('cj_1')!.status='done';
+ loseRead=true;
+ await tick();
+ assert.equal(messages().length,afterAck);
+ loseRead=false;
+ await tick();
+ await tick();
+ assert.equal(messages().length,afterAck+1);
+ assert.deepEqual(messages().at(-1)?.text,'The main heading is “IANA-managed Reserved Domains.”');
+ assert.equal(messages().at(-1)?.chat_id,'123');
+
+ nextState='done';
+ await send(714,prompt+' and include the exact source');
+ outcomeUncertain=true;
+ await tick();
+ outcomeUncertain=false;
+ await tick();
+ assert.equal(messages().filter(body=>String(body.text).includes('Page requested: '+requested)).length,1);
+ const byJob=(id:string)=>f.sqlite.prepare("SELECT json_extract(data,'$.delivery') AS delivery FROM records WHERE kind='computer-chat-dispatch' AND json_extract(data,'$.jobId')=?").get(id) as Data;
+ assert.equal(byJob('cj_2').delivery,'unconfirmed');
+
+ await send(715,prompt);
+ const beforeRelink=messages().length, readsBeforeRelink=reads;
+ await saveSettings('owner',{...await settings('owner'),telegramUserId:'789'});
+ await tick();
+ assert.equal(messages().length,beforeRelink);
+ assert.equal(reads,readsBeforeRelink);
+ await saveSettings('owner',{...await settings('owner'),telegramUserId:'456'});
+ beforeRead=()=>{
+  // Simulate a privacy change while the worker is fetching the provider's answer.
+  f.sqlite.prepare("DELETE FROM records WHERE kind='conversation' AND owner='owner'").run();
+ };
+ await tick();
+ assert.equal(messages().length,beforeRelink);
+ assert.equal(byJob('cj_3').delivery,'pending');
+});
