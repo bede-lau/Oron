@@ -2,6 +2,16 @@
 
 Updated 28 November 2026. Stable contracts are in [architecture.md](architecture.md). Reasons are in [decisions.md](decisions.md). Status words are **intended**, **implemented** and **verified**.
 
+## Watch one club’s upcoming matches
+
+Select the exact club and cadence → review the source and private destination → confirm → establish a silent first baseline. A verified change to an exact match ID can add an update. A queued update waits through quiet hours, rechecks the fixture and then sends once through the approved private destination. A past or missing kickoff closes that alert. The next matchweek can become visible without an alert for fixtures already published before Oron started tracking that round.
+
+| Component | Contract and stable behavior | Verification |
+| --- | --- | --- |
+| OpenLigaDB observer | Each watch chooses the fixture or results strategy. Both use the same exact roster, fixed read paths and source guards. The fixture observer owns the marker cache and schedule baseline. | Compare current and next fixtures with the public source. Check a moved kickoff, a missing row, rollover and the existing score observer. |
+| Workspace and Telegram review | The existing review seals one source, club, cadence and destination. Fixture watches offer six or twenty-four hours. | Check peer isolation, rejection of another cadence, visible schedule evidence and existing result-watch setup. |
+| Unattended delivery | The existing scheduler checks consent and transport. Fixture updates carry one exact kickoff and are eligible only while that kickoff remains current and in the future. | Verify suppressed stale quiet-hour updates, one qualifying alert and a repeated check that sends nothing. |
+
 ## Withdraw a shared availability window
 
 Choose an exact window from your current availability → see its effect on the current plan → withdraw at the board revision. If the revision changed, reload the board and choose again. If the current plan still fits, its votes and ID continue. If it loses coverage, send the withdrawal through the existing opted-in notice flow.

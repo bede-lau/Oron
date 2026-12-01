@@ -942,6 +942,127 @@ test('compiled Premier League watch reviews one exact team and alerts once for i
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled Premier League fixture watch rechecks queued changes and alerts only the exact private chat',{timeout:45_000},async t=>{
+ const season=fixtureFootballSeason(),round=13,next=14;
+ const roster=footballRoot+'/getavailableteams/pl/'+season,current=footballRoot+'/getcurrentgroup/pl';
+ const marker=group=>footballRoot+'/getlastchangedate/pl/'+season+'/'+group;
+ const matches=group=>footballRoot+'/getmatchdata/pl/'+season+'/'+group;
+ const evidence=footballRoot+'/getmatchdata/831300';
+ const teams=['Chelsea FC','Crystal Palace FC','Aston Villa','Arsenal FC',...Array.from({length:16},(_,i)=>'Fixture Club '+(i+5))]
+  .map((teamName,i)=>({teamId:3200+i,teamName}));
+ const kickoff=Date.now()+3*86400_000;
+ const moved=kickoff+3*3600_000,restored=kickoff+5*3600_000;
+ const reads=[];
+ let phase='baseline';
+ const f=await openWorker(t,address=>{
+  reads.push(address);
+  if(address===roster)return Response.json(teams);
+  if(address===current)return Response.json({groupOrderID:round});
+  if(address===marker(round)&&phase==='outage')return new Response(null,{status:503});
+  if(address===marker(round)||address===marker(next)){
+   const second=address===marker(next)?'10':({baseline:'10',quietMove:'15',omitted:'20',restored:'25',unchanged:'30'})[phase];
+   return Response.json(season+'-11-28T20:13:'+second+'.1');
+  }
+  const group=address===matches(round)?round:next;
+  assert.equal(address,matches(group));
+  const base=group===next?kickoff+7*86400_000:kickoff;
+  const slots=Array.from({length:10},(_,i)=>({matchID:830000+group*100+i,
+   matchDateTimeUTC:new Date(group===round&&i===0?(phase==='quietMove'?moved:phase==='restored'||phase==='unchanged'?restored:base):base).toISOString(),
+   leagueName:'Premier League '+season+'/'+(season+1),group:{groupOrderID:group},matchIsFinished:false,
+   team1:teams[i*2],team2:teams[i*2+1],matchResults:[]}));
+  return Response.json(group===round&&phase==='omitted'?slots.slice(1):slots);
+ },[roster,current,marker(round),marker(next),matches(round),matches(next)]);
+ await f.link(a,101);await f.link(b,202);
+ await f.api(a,watchPath,{operation:'review',source:'premier-league-fixtures',teamId:3200,hours:1,telegram:true},400);
+ assert.equal(reads.length,0,'rejected fixture cadence never queries the provider');
+ const reply=await f.message(101,54601,'watch Premier League fixtures for Chelsea every 6 hours and alert me here');
+ const code=/confirm watch ([a-f0-9]{8})/i.exec(reply)?.[1];
+ assert.ok(code,reply);assert.match(reply,/Review Premier League fixtures for Chelsea FC/);
+ assert.deepEqual((await f.api(a,watchPath)).watches,[]);
+ assert.match(await f.message(202,54602,'confirm watch '+code),/review.*unavailable/i);
+ assert.match(await f.message(101,54603,'confirm watch '+code),/Watching Premier League fixtures/i);
+ const own=await f.result(a);
+ const peerReview=await f.api(b,watchPath,{operation:'review',source:'premier-league-fixtures',teamId:3202,hours:24,telegram:true});
+ await f.api(a,watchPath,{operation:'confirm',token:peerReview.token},409);
+ const peer=await f.api(b,watchPath,{operation:'confirm',token:peerReview.token});
+ const before=f.sends.length;
+ async function wake(ids,{pendingOnly=false,fresh=true}={}){
+  const now=Date.now();
+  for(const id of ids){
+   if(pendingOnly)await f.db.prepare("UPDATE records SET data=json_set(data,'$.pending.releaseAt',?) WHERE id=? AND kind=?").bind(now-1000,id,watchKind).run();
+   else await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE id=? AND kind=?").bind(now-1000,id,watchKind).run();
+  }
+  await f.db.prepare("UPDATE keys SET value=json_set(value,'$.expires',0),updated_at=0 WHERE key GLOB 'student-premier-league-public-cache:*'").run();
+  const age=fresh?6*3600_000+60_000:60_000;
+  await f.db.prepare("UPDATE keys SET value=json_set(value,'$.snapshot.checkedAt',?) WHERE key=?").bind(now-age,'student-premier-league-fixture-snapshot:'+season).run();
+  await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:football' OR key GLOB 'monitor-rate-owner:football:*'").run();
+  const res=await f.worker.dispatchFetch(origin+TICK_PATH,{method:'POST',headers:tickHeaders(schedulerSecret,now,{automationId:'premier-league-kickoff-fixture'}),body:'{}'});
+  assert.equal(res.status,200,await res.text());
+ }
+ async function quiet(on){
+  const path='/api/student-workspace/notification-preferences';
+  const {version,grantVersion}=await f.api(a,path),time=Date.now();
+  const clock=value=>new Date(value).toISOString().slice(11,16);
+  await f.api(a,path,{version,grantVersion,timeZone:'UTC',quietHours:{start:clock(time+(on?-60:60)*60_000),end:clock(time+120*60_000)}});
+ }
+ await wake([own.id,peer.id]);
+ const baseline=await f.result(a);
+ assert.equal(baseline.outcome,'Baseline saved');
+ assert.equal(baseline.news.find(item=>item.url===evidence)?.kickoffAt,kickoff);
+ assert.equal((await f.result(b)).outcome,'Baseline saved');
+ assert.equal(f.sends.length,before);
+ phase='outage';await wake([own.id]);
+ assert.equal((await f.result(a)).verifiedAt,baseline.verifiedAt);
+ await quiet(true);phase='quietMove';await wake([own.id,peer.id]);
+ const waiting=await f.result(a);
+ assert.equal(waiting.pending?.count,1);assert.equal(f.sends.length,before);
+ assert.equal(waiting.news.find(item=>item.url===evidence)?.previous?.kickoffAt,kickoff);
+ await quiet(false);phase='omitted';
+ const markerReads=reads.filter(url=>url===marker(round)).length;
+ await wake([own.id],{pendingOnly:true,fresh:false});
+ assert.ok(reads.filter(url=>url===marker(round)).length>markerReads,'quiet release must request a current marker despite a valid but older fixture cache');
+ const omitted=await f.result(a);
+ assert.equal(omitted.pending,null);assert.equal(omitted.news.some(item=>item.url===evidence),false);
+ assert.equal(f.sends.length,before,'omission never sends an old kickoff or a purported cancellation');
+ phase='restored';await wake([own.id,peer.id]);
+ assert.deepEqual(f.sends.slice(before).map(item=>item.chatId),['101']);
+ const alert=f.sends.at(-1).text;
+ assert.match(alert,/Fixture updated.*Chelsea FC v Crystal Palace FC/);
+ assert.match(alert,/London.*Was/);
+ assert.ok(alert.includes(evidence));assert.match(alert,/OpenLigaDB/);
+ phase='unchanged';await wake([own.id,peer.id]);
+ assert.equal(f.sends.length,before+1);
+ assert.equal(reads.filter(url=>url===matches(next)).length,1,'the unchanged next matchweek is reused across source checks');
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled Premier League fixture watch verifies real upcoming kickoff evidence without sending',{
+ timeout:45_000,skip:process.env.ORON_VERIFY_PREMIER_LEAGUE_FIXTURES_LIVE!=='1',
+},async t=>{
+ const season=fixtureFootballSeason(),current=footballRoot+'/getcurrentgroup/pl';
+ const roster=footballRoot+'/getavailableteams/pl/'+season,seen=new Map();
+ const groupPath=(type,group)=>footballRoot+'/'+type+'/pl/'+season+'/'+group;
+ const addresses=[roster,current,...Array.from({length:38},(_,i)=>i+1).flatMap(group=>[groupPath('getlastchangedate',group),groupPath('getmatchdata',group)])];
+ const f=await openWorker(t,async(address,request)=>{
+  assert.equal(request.method,'GET');
+  const response=await fetch(address,{headers:{Accept:'application/json','User-Agent':request.headers.get('user-agent')||'OronWatch'},redirect:'error',credentials:'omit',signal:AbortSignal.timeout(8_000)});
+  assert.equal(response.status,200,address);
+  const body=await response.json();seen.set(address,body);return Response.json(body);
+ },addresses);
+ const available=await f.api(a,footballTeamsPath);
+ const club=available.teams.find(team=>team.name==='Chelsea FC');assert.ok(club);
+ const review=await f.api(a,watchPath,{operation:'review',source:'premier-league-fixtures',teamId:club.id,hours:6,telegram:false});
+ const saved=await f.api(a,watchPath,{operation:'confirm',token:review.token});
+ const observed=await f.api(a,watchPath,{operation:'checkNow',id:saved.id,version:saved.version,requestId:crypto.randomUUID()});
+ assert.equal(observed.watch.outcome,'Baseline saved',JSON.stringify(observed.watch));
+ const round=seen.get(current).groupOrderID,groups=round===38?[round]:[round,round+1];
+ const expected=groups.flatMap(group=>seen.get(groupPath('getmatchdata',group))).filter(match=>match.matchIsFinished===false&&Date.parse(match.matchDateTimeUTC)>Date.now()&&[match.team1.teamId,match.team2.teamId].includes(club.id));
+ assert.ok(expected.length,'the current live fixture window has at least one Chelsea kickoff');
+ assert.deepEqual(observed.watch.news.map(item=>[item.url,item.kickoffAt]).sort(),expected.map(match=>[footballRoot+'/getmatchdata/'+match.matchID,Date.parse(match.matchDateTimeUTC)]).sort());
+ assert.equal(seen.size,2+groups.length*2);
+ assert.deepEqual(f.sends,[]);assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled Premier League watch reads the real roster and exact rounds without sending',{
  timeout:45_000,skip:process.env.ORON_VERIFY_PREMIER_LEAGUE_LIVE!=='1',
 },async t=>{
