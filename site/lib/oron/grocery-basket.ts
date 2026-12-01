@@ -140,12 +140,14 @@ function groceryCommand(text:string){
  return {cue,direct,natural,approval:confirm.test(text)};
 }
 
-export function isGroceryBasketTurn(message:string,previous?:State,now=Date.now()){
+export function groceryBasketAdmission(message:string,previous?:State,now=Date.now()):'start'|'confirm'|'continue'|null {
  const text=message.trim(),{cue,direct,natural,approval}=groceryCommand(text);
- if(cue||direct||natural||approval)return true;
- if(!previous||previous.expires<=now)return false;
+ if(approval)return 'confirm';
+ if(cue||direct||natural)return 'start';
+ if(!previous||previous.expires<=now)return null;
  const lines=previous.selection.lines;
- return cancelBasket.test(text)||!!(size(text)&&lines.filter(line=>!line.pack).length===1)||(!lines.length&&!!parse(text));
+ const answersReview=cancelBasket.test(text)||!!(size(text)&&lines.filter(line=>!line.pack).length===1)||(!lines.length&&!!parse(text));
+ return answersReview?'continue':null;
 }
 
 export async function groceryBasketTurn(owner:string,message:string,previous?:State,now=Date.now(),beforeRead?:()=>Promise<boolean>):Promise<Result|null>{
