@@ -1285,7 +1285,7 @@ test('signed Telegram browser read returns one private result from the backgroun
    assert.match(packet.input.instruction,/main heading/);
    const id='cj_'+(jobs.size+1);
    jobs.set(id,{id,kind:'general',site:'www.iana.org',status:nextState,
-    result:{summary:'The main heading is “IANA-managed Reserved Domains.” https://ignored.example/untrusted',blocker:null,leads:[]}});
+    result:{summary:'The main heading is “IANA-managed Reserved Domains.” Source: https://ignored.example/untrusted',blocker:null,leads:[]}});
    return Response.json({job:{id,status:'queued'}});
   }
   reads++;
@@ -1338,7 +1338,8 @@ test('signed Telegram browser read returns one private result from the backgroun
  await tick();
  outcomeUncertain=false;
  await tick();
- assert.equal(messages().filter(body=>String(body.text).includes('Page requested: '+requested)).length,1);
+ assert.deepEqual(messages().map(body=>String(body.text)).filter(text=>text.includes('Page requested: '+requested)),
+  ['The main heading is “IANA-managed Reserved Domains.”\n\nPage requested: '+requested]);
  const byJob=(id:string)=>f.sqlite.prepare("SELECT json_extract(data,'$.delivery') AS delivery FROM records WHERE kind='computer-chat-dispatch' AND json_extract(data,'$.jobId')=?").get(id) as Data;
  assert.equal(byJob('cj_2').delivery,'unconfirmed');
 
