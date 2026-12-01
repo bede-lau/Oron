@@ -9,7 +9,7 @@ type Currency=typeof currencies[number];
 type Cadence='monthly'|'yearly';
 type Subscription={id:string;version:string;status:'active'|'stopped';name:string;amountMinor:number;currency:Currency;billingDate:string;cadence:Cadence};
 type Occurrence={id:string;date:string;name:string;currency:Currency;amountMinor:number};
-type RecordableOccurrence=Occurrence&{version:string};
+type RecordableOccurrence=Occurrence&{version:string;ledgerEntry:LedgerEntry|null;recordingBlocked:boolean};
 type View={month:string;asOf:string;items:Subscription[];occurrences:Occurrence[];recordableOccurrences?:RecordableOccurrence[];totals:{currency:Currency;amountMinor:number}[];remindersEnabled?:boolean};
 type Fields={name:string;amount:string;currency:Currency;billingDate:string;cadence:Cadence};
 type Review={action:'add'|'edit'|'stop';item:Subscription;token:string};
@@ -120,6 +120,11 @@ export default function StudentSubscriptions({month,onEntrySaved}:{month:string;
   if(busy||renewalBusy||expenseBusy||review||renewal||expense)return;
   setExpenseError('');setExpense({occurrence,date:occurrence.date,amount:(occurrence.amountMinor/10**digitsFor(occurrence.currency)).toFixed(digitsFor(occurrence.currency)),category:occurrence.name});
  }
+ function showExpenseReceipt(draft:ExpenseDraft,entry:LedgerEntry){
+  setExpense({...draft,receipt:entry,review:undefined,uncertain:false});
+  setView(current=>current?{...current,recordableOccurrences:current.recordableOccurrences?.map(occurrence=>occurrence.id===draft.occurrence.id&&occurrence.date===draft.occurrence.date?{...occurrence,ledgerEntry:entry,recordingBlocked:false}:occurrence)}:current);
+  onEntrySaved?.(entry);
+ }
  async function readExpenseReceipt(entryId:string){
   const response=await fetch('/api/student-workspace/spending-ledger',{cache:'no-store'});
   const data=await response.json().catch(()=>null) as {entries?:LedgerEntry[]}|null;
@@ -134,7 +139,7 @@ export default function StudentSubscriptions({month,onEntrySaved}:{month:string;
    if(!mounted.current||sequence.current!==requestSequence)return;
    const existing=await readExpenseReceipt(result.entryId);
    if(!mounted.current||sequence.current!==requestSequence)return;
-   if(existing){setExpense({...draft,receipt:existing,review:undefined});onEntrySaved?.(existing);}
+   if(existing)showExpenseReceipt(draft,existing);
    else setExpense({...draft,review:result,uncertain:false});
   }catch(failure){if(mounted.current&&sequence.current===requestSequence)setExpenseError(failure instanceof Error?failure.message:'Could not review this recorded expense.');}
   finally{expenseLock.current=false;if(mounted.current&&sequence.current===requestSequence)setExpenseBusy(false);}
@@ -146,7 +151,7 @@ export default function StudentSubscriptions({month,onEntrySaved}:{month:string;
   try{
    const saved=await readExpenseReceipt(review.entryId);
    if(!mounted.current||sequence.current!==requestSequence)return;
-   if(saved){setExpense({...draft,receipt:saved,review:undefined,uncertain:false});onEntrySaved?.(saved);}
+   if(saved)showExpenseReceipt(draft,saved);
    else setExpenseError('The ledger does not show this expense yet. Review it again before saving.');
   }catch(failure){if(mounted.current&&sequence.current===requestSequence)setExpenseError(failure instanceof Error?failure.message:'Could not check the ledger receipt.');}
   finally{expenseLock.current=false;if(mounted.current&&sequence.current===requestSequence)setExpenseBusy(false);}
@@ -158,14 +163,14 @@ export default function StudentSubscriptions({month,onEntrySaved}:{month:string;
   try{
    const response=await api<{phase:'saved';entry:LedgerEntry}>(month,{operation:'confirmExpense',token:review.token});
    if(!mounted.current||sequence.current!==requestSequence)return;
-   if(response.phase==='saved'&&response.entry?.id===review.entryId){setExpense({...draft,receipt:response.entry,review:undefined,uncertain:false});onEntrySaved?.(response.entry);}
+   if(response.phase==='saved'&&response.entry?.id===review.entryId)showExpenseReceipt(draft,response.entry);
    else throw new Error('The save response could not be confirmed.');
   }catch{
    if(!mounted.current||sequence.current!==requestSequence)return;
    try{
     const saved=await readExpenseReceipt(review.entryId);
     if(!mounted.current||sequence.current!==requestSequence)return;
-    if(saved){setExpense({...draft,receipt:saved,review:undefined,uncertain:false});onEntrySaved?.(saved);return;}
+    if(saved){showExpenseReceipt(draft,saved);return;}
    }catch{}
    setExpense(current=>current?{...current,uncertain:true}:current);
    setExpenseError('The save response is unclear. Check the ledger status before continuing.');
@@ -212,7 +217,7 @@ export default function StudentSubscriptions({month,onEntrySaved}:{month:string;
    <h5>Forecast for {monthName(month)}</h5>
    <p>Monthly charges keep their original billing day, clamped to the last day of shorter months. Yearly charges keep their original month and day, including leap year adjustments. Past due dates are not projected again.</p>
    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-   <div><button type="button" disabled={busy||renewalBusy} onClick={()=>{setRenewal(null);setRenewalError('');void refresh();}}>Refresh subscriptions</button></div>
+   <div><button type="button" disabled={busy||renewalBusy||expenseBusy} onClick={()=>{setRenewal(null);setRenewalError('');void refresh();}}>Refresh subscriptions</button></div>
    {view&&<>
     <section aria-label="Subscription forecast by currency"><h6>Expected bills by currency</h6>
      {view.totals.length===0?<p>No subscription bills are forecast for this month.</p>:<ul>{view.totals.map(total=><li key={total.currency}><strong>{total.currency}</strong> · {amount(total.amountMinor,total.currency)}</li>)}</ul>}
@@ -224,11 +229,12 @@ export default function StudentSubscriptions({month,onEntrySaved}:{month:string;
       </li>;
      })}</ul>}
     </section>
-    {!!view.recordableOccurrences?.length&&<section aria-label="Bills ready to record">
-     <h6>Bills ready to record</h6><p>These forecast dates have arrived. Recording a bill adds your reported charge to the manual ledger; it does not verify a payment.</p>
+    {!!view.recordableOccurrences?.length&&<section aria-label="Due and past subscriptions">
+     <h6>Due and past subscriptions</h6><p>These forecast dates have arrived. Report a charge to add it to your manual ledger.</p>
      <ul>{view.recordableOccurrences.map(item=><li key={item.id+'-'+item.date}>
       <time dateTime={item.date}>{item.date}</time> · {item.name} · Forecast {amount(item.amountMinor,item.currency)}
-      <button type="button" disabled={busy||renewalBusy||expenseBusy||!!review||!!renewal||!!expense} onClick={()=>startExpense(item)}>Record paid expense for {item.name} on {item.date}</button>
+      {item.ledgerEntry?<><p><strong>{item.ledgerEntry.kind==='expense'&&item.ledgerEntry.basis==='recorded'?'Student-reported expense':'Linked ledger entry'}</strong> · {item.ledgerEntry.date} · {amount(item.ledgerEntry.amountMinor,item.ledgerEntry.currency)} · {item.ledgerEntry.basis} {item.ledgerEntry.kind}{item.ledgerEntry.category&&' · '+item.ledgerEntry.category}</p>
+       <p>{item.ledgerEntry.kind==='expense'&&item.ledgerEntry.basis==='recorded'?'From your manual ledger.':'This linked ledger entry has since been corrected. These are its current details.'}</p></>:item.recordingBlocked?<p>This occurrence was recently removed. Refresh subscriptions to check when it is available again.</p>:<button type="button" disabled={busy||renewalBusy||expenseBusy||!!review||!!renewal||!!expense} onClick={()=>startExpense(item)}>Record paid expense for {item.name} on {item.date}</button>}
      </li>)}</ul>
     </section>}
     {expense?.receipt?<section aria-label="Recorded subscription expense">

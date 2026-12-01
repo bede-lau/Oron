@@ -92,6 +92,8 @@ test('recording a subscription expense binds the exact forecast and creates one 
  const [paid]=after.entries;
  assert.deepEqual([paid.id,paid.amountMinor,paid.currency,paid.basis,paid.kind,paid.date,paid.category],
   [reviewed.entryId,1025,'GBP','recorded','expense','2026-11-28','Study tools']);
+ const reopened=(await forecast(a,'2026-10') as unknown as {recordableOccurrences:Array<{date:string;ledgerEntry?:unknown}>}).recordableOccurrences.find(item=>item.date==='2026-10-31');
+ assert.deepEqual(reopened?.ledgerEntry,paid,'a fresh subscription view must expose its existing exact occurrence receipt');
  assert.deepEqual((await current(b)).entries,[]);
  assert.deepEqual((await forecast(a,'2026-12')).totals,[{currency:'GBP',amountMinor:999}]);
 
@@ -123,4 +125,58 @@ test('recording a subscription expense binds the exact forecast and creates one 
  assert.equal((await call('private-owner','/api/student-workspace-access',{actor:a,active:false,generation:null})).status,200);
  assert.equal((await call(a,endpoint,{operation:'confirmExpense',token:revokedToken})).status,404);
  assert.equal((await current(b)).entries.length,0);
+});
+
+test('clamped monthly occurrences expose distinct receipts, current corrections and recent-forget state only to their student',async t=>{
+ const f=studentFixture();t.after(f.close);
+ let now=Date.parse('2032-03-31T12:00:00Z');t.mock.method(Date,'now',()=>now);
+ const a='student-a',b='student-b',ledger='/api/student-workspace/spending-ledger';
+ Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:JSON.stringify([a,b])});
+ const call=(actor:string,path=endpoint,body?:object)=>f.request(actor,path,body?'POST':'GET',body);
+ const view=async(actor:string,month:string)=>await (await call(actor,endpoint+'?month='+month)).json() as Awaited<ReturnType<typeof studentSubscriptions>>;
+ const tokenOf=async(response:Response)=>{assert.equal(response.status,200);return (await response.json() as {token:string;entryId?:string}).token;};
+ const id=crypto.randomUUID(),fields={name:'Monthly service',amount:'9.99',currency:'GBP',billingDate:'2032-01-31',cadence:'monthly'};
+ const add=await tokenOf(await call(a,endpoint,{operation:'review',action:'add',id,expectedVersion:null,fields}));
+ assert.equal((await call(a,endpoint,{operation:'confirm',confirmed:true,token:add})).status,200);
+ const january=await view(a,'2032-01'),february=await view(a,'2032-02');
+ assert.equal(january.recordableOccurrences[0].date,'2032-01-31');
+ assert.equal(february.recordableOccurrences[0].date,'2032-02-29');
+ assert.equal(january.recordableOccurrences[0].ledgerEntry,null);
+ assert.equal(january.recordableOccurrences[0].recordingBlocked,false);
+ const entries=[] as Array<NonNullable<typeof january.recordableOccurrences[number]['ledgerEntry']>>;
+ const approvals=[] as string[];
+ for(const [month,occurrenceDate,recordedDate,amount] of [['2032-01','2032-01-31','2032-01-31','10.25'],['2032-02','2032-02-29','2032-03-02','11.50']] as const){
+  const source=await view(a,month),row=source.recordableOccurrences[0];
+  const review=await call(a,endpoint,{operation:'reviewExpense',id,version:row.version,occurrenceDate,date:recordedDate,amount,category:'Course tools'});
+  const token=await tokenOf(review);approvals.push(token);
+  const saved=await call(a,endpoint,{operation:'confirmExpense',token});assert.equal(saved.status,200);
+  const body=await saved.json() as {entry:NonNullable<typeof january.recordableOccurrences[number]['ledgerEntry']>};
+  entries.push(body.entry);
+ }
+ assert.notEqual(entries[0].id,entries[1].id,'different due occurrences use different ledger identities');
+ assert.deepEqual((await view(a,'2032-01')).recordableOccurrences[0].ledgerEntry,entries[0]);
+ assert.deepEqual((await view(a,'2032-02')).recordableOccurrences[0].ledgerEntry,entries[1]);
+ assert.deepEqual((await view(b,'2032-01')).recordableOccurrences.map(row=>row.ledgerEntry),[],'the peer has no subscription or receipt');
+ assert.equal((await call(a,endpoint,{operation:'confirmExpense',token:approvals[0]})).status,200,'replaying the exact older approval reads its durable receipt');
+ const afterReplay=await (await call(a,ledger)).json() as {entries:unknown[]};assert.equal(afterReplay.entries.length,2);
+
+ const corrected=await tokenOf(await call(a,ledger+'/review',{operation:'edit',id:entries[0].id,expectedVersion:entries[0].version,fields:{date:entries[0].date,amount:'10.75',kind:'expense',basis:'recorded',currency:'GBP',category:'Corrected course tools'}}));
+ assert.equal((await call(a,ledger+'/confirm',{confirmed:true,token:corrected})).status,200);
+ const currentLedger=await (await call(a,ledger)).json() as {entries:Array<NonNullable<typeof entries[number]>>};
+ const currentJan=currentLedger.entries.find(entry=>entry.id===entries[0].id)!;
+ assert.deepEqual((await view(a,'2032-01')).recordableOccurrences[0].ledgerEntry,currentJan,'the occurrence view reflects the current corrected ledger entry');
+
+ const febEntry=currentLedger.entries.find(entry=>entry.id===entries[1].id)!;
+ const forget=await tokenOf(await call(a,ledger+'/review',{operation:'forget',id:febEntry.id,expectedVersion:febEntry.version}));
+ assert.equal((await call(a,ledger+'/confirm',{confirmed:true,token:forget})).status,200);
+ const forgotten=await view(a,'2032-02');
+ assert.equal(forgotten.recordableOccurrences[0].ledgerEntry,null);
+ assert.equal(forgotten.recordableOccurrences[0].recordingBlocked,true,'a recent removal is not presented as immediately recordable');
+ assert.equal((await call(a,endpoint,{operation:'confirmExpense',token:approvals[1]})).status,409);
+ now+=15*60_000+1;
+ const readyAgain=await view(a,'2032-02');
+ assert.equal(readyAgain.recordableOccurrences[0].ledgerEntry,null);
+ assert.equal(readyAgain.recordableOccurrences[0].recordingBlocked,false,'a fresh read allows a new review after the recent-forget guard expires');
+ assert.equal((await call(a,endpoint,{operation:'confirmExpense',token:approvals[1]})).status,409,'expired removal history does not revive the old confirmation token');
+ assert.deepEqual((await (await call(b,ledger)).json() as {entries:unknown[]}).entries,[]);
 });

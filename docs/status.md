@@ -1,6 +1,8 @@
 # Student roadmap status
 
-Updated 30 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
+Updated 1 December 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
+
+**F07 · Reopen a subscription with its reported expense.** The prior compiled Worker recorded the private expense successfully, then omitted that entry when the signed student reopened the month. The revised month read reuses the authorized occurrence link and keeps the forecast separate. Signed tests cover two month-end dues, independent receipts, repeat approval, correction, the existing delay after forgetting an entry and a second student's data. The signed browser covers an interrupted save response, same-tab receipt dismissal, reload and a read-only refresh. There are no bank or merchant calls. Real student acceptance remains open.
 
 **F05 · Cancel a confirmed test appointment.** A separate review shows the exact booking and requires approval. Signed fixtures verified one simulated removal, a lost provider response, rejection of untrusted absence evidence, recovery by reading the original receipt, and release of the slot after verification. A new review is required after a definitive refusal. The optional pinned provider rehearsal preserves the local containers and requires separate authorization for a synthetic cancellation.
 
