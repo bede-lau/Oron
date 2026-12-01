@@ -378,6 +378,24 @@ async function handle(request:Request){
    if(!studentWatchEnabled(user.userId)||!studentStudyEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student event reminders are unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/premier-league-teams'){
+   const {userId}=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(userId);
+   const unavailable=()=>new HttpError(404,'Student Premier League watches are unavailable.');
+   if(access.mode!=='student'||!studentWatchEnabled(userId))throw unavailable();
+   if(method!=='GET')throw new HttpError(405,'Use the team selection controls.');
+   try{
+    const {premierLeagueTeams}=await import('@/lib/oron/student-premier-league');
+    const result=await premierLeagueTeams(access.grant);
+    if(!studentWatchEnabled(userId)||!await studentGrantCurrent(access.grant))throw unavailable();
+    return json(result);
+   }catch(error){
+    if(!studentWatchEnabled(userId)||!await studentGrantCurrent(access.grant))throw unavailable();
+    if(error instanceof HttpError)throw error;
+    throw new HttpError(503,'OpenLigaDB could not verify the Premier League teams. Try again shortly.');
+   }
+  }
   if(path.join('/')==='student-workspace/watches'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
