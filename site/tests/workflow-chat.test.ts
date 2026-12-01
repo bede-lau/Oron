@@ -1830,7 +1830,7 @@ test('Telegram can finish a named commitment after independent verification of a
  assert.equal(events.length,1,'settlement never repeats a provider write');
 });
 
-test('Telegram closes a linked email send only after Gmail verifies the exact approved Sent message',async t=>{
+test('Telegram verifies the approved Gmail send and the exact recipient reply as separate commitments',async t=>{
  const start=Date.UTC(2026,11,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -1840,20 +1840,23 @@ test('Telegram closes a linked email send only after Gmail verifies the exact ap
  environment.TELEGRAM_WEBHOOK_SECRET='synthetic-gmail-commitment';
  t.after(()=>{environment.TELEGRAM_BOT_TOKEN=prior.token;environment.TELEGRAM_WEBHOOK_SECRET=prior.secret;environment.MODEL_FIRST_ROUTER=prior.router;});
  f.sqlite.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
- const {keySet,saveSettings,settings}=await import('../lib/oron/store.ts');
+ const {keySet,saveSettings,seal,settings}=await import('../lib/oron/store.ts');
  await keySet('owner','owner');
- await saveSettings('owner',{...await settings('owner'),timeZone:'Europe/London',telegramChatId:'123',telegramUserId:'456',googleExpires:start+3_600_000});
+ await saveSettings('owner',{...await settings('owner'),timeZone:'Europe/London',telegramChatId:'123',telegramUserId:'456',googleExpires:start+8*3_600_000});
  const {webhookRequest}=await import('../lib/oron/telegram.ts');
  const {tickScheduled}=await import('../lib/oron/scheduling.ts');
  const {listFollowups}=await import('../lib/oron/followups.ts');
  const {settleDirectCommitmentOutcomes}=await import('../lib/oron/commitment-action-outcome.ts');
- const title='send Maya the agenda', subject='Oron QA agenda';
+ const title='send Maya the agenda', replyTitle='get Maya’s agenda reply', subject='Oron QA agenda';
  const payload={kind:'email',to:'maya@example.test',subject,body:'Here is the synthetic agenda.'};
  const draft='Send an email to maya@example.test with subject “Oron QA agenda” and body “Here is the synthetic agenda.”';
  const link='Mark my commitment “send Maya the agenda” done once the email with subject “Oron QA agenda” is sent.';
  const status='What’s the status of my commitment “send Maya the agenda”?';
+ const replyLink='Mark my commitment “get Maya’s agenda reply” done once the recipient replies to the email with subject “Oron QA agenda”.';
+ const replyStatus='What’s the status of my commitment “get Maya’s agenda reply”?';
+ const replyNotice='Gmail shows a reply. I marked “get Maya’s agenda reply” done';
  const telegram:Data[]=[], sent:Data[]=[];
- let exactSentMessage=false, reads=0;
+ let exactSentMessage=false, reads=0, metadataReads=0, threadReads=0, genuineReply=false, failThread=true, swapGoogleConnection=false;
  const delegated=captureFetch({planner:0,writes:0,gmail:0});
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input)), method=init?.method??'GET';
@@ -1864,14 +1867,16 @@ test('Telegram closes a linked email send only after Gmail verifies the exact ap
    if(typeof body?.input==='string'&&Array.isArray(names)){
     const message=String(JSON.parse(body.input).message);
     if(message.startsWith('Can you keep track of my promise'))return select('capture_personal_commitment',
-     {task:title,person:'Maya',deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null});
+     {task:message.includes(replyTitle)?replyTitle:title,person:'Maya',deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null});
     if(message==='confirm commitment')return select('review_personal_commitment',{});
     if(message===draft)return select('prepare_external_action',{request:draft,kind:'email'});
     if(message.includes('my commitment')){
      const tool=body.tools.find((candidate:Data)=>candidate.name==='track_commitment_outcome');
      assert.ok(tool?.parameters?.properties?.emailSubject,'the model is offered the typed email target');
-     return select('track_commitment_outcome',{operation:message.startsWith('What’s')?'status':'link',commitmentTitle:title,
-      planTitle:null,calendarEventTitle:null,emailSubject:message.startsWith('What’s')?null:subject});
+     assert.ok(tool?.parameters?.properties?.emailReplySubject,'the model distinguishes a reply from a send');
+     const reading=message.startsWith('What’s'), stopping=message.startsWith('Stop'), reply=message.includes(replyTitle);
+     return select('track_commitment_outcome',{operation:reading?'status':stopping?'stop':'link',commitmentTitle:reply?replyTitle:title,
+      planTitle:null,calendarEventTitle:null,emailSubject:reading||reply?null:subject,emailReplySubject:reading||stopping||!reply?null:subject});
     }
    }
    if(names?.includes('prepare_external_action'))return select('prepare_external_action',{requestedAction:true,...payload});
@@ -1891,10 +1896,44 @@ test('Telegram closes a linked email send only after Gmail verifies the exact ap
     return Response.json({id:'gmail-agenda-receipt'});
    }
    if(url.pathname===gmail+'/gmail-agenda-receipt'){
-    reads++;
     const message=sent[0];
+    if(url.searchParams.get('format')==='metadata'){
+     metadataReads++;
+     assert.deepEqual(url.searchParams.getAll('metadataHeaders'),['Message-ID','From','To']);
+     assert.doesNotMatch(url.searchParams.get('fields')!,/body|snippet/);
+     return Response.json({id:'gmail-agenda-receipt',threadId:'gmail-private-thread',internalDate:String(start),labelIds:['SENT'],payload:{headers:message.headers}});
+    }
+    reads++;
     return Response.json({id:'gmail-agenda-receipt',labelIds:['SENT'],payload:exactSentMessage?message:
      {...message,headers:message.headers.map((field:Data)=>field.name==='To'?{...field,value:'other@example.test'}:field)}});
+   }
+   if(url.pathname==='/gmail/v1/users/me/threads/gmail-private-thread'){
+    threadReads++;
+    assert.equal(method,'GET');
+    assert.equal(url.searchParams.get('format'),'metadata');
+    assert.doesNotMatch(url.searchParams.get('fields')!,/body|snippet/);
+    if(failThread)return new Response(null,{status:503});
+    if(swapGoogleConnection){
+     const replacement=await seal('different-fixture-google-token','owner');
+     await saveSettings('owner',{...await settings('owner'),googleAccessToken:replacement});
+    }
+    const marker=sent[0].headers.find((field:Data)=>field.name==='Message-ID').value;
+    const received=(id:string,from:string,reference:string,options:{auto?:string;label?:string;time?:number}={})=>({
+     id,threadId:'gmail-private-thread',internalDate:String(options.time??start+5_000),labelIds:[options.label??'INBOX'],
+     payload:{headers:[{name:'From',value:from},{name:'References',value:reference},
+      ...(options.auto?[{name:'Auto-Submitted',value:options.auto}]:[])]},
+    });
+    const from='Maya <maya@example.test>';
+    return Response.json({id:'gmail-private-thread',messages:[
+     {id:'gmail-agenda-receipt',threadId:'gmail-private-thread',internalDate:String(start),labelIds:['SENT']},
+     received('wrong-sender','someone@example.test',marker),
+     received('same-thread-different-message',from,'<other-send@example.test>'),
+     received('out-of-office',from,marker,{auto:'auto-replied'}),
+     received('my-own-send',from,marker,{label:'SENT'}),
+     received('discarded',from,marker,{label:'SPAM'}),
+     received('older',from,marker,{time:start-1}),
+     ...(genuineReply?[received('exact-recipient-reply',from,'<earlier@example.test> '+marker)]:[]),
+    ]});
    }
   }
   return delegated(input,init);
@@ -1910,7 +1949,7 @@ test('Telegram closes a linked email send only after Gmail verifies the exact ap
  };
  const say=(id:number,text:string)=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
  const last=()=>telegram.findLast(call=>call.name==='sendMessage')!.body;
- const commitment=async()=>(await listFollowups('owner'))[0]!;
+ const commitment=async(name=title)=>(await listFollowups('owner')).find(item=>item.title===name)!;
  await say(1030,'Can you keep track of my promise to send Maya the agenda?');
  await say(1031,'confirm commitment');
  assert.equal((await commitment()).status,'active');
@@ -1934,6 +1973,19 @@ test('Telegram closes a linked email send only after Gmail verifies the exact ap
  assert.equal(bound.commitment.completionPlan.actionId,action.id);
  assert.notEqual(bound.commitment.completionPlan.instructionMessageId,firstLink.instructionMessageId);
  assert.equal(sent.length,0);
+ await say(1042,'Can you keep track of my promise to get Maya’s agenda reply?');
+ await say(1043,'confirm commitment');
+ await say(1044,replyLink.replace('replies to','replies to and approves'));
+ assert.equal((await commitment(replyTitle)).commitment.completionPlan,undefined,'an agreement condition cannot bind as a plain reply');
+ await say(1045,replyLink);
+ assert.match(last().text,/once Gmail shows a reply from the recipient/);
+ await say(1046,'Mark my commitment “get Maya’s agenda reply” done once the email with subject “Oron QA agenda” gets a reply.');
+ assert.match(last().text,/once Gmail shows a reply from the recipient/);
+ const replyBound=await commitment(replyTitle);
+ assert.equal(replyBound.commitment.completionPlan.target,'gmail-reply');
+ assert.equal(replyBound.commitment.completionPlan.actionId,action.id);
+ assert.deepEqual(replyBound.commitment.completionPlan.observation.telegram,{chatId:'123',userId:'456'});
+ assert.equal(sent.length,0);
  const confirm={update_id:1037,callback_query:{id:'1037',from,message:{chat,message_id:approval.message_id},data:approval.reply_markup.inline_keyboard[0][0].callback_data}};
  await deliver(confirm);
  await deliver(confirm);
@@ -1951,6 +2003,51 @@ test('Telegram closes a linked email send only after Gmail verifies the exact ap
  assert.match(last().text,/Done\. Gmail confirms it was sent/);
  assert.ok(last().entities.some((entity:Data)=>entity.url==='https://mail.google.com/mail/u/0/#all/gmail-agenda-receipt'));
  await say(1040,status);
+ assert.doesNotMatch(last().text,/Sources/);
+ assert.equal((await commitment(replyTitle)).status,'active','the exact Sent receipt cannot settle a reply condition');
+ assert.deepEqual([metadataReads,threadReads],[1,1],'the provider error leaves the follow-up open');
+ await say(1047,replyStatus);
+ assert.match(last().text,/Still open.*haven’t verified a reply/);
+ const advance=async(offset:number)=>{
+  const at=start+offset*60_000;
+  t.mock.timers.setTime(at);
+  await Promise.all([tickScheduled('owner',at),tickScheduled('owner',at)]);
+ };
+ await say(1050,'Stop checking my commitment “get Maya’s agenda reply”.');
+ assert.match(last().text,/stop checking for a reply.*commitment stays open/);
+ assert.equal((await commitment(replyTitle)).commitment.completionPlan.state,'stopped');
+ await advance(47);
+ assert.deepEqual([metadataReads,threadReads],[1,1],'a stopped watch does not call Gmail after it comes due');
+ await say(1051,replyStatus);
+ assert.match(last().text,/Still open.*stopped checking/);
+ await say(1052,'Track my commitment “get Maya’s agenda reply” and let me know when the recipient replies to the email with subject “Oron QA agenda”.');
+ assert.match(last().text,/once Gmail shows a reply from the recipient/);
+ failThread=false;
+ await advance(48);
+ assert.deepEqual([metadataReads,threadReads],[2,2],'overlapping ticks share the same claim');
+ assert.equal((await commitment(replyTitle)).status,'active','old, unrelated, discarded and automatic messages cannot finish the follow-up');
+ assert.equal(telegram.filter(call=>call.body?.text===replyNotice).length,0);
+ genuineReply=true;
+ await saveSettings('owner',{...await settings('owner'),quietHours:{start:'12:00',end:'15:00'}});
+ const originalGoogleAccess=(await settings('owner')).googleAccessToken;
+ swapGoogleConnection=true;
+ await advance(78);
+ assert.equal((await commitment(replyTitle)).status,'active','a connection change during the provider read cannot settle old evidence');
+ await saveSettings('owner',{...await settings('owner'),googleAccessToken:originalGoogleAccess});
+ swapGoogleConnection=false;
+ await advance(109);
+ const completed=await commitment(replyTitle);
+ assert.equal(completed.status,'completed');
+ assert.equal(completed.commitment.completionPlan.observation.proof.id,'exact-recipient-reply');
+ assert.equal(telegram.filter(call=>call.body?.text===replyNotice).length,0,'quiet hours defer the notice without blocking verification');
+ await advance(181);
+ await advance(216);
+ assert.equal(telegram.filter(call=>call.body?.text===replyNotice).length,1,'verification delivers one concise notice to the original Telegram chat');
+ assert.deepEqual([metadataReads,threadReads],[4,4],'no provider polls after verification');
+ await say(1048,replyStatus+' Include exact sources.');
+ const sourceLinks=last().entities.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url);
+ assert.deepEqual(sourceLinks,['https://mail.google.com/mail/u/0/#all/exact-recipient-reply']);
+ await say(1049,replyStatus);
  assert.doesNotMatch(last().text,/Sources/);
  assert.equal(sent.length,1,'checking or repairing a commitment never repeats the send');
 });
