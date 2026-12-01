@@ -61,7 +61,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(study||telegram)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
  if(ledger)bindings.STUDENT_LEDGER_PARTICIPANTS=roster;
  if(capture)bindings.STUDENT_CALENDAR_CAPTURE_PARTICIPANTS=roster;
- if(groups)bindings.GROUP_COORDINATION_PREVIEW='true';
+ if(groups)Object.assign(bindings,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:roster});
  if(groups&&telegram)bindings.STUDENT_GROUP_TELEGRAM_PARTICIPANTS=roster;
  if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
   TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
@@ -405,8 +405,10 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   assert.equal((await request(actor,path,{operation:'confirm',version:review.version})).status,'linked');
  }
  const tick=()=>worker.dispatchFetch(origin+'/api/scheduler/tick',{method:'POST',headers:tickHeaders(agendaSchedulerSecret,Date.now(),{automationId:'compiled-calendar-agenda-fixture'}),body:'{}'});
+ const groupPage=(path,actor)=>worker.dispatchFetch(origin+path,{redirect:'manual',headers:actor?
+  {'oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'}:{}});
  return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,
-  holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,telegramSends,tick,labelWrites,receivedAt:new Date(Number(received)).toISOString()};
+  holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,telegramSends,tick,labelWrites,groupPage,receivedAt:new Date(Number(received)).toISOString()};
 }
 
 test('compiled student Gmail applies one exact label and recovers a lost response with a read',{timeout:45_000},async t=>{
@@ -1139,8 +1141,24 @@ test('compiled Google consent, private reads and independently verified calendar
 
 test('compiled agreed group plan creates one private event and fences a withdrawn vote',{timeout:45_000},async t=>{
  const f=await setup(t,{groups:true});
+ const page='/group-coordination',access=page+'/access';
+ const denied=await f.groupPage(access);
+ assert.ok([302,303,307,308].includes(denied.status));
+ assert.equal(new URL(denied.headers.get('location'),'https://fixture.invalid').searchParams.get('return_to'),access);
+ const own=await f.groupPage(access,a);
+ assert.equal(own.status,200);
+ const ownHtml=await own.text();
+ assert.match(ownHtml,/Your Oron account ID/);
+ assert.match(ownHtml,/value="student-a"/);
+ assert.doesNotMatch(ownHtml,/student-b/);
+ const other=await f.groupPage(access,'unlisted');
+ assert.equal(other.status,200);
+ assert.match(await other.text(),/value="unlisted"/);
+ assert.equal((await f.groupPage(page,'unlisted')).status,404);
  const endpoint='/api/group-coordination';
+ await f.request('unlisted',endpoint,{title:'Not admitted'},404);
  const group=await f.request(a,endpoint,{title:'Fixture study group'},201);
+ assert.equal((await f.groupPage(page+'/'+group.id,'unlisted')).status,404);
  let revision=group.revision;
  async function groupAction(actor,body){
   const result=await f.request(actor,endpoint+'/'+group.id,{revision,...body});
@@ -1148,6 +1166,9 @@ test('compiled agreed group plan creates one private event and fences a withdraw
   return result;
  }
  await groupAction(a,{operation:'invite',participant:b});
+ const invitedPage=await f.groupPage(page+'/'+group.id,b);
+ assert.equal(invitedPage.status,200);
+ assert.match(await invitedPage.text(),/Join group/);
  await groupAction(b,{operation:'join'});
  const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000;
  const end=start+3_600_000;

@@ -1419,7 +1419,8 @@ test('the separate group preview enforces exact invitations and revokes all futu
  const {sqlite}=fixture(t);
  const context=globalThis as unknown as Data;
  const previousUser=context.__oronJobsUser,previousFlag=environment.GROUP_COORDINATION_PREVIEW;
- t.after(()=>{context.__oronJobsUser=previousUser;environment.GROUP_COORDINATION_PREVIEW=previousFlag;});
+ const previousRoster=environment.GROUP_COORDINATION_PILOT_PARTICIPANTS;
+ t.after(()=>{context.__oronJobsUser=previousUser;environment.GROUP_COORDINATION_PREVIEW=previousFlag;environment.GROUP_COORDINATION_PILOT_PARTICIPANTS=previousRoster;});
  await keySet('owner','owner');
  const route=async (actor:string|null,path:string,body?:Data,origin='http://localhost')=>{
   context.__oronJobsUser=actor?{userId:actor}:null;
@@ -1429,6 +1430,7 @@ test('the separate group preview enforces exact invitations and revokes all futu
  };
  assert.equal((await route('owner','',{title:'QA study group'})).status,404);
  environment.GROUP_COORDINATION_PREVIEW='true';
+ environment.GROUP_COORDINATION_PILOT_PARTICIPANTS='["owner","member"]';
  assert.equal((await route(null,'',{title:'QA study group'})).status,401);
  assert.equal((await route('owner','',{title:'QA study group'},'https://untrusted.example')).status,403);
  const group=await route('owner','',{title:'QA study group',privateMemory:'outside the shared room'});
@@ -1466,6 +1468,9 @@ test('the separate group preview enforces exact invitations and revokes all futu
 
 test('expired group invites and a stale concurrent task cannot survive membership changes',async t=>{
  fixture(t);
+ const previousFlag=environment.GROUP_COORDINATION_PREVIEW,previousRoster=environment.GROUP_COORDINATION_PILOT_PARTICIPANTS;
+ t.after(()=>{environment.GROUP_COORDINATION_PREVIEW=previousFlag;environment.GROUP_COORDINATION_PILOT_PARTICIPANTS=previousRoster;});
+ Object.assign(environment,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:'["owner","member"]'});
  const {createGroup,changeGroup,readGroup}=await import('../lib/oron/group-coordination.ts');
  const group=await createGroup('owner',{title:'Offline preview'},T0);
  const start=await changeGroup('owner',group.id,{operation:'invite',participant:'member',revision:group.revision},T0);
@@ -1508,8 +1513,10 @@ test('group availability is actor-owned, intersects only shared windows and disa
   const context = globalThis as unknown as Data;
   const previousUser = context.__oronJobsUser;
   const previousFlag = environment.GROUP_COORDINATION_PREVIEW;
-  t.after(() => { context.__oronJobsUser = previousUser; environment.GROUP_COORDINATION_PREVIEW = previousFlag; });
+  const previousRoster=environment.GROUP_COORDINATION_PILOT_PARTICIPANTS;
+  t.after(() => { context.__oronJobsUser = previousUser; environment.GROUP_COORDINATION_PREVIEW = previousFlag; environment.GROUP_COORDINATION_PILOT_PARTICIPANTS=previousRoster; });
   environment.GROUP_COORDINATION_PREVIEW = 'true';
+  environment.GROUP_COORDINATION_PILOT_PARTICIPANTS='["alice","bob"]';
   await keySet('owner', 'alice');
 
   let id = '';

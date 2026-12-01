@@ -17,7 +17,7 @@ async function signedWake(){
 }
 async function fixture(){
  const f=await studentTelegramFixture();
- Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:JSON.stringify([a,b])});
+ Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify([a,b]),STUDENT_GROUP_TELEGRAM_PARTICIPANTS:JSON.stringify([a,b])});
  const {tickGroupNotices,groupNoticeMessage}=await import('../lib/oron/group-notice-delivery.ts');
  await f.link(a,101);await f.link(b,202);
  const response=await f.request(a,path,'POST',{title:'Private project group'});
@@ -39,6 +39,21 @@ async function fixture(){
  const receipts=()=>f.sqlite.prepare("SELECT data FROM records WHERE kind IN ('student-group-notice-delivery','student-group-notice-pending')").all().map(r=>JSON.parse(String(r.data)) as Data);
  return {...f,get,post,enable,propose,tick,receipts,group,groupNoticeMessage};
 }
+test('losing a joined member’s pilot admission prevents a queued Telegram notice',async t=>{
+ t.mock.method(Date,'now',()=>noon);
+ const f=await fixture();t.after(f.close);
+ await f.enable(b);
+ await f.propose();
+ assert.equal(f.receipts()[0].status,'queued');
+ Object.assign(env,{GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify([b])});
+ assert.equal((await f.get(b)).pilotPaused,true);
+ await f.tick();
+ assert.equal(f.receipts()[0].status,'cancelled');
+ Object.assign(env,{GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify([a,b])});
+ await f.tick();
+ assert.deepEqual(f.sends,[]);
+});
+
 test('independent students opt in, receive only their own generic alerts via signed scheduler, and replay sends nothing',async t=>{
  t.mock.method(Date,'now',()=>noon);
  const f=await fixture();t.after(f.close);

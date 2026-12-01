@@ -1,11 +1,12 @@
 import {changeSharedTask,releaseMemberTasks,type SharedTask} from './group-tasks';
+import {isGroupSubject,groupPilotAllowed} from './group-access';
 import {groupChannelConsent,groupNoticeStatuses,queueGroupNotice,type GroupChannel,type GroupNoticeStatus} from './group-notice-delivery';
 import {studentDeliveryBinding} from './student-telegram';
 import {studentGroupNoticeActors,studentWorkspace} from './student-workspace';
 import {calendarTimestamp,calendarText,calendarLines} from './calendar-file';
 import { HttpError } from './auth';
 import {hash} from './student-google-provider';
-import { db, put, runtime, type Data } from './store';
+import { db, put, type Data } from './store';
 
 const KIND = 'coordination-group';
 const INVITE_TTL = 48 * 60 * 60_000;
@@ -24,21 +25,18 @@ type Row = { id: string; owner: string; data: string };
 type GroupPreview = { id: string; title: string; revision: string };
 export type GroupView =
   | (GroupPreview & { access: 'invited'; expiresAt?: number })
-  | (GroupPreview & { access: 'owner' | 'member'; members: Omit<Member,'notices'|'telegram'>[]; tasks: SharedTask[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: VisiblePlan | null });
-
-export function groupPreviewEnabled() {
-  return runtime().GROUP_COORDINATION_PREVIEW === 'true';
-}
+  | (GroupPreview & { access: 'owner' | 'member'; pilotPaused?:true; members: (Omit<Member,'notices'|'telegram'> & {pilotAdmissionEnded?:true})[]; tasks: SharedTask[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: VisiblePlan | null });
 
 const unavailable = () => new HttpError(404,'Group or invitation not found.');
 const stale = () => new HttpError(409,'The group changed. Refresh it before trying again.');
+function requireGroupPilot(actor:string){
+  if(!groupPilotAllowed(actor))throw unavailable();
+}
 function title(value: unknown, limit: number) {
   if (typeof value !== 'string' || !value.trim() || value.length > limit || /[\r\n\x00]/.test(value)) throw new HttpError(400,`Enter a title up to ${limit} characters.`);
   return value.trim();
 }
-function subject(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-zA-Z0-9_:.-]{1,160}$/.test(value);
-}
+const pilotPaused=(group:Group)=>group.members.some(member=>member.state==='joined'&&!groupPilotAllowed(member.actor));
 function membership(group: Group, actor: string, now: number): Member['state'] | undefined {
   const member = group.members.find(item=>item.actor===actor);
   return member?.state === 'invited' && (member.expiresAt ?? 0)<=now ? undefined : member?.state;
@@ -151,7 +149,7 @@ function notifyMembers(group:Group,actor:string,kind:NoticeKind,now:number){
   if(group.plan && ['accepted','agreed','vote-withdrawn','response-changed'].includes(kind))group.plan.latestResponseNotice=notice.id;
   const recipients:{actor:string;channel:GroupChannel;notice:string}[]=[];
   for(const member of group.members){
-    if(member.actor===actor || member.state!=='joined' || !member.notices)continue;
+    if(member.actor===actor || member.state!=='joined' || !member.notices || !groupPilotAllowed(member.actor))continue;
     member.notices=[notice,...member.notices].slice(0,12);
     if(member.telegram)recipients.push({actor:member.actor,channel:member.telegram,notice:notice.id});
   }
@@ -170,6 +168,11 @@ function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now
   if (state === 'invited') return {...basic,access:'invited',expiresAt:group.members.find(item=>item.actor===actor)?.expiresAt};
   if (state !== 'joined') throw unavailable();
   const own = actor === row.owner;
+  if (pilotPaused(group)) {
+    const members=own?group.members.filter(member=>member.state==='joined'&&!groupPilotAllowed(member.actor))
+      .map(member=>({actor:member.actor,state:member.state,pilotAdmissionEnded:true as const})):[];
+    return {...basic,access:own?'owner':'member',pilotPaused:true,members,tasks:[],overlap:[],noticesEnabled:false,telegramEligible:false,telegramEnabled:false,notices:[],plan:null};
+  }
   const members = group.members.filter(item=>item.state==='joined'||own&&item.state==='invited'&&(item.expiresAt??0)>now);
   const currentMembers = members.map(member => ({
     actor:member.actor,state:member.state,...(member.expiresAt!==undefined?{expiresAt:member.expiresAt}:{}),
@@ -184,12 +187,14 @@ function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now
 }
 
 export async function createGroup(actor: string, body: Data, now = Date.now()) {
+  requireGroupPilot(actor);
   const group: Group = {title:title(body?.title,100),revision:crypto.randomUUID(),members:[{actor,state:'joined'}],tasks:[]};
   const row = await put(actor,KIND,group);
   return groupView({id:row.id,owner:actor},group,actor,now);
 }
 
 export async function readGroup(actor: string, id: string, now = Date.now()) {
+  requireGroupPilot(actor);
   const {row,group}=await loadGroup(id);
   const view=groupView(row,group,actor,now),personal=group.members.find(m=>m.actor===actor);
   if(view.access!=='invited' && view.telegramEligible){
@@ -219,6 +224,7 @@ function setMember(group: Group, actor: string, state: Member['state'], expiresA
 /** Group contents consist only of explicit group input. Exact record revisions
  * fence membership changes and group writes in the same compare-and-set. */
 export async function changeGroup(actor: string, id: string, body: Data, now = Date.now()) {
+  requireGroupPilot(actor);
   const {row,group}=await loadGroup(id);
   const state=membership(group,actor,now);
   if (state!=='invited'&&state!=='joined') throw unavailable();
@@ -226,15 +232,19 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
   const op=body?.operation;
   if (state==='invited' && op!=='join' && op!=='decline') throw unavailable();
   if (body?.revision!==group.revision) throw stale();
+  if (pilotPaused(group) && op!=='revoke' && op!=='leave' && op!=='decline') {
+    throw new HttpError(409,'Group coordination is paused until the owner removes the account whose pilot access ended.');
+  }
   const previousPlan=group.plan && group.plan.start>now?group.plan:undefined;
   let notice:NoticeKind|undefined;
   let guard:{sql:string;bindings:(string|null)[]}={sql:'',bindings:[]};
   if (op==='invite'||op==='revoke') {
     if (!own) throw new HttpError(403,'Only the group owner can manage invitations.');
     const participant=body.participant;
-    if (!subject(participant)||participant===actor) throw new HttpError(400,'Choose a different participant account.');
+    if (!isGroupSubject(participant)||participant===actor) throw new HttpError(400,'Choose a different participant account.');
     const current=membership(group,participant,now);
     if (op==='invite') {
+      if (!groupPilotAllowed(participant)) throw new HttpError(400,'Ask the participant to opt into the pilot before inviting them.');
       if (current==='joined'||current==='invited') throw new HttpError(409,'That participant is already a member or has an active invitation.');
       if (group.members.filter(item=>item.state==='joined'||item.state==='invited'&&(item.expiresAt??0)>now).length>=8) throw new HttpError(409,'The preview supports up to eight active members and invitations.');
       if (group.members.length>=50&&!group.members.some(item=>item.actor===participant)) throw new HttpError(409,'This group has reached its invitation history limit.');
@@ -321,15 +331,15 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
 
 /** Exact, server-derived source for a personal calendar review. */
 export async function agreedGroupCalendarSource(actor:string,id:unknown,revision:unknown,planId:unknown,now=Date.now()) {
-  if (!groupPreviewEnabled() || typeof id!=='string' || typeof revision!=='string' || typeof planId!=='string') throw unavailable();
+  requireGroupPilot(actor);
+  if (typeof id!=='string' || typeof revision!=='string' || typeof planId!=='string') throw unavailable();
   const {row,group}=await loadGroup(id);
   if (membership(group,actor,now)!=='joined') throw unavailable();
   const plan=visiblePlan(group,groupOverlap(group.members,now),actor);
-  if (group.revision!==revision || !plan?.agreed || plan.id!==planId || plan.start<=now) throw stale();
+  if (pilotPaused(group) || group.revision!==revision || !plan?.agreed || plan.id!==planId || plan.start<=now) throw stale();
   return {id:row.id,revision,planId,raw:row.data,title:plan.title,start:plan.start,end:plan.end};
 }
 export function groupCalendarGuard(source:{id:string;raw:string}) {
-  if (!groupPreviewEnabled()) throw unavailable();
   return {sql:" AND EXISTS (SELECT 1 FROM records WHERE id=? AND kind='coordination-group' AND data=?)",bindings:[source.id,source.raw]};
 }
 export async function assertGroupCalendarSource(actor:string,source:{id:string;revision:string;planId:string;digest:string}) {

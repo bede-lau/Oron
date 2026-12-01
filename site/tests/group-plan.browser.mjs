@@ -19,7 +19,7 @@ test('students use independent Chromium sessions to propose, agree, download a p
   const {tickGroupNotices}=await import('../lib/oron/group-notice-delivery.ts');
   t.after(f.close);
   f.allow(['sam','mira']);f.allowGoals(['sam','mira']);f.allowDelivery(['sam','mira']);
-  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'["sam","mira"]'});
+  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify(['sam','mira','lee']),STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'["sam","mira"]'});
   await f.link('sam',101);await f.link('mira',202);
   const fixture={request:(actor,id,body)=>f.request(actor,'/api/group-coordination'+(id?'/'+id:''),body?'POST':'GET',body)};
   const initial = await (await fixture.request('sam', '', {title:'Chemistry revision team'})).json();
@@ -217,7 +217,7 @@ test('students use independent Chromium sessions to propose, agree, download a p
 test('ambiguous group membership writes stay closed until a signed status read resolves access', {timeout:45_000}, async t => {
   const f=await studentTelegramFixture();t.after(f.close);
   f.allow(['sam','mira','lee']);f.allowGoals([]);f.allowDelivery([]);
-  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'[]'});
+  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify(['sam','mira','lee']),STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'[]'});
   const fixture={request:(actor,id,body)=>f.request(actor,'/api/group-coordination'+(id?'/'+id:''),body?'POST':'GET',body)};
   const create=async(title,participant)=>{
     const group=await (await fixture.request('sam','',{title})).json();

@@ -104,7 +104,7 @@ test('unlink while an accepted request is being verified suppresses stale receip
 });
 
 test('group plan review derives exact fields, fences changes, and reconciles an uncertain write',async t=>{
- const f=await fixture(t);f.config.GROUP_COORDINATION_PREVIEW='true';
+ const f=await fixture(t);Object.assign(f.config,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify([a,b])});
  const id=crypto.randomUUID(),planId=crypto.randomUUID(),start=Math.ceil((Date.now()+86_400_000)/1000)*1000;
  const group={title:'Group',revision:crypto.randomUUID(),members:[a,b].map(actor=>({actor,state:'joined',availability:[{start:start-1000,end:start+3_600_000}]})),tasks:[],plan:{id:planId,title:'Group study',start,end:start+3_600_000,proposer:a,acceptedBy:[a,b]}};
  f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,a,'coordination-group',JSON.stringify(group),Date.now(),Date.now());
@@ -127,7 +127,8 @@ test('group plan review derives exact fields, fences changes, and reconciles an 
 });
 
 test('group membership, atomic claim and stable identity fence repeated writes',async t=>{
- const f=await fixture(t);f.config.GROUP_COORDINATION_PREVIEW='true';await f.connect(b,'100000000000000102');
+ const f=await fixture(t),roster=JSON.stringify([a,b,'student-c']);
+ Object.assign(f.config,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:roster});await f.connect(b,'100000000000000102');
  const id=crypto.randomUUID(),planId=crypto.randomUUID(),start=Math.ceil((Date.now()+86_400_000)/1000)*1000;
  const group={title:'Private group',revision:crypto.randomUUID(),members:[{actor:a,state:'joined',availability:[{start:start-1000,end:start+3_600_000}]},{actor:'student-c',state:'joined',availability:[{start:start-1000,end:start+3_600_000}]}],tasks:[],plan:{id:planId,title:'Seminar',start,end:start+3_600_000,proposer:a,acceptedBy:[a,'student-c']}};
  const save=()=>f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(group),id);
@@ -136,6 +137,9 @@ test('group membership, atomic claim and stable identity fence repeated writes',
  assert.equal((await f.op(b,request)).status,404);
  let p=await f.op(a,request);assert.equal(p.status,200);assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);
  let ready=await f.state();
+ f.config.GROUP_COORDINATION_PILOT_PARTICIPANTS=JSON.stringify([a,b]);
+ assert.equal((await f.op(a,{operation:'create',version:ready.version})).status,409);assert.equal(f.inserts.length,0);
+ f.config.GROUP_COORDINATION_PILOT_PARTICIPANTS=roster;
  f.onNext('INSERT INTO keys(key,value,updated_at) SELECT',()=>{group.revision=crypto.randomUUID();group.plan.acceptedBy=[a];save();});
  assert.equal((await f.op(a,{operation:'create',version:ready.version})).status,409);assert.equal(f.inserts.length,0);
  group.revision=crypto.randomUUID();group.plan.acceptedBy=[a,'student-c'];save();
@@ -149,7 +153,7 @@ test('group membership, atomic claim and stable identity fence repeated writes',
 });
 
 test('source change after claim but before POST leaves a recoverable rejection',async t=>{
- const f=await fixture(t);f.config.GROUP_COORDINATION_PREVIEW='true';
+ const f=await fixture(t);Object.assign(f.config,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify([a,b])});
  const id=crypto.randomUUID(),planId=crypto.randomUUID(),start=Math.ceil((Date.now()+86_400_000)/1000)*1000;
  const group={title:'Group',revision:crypto.randomUUID(),members:[a,b].map(actor=>({actor,state:'joined',availability:[{start:start-1000,end:start+3_600_000}]})),tasks:[],plan:{id:planId,title:'Study',start,end:start+3_600_000,proposer:a,acceptedBy:[a,b]}};
  f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,a,'coordination-group',JSON.stringify(group),Date.now(),Date.now());

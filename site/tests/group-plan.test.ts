@@ -1,7 +1,69 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {env} from 'cloudflare:workers';
 import {groupPlanFixture} from './group-plan-fixture.ts';
 import type {Data} from '../lib/oron/store';
+
+test('pilot admission fails closed, requires an explicit join and invalidates an agreed plan when access ends', async t => {
+ const fixture=groupPlanFixture();
+ const config=env as unknown as {GROUP_COORDINATION_PILOT_PARTICIPANTS?:string};
+ const admit=(...subjects:string[])=>{config.GROUP_COORDINATION_PILOT_PARTICIPANTS=JSON.stringify(subjects);};
+ const original=config.GROUP_COORDINATION_PILOT_PARTICIPANTS;
+ t.after(()=>{config.GROUP_COORDINATION_PILOT_PARTICIPANTS=original;fixture.close();});
+ for(const value of [undefined,'sam','[]','["sam",7]','["SAM"]']){
+  config.GROUP_COORDINATION_PILOT_PARTICIPANTS=value;
+  assert.equal((await fixture.request('sam','',{title:'Private pilot group'})).status,404);
+ }
+ admit('sam','mira','jay');
+ assert.equal((await fixture.request('stranger','',{title:'Private pilot group'})).status,404);
+ const created=await fixture.request('sam','',{title:'Private pilot group'});
+ assert.equal(created.status,201);
+ const {id,revision:initial}=await created.json() as Data;
+ let revision=initial;
+ async function call(actor:string,body?:Data,status=200){
+  const response=await fixture.request(actor,id,body?{...body,revision}:undefined);
+  const view=await response.json() as Data;
+  assert.equal(response.status,status,JSON.stringify(view));
+  if(response.ok&&view.revision)revision=view.revision;
+  return view;
+ }
+ await call('sam',{operation:'invite',participant:'stranger'},400);
+ await call('sam',{operation:'invite',participant:'mira'});
+ await call('jay',undefined,404);
+ await call('jay',{operation:'join'},404);
+ const invite=await call('mira');
+ assert.deepEqual(Object.keys(invite).sort(),['access','expiresAt','id','revision','title']);
+ await call('mira',{operation:'accept-plan',planId:'fake'},404);
+ await call('mira',{operation:'join'});
+ const start=Math.ceil((Date.now()+86_400_000)/60_000)*60_000,end=start+3_600_000;
+ for(const actor of ['sam','mira'])await call(actor,{operation:'share-availability',start,end});
+ const proposal=await call('sam',{operation:'propose-plan',title:'Review together',start,end});
+ const planId=proposal.plan.id;
+ for(const actor of ['sam','mira'])await call(actor,{operation:'accept-plan',planId});
+ const agreement=await call('mira');
+ assert.equal(agreement.plan.agreed,true);
+ const {agreedGroupCalendarSource}=await import('../lib/oron/group-coordination.ts');
+ assert.equal((await agreedGroupCalendarSource('sam',id,revision,planId)).title,'Review together');
+
+ admit('sam','jay');
+ await call('mira',undefined,404);
+ await call('mira',{operation:'export-plan',planId},404);
+ const paused=await call('sam');
+ assert.deepEqual(paused.members,[{actor:'mira',state:'joined',pilotAdmissionEnded:true}]);
+ assert.equal(paused.pilotPaused,true);
+ assert.deepEqual(paused.overlap,[]);
+ assert.equal(paused.plan,null);
+ await call('sam',{operation:'export-plan',planId},409);
+ await assert.rejects(()=>agreedGroupCalendarSource('sam',id,revision,planId),{status:409});
+ await assert.rejects(()=>agreedGroupCalendarSource('mira',id,revision,planId),{status:404});
+ const resumed=await call('sam',{operation:'revoke',participant:'mira'});
+ assert.equal(resumed.pilotPaused,undefined);
+ assert.equal(resumed.plan,null);
+ admit('sam','mira','jay');
+ await call('mira',undefined,404);
+ await call('sam',{operation:'invite',participant:'mira'});
+ assert.equal((await call('mira')).access,'invited');
+});
 
 test('two students agree on a study plan, export their own copy, and retain control of membership, availability and votes', async t => {
   const fixture = groupPlanFixture();

@@ -353,6 +353,8 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
       </div>
     </section>}
     {view && view.access !== "invited" && <>
+      {view.pilotPaused && <p role="status">{view.access === "owner" ? "Group coordination is paused. Remove the account whose pilot access ended to continue." : "Group coordination is paused while the owner updates access."}</p>}
+      {!view.pilotPaused && <>
       <section className="space-y-2" aria-labelledby="group-notices-title">
         <h2 id="group-notices-title" className="text-lg font-semibold">My plan notices</h2>
         <label className="flex items-center gap-2 text-sm">
@@ -463,15 +465,18 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
       </section>
       <SharedTasks tasks={view.tasks} joined={view.members.filter(member=>member.state==='joined').map(member=>member.actor)}
         actor={actor} owner={view.access==='owner'} busy={busy} change={change}/>
+      </>}
       {view.access === "owner" ? <section className="space-y-3" aria-label="Group access">
         <h2 className="text-lg font-semibold">Group access</h2>
+        {!view.pilotPaused && <>
         <form className="space-y-2" onSubmit={event => void inviteMember(event)}>
           <label className="block text-sm font-medium" htmlFor="group-participant">Participant account ID</label>
           <div className="flex flex-wrap items-center gap-2"><input className={inputClass} id="group-participant" name="value" required maxLength={160} /><Button type="submit" disabled={busy}>Create invitation</Button></div>
         </form>
-        <p className="text-sm">Share this page’s link with the invited participant.</p>
+        <p className="text-sm">Invite an enrolled participant by account ID, then share this page’s link with them.</p>
+        </>}
         <ul className="divide-y divide-border">{view.members.filter(member=>member.actor!==actor).map(member=><li key={member.actor} className="flex flex-wrap items-center justify-between gap-2 py-2">
-          <span className="break-all">{member.actor} · {member.state === "invited" ? "Invited" : "Joined"}</span>
+          <span className="break-all">{member.actor} · {member.pilotAdmissionEnded ? "Pilot access ended" : member.state === "invited" ? "Invited" : "Joined"}</span>
           <Button type="button" variant="outline" disabled={busy} aria-label={`Revoke access for ${member.actor}`} onClick={()=>void change({operation:"revoke",participant:member.actor})}>Revoke access</Button>
         </li>)}</ul>
       </section> : <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"leave"})}>Leave group</Button>}

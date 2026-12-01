@@ -42,6 +42,12 @@ Review an explicit public query, UK-English Google News source, schedule and des
 
 Join, decline and leave still use the exact signed group revision. The board can show a current invitation, member view, closed access or an unresolved check. After an ambiguous mutation response, remove the old view and ask for the current signed state once. A fresh invitation or member response becomes current. A definitive denial closes access. A second unavailable response leaves the retry action as a membership read. The existing group data and applicable notices remain governed by the server’s membership revision.
 
+## Admit people to the group pilot
+
+Oron uses its existing Sites sign-in. With `GROUP_COORDINATION_PREVIEW=true`, the signed `/group-coordination/access` page reveals only the visitor’s own Site account ID. A coordinator admits people who chose to share that ID by setting `GROUP_COORDINATION_PILOT_PARTICIPANTS` to a JSON array of exact IDs. The list defaults to empty and is capped at 64. Only admitted accounts can start a board. An admitted participant must still accept a group-specific invitation before they can view shared tasks or enter availability. A group holds at most eight active members and invitations. Group access grants no private app or connector access.
+
+The admission policy lives in `group-access.ts`. The domain checks it before accessing a board, accepting an invitation or yielding an agreed Calendar source. If an already joined account loses admission, the board pauses until the owner removes that membership. Its approval history is unavailable for new Calendar writes or deliveries during the pause. Removal releases assigned work and invalidates the old agreement through the existing board revision. Each Telegram alert still requires that member’s separate current student access, board opt-in and verified private Telegram binding. The pilot is designed for a small manual cohort. Multi-user field usability and live delivery latency still need pilot measurement.
+
 ## Deliver a current group plan notice
 
 Before claiming a queued proposal, time change or response alert, require the exact current plan and a future start. Check the same plan and recipient again immediately before sending. For vote responses also require the latest response notice. Withdrawing a plan can send its own generic board update. It makes pending alerts for that earlier plan cancel and preserves the history of alerts already sent or uncertain.
