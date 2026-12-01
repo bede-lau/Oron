@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Read the private journal for a selected week
+
+The student journal accepts one exact week-ending date up to the student’s local today. The signed route uses the existing scoped entries and stable overview consent. The response identifies both ends of the selected seven-day window. Source links identify the entries behind each rated day. A prior seven-day comparison appears when both weeks have enough rated dates. Returning to the latest week stays a read. A cancelled growth reminder focuses the control for the entry that opened it. [Journal reader](../site/lib/oron/wellbeing-journal.ts) · [Journal UI](../site/app/oron-wellbeing-journal.tsx)
+
 ## Prepare a recorded expense from one CSV row
 
 The browser parses an explicit UTF-8 CSV up to 64 KB and 200 data rows. The student chooses one row with an exact ISO date, positive debit and supported currency. A description stays in the local preview. The signed import review receives the selected fields, the exact row number and a file digest. The server uses these to derive an opaque per-workspace identifier and keeps only the normalized expense and CSV row provenance in the encrypted ledger. The existing signed confirmation, compare-and-swap and receipt logic handle repeats and concurrent changes. [Browser parser](../site/lib/oron/spending-ledger-csv.ts) · [Spending ledger](../site/lib/oron/spending-ledger.ts)

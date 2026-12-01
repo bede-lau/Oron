@@ -79,7 +79,11 @@ async function journalRoute(request:Request,scope:string,tail:string[],grant?:St
  const journal=await import('@/lib/oron/wellbeing-journal');
  const method=request.method,id=tail[0];
  if(!tail.length || (tail.length===1 && !id)){
-  if(method==='GET')return json(await journal.readJournal(scope));
+  if(method==='GET'){
+   const through=grant?new URL(request.url).searchParams.getAll('through'):[];
+   if(through.length>1)throw new HttpError(400,'Choose one report date.');
+   return json(await journal.readJournal(scope,Date.now(),through[0]));
+  }
   if(method==='POST')return json(await journal.writeJournalEntry(scope,await jsonBody(request),null,Date.now(),grant),201);
  }
  if(tail.length===1 && id==='preferences' && method==='POST')return json(await journal.saveJournalPreferences(scope,await jsonBody(request),grant));

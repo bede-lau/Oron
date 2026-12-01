@@ -8,7 +8,7 @@ function setup(t:TestContext){
  const f=studentFixture();t.after(f.close);
  t.mock.method(Date,'now',()=>Date.parse('2026-12-01T12:00:00Z'));
  const post=(actor:string,body:object)=>f.request(actor,base+'/preferences','POST',body);
- const view=async(actor:string)=>{const response=await f.request(actor,base);assert.equal(response.status,200);return await response.json() as {preferences:{enabled:boolean;overview:boolean};preferencesRevision:string|null;entries:unknown[];overview:unknown|null};};
+ const view=async(actor:string,suffix='')=>{const response=await f.request(actor,base+suffix);assert.equal(response.status,200);return await response.json() as {preferences:{enabled:boolean;overview:boolean};preferencesRevision:string|null;entries:unknown[];overview:unknown|null;today:string};};
  const consentKey=()=>{const row=f.sqlite.prepare("SELECT key FROM keys WHERE key LIKE 'wellbeing-journal-consent:%'").get() as {key:string}|undefined;assert.ok(row);return row.key;};
  return {...f,post,view,consentKey};
 }
@@ -77,9 +77,61 @@ test('a consent epoch change during the journal read cannot return a weekly repo
   f.sqlite.prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').run(JSON.stringify({enabled:false,overview:false,revision:crypto.randomUUID()}),Date.now(),consentKey);
   f.sqlite.prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').run(JSON.stringify({enabled:true,overview:true,revision:crypto.randomUUID()}),Date.now(),consentKey);
  });
- const during=await f.view(student);
+ const during=await f.view(student,'?through=2026-11-20');
  assert.notEqual(f.sqlite.prepare('SELECT value FROM keys WHERE key=?').get(consentKey)!.value,prior);
  assert.equal(during.overview,null);
  assert.equal(during.entries.length,1);
  assert.equal((await f.view(peer)).entries.length,0);
+});
+
+test('historical report selects an inclusive seven-day week and adjacent comparison without changing today or peer scope',async t=>{
+ const f=setup(t);
+ await f.post(student,{enabled:true,overview:true});
+ const rows=[
+  ['2026-11-07',2],['2026-11-10',3],['2026-11-13',4],
+  ['2026-11-14',1],['2026-11-17',3],['2026-11-20',5],
+  ['2026-11-21',2],['2026-12-01',4],
+ ] as const;
+ for(const [date,mood] of rows){
+  const saved=await f.request(student,base,'POST',{date,mood,note:`Synthetic ${date}`,requestId:crypto.randomUUID()});
+  assert.equal(saved.status,201);
+ }
+ await f.post(peer,{enabled:true,overview:true});
+ const peerEntry=await f.request(peer,base,'POST',{date:'2026-11-18',mood:1,note:'Peer only',requestId:crypto.randomUUID()});
+ assert.equal(peerEntry.status,201);
+ const response=await f.request(student,base+'?through=2026-11-20');
+ assert.equal(response.status,200);
+ const view=await response.json() as {today:string;entries:{date:string}[];overview:{period:{start:string;end:string};entryCount:number;ratingCount:number;dates:string[];comparison:{start:string;end:string;median:number|null}[]|null}};
+ assert.equal(view.today,'2026-12-01');
+ assert.equal(view.overview.period.start,'2026-11-14');assert.equal(view.overview.period.end,'2026-11-20');
+ assert.equal(view.overview.entryCount,3);assert.equal(view.overview.ratingCount,3);
+ assert.deepEqual(view.overview.dates,['2026-11-14','2026-11-17','2026-11-20']);
+ assert.deepEqual(view.overview.comparison?.map(period=>({start:period.start,end:period.end})),[
+  {start:'2026-11-14',end:'2026-11-20'},{start:'2026-11-07',end:'2026-11-13'},
+ ]);
+ assert.equal(view.entries.length,8,'the historical selector changes the report window, not the journal entry list');
+ const peerView=await f.request(peer,base+'?through=2026-11-20');
+ assert.equal(peerView.status,200);
+ assert.equal(((await peerView.json()) as {overview:{entryCount:number}}).overview.entryCount,1);
+});
+
+test('historical through rejects malformed, impossible-lower-bound, future and repeated dates',async t=>{
+ const f=setup(t);await f.post(student,{enabled:true,overview:true});
+ for(const suffix of [
+  '?through=2026-02-30','?through=0000-01-13','?through=2026-12-02',
+  '?through=2026-11-20&through=2026-11-21','?through=',
+ ]){
+  const response=await f.request(student,base+suffix);
+  assert.equal(response.status,400,suffix);
+ }
+ const earliest=await f.request(student,base+'?through=0000-01-14');assert.equal(earliest.status,200);
+ const report=await earliest.json() as {overview:{period:{start:string;end:string}}};
+ assert.deepEqual(report.overview.period,{start:'0000-01-08',end:'0000-01-14'});
+});
+
+test('historical window stays unavailable when overview consent is off',async t=>{
+ const f=setup(t);await f.post(student,{enabled:true,overview:false});
+ const response=await f.request(student,base+'?through=2026-11-20');assert.equal(response.status,200);
+ const view=await response.json() as {overview:unknown|null;today:string};
+ assert.equal(view.today,'2026-12-01');assert.equal(view.overview,null);
 });

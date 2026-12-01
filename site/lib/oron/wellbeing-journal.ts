@@ -1,6 +1,6 @@
 import {studentMutationGuard,type StudentGrant} from './student-workspace';
 import { HttpError } from './auth';
-import { addLocalDays, localDateTime, validTimeZone } from './schedule-time';
+import { localDateTime, validTimeZone } from './schedule-time';
 import { db, get, keyGet, seal, settings, unseal } from './store';
 
 const KIND = 'wellbeing-journal';
@@ -177,14 +177,31 @@ function describeRatedPeriod(entries: JournalEntry[], start: string, end: string
   return { start, end, median: middle, evidence };
 }
 
-function describeWeek(entries: JournalEntry[], today: string) {
-  const earliest = addLocalDays(today,-6);
-  const recent = entries.filter(entry=>entry.date>=earliest && entry.date<=today);
+function reportThrough(value: unknown, today: string) {
+  if (value === undefined) return today;
+  const millis = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? Date.parse(value + 'T00:00:00Z')
+    : NaN;
+  if (typeof value !== 'string' || !Number.isFinite(millis) || new Date(millis).toISOString().slice(0,10) !== value || value < '0000-01-14' || value > today) {
+    throw new HttpError(400,'Choose a valid report date up to today.');
+  }
+  return value;
+}
+
+function addReportDays(date: string, amount: number) {
+  const shifted = new Date(Date.parse(date + 'T00:00:00Z'));
+  shifted.setUTCDate(shifted.getUTCDate() + amount);
+  return shifted.toISOString().slice(0,10);
+}
+
+function describeWeek(entries: JournalEntry[], through: string) {
+  const earliest = addReportDays(through,-6);
+  const recent = entries.filter(entry=>entry.date>=earliest && entry.date<=through);
   const ratings = recent.flatMap(entry=>entry.mood===null?[]:[entry.mood]);
   const dates = [...new Set(recent.map(entry=>entry.date))].sort();
-  const current = describeRatedPeriod(recent, earliest, today);
+  const current = describeRatedPeriod(recent, earliest, through);
   const range = current.median===null ? null : {low:Math.min(...ratings),high:Math.max(...ratings)};
-  const prior = current.median===null ? null : describeRatedPeriod(entries, addLocalDays(today,-13), addLocalDays(today,-7));
+  const prior = current.median===null ? null : describeRatedPeriod(entries, addReportDays(through,-13), addReportDays(through,-7));
   const comparison = current.median!==null && prior && prior.median!==null
     ? [{...current,median:current.median},{...prior,median:prior.median}] as const
     : null;
@@ -199,15 +216,14 @@ function describeWeek(entries: JournalEntry[], today: string) {
     goals.set(entry.growthGoal,group);
   }
   const growth = [...goals.values()];
-  return {entryCount:recent.length,ratingCount:ratings.length,dates,evidence:current.evidence,range,comparison,growth};
+  return {period:{start:earliest,end:through},entryCount:recent.length,ratingCount:ratings.length,dates,evidence:current.evidence,range,comparison,growth};
 }
 
-export async function readJournal(owner: string, now = Date.now()) {
+export async function readJournal(owner: string, now = Date.now(), through?: unknown) {
   const selected=await consentSnapshot(owner);
-  const [today,list] = await Promise.all([
-    journalDate(owner,now),
-    db().prepare('SELECT id,data FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC,id LIMIT ?').bind(owner,KIND,LIMIT).all<{id:string;data:string}>(),
-  ]);
+  const today=await journalDate(owner,now);
+  const reportEnd=reportThrough(through,today);
+  const list=await db().prepare('SELECT id,data FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC,id LIMIT ?').bind(owner,KIND,LIMIT).all<{id:string;data:string}>();
   const entries: JournalEntry[] = [];
   // Avoid fan-out bursts of decryptions on Worker threads.
   for (const row of list.results ?? []) {
@@ -219,7 +235,7 @@ export async function readJournal(owner: string, now = Date.now()) {
   // A consent change in flight cannot turn a finished read into a new report.
   const current = await consentSnapshot(owner);
   const stableConsent=selected.raw===current.raw;
-  return {preferences:current.preferences,preferencesRevision:current.revision,today,entries,overview:stableConsent&&selected.preferences.overview&&current.preferences.overview ? describeWeek(entries,today) : null};
+  return {preferences:current.preferences,preferencesRevision:current.revision,today,entries,overview:stableConsent&&selected.preferences.overview&&current.preferences.overview ? describeWeek(entries,reportEnd) : null};
 }
 export type JournalView = Awaited<ReturnType<typeof readJournal>>;
 

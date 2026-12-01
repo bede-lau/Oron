@@ -24,7 +24,7 @@ test('a stale overview choice cannot re-enable a paused private journal',async t
   await page.route('**'+entry,route=>route.fulfill({contentType:'application/javascript',body:js}));
   await page.route('**/api/**',async route=>{
    const request=route.request(),url=new URL(request.url()),body=request.postData()?request.postDataJSON():undefined;requests.push({label,path:url.pathname,method:request.method(),body});
-   const response=await f.request(actor,url.pathname,request.method(),body);let payload=await response.text();
+   const response=await f.request(actor,url.pathname+url.search,request.method(),body);let payload=await response.text();
    if(withholdOverview&&actor==='student-a'&&url.pathname===path&&request.method()==='GET'){
     withholdOverview=false;payload=JSON.stringify({...JSON.parse(payload),overview:null});
    }
@@ -38,6 +38,31 @@ test('a stale overview choice cannot re-enable a paused private journal',async t
  const saved=page=>page.getByRole('region',{name:'Saved journal entries'});
  const current=await open('student-a','current');await button(current,'Enable journal').click();
  await current.getByLabel('Reflection',{exact:true}).fill('Retained private note.');await button(current,'Save entry').click();await saved(current).getByText('Retained private note.',{exact:true}).waitFor();
+ await button(current,'Enable weekly overview').click();await report(current).waitFor();
+ for(const [date,note] of [['2026-11-18','Earlier private note one.'],['2026-11-19','Earlier private note two.'],['2026-11-20','Earlier private note three.']]){
+  const response=await f.request('student-a',path,'POST',{date,mood:4,note,requestId:crypto.randomUUID()});assert.equal(response.status,201);
+ }
+ const through=current.getByLabel('Week ending');await through.fill('2026-11-20');
+ const historical=current.waitForResponse(response=>new URL(response.url()).pathname===path&&new URL(response.url()).searchParams.get('through')==='2026-11-20');
+ await button(current,'Show this week').click();assert.equal((await historical).status(),200);
+ await report(current).getByText('Report period 2026-11-14 to 2026-11-20.').waitFor();
+ await report(current).getByText('Entry dates 2026-11-18, 2026-11-19, 2026-11-20').waitFor();
+ assert.equal(await through.inputValue(),'2026-11-20','the active historical boundary remains selected');
+ withholdOverview=true;
+ await button(current,'Show this week').click();
+ await current.getByText('The selected weekly report is unavailable. Try again or choose the latest week.').waitFor();
+ assert.equal(await report(current).count(),0,'a failed selected read never reveals the previously loaded default report');
+ assert.equal(await through.inputValue(),'2026-11-20','an unavailable period can be retried without re-entering the date');
+ const sameDate=current.waitForResponse(response=>new URL(response.url()).pathname===path&&new URL(response.url()).searchParams.get('through')==='2026-11-20');await button(current,'Show this week').click();assert.equal((await sameDate).status(),200,'same-date Show explicitly refreshes the selected report');
+ await report(current).getByText('Report period 2026-11-14 to 2026-11-20.').waitFor();
+ const latest=current.waitForResponse(response=>new URL(response.url()).pathname===path&&new URL(response.url()).search==='');
+ await button(current,'Latest week').click();assert.equal((await latest).status(),200,'Latest resolves the current day on the server');
+ await report(current).getByText('Report period 2026-11-25 to 2026-12-01.').waitFor();
+ await through.fill('2026-11-20');await button(current,'Show this week').click();
+ await report(current).getByText('Report period 2026-11-14 to 2026-11-20.').waitFor();
+ const other=await open('student-a','other');await button(other,'Turn off weekly overview').click();await button(other,'Enable weekly overview').waitFor();
+ const closed=current.waitForResponse(response=>new URL(response.url()).pathname===path&&new URL(response.url()).searchParams.get('through')==='2026-11-20');await button(current,'Show this week').click();assert.equal((await closed).status(),200);
+ await button(current,'Enable weekly overview').waitFor();assert.equal(await report(current).count(),0);assert.equal(await current.getByLabel('Week ending').count(),0,'a current signed response with overview off closes both historical and default reports');
  await button(current,'Enable weekly overview').click();await report(current).waitFor();
  const stale=await open('student-a','stale');await report(stale).waitFor();
  const peer=await open('student-b','peer');await button(peer,'Enable journal').click();await peer.getByLabel('Reflection',{exact:true}).fill('Peer private note.');await button(peer,'Save entry').click();await saved(peer).getByText('Peer private note.',{exact:true}).waitFor();
