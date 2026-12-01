@@ -1,3 +1,4 @@
+import {directCompletionKinds} from './commitment-action-contract';
 import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
 import {ask} from './agent';
 import {renderTelegramVisual,splitTelegram,TELEGRAM_CAPTION_UNITS} from './format';
@@ -536,8 +537,8 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  const canCheck=watch.canCheckActionOutcome(updated);
  if(!canCheck||['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
  await sendActionOutcome(owner,updated,chatId,userId,token,armed&&canCheck);
- if(!workflowRunId&&finished&&updated.payload.kind==='calendar'&&updated.receipt?.verified){
-  await (await import('./commitment-calendar-outcome')).settleCalendarCommitmentOutcomes(owner,Date.now(),updated.id).catch(()=>undefined);
+ if(!workflowRunId&&finished&&directCompletionKinds.has(updated.payload.kind)&&updated.receipt?.verified){
+  await (await import('./commitment-action-outcome')).settleDirectCommitmentOutcomes(owner,Date.now(),updated.id).catch(()=>undefined);
  }
  if(workflowRunId&&finished&&updated.receipt?.verified){
   await watch.continueActionOutcomeWatch(owner,updated.id,{

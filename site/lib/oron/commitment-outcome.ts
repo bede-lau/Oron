@@ -3,7 +3,8 @@ import type { ActionProviderReceipt } from './action-types';
 import { HttpError } from './auth';
 import { autoMemorySnapshots } from './auto-memory';
 import { confirmedCommitments, type CompletionPlan, type SavedCompletionPlan, type SavedCompletionBinding } from './commitment-outcome-store';
-import { bindCalendarCompletion, readCalendarCompletion } from './commitment-calendar-outcome';
+import { bindDirectCompletion, readDirectCompletion } from './commitment-action-outcome';
+import { directActionCompletions, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
 import { redactCredentials } from './credential-guard';
 import { evidenceAnchorScopeSql } from './evidence-anchor-sql';
 import type { AssistantReply } from './format';
@@ -21,8 +22,7 @@ const providers = { calendar: 'calendar', email: 'gmail', task: 'tasks', notion:
 const reply = (summary: string, sources: AssistantReply['sources'] = []): AssistantReply => ({ summary, sources, sections: [], followUp: null });
 const active = (item: RecordItem) => item.status === 'active' || item.status === 'snoozed';
 
-type NamedRole = 'plan' | 'commitment' | 'calendar (?:event|draft)';
-function literalTitles(message: string, role: NamedRole) {
+function literalTitles(message: string, role: string) {
   const quoted = new RegExp(String.raw`\b${role}\s+(?:(?:called|named|titled)\s+)?(?:“([^”\n]+)”|"([^"\n]+)"|‘([^’\n]+)’|'([^'\n]+)')`, 'gi');
   return [...message.matchAll(quoted)].flatMap(match => match.slice(1).filter(Boolean));
 }
@@ -35,12 +35,11 @@ export async function confirmedCommitmentName(owner: string, conversationId: str
   return (await confirmedCommitments(owner, conversationId, title.trim())).length === 1 ? title.trim() : null;
 }
 
-function namedTitle(message: string, role: NamedRole, value: unknown) {
+function namedTitle(message: string, role: 'plan' | 'commitment', value: unknown) {
   if (typeof value !== 'string' || !value.trim() || value.length > 240 || redactCredentials(value) !== value) return null;
   const title = value.trim();
   const literal = literalTitles(message, role);
   if (literal.length) return literal.length === 1 && literal[0].trim().normalize('NFC').toLowerCase() === title.normalize('NFC').toLowerCase() ? literal[0].trim() : null;
-  if (role === 'calendar (?:event|draft)') return null;
   const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const next = role === 'commitment' ? String.raw`(?:as\s+)?(?:done|complete|finished|closed|doing|going)\b`
     : String.raw`(?:(?:is|gets|was|has been)\s+)?verified\b`;
@@ -48,14 +47,22 @@ function namedTitle(message: string, role: NamedRole, value: unknown) {
     .exec(stripQuotedData(message))?.[1] ?? null;
 }
 
+function directFinishCondition(directive: string, target: DirectActionTarget) {
+  const { role, finish, ownerVerb, pastVerb } = directActionCompletions[target];
+  const named = String.raw`(?:(?:the|my|that)\s+)?${role}\b\s*(?:(?:called|named|titled)\s+)?\s+`;
+  const passive = String.raw`${named}(?:is|was|gets|has\s+been)\s+${finish}`;
+  const active = String.raw`you(?:(?:'ve|\s+have)\s+(?:${pastVerb})|\s+(?:${ownerVerb}))\s+${named}`;
+  return new RegExp(String.raw`\b(?:when|once|after)\s+(?:${passive}|${active})(?:\s*,?\s+please)?\s*[.!?]?\s*$`, 'i').exec(directive);
+}
+
 // The model selects the operation, but an invitation to link, a hypothetical
 // question or quoted text cannot set the condition.
-function explicitFinishCondition(message: string, target: 'plan' | 'calendar') {
+function explicitFinishCondition(message: string, target: 'plan' | DirectActionTarget) {
   const directive = stripQuotedData(message).replace(/[’‘]/g, "'");
   const command = /^\s*(?:(?:please|could you|can you|would you|i want you to)\s+)*(mark|complete|close)\b/i.exec(directive);
-  const condition = target === 'calendar'
-    ? /\b(?:when|once|after)\s+(?:(?:the|my|that)\s+)?calendar\s+(?:draft|event)\b\s*(?:(?:called|named|titled)\s+)?\s+(?:(?:is|was|gets|has\s+been)\s+)(?:verified\s+as\s+|actually\s+)?(?:added|created)\b/i.exec(directive)
-    : /\b(?:when|once|after)\b[\s\S]+\bplan\b[\s\S]+\b(?:verified|verification)\b/i.exec(directive);
+  const condition = target === 'plan'
+    ? /\b(?:when|once|after)\b[\s\S]+\bplan\b[\s\S]+\b(?:verified|verification)\b/i.exec(directive)
+    : directFinishCondition(directive,target);
   if (!command || !condition || !/\bcommitment\b/i.test(directive.slice(0, condition.index))
     || (command[1].toLowerCase() === 'mark' && !/\b(?:done|complete|finished|closed)(?:\s+for me)?\s*$/i.test(directive.slice(0, condition.index)))
     || /\b(?:don't|do not|not|never|unless|if|maybe|example|rather than|instead of)\b/i.test(directive)) return null;
@@ -127,10 +134,10 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
         : attached ? 'Still open. I couldn’t verify what was linked to this commitment' : 'That commitment is still open';
       return { reply: reply(summary), snapshot, provenance: { contextMessageRefs } };
     }
-    if (attached.target === 'calendar-event') {
-      const result = await readCalendarCompletion(owner,conversationId,item,attached);
+    if (attached.target !== undefined) {
+      const result = isDirectActionTarget(attached.target) && await readDirectCompletion(owner,conversationId,item,attached);
       if (!result) return { reply:reply(item.status === 'completed' ? 'That commitment is marked done'
-        : 'Still open. I couldn’t verify the linked Calendar event here'), snapshot, provenance:{contextMessageRefs} };
+        : 'Still open. I couldn’t verify the linked action here'), snapshot, provenance:{contextMessageRefs} };
       return { reply:reply(result.summary,result.sources), snapshot, proofGuard:result.proofGuard,
         provenance:{contextMessageRefs:result.contextMessageRefs} };
     }
@@ -154,16 +161,25 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
       actions: proof ? proof.map(({id,revision}) => ({id,revision,status:'succeeded'})) : currentActions };
   }
   if (!active(item)) return { reply: reply('That commitment is already closed'), snapshot, provenance: { contextMessageRefs } };
-  if (args.calendarEventTitle !== null && args.calendarEventTitle !== undefined) {
-    const condition = explicitFinishCondition(message,'calendar');
-    const eventTitle = condition && namedTitle(condition,'calendar (?:event|draft)',args.calendarEventTitle);
-    if (!durable || !eventTitle || args.planTitle != null) {
-      return { reply:reply('Which Calendar event should finish that commitment once I verify it was added?') };
+  const targets = directActionTargets.filter(target => args[directActionCompletions[target].argument] != null);
+  if (targets.length) {
+    if (!durable || args.planTitle != null || targets.length !== 1) {
+      return { reply:reply('Which one reviewed action should finish that commitment?') };
     }
-    const result = await bindCalendarCompletion(owner,conversationId,title,eventTitle,captureIds);
-    if (!result.plan) return { reply:reply(result.error) };
-    return { reply:reply('I’ll mark it done once I’ve verified it was added to your calendar'), snapshot,
-      plan:result.plan, proofGuard:result.proofGuard, provenance:{contextMessageRefs:result.contextMessageRefs} };
+    const target = targets[0]!;
+    const contract = directActionCompletions[target];
+    const condition = explicitFinishCondition(message,target);
+    const literal = condition ? literalTitles(condition,contract.role) : [];
+    const supplied = args[contract.argument];
+    const [name] = literal;
+    if (literal.length !== 1 || !name?.trim() || name.length > 240 || redactCredentials(name) !== name
+      || typeof supplied !== 'string' || name.trim().normalize('NFC').toLowerCase() !== supplied.trim().normalize('NFC').toLowerCase()) {
+      return { reply:reply(`Which ${contract.draft} should finish that commitment after I verify it?`) };
+    }
+    const result = await bindDirectCompletion(owner,conversationId,title,target,name.trim(),captureIds);
+    if ('error' in result) return { reply:reply(result.error) };
+    return { reply:reply(contract.link), snapshot, plan:result.plan, proofGuard:result.proofGuard,
+      provenance:{contextMessageRefs:result.contextMessageRefs} };
   }
   const planTitle = namedTitle(message, 'plan', args.planTitle);
   const refersToCurrentPlan = args.planTitle === null && /\b(?:this|that|the current|my current) plan\b/i.test(stripQuotedData(message));
