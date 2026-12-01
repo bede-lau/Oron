@@ -35,6 +35,7 @@ function resultText(job: JobView, dispatch: Dispatch): string {
     ? redactCredentials(job.result.summary)
       .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/gi, '$1')
       .replace(/(?:https?:\/\/|www\.)\S+/gi, '')
+      .replace(/(?:^|[\s([{])(?:sources?|citations?|references?|links?|urls?)\s*:\s*[\])}\s]*$/i, '')
       .replace(/\s+/g, ' ').trim().replace(/\.$/, '')
     : '';
   if (!summary) return `I couldn’t get an answer from ${job.site}`;
