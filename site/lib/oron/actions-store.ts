@@ -1,3 +1,4 @@
+import { directActionCompletions, type DirectActionTarget } from './commitment-action-contract';
 import {contactInput} from './contact-create';
 import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOptions,AvailabilityCheck,EventIdentity,EvidenceRef} from './action-types';
 import {forgottenContextGuard} from './private-context-guard.ts';
@@ -177,11 +178,12 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   try{await memoryEvidenceChain(owner,a);return 'intact';}catch(error){return error instanceof ActionError?'invalid':'unknown';}
  }
  /** Return the exact snapshot and a predicate for the caller to validate its lineage in the same statement. */
- async function calendarCompletionEvidence(owner:string,conversationId:string,id:string,payloadHash?:string){
+ async function directCompletionEvidence(owner:string,conversationId:string,id:string,target:DirectActionTarget,payloadHash?:string){
   let saved:Row;
   try{saved=await row(owner,id);}catch(error){if(error instanceof ActionError&&error.status===404)return null;throw error;}
   const action=record(saved);
-  if(action.payload?.kind!=='calendar'||action.conversationId!==conversationId||action.workflowRunId||action.inviteCommitment||action.whatsAppMeeting)return null;
+  const contract=directActionCompletions[target];
+  if(action.payload?.kind!==contract.kind||action.conversationId!==conversationId||action.workflowRunId||action.inviteCommitment||action.whatsAppMeeting)return null;
   const hash=await actionHash(action.payload);
   if(payloadHash&&hash!==payloadHash)return null;
   const refs=contextReferences(action);
@@ -200,7 +202,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const receipt=action.receipt;
   const verified=action.status==='succeeded'&&!!action.executionId&&action.approval?.hash===hash
    &&!!action.target&&JSON.stringify(action.approval.target)===JSON.stringify(action.target)&&receipt?.verified===true
-   &&receipt.provider==='calendar'&&!!receipt.externalId&&!!receipt.url;
+   &&receipt.provider===contract.provider&&!!receipt.externalId&&!!receipt.url;
   return {action,hash,verified,guard};
  }
  async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true,turn?:TurnFence|null,extra?:{sql:string;bindings:(string|number)[]}){
@@ -476,5 +478,5 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!['draft','approved'].includes(a.status))throw new ActionError(409,'Attempted actions retain their receipt history.');
   return update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,revision:a.revision+1},undefined,false,false,turn);
  }
- return {create,get,list,cancelledGeneration,edit,inspect,approve,execute,confirmAndExecute,reconcile,cancel,calendarCompletionEvidence};
+ return {create,get,list,cancelledGeneration,edit,inspect,approve,execute,confirmAndExecute,reconcile,cancel,directCompletionEvidence};
 }

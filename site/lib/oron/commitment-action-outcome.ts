@@ -1,5 +1,6 @@
 import { ownerActions } from './actions';
-import type { CompletionCalendarEvent, SavedCompletionCalendarEvent } from './commitment-outcome-store';
+import { directActionCompletions, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
+import type { CompletionDirectAction, SavedCompletionDirectAction } from './commitment-outcome-store';
 import { forgottenContextGuard } from './private-context-guard';
 import { sourceContextGuard } from './source-context-guard';
 import { db, get, type RecordItem } from './store';
@@ -16,9 +17,10 @@ const combined = (...guards: ProofGuard[]): ProofGuard => ({
 });
 const eligible = (guard: ProofGuard) => db().prepare('SELECT 1 AS ok WHERE 1=1'+guard.sql).bind(...guard.bindings).first();
 
-async function reviewedCalendarActions(owner: string, conversationId: string, title: string) {
+async function reviewedActions(owner: string, conversationId: string, target: DirectActionTarget, name: string) {
   // Anchor to the first committed review for each action, rather than a later
   // status reply or button reissue which also happens to point at that draft.
+  const { kind, nameField } = directActionCompletions[target];
   const result = await db().prepare(`SELECT action.id,
     (SELECT review.id FROM records review JOIN records origin
       ON origin.owner=review.owner AND origin.kind='message' AND origin.created_at=review.created_at-1
@@ -31,13 +33,13 @@ async function reviewedCalendarActions(owner: string, conversationId: string, ti
     ORDER BY review.created_at,review.id LIMIT 1) AS reviewId
     FROM records action WHERE action.owner=? AND action.kind='action'
       AND CASE WHEN json_valid(action.data) THEN
-        json_extract(action.data,'$.conversationId')=? AND json_extract(action.data,'$.payload.kind')='calendar'
-        AND json_extract(action.data,'$.payload.title')=? COLLATE NOCASE
+        json_extract(action.data,'$.conversationId')=? AND json_extract(action.data,'$.payload.kind')=?
+        AND json_extract(action.data,?)=? COLLATE NOCASE
         AND json_extract(action.data,'$.workflowRunId') IS NULL
         AND json_extract(action.data,'$.inviteCommitment') IS NULL
         AND json_extract(action.data,'$.whatsAppMeeting') IS NULL ELSE 0 END
       AND reviewId IS NOT NULL ORDER BY action.created_at DESC,action.id DESC LIMIT 2`)
-    .bind(conversationId,conversationId,owner,conversationId,title).all<{id:string;reviewId:string}>();
+    .bind(conversationId,conversationId,owner,conversationId,kind,'$.payload.'+nameField,name).all<{id:string;reviewId:string}>();
   return result.results ?? [];
 }
 
@@ -48,12 +50,12 @@ function referencedMessages(owner: string, conversationId: string, ids: string[]
     forgottenContextGuard(owner, evidence), sourceContextGuard(owner, evidence, now)) };
 }
 
-export async function bindCalendarCompletion(
-  owner: string, conversationId: string, commitmentTitle: string, eventTitle: string, captureIds: string[],
+export async function bindDirectCompletion(
+  owner: string, conversationId: string, commitmentTitle: string, target: DirectActionTarget, name: string, captureIds: string[],
 ) {
-  const matches = await reviewedCalendarActions(owner, conversationId, eventTitle);
-  if (matches.length !== 1) return { error: matches.length ? 'I found more than one Calendar draft with that title'
-    : 'I couldn’t find that reviewed Calendar event in this chat' };
+  const contract = directActionCompletions[target];
+  const matches = await reviewedActions(owner, conversationId, target, name);
+  if (matches.length !== 1) return { error: matches.length ? contract.duplicate : contract.missing };
   const {id,reviewId} = matches[0]!;
   const origin = await db().prepare(`SELECT origin.id FROM records review JOIN records origin
     ON origin.owner=review.owner AND origin.kind='message' AND origin.created_at=review.created_at-1
@@ -61,64 +63,67 @@ export async function bindCalendarCompletion(
     AND json_extract(origin.data,'$.conversationId')=? AND json_extract(origin.data,'$.role')='user'
     AND COALESCE(json_extract(origin.data,'$.generatedPrompt'),0)=0`)
     .bind(owner,reviewId,conversationId,conversationId).first<{id:string}>();
-  const evidence = origin && await ownerActions().calendarCompletionEvidence(owner, conversationId, id);
-  if (!evidence || !['draft','approved','executing','unknown','succeeded'].includes(evidence.action.status)
+  const evidence = origin && await ownerActions().directCompletionEvidence(owner, conversationId, id, target);
+  const savedName = evidence && Object.getOwnPropertyDescriptor(evidence.action.payload, contract.nameField)?.value;
+  const unavailable = { error: `I can’t verify that ${contract.draft} for this commitment` };
+  if (!evidence || typeof savedName !== 'string' || savedName.toLowerCase() !== name.toLowerCase() || !['draft','approved','executing','unknown','succeeded'].includes(evidence.action.status)
     || evidence.action.status === 'succeeded' && !evidence.verified) {
-    return { error: 'I can’t verify that Calendar event for this commitment' };
+    return unavailable;
   }
   const privacyRevision = await currentPrivacyRevision(owner);
   const evidenceMessageIds = [...captureIds,reviewId,origin!.id];
   const context = referencedMessages(owner,conversationId,evidenceMessageIds);
-  const plan: CompletionCalendarEvent = { target:'calendar-event', actionId:id, payloadHash:evidence.hash,
+  const plan: CompletionDirectAction = { target, actionId:id, payloadHash:evidence.hash,
     commitmentTitle, privacyRevision, evidenceMessageIds };
   const proofGuard = combined(evidence.guard,context.guard,privacyGuard(owner,privacyRevision));
-  if (!await eligible(proofGuard)) return { error:'I can’t verify that Calendar event for this commitment' };
+  if (!await eligible(proofGuard)) return unavailable;
   return { plan, contextMessageRefs:context.contextMessageRefs, proofGuard };
 }
 
-async function currentCalendarEvidence(owner:string, conversationId:string, plan:SavedCompletionCalendarEvent, now:number) {
+async function currentDirectEvidence(owner:string, conversationId:string, plan:SavedCompletionDirectAction, now:number) {
   if (await currentPrivacyRevision(owner) !== plan.privacyRevision) return null;
-  const evidence = await ownerActions().calendarCompletionEvidence(owner,conversationId,plan.actionId,plan.payloadHash);
+  const evidence = await ownerActions().directCompletionEvidence(owner,conversationId,plan.actionId,plan.target,plan.payloadHash);
   if (!evidence) return null;
   const context = referencedMessages(owner,conversationId,[...plan.evidenceMessageIds,plan.instructionMessageId],now);
   const guard = combined(evidence.guard,context.guard,privacyGuard(owner,plan.privacyRevision));
   return { ...evidence, guard, contextMessageRefs:context.contextMessageRefs };
 }
 
-export async function readCalendarCompletion(owner:string, conversationId:string, item:RecordItem, plan:SavedCompletionCalendarEvent) {
-  const evidence = await currentCalendarEvidence(owner,conversationId,plan,Date.now());
+export async function readDirectCompletion(owner:string, conversationId:string, item:RecordItem, plan:SavedCompletionDirectAction) {
+  const evidence = await currentDirectEvidence(owner,conversationId,plan,Date.now());
   if (!evidence || !await eligible(evidence.guard)) return null;
   const { action, guard:proofGuard, contextMessageRefs } = evidence;
+  const contract = directActionCompletions[plan.target];
   const receipt = item.status === 'completed' && plan.state === 'verified' && evidence.verified ? action.receipt : undefined;
-  const summary = receipt ? 'Done. I verified it was added to your calendar'
+  const summary = receipt ? contract.verified
     : item.status === 'completed' ? 'That commitment is marked done'
     : !['active','snoozed'].includes(item.status) ? 'That commitment is closed'
-    : ['cancelled','failed'].includes(action.status) ? 'Still open. The Calendar draft stopped before I could verify it'
-    : ['unknown','executing'].includes(action.status) ? 'Still open. I couldn’t confirm the Calendar result yet'
-    : action.status === 'draft' ? 'Still open. The Calendar draft is waiting for your approval'
-    : action.status === 'approved' ? 'Still open. The approved Calendar draft hasn’t run yet'
-    : 'Still open. I’ll check the Calendar result before marking it done';
-  return { summary, sources:receipt ? [{title:'Calendar event',url:receipt.url}] : [], proofGuard, contextMessageRefs };
+    : ['cancelled','failed'].includes(action.status) ? `Still open. The ${contract.draft} stopped before I could verify it`
+    : ['unknown','executing'].includes(action.status) ? `Still open. I couldn’t confirm the ${contract.service} result yet`
+    : action.status === 'draft' ? `Still open. The ${contract.draft} is waiting for your approval`
+    : action.status === 'approved' ? `Still open. The approved ${contract.draft} hasn’t run yet`
+    : `Still open. I’ll check the ${contract.service} result before marking it done`;
+  return { summary, sources:receipt ? [{title:contract.sourceLabel,url:receipt.url}] : [], proofGuard, contextMessageRefs };
 }
 
 /** The signed approval and scheduled repair both use the same readback-only settlement. */
-export async function settleCalendarCommitmentOutcomes(owner:string, now = Date.now(), actionId?:string) {
+export async function settleDirectCommitmentOutcomes(owner:string, now = Date.now(), actionId?:string) {
   const database = db();
   const result = await database.prepare(`SELECT f.id FROM records f JOIN records a ON a.owner=f.owner AND a.kind='action'
     AND a.id=CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.completionPlan.actionId') END
     WHERE f.owner=? AND f.kind='followup'
       AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.status') IN ('active','snoozed')
-        AND json_extract(f.data,'$.commitment.completionPlan.target')='calendar-event'
+        AND json_extract(f.data,'$.commitment.completionPlan.target') IN (SELECT value FROM json_each(?))
         AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking' ELSE 0 END
       AND CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.status')='succeeded' ELSE 0 END
       AND (? IS NULL OR a.id=?) ORDER BY f.updated_at,f.id LIMIT 4`)
-    .bind(owner, actionId??null, actionId??null).all<{id:string}>();
+    .bind(owner, JSON.stringify(directActionTargets), actionId??null, actionId??null).all<{id:string}>();
   for (const {id} of result.results ?? []) {
     const item = await get(owner, 'followup', id);
-    const plan = item?.commitment?.completionPlan as SavedCompletionCalendarEvent | undefined;
-    if (!item || plan?.target !== 'calendar-event' || plan.state !== 'tracking') continue;
+    const plan = item?.commitment?.completionPlan as SavedCompletionDirectAction | undefined;
+    if (!item || !plan || !isDirectActionTarget(plan.target) || plan.state !== 'tracking') continue;
     const evidence = item.title === plan.commitmentTitle
-      ? await currentCalendarEvidence(owner,String(item.commitment.conversationId),plan,now) : null;
+      ? await currentDirectEvidence(owner,String(item.commitment.conversationId),plan,now) : null;
     const where = ` WHERE owner=? AND kind='followup' AND id=? AND updated_at=?
       AND json_extract(data,'$.status') IN ('active','snoozed') AND json_extract(data,'$.commitment.completionPlan')=json(?)`;
     const bindings = [now,owner,id,item.updatedAt,JSON.stringify(plan)];

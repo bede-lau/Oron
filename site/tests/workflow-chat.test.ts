@@ -1719,7 +1719,7 @@ test('Telegram can finish a named commitment after independent verification of a
  const {webhookRequest}=await import('../lib/oron/telegram.ts');
  const {tickScheduled}=await import('../lib/oron/scheduling.ts');
  const {listFollowups}=await import('../lib/oron/followups.ts');
- const {settleCalendarCommitmentOutcomes}=await import('../lib/oron/commitment-calendar-outcome.ts');
+ const {settleDirectCommitmentOutcomes}=await import('../lib/oron/commitment-action-outcome.ts');
  const commitmentTitle='schedule Maya’s demo', eventTitle='Maya Demo QA Telegram';
  const booking='Schedule a private calendar event called “'+eventTitle+'” on 17 December 2026 from 3 to 3:15 pm London time.';
  const link='Mark my commitment “'+commitmentTitle+'” done once the Calendar event “'+eventTitle+'” is verified as added.';
@@ -1817,7 +1817,7 @@ test('Telegram can finish a named commitment after independent verification of a
  reset();
  const good=f.rows('action')[0];
  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.payload.title','Different payload') WHERE id=?").run(draft.id);
- await settleCalendarCommitmentOutcomes('owner',tick);
+ await settleDirectCommitmentOutcomes('owner',tick);
  assert.equal((await savedCommitment()).status,'active','a receipt from a changed payload does not close the commitment');
  assert.equal((await savedCommitment()).commitment.completionPlan.state,'unavailable');
  const boundReview=armed.commitment.completionPlan.evidenceMessageIds.at(-2);
@@ -1825,7 +1825,132 @@ test('Telegram can finish a named commitment after independent verification of a
  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.payload.title',?) WHERE id=?").run(good.payload.title,draft.id);
  reset();
  f.sqlite.prepare("DELETE FROM records WHERE kind='message' AND id=?").run(boundReview);
- await settleCalendarCommitmentOutcomes('owner',tick);
+ await settleDirectCommitmentOutcomes('owner',tick);
  assert.equal((await savedCommitment()).status,'active','the original committed review must still exist');
  assert.equal(events.length,1,'settlement never repeats a provider write');
+});
+
+test('Telegram closes a linked email send only after Gmail verifies the exact approved Sent message',async t=>{
+ const start=Date.UTC(2026,11,1,12);
+ t.mock.timers.enable({apis:['Date'],now:start});
+ const f=await captureFixture(t);
+ const prior={token:environment.TELEGRAM_BOT_TOKEN,secret:environment.TELEGRAM_WEBHOOK_SECRET,router:environment.MODEL_FIRST_ROUTER};
+ environment.MODEL_FIRST_ROUTER='true';
+ environment.TELEGRAM_BOT_TOKEN='12345:synthetic_workflow_bot_token_12345';
+ environment.TELEGRAM_WEBHOOK_SECRET='synthetic-gmail-commitment';
+ t.after(()=>{environment.TELEGRAM_BOT_TOKEN=prior.token;environment.TELEGRAM_WEBHOOK_SECRET=prior.secret;environment.MODEL_FIRST_ROUTER=prior.router;});
+ f.sqlite.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
+ const {keySet,saveSettings,settings}=await import('../lib/oron/store.ts');
+ await keySet('owner','owner');
+ await saveSettings('owner',{...await settings('owner'),timeZone:'Europe/London',telegramChatId:'123',telegramUserId:'456',googleExpires:start+3_600_000});
+ const {webhookRequest}=await import('../lib/oron/telegram.ts');
+ const {tickScheduled}=await import('../lib/oron/scheduling.ts');
+ const {listFollowups}=await import('../lib/oron/followups.ts');
+ const {settleDirectCommitmentOutcomes}=await import('../lib/oron/commitment-action-outcome.ts');
+ const title='send Maya the agenda', subject='Oron QA agenda';
+ const payload={kind:'email',to:'maya@example.test',subject,body:'Here is the synthetic agenda.'};
+ const draft='Send an email to maya@example.test with subject “Oron QA agenda” and body “Here is the synthetic agenda.”';
+ const link='Mark my commitment “send Maya the agenda” done once the email with subject “Oron QA agenda” is sent.';
+ const status='What’s the status of my commitment “send Maya the agenda”?';
+ const telegram:Data[]=[], sent:Data[]=[];
+ let exactSentMessage=false, reads=0;
+ const delegated=captureFetch({planner:0,writes:0,gmail:0});
+ globalThis.fetch=(async(input,init)=>{
+  const url=new URL(String(input)), method=init?.method??'GET';
+  const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
+  if(url.hostname==='api.openai.com'){
+   const names=body?.tools?.map((tool:Data)=>tool.name);
+   const select=(name:string,args:Data)=>Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
+   if(typeof body?.input==='string'&&Array.isArray(names)){
+    const message=String(JSON.parse(body.input).message);
+    if(message.startsWith('Can you keep track of my promise'))return select('capture_personal_commitment',
+     {task:title,person:'Maya',deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null});
+    if(message==='confirm commitment')return select('review_personal_commitment',{});
+    if(message===draft)return select('prepare_external_action',{request:draft,kind:'email'});
+    if(message.includes('my commitment')){
+     const tool=body.tools.find((candidate:Data)=>candidate.name==='track_commitment_outcome');
+     assert.ok(tool?.parameters?.properties?.emailSubject,'the model is offered the typed email target');
+     return select('track_commitment_outcome',{operation:message.startsWith('What’s')?'status':'link',commitmentTitle:title,
+      planTitle:null,calendarEventTitle:null,emailSubject:message.startsWith('What’s')?null:subject});
+    }
+   }
+   if(names?.includes('prepare_external_action'))return select('prepare_external_action',{requestedAction:true,...payload});
+   if(body?.text?.format?.name!=='personal_memory_facts')return out({summary:'Drafting your requested email',sections:[],sources:[],followUp:null});
+  }
+  if(url.hostname==='api.telegram.org'){
+   const name=url.pathname.split('/').at(-1)!;
+   telegram.push({name,body});
+   return Response.json({ok:true,result:name==='sendMessage'?{message_id:telegram.length}:true});
+  }
+  const gmail='/gmail/v1/users/me/messages';
+  if(url.hostname==='gmail.googleapis.com'){
+   if(url.pathname===gmail+'/send'&&method==='POST'){
+    const [header,plain]=Buffer.from(body!.raw,'base64url').toString('utf8').split('\r\n\r\n');
+    sent.push({headers:header.split('\r\n').map(line=>({name:line.split(': ')[0],value:line.slice(line.indexOf(': ')+2)})),
+     body:{data:Buffer.from(plain).toString('base64url')},mimeType:'text/plain'});
+    return Response.json({id:'gmail-agenda-receipt'});
+   }
+   if(url.pathname===gmail+'/gmail-agenda-receipt'){
+    reads++;
+    const message=sent[0];
+    return Response.json({id:'gmail-agenda-receipt',labelIds:['SENT'],payload:exactSentMessage?message:
+     {...message,headers:message.headers.map((field:Data)=>field.name==='To'?{...field,value:'other@example.test'}:field)}});
+   }
+  }
+  return delegated(input,init);
+ }) as typeof fetch;
+ const chat={id:123,type:'private'},from={id:456};
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example.test/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'synthetic-gmail-commitment'},body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+ };
+ const say=(id:number,text:string)=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
+ const last=()=>telegram.findLast(call=>call.name==='sendMessage')!.body;
+ const commitment=async()=>(await listFollowups('owner'))[0]!;
+ await say(1030,'Can you keep track of my promise to send Maya the agenda?');
+ await say(1031,'confirm commitment');
+ assert.equal((await commitment()).status,'active');
+ await say(1032,link);
+ assert.match(last().text,/couldn’t find that reviewed email/);
+ await say(1033,draft);
+ const approval=telegram.findLast(call=>call.name==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0]?.[0]?.text==='Approve & run')?.body;
+ const [action]=f.rows('action');
+ assert.deepEqual(action?.payload,payload);
+ assert.ok(approval);
+ await say(1034,link.replace(subject,'Different subject'));
+ await say(1035,link.replace('is sent.','is sent and Maya replies.'));
+ assert.equal((await commitment()).commitment.completionPlan,undefined,'an invented subject or a recipient-dependent condition cannot bind');
+ await say(1036,link);
+ assert.match(last().text,/Gmail confirms the send/);
+ const firstLink=(await commitment()).commitment.completionPlan;
+ await say(1041,'Mark my commitment “send Maya the agenda” done once you’ve sent the email with subject “Oron QA agenda”.');
+ assert.match(last().text,/Gmail confirms the send/);
+ const bound=await commitment();
+ assert.equal(bound.commitment.completionPlan.target,'gmail-send');
+ assert.equal(bound.commitment.completionPlan.actionId,action.id);
+ assert.notEqual(bound.commitment.completionPlan.instructionMessageId,firstLink.instructionMessageId);
+ assert.equal(sent.length,0);
+ const confirm={update_id:1037,callback_query:{id:'1037',from,message:{chat,message_id:approval.message_id},data:approval.reply_markup.inline_keyboard[0][0].callback_data}};
+ await deliver(confirm);
+ await deliver(confirm);
+ assert.deepEqual([sent.length,reads,f.rows('action')[0].status],[1,1,'unknown']);
+ await say(1038,status);
+ assert.match(last().text,/Still open.*couldn’t confirm the Gmail result/);
+ assert.equal((await commitment()).status,'active','a Sent result to the wrong recipient is not proof');
+ const tick=start+16*60_000;
+ t.mock.timers.setTime(tick);
+ exactSentMessage=true;
+ await tickScheduled('owner',tick);
+ await settleDirectCommitmentOutcomes('owner',tick);
+ assert.deepEqual([sent.length,reads,(await commitment()).status],[1,2,'completed']);
+ await say(1039,status+' Include exact sources.');
+ assert.match(last().text,/Done\. Gmail confirms it was sent/);
+ assert.ok(last().entities.some((entity:Data)=>entity.url==='https://mail.google.com/mail/u/0/#all/gmail-agenda-receipt'));
+ await say(1040,status);
+ assert.doesNotMatch(last().text,/Sources/);
+ assert.equal(sent.length,1,'checking or repairing a commitment never repeats the send');
 });

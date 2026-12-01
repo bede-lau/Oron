@@ -1,3 +1,4 @@
+import type { DirectActionTarget } from './commitment-action-contract';
 import { db, type RecordItem } from './store';
 
 export type CommitmentSnapshot = { id: string; updatedAt: number; status: string };
@@ -11,19 +12,19 @@ export type CompletionPlan = CompletionContext & {
   runId: string;
   planHash: string;
 };
-export type CompletionCalendarEvent = CompletionContext & {
-  target: 'calendar-event';
+export type CompletionDirectAction = CompletionContext & {
+  target: DirectActionTarget;
   actionId: string;
   payloadHash: string;
 };
-export type CompletionBinding = CompletionPlan | CompletionCalendarEvent;
+export type CompletionBinding = CompletionPlan | CompletionDirectAction;
 type SavedBindingState = {
   instructionMessageId: string;
   state: 'tracking' | 'verified' | 'unavailable';
 };
 export type SavedCompletionPlan = CompletionPlan & SavedBindingState;
-export type SavedCompletionCalendarEvent = CompletionCalendarEvent & SavedBindingState;
-export type SavedCompletionBinding = SavedCompletionPlan | SavedCompletionCalendarEvent;
+export type SavedCompletionDirectAction = CompletionDirectAction & SavedBindingState;
+export type SavedCompletionBinding = SavedCompletionPlan | SavedCompletionDirectAction;
 
 /** Only the saved commitment and its committed confirmation in this chat. */
 export async function confirmedCommitments(owner: string, conversationId: string, title: string) {
