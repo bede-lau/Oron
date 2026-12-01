@@ -1,6 +1,7 @@
 import { fetchOpenAI } from './openai-runtime-fetch';
 import {publicOnlyScope} from './public-scope';
 import {contactCreateRequest,hasContactReadScope} from './contact-create';
+import {isCalendarCancellationRequest,prepareCalendarCancellation} from './calendar-cancellation';
 import {vortexId,vortexListing,vortexLookup,vortexMatches,readVortex} from './vortex-events';
 import {isWordPressFeedId,wordPressHome} from './wordpress-posts';
 import {callInterpretation,InterpretationModelError,TERRA_MODEL_ID} from './interpretation-model';
@@ -263,6 +264,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const continuingUpload=!attachments.length&&previousUploadReview&&(prepareUpload||correction||cancelUpload);
  const matchingSourceScope=sourceIds===undefined||!!selectedEventId||sourceIds.length===1&&sourceIds[0]===previousUploadReview?.savedSource?.id;
  const newLabel=unscopedOwnerTurn?/^(?:please\s+)?(?:create|make|add) (?:a |the |an? new )?gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!]?$/i.exec(message.trim()):null;
+ const calendarCancellation=unscopedOwnerTurn&&!!options.turn&&(options.ownerTelegramText||options.ownerWebChat)&&!options.voiceDerived&&isCalendarCancellationRequest(message);
  const labelSummary=unscopedOwnerTurn?/^(?:please\s+)?(?:check|show|summarize|summarise)(?: my| the)? gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!?]?$/i.exec(message.trim()):null;
  const hasEventReview=!!(matchingSourceScope&&!options.generatedPrompt&&(newUploadEvent||newPageUrl||selectedEventId||continuingUpload));
  const publicOwnerTurn=unscopedOwnerTurn&&options.allowAutoWeb!==false;
@@ -389,6 +391,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(hasEventReview)workspaceCandidates.push('review_sourced_calendar_event');
  if(newContact||contactError)workspaceCandidates.push('prepare_google_contact');
  if(newLabel)workspaceCandidates.push('prepare_gmail_label');
+ if(calendarCancellation)workspaceCandidates.push('review_calendar_cancellation');
  if(labelSummary)workspaceCandidates.push('read_gmail_label');
  if(commitment)workspaceCandidates.push('review_personal_commitment');
  if(decisionWatchRequest)workspaceCandidates.push('manage_decision_watch');
@@ -407,8 +410,23 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const privateHandoff=callRequest?'The owner requested or answered an explicit call handoff review.'
   :ride?'The owner requested or answered an explicit ride handoff review.'
   :budget?'The owner requested a calculation with the budget figures they supplied.':undefined;
- const workspaceSelection=await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
+ const workspaceSelection=calendarCancellation
+  ?await routeWorkspace(['review_calendar_cancellation'],'The owner wants to review cancellation of an existing Google Calendar event. The original request and exact target stay with the resolver.',true)
+  :await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
  if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
+ if(workspaceSelection?.tool==='review_calendar_cancellation'&&calendarCancellation&&options.turn){
+  const result=await prepareCalendarCancellation(owner,message,ownerTimeZone);
+  const action=result.payload&&result.guard?await ownerActions().create(owner,result.payload,{
+   conversationId:conversation.id,turn:options.turn,idempotencyKey:await turnActionKey(options.turn),lookupConnectionGuard:result.guard,
+   evidenceRefs:result.source?[{kind:'calendar',id:result.payload.eventId,...result.source}]:[],
+  }):null;
+  return saveDeterministicAnswer({
+   reply:{summary:result.summary,sections:[],sources:result.source?[result.source]:[],followUp:null},
+   completion:{status:action?'approval_required':'needs_input',checks:[],limitations:[]},
+   details:action?{actionIntent:actionIntentFor(message,'drafted',action.id)}:{},actionIds:action?[action.id]:[],
+   guard:result.guard,reason:'calendar_cancellation_review',sourceRevisions:[],anchor:false,
+  });
+ }
  if(workspaceSelection?.tool==='manage_decision_watch'&&decisionWatchRequest&&decisionWatchModule&&options.turn){
   const watch=await decisionWatchModule.decisionWatchForTurn({owner,turn:options.turn,directive:decisionWatchRequest,
    timeZone:ownerTimeZone,previousAssistant,expectedPair:options.telegramCommitmentPair});
@@ -2057,7 +2075,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(intent.intent==='capabilities'&&liveActionCapabilities)return await saveControlReply(liveCapabilityReply(liveActionCapabilities));
  if(namedDraftCancellation&&dispatch?.tool==='cancel_action'){
   const name=(text:string)=>text.normalize('NFKC').trim().toLocaleLowerCase();
-  const matches=recentActions.filter(action=>(action.payload.kind==='calendar'||action.payload.kind==='calendar-update')&&['draft','approved'].includes(action.status)&&name(action.payload.title)===name(namedDraftCancellation));
+  const matches=recentActions.filter(action=>(action.payload.kind==='calendar'||action.payload.kind==='calendar-update'||action.payload.kind==='calendar-cancel')&&['draft','approved'].includes(action.status)&&name(action.payload.title)===name(namedDraftCancellation));
   if(matches.length!==1)return await saveControlReply({summary:matches.length?'I found more than one draft with that title. Pick the right one in Drafts':'I couldn’t find an open Calendar draft with that title',sections:[],sources:[],followUp:null});
   const action=matches[0];
   try{

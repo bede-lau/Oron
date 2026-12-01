@@ -16,7 +16,7 @@ const LIFETIME = 7 * 86_400_000;
 const DELIVERY_GRACE = 86_400_000;
 const REVIEW_RECOVERY_TEXT = 'Couldn’t confirm the next review. Send /review to open it';
 const receiptProvider = {
-  calendar: 'calendar', 'calendar-update': 'calendar', email: 'gmail', task: 'tasks',
+  calendar: 'calendar', 'calendar-update': 'calendar', 'calendar-cancel': 'calendar', email: 'gmail', task: 'tasks',
   notion: 'notion', contact: 'contacts', 'gmail-label': 'gmail',
 } satisfies Record<ActionRecord['payload']['kind'], ActionProviderReceipt['provider']>;
 type Pair = { chatId: string; userId: string };
