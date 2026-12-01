@@ -20,7 +20,7 @@ test('two Chromium students review independent public watches, pause, resume and
   build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(c=>c.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- const errors=[];let loseScheduleAck=false;
+ const errors=[];let loseScheduleAck=false,loseDeleteAck=false,deleteConfirmAttempts=0;
  async function open(actor){
   const context=await browser.newContext(),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
   await page.route('https://student.example.test/',async route=>{
@@ -30,8 +30,12 @@ test('two Chromium students review independent public watches, pause, resume and
   await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
   await page.route('**/api/student-workspace/watches',async route=>{
    const req=route.request(),r=await f.request(actor,'/api/student-workspace/watches',req.method(),req.postData()?req.postDataJSON():undefined);
+   if(req.method()==='POST'&&req.postDataJSON().operation==='confirmDelete')deleteConfirmAttempts++;
    if(loseScheduleAck&&r.ok&&req.method()==='POST'&&req.postDataJSON().operation==='confirmSchedule'){
     loseScheduleAck=false;await route.abort('failed');return;
+   }
+   if(loseDeleteAck&&r.ok&&req.method()==='POST'&&req.postDataJSON().operation==='confirmDelete'){
+    loseDeleteAck=false;await route.abort('failed');return;
    }
    await route.fulfill({status:r.status,contentType:'application/json',body:await r.text()});
   });
@@ -183,7 +187,22 @@ test('two Chromium students review independent public watches, pause, resume and
  await b.reload();assert.equal(await b.getByRole('article',{name:'TechCrunch news'}).count(),0);
  now=Date.parse('2026-11-27T00:00:00Z');await b.getByRole('button',{name:'Refresh watch status'}).click();
  const ended=b.getByRole('article',{name:other});await ended.getByText(/expired ·/).waitFor();await ended.getByText(/Last verified read/).waitFor();
- assert.equal(await ended.getByRole('button').count(),0);assert.equal(await a.getByRole('article',{name:other}).count(),0);
+ assert.equal(await ended.getByRole('button').count(),1);await ended.getByRole('button',{name:'Delete watch'}).waitFor();assert.equal(await a.getByRole('article',{name:other}).count(),0);
+ const deleteUrl='https://www.gov.uk/education/student-visa';
+ await a.getByLabel('Watch source').selectOption('page');
+ const deletable=await watch(a,deleteUrl),peerDelete=await watch(b,deleteUrl);
+ await deletable.getByRole('button',{name:'Delete watch'}).click();
+ const deleteReview=deletable.getByRole('region',{name:'Confirm deletion for '+deleteUrl});
+ assert.equal(await deleteReview.getByRole('link',{name:deleteUrl}).getAttribute('href'),deleteUrl);
+ await deleteReview.getByText(/Deleting stops future checks/).waitFor();await deleteReview.getByRole('button',{name:'Keep this watch'}).click();
+ assert.equal(await deletable.getByRole('button',{name:'Confirm delete watch'}).count(),0);assert.equal(deleteConfirmAttempts,0);
+ await deletable.getByRole('button',{name:'Delete watch'}).click();await deletable.getByRole('button',{name:'Pause watch'}).click();await deletable.getByText(/paused ·/).waitFor();
+ await deleteReview.getByRole('button',{name:'Confirm delete watch'}).click();await a.getByRole('alert').getByText(/could not confirm deletion.*still saved/i).waitFor();
+ await deletable.getByRole('button',{name:'Delete watch'}).click();loseDeleteAck=true;
+ const beforeLostAck=deleteConfirmAttempts;await deletable.getByRole('region',{name:'Confirm deletion for '+deleteUrl}).getByRole('button',{name:'Confirm delete watch'}).click();
+ await a.getByRole('article',{name:deleteUrl}).waitFor({state:'detached'});assert.equal(deleteConfirmAttempts,beforeLostAck+1);
+ await a.reload();assert.equal(await a.getByRole('article',{name:deleteUrl}).count(),0);
+ await b.reload();await peerDelete.getByText(/active ·/).waitFor();assert.equal(await b.getByRole('article',{name:deleteUrl}).count(),1);
  await tickStudentWatches('private-owner',now);
  assert.equal(techCrunchReads,2,'the paused publisher watch did not read the source again');
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.deepEqual(errors,[]);

@@ -4,7 +4,7 @@ import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
 import type {StudentWatchView,StudentWatchReview,WatchScheduleReview} from '../lib/oron/student-public-watch.ts';
 import {tickHeaders} from '../../scheduler-service/index.mjs';
-const {tickStudentWatches}=await import('../lib/oron/student-public-watch.ts');
+const {tickStudentWatches,purgeStudentWatchTombstones}=await import('../lib/oron/student-public-watch.ts');
 const {POST}=await import('../app/api/[...path]/route.ts');
 const a='student-a',b='student-b',owner='private-owner',url='https://www.gov.uk/student-finance',endpoint='/api/student-workspace/watches';
 async function setup(t:TestContext){
@@ -1062,4 +1062,75 @@ test('manual controls on paused, snoozed, stopped, expired and revoked watches l
  const r=(await f.api<StudentWatchReview>(a,{operation:'review',url,hours:1,telegram:false,endDate:'2026-11-25',endZone:'UTC'})).data;
  const exp=(await f.save(a,r.token)).data;f.advance(24*3600_000);assert.equal((await f.api(a,requestCheck(exp))).status,409);
  f.allow([b]);assert.equal((await f.api(a,requestCheck(saved))).status,404);assert.equal(f.reads.length,0);assert.equal(f.sends.length,0);
+});
+
+type WatchDeleteReview={token:string;expires:number;watch:{id:string;url:string;hours:number;telegram:boolean;status:string;source?:string;query?:string;phrase?:string}};
+test('watch removal is a fresh signed two-step CAS, leaves only a bounded receipt tombstone, and blocks old create-token replay',async t=>{
+ const f=await setup(t);f.allow([a,b]);
+ const originalReview=await f.review(a),saved=(await f.save(a,originalReview.data.token)).data;
+ const peer=await f.api(b,{operation:'reviewDelete',id:saved.id,version:saved.version});assert.equal(peer.status,409);
+ const first=await f.api<WatchDeleteReview>(a,{operation:'reviewDelete',id:saved.id,version:saved.version});assert.equal(first.status,200);
+ assert.deepEqual(Object.keys(first.data.watch).sort(),['hours','id','status','telegram','url']);assert.ok(first.data.expires>Date.now());
+ const paused=await f.api<StudentWatchView>(a,{operation:'pause',id:saved.id,version:saved.version});assert.equal(paused.status,200);
+ assert.equal((await f.api(a,{operation:'confirmDelete',token:first.data.token})).status,409);
+ let fresh=await f.api<WatchDeleteReview>(a,{operation:'reviewDelete',id:saved.id,version:paused.data.version});assert.equal(fresh.status,200);
+ assert.equal((await f.api(b,{operation:'confirmDelete',token:fresh.data.token})).status,409);
+ assert.equal((await f.api(a,{operation:'confirmDelete',token:'forged'})).status,409);
+ const accessPath='/api/student-workspace-access',scope=await (await import('../lib/oron/student-workspace.ts')).studentWorkspaceScope(owner,a);
+ const grant=(await (await import('../lib/oron/student-workspace.ts')).studentWorkspace(a) as {mode:'student';grant:{generation:string|null}}).grant;
+ assert.equal((await f.request(owner,accessPath,'POST',{actor:a,active:false,generation:grant.generation})).status,200);
+ const revokedGeneration=String(f.sqlite.prepare('SELECT value FROM keys WHERE key=?').get('student-workspace-access:'+scope)!.value);
+ assert.equal((await f.request(owner,accessPath,'POST',{actor:a,active:true,generation:revokedGeneration})).status,200);
+ assert.equal((await f.api(a,{operation:'confirmDelete',token:fresh.data.token})).status,409);
+ const [revoked]=await f.list(a);assert.equal(revoked.status,'revoked');
+ fresh=await f.api<WatchDeleteReview>(a,{operation:'reviewDelete',id:revoked.id,version:revoked.version});assert.equal(fresh.status,200);assert.equal(fresh.data.watch.status,'revoked');
+ const removed=await f.api<{status:string;id:string}>(a,{operation:'confirmDelete',token:fresh.data.token});assert.equal(removed.status,200);assert.deepEqual(removed.data,{status:'deleted',id:saved.id});
+ assert.deepEqual(await f.list(a),[]);assert.deepEqual(await f.list(b),[]);
+ const raw=f.sqlite.prepare('SELECT owner,kind,data FROM records WHERE id=?').get(saved.id) as {owner:string;kind:string;data:string};
+ assert.equal(raw.owner,await (await import('../lib/oron/student-workspace.ts')).studentWorkspaceScope(owner,a));
+ assert.equal(raw.kind,'student-public-page-watch-delete-tombstone');assert.deepEqual(Object.keys(JSON.parse(raw.data)).sort(),['expires','receipt']);
+ const retry=await f.api<{status:string;id:string}>(a,{operation:'confirmDelete',token:fresh.data.token});assert.deepEqual(retry.data,removed.data);
+ assert.equal((await f.save(a,originalReview.data.token)).status,409);
+ assert.equal((await f.api(a,{operation:'stop',id:saved.id,version:saved.version})).status,409);
+ f.advance(15*60_000);await purgeStudentWatchTombstones(Date.now());
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='student-public-page-watch-delete-tombstone'").get()?.n,0);
+ assert.equal((await f.save(a,originalReview.data.token)).status,409);assert.deepEqual(await f.list(a),[]);
+});
+
+test('deleting during a claimed source read fences its late result and prevents a queued alert from returning',async t=>{
+ const f=await setup(t);f.allow([a]);
+ const saved=(await f.save(a,(await f.review(a)).data.token)).data;
+ const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.response(async()=>{entered.resolve();await release.promise;return new Response('<main>Late source result</main>',{headers:{'Content-Type':'text/html'}});});
+ const running=f.tick();await entered.promise;const [claimed]=await f.list(a);assert.ok(claimed.checkingSince);
+ const review=await f.api<WatchDeleteReview>(a,{operation:'reviewDelete',id:claimed.id,version:claimed.version});assert.equal(review.status,200);
+ assert.deepEqual((await f.api(a,{operation:'confirmDelete',token:review.data.token})).data,{status:'deleted',id:saved.id});
+ const reads=f.reads.length;release.resolve();await running;await f.tick();assert.equal(f.reads.length,reads);assert.deepEqual(await f.list(a),[]);
+});
+
+test('a pending quiet-hours alert is discarded by deletion and never sends after its release time',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);await quiet(f,'10:00','13:00');
+ const saved=(await f.save(a,(await f.review(a,url,true)).data.token)).data;await f.tick();
+ f.advance();f.page('A change held in quiet hours');await f.tick();const [queued]=await f.list(a);assert.equal(queued.pending?.count,1);assert.equal(f.sends.length,0);
+ const review=await f.api<WatchDeleteReview>(a,{operation:'reviewDelete',id:queued.id,version:queued.version});assert.equal(review.status,200);
+ assert.equal((await f.api(a,{operation:'confirmDelete',token:review.data.token})).status,200);
+ f.advance(2*3600000);await f.tick();await f.tick();assert.equal(f.sends.length,0);assert.deepEqual(await f.list(a),[]);
+ assert.equal((await f.api(a,{operation:'reviewDelete',id:saved.id,version:saved.version})).status,409);
+});
+
+test('deleting a Telegram-created watch clears only its matching pending setup token',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);
+ const workspace=await (await import('../lib/oron/student-workspace.ts')).studentWorkspace(a);assert.equal(workspace.mode,'student');if(workspace.mode!=='student')return;
+ const binding=await (await import('../lib/oron/student-telegram.ts')).studentDeliveryBinding(workspace.grant);assert.ok(binding);
+ const {studentWatchChat}=await import('../lib/oron/student-public-watch.ts');
+ const prompted=await studentWatchChat(workspace.grant,binding,1,'watch https://www.gov.uk/student-finance every 1 hours and alert me here');
+ assert.ok(prompted);const code=/confirm watch ([a-f0-9]{8})/.exec(prompted)?.[1];assert.ok(code);
+ assert.match(await studentWatchChat(workspace.grant,binding,2,'confirm watch '+code),/^Watching /);
+ const [saved]=await f.list(a),key='student-public-watch-review:'+workspace.grant.scope;
+ const before=JSON.parse(String(f.sqlite.prepare('SELECT value FROM keys WHERE key=?').get(key)!.value));assert.equal(before.code,code);assert.ok(before.token);
+ const review=await f.api<WatchDeleteReview>(a,{operation:'reviewDelete',id:saved.id,version:saved.version});assert.equal(review.status,200);
+ assert.equal((await f.api(a,{operation:'confirmDelete',token:review.data.token})).status,200);
+ const after=JSON.parse(String(f.sqlite.prepare('SELECT value FROM keys WHERE key=?').get(key)!.value));assert.deepEqual(Object.keys(after).sort(),['binding','update']);
+ assert.equal(await studentWatchChat(workspace.grant,binding,3,'confirm watch '+code),'That watch review is unavailable. Send the page again.');
+ assert.deepEqual(await f.list(a),[]);assert.equal(f.sends.length,0);
 });
