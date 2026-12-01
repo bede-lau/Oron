@@ -134,3 +134,30 @@ test('recap final revision and access fence rejects midflight changes without a 
  f.onNext('SELECT 1 AS current WHERE 1=1',()=>{f.sqlite.prepare('INSERT INTO keys(key,value,updated_at) VALUES(?,?,?)').run('student-workspace-access:'+scope,'revoked:'+crypto.randomUUID(),Date.now());});
  const revoked=await f.op<{draft?:string}>(one,{operation:'recap',sources:[{id:remaining.id,version:remaining.version}]});assert.equal(revoked.status,409);assert.equal(revoked.data.draft,undefined);
 });
+
+test('checkRecap returns only a current receipt and rejects corrected, forgotten, peer and revoked pins',async t=>{
+ const f=await harness(t);
+ const a=await f.review(one,'Study course','Bring the violet notebook.');await f.confirm(one,a.data.nonce);
+ const b=await f.review(one,'Ask Maya','Ask Maya about the project.');await f.confirm(one,b.data.nonce);
+ const peer=await f.review(two,'Private note','A different student memory.');await f.confirm(two,peer.data.nonce);
+ const memories=(await f.recall(one)).data.memories,first=memories.find(m=>m.title==='Study course')!,second=memories.find(m=>m.title==='Ask Maya')!;
+ const pins=[{id:first.id,version:first.version},{id:second.id,version:second.version}];
+ const check=(actor:string,sources:unknown,extra:Record<string,unknown>={})=>f.op<{current?:boolean;draft?:string;sources?:unknown[]}>(actor,{operation:'checkRecap',sources,...extra});
+ const before=JSON.stringify(f.sqlite.prepare('SELECT * FROM records ORDER BY id').all());
+ const current=await check(one,pins);assert.equal(current.status,200);assert.deepEqual(current.data,{current:true});
+ assert.equal(JSON.stringify(f.sqlite.prepare('SELECT * FROM records ORDER BY id').all()),before,'a check neither stores a draft nor changes records');
+ assert.equal((await check(two,pins)).status,409);assert.equal((await check(one,[{id:peer.data.id,version:'wrong'}])).status,409);
+ for(const sources of [[],[pins[0],pins[0]],Array(11).fill(pins[0]),[{...pins[0],title:'injected'}]])assert.equal((await check(one,sources)).status,400);
+ assert.equal((await check(one,pins,{extra:true})).status,400,'the operation accepts only its documented top-level fields');
+ const edit=await f.op<Review>(one,{operation:'review',id:first.id,version:first.version,title:first.title,text:'Bring the blue notebook.'});await f.confirm(one,edit.data.nonce);
+ assert.equal((await check(one,pins)).status,409,'an edit invalidates the old pinned version');
+ const corrected=(await f.recall(one)).data.memories.find(m=>m.id===first.id)!;
+ assert.deepEqual((await check(one,[{id:corrected.id,version:corrected.version},{id:second.id,version:second.version}])).data,{current:true});
+ const forget=await f.op<Review>(one,{operation:'reviewForget',id:corrected.id,version:corrected.version});await f.confirm(one,forget.data.nonce);
+ assert.equal((await check(one,[{id:corrected.id,version:corrected.version},{id:second.id,version:second.version}])).status,409,'forgetting removes a selected source from the pin set');
+ const remaining=(await f.recall(one)).data.memories.find(m=>m.id===second.id)!;
+ const scope=f.sqlite.prepare('SELECT owner FROM records WHERE id=?').get(remaining.id)?.owner;
+ f.onNext('SELECT 1 AS current WHERE 1=1',()=>{f.sqlite.prepare('INSERT INTO keys(key,value,updated_at) VALUES(?,?,?)').run('student-workspace-access:'+scope,'revoked:'+crypto.randomUUID(),Date.now());});
+ assert.equal((await check(one,[{id:remaining.id,version:remaining.version}])).status,409,'a mid-check access-generation change fails closed');
+ assert.equal(f.sends.length,0);
+});

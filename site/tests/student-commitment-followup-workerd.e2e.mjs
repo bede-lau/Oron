@@ -57,6 +57,45 @@ async function setup(t){
  return {api,day,action,review,confirm,capture,change,apply,outbound,db};
 }
 
+test('compiled private memory recap rechecks all exact sources through a content-free read',{timeout:30_000},async t=>{
+ const f=await setup(t),memory='/api/student-workspace/memory';
+ const read=actor=>f.api(actor,memory);
+ const act=(actor,input,status=200)=>f.api(actor,memory,input,status);
+ async function save(actor,title,text,existing){
+  const review=await act(actor,{operation:'review',title,text,...(existing?pin(existing):{})});
+  const saved=await act(actor,{operation:'confirm',nonce:review.nonce});
+  const note=(await read(actor)).memories.find(item=>item.id===saved.id);
+  assert.ok(note);
+  return note;
+ }
+ const pin=({id,version})=>({id,version});
+ const first=await save(a,'Seminar notes','First verified seminar wording.');
+ const second=await save(a,'Studio notes','A separate private source.');
+ const other=await save(b,'Peer notes','Different fixture student.');
+ const sources=[pin(first),pin(second)],check={operation:'checkRecap',sources};
+ const preview=await act(a,{operation:'recap',sources});
+ assert.match(preview.draft,/First verified seminar wording/);
+ const before=await f.db.prepare('SELECT COUNT(*) AS count FROM records').first('count');
+ assert.deepEqual(await act(a,check),{current:true});
+ assert.deepEqual(await act(b,{operation:'checkRecap',sources:[pin(other)]}),{current:true});
+ await act(b,check,409);
+ await act(a,{...check,sources:[pin(first),pin(other)]},409);
+ await act(a,{...check,copyText:'Private output stays in the browser.'},400);
+ await act('outside-student',check,404);
+ assert.equal(await f.db.prepare('SELECT COUNT(*) AS count FROM records').first('count'),before);
+ const revised=await save(a,first.title,'Revised seminar wording.',first);
+ await act(a,check,409);
+ const current={...check,sources:[pin(revised),pin(second)]};
+ assert.deepEqual(await act(a,current),{current:true});
+ const forget=await act(a,{operation:'reviewForget',...pin(second)});
+ await act(a,{operation:'confirm',nonce:forget.nonce});
+ await act(a,current,409);
+ await act(a,{operation:'recap',sources:current.sources},409);
+ assert.deepEqual((await read(a)).memories.map(item=>item.text),['Revised seminar wording.']);
+ assert.deepEqual((await read(b)).memories.map(item=>item.text),['Different fixture student.']);
+ assert.deepEqual(f.outbound,[]);
+});
+
 test('compiled private pasted note needs an explicit review and saves one exact commitment',{timeout:30_000},async t=>{
  const f=await setup(t);
  const note='Maya asked me to share the seminar slides.\n  Only the seminar packet goes to the group by tomorrow after seminar Europe/London.';

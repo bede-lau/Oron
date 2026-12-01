@@ -4,6 +4,10 @@ Updated 28 November 2026. This file holds contracts that change rarely. Lifecycl
 
 Status words used here and in design.md: **intended** (agreed, not built), **implemented** (in source on the named branch), **verified** (observed by a named test or run).
 
+## Invalidate a private recap when its source changes
+
+Each recap pins one to ten saved note versions. The server checks every pin and the current student grant in one query before returning a draft or confirming that a draft can be copied. The confirmation returns only current status. A same-workspace browser signal after a confirmed or uncertain edit cancels older reads and closes any visible recap; focus refresh covers reopening a tab. A cross-device edit has no browser signal, so copying still checks the source. Changes to the editable draft stay on the device. A stale source or cancelled request cannot supply data to the clipboard writer. [Student memory](../site/lib/oron/student-memory.ts) · [Student recap UI](../site/app/student-memory.tsx)
+
 ## Watch the final scores of one Premier League team
 
 The signed roster endpoint exposes club IDs, names and the current season. An exact roster selection or an unambiguous private Telegram request starts the existing watch review. Confirmation binds the exact ID and season, check interval and destination. The ordinary scheduler checks access before source reads. OpenLigaDB gets fixed public paths for the roster, current round and two exact rounds. Public payloads can share a short cache. The first verified read establishes a silent baseline. A later recorded final or correction follows the existing per-watch persistence, quiet-hours and recipient checks. A failed provider read preserves the previous verified score and check time. [Provider adapter](../site/lib/oron/student-premier-league.ts) · [Scoped watch lifecycle](../site/lib/oron/student-public-watch.ts)
