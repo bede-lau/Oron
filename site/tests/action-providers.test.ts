@@ -101,13 +101,17 @@ test("Notion append preserves existing page and reconcile checks marker plus tex
     if (init.method === "PATCH") { const body = JSON.parse(String(init.body)); assert.equal(body.children[0].type, "paragraph"); return json({ results: [{ id: blockId }] }); }
     if (url.pathname === `/v1/blocks/${blockId}`) {
       const appendBody = JSON.parse(String(calls[1].init.body));
-      return json({ id: blockId, type: "paragraph", parent: { type: "page_id", page_id: action.pageId }, paragraph: { rich_text: appendBody.children[0].paragraph.rich_text } });
+      return json({ id: blockId, type: "paragraph", in_trash: false, parent: { type: "page_id", page_id: action.pageId }, paragraph: { rich_text: appendBody.children[0].paragraph.rich_text } });
     }
     const appendBody = JSON.parse(String(calls[1].init.body));
-    return json({ results: [{ id: blockId, type: "paragraph", paragraph: { rich_text: appendBody.children[0].paragraph.rich_text } }] });
+    return json({ results: [{ id: blockId, type: "paragraph", in_trash: false, parent: { type: "page_id", page_id: action.pageId }, paragraph: { rich_text: appendBody.children[0].paragraph.rich_text } }], has_more: false });
   }, async calls => {
     const result = await executeProviderAction(action, { notionToken: "secret" }, "notion-exec");
-    assert.equal(result.externalId, blockId); assert.ok(await reconcileProviderAction(action, { notionToken: "secret" }, "notion-exec"));
+    const proofUrl = `https://www.notion.so/${action.pageId.replaceAll("-", "")}#${blockId.replaceAll("-", "")}`;
+    assert.equal(result.externalId, blockId);
+    assert.equal(result.url, proofUrl);
+    assert.equal((await reconcileProviderAction(action, { notionToken: "secret" }, "notion-exec"))?.url, proofUrl);
+    assert.equal(calls.filter(c => c.url.pathname === `/v1/blocks/${blockId}`).length, 2);
     assert.equal(calls.filter(c => c.init.method === "PATCH").length, 1);
   });
 });
