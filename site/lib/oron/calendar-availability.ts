@@ -179,7 +179,7 @@ export function parseDuration(text:string):number|null{
   if(!total)return null;
   return Math.min(480,Math.max(15,total));
 }
-type WindowParse={dayStart:string;dayEnd:string;label:string}|{ambiguous:string}|{invalidRange:string}|null;
+type WindowParse={dayStart:string;dayEnd:string;label:string;explicitBounds?:true}|{ambiguous:string}|{invalidRange:string}|null;
 /** Clock words; an hour without am/pm is read as evening for dinner/evening questions, otherwise asked. */
 export function clockValue(value:string,meridiem:string|undefined,evening:boolean):string|{ambiguous:string}|null{
   const [h,m='0']=value.split(/[:.]/);let hour=Number(h);
@@ -191,12 +191,17 @@ export function clockValue(value:string,meridiem:string|undefined,evening:boolea
 function parseWindow(text:string,evening:boolean):WindowParse{
   const lower=text.toLowerCase();
   const between=/\bbetween\s+(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\s+and\s+(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\b/.exec(lower)||/\b(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\s*(?:-|–|to)\s*(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)\b/.exec(lower);
-  if(between){
-    const endM=between[4]||between[2]||undefined;const startM=between[2]||endM;
-    const start=clockValue(between[1],startM,evening),end=clockValue(between[3],endM,evening);
+  const clockRange = between ? null : /\b((?:[01]?\d|2[0-3]):[0-5]\d)\s*(?:-|–|to|until|till)\s*((?:[01]?\d|2[0-3]):[0-5]\d)\b/.exec(lower);
+  const startText = between?.[1] ?? clockRange?.[1], endText = between?.[3] ?? clockRange?.[2];
+  if(startText&&endText){
+    const endM=between?.[4]||between?.[2]||undefined;const startM=between?.[2]||endM;
+    const absoluteClock=!endM&&[startText,endText].every(value=>/^\d{1,2}:\d{2}$/.test(value))
+      &&[startText,endText].some(value=>/^(?:0\d|1[3-9]|2[0-3]):/.test(value));
+    const start=absoluteClock?startText.padStart(5,'0'):clockValue(startText,startM,evening);
+    const end=absoluteClock?endText.padStart(5,'0'):clockValue(endText,endM,evening);
     if(start&&typeof start==='object')return start;if(end&&typeof end==='object')return end;
-    if(!start||!end||start>=end)return {invalidRange:between[0].trim()};
-    return {dayStart:start,dayEnd:end,label:`${start}–${end}`};
+    if(!start||!end||start>=end)return {invalidRange:(between??clockRange)![0].trim()};
+    return {dayStart:start,dayEnd:end,label:`${start}–${end}`,explicitBounds:true};
   }
   const after=/\b(?:after|from)\s+(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\b/.exec(lower);
   const before=/\b(?:before|until|till)\s+(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\b/.exec(lower);
@@ -244,6 +249,9 @@ export function priorAvailabilityIntent(priorTurns:PriorTurn[]|undefined):Availa
   return null;
 }
 
+// These questions ask about a single interval, unlike “find a slot between X and Y.”
+const EXACT_INTERVAL_QUESTION = /^(?:(?:(?:can|could|would) you )?(?:check|see|tell me) (?:if|whether) )?(?:(?:am i|i am|i['’]m) (?:free|available)\b|is (?:my calendar|(?:the|this|that) (?:slot|time)) (?:free|available)\b)/i;
+
 /** A standalone owner question about their own free time, or a short follow-up to one. */
 export function parseAvailabilityRequest(message:string,options:ParseOptions):AvailabilityRequest|AvailabilityClarification|null{
   if(typeof message!=='string'||message.length>600||/[\r\n]/.test(message))return null;
@@ -272,14 +280,19 @@ export function parseAvailabilityRequest(message:string,options:ParseOptions):Av
   const ownFixed=parseFixedStart(text,evening);
   if(ownFixed&&typeof ownFixed==='object')return {clarification:`Did you mean ${ownFixed.ambiguous}am or ${ownFixed.ambiguous}pm?`,pending:{pending:true,request:text,missing:'meridiem',token:ownFixed.ambiguous}};
   // A follow-up that names no new time or window keeps the exact start it was asked about.
-  const fixed:string|null=ownFixed??(followUp&&prior!.kind===kind&&prior!.fixedStart&&!parseWindow(text,evening)?prior!.fixedStart:null);
-  const window=fixed?null:parseWindow(text,evening);
+  const requestedStart:string|null=ownFixed??(followUp&&prior!.kind===kind&&prior!.fixedStart&&!parseWindow(text,evening)?prior!.fixedStart:null);
+  const window=requestedStart?null:parseWindow(text,evening);
   if(window&&'ambiguous' in window)return {clarification:`Did you mean ${window.ambiguous}am or ${window.ambiguous}pm?`,pending:{pending:true,request:text,missing:'meridiem',token:window.ambiguous}};
   if(window&&'invalidRange' in window)return {clarification:`I couldn’t read “${window.invalidRange}”. What start and end times should I check?`,pending:{pending:true,request:text,missing:'range',token:window.invalidRange}};
-  const durationMinutes=duration??(followUp&&prior!.kind===kind?prior!.durationMinutes:defaults.durationMinutes);
+  const intervalMinutes = !duration && window?.explicitBounds && parsedScope && parsedScope.startDate===parsedScope.endDate
+    && EXACT_INTERVAL_QUESTION.test(text)
+    ? (zonedTimeToUtc(parsedScope.startDate,window.dayEnd,timeZone)-zonedTimeToUtc(parsedScope.startDate,window.dayStart,timeZone))/60_000 : 0;
+  const intervalStart = intervalMinutes>0 && window ? window.dayStart : null;
+  const fixed = requestedStart ?? intervalStart;
+  const durationMinutes=intervalStart?intervalMinutes:duration??(followUp&&prior!.kind===kind?prior!.durationMinutes:defaults.durationMinutes);
   const dayStart=window?.dayStart??(followUp&&prior!.kind===kind?prior!.dayStart:defaults.dayStart);
   const dayEnd=window?.dayEnd??(followUp&&prior!.kind===kind?prior!.dayEnd:defaults.dayEnd);
-  if(!duration)assumed.push(durationMinutes%60===0?`${durationMinutes/60} hour${durationMinutes===60?'':'s'}`:`${durationMinutes} min`);
+  if(!duration&&!intervalStart)assumed.push(durationMinutes%60===0?`${durationMinutes/60} hour${durationMinutes===60?'':'s'}`:`${durationMinutes} min`);
   if(!window&&!fixed)assumed.push((followUp&&prior!.kind===kind?`${hourLabel(dayStart)}–${hourLabel(dayEnd)}`:defaults.window)+' '+zoneLabel(timeZone));
   let scope:AvailabilityScope|null=parsedScope;
   if(!scope){
