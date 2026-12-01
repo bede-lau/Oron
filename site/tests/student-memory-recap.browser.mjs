@@ -33,28 +33,35 @@ test('two signed students explicitly select private notes for an editable, unsav
  const entry='/memory-recap-ui.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'memory-recap-fixture',resolveId(id){if(id===entry)return '\0memory-recap';},
-  load(id){if(id==='\0memory-recap')return "import React from 'react';import {createRoot} from 'react-dom/client';import Panel from '/app/student-memory.tsx';createRoot(document.querySelector('#root')).render(React.createElement(Panel));";}
+  load(id){if(id==='\0memory-recap')return "import React from 'react';import {createRoot} from 'react-dom/client';import Panel from '/app/student-memory.tsx';createRoot(document.querySelector('#root')).render(React.createElement(Panel,{scope:window.__studentScope}));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const js=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- const errors=[],calls=[];let holdRecap;
- async function open(actor){
-  const context=await browser.newContext({permissions:['clipboard-read','clipboard-write']}),page=await context.newPage();page.setDefaultTimeout(5000);page.on('pageerror',e=>errors.push(e.message));
+ const errors=[],calls=[];let holdRecap,holdCheck;
+ async function open(actor,context,withoutRefreshFallback=false){
+  context??=await browser.newContext({permissions:['clipboard-read','clipboard-write']});const page=await context.newPage();page.setDefaultTimeout(5000);page.on('pageerror',e=>errors.push(e.message));
+  if(withoutRefreshFallback)await page.addInitScript(()=>{
+   const addWindow=window.addEventListener.bind(window),addDocument=document.addEventListener.bind(document);
+   window.addEventListener=(type,...args)=>{if(type!=='focus')addWindow(type,...args);};
+   document.addEventListener=(type,...args)=>{if(type!=='visibilitychange')addDocument(type,...args);};
+  });
   await page.route('https://student.example.test/',async route=>{
-   assert.equal((await f.landing(actor)).branch,'StudentShell');
-   await route.fulfill({contentType:'text/html',body:'<!doctype html><div id="root"></div><script type="module" src="'+entry+'"></script>'});
+   const landing=await f.landing(actor);assert.equal(landing.branch,'StudentShell');
+   await route.fulfill({contentType:'text/html',body:'<!doctype html><script>window.__studentScope='+JSON.stringify(landing.props.scope)+'</script><div id="root"></div><script type="module" src="'+entry+'"></script>'});
   });
   await page.route('**'+entry,route=>route.fulfill({contentType:'application/javascript',body:js}));
   await page.route('**'+path+'*',async route=>{
    const req=route.request(),url=new URL(req.url()),body=req.postData()?req.postDataJSON():undefined;
    const response=await f.request(actor,url.pathname,req.method(),body),payload=await response.text();
    calls.push({actor,method:req.method(),body,status:response.status});
-   if(actor==='student-a'&&body?.operation==='recap'&&holdRecap){const pending=holdRecap;holdRecap=undefined;pending.ready.resolve();await pending.release.promise;}
-   await route.fulfill({status:response.status,contentType:'application/json',body:payload}).catch(()=>{});
+   const pending=actor==='student-a'&&body?.operation==='recap'&&holdRecap?holdRecap:actor==='student-a'&&body?.operation==='checkRecap'&&holdCheck?holdCheck:undefined;
+   if(pending){holdRecap=undefined;pending.ready.resolve();await pending.release.promise;}
+   await route.fulfill({status:response.status,contentType:'application/json',body:payload}).catch(()=>{});pending?.done?.resolve();
   });
   await page.goto('https://student.example.test/');return {context,page};
  }
- const [{page:a},{page:b}]=await Promise.all([open('student-a'),open('student-b')]);
+ const {context:aContext,page:a}=await open('student-a');
+ const {page:b}=await open('student-b',aContext,true);
  const section=p=>p.getByRole('region',{name:'Personal recap sources'});
  const notes=p=>section(p).getByRole('checkbox');
  const noteBox=(p,title)=>section(p).locator('li').filter({hasText:title}).getByRole('checkbox');
@@ -92,10 +99,55 @@ test('two signed students explicitly select private notes for an editable, unsav
  // A generated recap is cleared when a later revision is observed on tab refocus.
  await preference.check();await create(a).click();await a.getByRole('region',{name:'Personal recap draft'}).waitFor();
  await update('student-a',a1,'Study preference','I now prefer one worked example followed by a diagram.');
+ await a.evaluate(()=>navigator.clipboard.writeText('Private clipboard remains unchanged.'));
+ await a.getByRole('region',{name:'Personal recap draft'}).getByRole('button',{name:'Copy recap'}).click();
+ assert.equal(await a.evaluate(()=>navigator.clipboard.readText()),'Private clipboard remains unchanged.','a stale recap must not overwrite the clipboard before its exact source pins are checked');
+ assert.equal(calls.filter(x=>x.actor==='student-a'&&x.body?.operation==='checkRecap').at(-1)?.status,409,'copy must check the rendered recap pins and reject an external revision');
  await a.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await section(a).getByText('I now prefer one worked example followed by a diagram.',{exact:true}).waitFor();
  assert.equal(await a.getByRole('region',{name:'Personal recap draft'}).count(),0);
  assert.equal(await preference.isChecked(),false);
+
+ // Another page in the same signed browser context invalidates the draft through
+ // the scope-bound broadcast, even with the receiving page's refresh fallbacks disabled.
+ const {page:aSilent}=await open('student-a',aContext,true),{page:aSecond}=await open('student-a',aContext);
+ await section(aSilent).getByText('Study preference',{exact:true}).waitFor();await section(aSecond).getByText('Study preference',{exact:true}).waitFor();
+ const currentPreference=noteBox(aSilent,'Study preference');await currentPreference.check();await create(aSilent).click();await aSilent.getByRole('region',{name:'Personal recap draft'}).waitFor();
+ const bNote=noteBox(b,'Private notebook');await bNote.check();await create(b).click();await b.getByRole('region',{name:'Personal recap draft'}).waitFor();
+ const secondItem=aSecond.getByRole('article',{name:'Study preference'});await secondItem.getByRole('button',{name:'Edit memory'}).click();
+ await aSecond.getByLabel('What to remember').fill('I now prefer a diagram after one worked example.');
+ await aSecond.getByRole('button',{name:'Review memory'}).click();
+ await aSecond.getByRole('region',{name:'Memory review'}).getByRole('button',{name:'Confirm memory'}).click();
+ await section(aSilent).getByText('I now prefer a diagram after one worked example.',{exact:true}).waitFor();
+ assert.equal(await aSilent.getByRole('region',{name:'Personal recap draft'}).count(),0,'a same-scope broadcast clears the other page without focus or visibility refresh');
+ assert.equal(await b.getByRole('region',{name:'Personal recap draft'}).count(),1,'another student never receives this scope-bound invalidation');
+
+ // An edited current source can still be checked and copied, then a cancelled
+ // currentness read must not release text to the clipboard.
+ const editedPreference=noteBox(aSilent,'Study preference');await editedPreference.check();await create(aSilent).click();
+ const currentDraft=aSilent.getByRole('region',{name:'Personal recap draft'});await currentDraft.waitFor();
+ await aSilent.evaluate(()=>navigator.clipboard.writeText('Current copy sentinel.'));
+ await currentDraft.getByRole('button',{name:'Copy recap'}).click();await currentDraft.getByRole('status').filter({hasText:'Copied to clipboard'}).waitFor();
+ assert.match(await aSilent.evaluate(()=>navigator.clipboard.readText()),/I now prefer a diagram after one worked example\./);
+ assert.equal(calls.filter(x=>x.actor==='student-a'&&x.body?.operation==='checkRecap').at(-1)?.status,200,'a recap with current exact pins may copy');
+ await currentDraft.getByRole('button',{name:'Discard draft'}).click();
+ await editedPreference.check();await create(aSilent).click();await currentDraft.waitFor();
+ const heldCheck={ready:Promise.withResolvers(),release:Promise.withResolvers(),done:Promise.withResolvers()};holdCheck=heldCheck;
+ await aSilent.evaluate(()=>navigator.clipboard.writeText('Cancelled check sentinel.'));
+ await currentDraft.getByRole('button',{name:'Copy recap'}).click();await heldCheck.ready.promise;
+ await currentDraft.getByRole('button',{name:'Discard draft'}).click();heldCheck.release.resolve();await heldCheck.done.promise;
+ assert.equal(await aSilent.evaluate(()=>navigator.clipboard.readText()),'Cancelled check sentinel.','discarding while currentness is held must not release recap text');
+ assert.equal(await aSilent.getByRole('region',{name:'Personal recap draft'}).count(),0);
+
+ // A held recap response cannot restore a forgotten source after the same broadcast.
+ const freshPreference=noteBox(aSilent,'Study preference');await freshPreference.check();const held={ready:Promise.withResolvers(),release:Promise.withResolvers(),done:Promise.withResolvers()};holdRecap=held;
+ await create(aSilent).click();await held.ready.promise;
+ await aSecond.getByRole('article',{name:'Study preference'}).getByRole('button',{name:'Forget memory'}).click();
+ await aSecond.getByRole('region',{name:'Memory review'}).getByRole('button',{name:'Confirm forget'}).click();
+ await noteBox(aSilent,'Study preference').waitFor({state:'detached'});
+ assert.equal(await aSilent.getByRole('region',{name:'Personal recap draft'}).count(),0,'the broadcast clears the in-flight draft before its old response is released');
+ held.release.resolve();await held.done.promise;
+ assert.equal(await aSilent.getByRole('region',{name:'Personal recap draft'}).count(),0,'a late recap response stays discarded after a confirmed forget');
 
  // Revoking the signed fixture account makes the panel forget its loaded private notes.
  f.allow([]);await a.waitForTimeout(550);await a.evaluate(()=>window.dispatchEvent(new Event('focus')));

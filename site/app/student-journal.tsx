@@ -44,7 +44,7 @@ export default function StudentJournal({scope,socialRead=false,appointments=fals
    {grocery&&<StudentGroceries/>}
    {shoeComparison&&<StudentShoeComparison/>}
    {secFilings&&<StudentSecFilings/>}
-   <StudentMemoryPanel/>
+   <StudentMemoryPanel key={scope} scope={scope}/>
    {spendingLedger&&<SpendingLedgerPanel endpoint="/api/student-workspace/spending-ledger" telegram={telegram}/>}
    <WellbeingJournal apiPath="/api/student-workspace/journal" growthReminders={studyGoals}/>
   </StudentWorkspaceAccessShell>

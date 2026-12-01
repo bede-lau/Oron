@@ -31,24 +31,37 @@ export async function studentMemoryRecall(g:StudentGrant,query='',limit=LIMIT){
  if(!await studentGrantCurrent(g))throw new HttpError(404,'Student memory is unavailable.');
  return result;
 }
-// A recap is an ephemeral rendering of explicitly selected, exact user observations.
-export async function studentMemoryRecap(g:StudentGrant,input:unknown){
+type MemoryPin={id:string;version:string};
+function memoryPins(input:unknown):MemoryPin[]{
  if(!Array.isArray(input)||input.length<1||input.length>10)throw new HttpError(400,'Choose between 1 and 10 memories.');
- const pins:{id:string;version:string}[]=[];
+ const pins:MemoryPin[]=[];
  for(const value of input){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!=='id,version'||typeof value.id!=='string'||typeof value.version!=='string'||!value.id||!value.version||value.id.length>128||value.version.length>128||pins.some(p=>p.id===value.id))throw new HttpError(400,'Choose distinct memory versions.');
   pins.push({id:value.id,version:value.version});
  }
+ return pins;
+}
+async function assertCurrentMemoryPins(g:StudentGrant,pins:MemoryPin[]){
+ const guard=studentMutationGuard(g);
+ const clauses=pins.map(()=>" AND EXISTS(SELECT 1 FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=?)").join('');
+ const valid=await db().prepare('SELECT 1 AS current WHERE 1=1'+clauses+guard.sql).bind(...pins.flatMap(p=>[g.scope,KIND,p.id,p.version]),...guard.bindings).first<{current:number}>();
+ if(!valid)throw stateConflict();
+}
+export async function studentMemoryCheckRecap(g:StudentGrant,input:unknown){
+ const pins=memoryPins(input);
+ await assertCurrentMemoryPins(g,pins);
+ return {current:true as const};
+}
+// A recap is an ephemeral rendering of explicitly selected, exact user observations.
+export async function studentMemoryRecap(g:StudentGrant,input:unknown){
+ const pins=memoryPins(input);
  if(!await studentGrantCurrent(g))throw stateConflict();
  const rows=await Promise.all(pins.map(p=>get(g.scope,KIND,p.id)));
  if(rows.some((row,i)=>!row||row.version!==pins[i].version))throw stateConflict();
  const memories=await Promise.all(rows.map(row=>unpack(g,row!)));
  // One database statement establishes a common final validation point for all
  // selected revisions and the access generation after decryption completes.
- const guard=studentMutationGuard(g);
- const clauses=pins.map(()=>" AND EXISTS(SELECT 1 FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=?)").join('');
- const valid=await db().prepare('SELECT 1 AS current WHERE 1=1'+clauses+guard.sql).bind(...pins.flatMap(p=>[g.scope,KIND,p.id,p.version]),...guard.bindings).first<{current:number}>();
- if(!valid)throw stateConflict();
+ await assertCurrentMemoryPins(g,pins);
  return {draft:memories.map(m=>m.title+'\n'+m.text).join('\n\n'),sources:memories.map(({id,version,title,updatedAt,source})=>({id,version,title,updatedAt,source}))};
 }
 export async function reviewStudentMemory(g:StudentGrant,input:{action:'save'|'forget';title?:unknown;text?:unknown;id?:unknown;version?:unknown},channel='web',extra?:Destination,now=Date.now()):Promise<ReviewView>{
