@@ -26,6 +26,10 @@ Open the note box → paste one note → explicitly extract an editable commitme
 
 Select a verified booking → choose an available time → review old and new details → confirm once → verify the existing receipt. During uncertainty the student can check the receipt again. A changed or expired review keeps the current booking visible. A verified update shows the new time and frees the old slot.
 
+## Check live Tube arrivals
+
+Enter a station name → search → choose an exact station → display current predictions, no predictions or a source error. Refresh uses only the selected station ticket while it remains current. Editing the search clears the old result. Each prediction displays its TfL time and the view shows when Oron checked. The action performs no scheduled reads.
+
 ## Review an event from a public link
 
 Choose Public event link → enter the listing and display time zone → check the listing → review the timestamped snapshot → download the calendar file or open the separate Google approval. Changing the source replaces the capture review. An unavailable listing leaves the student at the link form so they can correct or retry it.
