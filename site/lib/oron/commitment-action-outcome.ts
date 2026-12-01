@@ -179,12 +179,13 @@ export async function settleDirectCommitmentOutcomes(owner:string, now = Date.no
 export async function settleObservedCommitmentOutcomes(owner: string, now: number) {
   const database = db();
   const rows = await database.prepare(`SELECT f.id FROM records f JOIN records a ON a.owner=f.owner AND a.kind='action'
-    AND a.id=json_extract(f.data,'$.commitment.completionPlan.actionId')
-    WHERE f.owner=? AND f.kind='followup' AND json_extract(f.data,'$.status') IN ('active','snoozed')
+    AND a.id=CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.completionPlan.actionId') END
+    WHERE f.owner=? AND f.kind='followup' AND CASE WHEN json_valid(f.data) THEN
+      json_extract(f.data,'$.status') IN ('active','snoozed')
       AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking'
       AND json_extract(f.data,'$.commitment.completionPlan.target') IN (SELECT value FROM json_each(?))
-      AND json_extract(f.data,'$.commitment.completionPlan.observation.checkAfter')<=?
-      AND json_extract(a.data,'$.status')='succeeded'
+      AND json_extract(f.data,'$.commitment.completionPlan.observation.checkAfter')<=? ELSE 0 END
+      AND CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.status')='succeeded' ELSE 0 END
     ORDER BY json_extract(f.data,'$.commitment.completionPlan.observation.checkAfter'),f.updated_at,f.id LIMIT ?`)
     .bind(owner, JSON.stringify(observationTargets), now, batchSize).all<{ id: string }>();
   await Promise.all((rows.results ?? []).map(async ({ id }) => {
@@ -224,10 +225,11 @@ export async function settleObservedCommitmentOutcomes(owner: string, now: numbe
 export async function deliverObservedCommitmentNotices(owner: string, now: number, send: (text: string, pair: CommitmentReplyPair) => Promise<void>) {
   const database = db();
   const rows = await database.prepare(`SELECT id FROM records WHERE owner=? AND kind='followup'
-    AND json_extract(data,'$.status')='completed' AND json_extract(data,'$.commitment.completionPlan.state')='verified'
-    AND json_type(data,'$.commitment.completionPlan.observation.proof')='object'
-    AND json_type(data,'$.commitment.completionPlan.observation.telegram')='object'
-    AND json_extract(data,'$.commitment.completionPlan.observation.noticeClaimedAt') IS NULL
+    AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='completed'
+      AND json_extract(data,'$.commitment.completionPlan.state')='verified'
+      AND json_type(data,'$.commitment.completionPlan.observation.proof')='object'
+      AND json_type(data,'$.commitment.completionPlan.observation.telegram')='object'
+      AND json_extract(data,'$.commitment.completionPlan.observation.noticeClaimedAt') IS NULL ELSE 0 END
     ORDER BY updated_at,id LIMIT ?`).bind(owner, batchSize).all<{ id: string }>();
   for (const { id } of rows.results ?? []) {
     const item = await get(owner, 'followup', id);

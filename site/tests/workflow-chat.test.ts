@@ -1915,7 +1915,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
     if(failThread)return new Response(null,{status:503});
     if(swapGoogleConnection){
      const replacement=await seal('different-fixture-google-token','owner');
-     await saveSettings('owner',{...await settings('owner'),googleAccessToken:replacement});
+     await saveSettings('owner',{...await settings('owner'),googleRefreshToken:replacement});
     }
     const marker=sent[0].headers.find((field:Data)=>field.name==='Message-ID').value;
     const received=(id:string,from:string,reference:string,options:{auto?:string;label?:string;time?:number}={})=>({
@@ -2029,11 +2029,11 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  assert.equal(telegram.filter(call=>call.body?.text===replyNotice).length,0);
  genuineReply=true;
  await saveSettings('owner',{...await settings('owner'),quietHours:{start:'12:00',end:'15:00'}});
- const originalGoogleAccess=(await settings('owner')).googleAccessToken;
+ const originalGoogleRefresh=(await settings('owner')).googleRefreshToken;
  swapGoogleConnection=true;
  await advance(78);
  assert.equal((await commitment(replyTitle)).status,'active','a connection change during the provider read cannot settle old evidence');
- await saveSettings('owner',{...await settings('owner'),googleAccessToken:originalGoogleAccess});
+ await saveSettings('owner',{...await settings('owner'),googleRefreshToken:originalGoogleRefresh});
  swapGoogleConnection=false;
  await advance(109);
  const completed=await commitment(replyTitle);
