@@ -1444,6 +1444,9 @@ test('reviewed Telegram Gmail decision watch verifies the exact reply and stops 
  await send(start('start-approve','2026-10-31'),false,999);
  assert.equal(reads.length,0);
  const review=await send(start('start-approve','2026-10-31',true));
+ const decisionRoute=f.requests.find(request=>request.body?.tools?.some((tool:Data)=>tool.name==='manage_decision_watch'));
+ assert.match(String(decisionRoute?.body?.instructions),/Gmail thread supplies the topic/);
+ assert.match(String(decisionRoute?.body?.instructions),/review starts no monitoring/);
  assert.match(String(review?.text),/30 Oct|31 Oct/);
  assert.match(String(review?.text),/confirm decision watch/);
  assert.equal(store('start-approve'),null);
