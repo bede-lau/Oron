@@ -140,6 +140,7 @@ export const fileSize = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, 
 export type Reply = {
   callHandoff?: {number:string;expires:number};
   computerJobId?: string;
+  lumaSignupUrl?: string;
   summary: string;
   sections: { title: string; items: string[] }[];
   sources: { title: string; url: string }[];
@@ -208,7 +209,7 @@ export function readReply(content: unknown): Reply | null {
   if (!parsed || typeof parsed !== "object" || !("summary" in parsed) || typeof parsed.summary !== "string") return null;
   const legacy = parsed as Partial<Reply> & { summary: string };
   try {
-    return normalizeAssistantReply({ summary: legacy.summary, sections: legacy.sections ?? [], sources: legacy.sources ?? [], followUp: legacy.followUp ?? null, ...(legacy.callHandoff?{callHandoff:legacy.callHandoff}:{}), ...(legacy.computerJobId?{computerJobId:legacy.computerJobId}:{}) });
+    return normalizeAssistantReply({ summary: legacy.summary, sections: legacy.sections ?? [], sources: legacy.sources ?? [], followUp: legacy.followUp ?? null, ...(legacy.callHandoff?{callHandoff:legacy.callHandoff}:{}), ...(legacy.computerJobId?{computerJobId:legacy.computerJobId}:{}), ...(legacy.lumaSignupUrl?{lumaSignupUrl:legacy.lumaSignupUrl}:{}) });
   } catch {
     // Retain readable legacy text while excluding malformed sections or unsafe links.
     try { return normalizeAssistantReply({ summary: legacy.summary, sections: [], sources: [], followUp: null }); } catch { return null; }
@@ -300,6 +301,9 @@ export function ReplyCard({ reply, showSources = true, showFollowUp = true }: { 
           </ul>
         </section>
       ))}
+      {reply.lumaSignupUrl && <div className="reply-sources">
+        <a href={reply.lumaSignupUrl} target="_blank" rel="noreferrer">Open Luma signup</a>
+      </div>}
       {showSources && reply.sources?.length > 0 && (
         <div className="reply-sources">
           <span>Sources</span>
