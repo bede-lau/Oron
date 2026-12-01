@@ -423,3 +423,13 @@ The existing workflow and action stores supply proof. The commitment closes only
 Live acceptance showed that a UI cancellation can leave the plan snapshot at “awaiting approval” until reconciliation. A commitment status answer now reads the same scoped action snapshots as plan progress. It prioritizes a cancelled, failed or uncertain action over the cached plan stage and commits the reply against those exact action revisions and statuses.
 
 A question about a named saved commitment is a commitment status read. A clause such as “after cancelling the Calendar draft” provides context for that read. The shared model selector distinguishes the subject from the background action and uses the existing commitment status tool to resolve the connection.
+
+## 2026-11-30 · Finish a named commitment when its single Calendar event is verified
+
+Allow an owner to name one reviewed Calendar event from the same chat as a commitment's finish condition. The model selects the existing commitment tool. The owner identifies the commitment and exact event title and explicitly says that verified Calendar creation should finish it. This does not authorize creation. The link records the exact reviewed payload hash and original chat evidence in the same transaction as the owner's instruction.
+
+Use the existing verified Calendar receipt for that exact payload and destination. A cancelled draft, altered payload, lost source context or uncertain provider outcome leaves the commitment open. The signed Telegram approval and scheduled repair share the same idempotent completion check. The check updates the commitment after readback and never repeats the provider write. Marking the commitment done confirms the event was added. It does not imply attendance or that the event took place. Previously saved plan links keep their existing format.
+
+## 2026-12-01 · Give the model verified commitment context when older turns fall outside its window
+
+The first routing fix still asked where the named commitment was saved. When the current owner message quotes one exact commitment, resolve just that name against current confirmations in the same chat. Give the shared selector that verified name, which the owner already supplied. Offer the outcome tool alongside the normally eligible route so the model can distinguish a commitment question from a question about the attached action. Do not copy older conversation turns, personal data from the commitment or its provider receipt into the selector. The outcome tool rechecks the record and evidence when selected.

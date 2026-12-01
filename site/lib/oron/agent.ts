@@ -1194,7 +1194,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   };
   const freshBooking=isFreshCalendarScheduleRequest(message);
   try{
-   dispatch=await select({...routeInput,scope});
+   const confirmedCommitment = routeInput.allowCommitmentCapture && /\bcommitment\b/i.test(routeInput.message)
+    ? await (await import('./commitment-outcome')).confirmedCommitmentName(owner,conversation.id,routeInput.message) : null;
+   dispatch=await select({...routeInput,scope,confirmedCommitment});
    const {tool,arguments:args}=dispatch;
    const badStandaloneBooking=standaloneRequest&&tool==='prepare_calendar_booking'&&
     (args.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof args[field]==='string'&&args[field].trim()));
@@ -1251,11 +1253,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const run=outcome.run;
   return await saveDeterministicAnswer({reply:outcome.reply,
    completion:{status:outcome.snapshot?'evidence_ready':'needs_input',checks:[],limitations:[]},reason:'commitment_outcome',
-   details:{commitmentSnapshot:outcome.snapshot,commitmentCompletionPlan:outcome.plan,
+   details:{commitmentSnapshot:outcome.snapshot,commitmentCompletionPlan:outcome.plan,commitmentProofGuard:outcome.proofGuard,
     workflowProgressGuard:run&&{id:run.id,updatedAt:run.updatedAt,status:run.status,privacyRevision:run.privacyRevision},
     actionGuards:outcome.actions},
    sourceRevisions:[],...outcome.provenance,anchor:false,modelAccounting:{stages:dispatchReceipts},
-   conflict:'That commitment or its plan changed while I was checking. Try again'});
+   conflict:'That commitment changed while I was checking. Try again'});
  }
  if(currentClassRead&&(!modelFirst||dispatch?.tool==='read_calendar_agenda')){
   operationFor('calendar.agenda.read');

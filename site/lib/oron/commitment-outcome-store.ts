@@ -1,17 +1,29 @@
 import { db, type RecordItem } from './store';
 
 export type CommitmentSnapshot = { id: string; updatedAt: number; status: string };
-export type CompletionPlan = {
-  runId: string;
-  planHash: string;
+type CompletionContext = {
   commitmentTitle: string;
   privacyRevision: number;
   evidenceMessageIds: string[];
 };
-export type SavedCompletionPlan = CompletionPlan & {
+export type CompletionPlan = CompletionContext & {
+  target?: undefined;
+  runId: string;
+  planHash: string;
+};
+export type CompletionCalendarEvent = CompletionContext & {
+  target: 'calendar-event';
+  actionId: string;
+  payloadHash: string;
+};
+export type CompletionBinding = CompletionPlan | CompletionCalendarEvent;
+type SavedBindingState = {
   instructionMessageId: string;
   state: 'tracking' | 'verified' | 'unavailable';
 };
+export type SavedCompletionPlan = CompletionPlan & SavedBindingState;
+export type SavedCompletionCalendarEvent = CompletionCalendarEvent & SavedBindingState;
+export type SavedCompletionBinding = SavedCompletionPlan | SavedCompletionCalendarEvent;
 
 /** Only the saved commitment and its committed confirmation in this chat. */
 export async function confirmedCommitments(owner: string, conversationId: string, title: string) {
@@ -41,8 +53,8 @@ export function commitmentSnapshotGuard(owner: string, conversationId: string, s
 }
 
 /** The acknowledging chat pair and the new finish condition commit together. */
-export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionPlan, messageId: string, now: number) {
-  const binding: SavedCompletionPlan = { ...plan, instructionMessageId: messageId, state: 'tracking' };
+export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionBinding, messageId: string, now: number) {
+  const binding: SavedCompletionBinding = { ...plan, instructionMessageId: messageId, state: 'tracking' };
   return database.prepare(`UPDATE records SET data=json_set(data,'$.commitment.completionPlan',json(?)),
     updated_at=MAX(updated_at+1,?) WHERE owner=? AND kind='followup' AND id=? AND updated_at=?
     AND json_extract(data,'$.status') IN ('active','snoozed')
