@@ -212,6 +212,7 @@ export async function tickScheduled(owner: string, now = Date.now()) {
   await commitmentActions.settleDirectCommitmentOutcomes(owner, now);
   await commitmentActions.settleObservedCommitmentOutcomes(owner, now);
   if (!quietNow) await commitmentActions.deliverObservedCommitmentNotices(owner, now, (text, pair) => sendPlainText(owner, text, pair));
+  await (await import('./luma-signup')).checkLumaSignups(owner, now, quietNow, (text, pair) => sendPlainText(owner, text, pair));
   if (!quietNow) {
     report.followups = await deliverDueFollowups(owner, now, timeZone, hours);
     report.watches = await checkDueWatches(owner, now, timeZone, hours);
