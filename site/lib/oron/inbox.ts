@@ -7,13 +7,15 @@ import type { GeneratedInboxDraft, InboxDraft, InboxEvent, InboxHistoryEntry, In
 
 type Row = { id: string; data: string; created_at: number; updated_at: number };
 type Review = NonNullable<InboxDraft['review']>;
+export type InboxTelegramPair = Pick<Review, 'chatId' | 'userId'>;
+export type InboxTelegramEditBinding = InboxTelegramPair & { key: string; raw: string; expiresAt: number };
 type DeliveryAck = { id: string; token: string; status: 'sent' | 'failed' | 'unknown'; providerMessageId?: string };
 type Account = { id: string; generation: string; connectedAt: number; sessionId?: string };
 type Config = { enabled: boolean; accounts: Partial<Record<InboxProvider, Account>> };
 export type InboxDependencies = {
   now?: () => number;
   generate: (owner: string, event: InboxEvent, history: InboxHistoryEntry[]) => Promise<GeneratedInboxDraft>;
-  notify?: (owner: string, draft: InboxDraft) => Promise<Review>;
+  notify?: (owner: string, draft: InboxDraft, pair?: InboxTelegramPair) => Promise<Review>;
   saveImage?: (owner: string, key: string, image: NonNullable<InboxEvent['image']>) => Promise<void>;
   loadImage?: (owner: string, key: string) => Promise<string>;
   deleteImage?: (owner: string, key: string) => Promise<void>;
@@ -167,7 +169,8 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
     }
     return { snapshots, connections };
   }
-  async function update(owner: string, old: Row, draft: InboxDraft, guarded = true, requireLatest = false) {
+  async function update(owner: string, old: Row, draft: InboxDraft, guarded = true, requireLatest = false,
+    prompt?: InboxTelegramEditBinding) {
     const original = decode(old), refs = original.evidence.map(r => ({ kind: r.kind, id: r.id }));
     let guards = '', bindings: (string | number | null)[] = [];
     if (guarded) {
@@ -183,7 +186,11 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
     }
     // Full-record compare-and-swap fences generation, edits, approvals and sends.
     const latest = requireLatest ? `AND NOT EXISTS(SELECT 1 FROM records newer WHERE newer.owner=? AND newer.kind=? AND newer.id<>? AND json_extract(newer.data,'$.event.provider')=? AND json_extract(newer.data,'$.event.accountId')=? AND json_extract(newer.data,'$.event.chatId')=? AND (json_extract(newer.data,'$.event.receivedAt')>? OR newer.created_at>?))` : '';
-    const result = await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND data=? ${guards} ${latest}`).bind(encoded(draft), now(), owner, KIND, old.id, old.data, ...bindings, ...(requireLatest ? [owner, KIND, old.id, original.event.provider, original.event.accountId, original.event.chatId, original.event.receivedAt, original.createdAt] : [])).run();
+    const promptGuard = prompt ? `AND ? > ? AND EXISTS (SELECT 1 FROM keys edit WHERE edit.key=? AND edit.value=?)
+      AND EXISTS (SELECT 1 FROM keys settings WHERE settings.key=?
+        AND json_extract(settings.value,'$.telegramChatId')=? AND json_extract(settings.value,'$.telegramUserId')=?)` : '';
+    const promptBindings = prompt ? [prompt.expiresAt,now(),prompt.key,prompt.raw,'settings:'+owner,prompt.chatId,prompt.userId] : [];
+    const result = await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND data=? ${guards} ${latest} ${promptGuard}`).bind(encoded(draft), now(), owner, KIND, old.id, old.data, ...bindings, ...(requireLatest ? [owner, KIND, old.id, original.event.provider, original.event.accountId, original.event.chatId, original.event.receivedAt, original.createdAt] : []), ...promptBindings).run();
     if (!result.meta.changes) fail(409, 'This reply or its context changed. Review the current draft.');
     if (!ACTIVE.includes(draft.status)) await cleanImages(owner, old.id);
     return get(owner, old.id);
@@ -277,12 +284,12 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
     if (!result.meta.changes) fail(409, 'The message or source context changed during drafting.');
     return get(owner, ready.id);
   }
-  async function notify(owner: string, id: string) {
+  async function notify(owner: string, id: string, pair?: InboxTelegramPair) {
     let old = await row(owner, id), draft = decode(old);
     if (!deps.notify || draft.status !== 'draft' || draft.notification || draft.expiresAt <= now()) return draft;
     draft = await update(owner, old, { ...draft, notification: 'sending' });
     try {
-      const review = await deps.notify(owner, draft);
+      const review = await deps.notify(owner, draft, pair);
       old = await row(owner, id); const current = decode(old);
       if (current.status !== 'draft' || current.revision !== draft.revision) return current;
       return await update(owner, old, { ...current, review, notification: 'sent' });
@@ -294,11 +301,11 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
     }
   }
   function revision(draft: InboxDraft, value: number) { if (!Number.isSafeInteger(value) || value !== draft.revision) fail(409, 'This reply changed. Review its current revision.'); }
-  async function edit(owner: string, id: string, rev: number, value: string) {
+  async function edit(owner: string, id: string, rev: number, value: string, prompt?: InboxTelegramEditBinding) {
     const old = await row(owner, id), draft = decode(old); revision(draft, rev);
     if (draft.status !== 'draft' || draft.expiresAt <= now()) fail(409, 'Prepare a fresh reply before editing.');
-    const changed = await update(owner, old, { ...draft, text: text(value, 'reply under 3,000 characters', 3000), needsInput: null, ownerEdited: true, revision: rev + 1, review: undefined, notification: undefined });
-    return deps.notify ? notify(owner, changed.id) : changed;
+    const changed = await update(owner, old, { ...draft, text: text(value, 'reply under 3,000 characters', 3000), needsInput: null, ownerEdited: true, revision: rev + 1, review: undefined, notification: undefined }, true, false, prompt);
+    return deps.notify ? notify(owner, changed.id, prompt) : changed;
   }
   async function reject(owner: string, id: string, rev: number) {
     const old = await row(owner, id), draft = decode(old); revision(draft, rev);

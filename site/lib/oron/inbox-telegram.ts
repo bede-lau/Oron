@@ -1,8 +1,8 @@
 import { HttpError } from './auth';
 import { db, keyGet, keySet, settings, type Data } from './store';
-import { ownerInbox, INBOX_IMAGE_LIMIT } from './inbox';
+import { ownerInbox, INBOX_IMAGE_LIMIT, type InboxTelegramPair, type InboxTelegramEditBinding } from './inbox';
 import type { InboxDraft, InboxEvent } from './inbox-types';
-import { telegramApi, TelegramDeliveryError } from './telegram';
+import { sendPlainText, telegramApi, TelegramDeliveryError } from './telegram';
 
 const CALLBACK = /^oi:([a-f0-9]{32}):([are])$/;
 const TELEGRAM_TEXT_LIMIT = 4096;
@@ -66,8 +66,10 @@ async function linked(owner: string) {
   if (!s.telegramChatId || !s.telegramUserId) throw new HttpError(409, 'Link your Telegram account to review personal replies.');
   return { chatId: String(s.telegramChatId), userId: String(s.telegramUserId) };
 }
-export async function sendInboxReview(owner: string, draft: InboxDraft): Promise<NonNullable<InboxDraft['review']>> {
-  const target = await linked(owner), nonce = crypto.randomUUID().replaceAll('-', ''), expiresAt = Math.min(draft.expiresAt, Date.now() + 10 * 60_000);
+export async function sendInboxReview(owner: string, draft: InboxDraft, pair?: InboxTelegramPair): Promise<NonNullable<InboxDraft['review']>> {
+  const target = await linked(owner);
+  if (pair && (target.chatId !== pair.chatId || target.userId !== pair.userId)) throw new HttpError(409, 'The Telegram pairing changed.');
+  const nonce = crypto.randomUUID().replaceAll('-', ''), expiresAt = Math.min(draft.expiresAt, Date.now() + 10 * 60_000);
   const body = reviewCard(draft);
   // Keep the complete outgoing draft together; source evidence is available in the web review.
   const result = await telegramApi(owner, 'sendMessage', { chat_id: target.chatId, text: body, link_preview_options: { is_disabled: true } }) as Data;
@@ -106,16 +108,30 @@ async function reviewCallback(owner: string, query: Data) {
   } catch (error) { await answer(owner, query.id, error instanceof HttpError ? error.message.slice(0, 180) : 'The reply could not be reviewed. Open Oron.'); }
   return true;
 }
-async function editReply(owner: string, message: Data) {
-  if (!message.reply_to_message?.message_id) return false;
-  const key = `inbox-edit:${owner}:${message.reply_to_message.message_id}`, raw = await keyGet(key); if (!raw) return false;
-  const target = await linked(owner), edit = JSON.parse(raw) as Data;
-  if (message.chat?.type !== 'private' || message.from?.is_bot || String(message.chat.id) !== target.chatId || String(message.from?.id) !== target.userId) return true;
-  if (edit.expiresAt <= Date.now()) { await tell(owner, 'That reply review expired. Open Oron for the current draft.'); return true; }
-  if (typeof message.text !== 'string' || !message.text.trim() || message.text.length > 3000) { await tell(owner, 'Send the complete reply as text under 3,000 characters.'); return true; }
-  try { await ownerInbox().edit(owner, edit.id, edit.revision, message.text); await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(key, raw).run(); }
-  catch (error) { await tell(owner, error instanceof HttpError ? error.message : 'The reply could not be updated. Open Oron.'); }
-  return true;
+type InboxEditPrompt = InboxTelegramEditBinding & { id: string; revision: number };
+
+/** Read authority from the exact private edit prompt, without exposing it to the model. */
+export async function inboxEditPrompt(owner: string, pair: InboxTelegramPair, promptId: number): Promise<InboxEditPrompt | null> {
+  if (!Number.isSafeInteger(promptId) || promptId <= 0) return null;
+  const key = `inbox-edit:${owner}:${promptId}`;
+  const raw = await keyGet(key);
+  if (!raw) return null;
+  try {
+    const edit = JSON.parse(raw) as InboxEditPrompt;
+    if (edit?.chatId !== pair.chatId || edit.userId !== pair.userId || typeof edit.id !== 'string'
+      || !Number.isSafeInteger(edit.revision) || !Number.isFinite(edit.expiresAt) || edit.expiresAt <= Date.now()) return null;
+    return { ...edit, key, raw };
+  } catch { return null; }
+}
+
+export async function applyTelegramInboxEdit(owner: string, edit: InboxEditPrompt, text: string) {
+  try {
+    await ownerInbox().edit(owner, edit.id, edit.revision, text, edit);
+    await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(edit.key, edit.raw).run();
+  } catch (error) {
+    const message = error instanceof HttpError ? error.message : 'I couldn’t update that reply. Open the draft in Oron';
+    await sendPlainText(owner, message, edit);
+  }
 }
 async function imageFromTelegram(owner: string, message: Data): Promise<InboxEvent['image'] | undefined> {
   const candidates = Array.isArray(message.photo) ? [...message.photo].reverse() : [];
@@ -158,7 +174,6 @@ export async function handleInboxTelegramUpdate(owner: string, value: unknown) {
   if (!value || typeof value !== 'object') return false;
   const update = value as Data;
   if (update.callback_query && CALLBACK.test(String(update.callback_query.data))) return reviewCallback(owner, update.callback_query);
-  if (update.message && await editReply(owner, update.message)) return true;
   return businessUpdate(owner, update);
 }
 export async function deliverTelegramInbox(owner: string) {
