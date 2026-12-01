@@ -50,6 +50,7 @@ export const INTEGRATION_OPERATIONS:Readonly<Record<string,IntegrationOperation>
  op({id:'action.email.send',provider:'gmail',kind:'write',scope:'One reviewed email to the exact recipient in the owner request.',approval:'owner_review',idempotent:true,executor:'action.provider',modules:['action.email'],actionKind:'email',selectedScopeAllowed:false}),
  op({id:'action.calendar.create',provider:'calendar',kind:'write',scope:'One reviewed event on the inspected calendar.',approval:'owner_review',idempotent:true,executor:'action.provider',modules:['action.calendar'],actionKind:'calendar',selectedScopeAllowed:false}),
  op({id:'action.calendar.update',provider:'calendar',kind:'write',scope:'One reviewed update of an exact re-read event revision.',approval:'owner_review',idempotent:true,executor:'action.provider',actionKind:'calendar',selectedScopeAllowed:false}),
+ op({id:'action.calendar.cancel',provider:'calendar',kind:'write',scope:'One reviewed cancellation of a standalone event organized by the primary Calendar, with no guests, at its inspected version.',approval:'owner_review',idempotent:true,executor:'action.provider',selectedScopeAllowed:false}),
  op({id:'action.task.create',provider:'tasks',kind:'write',scope:'One reviewed Google Task on the inspected list.',approval:'owner_review',idempotent:true,executor:'action.provider',modules:['action.task'],actionKind:'task',selectedScopeAllowed:false}),
  op({id:'action.notion.append',provider:'notion',kind:'write',scope:'One reviewed append to the inspected shared page.',approval:'owner_review',idempotent:true,executor:'action.provider',modules:['action.notion'],actionKind:'notion',selectedScopeAllowed:false}),
  op({id:'vault.export',provider:'vault',kind:'write',scope:'Export selected app-owned vault pages to the configured GitHub vault folder with base-SHA checks.',approval:'owner_review',idempotent:true,executor:'agent.direct',selectedScopeAllowed:true}),
@@ -72,7 +73,7 @@ export function operationForModule(moduleId:string):IntegrationOperation|null{
  return Object.values(INTEGRATION_OPERATIONS).find(operation=>operation.modules?.includes(moduleId))??null;
 }
 export function operationForAction(kind:string):IntegrationOperation{
- const id=kind==='contact'?'action.contacts.create':kind==='gmail-label'?'action.gmail.label.create':kind==='email'?'action.email.send':kind==='calendar'?'action.calendar.create':kind==='calendar-update'?'action.calendar.update':kind==='task'?'action.task.create':kind==='notion'?'action.notion.append':null;
+ const id=kind==='contact'?'action.contacts.create':kind==='gmail-label'?'action.gmail.label.create':kind==='email'?'action.email.send':kind==='calendar'?'action.calendar.create':kind==='calendar-update'?'action.calendar.update':kind==='calendar-cancel'?'action.calendar.cancel':kind==='task'?'action.task.create':kind==='notion'?'action.notion.append':null;
  if(!id)throw new IntegrationOperationError(`No registered operation for action kind: ${kind}`);
  return operationFor(id);
 }

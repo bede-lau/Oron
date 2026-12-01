@@ -1531,3 +1531,183 @@ test('reviewed Telegram Gmail decision watch verifies the exact reply and stops 
  assert.equal(await conversationStore(db()).remove('owner',store('start-relink')?.conversationId),true);
  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='gmail-decision-watch'").get()?.n,0);
 });
+
+const CANCEL_TEXT='Cancel Calendar event “Private rehearsal” on 2026-10-31 at 7 pm';
+async function cancellationFixture(t:Context){
+ const f=fixture(t);
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
+ await keySet('owner','owner');
+ await f.connect();
+ await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London',googleExpires:NOW+3*86_400_000});
+ const event:Data={id:'personal-1',summary:'Private rehearsal',status:'confirmed',eventType:'default',organizer:{self:true},etag:'"snapshot-1"',
+  start:{dateTime:'2026-10-31T19:00:00Z'},end:{dateTime:'2026-10-31T20:30:00Z'},htmlLink:'https://calendar.google.com/calendar/event?eid=personal-1'};
+ const state={event,requests:[] as {method:string,url:URL,headers:Headers}[],listCopy:false,lost:false,absent:false,wrongTombstone:false,precondition:false};
+ const delegate=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input)),method=init?.method??'GET';
+  if(url.hostname!=='www.googleapis.com'||!url.pathname.startsWith('/calendar/v3/calendars/primary/events'))return delegate(input,init);
+  state.requests.push({method,url,headers:new Headers(init?.headers)});
+  if(url.pathname.endsWith('/events')&&method==='GET'){
+   return Response.json({items:state.listCopy?[event,{...event,id:'personal-2'}]:[event]});
+  }
+  assert.ok(url.pathname.endsWith('/events/personal-1'));
+  if(method==='GET'){
+   if(state.absent)return new Response(null,{status:404});
+   if(event.status==='cancelled')return Response.json({id:state.wrongTombstone?'personal-2':event.id,status:'cancelled'});
+   return Response.json(event);
+  }
+  assert.equal(method,'DELETE');
+  assert.equal(url.searchParams.get('sendUpdates'),'none');
+  assert.equal(new Headers(init?.headers).get('If-Match'),event.etag);
+  assert.equal(init?.body,undefined);
+  if(state.precondition)return Response.json({error:{code:412}},{status:412});
+  event.status='cancelled';
+  if(state.lost)throw new Error('fixture lost the Calendar DELETE response');
+  return new Response(null,{status:204});
+ };
+ const chat={id:123,type:'private'},from={id:456};
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+ };
+ const message=async(id:number,text:string)=>{
+  f.router.push({tool:'review_calendar_cancellation',args:{}});
+  await deliver({update_id:id,message:{message_id:id,chat,from,text}});
+ };
+ const texts=()=>f.telegram.filter(item=>item.method==='sendMessage').map(item=>String(item.body.text));
+ const approve=async(id:number,user=456)=>{
+  const markup=f.telegram.filter(item=>item.method==='editMessageReplyMarkup'&&item.body.reply_markup?.inline_keyboard?.[0]?.[0]?.text==='Approve cancellation').at(-1)?.body;
+  assert.ok(markup,'a signed cancellation review must exist before approval');
+  const update={update_id:id,callback_query:{id:String(id),from:{id:user},message:{message_id:markup.message_id,chat},data:markup.reply_markup.inline_keyboard[0][0].callback_data}};
+  await deliver(update);
+  await deliver(update);
+ };
+ const action=async()=>{const [saved]=await ownerActions().list('owner');assert.ok(saved);return saved;};
+ return {f,state,message,texts,approve,action};
+}
+
+test('a live Calendar cancellation needs a model-selected exact review and one signed owner approval',async t=>{
+ const {f,state,message,texts,approve,action}=await cancellationFixture(t);
+ await message(901,CANCEL_TEXT);
+ const router=f.requests.find(item=>item.url.hostname==='api.openai.com');
+ assert.deepEqual(router?.body?.tools.map((tool:Data)=>tool.name).sort(),['clarify_request','review_calendar_cancellation']);
+ assert.doesNotMatch(String(router?.body?.input),/Private rehearsal|personal-1|snapshot/);
+ const review=texts().find(text=>text.startsWith('Cancel this event?'));
+ assert.ok(review);
+ assert.match(review,/Private rehearsal.*\n.*7[\s\S]*8:30 pm.*\nOn your primary calendar/i);
+ assert.doesNotMatch(review,/personal-1|snapshot-1|Verified account|https:\/\//);
+ assert.equal((await action()).status,'draft');
+ assert.equal((await action()).evidenceRefs?.[0]?.id,'personal-1');
+ assert.deepEqual(state.requests.map(item=>item.method),['GET','GET']);
+ const draft=await action();
+ await assert.rejects(ownerActions().create('owner',draft.payload),/Ask Oron in chat/);
+ await assert.rejects(ownerActions().edit('owner',draft.id,draft.revision,draft.payload),/fresh cancellation review/);
+ await approve(902,999);
+ assert.deepEqual(state.requests.map(item=>item.method),['GET','GET']);
+ await approve(903);
+ await approve(904);
+ const verified=await action();
+ assert.equal(verified.status,'succeeded');
+ assert.equal(verified.receipt?.externalId,'personal-1');
+ assert.equal(verified.receipt?.verified,true);
+ assert.equal(texts().filter(line=>line==='Cancelled').length,1);
+ assert.deepEqual(state.requests.map(item=>item.method),['GET','GET','GET','DELETE','GET']);
+});
+
+test('Calendar cancellation holds ambiguous or shared events and rejects both stale snapshots and ETag races',async t=>{
+ const {f,state,message,texts,approve,action}=await cancellationFixture(t);
+ state.listCopy=true;
+ await message(911,CANCEL_TEXT.replace(' at 7 pm',''));
+ assert.match(texts().at(-1)??'',/more than one match/);
+ assert.equal(f.actionCount(),0);
+ state.listCopy=false;
+ state.event.attendees=[{email:'guest@example.com'}];
+ await message(912,CANCEL_TEXT);
+ assert.match(texts().at(-1)??'',/no guests/);
+ assert.equal(f.actionCount(),0);
+ delete state.event.attendees;
+ state.event.organizer={self:false};
+ await message(913,CANCEL_TEXT);
+ assert.equal(f.actionCount(),0);
+ state.event.organizer={self:true};
+ state.event.recurringEventId='series1';
+ await message(914,CANCEL_TEXT);
+ assert.equal(f.actionCount(),0);
+ delete state.event.recurringEventId;
+ await message(915,CANCEL_TEXT);
+ state.event.etag='"snapshot-2"';
+ await approve(916);
+ assert.equal(state.requests.filter(item=>item.method==='DELETE').length,0);
+ assert.equal((await action()).status,'failed');
+ await message(917,CANCEL_TEXT);
+ state.precondition=true;
+ await approve(918);
+ const recent=await ownerActions().list('owner');
+ assert.equal(recent.length,2);
+ assert.ok(recent.every(item=>item.status==='failed'&&item.receipt===undefined));
+ assert.equal(state.requests.filter(item=>item.method==='DELETE').length,1);
+ assert.equal(state.event.status,'confirmed');
+});
+
+test('a lost Calendar cancellation response is checked by the scheduler and bare absence never confirms it',async t=>{
+ const {state,message,texts,approve,action}=await cancellationFixture(t);
+ await message(921,CANCEL_TEXT);
+ state.lost=true;
+ await approve(922);
+ assert.equal((await action()).status,'unknown');
+ assert.ok(texts().includes('I’ll check and let you know'));
+ state.absent=true;
+ const tick=async(now:number)=>{t.mock.timers.setTime(now);await tickScheduled('owner',now);};
+ const morning=Date.UTC(2026,9,31,9);
+ await tick(morning);
+ assert.equal((await action()).status,'unknown');
+ state.absent=false;
+ state.wrongTombstone=true;
+ await tick(morning+16*60_000);
+ assert.equal((await action()).status,'unknown');
+ state.wrongTombstone=false;
+ await tick(morning+32*60_000);
+ await tick(morning+48*60_000);
+ assert.equal((await action()).status,'succeeded');
+ assert.equal((await action()).receipt?.externalId,'personal-1');
+ assert.equal(state.requests.filter(item=>item.method==='DELETE').length,1);
+ assert.equal(texts().filter(line=>line==='Cancelled').length,1);
+});
+
+test('an all-day Calendar cancellation review can be discarded without removing the event',async t=>{
+ const {f,state,message,texts,approve,action}=await cancellationFixture(t);
+ const {isCalendarCancellationRequest}=await import('../lib/oron/calendar-cancellation.ts');
+ for(const phrasing of [
+  'Should I cancel Calendar event “Private rehearsal” on 2026-10-31?',
+  'Please do not cancel Calendar event “Private rehearsal” on 2026-10-31',
+  'Taylor said cancel Calendar event “Private rehearsal” on 2026-10-31',
+  'Cancel the “Private rehearsal” calendar draft',
+ ])assert.equal(isCalendarCancellationRequest(phrasing),false,phrasing);
+ await message(931,'Cancel Calendar event “Private rehearsal”');
+ assert.match(texts().at(-1)??'',/exact title and date/);
+ assert.equal(state.requests.length,0);
+ state.event.start={date:'2026-10-31'};
+ state.event.end={date:'2026-11-02'};
+ await message(932,'Cancel “Private rehearsal” on 2026-10-31 from my Google Calendar');
+ const draft=await action();
+ assert.equal(draft.payload.kind,'calendar-cancel');
+ if(draft.payload.kind==='calendar-cancel')assert.deepEqual([draft.payload.start,draft.payload.end,draft.payload.allDay],['2026-10-31','2026-11-02',true]);
+ assert.ok(texts().some(text=>text.includes('Cancel this event?')&&text.includes('(all day)')));
+ f.router.push({tool:'cancel_action',args:{request:'Cancel the “Private rehearsal” calendar draft'}});
+ const pending:Promise<unknown>[]=[];
+ await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+  method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+  body:JSON.stringify({update_id:933,message:{message_id:933,chat:{id:123,type:'private'},from:{id:456},text:'Cancel the “Private rehearsal” calendar draft'}}),
+ }),{waitUntil(promise){pending.push(promise);}});
+ await Promise.all(pending);
+ assert.equal((await action()).status,'cancelled');
+ assert.ok(texts().includes('Draft discarded'));
+ await approve(934);
+ assert.equal(state.requests.filter(item=>item.method==='DELETE').length,0);
+ assert.equal(state.event.status,'confirmed');
+});

@@ -36,7 +36,7 @@ async function connection(owner:string,payload:ActionPayload):Promise<ActionConn
   if(!s.notionToken)throw new ActionError(409,'Connect Notion and share the target page first.');
   return {target:await inspectNotionActionTarget(payload.pageId,await unseal(s.notionToken,owner)),fingerprint:await actionHash(s.notionToken),guards:[{path:'$.notionToken',value:s.notionToken}]};
  }
- const required=payload.kind==='contact'?contactsWriteScope:payload.kind==='gmail-label'?labelScope:payload.kind==='email'?sendScope:payload.kind==='calendar'||payload.kind==='calendar-update'?calendarScope:tasksScope;
+ const required=payload.kind==='contact'?contactsWriteScope:payload.kind==='gmail-label'?labelScope:payload.kind==='email'?sendScope:payload.kind==='calendar'||payload.kind==='calendar-update'||payload.kind==='calendar-cancel'?calendarScope:tasksScope;
  if(!s.googleAccessToken||!Array.isArray(s.googleScopes)||!s.googleScopes.includes(required))throw new ActionError(409,'Enable Google action permissions from Action review before approving.');
  const initialId=s.googleConnectionId;
  const token=await googleToken(owner);s=await settings(owner);

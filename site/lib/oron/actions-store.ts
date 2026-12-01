@@ -10,6 +10,8 @@ import {evidenceAnchorScopeSql} from './evidence-anchor-sql.ts';
 import {isCalendarEventColorId} from './calendar-colors.ts';
 import {isNoLocationWord} from './calendar-location';
 import {eventIdentity as canonicalEventIdentity} from './calendar-evidence.ts';
+import {calendarCancellationEventId,calendarCancellationTag,cancellationInterval} from './calendar-cancellation-provider';
+import {validTimeZone} from './schedule-time';
 
 type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
 /** Durable, content-free evidence refs persisted on a draft (no raw source snapshot). */
@@ -100,6 +102,14 @@ export function normalizeAction(value:unknown):ActionPayload{
   try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
   if((start===new Date(priorStart).toISOString()&&end===new Date(priorEnd).toISOString()&&location===priorLocation)||/[\r\n]/.test(etag)||/[\r\n]/.test(updated))throw new ActionError(400,'Choose at least one calendar event change.');
   return {kind:'calendar-update',calendarId,eventId,title,timeZone,start:new Date(start).toISOString(),end:new Date(end).toISOString(),location,...(literal?{literalLocation:true as const}:{}),previous:{start:new Date(priorStart).toISOString(),end:new Date(priorEnd).toISOString(),location:priorLocation,etag,updated}};
+ }
+ if(x.kind==='calendar-cancel'){
+  only(x,['kind','eventId','title','timeZone','start','end','allDay','etag']);
+  const {eventId,etag,timeZone,allDay}=x;
+  const interval=typeof allDay==='boolean'?cancellationInterval(x.start,x.end,allDay):null;
+  const title=text(x.title,'an event title',200);
+  if(!calendarCancellationEventId(eventId)||!calendarCancellationTag(etag)||typeof allDay!=='boolean'||!interval||!validTimeZone(timeZone)||/[\x00-\x1f\x7f]/.test(title))throw new ActionError(400,'Choose one verified Calendar event to cancel.');
+  return {kind:'calendar-cancel',eventId,title,timeZone,...interval,allDay,etag};
  }
  if(x.kind==='task'){
   only(x,['kind','taskListId','title','notes','due']);const taskListId=text(x.taskListId,'a Google Tasks list ID',1024),title=text(x.title,'a task title',200),notes=text(x.notes??'','task notes',8000,true),due=x.due===null?null:text(x.due,'a due date',10);
@@ -235,6 +245,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   extraGuard?:{sql:string;bindings:(string|number)[]}})={}){
   const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,availabilityCheck,eventIdentity:suppliedIdentity,evidenceRefs,extraGuard:callerGuard,...recordContext}=context;
   const normalizedPayload=normalizeAction(payload);
+  if(normalizedPayload.kind==='calendar-cancel'&&(!turn||!lookupConnectionGuard||!recordContext.conversationId))throw new ActionError(400,'Ask Oron in chat to check the event and prepare a cancellation.');
   // Every calendar create carries an owner-scoped canonical identity, so no entry point (API, workflow,
   // model-prepared or booking) can hold two active copies of one event. Evidence-backed callers supply theirs.
   const eventIdentity=suppliedIdentity??(normalizedPayload.kind==='calendar'?{...(await canonicalEventIdentity(owner,{title:normalizedPayload.title,start:normalizedPayload.start,end:normalizedPayload.end,calendarId:normalizedPayload.calendarId,calendars:[normalizedPayload.calendarId],allDay:normalizedPayload.allDay,timeZone:normalizedPayload.timeZone})),source:'payload' as const}:undefined);
@@ -328,6 +339,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(expectedStatus&&a.status!==expectedStatus||!['draft','approved'].includes(a.status))throw new ActionError(409,'This action has already been attempted, reviewed or cancelled.');
   const data=JSON.parse(old.data);delete data.approval;delete data.target;delete data.targetConnectionHash;delete data.targetInspectedAt;delete data.targetPayloadHash;
   const next=normalizeAction(payload);
+  if(a.payload.kind==='calendar-cancel'||next.kind==='calendar-cancel')throw new ActionError(409,'Ask Oron for a fresh cancellation review to change the event.');
   if(a.whatsAppMeeting&&a.whatsAppMeeting.payloadHash!==await actionHash(next))throw new ActionError(409,'Ask Oron to check the WhatsApp meeting again before changing its details.');
   const check=a.availabilityCheck;
   if(check?.allowOverlap&&(next.kind!=='calendar'||next.allDay===true||check.allowOverlap.calendarId!==next.calendarId||check.allowOverlap.timeZone!==next.timeZone||check.start!==Date.parse(next.start)||check.end!==Date.parse(next.end))){
