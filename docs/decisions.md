@@ -467,3 +467,7 @@ The existing private scheduler checks due watches, never resubmits a registratio
 ## Telegram public browser reads
 
 An explicit request from the paired owner can use the existing read-only cloud browser on a single approved HTTPS site. Oron’s chat model selects the tool, and the Site sends only the current public-page task to the signed executor. The job is linked to the original Telegram update and committed turn. The signed delivery tick can return a terminal result even after both apps close. Pairing and conversation privacy are checked before delivery. Potentially delivered results are never resent, and sources are omitted unless requested.
+
+## Reviewed Gmail decision and deadline watches
+
+An owner can review and confirm a private watch on one exact Gmail message, one decision-maker address and one deadline. The model selects the chat tool. Code validates the literal request, pins the reviewed Gmail thread and current pairing, and advances the saved state. A bounded Gmail adapter supplies only later messages from the selected sender with direct thread references. The existing Decisions API classifies explicit decisions from current plaintext. The Gmail message itself is the evidence. Pending and unknown replies stay open. The signed delivery tick handles the final check, quiet hours and a single outcome notice. No provider messages or external changes are made.
