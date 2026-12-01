@@ -69,3 +69,10 @@ export function extractStudentCommitment(text:string,timeZone:string,now:number)
  }
  return {task,person,personState,date,time,timeZone,followUp};
 }
+
+export function extractPastedStudentCommitment(text:string,timeZone:string,now:number):CommitmentFields{
+ const fields=extractStudentCommitment(text,timeZone,now);
+ const subject=/^([\p{Lu}][\p{L}\p{M}’'-]*(?: [\p{Lu}][\p{L}\p{M}’'-]*){0,4}) asked me to ([\s\S]+)$/u.exec(fields.task);
+ if(!subject||!literalPerson(subject[1])||!subject[2].trim())return fields;
+ return {...fields,task:subject[2].trim(),person:subject[1],personState:'named'};
+}

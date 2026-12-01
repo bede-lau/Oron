@@ -57,6 +57,50 @@ async function setup(t){
  return {api,day,action,review,confirm,capture,change,apply,outbound,db};
 }
 
+test('compiled private pasted note needs an explicit review and saves one exact commitment',{timeout:30_000},async t=>{
+ const f=await setup(t);
+ const note='Maya asked me to share the seminar slides.\n  Only the seminar packet goes to the group by tomorrow after seminar Europe/London.';
+ const request={operation:'review-pasted-commitment',text:note,timeZone:'UTC',version:null};
+ const ordinary=await f.action(a,{text:note,timeZone:'UTC'});
+ assert.equal(ordinary.stage,undefined);
+ assert.deepEqual((await f.day(a)).commitments,[]);
+ const pasted=await f.action(a,request);
+ assert.equal(pasted.stage,'pending',pasted.message);
+ assert.equal(pasted.captureText,note);
+ assert.deepEqual([pasted.commitmentFields.person,pasted.commitmentFields.personState],['Maya','named']);
+ assert.equal(pasted.commitmentFields.time,'');
+ assert.equal(pasted.commitmentFields.timeZone,'Europe/London');
+ const retry=await f.action(a,request);
+ assert.equal(retry.version,pasted.version);
+ assert.deepEqual(retry.commitmentFields,pasted.commitmentFields);
+ assert.equal(retry.captureText,note);
+ assert.equal((await f.confirm(a,pasted.version)).stage,'pending');
+ await f.action(a,{...request,text:'A second unsaved note'},409);
+ assert.deepEqual((await f.day(a)).commitments,[]);
+ assert.doesNotMatch(JSON.stringify(await f.day(b)),/Only the seminar packet/);
+ const fields={...pasted.commitmentFields,task:'Share seminar slides',person:'Maya',personState:'named',
+  date:deadline.date,time:'16:00',timeZone:'UTC',followUp:null};
+ const reviewed=await f.review(a,pasted.version,fields);
+ assert.equal(reviewed.stage,'review',reviewed.message);
+ assert.equal(reviewed.captureText,note);
+ assert.deepEqual((await f.day(a)).commitments,[]);
+ await f.confirm(b,reviewed.version,409);
+ assert.equal((await f.confirm(a,reviewed.version)).stage,'saved');
+ assert.equal((await f.confirm(a,reviewed.version)).stage,'saved');
+ const own=await f.day(a);
+ assert.deepEqual(own.commitments.map(item=>item.fields),[fields]);
+ assert.deepEqual(own.reminders,[]);
+ const literalCommand='what is on my calendar tomorrow';
+ const peer=await f.action(b,{...request,text:literalCommand});
+ assert.equal(peer.stage,'pending');
+ assert.equal(peer.captureText,literalCommand);
+ assert.deepEqual((await f.day(b)).commitments,[]);
+ const keys=await f.db.prepare('SELECT value FROM keys').all();
+ const records=await f.db.prepare('SELECT data FROM records').all();
+ assert.doesNotMatch(JSON.stringify([...keys.results,...records.results]),/Only the seminar packet|Share seminar slides/);
+ assert.deepEqual(f.outbound,[]);
+});
+
 test('compiled commitments keep the due date distinct from the scheduled private follow-up',{timeout:30_000},async t=>{
  const f=await setup(t);
  const typed='Capture a commitment: Return the lab notebook by '+deadline.date+' at 16:00 UTC, remind me on '+followUp.date+' at 15:00 Asia/Kolkata';
