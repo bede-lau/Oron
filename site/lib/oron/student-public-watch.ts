@@ -14,6 +14,9 @@ import {studentGrantCurrent,studentMutationGuard,studentWatchActors,studentWatch
 import {sendStudentCheckin,studentDeliveryBinding,studentDeliveryGuard,type StudentDeliveryBinding} from './student-telegram';
 
 const KIND='student-public-page-watch';
+const DELETE_KIND='student-public-page-watch-delete-tombstone';
+const deleteReviewMs=10*60_000;
+const deleteTombstoneMs=15*60_000;
 export const studentTopicWatchesEnabled=()=>runtime().STUDENT_TOPIC_WATCHES_ENABLED==='true';
 const leaseMs=5*60_000;
 type Transport={id:string;at:number;zone:string;status:'pending'|'sent'|'not-sent'|'uncertain';messageId?:number};
@@ -141,6 +144,60 @@ export async function studentWatches(g:StudentGrant){
  await access(g);
  return Promise.all((await list(g.scope,KIND,50)).map(row=>view(g,row)));
 }
+type WatchDeleteReview={token:string;watch:Pick<StudentWatchView,'id'|'url'|'hours'|'telegram'|'status'>&Partial<Pick<StudentWatchView,'source'|'query'|'phrase'>>;expires:number};
+type WatchDeleteApproval={id:string;generation:string|null;rowGeneration:string|null;version:string;receipt:string;expires:number};
+export async function reviewDeleteStudentWatch(g:StudentGrant,input:Data,now=Date.now()):Promise<WatchDeleteReview>{
+ await access(g);
+ if(!input||Object.keys(input).some(key=>!['operation','id','version'].includes(key))||input.operation!=='reviewDelete'||typeof input.id!=='string'||typeof input.version!=='string')throw changed();
+ const row=await get(g.scope,KIND,input.id);
+ if(!row||row.version!==input.version)throw changed();
+ if(inDelivery(row,now))throw new HttpError(409,'A watch alert is being sent. Refresh before removing it.');
+ const current=await view(g,row,now),expires=now+deleteReviewMs;
+ const approval:WatchDeleteApproval={id:row.id,generation:g.generation,rowGeneration:row.generation??null,version:row.version,receipt:crypto.randomUUID(),expires};
+ const watch:WatchDeleteReview['watch']={id:row.id,url:current.url,hours:current.hours,telegram:current.telegram,status:current.status,...(current.source?{source:current.source}:{}),...(current.query?{query:current.query}:{}),...(current.phrase?{phrase:current.phrase}:{})};
+ return {token:await seal(JSON.stringify(approval),aad(g)+':delete-review'),watch,expires};
+}
+export async function confirmDeleteStudentWatch(g:StudentGrant,input:Data,now=Date.now()):Promise<{status:'deleted';id:string}>{
+ await access(g);
+ let approval:WatchDeleteApproval;
+ try{
+  if(!input||Object.keys(input).some(key=>!['operation','token'].includes(key))||input.operation!=='confirmDelete'||typeof input.token!=='string'||input.token.length>4000)throw changed();
+  approval=JSON.parse(await unseal(input.token,aad(g)+':delete-review'));
+ }catch{throw changed();}
+ const writeAt=Math.max(now,Date.now());
+ if(approval.generation!==g.generation||!approval.id||!approval.version||!approval.receipt||approval.expires<=writeAt)throw changed();
+ const tombstone=await get(g.scope,DELETE_KIND,approval.id);
+ if(tombstone&&tombstone.receipt===approval.receipt&&tombstone.expires>writeAt)return {status:'deleted',id:approval.id};
+ const row=await get(g.scope,KIND,approval.id);
+ if(!row||row.version!==approval.version||(row.generation??null)!==approval.rowGeneration||inDelivery(row,writeAt))throw changed();
+ const permission=gate(g),receipt=approval.receipt,tombstoneData=JSON.stringify({receipt,expires:writeAt+deleteTombstoneMs});
+ const reviewKey='student-public-watch-review:'+g.scope,raw=await keyGet(reviewKey);
+ let clearTelegramReview=false;
+ if(raw){
+  try{
+   const pending=JSON.parse(raw) as {token?:string};
+   if(typeof pending.token==='string'){
+    const proposal=JSON.parse(await unseal(pending.token,aad(g)+':review')) as Proposal;
+    clearTelegramReview=proposal.id===approval.id;
+   }
+  }catch{clearTelegramReview=false;}
+ }
+ const remove= db().prepare(`UPDATE records SET kind=?,data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.generation') IS ?
+  AND (json_extract(data,'$.transport.status') IS NOT 'pending' OR json_extract(data,'$.transport.at')<=?)${permission.sql}`)
+  .bind(DELETE_KIND,tombstoneData,writeAt,g.scope,KIND,approval.id,approval.version,approval.rowGeneration,writeAt-leaseMs,...permission.bindings);
+ const statements=[remove];
+ if(clearTelegramReview&&raw)statements.push(db().prepare(`UPDATE keys SET value=json_remove(value,'$.token','$.code','$.expires','$.claim'),updated_at=? WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.receipt')=?)${permission.sql}`)
+  .bind(writeAt,reviewKey,raw,g.scope,DELETE_KIND,approval.id,receipt,...permission.bindings));
+ const results=await db().batch(statements);
+ if(results[0]?.meta?.changes)return {status:'deleted',id:approval.id};
+ const after=await get(g.scope,DELETE_KIND,approval.id);
+ if(after?.receipt===receipt&&after.expires>Math.max(now,Date.now()))return {status:'deleted',id:approval.id};
+ throw changed();
+}
+export async function purgeStudentWatchTombstones(now=Date.now()){
+ return db().prepare(`DELETE FROM records WHERE id IN (SELECT id FROM records WHERE kind=? AND json_valid(data) AND json_type(data,'$.expires') IN ('integer','real') AND json_extract(data,'$.expires')<=? ORDER BY updated_at LIMIT 100) AND kind=? AND json_extract(data,'$.expires')<=?`)
+  .bind(DELETE_KIND,now,DELETE_KIND,now).run();
+}
 export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentDeliveryBinding,now=Date.now()):Promise<StudentWatchReview>{
  await access(g);
  const topic=input.source==='public-topic',googleNews=input.source==='google-news';
@@ -203,7 +260,7 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  if(p.source==='sec-filings'&&!sec)throw new HttpError(409,secWatchChanged);
  const existing=await get(g.scope,KIND,p.id);if(existing)return view(g,existing);
  if(p.end&&p.end.at<=Math.max(now,Date.now()))throw new HttpError(409,'The watch end date passed. Review a new watch.');
- if(p.expires<=now)throw new HttpError(409,'The watch review expired. Review the page again.');
+ if(p.expires<=Math.max(now,Date.now()))throw new HttpError(409,'The watch review expired. Review the page again.');
  const channel=p.channel?await studentDeliveryBinding(g):null;
  if(p.channel&&channel?.version!==p.channel)throw changed();
  const permission=gate(g,via??channel??undefined);
@@ -212,11 +269,12 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  const config=await seal(JSON.stringify(cfg),aad(g)+p.id);
  const sourceHash=p.source==='public-topic'?await digest(JSON.stringify([g.scope,p.source,p.query])):p.source==='vortex-concerts'?await concertFilterHash(g.scope,p.phrase):await digest(JSON.stringify(p.source?[g.scope,p.url,p.source]:[g.scope,p.url]));
  const data={config,sourceHash,...(p.source==='public-topic'?{lane:'public-topic'}:{}),...(p.end?{endAt:p.end.at}:{}),version:crypto.randomUUID(),generation:g.generation,status:'active',nextAt:now,baseline:null,outcome:'Awaiting first check',checkedAt:null,changedAt:null,alert:'None'};
- if(sec&&(!sec.current()||p.expires<=Math.max(now,Date.now())))throw changed();
+ const writeAt=Math.max(now,Date.now());
+ if(sec&&(!sec.current()||p.expires<=writeAt))throw changed();
  await db().prepare(`INSERT OR IGNORE INTO records(id,owner,kind,data,created_at,updated_at)
   SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.status')<>'stopped' AND json_extract(data,'$.generation') IS ? AND ${beforeEndSql})<8 AND (SELECT count(*) FROM records WHERE owner=? AND kind=?)<50
-   AND NOT EXISTS(SELECT 1 FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.generation') IS ? AND json_extract(data,'$.status')<>'stopped' AND json_extract(data,'$.sourceHash')=? AND ${beforeEndSql}) AND (? IS NULL OR ?>?)${permission.sql}`)
-  .bind(p.id,g.scope,KIND,JSON.stringify(data),now,now,g.scope,KIND,g.generation,now,g.scope,KIND,g.scope,KIND,g.generation,sourceHash,now,p.end?.at??null,p.end?.at??null,Math.max(now,Date.now()),...permission.bindings).run();
+   AND NOT EXISTS(SELECT 1 FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.generation') IS ? AND json_extract(data,'$.status')<>'stopped' AND json_extract(data,'$.sourceHash')=? AND ${beforeEndSql}) AND (? IS NULL OR ?>?) AND ?<?${permission.sql}`)
+  .bind(p.id,g.scope,KIND,JSON.stringify(data),now,now,g.scope,KIND,g.generation,now,g.scope,KIND,g.scope,KIND,g.generation,sourceHash,now,p.end?.at??null,p.end?.at??null,writeAt,writeAt,p.expires,...permission.bindings).run();
  const row=await get(g.scope,KIND,p.id);if(!row)throw new HttpError(409,'Review your saved watches: this page may already be open, access changed, or the eight-open / 50-saved limit was reached.');
  return view(g,row);
 }

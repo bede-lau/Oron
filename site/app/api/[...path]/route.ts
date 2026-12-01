@@ -391,6 +391,8 @@ async function handle(request:Request){
     if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a watch action.');
     if(input.operation==='review')data=await watch.reviewStudentWatch(access.grant,input);
     else if(input.operation==='confirm')data=await watch.confirmStudentWatch(access.grant,input.token);
+    else if(input.operation==='reviewDelete')data=await watch.reviewDeleteStudentWatch(access.grant,input);
+    else if(input.operation==='confirmDelete')data=await watch.confirmDeleteStudentWatch(access.grant,input);
     else if(input.operation==='checkNow')data=await watch.checkStudentWatchNow(access.grant,input);
     else if(input.operation==='reviewSchedule')data=await watch.reviewWatchSchedule(access.grant,input);
     else if(input.operation==='confirmSchedule')data=await watch.confirmWatchSchedule(access.grant,input);

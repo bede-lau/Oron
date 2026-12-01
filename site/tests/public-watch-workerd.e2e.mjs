@@ -722,6 +722,72 @@ test('compiled TechCrunch watch preserves its baseline through an outage and sen
  assert.equal(reads,4);assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled student watch deletion clears one queued alert and prevents an old approval from recreating it',{timeout:45_000},async t=>{
+ const item=(id,stamp)=>`<item><guid>${id}</guid><title>${id}</title><link>https://techcrunch.com/2026/12/01/${id}/</link><pubDate>${new Date(stamp).toUTCString()}</pubDate></item>`;
+ const initial=item('fixture-baseline',Date.now()-60_000);
+ let published=0,reads=0;
+ const f=await openWorker(t,()=>{
+  reads++;
+  const fresh=published?item('fixture-new-story',published):'';
+  return new Response(`<rss version="2.0"><channel><title>TechCrunch</title>${fresh}${initial}</channel></rss>`,{headers:{'content-type':'application/rss+xml'}});
+ },[techCrunchFeed]);
+ await f.link(a,101);
+ await f.link(b,202);
+ const proposal=await f.api(a,watchPath,{operation:'review',source:'techcrunch-news',hours:1,telegram:true});
+ const first=await f.api(a,watchPath,{operation:'confirm',token:proposal.token});
+ const peer=await f.save(b,'techcrunch-news',true);
+ const before=f.sends.length;
+ async function wake(ids=[]){
+  for(const id of ids)assert.equal((await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+   .bind(Date.now()-1000,watchKind,id).run()).meta.changes,1);
+  await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+  const now=Date.now(),r=await f.worker.dispatchFetch(origin+TICK_PATH,{method:'POST',
+   headers:tickHeaders(schedulerSecret,now,{automationId:'watch-removal-fixture'}),body:'{}'});
+  assert.equal(r.status,200,await r.text());
+ }
+ const preferences='/api/student-workspace/notification-preferences';
+ async function quiet(enabled){
+  const {version,grantVersion}=await f.api(a,preferences),time=Date.now();
+  const clock=value=>new Date(value).toISOString().slice(11,16);
+  await f.api(a,preferences,{version,grantVersion,timeZone:'UTC',quietHours:
+    {start:clock(time+(enabled?-60:60)*60_000),end:clock(time+120*60_000)}});
+ }
+ await wake();
+ const ownBaseline=await f.result(a),peerBaseline=await f.result(b);
+ assert.equal(ownBaseline.outcome,'Baseline saved');
+ assert.equal(peerBaseline.outcome,'Baseline saved');
+ assert.equal(f.sends.length,before);
+ await quiet(true);
+ published=Math.floor(Math.max(ownBaseline.verifiedAt,peerBaseline.verifiedAt)/1000)*1000+1000;
+ await delay(Math.max(0,published-Date.now()));
+ await wake([first.id,peer.id]);
+ const queued=await f.result(a);
+ assert.ok(queued.pending?.count>0);
+ assert.deepEqual(f.sends.slice(before).map(send=>send.chatId),['202']);
+ const review=await f.api(a,watchPath,{operation:'reviewDelete',id:queued.id,version:queued.version});
+ assert.equal(review.watch.id,first.id);
+ assert.equal(review.watch.url,techCrunchFeed);
+ await f.api(b,watchPath,{operation:'confirmDelete',token:review.token},409);
+ assert.equal((await f.result(a)).id,first.id);
+ const confirm={operation:'confirmDelete',token:review.token};
+ assert.deepEqual(await f.api(a,watchPath,confirm),{status:'deleted',id:first.id});
+ assert.deepEqual(await f.api(a,watchPath,confirm),{status:'deleted',id:first.id});
+ await f.api(a,watchPath,{operation:'confirm',token:proposal.token},409);
+ await f.api(a,watchPath,{operation:'checkNow',id:first.id,version:queued.version,requestId:crypto.randomUUID()},409);
+ assert.deepEqual((await f.api(a,watchPath)).watches,[]);
+ assert.equal((await f.result(b)).id,peer.id);
+ const tomb=await f.db.prepare('SELECT kind,data FROM records WHERE id=?').bind(first.id).first();
+ assert.ok(tomb&&tomb.kind!==watchKind);
+ const fence=JSON.parse(tomb.data);
+ for(const field of ['config','sourceHash','baseline','pending','news','transport','priorReceipts'])assert.equal(fence[field],undefined);
+ const seen=reads;
+ await quiet(false);
+ await wake();
+ assert.equal(reads,seen);
+ assert.deepEqual(f.sends.slice(before).map(send=>send.chatId),['202']);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled Worker captures silent baselines from the real Vortex, WordPress and YouTube sources',{
  timeout:45_000,skip:process.env.ORON_VERIFY_PUBLIC_WORKER_LIVE!=='1',
 },async t=>{
