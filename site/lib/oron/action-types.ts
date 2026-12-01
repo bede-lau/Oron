@@ -12,10 +12,12 @@ export type PendingCalendarUpdateLocation={actionId:string;revision:number;candi
 export type PendingCalendarAction=Pick<CalendarAction,'calendarId'|'title'|'start'|'timeZone'|'description'|'location'>&{locationCandidate?:CalendarLocationCandidate;pendingEndTime?:string;pendingConfirmation?:'location'|'end_time';pendingLocationArea?:boolean;pendingLocationBranch?:boolean;locationSearchArea?:string;restaurantSearchTerm?:string};
 /** A reviewed, conditional edit of one already-read timed Calendar event. */
 export type CalendarUpdateAction={kind:'calendar-update';calendarId:string;eventId:string;title:string;timeZone:string;start:string;end:string;location:string;literalLocation?:boolean;previous:{start:string;end:string;location:string;etag:string;updated:string}};
+/** A frozen snapshot of one personal event on the verified primary Calendar. */
+export type CalendarCancellationAction={kind:'calendar-cancel';eventId:string;title:string;timeZone:string;start:string;end:string;allDay:boolean;etag:string};
 export type TaskAction={kind:'task';taskListId:string;title:string;notes:string;due:string|null};
 export type NotionAction={kind:'notion';pageId:string;text:string};
 export type GmailLabelAction={kind:'gmail-label';name:string};
-export type ActionPayload=ContactCreateAction|GmailLabelAction|EmailAction|CalendarAction|CalendarUpdateAction|TaskAction|NotionAction;
+export type ActionPayload=ContactCreateAction|GmailLabelAction|EmailAction|CalendarAction|CalendarUpdateAction|CalendarCancellationAction|TaskAction|NotionAction;
 export type ActionProviderReceipt={provider:'contacts'|'gmail'|'calendar'|'tasks'|'notion';externalId:string;url:string;verified:boolean;detail:string};
 export type ActionReconcileOptions={receipt?:ActionProviderReceipt;notBefore?:number;manual?:boolean};
 /** Owner-scoped canonical event identity. `key` is the payload tuple (one key for evidence, ordinary and legacy creates of the same event); `uid` is lookup evidence only; `separateFrom` lists calendar event ids the owner explicitly reviewed as different events. */

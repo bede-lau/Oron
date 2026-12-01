@@ -297,7 +297,8 @@ function calendarInterval(start:string,end:string,timeZone:string,allDay=false){
  return `${span}${zone?` ${zone}`:''}`;
 }
 /** Concise, human-readable review text for calendar drafts; provider identifiers stay internal. */
-export function renderTelegramCalendarReview(payload:Extract<ActionPayload,{kind:'calendar'|'calendar-update'}>){
+export function renderTelegramCalendarReview(payload:Extract<ActionPayload,{kind:'calendar'|'calendar-update'|'calendar-cancel'}>){
+ if(payload.kind==='calendar-cancel')return `Cancel this event?\n\n“${payload.title}”\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}\nOn your primary calendar`;
  if(payload.kind==='calendar-update')return `Here’s the calendar update:\n\n“${payload.title}”\nWas: ${calendarInterval(payload.previous.start,payload.previous.end,payload.timeZone)}\nNow: ${calendarInterval(payload.start,payload.end,payload.timeZone)}${payload.previous.location!==payload.location?`\nLocation: ${payload.location||'none'}`:''}`;
  return `Here’s the calendar draft:\n\n${calendarTitleLine(payload.title)}\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.visibility==='private'?'\nPrivate event':''}${payload.description?`\nNote: ${payload.description}`:''}`;
 }
@@ -309,10 +310,11 @@ function renderActionPayload(payload:ActionPayload){
  if(payload.kind==='email')return `To: ${payload.to}\nSubject: ${payload.subject}\n\nMessage:\n${payload.body}`;
  if(payload.kind==='calendar')return `${calendarTitleLine(payload.title)}\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.visibility==='private'?'\nPrivate event':''}${payload.description?`\nNote: ${payload.description}`:''}`;
  if(payload.kind==='calendar-update')return `“${payload.title}”\nWas: ${calendarInterval(payload.previous.start,payload.previous.end,payload.timeZone)}\nNow: ${calendarInterval(payload.start,payload.end,payload.timeZone)}${payload.previous.location!==payload.location?`\nLocation: ${payload.location||'none'}`:''}`;
+ if(payload.kind==='calendar-cancel')return renderTelegramCalendarReview(payload);
  if(payload.kind==='task')return `Task: ${payload.title}\nGoogle Tasks list ID: ${payload.taskListId}\nDue: ${payload.due||'No due date'}${payload.notes?`\n\nNotes:\n${payload.notes}`:''}`;
  return `Notion page ID: ${payload.pageId}\n\nText to append:\n${payload.text}`;
 }
-function actionKindLabel(payload:ActionPayload){return payload.kind==='contact'?'Google contact':payload.kind==='gmail-label'?'Gmail label':payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='calendar-update'?'Calendar event update':payload.kind==='task'?'Google Task':'Notion update';}
+function actionKindLabel(payload:ActionPayload){return payload.kind==='contact'?'Google contact':payload.kind==='gmail-label'?'Gmail label':payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='calendar-update'?'Calendar event update':payload.kind==='calendar-cancel'?'Calendar event cancellation':payload.kind==='task'?'Google Task':'Notion update';}
 function actionTargetLine(target:TelegramActionTarget){
  return `Verified ${target.type==='account'?'account':'destination'}: ${target.title}${target.id!==target.title?`\nID: ${target.id}`:''}`;
 }
@@ -356,13 +358,13 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
   const current=await settings(owner);
   if(chatId!==current.telegramChatId||userId!==current.telegramUserId)return;
  }
- const text=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'
+ const text=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'||action.payload.kind==='calendar-cancel'
   ?renderTelegramCalendarReview(action.payload)+(action.inviteCommitment||action.whatsAppMeeting?'\nOn your primary calendar':'')+(action.whatsAppMeeting?.kind==='owner_supplied'?'\nSource: text you provided, unverified against WhatsApp':'')+(action.availabilityCheck?.allowOverlap?'\n\nYou said this time can overlap other events.':'')
   :`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
  if(options.saveButton){await options.saveButton({messageId,callbackData:challenge.callbackData,expiresAt:challenge.expiresAt});return;}
- await attachActionButton(token,chatId,messageId,challenge.callbackData,'Approve & run');
+ await attachActionButton(token,chatId,messageId,challenge.callbackData,action.payload.kind==='calendar-cancel'?'Approve cancellation':'Approve & run');
 }
 
 export async function sendLinkedActionReview(owner:string,actionId:string,pair:{chatId:string;userId:string}){

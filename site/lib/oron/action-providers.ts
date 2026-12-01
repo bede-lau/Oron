@@ -1,6 +1,7 @@
 import {decodeMailHeader} from './mail-header';
 import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, CalendarUpdateAction, TaskAction, NotionAction } from "./action-types";
 import {assertOperation, operationForAction} from './integration-operations';
+import {deleteReviewedCalendarEvent,readCalendarCancellationSnapshot,verifyCalendarCancellation} from './calendar-cancellation-provider';
 
 import {createReviewedContact,verifyContactCreation,inspectContactsAccount} from './contact-create';
 const TIMEOUT_MS = 15_000;
@@ -41,6 +42,7 @@ async function request(provider: Provider, url: URL, token: string, init: Reques
     throw new ActionProviderError(0, mutation ? "unknown" : "failed", mutation ? "The provider may have completed the action, but its response could not be confirmed." : "The provider could not be reached to verify the action.");
   }
   if (response.status >= 300 && response.status < 400) throw new ActionProviderError(response.status, mutation ? "unknown" : "failed", "The provider redirected the request; no redirected request was sent.");
+  if (response.status === 204 && init.method === "DELETE") return {};
   if (!response.ok) {
     const outcome = mutation && response.status >= 500 ? "unknown" : "failed";
     const message = response.status === 401 ? "The provider token expired or was revoked. Reconnect the account."
@@ -485,15 +487,17 @@ async function createGmailLabel(name:string,token:string):Promise<ActionProvider
 }
 
 export const inspectContactTarget=(token:string)=>inspectContactsAccount(url=>request('contacts',url,token));
+const calendarCancellationRequest=(token:string)=>(url:URL,init?:RequestInit,mutation?:boolean)=>request('calendar',url,token,init,mutation);
+export const inspectCalendarCancellation=(eventId:string,token:string)=>readCalendarCancellationSnapshot(calendarCancellationRequest(token),eventId);
 
 function tokenFor(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }): { provider: Provider; token: string } {
-  const provider: Provider = action.kind === "contact" ? "contacts" : (action.kind === "email" || action.kind === "gmail-label") ? "gmail" : action.kind === "task" ? "tasks" : action.kind === "calendar-update" ? "calendar" : action.kind;
+  const provider: Provider = operationForAction(action.kind).provider as Provider;
   const token = provider === "notion" ? credentials.notionToken : credentials.googleAccessToken;
   if (!token) throw new ActionProviderError(401, "failed", `Connect ${provider === "notion" ? "Notion" : "Google"} before running this action.`);
   return { provider, token };
 }
 
-export async function executeProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string; beforeContactCreate?:()=>Promise<void> }, executionId: string): Promise<ActionProviderReceipt> {
+export async function executeProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string; beforeContactCreate?:()=>Promise<void>; beforeCalendarCancellation?:()=>Promise<void> }, executionId: string): Promise<ActionProviderReceipt> {
   // Every provider write runs under its registered owner-review operation; an unregistered kind cannot execute.
   assertOperation(operationForAction(action.kind).id, { kind: 'write', approval: 'owner_review', executor: 'action.provider' });
   const { token } = tokenFor(action, credentials);
@@ -503,6 +507,17 @@ export async function executeProviderAction(action: ActionPayload, credentials: 
   if (action.kind === "email") return gmail(action, token, executionId);
   if (action.kind === "calendar") return calendar(action, token, executionId);
   if (action.kind === "calendar-update") return calendarUpdate(action, token);
+  if (action.kind === "calendar-cancel") {
+    const calendarRequest=calendarCancellationRequest(token);
+    const cancelRequest:typeof calendarRequest=async(url,init,mutation)=>{
+      if(mutation)await credentials.beforeCalendarCancellation?.();
+      return calendarRequest(url,init,mutation);
+    };
+    if(!await deleteReviewedCalendarEvent(cancelRequest,action))throw new ActionProviderError(409,'failed','This event changed. Check the current event for a fresh cancellation review.');
+    const verified=await uncertainReadback(verifyCalendarCancellation(calendarRequest,action),'Google Calendar has yet to confirm the cancellation.');
+    if(!verified)throw new ActionProviderError(502,'unknown','Google Calendar has yet to confirm the cancellation.');
+    return verified;
+  }
   if (action.kind === "task") return tasks(action, token, executionId);
   return notion(action, token, executionId);
 }
@@ -571,6 +586,11 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
     if(options.manual)throw new ActionProviderError(400,"failed","Manual calendar reconciliation is not supported.");
     const url=new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(action.calendarId)}/events/${encodeURIComponent(action.eventId)}`);
     try {const event=await request("calendar",url,token);return calendarUpdateMatches(event,action)?receipt("calendar",action.eventId,safeReceiptUrl(event.htmlLink,"calendar.google.com",`https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(action.eventId)}`),"Calendar event update found and verified."):null;}catch(error){if(error instanceof ActionProviderError&&error.status===404)return null;throw error;}
+  }
+  if(action.kind==='calendar-cancel'){
+    if(options.manual)return null;
+    try{return await verifyCalendarCancellation(calendarCancellationRequest(token),action);}
+    catch(error){if(error instanceof ActionProviderError&&[404,410].includes(error.status))return null;throw error;}
   }
   if(action.kind==="task"){
     if(options.manual)throw new ActionProviderError(400,"failed","Manual task reconciliation is not supported; use the stored task execution marker.");

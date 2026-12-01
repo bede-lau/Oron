@@ -36,7 +36,7 @@ async function connection(owner:string,payload:ActionPayload):Promise<ActionConn
   if(!s.notionToken)throw new ActionError(409,'Connect Notion and share the target page first.');
   return {target:await inspectNotionActionTarget(payload.pageId,await unseal(s.notionToken,owner)),fingerprint:await actionHash(s.notionToken),guards:[{path:'$.notionToken',value:s.notionToken}]};
  }
- const required=payload.kind==='contact'?contactsWriteScope:payload.kind==='gmail-label'?labelScope:payload.kind==='email'?sendScope:payload.kind==='calendar'||payload.kind==='calendar-update'?calendarScope:tasksScope;
+ const required=payload.kind==='contact'?contactsWriteScope:payload.kind==='gmail-label'?labelScope:payload.kind==='email'?sendScope:payload.kind==='calendar'||payload.kind==='calendar-update'||payload.kind==='calendar-cancel'?calendarScope:tasksScope;
  if(!s.googleAccessToken||!Array.isArray(s.googleScopes)||!s.googleScopes.includes(required))throw new ActionError(409,'Enable Google action permissions from Action review before approving.');
  const initialId=s.googleConnectionId;
  const token=await googleToken(owner);s=await settings(owner);
@@ -68,6 +68,10 @@ async function credentials(owner:string,payload:ActionPayload,approved:ActionCon
  return {googleAccessToken:actualGoogleToken,beforeContactCreate:payload.kind==='contact'?async()=>{
   const latest=await settings(owner);
   if(!latest.googleAccessToken || !latest.googleConnectionId || !latest.googleScopes?.includes(contactsWriteScope) || await actionHash({identity:latest.googleConnectionId,scopes:latest.googleScopes})!==approved.fingerprint)throw new ActionProviderError(409,'failed','The Google address book or permission changed during the duplicate check. Review again.');
+ }:undefined,beforeCalendarCancellation:payload.kind==='calendar-cancel'?async()=>{
+  const latest=await settings(owner);
+  const identity=latest.googleConnectionId||latest.googleRefreshToken||latest.googleAccessToken;
+  if(!latest.googleAccessToken||!latest.googleScopes?.includes(calendarScope)||await actionHash({identity,scopes:latest.googleScopes})!==approved.fingerprint)throw new ActionProviderError(409,'failed','The Google Calendar connection changed before cancellation. Review again.');
  }:undefined,notionToken:payload.kind==='notion'?await unseal(s.notionToken,owner):undefined};
 }
 

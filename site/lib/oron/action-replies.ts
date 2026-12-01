@@ -13,10 +13,12 @@ export function liveCapabilityReply(capabilities:ActionCapabilities):AssistantRe
 export function actionStatusReply(action:ActionRecord):AssistantReply{
  const receipt=action.receipt;
  if(action.status==='succeeded'&&receipt?.verified){
-  const completed:Record<ActionRecord['payload']['kind'],string>={contact:'Contact created','gmail-label':'Label created',email:'Sent',calendar:'Booked','calendar-update':'Updated',task:'Added',notion:'Saved'};
+  const completed:Record<ActionRecord['payload']['kind'],string>={contact:'Contact created','gmail-label':'Label created',email:'Sent',calendar:'Booked','calendar-update':'Updated','calendar-cancel':'Cancelled',task:'Added',notion:'Saved'};
   return {summary:completed[action.payload.kind],sections:[],sources:[],followUp:null};
  }
  if(action.status==='succeeded')return {summary:'I can’t confirm it yet. Check the action in Oron.',sections:[],sources:[],followUp:null};
+ if(action.payload.kind==='calendar-cancel'&&action.status==='failed')return {summary:'I couldn’t cancel it. Check the current event before trying again',sections:[],sources:[],followUp:null};
+ if(action.payload.kind==='calendar-cancel'&&action.status==='cancelled')return {summary:'Draft discarded',sections:[],sources:[],followUp:null};
  const summary=action.status==='draft'||action.status==='approved'?'Draft’s ready. Have a look when you’re free.':action.status==='executing'||action.status==='unknown'?'I can’t confirm it yet. Check the action status before trying again.':action.status==='cancelled'?'All good, it’s cancelled.':'That didn’t go through. Have a look at the error before trying again.';
  return {summary,sections:[],sources:[],followUp:null};
 }

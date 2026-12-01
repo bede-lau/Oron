@@ -539,3 +539,13 @@ Use “Watch Gmail for a decision from maya@example.net on [Gmail message link] 
 | Status and brief | The private brief uses retained pending state. An explicit status request includes the exact proof source when available. Proactive messages include a Gmail link only when the owner opted in during setup. | Fixture checks owner isolation, retirement from the brief, the exact proof link, and default replies without links. |
 
 A new decision provider needs a separate read adapter with exact review and proof identity. It can use the watch and delivery state transitions once registered. Gmail watches support one decision about the topic of the chosen thread. A sender's reply about a different topic or a message without verified plaintext stays unresolved.
+
+## Review and verify an existing Calendar cancellation
+
+The direct request may be written as `Cancel Calendar event “Dinner” on 2026-12-15`. Include a start time if there is more than one match. Review displays the provider title and local time or the all-day date range. The owner can explicitly approve the cancellation or discard the draft. The Google snapshot is immutable in Drafts. If it changes or a deletion races a concurrent edit, request a fresh review. Receipt and follow-up reflect independently confirmed provider state.
+
+| Component | Extension and protected contract | Evidence |
+| --- | --- | --- |
+| Model selector and agenda | Register an empty-argument review tool. One complete read of the requested local day and one exact event read. The shared selector and read-only Calendar entry points keep their existing authority. | Signed Telegram checks cover no provider reads for a missing date, ambiguity, invited/recurring events, exact matching and no private title in the selector. |
+| Approval store and provider adapter | One new action kind under the existing one-shot approval loop. Drafts cannot be fabricated through the generic action editor. Provider reconciliation checks the exact Calendar event and never retries a write. | Signed Telegram checks cover a different user, replay, stale snapshots, a conditional race, lost responses, a wrong tombstone and bare absence. |
+| Chat and Drafts reviews | Same snapshot is rendered on each surface with separate labels for approving a cancellation and discarding a review. | Signed Telegram checks cover local time, all-day review, discarding and rejection of a stale review button. |
