@@ -237,7 +237,8 @@ export async function studentGmailLabelCallback(g:StudentGrant,url:URL){
  }
 }
 export async function purgeStudentGmailLabelReviews(now:number){
- const pending=await db().prepare("SELECT key,value FROM keys WHERE key GLOB 'student-gmail-label:*' AND json_extract(value,'$.expires')<=? AND json_extract(value,'$.phase') IN ('checking','uncertain') AND COALESCE(json_extract(value,'$.minimized'),0)=0").bind(now).all<{key:string;value:string}>();
+ const limit=20;
+ const pending=await db().prepare("SELECT key,value FROM keys WHERE key GLOB 'student-gmail-label:*' AND json_extract(value,'$.expires')<=? AND json_extract(value,'$.phase') IN ('checking','uncertain') AND COALESCE(json_extract(value,'$.minimized'),0)=0 ORDER BY updated_at,key LIMIT ?").bind(now,limit).all<{key:string;value:string}>();
  let minimized=0;
  for(const row of pending.results??[]){
   try{
@@ -246,6 +247,6 @@ export async function purgeStudentGmailLabelReviews(now:number){
    const result=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify(next),now,row.key,row.value).run();minimized+=Number(result.meta?.changes??0);
   }catch{/* Retain an undecryptable receipt fence rather than risk making a duplicate write possible. */}
  }
- const deleted=await db().prepare("DELETE FROM keys WHERE key GLOB 'student-gmail-label:*' AND json_extract(value,'$.expires')<=? AND json_extract(value,'$.phase') IN ('review','oauth','exchange','ready','closed','cancelled','failed','applied')").bind(now).run();
+ const deleted=await db().prepare("DELETE FROM keys WHERE key IN (SELECT key FROM keys WHERE key GLOB 'student-gmail-label:*' AND json_extract(value,'$.expires')<=? AND json_extract(value,'$.phase') IN ('review','oauth','exchange','ready','closed','cancelled','failed','applied') ORDER BY updated_at,key LIMIT ?)").bind(now,limit).run();
  return {deleted:Number(deleted.meta?.changes??0),minimized};
 }
