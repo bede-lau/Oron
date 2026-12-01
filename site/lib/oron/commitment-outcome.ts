@@ -177,7 +177,7 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
       return { reply:reply(`Which ${contract.draft} should finish that commitment after I verify it?`) };
     }
     const result = await bindDirectCompletion(owner,conversationId,title,target,name.trim(),captureIds);
-    if (!result.plan) return { reply:reply(result.error) };
+    if ('error' in result) return { reply:reply(result.error) };
     return { reply:reply(contract.link), snapshot, plan:result.plan, proofGuard:result.proofGuard,
       provenance:{contextMessageRefs:result.contextMessageRefs} };
   }
