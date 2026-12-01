@@ -32,6 +32,8 @@ The signed month read reuses the exact occurrence link in the current private le
 
 ## Watch the official TechCrunch feed
 
+Deletion replaces the exact saved student watch in one guarded write. Active list, due-work selection, final dispatch and receipt settlement require the normal watch record kind. The removed record holds only a short-lived receipt, so old creation approvals cannot restore its data. The receipt expires after the original approval window and is pruned in bounded batches.
+
 The student feed selector and private Telegram review pin TechCrunch to its official HTTPS RSS endpoint. The shared student watch flow reviews destination and schedule before confirmation. The publisher reader validates the feed and its article origins. The first qualified read seeds the private baseline. A later dated article qualifies only if it is newer than the previous baseline and unknown by both identifier and normalized URL. A failed read preserves the baseline. Delivery, quiet hours, revision guards and receipt deduplication use the existing student watch states.
 
 ## Watch a Google News query

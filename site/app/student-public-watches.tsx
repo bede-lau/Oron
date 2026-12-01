@@ -26,6 +26,17 @@ function verifiesChannel(source:Source){return source==='sec-filings'||source===
 const topicName=(row:StudentWatchView)=>row.query||'Public topic watch';
 function wordpressBlogName(value:StudentWatchReview|StudentWatchView){return value.blog?.title||(value.url==='https://terrytao.wordpress.com/'?'What’s new by Terence Tao':'WordPress.com blog');}
 function googleNewsName(value:{query?:string}){return value.query?'Google News (UK) · '+value.query:'Google News (UK)';}
+function deleteWatchName(value:DeleteWatch){
+ if(value.source==='public-topic')return value.query||'Public topic watch';
+ if(value.source==='vortex-concerts')return 'Vortex Jazz Club · '+(value.phrase?'Title contains “'+value.phrase+'”':'All new listings');
+ if(value.source==='wordpress-posts')return 'WordPress.com blog';
+ if(value.source==='techcrunch-news')return 'TechCrunch news';
+ if(value.source==='google-news')return googleNewsName(value);
+ if(value.source==='slc-news')return 'Student Loans Company news';
+ if(value.source==='youtube-uploads')return 'YouTube channel uploads';
+ if(value.source==='tfl-line')return tubeName(value.url);
+ return value.url||'Saved watch';
+}
 function newsSourceName(item:unknown){
  const value=item&&typeof item==='object'?(item as {sourceName?:unknown}).sourceName:null;
  return typeof value==='string'&&value.trim()?value:null;
@@ -44,6 +55,17 @@ type ManualResult={kind:'checked'|'unavailable'|'checking'|'interrupted'|'cooldo
 type TopicSourceResult={title:string;url:string;watchable:boolean};
 type TopicSourceResponse={results:TopicSourceResult[];checkedAt:string;partial:boolean};
 type WatchList={watches:StudentWatchView[];topicWatches?:true};
+type DeleteWatch={id:string;url:string;source?:Source;query?:string;phrase?:string;hours:number;telegram:boolean;status:string};
+type DeleteReview={token:string;watch:DeleteWatch;expires:number};
+type PendingDelete={review:DeleteReview;version:string};
+function isDeleteReview(value:unknown,row:StudentWatchView):value is DeleteReview{
+ if(!value||typeof value!=='object')return false;
+ const review=value as Partial<DeleteReview>,watch=review.watch;
+ return typeof review.token==='string'&&review.token.length>0&&typeof review.expires==='number'&&Number.isFinite(review.expires)&&
+  !!watch&&typeof watch==='object'&&watch.id===row.id&&typeof watch.url==='string'&&typeof watch.hours==='number'&&
+  typeof watch.telegram==='boolean'&&typeof watch.status==='string'&&
+  (watch.source===undefined||typeof watch.source==='string')&&(watch.query===undefined||typeof watch.query==='string')&&(watch.phrase===undefined||typeof watch.phrase==='string');
+}
 const sourceSearchPath='/api/student-workspace/watch-sources';
 function publicSearchUrl(value:string){try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url.href:null;}catch{return null;}}
 function ManualSourceCheck({row,disabled,onUpdate}:{row:StudentWatchView;disabled:boolean;onUpdate:(before:string,row:StudentWatchView)=>void}){
@@ -146,18 +168,37 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
  },[source,secFilings,telegram]);
  const [review,setReview]=useState<StudentWatchReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [notice,setNotice]=useState<{id:string;message:string;origin:Element|null}|null>(null);
+ const [deleteReview,setDeleteReview]=useState<PendingDelete|null>(null);
+ const listSequence=useRef(0),watchTitle=useRef<HTMLHeadingElement|null>(null);
  useEffect(()=>{
   if(notice&&(document.activeElement===document.body||document.activeElement===notice.origin))document.getElementById(articleId(notice.id))?.focus();
  },[notice]);
+ const applyWatchList=(result:WatchList,sequence:number)=>{
+  if(sequence!==listSequence.current)return false;
+  setRows(result.watches);setTopicWatches(result.topicWatches===true);
+  setDeleteReview(current=>current&&result.watches.some(row=>row.id===current.review.watch.id&&row.version===current.version)?current:null);
+  return true;
+ };
+ const readWatchList=async(signal?:AbortSignal)=>{
+  const sequence=++listSequence.current;
+  const result=await request<WatchList>(path,{signal});
+  applyWatchList(result,sequence);
+  return result;
+ };
  useEffect(()=>{const c=new AbortController();
-  request<WatchList>(path,{signal:c.signal}).then(r=>{if(!c.signal.aborted){setRows(r.watches);setTopicWatches(r.topicWatches===true);}}).catch(()=>{if(!c.signal.aborted)setError('Could not load your watches.');});
+  const sequence=++listSequence.current;
+  void request<WatchList>(path,{signal:c.signal}).then(result=>{
+   if(c.signal.aborted||sequence!==listSequence.current)return;
+   setRows(result.watches);setTopicWatches(result.topicWatches===true);
+   setDeleteReview(current=>current&&result.watches.some(row=>row.id===current.review.watch.id&&row.version===current.version)?current:null);
+  }).catch(()=>{if(!c.signal.aborted)setError('Could not load your watches.');});
   return ()=>c.abort();
  },[]);
  async function act(fn:()=>Promise<void>){
   if(busy)return;
   setBusy(true);setError('');setNotice(null);try{await fn();}catch(e){setError(e instanceof Error?e.message:'Could not update your watch.');}finally{setBusy(false);}
  }
- const refresh=async()=>{const result=await request<WatchList>(path);setRows(result.watches);setTopicWatches(result.topicWatches===true);};
+ const refresh=async()=>{await readWatchList();};
  const selectSource=(next:Source)=>{
   if(next!==source&&(verifiesChannel(next)||verifiesChannel(source))){setLinkedChannel(false);setNotify(false);}
   if(next==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);
@@ -207,8 +248,37 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
   const messages:Record<string,string>={snooze:snoozeEnd===null?'Watch snoozed.':'Watch snoozed until '+watchTimeText(new Date(snoozeEnd))+'.',pause:'Watch paused.',resume:'Watch resumed. The next successful check sets a new baseline.',stop:'Watch stopped.'};
   setNotice({id:updated.id,message:messages[operation],origin});
  });
+ const reviewDelete=async(row:StudentWatchView)=>act(async()=>{
+  const response=await post<unknown>({operation:'reviewDelete',id:row.id,version:row.version});
+  if(!isDeleteReview(response,row))throw new Error('The deletion review was incomplete. Refresh the saved watch before trying again.');
+  setDeleteReview({review:response,version:row.version});
+ });
+ const cancelDelete=()=>setDeleteReview(null);
+ const confirmDelete=async()=>{
+  const pending=deleteReview;if(!pending||busy)return;
+  const origin=document.activeElement,article=document.getElementById(articleId(pending.review.watch.id));
+  const restoreFocus=origin===document.body||!!article?.contains(origin);const deleted=()=>{
+   listSequence.current++;
+   setRows(current=>current.filter(row=>row.id!==pending.review.watch.id));setDeleteReview(null);
+   setNotice({id:pending.review.watch.id,message:'Watch deleted.',origin});
+   if(restoreFocus)window.requestAnimationFrame(()=>watchTitle.current?.focus());
+  };
+  setBusy(true);setError('');setNotice(null);
+  try{
+   const result=await post<unknown>({operation:'confirmDelete',token:pending.review.token});
+   if(!result||typeof result!=='object'||(result as {status?:unknown}).status!=='deleted'||(result as {id?:unknown}).id!==pending.review.watch.id)throw new Error('The deletion receipt was incomplete.');
+   deleted();
+  }catch{
+   setDeleteReview(null);
+   try{
+    const current=await readWatchList();
+    if(!current.watches.some(row=>row.id===pending.review.watch.id)){setNotice({id:pending.review.watch.id,message:'Watch deleted.',origin});if(restoreFocus)window.requestAnimationFrame(()=>watchTitle.current?.focus());}
+    else setError('We could not confirm deletion. Your watch is still saved; review deletion again if you want to remove it.');
+   }catch{setError('We could not confirm deletion. Refresh the saved watch status before trying again.');}
+  }finally{setBusy(false);}
+ };
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-watches-title">
-  <h2 id="student-watches-title" className="text-lg font-semibold">Public page watches</h2>
+  <h2 ref={watchTitle} id="student-watches-title" tabIndex={-1} className="text-lg font-semibold">Public page watches</h2>
   <p>Choose a source and how often Oron should check it.</p>
   <StudentVortexReminder enabled={studyGoals}/>
   <section aria-label="Find public sources" className="grid gap-2 rounded-md border p-3">
@@ -296,6 +366,15 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. {row.end&&row.pending.releaseAt>=row.end.at?'The current delivery window opens after this watch ends.':'Next delivery check '+new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})+' ('+row.pending.zone+').'}</p>}
    {row.alertAt&&row.alertZone&&<p>Delivery attempt {new Date(row.alertAt).toLocaleString(undefined,{timeZone:row.alertZone})} ({row.alertZone}){row.deliveryReceipt&&row.deliveryReceipt.outcome!==row.alert?' · '+row.deliveryReceipt.outcome:''}</p>}
    {!!row.previousReceipts?.length&&<details><summary>Earlier delivery receipts</summary><ul>{row.previousReceipts.map((r,i)=><li key={i}>{watchTime(r.at)} · {r.outcome}</li>)}</ul></details>}
+   {deleteReview?.review.watch.id===row.id&&<section className="grid gap-2 rounded-md border p-3" aria-label={'Confirm deletion for '+deleteWatchName(deleteReview.review.watch)}>
+    <h4>Delete this watch?</h4>
+    <p>{deleteWatchName(deleteReview.review.watch)}</p>
+    {publicSearchUrl(deleteReview.review.watch.url)&&<p>Source: <a href={publicSearchUrl(deleteReview.review.watch.url)!} target="_blank" rel="noreferrer">{deleteReview.review.watch.url}</a></p>}
+    <p>Deleting stops future checks and removes this saved watch.</p>
+    {deleteReview.review.watch.telegram&&<p>A Telegram alert already delivered cannot be taken back.</p>}
+    <div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void confirmDelete()}>{busy?'Confirming deletion…':'Confirm delete watch'}</Button>
+     <Button type="button" variant="outline" disabled={busy} onClick={cancelDelete}>Keep this watch</Button></div>
+   </section>}
    {row.source!=='public-topic'&&(row.status==='active'||row.manualCheck)&&<ManualSourceCheck row={row} disabled={busy} onUpdate={(before,updated)=>setRows(current=>current.map(item=>{
     if(item.id!==updated.id)return item;
     if(item.version===before)return updated;
@@ -309,6 +388,7 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    {['active','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'pause')}>Pause watch</Button>}
    {['paused','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'resume')}>Resume with new baseline</Button>}
    {['active','paused','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'stop')}>Stop watch</Button>}
+   <Button type="button" variant="outline" disabled={busy||!!deleteReview} onClick={()=>void reviewDelete(row)}>Delete watch</Button>
   </article>)}
  </Card>;
 }
