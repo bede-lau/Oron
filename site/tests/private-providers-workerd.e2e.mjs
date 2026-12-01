@@ -19,7 +19,7 @@ const bridge={mode:'isolated-loopback-v1',origin:'http://127.0.0.1:18391',instan
  providerId:2,serviceId:1,bindings:[{actor:a,generation:null,customerId:31},{actor:b,generation:null,customerId:32}]};
 const redirect=body=>Response.json(body,{status:302,headers:{Location:'https://fixture-redirect.invalid/'}});
 
-async function openWorker(t,handle){
+async function openWorker(t,handle,allowCancellation=false){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -28,7 +28,7 @@ async function openWorker(t,handle){
  const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:cfg.compatibility_flags,compatibilityDate:cfg.compatibility_date,
   d1Databases:['DB'],log:new Log(LogLevel.WARN),
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,28).toString('base64'),
-   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify(bridge),
+   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify({...bridge,...(allowCancellation?{allowCancellation:true}:{})}),
    STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
@@ -75,6 +75,39 @@ async function openWorker(t,handle){
  }
  return {api,db,update,hook,link,unexpected};
 }
+
+test('compiled test appointment cancellation confirms one exact provider absence without replay',{timeout:40_000},async t=>{
+ let row,attempted=0,marked=false;
+ const response=(value,status=200)=>Response.json(value,{status,headers:{'x-oron-isolated-instance':bridge.instance}});
+ const f=await openWorker(t,async(req,url)=>{
+  if(url.origin!==bridge.origin)return;
+  if(url.pathname==='/.well-known/oron-appointment-sandbox')return new Response(null,{status:204,headers:{'x-oron-isolated-instance':bridge.instance}});
+  assert.equal(req.headers.get('authorization'),bridge.authorization);
+  const path=url.pathname.slice('/index.php/api/v1/'.length);
+  if(path==='services/1')return response({id:1,name:'Study skills session',price:0,duration:30,attendantsNumber:1});
+  if(path==='providers/2')return response({id:2,firstName:'Campus',lastName:'Fixture',timezone:'UTC',services:[1]});
+  if(path==='customers/31')return response({id:31,firstName:'Fixture',lastName:'Student A'});
+  if(path==='availabilities')return response(['10:00']);
+  if(path==='appointments'&&req.method==='POST'){row={...await req.json(),id:101};return response(row,201);}
+  if(path==='appointments/101'&&req.method==='DELETE'){assert.equal(url.search,'');attempted++;return redirect({id:101});}
+  if(path==='appointments/101'&&req.method==='GET')return attempted?new Response(null,{status:404,...(marked?{headers:{'x-oron-isolated-instance':bridge.instance}}:{})}):response(row);
+ },true);
+ const req=(actor,input,status)=>f.api(actor,appointments,input,status);
+ const date=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
+ const draft=await req(a,{operation:'review',date,time:'10:00'}),address={id:draft.id,revision:draft.revision};
+ assert.equal((await req(a,{operation:'approve',...address})).receipt,101);
+ const reviewed=await req(a,{operation:'review-cancellation',...address});
+ assert.equal(reviewed.cancellation.state,'draft');assert.equal(attempted,0);
+ const exact={...address,cancellationVersion:reviewed.cancellation.version};
+ await req(b,{operation:'approve-cancellation',...exact},409);
+ assert.equal((await req(a,{operation:'approve-cancellation',...exact})).cancellation.state,'unknown');
+ assert.equal((await req(a,{operation:'check-cancellation',...exact})).cancellation.state,'unknown');
+ marked=true;
+ const cancelled=await req(a,{operation:'check-cancellation',...exact});
+ assert.equal(cancelled.state,'cancelled');assert.equal(cancelled.cancellation.state,'verified');assert.equal(cancelled.receipt,101);
+ assert.equal((await req(a,{operation:'approve-cancellation',...exact})).cancellation.state,'verified');
+ assert.equal(attempted,1);assert.equal(row.id,101);assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled Plaid Sandbox preserves an uncertain exchange and refuses forged provider outcomes on redirects',{timeout:35_000},async t=>{
  let mode='exchange';

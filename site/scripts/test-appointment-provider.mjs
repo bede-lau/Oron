@@ -14,11 +14,13 @@ const password=randomBytes(24).toString('hex');
 const created=[];
 const students=process.argv.includes('--students');
 const reschedule=students&&process.argv.includes('--reschedule');
-const preserve=process.argv.includes('--preserve-fixture');
+const cancel=students&&process.argv.includes('--cancel');
+const preserve=cancel||process.argv.includes('--preserve-fixture');
 const containerLifetime=preserve?[]:['--rm'];
 const instance=randomUUID(),fixtureBearer='Bearer '+randomBytes(24).toString('hex');
 const localAuth='Basic '+Buffer.from('administrator:administrator').toString('base64');
 const customerIds=[],appointmentReceipts=new Set();
+let cancellationDispatched=false;
 function execute(program,args,{input,env,inherit=false}={}) {
   return new Promise((resolve,reject)=>{
     const child=spawn(program,args,{cwd:root,env:{...process.env,...env},stdio:inherit?'inherit':['pipe','pipe','pipe']});
@@ -64,16 +66,19 @@ try {
         const permittedGet=req.method==='GET'&&(/^\/index\.php\/api\/v1\/(?:services\/1|providers\/2|availabilities|appointments(?:\/[1-9]\d*)?)$/.test(path)||customerIds.some(id=>path==='/index.php/api/v1/customers/'+id));
         const permittedPost=req.method==='POST'&&path==='/index.php/api/v1/appointments';
         const permittedMove=reschedule&&req.method==='PUT'&&appointmentReceipts.has(req.url);
-        if(!permittedGet&&!permittedPost&&!permittedMove){res.writeHead(404).end();return;}
+        const permittedCancellation=cancel&&req.method==='DELETE'&&!cancellationDispatched&&appointmentReceipts.has(req.url);
+        if(!permittedGet&&!permittedPost&&!permittedMove&&!permittedCancellation){res.writeHead(404).end();return;}
+        // An explicitly requested rehearsal cancels only one newly created appointment.
+        if(permittedCancellation)cancellationDispatched=true;
       }
-      if(!req.url?.startsWith('/index.php/api/v1/') || !['GET','POST',...(reschedule?['PUT']:[])].includes(req.method)) {res.writeHead(404).end();return;}
+      if(!req.url?.startsWith('/index.php/api/v1/') || !['GET','POST',...(reschedule?['PUT']:[]),...(cancel?['DELETE']:[])].includes(req.method)) {res.writeHead(404).end();return;}
       const body=[];for await(const chunk of req)body.push(chunk);
       const args=['exec','-i',application,'curl','--max-time','10','-sS','-X',req.method,'-H','Content-Type: application/json','-H','Authorization: '+(students?localAuth:req.headers.authorization??''),'-w','\n%{http_code}'];
       if(body.length)args.push('--data-binary','@-');
       const result=await docker([...args,'http://127.0.0.1'+req.url],{input:Buffer.concat(body)});
       const separator=result.lastIndexOf(10);
       const status=Number(result.subarray(separator+1).toString()),payload=result.subarray(0,separator);
-      if(reschedule&&req.method==='POST'&&status===201){
+      if((reschedule||cancel)&&req.method==='POST'&&status===201){
         const id=JSON.parse(payload).id;
         if(!Number.isSafeInteger(id)||id<1)throw Error('Invalid fixture appointment receipt.');
         appointmentReceipts.add('/index.php/api/v1/appointments/'+id);
@@ -88,6 +93,7 @@ try {
       ORON_STUDENT_APPOINTMENT_DOCKER:'disposable-fixture',ORON_STUDENT_APPOINTMENT_ORIGIN:origin,ORON_STUDENT_APPOINTMENT_INSTANCE:instance,
       ORON_STUDENT_APPOINTMENT_AUTH:fixtureBearer,ORON_STUDENT_APPOINTMENT_CUSTOMERS:JSON.stringify(customerIds),
       ORON_STUDENT_APPOINTMENT_MOVE:reschedule?'true':'false',
+      ORON_STUDENT_APPOINTMENT_CANCEL:cancel?'true':'false',
     }});
   }else for(const dropReply of [false,true]){
     console.log(dropReply ? 'Testing recovery after a lost booking response' : 'Testing provider confirmation');

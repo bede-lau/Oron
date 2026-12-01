@@ -9,10 +9,12 @@ import {request} from './oron-shared';
 const endpoint='/api/student-workspace/appointments';
 type AppointmentQuote=StudentAppointmentReview['quote'];
 type RescheduleReview={version:string;state:'draft'|'executing'|'unknown'|'verified'|'failed';expires:number;quote:AppointmentQuote;previous:AppointmentQuote};
-type AppointmentReview=StudentAppointmentReview&{reschedule?:RescheduleReview};
-type Snapshot={configured:boolean;reviews:AppointmentReview[]};
+type CancellationReview={version:string;state:'draft'|'executing'|'unknown'|'verified'|'failed';expires:number;checkedAt?:number};
+type AppointmentReview=StudentAppointmentReview&{reschedule?:RescheduleReview;cancellation?:CancellationReview};
+type Snapshot={configured:boolean;reviews:AppointmentReview[];cancellationEnabled?:true};
 type Availability={kind:'available'|'unavailable';date:string;slots:string[];checkedAt:number};
 type Change='approve'|'check'|'cancel';
+type CancellationAction='approve-cancellation'|'check-cancellation'|'discard-cancellation-review';
 class AccessUnavailable extends Error {}
 class ReviewChanged extends Error {}
 async function post<T>(body:object):Promise<T>{
@@ -36,6 +38,7 @@ export default function StudentAppointments(){
  const [view,setView]=useState<Snapshot|null>(null),[error,setError]=useState('');
  const [date,setDate]=useState(''),[time,setTime]=useState(''),[availability,setAvailability]=useState<Availability|null>(null);
  const [reschedulingId,setReschedulingId]=useState<string|null>(null),[rescheduleUnacknowledged,setRescheduleUnacknowledged]=useState<string[]>([]);
+ const [cancellationUnacknowledged,setCancellationUnacknowledged]=useState<string[]>([]);
  const [loading,setLoading]=useState(false),[working,setWorking]=useState(false);
  const [unacknowledged,setUnacknowledged]=useState<string[]>([]);
  const sequence=useRef(0),busy=useRef(false),mounted=useRef(false),rescheduleHeading=useRef<HTMLHeadingElement>(null);
@@ -54,6 +57,7 @@ export default function StudentAppointments(){
   const times=view?.reviews.flatMap(row=>[
    ...(row.state==='draft'&&row.expires>clock?[row.expires]:[]),
    ...(row.reschedule?.state==='draft'&&row.reschedule.expires>clock?[row.reschedule.expires]:[]),
+   ...(row.cancellation?.state==='draft'&&row.cancellation.expires>clock?[row.cancellation.expires]:[]),
    ...(row.state==='confirmed'&&Date.parse(row.quote.start.replace(' ','T')+'Z')>clock?[Date.parse(row.quote.start.replace(' ','T')+'Z')]:[]),
   ])??[];
   const midnight=Date.parse(utcDay(clock)+'T00:00:00Z')+86400000;
@@ -77,7 +81,7 @@ export default function StudentAppointments(){
  }
  function retain(review:AppointmentReview){
   setView(previous=>previous&&({...previous,reviews:[review,...previous.reviews.filter(r=>r.id!==review.id)]}));
-  setRescheduleUnacknowledged(ids=>ids.filter(id=>id!==review.id));
+  setRescheduleUnacknowledged(ids=>ids.filter(id=>id!==review.id));setCancellationUnacknowledged(ids=>ids.filter(id=>id!==review.id));
  }
  async function lookup(){
   const current=++sequence.current;
@@ -100,10 +104,34 @@ export default function StudentAppointments(){
   finally{busy.current=false;if(mounted.current)setWorking(false);}
  }
  function beginReschedule(row:AppointmentReview){
-  if(row.state!=='confirmed'||Date.parse(row.quote.start.replace(' ','T')+'Z')<=clock||row.reschedule&& !['verified','failed'].includes(row.reschedule.state))return;
+  if(row.state!=='confirmed'||Date.parse(row.quote.start.replace(' ','T')+'Z')<=clock||row.reschedule&& !['verified','failed'].includes(row.reschedule.state)||row.cancellation&&!['verified','failed'].includes(row.cancellation.state)||cancellationUnacknowledged.includes(row.id))return;
   sequence.current++;setReschedulingId(row.id);setDate('');setTime('');setAvailability(null);setError('');setLoading(false);
  }
  function closeReschedulePicker(){sequence.current++;setReschedulingId(null);setDate('');setTime('');setAvailability(null);setLoading(false);setError('');}
+ function canReviewCancellation(row:AppointmentReview){
+  return !!view?.cancellationEnabled&&row.state==='confirmed'&&Date.parse(row.quote.start.replace(' ','T')+'Z')>clock&&(!row.reschedule||['verified','failed'].includes(row.reschedule.state))&&(!row.cancellation||['verified','failed'].includes(row.cancellation.state))&&!cancellationUnacknowledged.includes(row.id);
+ }
+ async function reviewCancellation(row:AppointmentReview){
+  if(busy.current||!canReviewCancellation(row))return;
+  busy.current=true;setWorking(true);setError('');
+  try{
+   const result=await post<AppointmentReview>({operation:'review-cancellation',id:row.id,revision:row.revision});
+   if(mounted.current)retain(result);
+  }catch(e){if(mounted.current)await showError(e);}
+  finally{busy.current=false;if(mounted.current)setWorking(false);}
+ }
+ async function cancellationAction(row:AppointmentReview,operation:CancellationAction){
+  const current=row.cancellation;if(busy.current||!current)return;
+  const uncertain=cancellationUnacknowledged.includes(row.id);
+  if(operation==='approve-cancellation'&&(current.state!=='draft'||uncertain||clock>=current.expires)||operation==='check-cancellation'&&!['executing','unknown'].includes(current.state)&&!uncertain||operation==='discard-cancellation-review'&&(current.state!=='draft'||uncertain))return;
+  busy.current=true;setWorking(true);setError('');
+  try{
+   const result=await post<AppointmentReview>({operation,id:row.id,revision:row.revision,cancellationVersion:current.version});
+   if(mounted.current){retain(result);setCancellationUnacknowledged(ids=>ids.filter(id=>id!==row.id));}
+  }catch(e){
+   if(mounted.current){await showError(e);if(operation==='approve-cancellation'&&!(e instanceof AccessUnavailable)&&!(e instanceof ReviewChanged))setCancellationUnacknowledged(ids=>ids.includes(row.id)?ids:[...ids,row.id]);}
+  }finally{busy.current=false;if(mounted.current)setWorking(false);}
+ }
  async function rescheduleAction(row:AppointmentReview,operation:'approve-reschedule'|'check-reschedule'|'discard-reschedule-review'){
   const current=row.reschedule;if(busy.current||!current)return;
   if(operation==='approve-reschedule'&&current.state!=='draft'||operation==='check-reschedule'&&!['executing','unknown'].includes(current.state)&&!rescheduleUnacknowledged.includes(row.id)||operation==='discard-reschedule-review'&&current.state!=='draft')return;
@@ -149,6 +177,7 @@ export default function StudentAppointments(){
   </section>}
   {view?.reviews.map(row=>{
    const q=row.quote,uncertain=unacknowledged.includes(row.id)||row.state==='executing'||row.state==='unknown';
+   const cancellation=row.cancellation,cancellationUncertain=cancellationUnacknowledged.includes(row.id)||cancellation?.state==='executing'||cancellation?.state==='unknown';
    const expired=row.state==='draft'&&clock>=row.expires;
    return <article key={row.id} aria-label={q.service+' · '+q.start+' UTC'} className="space-y-2">
     <h3 className="font-semibold">{q.service}</h3>
@@ -156,7 +185,8 @@ export default function StudentAppointments(){
      <dt>Starts</dt><dd><time dateTime={q.start.replace(' ','T')+'Z'}>{q.start} UTC</time></dd>
    <dt>Ends</dt><dd><time dateTime={q.end.replace(' ','T')+'Z'}>{q.end} UTC</time></dd>
      <dt>Total</dt><dd>Free</dd><dt>Terms</dt><dd>{q.terms}</dd></dl>
-    <p role="status">{row.state==='confirmed'?'Verified sandbox booking · Reference '+row.receipt:
+    <p role="status">{cancellation?.state==='verified'?'Cancellation verified · The booking was removed from the sandbox'+(row.receipt?' · Provider reference '+row.receipt:''):
+     row.state==='confirmed'?'Verified sandbox booking · Reference '+row.receipt:
      uncertain?'Booking outcome pending. Check the existing booking for confirmation.':
      row.state==='cancelled'?'Review dismissed.':row.state==='failed'?'Test booking refused.':expired?'Review expired. Check availability for a fresh review.':
      'Awaiting your approval. Review expires '+utcTime(row.expires)+'.'}</p>
@@ -179,7 +209,23 @@ export default function StudentAppointments(){
      {row.reschedule.state==='draft'&&!rescheduleUnacknowledged.includes(row.id)&&<div className="flex flex-wrap gap-2"><Button type="button" disabled={working||clock>=row.reschedule.expires} onClick={()=>void rescheduleAction(row,'approve-reschedule')}>Confirm reschedule</Button><Button type="button" variant="outline" disabled={working} onClick={()=>void rescheduleAction(row,'discard-reschedule-review')}>Discard reschedule review</Button></div>}
      {(row.reschedule.state==='unknown'||row.reschedule.state==='executing'||rescheduleUnacknowledged.includes(row.id))&&<Button type="button" variant="outline" disabled={working} onClick={()=>void rescheduleAction(row,'check-reschedule')}>Check reschedule receipt</Button>}
     </section>}
-    {view.configured&&row.state==='confirmed'&&Date.parse(q.start.replace(' ','T')+'Z')>clock&&(!row.reschedule||['failed','verified'].includes(row.reschedule.state))&&<Button type="button" variant="outline" disabled={working} onClick={()=>beginReschedule(row)}>Reschedule test appointment</Button>}
+    {cancellation&&<section aria-label="Appointment cancellation" className="space-y-2 border-t pt-3">
+     <h4 className="font-semibold">{cancellation.state==='verified'?'Cancellation verified':cancellation.state==='failed'?'Cancellation not verified':'Review appointment cancellation'}</h4>
+     {cancellation.state==='draft'&&<>
+      <QuoteDetails label="Appointment to cancel" quote={q}/>
+      <p>This removes the existing appointment from the private test sandbox. The cancellation fee is £0.</p>
+      <p role="status">Cancellation review expires {utcTime(cancellation.expires)}.</p>
+      {cancellationUnacknowledged.includes(row.id)&&<p role="status">The response was interrupted. Check the existing cancellation receipt before taking another action.</p>}
+      {cancellationUncertain&&<Button type="button" variant="outline" disabled={working} onClick={()=>void cancellationAction(row,'check-cancellation')}>Check cancellation receipt</Button>}
+      {!cancellationUncertain&&<div className="flex flex-wrap gap-2"><Button type="button" disabled={working||!view.cancellationEnabled||clock>=cancellation.expires} onClick={()=>void cancellationAction(row,'approve-cancellation')}>Confirm appointment cancellation</Button><Button type="button" variant="outline" disabled={working} onClick={()=>void cancellationAction(row,'discard-cancellation-review')}>Discard cancellation review</Button></div>}
+     </>}
+     {(cancellation.state==='executing'||cancellation.state==='unknown')&&<><p role="status">Cancellation is awaiting verification. Check the provider receipt for a confirmed result.</p><Button type="button" variant="outline" disabled={working} onClick={()=>void cancellationAction(row,'check-cancellation')}>Check cancellation receipt</Button></>}
+     {cancellation.state==='verified'&&<><QuoteDetails label="Cancelled appointment" quote={q}/>{cancellation.checkedAt&&<p>Cancellation checked {utcTime(cancellation.checkedAt)}.</p>}</>}
+     {cancellation.state==='failed'&&<p role="status">The booking is still confirmed. You can review a fresh cancellation request.</p>}
+    </section>}
+    {view.configured&&row.state==='confirmed'&&Date.parse(q.start.replace(' ','T')+'Z')>clock&&(!row.reschedule||['failed','verified'].includes(row.reschedule.state))&&(!cancellation||['failed','verified'].includes(cancellation.state))&&!cancellationUnacknowledged.includes(row.id)&&<Button type="button" variant="outline" disabled={working} onClick={()=>beginReschedule(row)}>Reschedule test appointment</Button>}
+    {canReviewCancellation(row)&&<Button type="button" variant="outline" disabled={working||reschedulingId===row.id} onClick={()=>void reviewCancellation(row)}>{cancellation?.state==='failed'?'Review cancellation again':'Cancel test appointment'}</Button>}
+    {cancellation?.state==='failed'&&cancellation.checkedAt!=null&&<p>Last cancellation check {utcTime(cancellation.checkedAt)}.</p>}
     {reschedulingId===row.id&&<section aria-label="Reschedule test appointment" className="space-y-2 border-t pt-3">
      <h4 ref={rescheduleHeading} tabIndex={-1} className="font-semibold">Reschedule test appointment</h4>
      <p>Current appointment: {q.start} to {q.end} UTC · {q.merchant} · {q.terms} · {q.customer}</p>
