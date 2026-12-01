@@ -237,6 +237,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const commitmentTurn=unscopedOwnerTurn&&!options.voiceDerived;
  const commitmentOutcomeApi=commitmentTurn&&modelFirst&&/\bcommitment\b/i.test(message)?await import('./commitment-outcome'):null;
  const privateReplyRequest=commitmentOutcomeApi?.asksToTrackCommitmentReply(message)===true;
+ const lumaSignupApi=commitmentTurn&&modelFirst&&/\bluma\b/i.test(message)?await import('./luma-signup'):null;
+ const lumaSignupRequest=!!options.turn&&lumaSignupApi?.offersLumaSignup(message)===true;
  const lastCommitmentTurn=unscopedOwnerTurn?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&
   (turn.commitmentProposal||turn.commitmentClosed||turn.commitmentId)):undefined;
  const commitmentAnchor=lastCommitmentTurn?.commitmentProposal?lastCommitmentTurn:undefined;
@@ -384,8 +386,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(labelSummary)workspaceCandidates.push('read_gmail_label');
  if(commitment)workspaceCandidates.push('review_personal_commitment');
  if(priorAdmin||admin)workspaceCandidates.push('prepare_life_admin_request');
- if(!privateReplyRequest&&(goalReply||transition))workspaceCandidates.push('manage_goal_conversation');
- if(!privateReplyRequest&&watchAdmission)workspaceCandidates.push(watchTool);
+ if(!privateReplyRequest&&!lumaSignupRequest&&(goalReply||transition))workspaceCandidates.push('manage_goal_conversation');
+ if(!privateReplyRequest&&!lumaSignupRequest&&watchAdmission)workspaceCandidates.push(watchTool);
  if(venue)workspaceCandidates.push('read_public_venue_listings');
  if(newsQuery||currency)workspaceCandidates.push('read_public_market_reference');
  if(pastedSocial)workspaceCandidates.push('read_public_social_post');
@@ -838,7 +840,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const invitationId=(invitationAnchor as Data|null|undefined)?.calendarCommitmentId as string|undefined;
  const invitationBooking=invitationApi&&invitationId?await invitationApi.activeInvitationBooking(owner,invitationId,conversation.id):null;
  const routeInput={message:redactCredentials(message),priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null,allowInvitationBooking:!!invitationTurn,invitationBooking,
-  allowWorkflowProgress:commitmentTurn,allowCommitmentCapture:commitmentTurn};
+  allowWorkflowProgress:commitmentTurn,allowCommitmentCapture:commitmentTurn,allowLumaSignup:lumaSignupRequest};
  // A pending public-location consent is an information boundary. Independent
  // searches are parsed from this human turn alone, before the router or any
  // private-context retrieval can see the pending event or venue state.
@@ -1204,7 +1206,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     (args.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof args[field]==='string'&&args[field].trim()));
    const unrelatedWrite=tool==='prepare_external_action'&&['email','task','notion'].includes(String(args.kind));
    const pendingEventNeedsSelection=eventChain&&!standaloneRequest&&
-    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking','read_workflow_progress','capture_personal_commitment','track_commitment_outcome'].includes(tool)&&
+    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking','read_workflow_progress','capture_personal_commitment','track_commitment_outcome','luma_signup'].includes(tool)&&
     !unrelatedWrite&&!(tool==='search_personal_sources'&&inferredSourceRead)&&
     !(tool!=='reply_directly'&&isQuestionDetour(message));
    if(badStandaloneBooking){
@@ -1246,6 +1248,17 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
   if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
   return await handleCommitment(commitmentFromModel(message,dispatch.arguments,commitmentOptions),{stages:dispatchReceipts});
+ }
+ if(dispatch?.tool==='luma_signup'&&lumaSignupApi&&lumaSignupRequest){
+  const result=await lumaSignupApi.lumaSignupForTurn({owner,conversationId:conversation.id,message,
+   operation:dispatch.arguments.operation,eventUrl:dispatch.arguments.eventUrl,priorTurns:priorTurns as Data[],
+   telegram:options.telegramCommitmentPair});
+  const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
+  if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
+  return saveDeterministicAnswer({reply:result.reply,completion:{status:'evidence_ready',checks:[],limitations:[]},
+   details:{lumaSignupProposal:result.proposal,lumaSignupChange:result.change,lumaSignupGuard:result.guard},
+   reason:'luma_signup',sourceRevisions:[],contextMessageRefs:result.refs,anchor:false,modelAccounting:{stages:dispatchReceipts},
+   conflict:'That signup changed while I was checking. Try again'});
  }
  if(dispatch?.tool==='track_commitment_outcome'){
   const {commitmentOutcomeForTurn}=await import('./commitment-outcome');

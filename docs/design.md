@@ -508,3 +508,11 @@ Pairing challenges and signed approval buttons retain their checked transport en
 | --- | --- | --- |
 | Availability | A yes-or-no question naming one date and both times gives the exact interval to the Calendar reader. A search for a slot within a larger window keeps its own duration and search behavior. | Test the same 15-minute slot with no explicit duration, a conflict over that interval, and a separate flexible window. |
 | Booking review | Coordinated omissions such as “no guests, location or notes” clear only the named optional fields before a Calendar draft is shown. A quoted venue or note that mentions those words does not change other fields. An explicit private event remains private through review. | Check that both optional values are blank, visibility is private, and no venue lookup runs. |
+
+### Luma signup handoff and follow-up
+
+| Step | Contract | Evidence |
+| --- | --- | --- |
+| Review the free signup | Show one exact public Luma event URL. The owner checks the ticket price on Luma and submits there. Reject private, query, join and ambiguous links. The companion can provide the separately reviewed field values. | Signed Telegram rejects a model-substituted URL and an invite code. The review does not create a monitor or make a provider write. |
+| Opt in and resume | After the handoff, the same private chat can ask to track the exact event. A matching approved companion form and fill grant can serve as the handoff record. Save the consent with the chat reply. | Signed regression rejects an absent review or mismatched form revision, prevents duplicate tracking, and stops after the form is replaced. |
+| Confirm and notify | A newer authenticated Luma notice must match the exact event path. An approval also needs a complete invite whose title and time are consistent. Keep a waitlist or pending notice open. Retain terminal proof when the owner turns off updates. | Signed scheduled checks exercise a temporary 503, an older email, a forged sender, a different event, a missing attachment, overlapping claims, quiet hours, one Telegram notice and the exact Gmail link only on request. |

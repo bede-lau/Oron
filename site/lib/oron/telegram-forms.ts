@@ -1,3 +1,5 @@
+import { lumaSignupTarget } from './luma-signup-url';
+
 /**
  * Telegram side of the Forms workflow. A draft is sent as one message; the
  * owner answers by replying to that exact message. The message is bound to
@@ -5,7 +7,7 @@
  * older draft, or from anywhere else, never approves anything.
  */
 export type FormBinding={reviewId:string;revision:number;chatId:string;userId:string};
-export type FormView={id:string;revision:number;status:string;text:string;outcome?:string};
+export type FormView={id:string;revision:number;status:string;text:string;url?:string;outcome?:string};
 export type TelegramFormDeps={
  keyGet:(key:string)=>Promise<string|null>;
  keySet:(key:string,value:string)=>Promise<unknown>;
@@ -45,7 +47,13 @@ export async function replyTelegramForm(deps:TelegramFormDeps,owner:string,chatI
  if(binding.chatId!==chatId||binding.userId!==userId){await deps.send(chatId,'That form draft belongs to another chat');return true;}
  try{
   const view=await deps.reply(owner,{reviewId:binding.reviewId,conversationId:formConversation(chatId),revision:binding.revision,text});
-  if(view.outcome==='approved'){await deps.send(chatId,view.text.includes('test form')?'Approved. Your browser will fill and submit the test form now':`Approved. Run it in the companion to fill a locked preview. That tab can’t send anything, so open the form in a fresh tab and enter it yourself. Copy-ready values are in Oron\n${deps.reviewLink(binding.reviewId)}`);return true;}
+  if(view.outcome==='approved'){
+   const event=view.url?lumaSignupTarget(view.url):null;
+   await deps.send(chatId,view.text.includes('test form')?'Approved. Your browser will fill and submit the test form now':event
+    ?`Your answers are ready to copy. Check the ticket is free and submit on Luma. Then say “Track my Luma signup at ${event.url}” if you want me to check for confirmation\n${deps.reviewLink(binding.reviewId)}`
+    :`Approved. Run it in the companion to fill a locked preview. That tab can’t send anything, so open the form in a fresh tab and enter it yourself. Copy-ready values are in Oron\n${deps.reviewLink(binding.reviewId)}`);
+   return true;
+  }
   if(view.outcome==='declined'){await deps.send(chatId,'Dropped, nothing was filled');return true;}
   if(view.outcome==='unclear'){await deps.send(chatId,'Not sure what to change. Reply yes, no, or tell me the field and the new value');return true;}
   await sendBound(deps,owner,chatId,userId,view);
