@@ -145,7 +145,7 @@ function notionSectionTextMatches(content:string,title:string):boolean{
  const pattern=`(?:^| )${[...words.map(escape),lastPattern].join(' ')}(?: |$)`;
  return new RegExp(pattern,'u').test(directSourceTitleKey(content));
 }
-type AskOptions={ownerTelegramText?:boolean;telegramCommitmentPair?:import('./commitment-outcome-store').CommitmentReplyPair;ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;voiceDerived?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
+type AskOptions={ownerTelegramText?:boolean;telegramComputerOrigin?:import('./computer/chat').TelegramComputerOrigin;telegramCommitmentPair?:import('./commitment-outcome-store').CommitmentReplyPair;ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;voiceDerived?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
  /** A claimed durable turn. Every write below re-checks its fence; the final append commits its receipt. */
  turn?:TurnFence};
 function reportStage(callback:AskOptions['onStage'],entered:OronAgentStage[],stage:OronAgentStage){entered.push(stage);try{callback?.(stage);}catch{/* UI observers never change assistant behaviour. */}}
@@ -289,12 +289,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const priceLinks=publicOwnerTurn?appStoreComparisonLinks(message):null;
  const appointment=publicOwnerTurn?calAvailabilityRequest(message,ownerTimeZone):null;
  const contactRequest=publicOwnerTurn?(await import('./contact-lookup')).contactLookupRequest(message):null;
+ const telegramBrowser=options.ownerTelegramText&&!options.voiceDerived&&!options.generatedPrompt?options.telegramComputerOrigin:undefined;
  const shoppingApi=publicOwnerTurn?(await import('./shopping-api')).shoppingApi(db(),runtime().SITE_ORIGIN||'https://oron.invalid'):null;
  if(shoppingApi){
   const [grocery,shopping,hotel,retail,appointmentHandoff]=await Promise.all([
    import('./grocery-basket'),import('./shopping'),import('./hotel-availability'),import('./retail-variants'),import('./appointment-sandbox'),
   ]);
-  const browser=options.ownerWebChat&&options.turn?await import('./computer/site-api'):null;
+  const browser=options.turn&&(options.ownerWebChat||telegramBrowser)?await import('./computer/site-api'):null;
   providerRequests={
    scout_grocery_basket:grocery.isGroceryBasketTurn(message,previousAssistant?.groceryBasket),
    read_with_cloud_browser:!!browser?.asksForCloudComputer(message),
@@ -615,18 +616,18 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   // An explicit owner request can read one public HTTPS page or start a supported Shopping search.
   if(selected('read_with_cloud_browser')&&options.turn){
    const computer=await import('./computer/site-api');
-    const {computerReadTask,startComputerRead}=await import('./computer/chat');
-    const task=computerReadTask(message,shoppingApi.testShop);
-    let summary='Give me one public HTTPS link to read or name one supported shop to check',jobId='';
+    const {computerReadTask,startComputerRead,telegramComputerReadTask}=await import('./computer/chat');
+    const task=telegramBrowser?telegramComputerReadTask(message):computerReadTask(message,shoppingApi.testShop);
+    let summary=telegramBrowser?'Send one public HTTPS page and what you want me to read':'Give me one public HTTPS link to read or name one supported shop to check',jobId='';
     if(!computer.computerConfig(runtime()))summary='Computer use is switched off';
     else if(task)try{
-     jobId=await startComputerRead(owner,options.turn,task,runtime());
+     jobId=await startComputerRead(owner,options.turn,task,runtime(),telegramBrowser);
      summary=task.kind==='general'
-      ?`I started reading ${task.siteName}. The result will appear here`
+      ?(telegramBrowser?`ok, I’m checking ${task.siteName}. I’ll send what I find here`:`I started reading ${task.siteName}. The result will appear here`)
       :`I started looking on ${task.siteName}. You can follow the search here`;
     }catch(error){
      const code=error instanceof Error&&'code' in error?error.code:null;
-     summary=code==='unavailable'||code==='start_unknown'? 'I couldn’t confirm whether the browser started. Check Shopping before trying again' :
+     summary=code==='unavailable'||code==='start_unknown'? (telegramBrowser?'I couldn’t confirm whether the browser started. Check the job in Oron before trying again':'I couldn’t confirm whether the browser started. Check Shopping before trying again') :
       error instanceof Error&&error.name==='ComputerError'?error.message:'I couldn’t confirm the browser job';
     }
     return saveDeterministicAnswer({reply:normalizeAssistantReply({summary,sections:[],sources:[],followUp:null,...(jobId?{computerJobId:jobId}:{})}),completion:{status:'incomplete',checks:[{id:'computer_job',status:jobId?'satisfied':'missing',detail:jobId?'A cloud computer job was started.':'A new cloud computer job was not confirmed.'}],limitations:jobId&&task?.kind==='shopping_discovery'?['Shopping checks the product page independently before a result is verified.']:[]},details:jobId?{computer:{jobId}}:{},reason:'computer_discovery',sourceRevisions:[],anchor:false,preserveSectionText:true});
