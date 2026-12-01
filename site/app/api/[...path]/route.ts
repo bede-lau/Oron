@@ -610,12 +610,16 @@ async function handle(request:Request){
    const {studentWorkspace,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(actor.userId);
    if(access.mode!=='student')throw new HttpError(404,'Student memory unavailable.');
-   const {studentMemoryRecall,studentMemoryRecap,reviewStudentMemory,resolveStudentMemory}=await import('@/lib/oron/student-memory');
+   const {studentMemoryRecall,studentMemoryRecap,studentMemoryCheckRecap,reviewStudentMemory,resolveStudentMemory}=await import('@/lib/oron/student-memory');
    let outcome;
    if(method==='GET')outcome={memories:await studentMemoryRecall(access.grant,new URL(request.url).searchParams.get('q')??'')};
    else if(method==='POST'){
     const b=await jsonBody(request);
-    if(b?.operation==='recap')outcome=await studentMemoryRecap(access.grant,b.sources);
+    if(b?.operation==='checkRecap'){
+     if(Object.keys(b).sort().join(',')!=='operation,sources')throw new HttpError(400,'Choose current recap sources.');
+     outcome=await studentMemoryCheckRecap(access.grant,b.sources);
+    }
+    else if(b?.operation==='recap')outcome=await studentMemoryRecap(access.grant,b.sources);
     else if(b?.operation==='review'||b?.operation==='reviewForget')outcome=await reviewStudentMemory(access.grant,{action:b.operation==='reviewForget'?'forget':'save',id:b.id,version:b.version,title:b.title,text:b.text});
     else if(b?.operation==='confirm'||b?.operation==='cancel')outcome=await resolveStudentMemory(access.grant,b.nonce,b.operation==='confirm');
     else throw new HttpError(400,'Choose a memory action.');
