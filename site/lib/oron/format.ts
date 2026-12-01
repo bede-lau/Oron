@@ -1,8 +1,11 @@
+import {lumaSignupTarget} from './luma-signup-url.ts';
 import {ukCallNumber} from './call-number.ts';
 import {isVenueOwnedImage} from './venue-media.ts';
 
 export type AssistantReply = {
   callHandoff?: {number:string; expires:number};
+  /** Exact, public provider action link issued by the Luma signup handler. */
+  lumaSignupUrl?: string;
   /** Owner-only status card issued after a signed executor start. */
   computerJobId?: string;
   summary: string;
@@ -167,7 +170,7 @@ function safeHttpUrl(input: string): string {
 export function normalizeAssistantReply(input: unknown): AssistantReply {
   const value = parseInput(input);
   if (!isRecord(value)) throw new TypeError('Assistant reply must be an object');
-  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate', 'venueCards', 'callHandoff', 'computerJobId', 'display'], 'reply');
+  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate', 'venueCards', 'callHandoff', 'computerJobId', 'display', 'lumaSignupUrl'], 'reply');
   const summary = boundedText(requireString(value.summary, 'summary'), MAX_SUMMARY, 'summary', true);
   if (!summary) throw new TypeError('summary must not be empty');
   if (!Array.isArray(value.sections)) throw new TypeError('sections must be an array');
@@ -227,11 +230,15 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
     if(!isRecord(call) || !ukCallNumber(call.number) || ukCallNumber(call.number)!==call.number || typeof call.expires!=='number' || !Number.isSafeInteger(call.expires))throw new TypeError('Invalid call handoff');
     callHandoff={number:call.number as string,expires:call.expires};
   }
+  const lumaSignupUrl=value.lumaSignupUrl;
+  if(lumaSignupUrl!==undefined&&(typeof lumaSignupUrl!=='string'||lumaSignupTarget(lumaSignupUrl)?.url!==lumaSignupUrl)){
+    throw new TypeError('Invalid Luma signup handoff');
+  }
   const venueCards = normalizeVenueCards(value.venueCards);
   const display = normalizeDisplay(value.display, sections);
   const computerJobId = value.computerJobId;
   if (computerJobId !== undefined && (typeof computerJobId !== 'string' || !/^cj_[A-Za-z0-9]{1,80}$/.test(computerJobId))) throw new TypeError('Invalid computer job reference');
-  const reply = { summary, sections, sources, followUp, ...(callHandoff?{callHandoff}:{}), ...(computerJobId ? { computerJobId } : {}), ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}), ...(venueCards.length ? { venueCards } : {}), ...(display ? { display } : {}) };
+  const reply = { summary, sections, sources, followUp, ...(callHandoff?{callHandoff}:{}), ...(lumaSignupUrl?{lumaSignupUrl}:{}), ...(computerJobId ? { computerJobId } : {}), ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}), ...(venueCards.length ? { venueCards } : {}), ...(display ? { display } : {}) };
   if (estimateRenderedUnits(reply) > MAX_RENDERED_REPLY_UNITS) {
     throw new TypeError(`Assistant reply exceeds the ${MAX_RENDERED_REPLY_UNITS}-unit display limit`);
   }
@@ -247,6 +254,7 @@ export function normalizeModelReply(input: unknown): AssistantReply {
   delete reply.venueCards;
   delete reply.display;
   delete reply.callHandoff;
+  delete reply.lumaSignupUrl;
   delete reply.computerJobId;
   return reply;
 }
@@ -324,8 +332,9 @@ function normalizeVenueCards(value: unknown): VenueCard[] {
  * no extra words. Text and entity offsets are UTF-16 code units, the same units Telegram counts.
  */
 export function renderTelegramVisual(input: unknown, options: { includeSources?: boolean; links?: boolean; photos?: boolean } = {}): TelegramVisual {
-  const normalized = normalizeAssistantReply(input);
   const links = options.links !== false, photos = options.photos !== false;
+  const normalized = normalizeAssistantReply(input);
+  if(!links)delete normalized.lumaSignupUrl;
   const sources = options.includeSources === true && links;
   // Several venues: this renderer only links each name. Their photos, maps and menus belong to the rich reply.
   const all = normalized.venueCards ?? [];
@@ -498,6 +507,7 @@ function renderNormalizedReply(reply: AssistantReply, includeSources: boolean, c
       });
     });
   }
+  if(reply.lumaSignupUrl)bodyLines.push({text:'Open Luma signup',marks:[{type:'text_link',url:reply.lumaSignupUrl}]});
   const listed = includeSources ? reply.sources.filter(source => !omitSources.has(source.url)) : [];
   const sourceLines: Line[] = listed.length
     ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...listed.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }], separatorBefore: '\n' }))]
@@ -554,7 +564,7 @@ function renderLines(lines: Line[]): { text: string; entities: TelegramEntity[] 
 }
 
 function estimateRenderedUnits(reply: AssistantReply): number {
-  let units = reply.summary.length;
+  let units = reply.summary.length + (reply.lumaSignupUrl ? 'Open Luma signup'.length + 2 : 0);
   for (const section of reply.sections) {
     units += 2 + section.title.length;
     for (const item of section.items) {
