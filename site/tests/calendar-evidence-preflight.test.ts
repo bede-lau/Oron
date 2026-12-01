@@ -1154,7 +1154,11 @@ test('signed Telegram links a reviewed free Luma handoff to the exact Gmail regi
  assert.match((await fresh(801,track,'track')).text,/review the free Luma signup here first/);
  assert.match((await fresh(802,review,'review',alt)).text,/one public Luma event link/);
  assert.match((await fresh(803,review+'?invite=private-code','review',eventUrl)).text,/without any invite or ticket codes/);
- assert.match((await fresh(804,review,'review',eventUrl)).text,/check the ticket is free before submitting/);
+ const handoff=await fresh(804,review,'review',eventUrl);
+ assert.match(handoff.text,/check the ticket is free before submitting/i);
+ assert.ok(handoff.entities?.some((part:Data)=>part.type==='text_link'&&part.url===eventUrl
+   &&handoff.text.slice(part.offset,part.offset+part.length)==='Open Luma signup'));
+ assert.doesNotMatch(handoff.text,/Sources/);
  assert.equal(watch(),null,'displaying the handoff does not opt into private monitoring');
  assert.equal(f.gmailListCalls(),0);
  assert.match((await fresh(805,track,'track')).text,/check Gmail for the signup/);

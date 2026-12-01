@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeAssistantReply,
+  normalizeModelReply,
+  renderTelegramVisual,
   plainTextFallback,
   renderAssistantReply,
   sameReplyText,
@@ -185,3 +187,18 @@ function assertEntitiesValid(message: RenderedReply): void {
     if (entity.type === 'text_link') assert.ok(entity.url?.startsWith('https://') || entity.url?.startsWith('http://'));
   }
 }
+
+test('a Luma handoff is a code-owned action link and does not turn on citations', () => {
+  const link = 'https://luma.com/fixture-event';
+  const handoff = { ...valid, lumaSignupUrl:link };
+  const rendered = renderTelegramReply(handoff);
+  assert.deepEqual(rendered.entities.filter(entity => entity.type==='text_link').map(entity => [
+    rendered.text.slice(entity.offset,entity.offset+entity.length), entity.url,
+  ]),[['Open Luma signup',link]]);
+  assert.doesNotMatch(rendered.text,/Sources/);
+  assert.doesNotMatch(renderTelegramVisual(handoff,{links:false}).text,/Open Luma signup/);
+  assert.equal(normalizeModelReply(handoff).lumaSignupUrl,undefined);
+  for(const bad of ['https://not-luma.example/fixture-event','https://luma.com/fixture-event?token=fixture','https://luma.com/join/fixture-event']){
+    assert.throws(()=>normalizeAssistantReply({...valid,lumaSignupUrl:bad}),/Invalid Luma signup handoff/);
+  }
+});

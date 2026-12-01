@@ -92,7 +92,8 @@ export async function lumaSignupForTurn(input:{
   if(operation==='review'){
     if(!literal)return {reply:reply('Send me the public Luma event link')};
     return {
-      reply:reply(`Open the Luma signup and check the ticket is free before submitting: ${literal.url}\nThen say “Track this Luma signup” and I’ll look for the confirmation`),
+      reply:{...reply('Check the ticket is free before submitting. Then say “Track this Luma signup” and I’ll look for the confirmation'),
+        lumaSignupUrl:literal.url},
       proposal:{...literal,reviewedAt:now,expiresAt:now+REVIEW_LIFETIME},
     };
   }
