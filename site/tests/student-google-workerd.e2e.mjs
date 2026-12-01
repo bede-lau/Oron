@@ -905,11 +905,20 @@ test('compiled day Inbox check stays scoped, uses metadata only and leaves other
 test('compiled signed self-leave disconnects one student and restoration requires a fresh connection',{timeout:45_000},async t=>{
  const f=await setup(t),self=base+'/self-access',admin='/api/student-workspace-access',owner='fixture-owner';
  await f.connect(a,lanes.gmail);await f.connect(b,lanes.gmail);
+ const labelPrefix=async actor=>{
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,actor])));
+  return 'student-gmail-label:student-journal:'+Buffer.from(digest).toString('hex');
+ };
+ const own=await labelPrefix(a),peer=await labelPrefix(b);
+ const removed=[own+':one',own+':two'],retained=[own,own+';adjacent',peer+':one'];
+ for(const key of [...removed,...retained])await f.db.prepare('INSERT INTO keys(key,value,updated_at) VALUES(?,?,?)').bind(key,'{}',Date.now()).run();
  const review=await f.request(a,self,{operation:'review'});
  assert.equal(review.status,'review');
  assert.equal((await f.request(a,lanes.gmail.path)).phase,'connected');
  await f.request(b,self,{operation:'leave',token:review.token},409);
  assert.deepEqual(await f.request(a,self,{operation:'leave',token:review.token}),{status:'left'});
+ for(const key of removed)assert.equal(await f.db.prepare('SELECT key FROM keys WHERE key=?').bind(key).first(),null);
+ for(const key of retained)assert.equal((await f.db.prepare('SELECT key FROM keys WHERE key=?').bind(key).first()).key,key);
  await f.request(a,lanes.gmail.path,undefined,404);
  assert.equal((await f.request(b,lanes.gmail.path)).phase,'connected');
  const state=(await f.request(owner,admin)).participants.find(item=>item.actor===a);
