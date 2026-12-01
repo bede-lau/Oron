@@ -15,6 +15,7 @@ function journalView(value:unknown):value is JournalView {
   return Array.isArray(row.entries)&&typeof row.today==="string"&&/^\d{4}-\d\d-\d\d$/.test(row.today)&&!!preferences&&typeof preferences==="object"&&!Array.isArray(preferences)&&
     typeof (preferences as Record<string,unknown>).enabled==="boolean"&&typeof (preferences as Record<string,unknown>).overview==="boolean";
 }
+function reportDate(value:string,today:string){return /^\d{4}-\d\d-\d\d$/.test(value)&&value<='9999-12-31'&&value<=today;}
 
 function RatedEntries({days,entries,label}:{days:RatedDays;entries:ReadonlyMap<string,JournalEntry>;label:string}) {
   return <details>
@@ -56,7 +57,7 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
   const [refresh, setRefresh] = useState(0);
   const [entry, setEntry] = useState<JournalEntry | null>(null);
   const [growthReminderEntry,setGrowthReminderEntry]=useState<JournalEntry|null>(null);
-  const growthReminderTrigger=useRef<HTMLButtonElement|null>(null);
+  const growthReminderTriggers=useRef(new Map<string,HTMLButtonElement>());
   const [date, setDate] = useState("");
   const [mood, setMood] = useState("");
   const [note, setNote] = useState("");
@@ -64,6 +65,11 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
   const [growthGoal, setGrowthGoal] = useState("");
   const [nextStep, setNextStep] = useState("");
   const [selectedHistoryGoal, setSelectedHistoryGoal] = useState("");
+  const [reportChoice,setReportChoice]=useState("");
+  const [reportThrough,setReportThrough]=useState("");
+  const [reportView,setReportView]=useState<JournalView|null>(null);
+  const [reportRefresh,setReportRefresh]=useState(0);
+  const reportReadVersion=useRef(0);
 
   function applyFreshJournal(next:JournalView,editing=entry) {
     setView(next);
@@ -71,6 +77,7 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
     if (!next.preferences.enabled || (editing&&!next.entries.some(item=>item.id===editing.id))) {
       setEntry(null);setDate(next.today);setMood("");setNote("");setPrompt("");setGrowthGoal("");setNextStep("");
     }
+    if(!next.preferences.enabled||!next.preferences.overview){setReportChoice("");setReportThrough("");setReportView(null);}
     setGrowthReminderEntry(current=>current&&!next.entries.some(item=>item.id===current.id&&item.revision===current.revision)?null:current);
   }
   const applyRead = useEffectEvent((next:JournalView) => {
@@ -79,6 +86,22 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
   });
 
   useEffect(() => () => exportController.current?.abort(), []);
+
+  useEffect(()=>{
+    if(!reportThrough)return;
+    const controller=new AbortController(),version=++reportReadVersion.current;
+    request<JournalView>(apiPath+"?through="+encodeURIComponent(reportThrough),{signal:controller.signal})
+      .then(next=>{
+        if(!journalView(next))throw Error("The selected weekly report is unavailable.");
+        if(!next.preferences.enabled||!next.preferences.overview){if(!controller.signal.aborted&&reportReadVersion.current===version){applyFreshJournal(next);setError("Weekly reports are turned off. Refresh your journal to choose a report again.");}return;}
+        if(!next.overview||next.overview.period.end!==reportThrough)throw Error("The selected weekly report is unavailable.");
+        if(!controller.signal.aborted&&reportReadVersion.current===version)setReportView(next);
+      })
+      .catch(()=>{if(!controller.signal.aborted&&reportReadVersion.current===version){setReportView(null);setError("The selected weekly report is unavailable. Try again or choose the latest week.");}});
+    return ()=>controller.abort();
+  // The read inputs deliberately exclude mutable form state captured by applyFreshJournal.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[apiPath,reportThrough,refresh,reportRefresh]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -107,7 +130,7 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
       try {
         const next=await request<JournalView>(apiPath);
         if (!journalView(next)) throw Error("Journal response changed.");
-        if (readVersion.current === version) applyFreshJournal(next,reset?null:entry);
+        if (readVersion.current === version) {applyFreshJournal(next,reset?null:entry);if(reportThrough){setReportView(null);setReportRefresh(previous=>previous+1);}}
       } catch {
         if (readVersion.current === version) { setView(null); setError("Your change was saved. Refresh to see the latest entries."); }
       }
@@ -122,6 +145,7 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
   function storePreferences(enabled: boolean, overview: boolean) {
     if (!view) return;
     if (!enabled) { setGrowthReminderEntry(null); setSelectedHistoryGoal(""); }
+    if (!enabled||!overview) { setReportChoice("");setReportThrough("");setReportView(null); }
     void change(
       () => request(apiPath+"/preferences",{
         method:"POST",body:JSON.stringify({enabled,overview,preferencesRevision:view.preferencesRevision??null}),
@@ -178,9 +202,10 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
     document.getElementById("oron-journal-note")?.focus();
   };
 
-  const entriesById = new Map(view?.entries.map(item=>[item.id,item]));
-  const ratedDays = view?.overview?.evidence ?? [];
-  const growth = view?.overview?.growth ?? [];
+  const report=reportThrough?reportView:view;
+  const entriesById = new Map(report?.entries.map(item=>[item.id,item]));
+  const ratedDays = report?.overview?.evidence ?? [];
+  const growth = report?.overview?.growth ?? [];
   const pastGoals = [...new Set(view?.entries.flatMap(item=>item.growthGoal ? [item.growthGoal] : []))];
   const historyEntries = selectedHistoryGoal ? (view?.entries ?? [])
     .filter(item=>item.growthGoal===selectedHistoryGoal)
@@ -263,17 +288,29 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
             </Button>
           </li>)}</ul>}
       </section>}
-      {view.preferences.overview && !view.overview && !error && (
+      {apiPath==="/api/student-workspace/journal"&&view.preferences.overview && <section aria-label="Weekly report date">
+        <label htmlFor="oron-journal-report-date">Week ending</label>
+        <input id="oron-journal-report-date" type="date" max={view.today} disabled={busy} value={reportChoice} onChange={event=>setReportChoice(event.target.value)} />
+        <Button type="button" variant="outline" disabled={busy||!reportDate(reportChoice,view.today)} onClick={()=>{setError("");setReportView(null);setReportThrough(reportChoice);setReportRefresh(previous=>previous+1);}}>Show this week</Button>
+        <Button type="button" variant="ghost" disabled={busy} onClick={()=>{
+          setError("");setReportChoice("");setReportView(null);setReportThrough("");
+          setView(current=>current?{...current,overview:null}:current);
+          setRefresh(previous=>previous+1);
+        }}>Latest week</Button>
+      </section>}
+      {view.preferences.overview && reportThrough && !reportView && !error && <p role="status">Loading the selected weekly report…</p>}
+      {view.preferences.overview && !reportThrough && !view.overview && !error && (
         <Button type="button" variant="outline" disabled={busy} onClick={()=>setRefresh(previous=>previous+1)}>
           Refresh weekly overview
         </Button>
       )}
-      {view.overview && <section aria-label="Seven-day overview">
+      {report?.overview && <section aria-label="Seven-day overview">
         <h3>Seven-day overview</h3>
-        <p>{view.overview.entryCount ? `${view.overview.entryCount} entries on ${view.overview.dates.length} days. ${view.overview.ratingCount} included a mood rating.` : "Add an entry to see your weekly overview."}</p>
-        {view.overview.entryCount > 0 && <p>Ratings on {ratedDays.length} of 7 days.</p>}
-        {view.overview.range && <p>Your recorded ratings ranged from {view.overview.range.low} to {view.overview.range.high} out of 5.</p>}
-        {!!view.overview.dates.length && <p>Entry dates {view.overview.dates.join(", ")}</p>}
+        {report.overview.period&&typeof report.overview.period.start==='string'&&typeof report.overview.period.end==='string'&&<p>Report period <time dateTime={report.overview.period.start}>{report.overview.period.start}</time> to <time dateTime={report.overview.period.end}>{report.overview.period.end}</time>.</p>}
+        <p>{report.overview.entryCount ? `${report.overview.entryCount} entries on ${report.overview.dates.length} days. ${report.overview.ratingCount} included a mood rating.` : "Add an entry to see your weekly overview."}</p>
+        {report.overview.entryCount > 0 && <p>Ratings on {ratedDays.length} of 7 days.</p>}
+        {report.overview.range && <p>Your recorded ratings ranged from {report.overview.range.low} to {report.overview.range.high} out of 5.</p>}
+        {!!report.overview.dates.length && <p>Entry dates {report.overview.dates.join(", ")}</p>}
         {!!ratedDays.length && <RatedEntries days={ratedDays} entries={entriesById} label="View this week’s ratings" />}
         {growth.length>0 && <section aria-label="Growth reflections">
           <h4>Growth reflections</h4>
@@ -294,15 +331,15 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
             </li>)}</ul>
           </details>)}
         </section>}
-        {view.overview.comparison ? <section aria-label="Two-week rating comparison">
+        {report.overview.comparison ? <section aria-label="Two-week rating comparison">
           <h4>Compare your ratings</h4>
           <p>Each day you rated counts once. The comparison uses the median of those daily ratings.</p>
-          <ul>{view.overview.comparison.map((week, index) => <li key={week.start}>
-            <strong>{index === 0 ? "Last seven days" : "Previous seven days"}</strong>
+          <ul>{report.overview.comparison.map((week, index) => <li key={week.start}>
+            <strong>{index === 0 ? reportThrough?"Selected seven days":"Last seven days" : "Previous seven days"}</strong>
             <p><time dateTime={week.start}>{week.start}</time> to <time dateTime={week.end}>{week.end}</time> · {week.median}/5 across {week.evidence.length} rated days</p>
             {index===1 && <RatedEntries days={week.evidence} entries={entriesById} label="View previous week’s ratings" />}
           </li>)}</ul>
-        </section> : view.overview.entryCount > 0 && <p>Rate at least three days in each week to see a comparison.</p>}
+        </section> : report.overview.entryCount > 0 && <p>Rate at least three days in each week to see a comparison.</p>}
       </section>}
       {!!view.entries.length && <section aria-label="Saved journal entries">
         <h3>Saved entries</h3>
@@ -315,8 +352,8 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
           {item.note && <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{item.note}</p>}
           {growthReminders && apiPath==="/api/student-workspace/journal" && view.preferences.enabled && item.nextStep && entry?.id!==item.id && <>
             {growthReminderEntry?.id===item.id ?
-              <StudentGrowthReminder key={item.id+item.revision} entry={item} onSaved={reminderSaved} onStale={reminderStale} onCancel={()=>{setGrowthReminderEntry(null);requestAnimationFrame(()=>growthReminderTrigger.current?.focus());}}/> :
-              <Button ref={growthReminderTrigger} type="button" variant="ghost" disabled={busy} onClick={()=>setGrowthReminderEntry(item)} aria-label={`Set a private reminder from entry dated ${item.date}`}>Set a private reminder</Button>}
+              <StudentGrowthReminder key={item.id+item.revision} entry={item} onSaved={reminderSaved} onStale={reminderStale} onCancel={()=>{setGrowthReminderEntry(null);requestAnimationFrame(()=>growthReminderTriggers.current.get(item.id)?.focus());}}/> :
+              <Button ref={node=>{if(node)growthReminderTriggers.current.set(item.id,node);else growthReminderTriggers.current.delete(item.id);}} type="button" variant="ghost" disabled={busy} onClick={()=>setGrowthReminderEntry(item)} aria-label={`Set a private reminder from entry dated ${item.date}`}>Set a private reminder</Button>}
           </>}
           {view.preferences.enabled && <Button type="button" variant="ghost" disabled={busy} onClick={()=>focusEntry(item)}>Edit <span className="sr-only">entry from {item.date}</span></Button>}
           <Button type="button" variant="ghost" disabled={busy} onClick={()=>removeEntry(item)}>Remove <span className="sr-only">entry from {item.date}</span></Button>

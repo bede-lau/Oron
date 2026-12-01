@@ -57,6 +57,48 @@ async function setup(t){
  return {api,day,action,review,confirm,capture,change,apply,outbound,db};
 }
 
+test('compiled student journal shows one selected week and its exact private evidence',{timeout:30_000},async t=>{
+ const f=await setup(t),journal='/api/student-workspace/journal';
+ const {today}=await f.api(a,journal);
+ const offset=(day,days)=>new Date(Date.parse(day+'T00:00:00Z')+days*86_400_000).toISOString().slice(0,10);
+ const through=offset(today,-16),asOf=journal+'?through='+through;
+ const preferences=(actor,overview,preferencesRevision=null)=>f.api(actor,journal+'/preferences',{enabled:true,overview,preferencesRevision});
+ const write=(actor,date,mood,note)=>f.api(actor,journal,{date,mood,note,requestId:crypto.randomUUID()},201);
+ await preferences(a,true);await preferences(b,true);
+ await write(a,today,5,'Current fixture reflection');
+ const sameDayLow=await write(a,through,3,'Earlier note on the same day'),sameDayHigh=await write(a,through,5,'Later note on the same day');
+ await write(a,offset(through,-2),4,'Selected week middle');
+ await write(a,offset(through,-6),1,'Selected week opening');
+ await write(a,offset(through,-7),3,'Previous week closing');
+ await write(a,offset(through,-9),2,'Previous week middle');
+ await write(a,offset(through,-13),1,'Previous week opening');
+ await write(b,through,1,'Other student reflection stays private');
+ const latest=await f.api(a,journal);
+ assert.equal(latest.overview.entryCount,1);
+ const viewed=await f.api(a,asOf);
+ assert.equal(viewed.today,today);
+ assert.equal(viewed.overview.entryCount,4);
+ assert.deepEqual(viewed.overview.period,{start:offset(through,-6),end:through});
+ assert.deepEqual(viewed.overview.comparison?.map(({start,end,median})=>[start,end,median]),
+  [[offset(through,-6),through,4],[offset(through,-13),offset(through,-7),2]]);
+ assert.deepEqual(new Set(viewed.overview.evidence.find(day=>day.date===through)?.entryIds),new Set([sameDayLow.id,sameDayHigh.id]));
+ assert.doesNotMatch(JSON.stringify(viewed),/Other student reflection/);
+ const peer=await f.api(b,asOf);
+ assert.equal(peer.overview.entryCount,1);
+ assert.equal(peer.overview.comparison,null);
+ assert.doesNotMatch(JSON.stringify(peer),/Selected week middle|Current fixture reflection/);
+ await f.api('outside-student',asOf,undefined,404);
+ await f.api(a,journal+'?through=2026-02-30',undefined,400);
+ await f.api(a,journal+'?through='+offset(today,1),undefined,400);
+ await f.api(a,asOf+'&through='+today,undefined,400);
+ await preferences(a,false,viewed.preferencesRevision);
+ const paused=await f.api(a,asOf);
+ assert.equal(paused.overview,null);
+ assert.equal(paused.entries.length,8);
+ assert.equal((await f.api(b,asOf)).overview.entryCount,1);
+ assert.deepEqual(f.outbound,[]);
+});
+
 test('compiled student CSV expense imports one approved row and fences exact repeats per workspace',{timeout:30_000},async t=>{
  const f=await setup(t),ledger='/api/student-workspace/spending-ledger';
  const record={digest:'27'.repeat(32),row:2,fields:{date:'2026-11-25',amount:'12.80',currency:'GBP',category:'Books'}};

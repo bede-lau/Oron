@@ -26,6 +26,7 @@ test('two signed students turn saved next steps into isolated reviewed private r
   assert.equal(saved.status,201);return await saved.json();
  }
  const entryA=await seed('student-a',longStep),entryB=await seed('student-b','Send my outline to the group'),entryC=await seed('student-c','Review the lecture notes');
+ const olderAResponse=await f.request('student-a',journal,'POST',{date:'2026-11-26',mood:3,note:'Earlier private reflection.',growthGoal:'Prepare for class',nextStep:'Check one reference',requestId:crypto.randomUUID()});assert.equal(olderAResponse.status,201);
  const path='/student-growth-reminder.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'student-growth-reminder-fixture',resolveId(id){if(id===path)return '\0growth-reminder';},
@@ -64,6 +65,11 @@ test('two signed students turn saved next steps into isolated reviewed private r
  assert.equal(await row(c,entryC.date).getByRole('button',{name:/Set a private reminder/}).count(),0,'study capability gates the reminder control');
  assert.equal(await (await f.request('student-c',reminders,'POST',{operation:'review',id:entryC.id,revision:entryC.revision,title:'Review the lecture notes',date:'2027-06-30',time:'18:30',timeZone:'Europe/London'})).status,404);
  assert.equal(await owner.page.getByRole('button',{name:/Set a private reminder/}).count(),0,'owner journal defaults do not expose student reminders');
+ const initialTrigger=row(a,entryA.date).getByRole('button',{name:`Set a private reminder from entry dated ${entryA.date}`});
+ await initialTrigger.click();const initialForm=a.page.getByRole('region',{name:'Private next-step reminder'});await initialForm.waitFor();
+ const callsBeforeCancel=calls.length;await initialForm.getByRole('button',{name:'Cancel reminder'}).click();
+ await initialTrigger.evaluate(button=>new Promise(resolve=>requestAnimationFrame(()=>resolve(document.activeElement===button)))).then(value=>assert.equal(value,true,'cancel must restore focus to the reminder trigger that opened this panel'));
+ assert.equal(calls.length,callsBeforeCancel,'cancelling a private reminder makes no reminder request');
  const titleA=Array.from(longStep).reduce((text,char)=>text.length+char.length<=119?text+char:text,'')+'…';
  await row(a,entryA.date).getByRole('button',{name:/Set a private reminder/}).click();
  const formA=a.page.getByRole('region',{name:'Private next-step reminder'});await formA.waitFor();
