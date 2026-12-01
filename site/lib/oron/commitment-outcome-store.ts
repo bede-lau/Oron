@@ -43,6 +43,8 @@ export async function confirmedCommitments(owner: string, conversationId: string
     FROM records f JOIN records confirmation ON confirmation.owner=f.owner AND confirmation.kind='message'
       AND confirmation.data ->> '$.conversationId'=?
       AND json_extract(confirmation.data,'$.role')='assistant' AND json_extract(confirmation.data,'$.commitmentId')=f.id
+      AND (json_extract(f.data,'$.commitment.confirmationMessageId') IS NULL
+        OR confirmation.id=json_extract(f.data,'$.commitment.confirmationMessageId'))
     WHERE f.owner=? AND f.kind='followup' AND CASE WHEN json_valid(f.data) THEN
       json_extract(f.data,'$.commitment.conversationId')=? AND json_extract(f.data,'$.title')=? COLLATE NOCASE ELSE 0 END
     GROUP BY f.id ORDER BY f.created_at DESC,f.id DESC LIMIT 2`).bind(conversationId, owner, conversationId, title)

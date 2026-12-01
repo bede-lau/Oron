@@ -2008,3 +2008,97 @@ test('a Telegram commitment stays open until Google confirms the exact reviewed 
  const receipt=f.telegram.filter(item=>item.method==='sendMessage').at(-1)?.body;
  assert.ok(receipt?.entities?.some((entity:Data)=>entity.type==='text_link'&&entity.url===state.event.htmlLink));
 });
+
+for(const failure of ['confirmation write fails','Telegram relinks during confirmation'] as const){
+ test(`a Telegram commitment and reminder only exist after their committed confirmation (${failure})`,async t=>{
+  const f=fixture(t),oldRouter=environment.MODEL_FIRST_ROUTER;
+  environment.MODEL_FIRST_ROUTER='true';
+  t.after(()=>{environment.MODEL_FIRST_ROUTER=oldRouter;});
+  await keySet('owner','owner');
+  const original={telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London'};
+  await saveSettings('owner',original);
+  const signed=async(id:number,text:string)=>{
+   const jobs:Promise<unknown>[]=[];
+   const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+    method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+    body:JSON.stringify({update_id:id,message:{message_id:id,text,chat:{id:123,type:'private'},from:{id:456}}}),
+   }),{waitUntil(promise){jobs.push(promise);}});
+   await Promise.all(jobs);
+   return response.status;
+  };
+  const deliveries=()=>f.telegram.filter(call=>call.method==='sendMessage').map(call=>call.body);
+  const {listFollowups,deliverDueFollowups}=await import('../lib/oron/followups.ts');
+  const capture='Capture a commitment: Send the lab slides. Remind me tomorrow at 17:30.';
+  const approve=()=>f.router.push({tool:'review_personal_commitment',args:{}});
+  approve();
+  assert.equal(await signed(2201,capture),200);
+  assert.match(String(deliveries().at(-1)?.text),/confirm commitment/);
+  const originalProvider=globalThis.fetch;
+  if(failure==='confirmation write fails'){
+   f.sqlite.exec(`CREATE TEMP TRIGGER break_commitment_confirmation BEFORE INSERT ON records
+    WHEN NEW.kind='message' AND json_extract(NEW.data,'$.commitmentId') IS NOT NULL
+    BEGIN SELECT RAISE(ABORT,'fixture interrupted confirmation'); END;`);
+  }else{
+   globalThis.fetch=async(input,init)=>{
+    const response=await originalProvider(input,init);
+    if(new URL(String(input)).hostname==='api.openai.com'){
+     const body=JSON.parse(String(init?.body));
+     if(body.tools?.some((tool:Data)=>tool.name==='review_personal_commitment')){
+      await saveSettings('owner',{...original,telegramChatId:'789',telegramUserId:'654'});
+     }
+    }
+    return response;
+   };
+  }
+  approve();
+  assert.equal(await signed(2202,'confirm commitment'),failure==='confirmation write fails'?503:200);
+  assert.deepEqual(await listFollowups('owner'),[],'an uncommitted confirmation leaves no follow-up');
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='message' AND json_extract(data,'$.commitmentId') IS NOT NULL").get()?.n,0);
+  assert.ok(deliveries().every(body=>!String(body.text).startsWith('Commitment saved')));
+  if(failure==='confirmation write fails')f.sqlite.exec('DROP TRIGGER break_commitment_confirmation');
+  else {
+   await saveSettings('owner',original);
+   globalThis.fetch=originalProvider;
+  }
+  approve();
+  assert.equal(await signed(failure==='confirmation write fails'?2202:2203,'confirm commitment'),200);
+  const saved=await listFollowups('owner');
+  assert.equal(saved.length,1);
+  assert.equal(saved[0].commitment.conversationId,JSON.parse(String(f.sqlite.prepare("SELECT data FROM records WHERE json_extract(data,'$.commitmentId')=?").get(saved[0].id)?.data)).conversationId);
+  assert.equal(deliveries().filter(body=>String(body.text).startsWith('Commitment saved')).length,1);
+  const due=saved[0].dueAt;
+  await saveSettings('owner',{...original,telegramChatId:'789',telegramUserId:'654'});
+  assert.equal(await deliverDueFollowups('owner',due),0,'the original commitment cannot notify a replacement account');
+  assert.ok(deliveries().every(body=>String(body.chat_id)==='123'));
+  await saveSettings('owner',original);
+  assert.equal(await deliverDueFollowups('owner',due),1);
+  assert.equal(await deliverDueFollowups('owner',due),0);
+ });
+}
+
+test('an exact split legacy save waits for confirmation and can be safely repaired',async t=>{
+ const f=fixture(t);
+ await keySet('owner','owner');
+ await saveSettings('owner',{telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London'});
+ const reviewed=await ask('owner','Capture a commitment: Send the lab slides. Remind me tomorrow at 17:30.',false,undefined,undefined,{deferMemoryJob:true});
+ const review=f.sqlite.prepare("SELECT id,data FROM records WHERE id=?").get(reviewed.id);
+ assert.ok(review);
+ const proposal=(JSON.parse(String(review.data)) as Data).commitmentProposal;
+ assert.equal(proposal.title,'Send the lab slides');
+ const due=proposal.reminder.at;
+ f.sqlite.prepare("INSERT INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,'followup',?,?,?)")
+  .run(proposal.id,'owner',JSON.stringify({
+   title:proposal.title,detail:'',dueAt:due,kind:'followup',status:'active',createdBy:'owner',
+   commitment:{person:null,deadline:null,timeZone:'Europe/London',conversationId:reviewed.conversation.id,reviewMessageId:review.id},
+  }),NOW,NOW);
+ const {listFollowups,deliverDueFollowups}=await import('../lib/oron/followups.ts');
+ assert.equal(await deliverDueFollowups('owner',due),0,'a historical split insert is not eligible before its confirmation');
+ const confirmation=await ask('owner','confirm commitment',false,undefined,reviewed.conversation.id,{deferMemoryJob:true});
+ assert.equal(confirmation.reply.summary,'Commitment saved. I’ll remind you');
+ const [saved]=await listFollowups('owner');
+ assert.equal(saved.id,proposal.id);
+ assert.equal(saved.commitment.confirmationMessageId,confirmation.id);
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='followup'").get()?.n,1);
+ assert.equal(await deliverDueFollowups('owner',due),1);
+ assert.equal(await deliverDueFollowups('owner',due),0);
+});

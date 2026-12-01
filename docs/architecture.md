@@ -493,3 +493,9 @@ Updates finish only when the existing verified receipt matches the exact reviewe
 The owner’s explicit stop instruction admits a private workspace tool. The model sees only that operation. The server resolves the original text to one committed, current same-conversation reviewed plan. The durable chat write checks its review anchors and current run and action snapshots. A Telegram turn also checks its exact pairing. The same transaction saves the acknowledgement and revokes the plan lease. The pending provider action can no longer be approved or claimed. Provider work that was already attempted keeps its receipt and uncertainty state.
 
 The scheduler can use verified results to prepare the next approval while quiet hours are active. The Telegram outcome watch stops operating on a cancelled plan, and quiet hours defer the status and approval card to the original current pair.
+
+## Save the confirmation and commitment together
+
+A reviewed personal commitment is admitted by the shared router, then its exact current proposal is bound to the conversation write. The transaction checks the review, original lineage, expiry, pending turn and any confirmed Telegram pair. It stores the chat confirmation and the follow-up together. The follow-up points to the exact confirmation, which the outcome resolver uses as its source. A split legacy save is repairable only when its stored data still matches the reviewed proposal.
+
+The reminder worker requires a saved confirmation for chat-derived commitments. New commitments with a verified Telegram pair keep that destination. Selection and delivery recheck it; a replacement account cannot inherit the reminder. A commitment deliberately saved without a pair can use a later first pairing.

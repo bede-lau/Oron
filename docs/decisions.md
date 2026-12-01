@@ -548,3 +548,7 @@ Register Calendar update and Calendar cancellation as separate direct completion
 ## 2026-12-01 · Stop a reviewed workflow from its chat
 
 Register an owner-only stop tool. The model selects the operation and sees a neutral description. Code requires an explicit stop instruction, resolves one committed plan from the same conversation and validates the original review anchors, live turn, privacy and Telegram pairing in the message transaction. The stop and its acknowledgement commit together. The existing cancellation fence blocks later approvals, new drafts and follow-on actions. Earlier provider receipts remain authoritative. Quiet hours delay delivery of a verified workflow result and its next approval card. The internal recovery and draft may proceed.
+
+## 2026-12-01 · Save a reviewed personal commitment with its confirmation
+
+Use the existing conversation transaction for an exact commitment review, its owner confirmation and the follow-up record. Recheck the reviewed bytes, expiry, prior review lineage, current turn and Telegram pair before writing. This replaces a separate follow-up insert that could survive a failed chat append. A previously split insert can be confirmed by retrying the same exact review. New reminders keep the verified pair when one exists at confirmation. A chat-derived reminder requires its committed confirmation before it can be delivered.

@@ -100,7 +100,7 @@ import type {BookingDraft} from './calendar-booking';
 import {independentPublicSearchCandidate,independentPublicSearchQuery,withoutIanaTimeZones} from './independent-public-search';
 import {chatGoalBinding,createGoal,goalConversationTurn,isGoalConversationTurn,type ChatGoalBinding} from './accountability';
 import {reviewCommitment,commitmentFromTurn,commitmentFromModel} from './commitment-conversation';
-import {getPendingDecisions,saveCommitment} from './followups';
+import {getPendingDecisions} from './followups';
 import {briefCommitmentItems,briefOverviewRequest} from './brief-overview';
 import {appStoreComparisonLinks,compareAppStorePrices} from './app-store-comparison';
 import {isSwissRailTurn,swissRailTurn} from './swiss-rail';
@@ -255,7 +255,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const commitmentAnchor=lastCommitmentTurn?.commitmentProposal?lastCommitmentTurn:undefined;
  const commitmentOptions={timeZone,telegramReady,detached:!!commitmentAnchor&&commitmentAnchor.id!==previousAssistant?.id};
  const parsedCommitment=unscopedOwnerTurn?commitmentFromTurn(message,commitmentAnchor?.commitmentProposal,commitmentOptions):null;
- const commitment=options.voiceDerived&&(parsedCommitment?.kind==='confirm'||parsedCommitment?.kind==='reply'&&parsedCommitment.closed)?null:parsedCommitment;
+ const untrustedCommitmentControl=options.voiceDerived||options.telegramCommitmentPair&&!options.ownerTelegramText;
+ const commitment=untrustedCommitmentControl&&(parsedCommitment?.kind==='confirm'||parsedCommitment?.kind==='reply'&&parsedCommitment.closed)?null:parsedCommitment;
  const goalReply=unscopedOwnerTurn&&isGoalConversationTurn(message,previousAssistant?.goalCheckin);
  const transition=unscopedOwnerTurn&&!goalReply?accountabilitySetupFromTurn(message,previousAssistant,{timeZone,telegramReady}):null;
 
@@ -503,9 +504,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    }
   }
   if(transition.kind==='confirm'){
-   const saved=await saveCommitment(owner,transition.draft,conversation.id,options.turn,commitmentAnchor?.id);
-   details.commitmentId=saved.id;
-   summary=saved.dueAt?(telegramReady?'Commitment saved. I’ll remind you':'Commitment saved. Pair Telegram to get the reminder'):'Commitment saved';
+   if(!commitmentAnchor||!continuing)throw new HttpError(409,'That commitment review changed. Open the latest review and try again.');
+   const telegram=options.telegramCommitmentPair??(options.ownerWebChat&&prefs?.telegramChatId&&prefs.telegramUserId
+    ?{chatId:prefs.telegramChatId,userId:prefs.telegramUserId}:undefined);
+   details.commitmentId=transition.draft.id;
+   details.commitmentCapture={draft:transition.draft,reviewMessageId:commitmentAnchor.id,telegram};
+   summary=transition.draft.reminder?(telegramReady?'Commitment saved. I’ll remind you':'Commitment saved. Pair Telegram to get the reminder'):'Commitment saved';
   }else{
    summary=transition.summary;
    if(transition.draft)details.commitmentProposal=transition.draft;
@@ -513,7 +517,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   }
   return await saveDeterministicAnswer({reply:{summary,sections:[],sources:[],followUp:null},
    completion:{status:transition.kind==='confirm'?'evidence_ready':'needs_input',checks:[],limitations:[]},
-   details,reason:'commitment_capture',guard:contactGuard,contextMessageRefs,sourceRevisions:[],anchor:false,modelAccounting});
+   details,reason:'commitment_capture',guard:contactGuard,contextMessageRefs,sourceRevisions:[],anchor:false,modelAccounting,
+   conflict:'That commitment review or chat changed before I could save it. Check the latest review.'});
  };
  // The companion is bounded to the repository selected on the owner's machine.
  if(graphQuestion&&allowsWorkspace('read_repository_graph')){
