@@ -64,13 +64,14 @@ const invitationIsCurrent = `(json_extract(w.data,'$.inviteCommitmentId') IS NUL
 const commitmentIsCurrent = `EXISTS (
   SELECT 1 FROM records f WHERE f.owner=w.owner AND f.kind='followup'
     AND f.id=json_extract(w.data,'$.commitment.id')
-    AND json_extract(f.data,'$.commitment.conversationId')=json_extract(w.data,'$.conversationId')
+    AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.conversationId')=json_extract(w.data,'$.conversationId')
     AND json_extract(f.data,'$.commitment.completionPlan.actionId')=json_extract(w.data,'$.actionId')
     AND json_extract(f.data,'$.commitment.completionPlan.payloadHash')=json_extract(w.data,'$.payloadHash')
     AND json_extract(f.data,'$.commitment.completionPlan.instructionMessageId')=json_extract(w.data,'$.commitment.instructionId')
     AND json_extract(f.data,'$.commitment.completionPlan.privacyRevision')=json_extract(w.data,'$.privacyRevision')
     AND ((json_extract(f.data,'$.status') IN ('active','snoozed') AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking')
       OR (json_extract(f.data,'$.status')='completed' AND json_extract(f.data,'$.commitment.completionPlan.state')='verified'))
+    ELSE 0 END
 )`;
 const isCurrent = `json_extract(w.data,'$.privacyRevision')=${currentPrivacyRevisionSql('w.owner')}
   AND (CASE WHEN json_type(w.data,'$.commitment')='object' THEN ${commitmentIsCurrent}
@@ -120,13 +121,15 @@ async function armCommitmentRecoveries(owner: string, now: number) {
   const database = db();
   const result = await database.prepare(`SELECT f.id,json_extract(f.data,'$.commitment.completionPlan.instructionMessageId') AS instructionId
     FROM records f JOIN records a ON a.owner=f.owner AND a.kind='action'
-      AND a.id=json_extract(f.data,'$.commitment.completionPlan.actionId')
-    WHERE f.owner=? AND f.kind='followup' AND json_extract(f.data,'$.status') IN ('active','snoozed')
-      AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking'
-      AND json_extract(f.data,'$.commitment.completionPlan.privacyRevision')=${currentPrivacyRevisionSql('f.owner')}
-      AND json_extract(a.data,'$.status') IN ('executing','unknown') AND json_type(a.data,'$.executionId')='text'
-      AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)>?
-      AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)<=?
+      AND a.id=CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.completionPlan.actionId') END
+    WHERE f.owner=? AND f.kind='followup'
+      AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.status') IN ('active','snoozed')
+        AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking'
+        AND json_extract(f.data,'$.commitment.completionPlan.privacyRevision')=${currentPrivacyRevisionSql('f.owner')} ELSE 0 END
+      AND CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.status') IN ('executing','unknown')
+        AND json_type(a.data,'$.executionId')='text'
+        AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)>?
+        AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)<=? ELSE 0 END
       AND NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=f.owner AND w.kind=? AND w.id='calendar-outcome:'||a.id
         AND ((${isCurrent}) OR json_extract(w.data,'$.leaseUntil')>?))
     ORDER BY a.updated_at,a.id,f.id LIMIT 4`).bind(owner, now - LIFETIME, now - INTERVAL, KIND, now).all<CommitmentScope>();
@@ -144,10 +147,10 @@ async function armCommitmentRecoveries(owner: string, now: number) {
     };
     await database.prepare(`INSERT INTO records AS w (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,?,json_set(?,'$.privacyRevision',${currentPrivacyRevisionSql('?')}),?,?
-      WHERE EXISTS (SELECT 1 FROM records w WHERE w.id=? AND w.owner=? AND w.kind='followup'
-        AND json_extract(w.data,'$.status') IN ('active','snoozed')
-        AND json_extract(w.data,'$.commitment.completionPlan.state')='tracking'
-        AND json_extract(w.data,'$.commitment.completionPlan.instructionMessageId')=?)
+      WHERE EXISTS (SELECT 1 FROM records f WHERE f.id=? AND f.owner=? AND f.kind='followup'
+        AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.status') IN ('active','snoozed')
+          AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking'
+          AND json_extract(f.data,'$.commitment.completionPlan.instructionMessageId')=? ELSE 0 END)
         ${proof.guard.sql}
       ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at
       WHERE w.owner=excluded.owner AND w.kind=excluded.kind
