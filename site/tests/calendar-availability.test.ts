@@ -273,7 +273,7 @@ test('an explicit yes-or-no 15-minute range checks the whole slot without assumi
  const free=describeAvailability(exact,ok,NOW);
  assert.match(free.reply.summary,/3:45 pm–4 pm is free/);
  assert.deepEqual(free.slots.map(slot=>[slot.start,slot.end]),[[Date.parse('2026-12-17T15:45Z'),Date.parse('2026-12-17T16:00Z')]]);
- const clash={start:Date.parse('2026-12-17T15:55Z'),end:Date.parse('2026-12-17T16:10Z')};
+ const clash={start:Date.parse('2026-12-17T15:55Z'),end:Date.parse('2026-12-17T16:10Z'),calendarId:'primary',allDay:false};
  assert.match(describeAvailability(exact,{...ok,busy:[clash],events:1},NOW).reply.summary,/3:45 pm–4 pm is taken/);
  const flexible=parsed("Find a free slot on Thursday 17 December 2026 between 3 and 6 pm",london);
  assert.deepEqual([flexible.fixedStart,flexible.durationMinutes,flexible.dayStart,flexible.dayEnd],[null,60,'15:00','18:00']);
