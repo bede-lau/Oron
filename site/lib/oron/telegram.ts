@@ -222,8 +222,10 @@ export async function linkBot(owner:string){
 const richRepliesEnabled=()=>!/^(?:off|0|false|no)$/i.test((runtime().TELEGRAM_RICH_REPLIES||'').trim());
 /** Telegram refused the rich message itself (bad request) or does not know the method: the same turn may be sent the existing way. */
 const RICH_REFUSED_AS_UNSUPPORTED=[400,404];
-export async function sendReply(owner:string,reply:unknown,options:{includeSources?:boolean;links?:boolean;photos?:boolean;rich?:boolean}={}){
- const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
+export async function sendReply(owner:string,reply:unknown,options:{includeSources?:boolean;links?:boolean;photos?:boolean;rich?:boolean;binding?:{chatId:string;userId:string}}={}){
+ const s=await settings(owner);
+ if(options.binding&&(s.telegramChatId!==options.binding.chatId||s.telegramUserId!==options.binding.userId))throw new HttpError(409,'The linked Telegram chat changed.');
+ if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
  if(options.rich===true&&richRepliesEnabled()){
   // One rich call per turn. Rendering is pure; if it cannot render this reply, nothing was sent and the existing path runs.
   let rich:TelegramRichMessage|null=null,layout='none';try{const rendered=renderRichReply(reply,options);if(rendered){rich=rendered.message;layout=rendered.layout;}}catch{rich=null;}
@@ -749,7 +751,10 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
-    const sendStarted=monotonicNow();await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
+    const sendStarted=monotonicNow();
+    const watchRequest=/\bdecision\b/i.test(prompt)&&(await import('./decision-watch')).decisionWatchDirective(prompt);
+    await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true,
+     ...(watchRequest?{binding:askOptions.telegramCommitmentPair}:{})});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){

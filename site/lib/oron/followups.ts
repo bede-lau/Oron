@@ -239,7 +239,9 @@ export async function getPendingDecisions(owner: string) {
       json_extract(data,'$.status') IN ('active','snoozed') AND json_extract(data,'$.kind') IN ('decision','followup')
     ELSE 0 END ORDER BY COALESCE(json_extract(data,'$.dueAt'),created_at),id LIMIT 200`)
     .bind(owner).all<{id:string;data:string;created_at:number;updated_at:number}>();
-  return (rows.results ?? []).map(row=>({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at} as RecordItem));
+  const existing = (rows.results ?? []).map(row=>({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at} as RecordItem));
+  const watched = await (await import('./decision-watch')).pendingDecisionWatches(owner);
+  return [...existing, ...watched].sort((a,b)=>(a.dueAt ?? a.createdAt)-(b.dueAt ?? b.createdAt));
 }
 
 type DeliveryState = { status: 'sending' | 'sent' | 'uncertain' | 'failed'; startedAt: number; sentAt?: number };
