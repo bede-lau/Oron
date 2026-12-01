@@ -303,7 +303,7 @@ export function conversationStore(database: D1Database) {
       database.prepare("DELETE FROM records WHERE owner=? AND kind='memory-proposal' AND (json_extract(data,'$.conversationId')=? OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.behaviorEvidence'),'[]')) e WHERE json_extract(e.value,'$.conversationId')=?))").bind(owner,id,id),
       // Content-free semantic-habit claims anchored to this chat, and its workflow requests/runs.
       database.prepare("DELETE FROM records WHERE owner=? AND kind='behavior-semantic-claim' AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.anchors'),'[]')) a WHERE json_extract(a.value,'$.conversationId')=?)").bind(owner, id),
-      database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('workflow-request','workflow-run','outcome-outbox','calendar-commitment','calendar-outcome-watch') AND json_extract(data,'$.conversationId')=?").bind(owner, id),
+      database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('workflow-request','workflow-run','outcome-outbox','calendar-commitment','calendar-outcome-watch','gmail-decision-watch') AND json_extract(data,'$.conversationId')=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='continuation-summary' AND json_extract(data,'$.conversationId')=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id),

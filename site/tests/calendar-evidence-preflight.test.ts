@@ -1523,5 +1523,8 @@ test('reviewed Telegram Gmail decision watch verifies the exact reply and stops 
  f.sqlite.prepare("DELETE FROM records WHERE owner='owner' AND kind='message' AND id=?").run(reviewId);
  await clock(75);
  assert.equal(reads.filter(item=>item.kind==='threads').length,threadReads,'forgetting the review blocks even the exact provider read');
-
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const {db}=await import('../lib/oron/store.ts');
+ assert.equal(await conversationStore(db()).remove('owner',store('start-relink')?.conversationId),true);
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='gmail-decision-watch'").get()?.n,0);
 });
