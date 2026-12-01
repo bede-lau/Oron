@@ -11,6 +11,7 @@ import { webhookRelayAvailable } from "./telegram";
 import { turnFingerprint } from "./turns";
 import { filterEligibleAutoMemories } from "./auto-memory";
 import { googleConnectionView } from "./google-connection";
+import { googleTasksScope } from "./google";
 
 function scheduleAttachmentCleanup(owner: string) {
   const cleanup = drainChatAttachmentCleanups(owner).catch(() => console.error("Attachment cleanup retry failed"));
@@ -67,6 +68,8 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
         hasGithubToken: !!savedSettings.githubToken,
         hasNotionToken: !!savedSettings.notionToken,
         googleConnected: !!savedSettings.googleAccessToken,
+        googleTasksEnabled: !!savedSettings.googleAccessToken && Array.isArray(savedSettings.googleScopes)
+          && savedSettings.googleScopes.includes(googleTasksScope),
         googleLiveStatus: googleLive.status,
         googleLiveDetail: googleLive.detail,
         googleClientId: runtime().GOOGLE_CLIENT_ID || savedSettings.googleClientId || "",
