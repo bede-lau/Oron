@@ -257,19 +257,51 @@ function lumaRegistrationEvent(document:SourceDocument,state:'pending'|'approved
  if(metadata?.authenticatedLumaRegistration!==true||metadata?.calendarPartsIncomplete!==false||typeof metadata.learningBody!=='string')return null;
  const prefix=`registration ${state==='pending'?'pending approval':'approved'} for `;
  if(!document.title.toLowerCase().startsWith(prefix))return null;
- // Provider ICS descriptions link directly to the event. This remains available when the organizer
- // added a quoted note before the same link in the mail template. Keep only the event path.
- if(state==='approved'&&Array.isArray(metadata.calendarParts)){
+ return lumaReceiptEventPath(document,state==='approved');
+}
+
+function lumaReceiptEventPath(document:SourceDocument, preferInvite: boolean): string|null {
+ const metadata = document.metadata;
+ // The provider-generated invite can identify the event even if the host
+ // prepended a custom note to the body. Conflicting invite links fail closed.
+ if(preferInvite&&Array.isArray(metadata?.calendarParts)){
   const paths=new Set(metadata.calendarParts.flatMap((part:unknown)=>typeof part==='string'
    ? (part.replace(/\r\n?/g,'\n').replace(/\n[ \t]/g,'').match(/^DESCRIPTION(?:;[^:\n]*)?:[^\n]*$/gim)??[])
-    .flatMap(line=>LUMA_EVENT_LINK.exec(unescapeIcs(line))?.[1]??[])
+    .flatMap(line=>[...unescapeIcs(line).matchAll(new RegExp(LUMA_EVENT_LINK.source,'gi'))].map(match=>match[1]?.toLowerCase()).filter(Boolean))
    : []));
   if(paths.size===1)return paths.values().next().value??null;
   if(paths.size>1)return null;
  }
- // In the actual mail body the first Luma link precedes payment, ticket and footer links.
- // Stop at quoted mail and discard guest tokens, tracking codes and other URL data.
- return LUMA_EVENT_LINK.exec(registrationText('',metadata.learningBody))?.[1]??null;
+ const body=typeof metadata?.learningBody==='string'?metadata.learningBody:'';
+ // The first event link in the unquoted provider message identifies the
+ // registration. Never follow a join, guest ticket, or tracking URL.
+ const first=LUMA_EVENT_LINK.exec(registrationText('',body))?.[1]?.toLowerCase();
+ return first&&first!=='join'&&first!=='ticket'&&first!=='calendar'?first:null;
+}
+
+export type LumaSignupReceipt = { id:string; title:string; at:number; status:'waiting'|'confirmed'|'declined'|'cancelled' };
+
+/** A provider notice for exactly one requested event path after the handoff. */
+export function readLumaSignupReceipt(document:SourceDocument, slug:string, reviewedAt:number):LumaSignupReceipt|null {
+ const metadata=document.metadata;
+ const id=metadata?.messageId;
+ const at=Date.parse(document.updatedAt??'');
+ if(metadata?.authenticatedLumaRegistration!==true||metadata.calendarPartsIncomplete!==false||metadata.partial===true
+  ||!Array.isArray(metadata.labels)||metadata.labels.some((label:unknown)=>['SPAM','TRASH','SENT','DRAFT'].includes(String(label)))
+  ||typeof id!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(id)||!Number.isFinite(at)||at<=reviewedAt)return null;
+ const subject=clean(document.title,200);
+ const approved=/^registration (?:approved|confirmed) for (.+)$/i.exec(subject);
+ const waiting=/^(?:registration pending approval for|waitlisted for|on the waitlist for) (.+)$/i.exec(subject);
+ const declined=/^registration (?:declined|not approved) for (.+)$/i.exec(subject);
+ const cancelled=/^registration cancel(?:l)?ed for (.+)$/i.exec(subject);
+ const candidate=approved??waiting??declined??cancelled;
+ if(!candidate||!candidate[1]?.trim()||lumaReceiptEventPath(document,!!approved)!==slug)return null;
+ if(approved){
+  const invites=(Array.isArray(metadata.calendarParts)?metadata.calendarParts:[]).flatMap((part:unknown)=>typeof part==='string'?parseIcsEvents(part,'UTC'):[]);
+  if(invites.length!==1||invites[0]!.cancelled||!invites[0]!.uid||invites[0]!.start===null||invites[0]!.end===null
+    ||invites[0]!.end<=invites[0]!.start||!invites[0]!.title||!titlesAgree(candidate[1],invites[0]!.title!))return null;
+ }
+ return {id,title:candidate[1].trim(),at,status:approved?'confirmed':waiting?'waiting':declined?'declined':'cancelled'};
 }
 
 /** An application acknowledgement can contain dates or an ICS without establishing attendance. */

@@ -967,7 +967,7 @@ export class GoogleClient extends ReadOnlyProvider {
     const { rows: refs, partial } = await this.listPages(listUrl, "messages", maxResults);
     const messageIds = refs.map(ref => ref?.id).filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id));
     if(partial&&!messageIds.length)throw new GoogleIncompleteSearchError();
-    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial, false, true));
+    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial, true, true));
   }
 
   /**
@@ -1068,7 +1068,10 @@ export class GoogleClient extends ReadOnlyProvider {
       && /;\s*dkim=pass[^;]*\bheader\.i=@google\.com(?=\s|;|$)/i.test(authentication)
       && /;\s*dmarc=pass[^;]*\bheader\.from=google\.com(?=\s|;|$)/i.test(authentication);
     const from = header("From");
-    const lumaSender = withCalendarParts ? /@((?:calendar|user)\.luma-mail\.com)>?$/i.exec(from)?.[1].toLowerCase() : undefined;
+    const lumaSender = withCalendarParts
+      ? /@((?:calendar|user)\.luma-mail\.com)>?$/i.exec(from)?.[1].toLowerCase()
+        ?? (/(?:^|<)support@luma\.com>?$/i.test(from) ? 'luma.com' : undefined)
+      : undefined;
     const lumaAuthentication = lumaSender ? header("Authentication-Results", 2_000) : "";
     const authenticatedLumaRegistration = Boolean(lumaSender && /^mx\.google\.com\s*;/i.test(lumaAuthentication)
       && [...lumaAuthentication.matchAll(/;\s*dkim=pass[^;]*\bheader\.i=@([a-z.-]+)(?=\s|;|$)/gi)].some(match => match[1].toLowerCase() === lumaSender)
