@@ -120,8 +120,20 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
   const review=await api(actor,watchPath,{operation:'review',source,hours:1,telegram,...(url?{url}:{})});
   return api(actor,watchPath,{operation:'confirm',token:review.token});
  }
+ async function message(chatId,id,text,extras={}){
+  const count=sends.length;
+  const response=await worker.dispatchFetch(webhook,{method:'POST',headers:{'content-type':'application/json',
+   'x-telegram-bot-api-secret-token':telegramSecret},body:JSON.stringify({update_id:id,message:{
+    date:Math.floor(Date.now()/1000),message_id:id,from:{id:chatId,is_bot:false},chat:{id:chatId,type:'private'},text,...extras,
+   }})});
+  assert.equal(response.status,200,await response.text());
+  const reply=sends.slice(count);
+  assert.ok(reply.length<=1);
+  if(reply.length)assert.equal(reply[0].chatId,String(chatId));
+  return reply[0]?.text??'';
+ }
  async function result(actor){return (await api(actor,watchPath)).watches[0];}
- return {worker,db,sends,unexpected,api,link,save,result};
+ return {worker,db,sends,unexpected,api,link,save,result,message};
 }
 
 test('compiled cycle hire makes one scoped exact read and keeps the reported and checked times distinct',{timeout:45_000},async t=>{
@@ -348,18 +360,7 @@ test('private Telegram topic reviews lead to one unattended cited alert per opte
  },true);
  await f.link(a,101);
  await f.link(b,202);
- async function message(chatId,id,text,extras={}){
-  const count=f.sends.length;
-  const response=await f.worker.dispatchFetch(webhook,{method:'POST',headers:{'content-type':'application/json',
-   'x-telegram-bot-api-secret-token':telegramSecret},body:JSON.stringify({update_id:id,message:{
-    date:Math.floor(Date.now()/1000),message_id:id,from:{id:chatId,is_bot:false},chat:{id:chatId,type:'private'},text,...extras,
-   }})});
-  assert.equal(response.status,200,await response.text());
-  const reply=f.sends.slice(count);
-  assert.ok(reply.length<=1);
-  if(reply.length)assert.equal(reply[0].chatId,String(chatId));
-  return reply[0]?.text??'';
- }
+ const {message}=f;
  const command='watch public topic: '+topic+' every 1 hour and alert me here';
  const cutoff=new Date(Date.now()+6*86_400_000).toISOString().slice(0,10);
  const first=await message(101,48001,command+' through '+cutoff+' Europe/London');
@@ -698,4 +699,96 @@ test('compiled TechCrunch watch seeds a silent baseline from its official RSS fe
   assert.equal(result.kind,'checked',JSON.stringify(result.watch));
   assert.equal(result.watch.outcome,'Baseline saved');
   assert.equal(reads,1);assert.deepEqual(f.sends,[]);assert.deepEqual(f.unexpected,[]);
+});
+
+const googleQuery='Blackpink concert London';
+const googleFeed='https://news.google.com/rss/search?'+new URLSearchParams({q:googleQuery,hl:'en-GB',gl:'GB',ceid:'GB:en'});
+
+test('compiled Telegram review tracks an exact Google News query and alerts the approved chat once',{timeout:40_000},async t=>{
+ const article='https://news.google.com/rss/articles/CBMiRml4dHVyZVN0dWRlbnRTdG9yeQ';
+ const earlier='https://news.google.com/rss/articles/CBMiRml4dHVyZUVhcmxpZXJTdG9yeQ';
+ const item=(id,title,url,published)=>`<item><guid isPermaLink="false">${id}</guid><title>${title}</title><link>${url}</link><pubDate>${new Date(published).toUTCString()}</pubDate><source url="https://music-desk.example.test/">Fixture Music Desk</source></item>`;
+ const initial=item('baseline-story','Earlier concert story',earlier,Date.now()-60_000);
+ let mode='baseline',published=0,reads=0;
+ const f=await openWorker(t,()=>{
+  reads++;
+  if(mode==='outage')return new Response(null,{status:302,headers:{location:'https://fixture-news-redirect.invalid/'}});
+  const fresh=mode==='fresh'||mode==='reidentified'?item(mode==='fresh'?'current-story':'corrected-id','Different concert headline',article+(mode==='fresh'?'?oc=5':'/?oc=9'),published):'';
+  return new Response(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Google News</title>${fresh}${initial}</channel></rss>`,{headers:{'content-type':'application/xml; charset=utf-8'}});
+ },[googleFeed]);
+ await f.link(a,101);
+ await f.link(b,202);
+ const receipt=await f.message(101,53001,'watch Google News for '+googleQuery+' every 6 hours and alert me here');
+ const code=/confirm watch ([a-f0-9]{8})/i.exec(receipt)?.[1];
+ assert.ok(code,'The exact search phrase must start an explicit Google News watch review.');
+ assert.match(receipt,/Google News/i);
+ assert.ok(receipt.includes(googleQuery));
+ assert.equal(reads,0);
+ assert.deepEqual((await f.api(a,watchPath)).watches,[]);
+ assert.match(await f.message(202,53002,'confirm watch '+code),/review.*unavailable/i);
+ await f.message(101,53003,'confirm watch '+code);
+ const confirmed=await f.result(a);
+ assert.equal(confirmed.source,'google-news');
+ assert.equal(confirmed.query,googleQuery);
+ assert.deepEqual(await f.api(b,watchPath),{watches:[]});
+ assert.equal(reads,0);
+ const before=f.sends.length;
+ async function wake(){
+  const current=await f.result(a);
+  const due=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+   .bind(Date.now()-1000,watchKind,current.id).run();
+  assert.equal(due.meta.changes,1);
+  await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+  const now=Date.now();
+  const response=await f.worker.dispatchFetch(origin+TICK_PATH,{method:'POST',headers:tickHeaders(schedulerSecret,now,{automationId:'google-news-fixture'}),body:'{}'});
+  assert.equal(response.status,200,await response.text());
+  return f.result(a);
+ }
+ const baseline=await wake();
+ assert.equal(baseline.outcome,'Baseline saved');
+ assert.equal(f.sends.length,before);
+ mode='outage';
+ const failed=await wake();
+ assert.match(failed.outcome,/previous baseline retained/);
+ assert.equal(failed.verifiedAt,baseline.verifiedAt);
+ published=Math.floor(baseline.verifiedAt/1000)*1000+1000;
+ await delay(Math.max(0,published-Date.now()));
+ mode='fresh';
+ const current=await wake();
+ assert.deepEqual(current.news?.map(({url,title,published:at})=>[url,title,at]),[[article,'Different concert headline',published]]);
+ assert.equal(f.sends.length,before+1);
+ const [alert]=f.sends.slice(before);
+ assert.equal(alert.chatId,'101');
+ assert.match(alert.text,/Fixture Music Desk/);
+ assert.ok(alert.text.includes(article));
+ assert.doesNotMatch(alert.text,/music-desk\.example\.test/);
+ mode='reidentified';
+ published=Math.floor(current.verifiedAt/1000)*1000+1000;
+ await delay(Math.max(0,published-Date.now()));
+ assert.equal((await wake()).outcome,'No change');
+ assert.equal(f.sends.length,before+1);
+ assert.equal(reads,4);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled Google News watch seeds a silent baseline from the real UK-English RSS search',{
+ timeout:30_000,skip:process.env.ORON_VERIFY_GOOGLE_NEWS_LIVE!=='1',
+},async t=>{
+ let reads=0;
+ const f=await openWorker(t,async(address,request)=>{
+  assert.equal(address,googleFeed);reads++;
+  const headers=new Headers();
+  for(const name of ['user-agent','accept'])headers.set(name,request.headers.get(name)??'');
+  const response=await fetch(address,{headers,redirect:'manual',signal:AbortSignal.timeout(12_000)});
+  assert.equal(response.status,200);
+  return new Response(response.body,{headers:{'content-type':response.headers.get('content-type')??''}});
+ },[googleFeed]);
+ const review=await f.api(a,watchPath,{operation:'review',source:'google-news',query:googleQuery,hours:6,telegram:false});
+ const saved=await f.api(a,watchPath,{operation:'confirm',token:review.token});
+ const result=await f.api(a,watchPath,{operation:'checkNow',id:saved.id,version:saved.version,requestId:crypto.randomUUID()});
+ assert.equal(result.kind,'checked',JSON.stringify(result.watch));
+ assert.equal(result.watch.outcome,'Baseline saved');
+ assert.equal(reads,1);
+ assert.deepEqual(f.sends,[]);
+ assert.deepEqual(f.unexpected,[]);
 });

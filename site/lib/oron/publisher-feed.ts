@@ -15,9 +15,10 @@ export type PublisherFeedItem = {
   eventDate?: string;
   location?: string;
   publisher: string;
+  sourceName?: string;
 };
 export type PublisherFeedSnapshot = {
-  feedId: PublisherFeedId;
+  feedId: PublisherFeedId|'google-news';
   feedTitle: string;
   feedUrl: string;
   checkedAt: number;
@@ -31,6 +32,7 @@ type PublisherFeedMetadata = {
   feedUrl: string;
   attribution: string;
   coverage: string;
+  googleNews?: boolean;
 };
 
 export const PUBLISHER_FEEDS: Readonly<Record<'techcrunch' | typeof ecbNewsId, PublisherFeedMetadata>> = Object.freeze({
@@ -132,7 +134,7 @@ export function parseXml(input: string): XmlNode {
       const end = input.indexOf('?>', cursor + 5);
       if (end < 0) throw new Error('The publisher feed has a malformed XML declaration.');
       const declaration = input.slice(cursor, end + 2);
-      if (!/^<\?xml\s+version=(['"])1\.0\1(?:\s+encoding=(['"])UTF-8\2)?\s*\?>$/iu.test(declaration)) {
+      if (!/^<\?xml\s+version=(['"])1\.0\1(?:\s+encoding=(['"])UTF-8\2)?(?:\s+standalone=(['"])(?:yes|no)\3)?\s*\?>$/iu.test(declaration)) {
         throw new Error('The publisher feed uses an unsupported XML declaration.');
       }
       cursor = end + 2;
@@ -233,14 +235,16 @@ function childSourceText(node: XmlNode, name: string, limit = MAX_TEXT): string 
   return value.trim() ? value : null;
 }
 
-function normalizedUrl(raw: string, allowedHost: string): string {
+function normalizedUrl(raw: string, allowedHost: string, googleNews=false): string {
   if (!raw || raw.length > 2000 || /\s/u.test(raw) || INVALID_TEXT.test(raw)) throw new Error('The publisher feed contains an invalid article link.');
   let url: URL;
   try { url = new URL(raw); } catch { throw new Error('The publisher feed contains an invalid article link.'); }
   if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== allowedHost || url.username || url.password || url.port) {
     throw new Error('The publisher feed contains an unsafe article link.');
   }
+  if(googleNews&&!/^\/rss\/articles\/[A-Za-z0-9_-]+\/?$/u.test(url.pathname))throw new Error('The Google News feed contains an unsafe result link.');
   url.hash = '';
+  if(googleNews){url.search='';url.pathname=url.pathname.replace(/\/$/u,'');}
   for (const key of [...url.searchParams.keys()]) {
     if (/^(utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid)$/iu.test(key)) url.searchParams.delete(key);
   }
@@ -275,7 +279,8 @@ function stableEntries(items: PublisherFeedItem[]): PublisherFeedItem[] {
   });
 }
 
-function parseRss(root: XmlNode, host: string, publisher: string): { title: string; items: PublisherFeedItem[] } {
+function parseRss(root: XmlNode, metadata: PublisherFeedMetadata): { title: string; items: PublisherFeedItem[] } {
+  const host=new URL(metadata.feedUrl).hostname;
   if (localName(root.name).toLowerCase() !== 'rss') throw new Error('The publisher response is not RSS 2.0 or Atom.');
   const channels = childrenNamed(root, 'channel');
   if (channels.length !== 1) throw new Error('The RSS feed has no unique channel.');
@@ -288,15 +293,18 @@ function parseRss(root: XmlNode, host: string, publisher: string): { title: stri
     const link = childText(item, 'link', 2000);
     const guid = childText(item, 'guid', 2000);
     if (!title || !link) throw new Error('The RSS feed contains an item without a title or link.');
-    const url = normalizedUrl(link, host);
+    const url = normalizedUrl(link, host, !!metadata.googleNews);
     const publishedAt = feedDate(childText(item, 'pubDate', 100), 'published');
     const updatedAt = feedDate(childText(item, 'updated', 100), 'updated');
-    return { id: safeId(guid, url), title, url, summary: '', publishedAt, updatedAt, publisher };
+    const sourceName=metadata.googleNews?childText(item,'source',140)?.trim():undefined;
+    const safeSource=sourceName&&sourceName.length<=120&&!/[\u0000-\u001f\u007f]|https?:\/\/|www\.|@|(?:^|\s)[\p{L}\d-]+(?:\.[\p{L}\d-]+)+/iu.test(sourceName)?sourceName:undefined;
+    return { id: safeId(guid, url), title, url, summary: '', publishedAt, updatedAt, publisher:metadata.publisher,...(safeSource?{sourceName:safeSource}:{}) };
   });
   return { title, items: stableEntries(items) };
 }
 
-function parseAtom(root: XmlNode, host: string, publisher: string): { title: string; items: PublisherFeedItem[] } {
+function parseAtom(root: XmlNode, metadata: PublisherFeedMetadata): { title: string; items: PublisherFeedItem[] } {
+  const host=new URL(metadata.feedUrl).hostname;
   if (localName(root.name).toLowerCase() !== 'feed') throw new Error('The publisher response is not RSS 2.0 or Atom.');
   const title = childSourceText(root, 'title', 300);
   if (!title) throw new Error('The Atom feed has no title.');
@@ -306,20 +314,19 @@ function parseAtom(root: XmlNode, host: string, publisher: string): { title: str
     if (!title) throw new Error('The Atom feed contains an entry without a title.');
     const linkNodes = childrenNamed(entry, 'link').filter(link => !link.attributes.rel || link.attributes.rel === 'alternate');
     if (linkNodes.length !== 1) throw new Error('The Atom feed contains an ambiguous entry link.');
-    const url = normalizedUrl(linkNodes[0].attributes.href || linkNodes[0].text.trim(), host);
+    const url = normalizedUrl(linkNodes[0].attributes.href || linkNodes[0].text.trim(), host, !!metadata.googleNews);
     const id = safeId(childText(entry, 'id', 2000), url);
     const publishedAt = feedDate(childText(entry, 'published', 100), 'published');
     const updatedAt = feedDate(childText(entry, 'updated', 100), 'updated');
-    return { id, title, url, summary: '', publishedAt, updatedAt, publisher };
+    return { id, title, url, summary: '', publishedAt, updatedAt, publisher:metadata.publisher };
   });
   return { title, items: stableEntries(items) };
 }
 
 function parseFeed(xml: string, metadata: PublisherFeedMetadata): { title: string; items: PublisherFeedItem[] } {
   const root = parseXml(xml);
-  const host = new URL(metadata.feedUrl).hostname;
-  if (localName(root.name).toLowerCase() === 'rss') return parseRss(root, host, metadata.publisher);
-  if (localName(root.name).toLowerCase() === 'feed') return parseAtom(root, host, metadata.publisher);
+  if (localName(root.name).toLowerCase() === 'rss') return parseRss(root, metadata);
+  if (localName(root.name).toLowerCase() === 'feed') return parseAtom(root, metadata);
   throw new Error('The publisher response is not RSS 2.0 or Atom.');
 }
 
@@ -360,11 +367,16 @@ async function boundedText(response: Response, limit: number): Promise<string> {
   }
 }
 
-export async function readPublisherFeed(feedId: PublisherFeedId, fetcher: typeof fetch = fetch): Promise<PublisherFeedSnapshot> {
+export function googleNewsFeedUrl(query:string){
+  const value=query.trim();
+  if(value.length<3||value.length>200||/[\u0000-\u001f\u007f]/u.test(value)||/(?:https?:\/\/|www\.|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b|\b(?:api[-_ ]?key|password|secret|access[-_ ]?token)\s*[:=]\s*\S+|\bbearer\s+\S{8,}|\bsk-[a-z0-9_-]{8,})/iu.test(value))throw new TypeError('Choose a short public Google News query.');
+  const params=new URLSearchParams();params.set('q',value);params.set('hl','en-GB');params.set('gl','GB');params.set('ceid','GB:en');
+  return 'https://news.google.com/rss/search?'+params.toString();
+}
+
+async function readFeed(feedId:PublisherFeedId|'google-news',metadata:PublisherFeedMetadata,fetcher:typeof fetch):Promise<PublisherFeedSnapshot>{
   if (feedId===vortexId) return readVortex(fetcher);
   if (isWordPressFeedId(feedId)) return readWordPressPosts(feedId, fetcher);
-  if (feedId !== 'techcrunch' && feedId !== ecbNewsId) throw new TypeError('Choose a supported publisher feed.');
-  const metadata = PUBLISHER_FEEDS[feedId];
   const response = await fetcher(metadata.feedUrl, {
     method: 'GET',
     redirect: 'manual',
@@ -392,5 +404,21 @@ export async function readPublisherFeed(feedId: PublisherFeedId, fetcher: typeof
     items: parsed.items,
     coverage: metadata.coverage,
   };
+}
+
+export async function readPublisherFeed(feedId:PublisherFeedId,fetcher:typeof fetch=fetch):Promise<PublisherFeedSnapshot>{
+  if(feedId===vortexId)return readVortex(fetcher);
+  if(isWordPressFeedId(feedId))return readWordPressPosts(feedId,fetcher);
+  if(feedId!=='techcrunch'&&feedId!==ecbNewsId)throw new TypeError('Choose a supported publisher feed.');
+  return readFeed(feedId,PUBLISHER_FEEDS[feedId],fetcher);
+}
+
+export async function readGoogleNewsFeed(query:string,fetcher:typeof fetch=fetch):Promise<PublisherFeedSnapshot>{
+  const feedUrl=googleNewsFeedUrl(query);
+  const metadata:PublisherFeedMetadata={publisher:'Google News',feedTitle:'Google News',feedUrl,
+    attribution:'Search results from Google News. Publisher names and article links are shown as provided by its RSS feed.',
+    coverage:'Up to 50 recent Google News indexed results for this query; coverage may be incomplete or delayed. Your query is sent to Google. The first successful check sets a quiet baseline; publication links open the Google News result.',
+    googleNews:true};
+  return readFeed('google-news',metadata,fetcher);
 }
 

@@ -310,6 +310,42 @@ test('enrolled students independently review the pinned WordPress publisher and 
  assert.deepEqual(new Set(reads),new Set(['/rest/v1.1/sites/terrytao.wordpress.com','/rest/v1.1/sites/817149/posts/']));
 });
 
+test('Google News query review keeps dated RSS evidence, publisher attribution and deduplicated result links',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(b,202);await quiet(f,'21:00','22:00');
+ const query='Blackpink concert London',feed='https://news.google.com/rss/search?q=Blackpink+concert+London&hl=en-GB&gl=GB&ceid=GB%3Aen';
+ const story='https://news.google.com/rss/articles/CBMiFixtureStory';
+ const sourceFetch=globalThis.fetch,reads:string[]=[];
+ const item=(id:string,title:string,published:number|null,link=story,publisher='Fixture Music Desk')=>`<item><guid>${id}</guid><title>${title}</title><link>${link}</link>${published===null?'':'<pubDate>'+new Date(published).toUTCString()+'</pubDate>'}<source url="https://fixture.example/article">${publisher}</source></item>`;
+ const old=item('old','Older concert listing',Date.now()-60_000,story.replace('CBMiFixtureStory','CBMiOld'));
+ let status=200,body=`<rss version="2.0"><channel><title>Google News</title>${old}</channel></rss>`;
+ globalThis.fetch=async(input,init)=>{
+  if(String(input)!==feed)return sourceFetch(input,init);
+  reads.push(String(input));assert.equal(init?.method,'GET');assert.equal(init?.redirect,'manual');
+  assert.equal(new Headers(init?.headers).has('authorization'),false);assert.equal(new Headers(init?.headers).has('cookie'),false);
+  return new Response(status===200?body:null,{status,headers:{'content-type':'application/rss+xml'}});
+ };
+ const proposal={operation:'review',source:'google-news',query,hours:1,telegram:true};
+ for(const invalid of [{...proposal,url:feed},{...proposal,query:'https://evil.example/'}])assert.equal((await f.api(a,invalid)).status,400);
+ const draft=await f.api<StudentWatchReview>(b,proposal);
+ assert.equal(draft.status,200);assert.equal(draft.data.source,'google-news');assert.equal(draft.data.query,query);assert.equal(draft.data.url,feed);
+ assert.match(draft.data.coverage,/Google News/);assert.match(draft.data.coverage,/first successful/i);assert.deepEqual(reads,[]);
+ assert.equal((await f.save(a,draft.data.token)).status,409);
+ await f.hook(f.update(202,'watch Google News for Blackpink concert London every 6 hours and alert me here',53001));
+ assert.match(f.sends.at(-1)!.text,/Google News/);assert.match(f.sends.at(-1)!.text,/indexed|incomplete/i);
+ const code=/confirm watch ([a-f0-9]{8})/.exec(f.sends.at(-1)!.text)?.[1];assert.ok(code);
+ await f.hook(f.update(202,'confirm watch '+code,53002));
+ assert.deepEqual((await f.list(b)).map(row=>[row.source,row.query,row.url]),[['google-news',query,feed]]);assert.deepEqual(await f.list(a),[]);
+ const started=f.sends.length;f.advance(60_000);await f.signed();assert.equal((await f.list(b))[0].outcome,'Baseline saved');assert.equal(f.sends.length,started);
+ f.advance(6*3600_000);const fresh=item('new-guid','Blackpink announce London show',Date.now()-1_000,story+'?oc=5&amp;hl=en-GB');
+ body=`<rss version="2.0"><channel><title>Google News</title>${fresh}${old}</channel></rss>`;await f.signed();
+ const saved=(await f.list(b))[0];assert.deepEqual(saved.news?.map(x=>[x.kind,x.url,x.title]),[['Posted',story,'Blackpink announce London show']],JSON.stringify({outcome:saved.outcome,failureReason:saved.failureReason,checkedAt:saved.checkedAt,nextAt:saved.nextAt,now:Date.now(),reads}));
+ assert.match(f.sends.at(-1)!.text,/Google News · 1 result/);assert.match(f.sends.at(-1)!.text,/Fixture Music Desk/);assert.match(f.sends.at(-1)!.text,/Blackpink announce London show/);assert.match(f.sends.at(-1)!.text,/2026/);assert.ok(f.sends.at(-1)!.text.includes(story));assert.doesNotMatch(f.sends.at(-1)!.text,/oc=5|fixture\.example/);
+ const sent=f.sends.length;f.advance(6*3600_000);body=`<rss version="2.0"><channel><title>Google News</title>${item('replacement-guid','Edited headline',Date.now()-1_000,story+'?oc=6&amp;hl=en-GB')}${old}</channel></rss>`;await f.signed();
+ assert.equal((await f.list(b))[0].outcome,'No change');assert.equal(f.sends.length,sent);
+ f.advance(6*3600_000);status=503;await f.signed();assert.match((await f.list(b))[0].outcome,/unavailable/i);assert.equal(f.sends.length,sent);
+ assert.deepEqual(reads,Array(4).fill(feed));
+});
+
 test('TechCrunch headlines use one exact public feed, an independent baseline and a single private delivery',async t=>{
  const f=await setup(t);
  f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'21:00','22:00');
