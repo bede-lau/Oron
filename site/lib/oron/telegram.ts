@@ -575,9 +575,11 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  const receivedAt=monotonicNow();
  if(!isTelegramUpdate(update))return;
  const owner=await keyGet('owner');if(!owner)return;
- if(await (await import('./inbox-telegram')).handleInboxTelegramUpdate(owner,update))return;
+ const inbox=await import('./inbox-telegram');
+ if(await inbox.handleInboxTelegramUpdate(owner,update))return;
  const message=update.message,privateCallback=privateCallbackUpdate(update),callback=callbackUpdate(update);
- if(!privateCallback&&(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||(typeof message.text!=='string'&&!voiceOf(message))))return;
+ const replyTo=Number(message?.reply_to_message?.message_id);
+ if(!privateCallback&&(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||(typeof message.text!=='string'&&!voiceOf(message)&&!Number.isSafeInteger(replyTo))))return;
  let voiceDerived=false;
  let receiveMs=0,claimMs=0,askMs=0,sendMs=0,deliveredAt:number|undefined,deliveredReply=false;
  await enqueueUpdate(update);
@@ -591,11 +593,22 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  try{
   const s=await settings(owner);const token=await resolveToken(owner,s);
   const modelTasks=runtime().MODEL_FIRST_ROUTER!=='false';
-  const pairedText=!privateCallback&&typeof message?.text==='string'&&String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId;
+  const pairedMessage=!privateCallback&&String(message?.chat?.id)===s.telegramChatId&&String(message?.from?.id)===s.telegramUserId;
+  const pairedText=pairedMessage&&typeof message?.text==='string';
   const forwarded=!!(message?.forward_origin||message?.forward_from||message?.forward_from_chat||message?.forward_sender_name||message?.forward_date||message?.is_automatic_forward);
+  const pair={chatId:String(s.telegramChatId),userId:String(s.telegramUserId)};
+  const inboxEdit=pairedMessage&&!forwarded?await inbox.inboxEditPrompt(owner,pair,replyTo):null;
+  if(!privateCallback&&typeof message?.text!=='string'&&(inboxEdit||!voiceOf(message))){
+   if(inboxEdit&&await beginDelivery('Inbox edit text required')){
+    deliveryStarted=true;
+    await sendPlainText(owner,'Send the complete reply as text under 3,000 characters',pair);
+   }
+   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
+   return;
+  }
   const taskStarted=monotonicNow();
   const task=modelTasks&&pairedText?await (await import('./telegram-task-routing')).routeOwnerTelegramTask(owner,{
-   text:message.text,replyTo:Number(message.reply_to_message?.message_id),chatId:s.telegramChatId,userId:s.telegramUserId,timeZone:s.timeZone,forwarded,
+   text:message.text,replyTo,chatId:pair.chatId,userId:pair.userId,timeZone:s.timeZone,forwarded,inboxEditAvailable:!!inboxEdit,
   }):null;
   if(task)askMs=elapsedMs(taskStarted,monotonicNow());
   const selectedTask=task&&'tool' in task?task.tool:null;
@@ -682,10 +695,14 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(assignment.meta.changes){if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
-   const goalReplyId=Number(message.reply_to_message?.message_id);
+   const goalReplyId=replyTo;
    let diningFirst:Awaited<ReturnType<typeof diningRequestFor>>=null;
    const goalReply=!voiceDerived&&allows('record_goal_checkin')&&Number.isSafeInteger(goalReplyId)&&(await import('./accountability')).classifyCheckinReply(message.text).kind!=='unknown'&&await keyGet(`goal-checkin:${owner}:${goalReplyId}`);
-   if(goalReply){
+   if(!voiceDerived&&inboxEdit&&allows('edit_inbox_reply')){
+    if(!await beginDelivery('Inbox reply edit'))return;deliveryStarted=true;
+    await inbox.applyTelegramInboxEdit(owner,inboxEdit,message.text);
+   }
+   else if(goalReply){
     if(!await beginDelivery('goal check-in response'))return;deliveryStarted=true;
     const {answerGoalCheckin}=await import('./accountability');
     const answer=await answerGoalCheckin(owner,goalReplyId,String(message.chat.id),String(message.from.id),message.text.trim());
@@ -755,8 +772,9 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     deliveryStarted=true;
     const sendStarted=monotonicNow();
     const watchRequest=/\bdecision\b/i.test(prompt)&&(await import('./decision-watch')).decisionWatchDirective(prompt);
+    const bindGeneralReply=!!watchRequest||!!(task&&'continueChat' in task);
     await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true,
-     ...(watchRequest?{binding:askOptions.telegramCommitmentPair}:{})});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
+     ...(bindGeneralReply?{binding:askOptions.telegramCommitmentPair}:{})});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true,checkPair:bindGeneralReply});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){

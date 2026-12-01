@@ -60,6 +60,9 @@ const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
 type Payload = Record<string, unknown>;
 let apiCalls: { method: string; payload: Payload }[] = [];
 let mediaRequests: string[] = [];
+let routingCalls: Payload[] = [];
+let decisions: Array<{ name: string; args?: Payload; before?: () => Promise<void> }> = [];
+let generalQuestions: string[] = [];
 let apiMessageId = 100;
 let generated: { owner: string; event: Payload; history: unknown[] }[] = [];
 let bucket = new Map<string, Uint8Array>();
@@ -73,6 +76,14 @@ let generatedReply: { text: string; needsInput: string | null } = { text: 'Thank
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.hostname === 'api.openai.com') {
+    const body=JSON.parse(String(init?.body ?? '{}')) as Payload;
+    routingCalls.push(body);
+    const decision=decisions.shift();
+    assert.ok(decision,'the scoped router must have a fixture decision');
+    await decision.before?.();
+    return Response.json({output:[{type:'function_call',name:decision.name,arguments:JSON.stringify(decision.args??{})}]});
+  }
   if (url.hostname !== 'api.telegram.org') throw new Error(`Unexpected external request to ${url.origin}`);
   if (url.pathname.startsWith('/file/bot')) {
     mediaRequests.push(url.pathname);
@@ -100,10 +111,19 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 const { seal, saveSettings, keySet } = await import('../lib/oron/store.ts');
 const { ownerInbox, inboxHash, INBOX_IMAGE_LIMIT } = await import('../lib/oron/inbox.ts');
 const { handleInboxTelegramUpdate } = await import('../lib/oron/inbox-telegram.ts');
+const { webhookRequest, handleUpdate } = await import('../lib/oron/telegram.ts');
+const { conversationStore } = await import('../lib/oron/conversations.ts');
 runtimeEnv.DB = database;
 const store = ownerInbox();
-const fakeAgentAsk = async () => ({ reply: { summary: 'Stubbed assistant response.', sections: [], sources: [], followUp: null } });
-(globalThis as Record<string, unknown>).__oronTelegramInboxAsk = fakeAgentAsk;
+const fakeAgentAsk = async (owner: string, message: string, _web: boolean, _scope: unknown, conversationId: string,
+  {turn}: {turn: import('../lib/oron/turn-guard').TurnFence}) => {
+  generalQuestions.push(message);
+  const reply = { summary:'Normal chat got the question', sections:[], sources:[], followUp:null };
+  const saved = await conversationStore(database).append(owner,conversationId,message,reply,{},[],undefined,turn);
+  assert.ok(saved);
+  return {reply,...saved};
+};
+(globalThis as Record<string, unknown>).__oronInboxTelegramAsk = fakeAgentAsk;
 (globalThis as Record<string, unknown>).__oronGenerateInboxDraft = async (owner: string, message: Payload, history: unknown[]) => {
   generated.push({ owner, event: message, history });
   const sourceRaw = JSON.stringify({ content: 'A private source', status: 'ready', accessStatus: 'available', revision: 1 });
@@ -117,6 +137,10 @@ beforeEach(async () => {
   runtimeEnv.DB = database;
   runtimeEnv.TOKEN_ENCRYPTION_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(11)));
   runtimeEnv.TELEGRAM_BOT_TOKEN = undefined;
+  runtimeEnv.TELEGRAM_WEBHOOK_SECRET = 'fixture-signed-inbox-hook';
+  runtimeEnv.MODEL_FIRST_ROUTER = 'false';
+  runtimeEnv.OPENAI_API_KEY = 'synthetic-inbox-model';
+  routingCalls=[]; decisions=[]; generalQuestions=[];
   runtimeEnv.BUCKET = {
     put: async (key: string, value: Uint8Array) => { bucket.set(key, new Uint8Array(value)); },
     get: async (key: string) => { const value = bucket.get(key); return value ? { arrayBuffer: async () => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) } : null; },
@@ -285,7 +309,7 @@ test('Telegram edit callback creates a force reply, owner text creates a new rev
   assert.equal(prompt.payload.chat_id, OWNER_CHAT);
   assert.equal(apiCalls.filter(call => call.method === 'sendMessage' && call.payload.business_connection_id === BUSINESS_ID).length, 0);
 
-  await handleInboxTelegramUpdate(OWNER, { message: {
+  await handleUpdate({ update_id: 77,message: {
     chat: { id: Number(OWNER_CHAT), type: 'private' }, from: { id: Number(OWNER_USER), is_bot: false },
     reply_to_message: { message_id: apiMessageId }, text: 'Please use this complete replacement reply.',
   } });
@@ -301,6 +325,81 @@ test('Telegram edit callback creates a force reply, owner text creates a new rev
   await handleInboxTelegramUpdate(OWNER, callback(edited, 'r'));
   assert.equal((await store.get(OWNER, edited.id)).status, 'rejected');
   assert.equal(apiCalls.filter(call => call.method === 'sendMessage' && call.payload.business_connection_id === BUSINESS_ID).length, 0);
+});
+
+test('Telegram routes an inbox replacement or an unrelated question before changing the exact draft', async () => {
+  runtimeEnv.MODEL_FIRST_ROUTER='true';
+  await connectBusiness();
+  await handleInboxTelegramUpdate(OWNER, incoming({text:'PRIVATE_MESSAGE_EVIDENCE'}));
+  const original = await latestDraft(OWNER,'501');
+  await handleInboxTelegramUpdate(OWNER,callback(original,'e'));
+  const promptId=apiMessageId;
+  const send=async(id:number,text:string,extra:Payload={})=>{
+    const body={update_id:id,message:{message_id:id,chat:{id:Number(OWNER_CHAT),type:'private'},from:{id:Number(OWNER_USER)},
+      reply_to_message:{message_id:promptId},text,...extra}};
+    const response=await webhookRequest(new Request('https://oron.example.test/api/telegram/webhook',{
+      method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-signed-inbox-hook'},body:JSON.stringify(body),
+    }),{waitUntil(){}});
+    assert.equal(response.status,200,await response.text());
+  };
+  const current=()=>store.get(OWNER,original.id);
+  const businessSends=()=>apiCalls.filter(call=>call.method==='sendMessage'&&call.payload.business_connection_id===BUSINESS_ID).length;
+  decisions.push({name:'continue_owner_conversation'});
+  await send(7001,'What’s on my calendar tomorrow?');
+  assert.deepEqual(generalQuestions,['What’s on my calendar tomorrow?']);
+  assert.equal((await current()).revision,original.revision);
+  assert.equal(routingCalls.length,1);
+  const routed=String(routingCalls[0].input);
+  assert.match(routed,/What’s on my calendar tomorrow/);
+  assert.doesNotMatch(routed,/PRIVATE_MESSAGE_EVIDENCE|Thanks, I will follow up|777001|inbox-/);
+
+  decisions.push({name:'edit_inbox_reply',args:{replacement:'Invented text'}});
+  await send(7002,'Thanks for the invite!');
+  assert.equal((await current()).revision,original.revision,'model parameters can never replace the saved draft');
+  await send(7003,'Forwarded replacement',{forward_date:10});
+  assert.equal((await current()).revision,original.revision);
+  assert.equal(routingCalls.length,2,'forwarded text never reaches the inbox edit selector');
+  decisions.push({name:'edit_inbox_reply',before:async()=>assert.equal((await current()).revision,original.revision)});
+  await send(7004,'Thanks for the invite!\nI’ll be there.');
+  await send(7004,'Thanks for the invite!\nI’ll be there.');
+  const edited=await current();
+  assert.equal(edited.revision,original.revision+1);
+  assert.equal(edited.text,'Thanks for the invite!\nI’ll be there.');
+  assert.equal(edited.status,'draft');
+  assert.equal(edited.review?.chatId,OWNER_CHAT);
+  assert.notEqual(edited.review?.nonce,original.review?.nonce);
+  assert.equal(routingCalls.length,3);
+  assert.equal(businessSends(),0);
+});
+
+test('Telegram will not use an edit prompt that changed during routing or belonged to an old pairing', async () => {
+  runtimeEnv.MODEL_FIRST_ROUTER='true';
+  await connectBusiness();
+  await handleInboxTelegramUpdate(OWNER,incoming());
+  const original=await latestDraft(OWNER,'501');
+  await handleInboxTelegramUpdate(OWNER,callback(original,'e'));
+  const promptId=apiMessageId, key=`inbox-edit:${OWNER}:${promptId}`;
+  const raw=String((sqlite.prepare("SELECT value FROM keys WHERE key=?").get(key) as Payload).value);
+  const send=(id:number,chatId:string)=>handleUpdate({update_id:id,message:{message_id:id,
+    chat:{id:Number(chatId),type:'private'},from:{id:Number(chatId)},reply_to_message:{message_id:promptId},text:'Private replacement'}});
+  decisions.push({name:'edit_inbox_reply',before:async()=>await keySet(key,JSON.stringify({...JSON.parse(raw),id:'another-draft'}))});
+  await send(7021,OWNER_CHAT);
+  assert.equal((await store.get(OWNER,original.id)).revision,original.revision);
+  assert.match(String(apiCalls.filter(call=>call.method==='sendMessage').at(-1)?.payload.text),/changed/i);
+
+  await keySet(key,raw);
+  const rotated='777009';
+  const before=apiCalls.length;
+  decisions.push({name:'edit_inbox_reply',before:async()=>await saveSettings(OWNER,{
+    telegramToken:await seal(TOKEN,OWNER),telegramChatId:rotated,telegramUserId:rotated,
+  })});
+  await send(7022,OWNER_CHAT);
+  assert.equal(apiCalls.length,before,'re-pairing during selection prevents old prompt delivery');
+  await send(7023,rotated);
+  assert.equal(routingCalls.length,2,'a message id reused by the new chat cannot open the old edit prompt');
+  assert.equal((await store.get(OWNER,original.id)).revision,original.revision);
+  assert.deepEqual(generalQuestions,['Private replacement']);
+  assert.equal(apiCalls.some(call=>call.payload.business_connection_id===BUSINESS_ID&&call.method==='sendMessage'),false);
 });
 
 test('wrong owner, business account, groups, bots, edits, deletions, and owner sends are isolated or invalidate the draft', async () => {

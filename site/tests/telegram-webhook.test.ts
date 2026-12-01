@@ -664,10 +664,16 @@ test('a typed form tool uses the exact requested URL and treats a bound reply as
     taskDecisions.push({name:'start_form_review',before:async()=>{assert.equal(formCalls.length,0);}});
     const first={update_id:18700,message:{text:'Please fill this form '+url,chat,from}};
     await webhookRequest(request(first),context);
-    assert.deepEqual(taskRequests[0].tools.map(tool=>tool.name),['start_form_review','clarify_request','reply_directly']);
+    assert.deepEqual(taskRequests[0].tools.map(tool=>tool.name),['continue_owner_conversation','start_form_review','clarify_request','reply_directly']);
     assert.deepEqual(formCalls,[[owner,{url,conversationId:'tg:chat-1'}]]);
     const prompt=sends;
     assert.equal(prompt,1);
+    const unrelated='Am I free for dinner tomorrow?';
+    taskDecisions.push({name:'continue_owner_conversation'});
+    await webhookRequest(request({update_id:18699,message:{text:unrelated,chat,from,reply_to_message:{message_id:prompt}}}),context);
+    assert.equal(askCalls,1);
+    assert.equal(lastAskArguments[1],unrelated,'ordinary chat receives only the original question');
+    assert.equal(formCalls.length,1,'leaving the prompt keeps its existing revision');
     const reply={update_id:18701,message:{text:'Use Alex as the first name',chat,from,reply_to_message:{message_id:prompt}}};
     taskDecisions.push({name:'continue_form_review',args:{approved:true}});
     await webhookRequest(request(reply),context);
@@ -678,8 +684,8 @@ test('a typed form tool uses the exact requested URL and treats a bound reply as
     await webhookRequest(request(validated),context);
     assert.deepEqual(formCalls[1],[owner,{reviewId:'review-fixture',revision:1,conversationId:'tg:chat-1',text:reply.message.text}]);
     assert.equal(formCalls.length,2);
-    assert.equal(taskRequests.length,3);
-    assert.equal(askCalls,0);
+    assert.equal(taskRequests.length,4);
+    assert.equal(askCalls,1);
   } finally { database.close(); }
 });
 
