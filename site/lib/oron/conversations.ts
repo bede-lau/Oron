@@ -9,6 +9,7 @@ import {TURN_KIND,contextMessagesGuard,currentPrivacyRevisionSql,turnFenceGuard,
 import {behaviorSuppressionStatement} from "./behavior-suppression.ts";
 import {behaviorSuppressionKeys} from "./behavior-semantic.ts";
 import {attachCompletionPlan,commitmentSnapshotGuard,type CommitmentSnapshot,type CompletionBinding} from "./commitment-outcome-store.ts";
+import {stopWorkflowStatement,type WorkflowStopChange} from "./workflow-store.ts";
 /** Validated lineage refs; malformed entries are dropped, never trusted. */
 export function readContextMessageRefs(value:unknown):ContextMessageRef[]{
   if(!Array.isArray(value))return [];
@@ -200,7 +201,11 @@ export function conversationStore(database: D1Database) {
     const lumaChange=details.lumaSignupChange as LumaSignupChange|undefined;
     const lumaGuard=details.lumaSignupGuard as SignupGuard|undefined;
     if(lumaChange&&(!turn||!lumaGuard))return null;
-    const run=details.workflowProgressGuard as {id:string;updatedAt:number;status:string;privacyRevision:number}|undefined;
+    const workflowStop=details.workflowStopChange as WorkflowStopChange|undefined;
+    if(workflowStop&&!turn)return null;
+    const telegramPair=workflowStop?.telegram;
+    const pairGuard=telegramPair?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.telegramChatId')=? AND json_extract(value,'$.telegramUserId')=?)`:'';
+    const run=workflowStop?.run??details.workflowProgressGuard as {id:string;updatedAt:number;status:string;privacyRevision:number}|undefined;
     const runGuard=run?` AND EXISTS (SELECT 1 FROM records watched WHERE watched.owner=? AND watched.kind='workflow-run'
       AND watched.id=? AND watched.updated_at=? AND json_extract(watched.data,'$.conversationId')=?
       AND json_extract(watched.data,'$.status')=? AND json_extract(watched.data,'$.privacyRevision')=?
@@ -238,17 +243,17 @@ export function conversationStore(database: D1Database) {
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind='action' AND a.id=json_extract(ref.value,'$.id') AND json_extract(a.data,'$.revision')=json_extract(ref.value,'$.revision') AND json_extract(a.data,'$.status')=json_extract(ref.value,'$.status')))
-      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}${runGuard}${commitmentGuard.sql}${commitmentProof?.sql??''}${lumaGuard?.sql??''}`;
+      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}${runGuard}${pairGuard}${commitmentGuard.sql}${commitmentProof?.sql??''}${lumaGuard?.sql??''}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,id,run.status,run.privacyRevision]:[]),...commitmentGuard.bindings,...(commitmentProof?.bindings??[]),...(lumaGuard?.bindings??[])];
+    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,id,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...commitmentGuard.bindings,...(commitmentProof?.bindings??[]),...(lumaGuard?.bindings??[])];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings, ...claimBindings);
-    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;delete safeDetails.commitmentSnapshot;delete safeDetails.commitmentCompletionPlan;delete safeDetails.commitmentProofGuard;delete safeDetails.lumaSignupChange;delete safeDetails.lumaSignupGuard;
+    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;delete safeDetails.workflowStopChange;delete safeDetails.commitmentSnapshot;delete safeDetails.commitmentCompletionPlan;delete safeDetails.commitmentProofGuard;delete safeDetails.lumaSignupChange;delete safeDetails.lumaSignupGuard;
     const claim=commit?[database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'workflow-commit',json_object('nonce',?,'conversationId',?),?,? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}
         AND COALESCE((SELECT h.id FROM records h WHERE h.owner=? AND h.kind='message' AND json_extract(h.data,'$.conversationId')=? ORDER BY h.created_at DESC,h.id DESC LIMIT 1),'')=?
@@ -268,6 +273,7 @@ export function conversationStore(database: D1Database) {
         AND COALESCE(json_extract(data,'$.leaseUntil'),0)>? AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='message' AND m.id=?)`).bind(assistantId,userId,now,now,owner,turn.id,id,turn.fence,now,owner,assistantId)]:[]),
       ...(completionPlan&&commitment?[attachCompletionPlan(database,owner,commitment,completionPlan,assistantId,now)]:[]),
       ...(lumaChange?[signupChangeStatement(database,owner,lumaChange,assistantId,now)]:[]),
+      ...(workflowStop?[stopWorkflowStatement(database,owner,id,workflowStop,assistantId,now)]:[]),
       // Same transaction: our claim never outlives this batch (no stuck claim). After a committed pair,
       // the saved answer itself blocks every later claim for this request.
       ...(commit?[database.prepare(`DELETE FROM records WHERE owner=? AND kind='workflow-commit' AND id=? AND json_extract(data,'$.nonce')=?`).bind(owner,commitId,nonce)]:[]),

@@ -242,6 +242,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
   &&/\bdecision\b/i.test(message)?await import('./decision-watch'):null;
  const decisionWatchRequest=decisionWatchModule?.decisionWatchDirective(message);
+ const workflowStopApi=commitmentTurn&&modelFirst&&options.turn
+  &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
+  &&/\b(?:stop|cancel|abort)\b/i.test(message)?await import('./workflow-stop'):null;
+ const workflowStop=workflowStopApi?.workflowStopRequest(message);
+
 
  const lumaSignupApi=commitmentTurn&&modelFirst&&/\bluma\b/i.test(message)?await import('./luma-signup'):null;
  const lumaSignupRequest=!!options.turn&&lumaSignupApi?.offersLumaSignup(message)===true;
@@ -384,6 +389,26 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},
    completion:{status:'needs_input',checks:[],limitations:[]},details,contextMessageRefs,reason:'workspace_tool_clarification',sourceRevisions:[],anchor:false});
  };
+ if(workflowStop&&workflowStopApi&&options.turn){
+  const selection=await routeWorkspace(['stop_reviewed_workflow'],'The owner explicitly asked to stop one reviewed plan. The original target stays with the resolver.',true);
+  if(selection?.tool==='clarify_request')return workspaceClarification(selection);
+  if(selection?.tool==='stop_reviewed_workflow'){
+   const control=await workflowStopApi.reviewWorkflowStop(owner,conversation.id,workflowStop,options.telegramCommitmentPair);
+   const change=control.change;
+   const result=await saveDeterministicAnswer({
+    reply:{summary:control.summary,sections:[],sources:[],followUp:null},
+    completion:{status:change?'evidence_ready':'needs_input',checks:[],limitations:[]},
+    details:change?{workflowStopChange:change,workflowStoppedId:change.run.id,actionGuards:control.actionGuards}:{},
+    contextMessageRefs:control.refs,reason:'reviewed_workflow_stop',sourceRevisions:[],anchor:false,
+    conflict:'That plan or chat changed before I could stop it. Send the request again.',
+   });
+   if(change){
+    const {cancelChildrenOf}=await import('./research-subtask');
+    await cancelChildrenOf(owner,change.run.id).catch(()=>undefined);
+   }
+   return result;
+  }
+ }
  const reviewedOrder=modelFirst?requestedActionClauses(message).map(clause=>clause.kind):[];
  if(reviewedOrder.length>=2&&workflowEligible(message,{hasAttachments:attachments.length>0,continuation:false,controlIntent:false,generatedPrompt:options.generatedPrompt===true,linkedResearch:false})){
   const tools:WorkspaceTaskTool[]=['plan_reviewed_workflow'];

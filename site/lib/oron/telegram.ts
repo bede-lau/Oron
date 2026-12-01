@@ -755,21 +755,35 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     }
     else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const allowed=visualPreference(message.text);
     const includeSource=allowed.links&&asksForSourceLinks(message.text);
-    const askOptions={telegramComputerOrigin:{updateId:update.update_id,chatId:String(message.chat.id),userId:String(message.from.id),includeSource},generatedPrompt:message.text==='/brief',voiceDerived,ownerTelegramText:!voiceDerived&&!message.text.startsWith('/'),telegramCommitmentPair:{chatId:String(message.chat.id),userId:String(message.from.id)},deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
+    const askOptions={telegramComputerOrigin:{updateId:update.update_id,chatId:String(message.chat.id),userId:String(message.from.id),includeSource},generatedPrompt:message.text==='/brief',voiceDerived,ownerTelegramText:!forwarded&&!voiceDerived&&!message.text.startsWith('/'),telegramCommitmentPair:{chatId:String(message.chat.id),userId:String(message.from.id)},deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.
     // Completed and replayed outcomes both carry the original user-message ID, so
     // deferred memory learning is released exactly once, after confirmed delivery.
     const conversation=await conversationStore(db()).defaultConversation(owner);
+    const boundWorkflowStop=!!(modelTasks&&askOptions.ownerTelegramText&&/\b(?:stop|cancel|abort)\b/i.test(prompt)
+     &&(await import('./workflow-stop')).workflowStopRequest(prompt));
+    const retireUnpairedStop=async()=>{
+     if(!boundWorkflowStop)return false;
+     const current=await settings(owner),original=askOptions.telegramCommitmentPair;
+     if(current.telegramChatId===original.chatId&&current.telegramUserId===original.userId)return false;
+     await db().prepare("UPDATE telegram_updates SET status='done',updated_at=? WHERE id=? AND status='processing' AND reply=?")
+      .bind(Date.now(),update.update_id,claimId).run();
+     return true;
+    };
     const stopTyping=typingWhileSlow(token,String(message.chat.id));
-    const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions))).finally(stopTyping);
+    const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions))).catch(async error=>{
+     if(await retireUnpairedStop())return null;
+     throw error;
+    }).finally(stopTyping);
+    if(!outcome||await retireUnpairedStop())return;
     const {reply,actionIds=[],userId}=telegramTurnReply(outcome);askMs=elapsedMs(askStarted,monotonicNow());
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
     const sendStarted=monotonicNow();
     const watchRequest=/\bdecision\b/i.test(prompt)&&(await import('./decision-watch')).decisionWatchDirective(prompt);
-    const bindGeneralReply=!!watchRequest||!!(task&&'continueChat' in task);
+    const bindGeneralReply=boundWorkflowStop||!!watchRequest||!!(task&&'continueChat' in task);
     await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true,
      ...(bindGeneralReply?{binding:askOptions.telegramCommitmentPair}:{})});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true,checkPair:bindGeneralReply});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }

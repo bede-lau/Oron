@@ -546,3 +546,7 @@ An edit uses the original owner text and the saved revision. The existing store 
 ## 2026-12-01 · Close commitments with verified Calendar changes and cancellations
 
 Register Calendar update and Calendar cancellation as separate direct completion conditions. Reuse the existing conversation binding, one-shot approval, receipt check and read-only recovery instead of creating another watcher or treating an approval as evidence. Require the receipt to name the original event ID, with the same reviewed payload and target. For a cancelled event, the exact authenticated Oron action receipt is the proof link. Google’s Calendar landing page cannot prove the cancellation. No approval, inferred event title or provider write originates from the commitment link.
+
+## 2026-12-01 · Stop a reviewed workflow from its chat
+
+Register an owner-only stop tool. The model selects the operation and sees a neutral description. Code requires an explicit stop instruction, resolves one committed plan from the same conversation and validates the original review anchors, live turn, privacy and Telegram pairing in the message transaction. The stop and its acknowledgement commit together. The existing cancellation fence blocks later approvals, new drafts and follow-on actions. Earlier provider receipts remain authoritative. Quiet hours delay delivery of a verified workflow result and its next approval card. The internal recovery and draft may proceed.
