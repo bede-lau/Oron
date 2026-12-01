@@ -1809,7 +1809,7 @@ test('signed Telegram rebooking follows a verified cancellation and reconciles a
 
 test('Calendar rebooking keeps the fence for wrong proof and a restored live event',async t=>{
  const {f,state,message,approve,original,originalId,providerOriginal,create,lookup}=await rebookingFixture(t);
- const actions=ownerActions(),duplicate=/open draft or booked copy/;
+ const duplicate=/open draft or booked copy/;
  await message(961,CANCEL_TEXT);
  await approve(962);
  const cancellation=await lookup('calendar-cancel','succeeded');
