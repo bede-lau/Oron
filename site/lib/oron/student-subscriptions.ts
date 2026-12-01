@@ -5,7 +5,7 @@ import {db,get,keyGet,seal,unseal,type Data} from './store';
 import {actionHash} from './actions-store';
 import {confirmStudyGoal,reviewStudyGoal,studyGoalView,type StudentStudyGoal} from './student-study-goals';
 import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
-import {ledgerCategory,recordSubscriptionExpense,subscriptionExpenseReceipt} from './spending-ledger';
+import {ledgerCategory,recordSubscriptionExpense,subscriptionExpenseReceipt,subscriptionOccurrenceLedgerStatus} from './spending-ledger';
 
 const scales={GBP:2,EUR:2,USD:2,JPY:0,KWD:3} as const;
 type Currency=keyof typeof scales;
@@ -83,8 +83,11 @@ export async function studentSubscriptions(g:StudentGrant,month:string|null,now=
   const date=occurrence(item,period);
   return date&&date<=asOf?[{id:item.id,version:item.version,date,name:item.name,currency:item.currency,amountMinor:item.amountMinor}]:[];
  }).sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name));
+ const sources=await Promise.all(recordableOccurrences.map(async item=>({id:item.id,occurrenceDate:item.date,entryId:await expenseId(g,item.id,item.date)})));
+ const ledgerStatus=await subscriptionOccurrenceLedgerStatus(g,sources,now);
+ const recordableWithReceipt=recordableOccurrences.map((item,index)=>({...item,...ledgerStatus[index]}));
  await access(g);
- return {month:period,asOf,remindersEnabled:studentStudyEnabled(g.actor),items:items.map(publicItem),occurrences,recordableOccurrences,totals:[...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,amountMinor])=>({currency,amountMinor}))};
+ return {month:period,asOf,remindersEnabled:studentStudyEnabled(g.actor),items:items.map(publicItem),occurrences,recordableOccurrences:recordableWithReceipt,totals:[...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,amountMinor])=>({currency,amountMinor}))};
 }
 
 type ExpenseDraft={
