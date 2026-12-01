@@ -88,3 +88,63 @@ test('approval that expires during the merchant capability read returns a renewe
  const expired=await f.ask('Prepare basket link');assert.match(expired.summary,/expired/);assert.deepEqual(expired.sources,[]);
  assert.equal((await f.ask('Prepare basket link')).sources.length,1);
 });
+
+test('model-first grocery review survives chat detours and only the current review can produce a link', async t=>{
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ const f=await groceryFixture();t.after(f.close);
+ const {env}=await import('cloudflare:workers');
+ Object.assign(env,{MODEL_FIRST_ROUTER:'true',OPENAI_API_KEY:'fixture-key'});
+ const provider=globalThis.fetch;
+ const routes:string[]=[];
+ let nextTool='scout_grocery_basket';
+ globalThis.fetch=async(input,init)=>{
+  if(new URL(String(input)).hostname!=='api.openai.com')return provider(input,init);
+  const body=JSON.parse(String(init?.body));
+  const offered=body.tools?.map((tool:{name:string})=>tool.name);
+  assert.ok(offered?.includes(nextTool),JSON.stringify({nextTool,offered}));
+  routes.push(nextTool);
+  if(nextTool==='continue_workspace_chat'){
+   const original=JSON.parse(body.input);
+   assert.equal(original.message,'Never mind');
+   assert.deepEqual(original.recentTurns,[]);
+   assert.equal(original.groceryReview,'earlier');
+   nextTool='reply_directly';
+   return Response.json({output:[{type:'function_call',name:'continue_workspace_chat',arguments:'{}'}]});
+  }
+  const args=nextTool==='reply_directly'?{reply:'all good'}:{};
+  return Response.json({output:[{type:'function_call',name:nextTool,arguments:JSON.stringify(args)}]});
+ };
+
+ assert.match((await f.ask('Grocery basket: jumbo oats')).summary,/Which pack size/);
+ nextTool='reply_directly';
+ await f.ask('Hey Oron');
+ nextTool='continue_workspace_chat';
+ assert.equal((await f.ask('Never mind')).summary,'all good');
+ assert.deepEqual(f.requests,[]);
+ nextTool='scout_grocery_basket';
+ const review=await f.ask('500g');
+ assert.match(JSON.stringify(review.sections),/£1.89/);
+ assert.deepEqual(f.requests,[limit]);
+
+ nextTool='reply_directly';
+ await f.ask('Thanks');
+ nextTool='scout_grocery_basket';
+ const linked=await f.ask('Prepare basket link');
+ assert.equal(linked.sources[0]?.url,'https://hodmedods.co.uk/buy/20904720433206:1?continue_to=%2Fcart');
+ assert.deepEqual((await f.ask('Prepare basket link')).sources,[]);
+ assert.deepEqual(f.requests,[limit,limit,profile]);
+ assert.deepEqual(routes,['scout_grocery_basket','reply_directly','continue_workspace_chat','reply_directly','scout_grocery_basket','reply_directly','scout_grocery_basket','scout_grocery_basket']);
+
+ const detour=f.sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.content.summary')='all good' LIMIT 1").get();
+ assert.ok(detour);
+ assert.equal(JSON.parse(String(detour.data)).groceryBasket,undefined);
+ now+=61_000;
+ await f.ask('Grocery basket: 500g jumbo oats');
+ nextTool='reply_directly';
+ await f.ask('Catch you later');
+ now+=601_000;
+ nextTool='scout_grocery_basket';
+ assert.deepEqual((await f.ask('Prepare basket link')).sources,[]);
+ assert.deepEqual(f.requests,[limit,limit,profile,limit]);
+});

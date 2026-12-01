@@ -576,3 +576,10 @@ Make a fresh booking request with the title and time after Oron verifies the can
 | --- | --- | --- |
 | Calendar reservation | Keep one canonical slot identity. Compare-and-swap transfers a verified old primary-account reservation to one replacement. Fresh receipts and readback bind a new execution ID. Old reservations and earlier receipts retain their identity. | Signed fixtures cover an old-format reservation, two competing replacements, stale pre-write approval, a definitive rejection, and one read-only recovery after a dropped response. |
 | Telegram dialogue | A cancellation review has no venue-edit state. A new private event request goes to the booking tool and requires a fresh approval. | Signed fixture goes from verified cancellation to new review, then verifies the new Google event ID after one insert. Exact wrong-account, stale, unverified and restored-event checks block the write. |
+
+### Owner grocery review through a chat detour
+
+| Component | Contract and extension point | Regression coverage |
+| --- | --- | --- |
+| Workspace selector | Registers an empty-argument return-to-chat tool only for a possible response to a grocery review. The selector receives the owner message and the relative position of the review. It follows the existing authority policy and enters the normal selector for a different request. | Signed owner chat exercises both the detour choice and selecting the grocery tool on a later size reply. The scoped selector receives no prior messages. |
+| Conversation state and grocery adapter | Resolve one same-thread review marker before checking expiry and privacy fences. A different task neither copies the basket nor refreshes its expiry. The grocery adapter rechecks the selected merchant variant and uses the existing explicit request for a handoff link. Older unmarked reviews can still continue directly from the previous message. | Signed fixture checks exact selected pack, quote, official handoff URL, one successful handoff, expired review and no grocery metadata copied to the detour. |
