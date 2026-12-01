@@ -1,7 +1,7 @@
 import type {CalendarAction} from './action-types';
 import {isCalendarEventColorId} from './calendar-colors';
 import {localDateTime,zonedTimeToUtc,validTimeZone} from './schedule-time';
-import {NO_LOCATION_PHRASE,isNoLocationWord,namesLiteralVenue,ownerLocation} from './calendar-location';
+import {coordinatedCalendarOmissions,NO_LOCATION_PHRASE,isNoLocationWord,namesLiteralVenue,ownerLocation} from './calendar-location';
 import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseKind,parseScope,readIntent,shortDate,withoutCalendarDates,type AvailabilityIntent,type AvailabilityKind,type OfferedSlot} from './calendar-availability';
 
 /**
@@ -63,6 +63,13 @@ function zoneLabel(timeZone:string){return timeZone==='Europe/London'?'London ti
 function capitalise(value:string){return value.replace(/^./,c=>c.toUpperCase());}
 /** Quoted text is data (a title), never booking authority. */
 const unquoted=(text:string)=>text.replace(QUOTED_ALL,' ');
+
+/** Explicit privacy travels with the reviewed event. Quoted content cannot set it. */
+export function requestsPrivateCalendarEvent(message:string):boolean{
+ const text=unquoted(message);
+ return /(?<!\b(?:not|never|no)\s+)\bprivate[ ,]+(?:google\s+)?(?:calendar\s+)?event\b/i.test(text)
+  || /(?<!\b(?:don['’]t|do\s+not|never|not)\s+)\b(?:make|mark|keep|set)\s+(?:it|(?:the|this)\s+(?:calendar\s+)?event)\s+(?:as\s+)?private\b/i.test(text);
+}
 function isNonBookingIntent(text:string):boolean{
  const normalized=unquoted(text).trim().replace(/^(?:(?:please|kindly|could you|can you|would you)\s+)+/i,'').trim();
  return NOT_BOOKING.test(normalized)||NEGATED_BOOKING.test(normalized);
@@ -202,8 +209,9 @@ function parseOptional(text:string):Optional{
  // "location: none" or "location blank" is an omission, never a value.
  const quotedVenue=/\b(?:location|venue|place)\s*(?:[:=]|\s+is|\s+at)\s*(?:called\s+|named\s+)?(?:the\s+)?(?:"([^"\n]{1,200})"|“([^”\n]{1,200})”|[‘']([^\n]{1,200}?)[’'](?![\p{L}\p{N}]))/iu.exec(text);
  const named=ownerLocation(LOCATION_VALUE.exec(outside)?.[1]?.trim()||quotedVenue?.[1]||quotedVenue?.[2]||quotedVenue?.[3]||null,text);
- if(!named.literal&&(NO_LOCATION.test(outside)||named.none))omitted.push('location');
- if(NO_DESCRIPTION.test(outside))omitted.push('description');
+ const coordinated=coordinatedCalendarOmissions(text);
+ if(!named.literal&&(coordinated.location||NO_LOCATION.test(outside)||named.none))omitted.push('location');
+ if(coordinated.description||NO_DESCRIPTION.test(outside))omitted.push('description');
  const location=omitted.includes('location')?null:named.location;
  const description=omitted.includes('description')?null:DESCRIPTION_VALUE.exec(outside)?.[1]?.trim()||null;
  return {location,description,omitted};
@@ -305,10 +313,10 @@ export function bookedInterval(slot:BookingSlot):BookingSlot{
  const wanted=(slot.durationMinutes||0)*60_000;
  return wanted&&slot.from==='offered'&&slot.end-slot.start>wanted?{...slot,end:slot.start+wanted}:slot;
 }
-function buildDraft(offered:BookingSlot,title:string,optional:Optional,assumed:string[],availabilityMessageId:string|null,request:string,colorId?:string|null):BookingDraft{
+function buildDraft(offered:BookingSlot,title:string,optional:Optional,assumed:string[],availabilityMessageId:string|null,request:string,colorId?:string|null,privateRequested=requestsPrivateCalendarEvent(request)):BookingDraft{
  const slot=bookedInterval(offered);
  const literal=!!optional.location&&isNoLocationWord(optional.location)&&namesLiteralVenue(optional.location,request),location=optional.location&&(literal||!isNoLocationWord(optional.location))?optional.location:'';
- const payload:CalendarAction={kind:'calendar',calendarId:slot.calendarId,title,start:isoWithOffset(slot.start,slot.timeZone),end:isoWithOffset(slot.end,slot.timeZone),timeZone:slot.timeZone,description:optional.description??'',location,...(literal?{literalLocation:true}:{}),...(isCalendarEventColorId(colorId)?{colorId}:{})};
+ const payload:CalendarAction={kind:'calendar',calendarId:slot.calendarId,title,start:isoWithOffset(slot.start,slot.timeZone),end:isoWithOffset(slot.end,slot.timeZone),timeZone:slot.timeZone,description:optional.description??'',location,...(literal?{literalLocation:true}:{}),...(isCalendarEventColorId(colorId)?{colorId}:{}),...(privateRequested?{visibility:'private' as const}:{})};
  return {kind:'draft',payload,slot,assumed,availabilityMessageId,request,omitted:optional.omitted};
 }
 /** One short question for an unresolved selection; the pending state keeps every detail already given. */
@@ -416,7 +424,7 @@ function completePending(pending:PendingBooking,answer:string,now:number,timeZon
  if(!slot)return selectionQuestion({clarify:'date'},{...base,title},kind,false);
  slot=withDuration(slot,explicitDuration);
  if(!title)return {kind:'clarify',question:`What should I call it? (${slotLabel(bookedInterval(slot))})`,pending:{...base,slot,missing:'title'}};
- return buildDraft(slot,title,merged,assumed,pending.availabilityMessageId,pending.request,pending.colorId);
+ return buildDraft(slot,title,merged,assumed,pending.availabilityMessageId,pending.request,pending.colorId,requestsPrivateCalendarEvent(pending.request)||requestsPrivateCalendarEvent(answer));
 }
 function replaceToken(request:string,token:string,replacement:string):string|null{
  const index=request.toLowerCase().indexOf(token.toLowerCase());

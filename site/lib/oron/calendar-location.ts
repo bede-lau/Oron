@@ -1,3 +1,5 @@
+import { stripQuotedData } from './workflow-contracts';
+
 /**
  * No-location semantics for Calendar events, shared by the conversation state and the draft builders. "none", "blank", "empty", "remove" and similar mean the event has no location;
  * new drafts never carry them. A stored, reviewed action is written exactly as approved. A venue really called one of those words (a bar named Blank)
@@ -11,6 +13,19 @@ const escape=(value:string)=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 /** The owner declined or removed the location in this message. A placeholder word counts only when it ends the clause, so "location is Blank Street Coffee" is a venue. */
 const PLACE='(?:location|venue|place|address)';
 export const NO_LOCATION_PHRASE=new RegExp(String.raw`(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|won['’]?t)\s+(?:\w+\s+)?)\b(?:no|without(?:\s+an?)?|skip(?:\s+the)?|blank|omit(?:\s+the)?|remove(?:\s+the)?|drop(?:\s+the)?|clear(?:\s+the)?|delete(?:\s+the)?)\s+(?:a\s+)?${PLACE}\b|(?<!\b(?:rather\s+than|instead\s+of|don['’]?t|do\s+not|never|not)\s+(?:to\s+)?)\bleave(?:\s+the|\s+it)?\s+${PLACE}\s+(?:blank|empty|out|off|unset|unfilled|clear)\b|(?<!\b(?:rather\s+than|instead\s+of|don['’]?t|do\s+not|never|not)\s+(?:to\s+)?leave\s+(?:the\s+|it\s+)?)\b${PLACE}\s*(?:[:=]\s*|\s+is\s+|\s+to\s+|\s+as\s+)?(?:tbd|tbc|none|blank|empty|unknown|not\s+(?:yet|needed|known|set)|later|n\/a|yet|removed|cleared)(?=\s*(?:[,;.!?\n]|$|\s+(?:and|but|please|for\s+now|thanks|needed)\b))`,'i');
+
+const DRAFT_FIELD = String.raw`(?:guests?|attendees?|invitees?|${PLACE}|notes?|description)`;
+const FIELD_LIST = String.raw`(${DRAFT_FIELD}(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)${DRAFT_FIELD})+)`;
+const OMIT_FIELD_LIST = new RegExp(String.raw`\b(?:no|without)\s+${FIELD_LIST}(?=\s*[.;!?\n]|\s*$)|(?<!\b(?:don't|don’t|do\s+not|never|not)\s+)\b(?:leave|keep)\s+(?:the\s+)?${FIELD_LIST}\s+(?:blank|empty|unset)\b`,'gi');
+
+/** An explicit list of fields the owner omitted, independent of model guesses. */
+export function coordinatedCalendarOmissions(message: string) {
+ const omitted = [...stripQuotedData(message).matchAll(OMIT_FIELD_LIST)].map(match=>match[1]??match[2]).join(' ');
+ return {
+  location:new RegExp(String.raw`\b${PLACE}\b`,'i').test(omitted),
+  description:/\b(?:notes?|description)\b/i.test(omitted),
+ };
+}
 
 /** True for a value that stands for "no location" rather than a place. */
 export function isNoLocationWord(value:unknown):boolean{

@@ -260,3 +260,21 @@ test('a one-word answer completes the pending clarification and is parsed as the
   assert.ok(isAvailabilityClarification(noDay));
   assert.deepEqual(parsed('tomorrow',{...london,priorTurns:[{role:'assistant',availability:noDay.pending}]}).scope,{label:'tomorrow',startDate:'2026-10-21',endDate:'2026-10-21'});
 });
+
+test('an explicit yes-or-no 15-minute range checks the whole slot without assuming an hour',()=>{
+ const question='Am I free on Thursday 17 December 2026 from 3:45 to 4 pm London time? Check my Google Calendar.';
+ const exact=parsed(question,london);
+ assert.deepEqual([exact.fixedStart,exact.durationMinutes,exact.dayStart,exact.dayEnd,exact.scope.startDate],
+  ['15:45',15,'15:45','16:00','2026-12-17']);
+ assert.deepEqual(exact.assumed,[]);
+ const exact24=parsed('Am I free on Thursday 17 December 2026 from 15:45 to 16:00 London time?',london);
+ assert.deepEqual([exact24.fixedStart,exact24.durationMinutes],['15:45',15]);
+ const ok={status:'complete' as const,busy:[],calendars:['primary'],events:0};
+ const free=describeAvailability(exact,ok,NOW);
+ assert.match(free.reply.summary,/3:45 pm–4 pm is free/);
+ assert.deepEqual(free.slots.map(slot=>[slot.start,slot.end]),[[Date.parse('2026-12-17T15:45Z'),Date.parse('2026-12-17T16:00Z')]]);
+ const clash={start:Date.parse('2026-12-17T15:55Z'),end:Date.parse('2026-12-17T16:10Z')};
+ assert.match(describeAvailability(exact,{...ok,busy:[clash],events:1},NOW).reply.summary,/3:45 pm–4 pm is taken/);
+ const flexible=parsed("Find a free slot on Thursday 17 December 2026 between 3 and 6 pm",london);
+ assert.deepEqual([flexible.fixedStart,flexible.durationMinutes,flexible.dayStart,flexible.dayEnd],[null,60,'15:00','18:00']);
+});

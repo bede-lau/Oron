@@ -431,3 +431,7 @@ Use the existing verified Calendar receipt for that exact payload and destinatio
 ## 2026-12-01 · Give the model verified commitment context when older turns fall outside its window
 
 The first routing fix still asked where the named commitment was saved. When the current owner message quotes one exact commitment, resolve just that name against current confirmations in the same chat. Give the shared selector that verified name, which the owner already supplied. Offer the outcome tool alongside the normally eligible route so the model can distinguish a commitment question from a question about the attached action. Do not copy older conversation turns, personal data from the commitment or its provider receipt into the selector. The outcome tool rechecks the record and evidence when selected.
+
+## 2026-12-01 · Use the whole stated interval when checking one Calendar slot
+
+A yes-or-no availability question with one date and both times checks the exact interval. A request to find a slot inside a window still uses its stated duration or the normal activity default. Repeat the slot in local time and use the existing fresh Calendar busy-data check. The shared model still chooses the availability tool. A coordinated instruction like “no guests, location or notes” explicitly leaves the location and notes blank. Apply that instruction in draft building before optional values can reach the review or venue search. Keep explicit private visibility through a Calendar clarification and in the exact reviewed payload.
