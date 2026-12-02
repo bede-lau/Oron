@@ -704,3 +704,72 @@ test('compiled student monthly budgets stay distinct across months, currencies, 
  assert.deepEqual((await monthly(b)).targets,[]);
  assert.deepEqual(f.unexpected,[]);
 });
+
+test('compiled grocery recipe preview preserves ingredients and leaves the basket untouched',{timeout:30_000},async t=>{
+ const path='/blogs/recipes/carlin-pea-pearl-barley-and-tomato-stew',url=grocer+path;
+ const reads=[];
+ let deny=false,revokeOnRead=false;
+ const f=await openWorker(t,async(req,target)=>{
+  assert.equal(req.method,'GET');
+  assert.equal(target.origin,grocer);
+  assert.equal(target.search,'');
+  assert.equal(req.headers.get('authorization'),null);
+  assert.equal(req.headers.get('cookie'),null);
+  reads.push(target.pathname);
+  if(target.pathname==='/robots.txt')return new Response('User-agent: *\n'+(deny?'Disallow: /blogs/recipes/':'Disallow:')+'\n',{headers:{'content-type':'text/plain'}});
+  assert.equal(target.pathname,path);
+  if(revokeOnRead){
+   const scopeData=new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,a]));
+   const digest=Buffer.from(await crypto.subtle.digest('SHA-256',scopeData)).toString('hex');
+   await f.db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('student-workspace-access:student-journal:'+digest,'revoked:'+crypto.randomUUID(),Date.now()).run();
+  }
+  return new Response('<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><main><h1 class="headline">Carlin Pea &amp; Tomato Stew</h1><div class="article_content"><table><tbody><tr><td><h4>Ingredients</h4><ul><li>500g <a href="/products/black-badger-carlin-peas-non-organic">Carlin Peas</a></li><li>75g Jumbo Oats or Rolled Oats</li><li>250g Pearl Barley</li><li>1 tbsp Olive Oil</li></ul></td></tr></tbody></table><h4>Method</h4><ol><li>Cook the peas.</li></ol></div></main></body></html>',{headers:{'content-type':'text/html'}});
+ });
+ const preview={operation:'previewRecipe',url};
+ await f.api('outside-student',grocery,preview,404);
+ await f.api(a,grocery,{...preview,url:'https://other.invalid'+path},400);
+ await f.api(a,grocery,{...preview,consent:true},400);
+ assert.deepEqual(reads,[]);
+ const recipe=await f.api(a,grocery,{...preview,url:url+'?utm_source=private#ingredients'});
+ assert.deepEqual(recipe,{
+  source:{title:'Carlin Pea & Tomato Stew',url},
+  matched:[{ingredient:'500g Carlin Peas',product:'carlin'}],
+  unmatched:['75g Jumbo Oats or Rolled Oats','250g Pearl Barley','1 tbsp Olive Oil'],
+ });
+ const own=await f.api(a,grocery);
+ assert.equal(own.version,null);assert.equal(own.review,null);
+ assert.equal((await f.api(b,grocery)).review,null);
+ assert.deepEqual(reads,['/robots.txt',path]);
+ deny=true;
+ await f.api(a,grocery,preview,403);
+ assert.deepEqual(reads,['/robots.txt',path,'/robots.txt']);
+ deny=false;revokeOnRead=true;
+ await f.api(a,grocery,preview,404);
+ assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM keys WHERE key LIKE 'student-grocery:%'").first('n'),0);
+ assert.deepEqual(reads,['/robots.txt',path,'/robots.txt','/robots.txt',path]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled grocery recipe preview reads a real Hodmedod’s article without fetching prices',{
+ skip:process.env.ORON_RECIPE_LIVE!=='1',timeout:30_000,
+},async t=>{
+ const path='/blogs/recipes/carlin-pea-pearl-barley-and-tomato-stew',url=grocer+path,reads=[];
+ const f=await openWorker(t,async(req,destination)=>{
+  assert.equal(req.method,'GET');
+  assert.equal(destination.origin,grocer);
+  assert.ok(['/robots.txt',path].includes(destination.pathname));
+  assert.equal(destination.search,'');
+  assert.equal(req.headers.get('authorization'),null);
+  assert.equal(req.headers.get('cookie'),null);
+  reads.push(destination.pathname);
+  return fetch(destination.href,{redirect:'manual',credentials:'omit',headers:{'User-Agent':'OronWatch',Accept:req.headers.get('accept')??'*/*'},signal:AbortSignal.timeout(8000)});
+ });
+ const result=await f.api(a,grocery,{operation:'previewRecipe',url});
+ assert.equal(result.source.url,url);
+ assert.match(result.source.title,/Carlin Pea/);
+ assert.ok(result.matched.some(line=>line.product==='carlin'&&/500\s*g/i.test(line.ingredient)));
+ assert.ok(result.unmatched.some(line=>/Pearl Barley/i.test(line)));
+ assert.deepEqual(reads,['/robots.txt',path]);
+ assert.equal((await f.api(a,grocery)).review,null);
+ assert.deepEqual(f.unexpected,[]);
+});

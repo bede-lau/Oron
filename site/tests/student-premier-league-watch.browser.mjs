@@ -18,11 +18,11 @@ test('students explicitly select one Premier League team for final scores or fut
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
  let now=Date.parse('2026-12-01T12:00:00Z');const season=2026,roster=Array.from({length:20},(_,index)=>({teamId:index+1,teamName:index===0?'Chelsea':'Fixture Team '+(index+1),shortName:index===0?'Chelsea':'Team '+(index+1)}));
- let rosterReads=0,failRoster=false,holdRoster=false,releaseRoster,fixtureKickoff='2026-12-04T20:00:00Z',fixtureMarker='2026-12-01T10:00:00';
+ let rosterReads=0,failRoster=false,heldRoster,fixtureKickoff='2026-12-04T20:00:00Z',fixtureMarker='2026-12-01T10:00:00';
  const priorFetch=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   const url=String(input);
-  if(url==='https://api.openligadb.de/getavailableteams/pl/'+season){rosterReads++;if(holdRoster)await new Promise(resolve=>{releaseRoster=resolve;});if(failRoster)return new Response('unavailable',{status:503,headers:{'content-type':'text/plain'}});return Response.json(roster);}
+  if(url==='https://api.openligadb.de/getavailableteams/pl/'+season){rosterReads++;if(failRoster)return new Response('unavailable',{status:503,headers:{'content-type':'text/plain'}});return Response.json(roster);}
   if(url==='https://api.openligadb.de/getcurrentgroup/pl')return Response.json({groupOrderID:14,groupID:14,groupName:'Matchday 14'});
   if(url==='https://api.openligadb.de/getlastchangedate/pl/'+season+'/14'||url==='https://api.openligadb.de/getlastchangedate/pl/'+season+'/13')return Response.json('2026-12-01T10:00:00');
   if(url==='https://api.openligadb.de/getlastchangedate/pl/'+season+'/15')return Response.json(fixtureMarker);
@@ -43,8 +43,14 @@ test('students explicitly select one Premier League team for final scores or fut
   await page.route('**/api/student-workspace/**',async route=>{
    const request=route.request(),url=new URL(request.url()),input=request.postData()?request.postDataJSON():undefined;
    requests.push({actor,path:url.pathname,input});
-   const response=await f.request(actor,url.pathname,request.method(),input);
-   await route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});
+   const held=actor==='student-b'&&url.pathname==='/api/student-workspace/premier-league-teams'?heldRoster:null;
+   held?.start();
+   try{
+    const response=await f.request(actor,url.pathname,request.method(),input);
+    if(held)await held.release;
+    const delivery=route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});
+    if(held)await delivery.catch(()=>{});else await delivery;
+   }finally{held?.settle();}
   });
   await page.goto('https://student.example.test/');return page;
  }
@@ -66,7 +72,16 @@ test('students explicitly select one Premier League team for final scores or fut
  await a.getByRole('button',{name:'Refresh watch status'}).click();
  const finals=card.getByRole('list',{name:'Latest Premier League final scores'}),score=finals.getByRole('link',{name:'Chelsea 2–1 Fixture Team 2'});
  assert.equal(await score.getAttribute('href'),'https://api.openligadb.de/getmatchdata/7001');await finals.getByText(/Final.*Played 29 Nov 2026.*OpenLigaDB/).waitFor();
- holdRoster=true;await b.getByLabel('Watch source').selectOption('premier-league-results');const loading=b.getByRole('button',{name:'Load Premier League teams'}).click();await b.getByRole('status').getByText('Loading Premier League teams…').waitFor();await b.getByLabel('Watch source').selectOption('page');releaseRoster?.();holdRoster=false;await loading;
+ const lateRoster=Promise.withResolvers(),startedRoster=Promise.withResolvers(),sentRoster=Promise.withResolvers();
+ heldRoster={release:lateRoster.promise,start:startedRoster.resolve,settle:sentRoster.resolve};
+ try{
+  await b.getByLabel('Watch source').selectOption('premier-league-results');
+  await b.getByRole('button',{name:'Load Premier League teams'}).click();
+  await startedRoster.promise;
+  await b.getByRole('status').getByText('Loading Premier League teams…').waitFor();
+  await b.getByLabel('Watch source').selectOption('page');
+ }finally{heldRoster=undefined;lateRoster.resolve();}
+ await sentRoster.promise;
  assert.equal(await b.getByLabel('Premier League team').count(),0,'a late roster cannot populate a changed source');
  await b.getByLabel('Watch source').selectOption('premier-league-results');now+=21_000;failRoster=true;await b.getByRole('button',{name:'Load Premier League teams'}).click();await b.getByRole('alert').getByText(/OpenLigaDB could not verify/).waitFor();assert.equal(await b.getByRole('button',{name:'Review Premier League results watch'}).isDisabled(),true);
  failRoster=false;

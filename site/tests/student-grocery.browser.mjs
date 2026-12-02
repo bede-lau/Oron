@@ -15,7 +15,7 @@ test('Chromium student basket gets explicit consent, rechecks price on click and
   name:'student-grocery-ui',resolveId(id){if(id===entry)return '\0groceries';},load(id){if(id==='\0groceries')return "import React from 'react';import {createRoot} from 'react-dom/client';import Groceries from '/app/student-groceries.tsx';createRoot(document.querySelector('main')).render(React.createElement(Groceries));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(row=>row.isEntry).code;
- const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());const handoffs=[],followUpCalls=[];let dropConfirmAck=false,statusFailures=0;
+ const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());const handoffs=[],followUpCalls=[],recipePreviews=[];let dropConfirmAck=false,statusFailures=0;
  async function open(actor){
   const ctx=await browser.newContext(),page=await ctx.newPage();page.setDefaultTimeout(6000);
   await ctx.route('https://hodmedods.co.uk/**',async r=>{handoffs.push({url:r.request().url(),headers:r.request().headers()});await r.fulfill({contentType:'text/html',body:'<title>Merchant handoff intercepted</title>'});});
@@ -23,6 +23,10 @@ test('Chromium student basket gets explicit consent, rechecks price on click and
   await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
   await page.route('**/api/student-workspace/grocery',async r=>{
    const req=r.request(),body=req.method()==='GET'?undefined:req.postDataJSON();
+   if(body?.operation==='previewRecipe'){
+    recipePreviews.push({actor,body});
+    await r.fulfill({contentType:'application/json',body:JSON.stringify({source:{title:'Overnight oats',url:'https://hodmedods.co.uk/blogs/recipes/overnight-oats'},matched:[{ingredient:'250g jumbo oats',product:'2223503769654'}],unmatched:['1 lemon']})});return;
+   }
    if(body?.operation==='confirmFollowUp'&&dropConfirmAck){
     dropConfirmAck=false;followUpCalls.push({actor,body});
     const committed=await f.request(actor,'/api/student-workspace/grocery',req.method(),body);assert.equal(committed.status,200);
@@ -34,12 +38,28 @@ test('Chromium student basket gets explicit consent, rechecks price on click and
    }
    if(body?.operation==='reviewFollowUp'||body?.operation==='confirmFollowUp'||body?.operation==='followUpStatus')followUpCalls.push({actor,body});
    const res=await f.request(actor,'/api/student-workspace/grocery',req.method(),body);
+   if(req.method()==='GET')assert.equal(res.status,200,'the signed grocery read must load before browser actions');
    await r.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:await res.text()});
   });
   await page.goto('https://fixture.example/');return page;
  }
  const [a,b]=await Promise.all([open('student-a'),open('student-b')]);
  async function select(p,label,pack,quantity){await p.getByLabel(label+' quantity').selectOption(String(quantity));await p.getByLabel(label+' pack').selectOption(pack);}
+ await a.getByLabel('Hodmedod’s recipe link').fill('https://hodmedods.co.uk/blogs/recipes/overnight-oats');
+ await a.getByRole('button',{name:'Preview recipe ingredients'}).click();
+ const recipePreview=a.getByRole('region',{name:'Recipe ingredient preview'});
+ await recipePreview.getByRole('link',{name:'Overnight oats'}).waitFor();
+ await recipePreview.getByText('250g jumbo oats').waitFor();await recipePreview.getByText('1 lemon').waitFor();
+ assert.deepEqual(recipePreviews,[{actor:'student-a',body:{operation:'previewRecipe',url:'https://hodmedods.co.uk/blogs/recipes/overnight-oats'}}]);
+ assert.equal(await a.getByLabel('Jumbo Oats, Organic quantity').inputValue(),'0');assert.equal(await a.getByLabel('Jumbo Oats, Organic pack').inputValue(),'');
+ assert.equal(f.requests.length,0,'recipe preview must not read the merchant catalogue before an explicit quote');
+ await select(a,'Jumbo Oats, Organic','500g',1);await a.getByLabel('Item budget (£)').fill('10');await a.getByRole('checkbox',{name:/Allow Oron to check these selected product IDs/}).check();
+ assert.equal(await a.getByRole('button',{name:'Review grocery basket'}).isDisabled(),true,'a matched recipe ingredient still needs an explicit exclusion acknowledgement for its unmatched ingredients');
+ await a.getByRole('checkbox',{name:/unmatched recipe ingredients are excluded/}).check();
+ assert.equal(await a.getByRole('button',{name:'Review grocery basket'}).isEnabled(),true,'manual choices and the recipe-specific acknowledgement are required before quote');
+ await a.getByLabel('Describe a grocery request from the supported catalogue').fill('2 bags of oats and lentils, under £10');
+ assert.equal(await recipePreview.count(),0,'changing mode must discard the old recipe preview and its unselected suggestions');
+ await a.getByLabel('Describe a grocery request from the supported catalogue').fill('');
  await select(a,'Jumbo Oats, Organic','500g',1);
  await a.getByLabel('Item budget (£)').fill('10');
  await a.getByRole('checkbox',{name:/Allow Oron to check these selected product IDs/}).check();
