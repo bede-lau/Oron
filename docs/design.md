@@ -618,6 +618,24 @@ Make a fresh booking request with the title and time after Oron verifies the can
 | Telegram and due worker | A changed pair blocks capture before commit. The old inbound update is retired. A due reminder requires its saved chat confirmation and, when present, its original pair. Delivery rechecks the pair before contacting Telegram. | Signed fixture relinks during model dispatch and again before delivery. The replacement pairing receives nothing. Restoring the original pair delivers once. |
 | Outcome resolver | New rows use the exact confirmation message as evidence. Previously confirmed rows without a stored confirmation ID can resolve their same-chat acknowledgement. | The full workflow suite exercises a captured commitment through separately reviewed actions and independent provider evidence. |
 
+## Student workout routine
+
+| State | Evidence and transition |
+| --- | --- |
+| Draft | Student supplies the name, their own weekly sessions, time zone and tone. Show the exact local times and session labels in a private review. |
+| Active | One signed review saves the plan. The next explicit weekday and clock time advances using the same calendar math as other check-ins. A late or unreported session does not produce an outcome. |
+| Outcome and revision | Record an explicit completion or deferral for the exact current occurrence. Preserve a bounded history of confirmed outcomes when revising or stopping the plan. Compare the plan version and scheduled occurrence on concurrent actions. |
+| Delivery | Keep the existing per-goal Telegram opt-in, quiet-hour window, exact reply binding, pause and stop. Check the plan version and active destination before dispatch. |
+
+Use Workerd to verify two signed students, crossed session times, a quiet-hour wake, replay and a stale reply. Use Chromium to verify editing, review, a save and a recorded outcome through the goal workspace. Check ordinary study goals and one-time reminders against their existing tests.
+
+### Review an owner commitment from Gmail
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Scoped selector and Gmail reader | A direct Gmail message link admits the private review tool. The model receives neither the task nor the link nor earlier chat. The reader requests only metadata for one exact message on the connected account. | The signed fixture checks the model input and exact Google API request. The wrong message ID cannot supply evidence. |
+| Commitment and outcome | The first review supplies a fingerprint. Confirmation rechecks that fingerprint, the Gmail connection and the Telegram pairing before the existing atomic capture. A provider action still needs its own approval, and status combines the independently verified receipt with the original citation. | The signed Telegram fixture runs capture, failed then successful confirmation, separate Calendar approval, independent readback and completion. It checks both links and suppresses the original Gmail link after revocation. |
+
 ## Vercel preview candidate (fixture only)
 
 Lifecycle of a preview request:
@@ -645,3 +663,4 @@ Limits: token at most 2048 characters, session at most 12 hours, secret at least
 | Deployment on Vercel, Vercel Deployment Protection, real storage, providers, scheduler, webhooks, MCP auth, 6 MiB uploads | intended, gated | [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md) |
 
 None of these rows is live-cloud or signed-in evidence.
+||||||| 79b8346

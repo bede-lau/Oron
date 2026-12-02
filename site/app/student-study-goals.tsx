@@ -6,14 +6,16 @@ import {Card} from '@/components/ui/card';
 import type {GoalAchievementReview,StudyGoalReview,StudentStudyGoal} from '@/lib/oron/student-study-goals';
 import {request} from './oron-shared';
 import {StudentGoalComposer} from './student-goal-composer';
+import StudentWorkoutRoutine,{type WorkoutRoutineEditing} from './student-workout-routine';
 import {accountabilityGoalInput, type AccountabilitySetupDraft} from '@/lib/oron/accountability-conversation';
 
 const endpoint='/api/student-workspace/study-goals';
 const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 type CheckInSupport={goalId:string;version:string;kind:'missed'|'smaller'};
 function cadence(goal:StudyGoalReview['fields']){
- return (goal.schedule.type==='once'?goal.schedule.date:goal.schedule.type==='weekly'?days[goal.schedule.weekday]+'s':'Daily')+' at '+goal.schedule.time+' ('+goal.timeZone+')';
+ return (goal.schedule.type==='once'?goal.schedule.date:goal.schedule.type==='weekly'?days[goal.schedule.weekday]+'s':goal.schedule.type==='routine'?'Workout routine':'Daily')+(goal.schedule.type==='routine'?'':' at '+goal.schedule.time)+' ('+goal.timeZone+')';
 }
+function routineSlots(goal:StudentStudyGoal){return goal.schedule.type==='routine'?goal.schedule.slots:undefined;}
 function checkInSupport(goal:StudentStudyGoal,kind:CheckInSupport['kind']){
  const reassurance=kind==='missed'
   ?goal.tone==='gentle'?'A missed step happens. You can come back to it when you are ready.':'You missed one step. That does not undo your progress. Restart when you are ready.'
@@ -35,6 +37,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   restoreSupportFocus.current=false;supportReturnFocus.current?.focus();supportReturnFocus.current=null;
  },[support]);
  const [editing,setEditing]=useState<StudentStudyGoal|null>(null);
+ const [editingRoutine,setEditingRoutine]=useState<WorkoutRoutineEditing>();
  const [conversational,setConversational]=useState(false);
  const [oneOffMentioned,setOneOffMentioned]=useState(false);
  const [title,setTitle]=useState(''),[nextStep,setNextStep]=useState(''),[day,setDay]=useState('daily'),[time,setTime]=useState('18:00');
@@ -81,7 +84,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   const result=await post<StudyGoalReview>({operation:'review',...accountabilityGoalInput(draft)});
   const fields=result.fields;
   setTitle(fields.title);setNextStep(fields.nextStep);setZone(fields.timeZone);setTone(fields.tone);
-  setTime(fields.schedule.time);setDay(fields.schedule.type==='weekly'?String(fields.schedule.weekday):'daily');
+  if(fields.schedule.type!=='routine'){setTime(fields.schedule.time);setDay(fields.schedule.type==='weekly'?String(fields.schedule.weekday):'daily');}
   setOneOffMentioned(draft.oneOffDueDateMentioned===true);setConversational(false);setReview(result);
  }
  function preview(){
@@ -98,6 +101,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   });
  }
  function revise(goal:StudentStudyGoal){
+  if(goal.schedule.type==='routine')return;
   setSupport(null);setNotice('');
   setAchievement(null);
   setEditing(goal);setReview(null);setConversational(false);setOneOffMentioned(false);setError('');
@@ -192,7 +196,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
    <p>Next check-in <time dateTime={new Date(review.nextDueAt).toISOString()}>{new Date(review.nextDueAt).toLocaleString(undefined,{timeZone:review.fields.timeZone})}</time> ({review.fields.timeZone})</p>
    <Button type="button" disabled={busy} onClick={()=>void confirm()}>{editing?'Save reviewed changes':'Save study goal'}</Button>
    <Button type="button" disabled={busy} variant="outline" onClick={()=>setReview(null)}>Edit draft</Button>
-  </section>:conversational?<StudentGoalComposer openReview={reviewConversation} onForm={()=>setConversational(false)}/>:<form className="grid gap-3" onSubmit={event=>{event.preventDefault();void preview();}}>
+  </section>:conversational?<StudentGoalComposer openReview={reviewConversation} onForm={()=>setConversational(false)}/>:<><form className="grid gap-3" onSubmit={event=>{event.preventDefault();void preview();}}>
    <label>Study goal<input className="block w-full" required maxLength={120} value={title} onChange={event=>setTitle(event.target.value)}/></label>
    <label>First step<input className="block w-full" required maxLength={500} value={nextStep} onChange={event=>setNextStep(event.target.value)}/></label>
    <label>Check-in days<select value={day} onChange={event=>setDay(event.target.value)}><option value="daily">Daily</option>{days.map((name,index)=><option key={name} value={index}>{name}s</option>)}</select></label>
@@ -201,10 +205,10 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
    <label>Check-in tone<select value={tone} onChange={event=>setTone(event.target.value)}><option value="gentle">Gentle</option><option value="direct">Direct</option></select></label>
    <Button type="submit" disabled={busy}>{editing?'Review changes':'Review study goal'}</Button>
    {editing&&<Button type="button" variant="outline" disabled={busy} onClick={cancelRevision}>Cancel changes</Button>}
-  </form>}
+  </form>{!editing&&<StudentWorkoutRoutine key={editingRoutine?.id??'new'} post={post} onSaved={async()=>{setEditingRoutine(undefined);await read();}} telegram={telegram} editing={editingRoutine} onCancel={()=>setEditingRoutine(undefined)}/>}</>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void perform(()=>read())}>Refresh study goals</Button>
   {goals.map(goal=><article key={goal.id} aria-label={goal.title} className="space-y-2">
-   <h3 className="font-semibold">{goal.title}</h3><p>{goal.nextStep}</p>
+   <h3 className="font-semibold">{goal.title}</h3><p>{goal.nextStep}</p>{routineSlots(goal)&&<><p><strong>Workout routine</strong></p><ul aria-label="Workout routine sessions">{routineSlots(goal)!.map((slot,index)=><li key={index}>{days[slot.weekday]} at {slot.time} · {slot.label}</li>)}</ul></>}
    {goal.lastStepOutcome&&<p id={'study-step-'+goal.id} tabIndex={-1}>Last study step update: {goal.lastStepOutcome.status==='completed'?'Completed':'Deferred'} · recorded <time dateTime={new Date(goal.lastStepOutcome.recordedAt).toISOString()}>{new Date(goal.lastStepOutcome.recordedAt).toLocaleString(undefined,{timeZone:goal.timeZone})}</time> ({goal.timeZone})</p>}
    {goal.status==='completed'?<><p id={'achieved-'+goal.id} tabIndex={-1}><strong>Achieved</strong>{goal.completedAt!=null&&<> · <time dateTime={new Date(goal.completedAt).toISOString()}>{new Date(goal.completedAt).toLocaleString(undefined,{timeZone:goal.timeZone})}</time> ({goal.timeZone})</>}</p>
     <p>Future check-ins have ended.</p>
@@ -217,10 +221,11 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
      {goal.deferOccurrence!==undefined&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'defer')}>Defer 30 minutes</Button>}
      <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'skip')}>Skip this check-in</Button></>:
      goal.nextDueAt!==null&&<p>{goal.deferredFrom!==undefined?'Deferred check-in':'Next check-in'} {new Date(goal.nextDueAt).toLocaleString(undefined,{timeZone:goal.timeZone})} ({goal.timeZone})</p>}
-    {goal.stepOccurrence!==undefined&&<div className="flex flex-wrap gap-2" role="group" aria-label="Study step outcome">
-     <Button type="button" variant="outline" disabled={busy} onClick={()=>void recordStepOutcome(goal,'completed')}>Mark step done</Button>
-     <Button type="button" variant="outline" disabled={busy} onClick={()=>void recordStepOutcome(goal,'deferred')}>Defer this study step</Button>
+    {goal.stepOccurrence!==undefined&&<div className="flex flex-wrap gap-2" role="group" aria-label={routineSlots(goal)?'Workout session outcome':'Study step outcome'}>
+     <Button type="button" variant="outline" disabled={busy} onClick={()=>void recordStepOutcome(goal,'completed')}>{routineSlots(goal)?'Mark session done':'Mark step done'}</Button>
+     <Button type="button" variant="outline" disabled={busy} onClick={()=>void recordStepOutcome(goal,'deferred')}>{routineSlots(goal)?'Defer this session':'Defer this study step'}</Button>
     </div>}
+    {goal.workoutHistory&&<ul aria-label="Workout session history">{goal.workoutHistory.map(entry=><li key={entry.scheduledFor}>{entry.session} · {entry.status==='completed'?'Completed':'Deferred'} · <time dateTime={new Date(entry.recordedAt).toISOString()}>{new Date(entry.recordedAt).toLocaleString(undefined,{timeZone:goal.timeZone})}</time> ({goal.timeZone})</li>)}</ul>}
     {goal.lastCheckedAt!==null&&<p>Last checked in {new Date(goal.lastCheckedAt).toLocaleDateString(undefined,{timeZone:goal.timeZone})}</p>}
     <div className="flex flex-wrap gap-2">
      <Button type="button" variant="outline" disabled={busy} onClick={event=>openSupport(goal,'missed',event.currentTarget)}>I missed this step</Button>
@@ -237,7 +242,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
       {goal.telegram?.enabled?'Pause Telegram check-ins':goal.telegram?'Resume Telegram check-ins':'Enable Telegram check-ins'}
      </Button>
     </div>}
-    <Button type="button" variant="outline" disabled={busy} onClick={()=>revise(goal)}>Revise goal</Button>
+    <Button type="button" variant="outline" disabled={busy} onClick={()=>{const routine=routineSlots(goal);if(routine)setEditingRoutine({id:goal.id,version:goal.version,title:goal.title,nextStep:goal.nextStep,tone:goal.tone,timeZone:goal.timeZone,schedule:{type:'routine',slots:routine}});else revise(goal);}}>{routineSlots(goal)?'Revise workout routine':'Revise goal'}</Button>
     <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'stop')}>Stop goal</Button>
     {achievement?.id===goal.id?<section className="space-y-2" aria-label="Review goal achievement">
      <h4 ref={achievementHeading} tabIndex={-1}>Mark this whole goal as achieved?</h4>

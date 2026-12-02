@@ -1,17 +1,22 @@
 import {accountabilityGoalInput, accountabilitySetupFromTurn, type AccountabilitySetupDraft} from './accountability-conversation';
 import {confirmStudyGoal, reviewStudyGoal} from './student-study-goals';
 import {studentDeliveryGuard, type StudentDeliveryBinding} from './student-telegram';
-import type {StudentGrant} from './student-workspace';
+import {studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {workoutSetupIntent,workoutSetupTurn,type WorkoutDraft} from './student-workout-chat';
 import {db, keyGet, seal, unseal} from './store';
 
-type Setup = {draft: AccountabilitySetupDraft; token: string | null; confirming: boolean};
+type SetupDraft = AccountabilitySetupDraft | WorkoutDraft;
+type Setup = {draft: SetupDraft; token: string | null; confirming: boolean};
 type Cursor = {binding: string; update: number; expires: number; sealed: string | null};
 const conflict = 'Another goal reply arrived first. Check the latest question before replying.';
 const expired = 'That goal review has expired. Start a new setup if you still want the check-in.';
+const confirm = /^(?:confirm goal)[.!]?$/i;
+const cancel = /^(?:cancel goal)[.!]?$/i;
+function isWorkout(draft:SetupDraft|undefined):draft is WorkoutDraft{return draft!==undefined&&'kind' in draft&&draft.kind==='workout';}
 
 export async function studentGoalChat(grant: StudentGrant, binding: StudentDeliveryBinding,
-  updateId: number, text: string): Promise<string | null> {
-  if (!Number.isSafeInteger(updateId) || updateId < 0 || !text.trim() || text.length > 3000 || text.startsWith('/')) return null;
+  updateId: number, text: string, forwarded=false): Promise<string | null> {
+  if (!studentStudyEnabled(grant.actor)||!Number.isSafeInteger(updateId) || updateId < 0 || !text.trim() || text.length > 3000 || text.startsWith('/')) return null;
   const key = 'student-goal-chat:' + grant.scope;
   const context = JSON.stringify(['student-goal-chat',grant.scope,grant.generation,binding.version]);
   const raw = await keyGet(key);
@@ -39,13 +44,23 @@ export async function studentGoalChat(grant: StudentGrant, binding: StudentDeliv
   }
 
   const message = text.trim();
-  if (!setup && /^(?:confirm|cancel) goal[.!]?$/i.test(message)) {
+  const draftBeforeTurn=setup?.draft;
+  const workoutDraft=isWorkout(draftBeforeTurn)?draftBeforeTurn:undefined;
+  const workout=Boolean(workoutDraft),workoutStart=workoutSetupIntent(message);
+  if(forwarded&&(workoutStart||workout))return null;
+  if (!setup && (confirm.test(message)||cancel.test(message))) {
     if (sameChat && previous.sealed) await save(null,raw);
     return sameChat && previous.sealed ? expired : 'There is no pending goal to confirm or cancel.';
   }
-  if (setup?.confirming && !/^confirm goal[.!]?$/i.test(message))
+  if (setup?.confirming && !confirm.test(message))
     return 'I’m checking the previous confirmation. Reply “confirm goal” to check its result.';
-  const turn = accountabilitySetupFromTurn(message,setup ? {accountabilitySetup:setup.draft} : null,{delivery:'student-workspace'});
+  if(workoutStart&&setup&&!workout)return 'Finish or cancel your current goal setup first.';
+  if(workout&&workoutStart)return 'You already have a workout routine in review or setup. Reply “cancel goal” to start over.';
+  const turn=workout||workoutStart
+    ?confirm.test(message)?{kind:'confirm' as const}
+     :cancel.test(message)?{kind:'reply' as const,draft:null,summary:'Discarded the workout routine draft.'}
+     :{kind:'reply' as const,...workoutSetupTurn(message,workoutDraft,now)}
+    :accountabilitySetupFromTurn(message,setup?{accountabilitySetup:setup.draft}:null,{delivery:'student-workspace'});
   if (!turn) {
     if (sameChat && previous.sealed && previous.expires <= now) await save(null,raw);
     return null;
@@ -61,14 +76,18 @@ export async function studentGoalChat(grant: StudentGrant, binding: StudentDeliv
       bindings:[...guard.bindings,key,claim],
     });
     await save(null,claim);
-    return 'Saved your study goal. Its check-ins appear in your private workspace.';
+    return workout?'Saved your workout routine. Its check-ins appear in your private workspace.'
+      :'Saved your study goal. Its check-ins appear in your private workspace.';
   }
   const draft = turn.draft;
   let token: string | null = null;
   if (draft?.waitingFor === 'confirmation') {
-    const review = await reviewStudyGoal(grant,accountabilityGoalInput(draft),now);
-    token = review.token;
-    draft.expiresAt = Math.min(draft.expiresAt,now+10*60_000);
+    token=isWorkout(draft)?setup?.token??null:null;
+    if(!token){
+      const review = await reviewStudyGoal(grant,isWorkout(draft)?draft.fields:accountabilityGoalInput(draft),now);
+      token = review.token;
+      draft.expiresAt = Math.min(draft.expiresAt,now+10*60_000);
+    }
   }
   const stored = await save(draft ? {draft,token,confirming:false} : null,raw);
   return stored ? turn.summary : conflict;

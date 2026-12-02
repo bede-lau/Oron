@@ -504,6 +504,16 @@ A reviewed personal commitment is admitted by the shared router, then its exact 
 
 The reminder worker requires a saved confirmation for chat-derived commitments. New commitments with a verified Telegram pair keep that destination. Selection and delivery recheck it; a replacement account cannot inherit the reminder. A commitment deliberately saved without a pair can use a later first pairing.
 
+### Student workout routines
+
+The existing private student goal stores a reviewed weekly routine with student-authored session labels. The shared local-time recurrence helper resolves the exact slot for the workspace, count-only agenda and scheduler. The Telegram setup uses the same signed goal review as the workspace and changes no delivery settings until the student opts in for the saved goal. Quiet hours, signed source attribution and delivery receipts use the existing tick. Replies can record only the exact current occurrence, and the encrypted history holds only explicit outcomes.
+
+## Owner commitments with Gmail evidence
+
+A typed owner capture can specify one direct Gmail message link. The workspace selector receives a neutral review request. The Gmail reader checks only the selected message metadata under the connected account. The task and date still come from the owner's words. The review stores a bounded subject, provider ID, metadata fingerprint and connection fingerprint. Confirmation reads the exact message again before the existing atomic save. The check, review and confirmation retain the original authorized Telegram pair.
+
+The saved commitment can show its original message alongside a separately verified action receipt. A request for status checks the current Gmail scope before rendering the original citation. On Telegram, links appear on request.
+
 ## Host composition (Sites production, Vercel preview candidate)
 
 Status: **implemented** on `codex/oron-vercel-runtime`, **verified** with fixtures only. Sites is the only production host. Nothing here is deployed.
@@ -528,3 +538,4 @@ Rules for the Vercel composition:
 - The fixture database is per process and is lost on restart. It is not a store and must never hold real data.
 
 The remaining path to a real preview and to cutover is gated in [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md).
+||||||| 79b8346

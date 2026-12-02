@@ -304,3 +304,34 @@ test('compiled deadline-only commitments queue nothing and legacy review fields 
  assert.deepEqual(f.outbound,[]);
  assert.doesNotMatch(JSON.stringify((await f.db.prepare('SELECT data FROM records').all()).results),/seminar notes|checklist/);
 });
+
+test('compiled student workout routine uses exact weekly sessions and stays private',{timeout:30_000},async t=>{
+ const f=await setup(t);
+ const first=dateIn(1),second=dateIn(4);
+ const weekly=[
+  {weekday:new Date(first+'T12:00:00Z').getUTCDay(),time:'17:15',label:'Campus walk'},
+  {weekday:new Date(second+'T12:00:00Z').getUTCDay(),time:'09:00',label:'Gym session'},
+ ];
+ const fields={title:'Campus workouts',nextStep:'Pack my gym bag',timeZone:'UTC',tone:'gentle',
+  schedule:{type:'routine',slots:weekly}};
+ assert.deepEqual((await f.api(a,goalsPath)).goals,[]);
+ const review=await f.api(a,goalsPath,{operation:'review',...fields});
+ assert.deepEqual(review.fields.schedule,fields.schedule);
+ assert.equal(review.nextDueAt,timestamp(first,weekly[0].time));
+ assert.deepEqual((await f.api(a,goalsPath)).goals,[],'a review alone never activates a workout');
+ await f.api(b,goalsPath,{operation:'confirm',token:review.token},409);
+ const saved=await f.api(a,goalsPath,{operation:'confirm',token:review.token});
+ assert.equal(saved.status,'active');
+ assert.equal(saved.nextDueAt,review.nextDueAt);
+ assert.deepEqual(saved.schedule,fields.schedule);
+ assert.equal((await f.api(a,goalsPath,{operation:'confirm',token:review.token})).id,saved.id);
+ assert.deepEqual((await f.api(b,goalsPath)).goals,[]);
+ await f.api(b,goalsPath,{operation:'stop',id:saved.id,version:saved.version},409);
+ const {items}=await f.day(a);
+ assert.equal(items.filter(item=>item.id===saved.id).length,1);
+ assert.ok(items.some(item=>item.id===saved.id&&item.kind==='Workout routine'&&item.at===review.nextDueAt));
+ const stopped=await f.api(a,goalsPath,{operation:'stop',id:saved.id,version:saved.version});
+ assert.equal(stopped.nextDueAt,null);
+ assert.equal((await f.day(a)).items.some(item=>item.id===saved.id),false);
+ assert.equal(f.outbound.length,0);
+});

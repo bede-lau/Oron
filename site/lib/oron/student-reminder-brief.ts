@@ -4,15 +4,15 @@ import {HttpError} from './auth';
 import {exactCommitmentZone,extractPastedStudentCommitment,extractStudentCommitment,literalPerson,startsStudentCommitment,type CommitmentFields} from './student-commitment-capture';
 import {studentCalendarDay} from './student-calendar-import';
 import {exactReminderTime,commitmentFromTurn,type CommitmentProposal} from './commitment-conversation';
-import {nextOccurrence} from './jobs';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {changeStudyGoal,confirmStudyGoal,reviewStudyGoal,studentStudyGoals,type ReminderTarget} from './student-study-goals';
+import {nextStudentGoalOccurrence,workoutSessionAt} from './student-workout-routine';
 import {studentDeliveryGuard,type StudentDeliveryBinding} from './student-telegram';
 import {studentMutationGuard,type StudentGrant} from './student-workspace';
 import {db,keyGet,seal,unseal} from './store';
 
 export const studentChatHelp='I can show your private brief for today or tomorrow, set a one-time reminder, or help with a study goal. Try “Remind me to return my book tomorrow at 16:00 Europe/London”.';
-export type DayItem={id:string;version:string;title:string;kind:'Reminder'|'Study goal'|'Imported calendar';time:string;at:number;file?:string};
+export type DayItem={id:string;version:string;title:string;kind:'Reminder'|'Study goal'|'Workout routine'|'Imported calendar';time:string;at:number;file?:string};
 type ReminderCommitmentCandidate=Pick<CommitmentFields,'person'|'date'|'time'|'timeZone'>;
 export type StudentDayResult={message:string;commitments?:CommitmentItem[];captureText?:string;commitmentFields?:CommitmentFields;reminderCommitment?:ReminderCommitmentCandidate;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean;workspaceOnly?:true;overdue?:boolean;commitment?:{person:string|null}}[];date?:string;timeZone?:string;calendarVersion?:string|null};
 type Options={commitmentFields?:CommitmentFields;reviewReminderAsCommitment?:boolean;pastedCommitment?:boolean;sourceGuard?:ReturnType<typeof studentMutationGuard>;binding?:StudentDeliveryBinding;updateId?:number;version?:string|null;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
@@ -38,11 +38,14 @@ export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',
  const items:DayItem[]=[];
  for(const g of goals){
   if(g.status!=='active'||g.nextDueAt===null)continue;
-  const regular=nextOccurrence(g.schedule,g.timeZone,Math.max(start-1,g.nextDueAt-1));
+  const regular=nextStudentGoalOccurrence(g.schedule,g.timeZone,Math.max(start-1,g.nextDueAt-1));
   const times=g.deferredFrom!==undefined?[g.nextDueAt,regular]:[regular];
   for(const at of times){
    if(at===null||at<start||at>=end)continue;
-   items.push({id:g.id,version:g.version,title:g.title,kind:g.schedule.type==='once'?'Reminder':'Study goal',time:localDateTime(at,zone).time,at});
+   const routine=g.schedule.type==='routine';
+   const session=routine?workoutSessionAt(g.schedule,g.timeZone,at===g.nextDueAt?(g.deferredFrom??at):at):undefined;
+   items.push({id:g.id,version:g.version,title:session?g.title+' · '+session:g.title,
+    kind:g.schedule.type==='once'?'Reminder':routine?'Workout routine':'Study goal',time:localDateTime(at,zone).time,at});
   }
  }
  const calendar=await studentCalendarDay(grant,date,start,end,zone);
