@@ -576,3 +576,7 @@ A private owner can reopen a linked pending action by its commitment number. The
 ## Owner drafts from the selected Gmail body
 
 A typed owner request with a direct message link can open one Gmail inline plain-text body and use the existing interpretation model to propose a literal task. The private workspace selector sees neither the link nor email. The extractor receives only the bounded unquoted text and mail direction. Attachments, forwarded parts, quoted replies and signatures never enter its input. The result has no tools other than reporting a candidate. The existing atomic commitment confirmation reopens the exact message and verifies its text digest against the review.
+
+## Cancel a verified private student Calendar event
+
+Start from an upcoming, private timed event created directly in Oron. A review freezes the exact provider ETag and presents the original title and time. Check the private marker, Google organizer, event shape and current account before and after the explicit Google authorization. The exact approval spends its stored OAuth write token once. A fresh provider read and record revision fence the conditional delete. A cancelled state requires a matching Google tombstone. An unresolved state can read the original event again. Discard before dispatch restores the prior verified record. [Student Calendar state](../site/lib/oron/student-google-event.ts) · [Exact Google transport](../site/lib/oron/student-google-event-move.ts)
