@@ -1,3 +1,4 @@
+import * as hostModule from 'cloudflare:workers';
 import { actionReviewUrl } from './action-review-link';
 import {directCompletionKinds} from './commitment-action-contract';
 import {db,get,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
@@ -158,11 +159,18 @@ export async function disconnectBot(owner:string){
  await purgeTelegramImageRefs(owner,null).catch(()=>undefined);
  await saveSettings(owner,saved);
 }
+const directTelegramIngressHost=()=>(hostModule as unknown as {HOST_KIND?:unknown}).HOST_KIND==='vercel';
 function configuredWebhookUrl(required=false){
  const raw=runtime().TELEGRAM_WEBHOOK_URL?.trim()||'';
  const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
  if(!raw||!secret){if(required)throw new HttpError(503,'Instant Telegram replies need the relay configuration.');return null;}
  let url:URL;try{url=new URL(raw);}catch{if(required)throw new HttpError(503,'Instant Telegram replies need a valid relay URL.');return null;}
+ // The Vercel host receives Telegram itself: the only destination it may register is its own canonical webhook.
+ if(directTelegramIngressHost()){
+  let own='';try{const site=new URL(runtime().SITE_ORIGIN||'');if(site.protocol==='https:'&&site.pathname==='/'&&!site.search&&!site.hash&&!site.username&&!site.password)own=site.origin+'/api/telegram/webhook';}catch{own='';}
+  if(!own||raw!==own){if(required)throw new HttpError(503,'Instant Telegram replies need this deployment\'s own webhook URL.');return null;}
+  return own;
+ }
  if(url.protocol!=='https:'||!url.hostname.endsWith('.chatgpt.site')||url.hostname==='chatgpt.site'||url.port||url.username||url.password||url.pathname!=='/api/telegram/webhook'||url.search||url.hash){if(required)throw new HttpError(503,'Instant Telegram replies need a valid relay URL.');return null;}
  return url.href;
 }
@@ -1029,7 +1037,12 @@ export async function webhookRequest(request:Request,ctx:{waitUntil(p:Promise<un
  const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
  if(!secret||!constantTimeEqual(request.headers.get('X-Telegram-Bot-Api-Secret-Token')||'',secret))return new Response('Unauthorized',{status:401});
  try{
-  const update=await jsonBody(request);
+  return await acceptTelegramUpdate(await jsonBody(request),ctx);
+ }catch(e){return Response.json({error:e instanceof HttpError?e.message:'Unable to accept update.'},{status:e instanceof HttpError?e.status:500});}
+}
+/** One update from a caller that has already presented Telegram's secret. Shared by every host's webhook ingress. */
+export async function acceptTelegramUpdate(update:unknown,ctx:{waitUntil(p:Promise<unknown>):void}){
+ try{
   if(!isTelegramUpdate(update))throw new HttpError(400,'Invalid Telegram update.');
   if(await (await import('./student-telegram')).studentTelegramUpdate(update))return Response.json({ok:true});
   // Telegram retries only non-2xx responses. Process this update before acknowledging it;

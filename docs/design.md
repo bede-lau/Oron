@@ -829,3 +829,6 @@ Lifecycle: the bridge spools an event as before. With an image it sends `image-e
 | Compiled build: exports over 4.5 MB streamed | verified (local `next start`) | `tests/vercel-chat-uploads.e2e.mjs` |
 
 Signed ingress order for one bridge request on the Vercel host: settings present (HTTPS origin), path and operation allowed, effective origin equals the configured origin, body read through its bound, signature, clock, write admission, configured owner equals the store's owner, nonce claim, inbox operation, receipt. A refusal at any step before the nonce claim consumes nothing.
+
+| Telegram webhook on the Vercel host equals the relay baseline per scenario; frozen source refuses before storing; default off; canonical origin; own-URL registration | verified (fixture, intercepted Bot API) | `tests/telegram-ingress.test.ts` |
+| Compiled build: Telegram gates and signed sidecar ingress | verified (local `next start`) | `tests/vercel-webhooks.e2e.mjs` |
