@@ -27,8 +27,9 @@ export function requestsAttachmentEvent(message:string) {
  // A provider verb (book, reserve, enrol, register) asks for the provider's outcome. It is a calendar
  // request only when the owner names the calendar as the destination.
  // "Reserve the court and put it on my calendar" is two instructions: the calendar belongs to the second,
- // so the booking itself is still asked for and is not answered with a copy.
- if(EXTERNAL_BOOKING.test(directive)){const destination=calendarDestination.exec(directive);return !!destination&&!/\b(?:and|then|plus)\b|[,;]/i.test(directive.slice(0,destination.index));}
+ // so the booking itself is still asked for and is not answered with a copy. A conjunction that only joins
+ // names ("a meeting with Ada and Ben on my calendar") starts no second instruction.
+ if(EXTERNAL_BOOKING.test(directive)){const destination=calendarDestination.exec(directive);return !!destination&&!/(?:\b(?:and|then|plus)|[,;])\s+(?:(?:then|also|please)\s+)*(?:put|add|schedule|save|mark|note|copy|place|block|pop|stick|enter|log)\b/i.test(directive.slice(0,destination.index));}
  return eventObject.test(directive) || /^(?:add|schedule|put)\b/i.test(directive)&&calendarDestination.test(directive) || DEICTIC_SCHEDULE.test(directive);
 }
 // "Schedule this" names no event of its own: it only means something beside one supplied file or source.

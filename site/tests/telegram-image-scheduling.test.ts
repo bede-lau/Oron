@@ -31,6 +31,7 @@ const {seal}=await import('../lib/oron/store.ts');
 const {ownerActions}=await import('../lib/oron/actions.ts');
 const {webhookRequest,disconnectBot}=await import('../lib/oron/telegram.ts');
 const images=await import('../lib/oron/telegram-images.ts');
+const calendar=await import('../lib/oron/attachment-calendar.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void;setTime:(ms:number)=>void}}};
@@ -47,10 +48,10 @@ function fixture(t:Context,options:{google?:boolean}={}){
  const sqlite=new DatabaseSync(':memory:');
  t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
- const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...bound)=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)??null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
+ const storage={putFailures:0,missing:false,onPut:undefined as undefined|(()=>Promise<void>),onRefInsert:undefined as undefined|(()=>Promise<void>)};
+ const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...bound)=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)??null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>{if(storage.onRefInsert&&sql.startsWith('INSERT OR IGNORE INTO records')){const hook=storage.onRefInsert;storage.onRefInsert=undefined;await hook();}return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
  environment.DB={prepare,batch:async(statements:Statement[])=>{sqlite.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.run());sqlite.exec('COMMIT');return result;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
  const objects=new Map<string,Uint8Array>();
- const storage={putFailures:0,missing:false,onPut:undefined as undefined|(()=>Promise<void>)};
  const bucket={
   put:async(key:string,bytes:Uint8Array)=>{if(storage.onPut){const hook=storage.onPut;storage.onPut=undefined;objects.set(key,bytes);await hook();return;}if(storage.putFailures>0){storage.putFailures--;throw new Error('fixture storage reset');}objects.set(key,bytes);},
   get:async(key:string)=>{const bytes=objects.get(key);return bytes?{arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),body:null}:null;},
@@ -800,4 +801,32 @@ test('an older eligible image never stands in for a newer image that is still ar
 test('requests that point at the image adopt it; a compound booking and calendar instruction is still a booking request',()=>{
  for(const phrase of [SCHEDULE,'Schedule this event','Schedule this one','Add this to my calendar'])assert.equal(images.adoptsRecentImage(phrase),true,phrase);
  for(const phrase of ['Schedule a call with Ada tomorrow','/schedule this'])assert.equal(images.adoptsRecentImage(phrase),false,phrase);
+ for(const phrase of ['Book a meeting with Ada and Ben on my calendar','Book this class to my calendar'])assert.equal(calendar.attachmentBookingIntent(phrase),'calendar_copy',phrase);
+ for(const phrase of ['Reserve the court and put it on my calendar','Book this class, then add it to my calendar'])assert.equal(calendar.attachmentBookingIntent(phrase),'external_booking',phrase);
+});
+
+test('a forget between the processing claim and the reference insert leaves no reference, for a captionless or captioned photo',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ for(const caption of [undefined,SCHEDULE]){
+  f.storage.onRefInsert=forget;
+  const update=f.photo('interleaved'+(caption?'caption':''),caption?{caption}:{});
+  assert.equal(await f.deliver(update),200);
+  assert.equal(f.refs().length,0,'the forgotten image is not registered at the new revision');
+  assert.equal(f.status(update.update_id),'failed','the tombstone the forget wrote is not advanced');assert.equal(f.payload(update.update_id),null);
+  // Neither a redelivery nor a later request can reach it.
+  assert.equal(await f.deliver(update),200);
+  assert.equal(await f.deliver(f.replyTo(update,SCHEDULE)),200);
+  assert.equal(f.refs().length,0);
+  assert.equal(f.telegram.getFile,0);assert.equal(f.telegram.downloads,0);
+  assert.equal(f.model.routes.length,0);assert.equal(f.model.extractions.length,0);assert.equal(f.objects.size,0);assert.equal(f.count('action'),0);
+ }
+});
+
+test('an unlink while the attachment is being stored removes that upload',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ f.storage.onPut=async()=>{f.sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({}),'settings:owner');};
+ const update=f.photo('unlinked',{caption:SCHEDULE});
+ assert.equal(await f.deliver(update),200);
+ assert.equal(f.objects.size,0);assert.equal(f.model.extractions.length,0);assert.equal(f.model.routes.length,0);
+ assert.equal(f.status(update.update_id),'done');
 });

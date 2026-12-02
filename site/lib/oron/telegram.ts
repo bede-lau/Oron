@@ -18,7 +18,7 @@ import {calendarColorLabel} from './calendar-colors';
 import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate,matchTelegramReviewCommand} from './telegram-natural-language';
 import type {TelegramTaskTool} from './turn-router';
 import {deleteChatAttachments,queueChatAttachmentCleanup,saveChatAttachments,type ModelAttachment} from './attachments';
-import {adoptsRecentImage,claimedTelegramImage,claimTelegramImage,downloadTelegramImage,imageUpdateInFlight,purgeTelegramImageRefs,recentTelegramImages,rememberTelegramImage,scrubTelegramMediaPayloads,telegramImageNotice,telegramImageOf,telegramImageRefFor,TelegramImageError,TELEGRAM_IMAGE_ALBUM,TELEGRAM_IMAGE_ARRIVING,TELEGRAM_IMAGE_FAILED,TELEGRAM_IMAGE_RESEND,TELEGRAM_IMAGE_WHICH} from './telegram-images';
+import {adoptsRecentImage,claimedTelegramImage,claimTelegramImage,downloadTelegramImage,imageUpdateInFlight,purgeTelegramImageRefs,recentTelegramImages,rememberTelegramImage,scrubTelegramMediaPayloads,telegramImageNotice,telegramPrivacyRevision,telegramImageOf,telegramImageRefFor,TelegramImageError,TELEGRAM_IMAGE_ALBUM,TELEGRAM_IMAGE_ARRIVING,TELEGRAM_IMAGE_FAILED,TELEGRAM_IMAGE_RESEND,TELEGRAM_IMAGE_WHICH} from './telegram-images';
 export class TelegramDeliveryError extends HttpError {
  uncertain:boolean;
  /** Telegram's own error code, set only for its explicit refusal. */
@@ -593,6 +593,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  const claimStarted=monotonicNow();
  const claim=await db().prepare('UPDATE telegram_updates SET status=?,reply=?,attempts=attempts+1,updated_at=? WHERE id=? AND attempts<3 AND (status=? OR (status=? AND updated_at<?))').bind('processing',claimId,Date.now(),update.update_id,'pending','processing',Date.now()-180000).run();if(!claim.meta.changes)return;
  claimMs=elapsedMs(claimStarted,monotonicNow());
+ // The privacy revision this media update is admitted under; a later forget can never be adopted by it.
+ const admittedRevision=mediaBearing?await telegramPrivacyRevision(owner):0;
  let deliveryStarted=false,actionCallbackStarted=false,replyDelivered=false;
  const beginDelivery=async(reply:string)=>!!(await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(reply,'sending',Date.now(),update.update_id,'processing',claimId).run()).meta.changes;
  try{
@@ -618,7 +620,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   if(pairedMessage){
    const finishImage=async(notice?:string)=>{
     if(notice){if(!await beginDelivery('Telegram image notice'))return;deliveryStarted=true;await sendPlainText(owner,notice,pair);}
-    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
+    // Only this claim, or the notice it just delivered, is finished: a row a forget retired stays retired.
+    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,notice?'sending':'processing',notice?'Telegram image notice':claimId).run();
    };
    const own=typeof message.text==='string'?null:telegramImageOf(message),messageId=Number(message.message_id);
    // Step 1: which image message, if any, this update names. Nothing is downloaded yet.
@@ -627,7 +630,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if('problem' in own){await finishImage(telegramImageNotice(own.problem));return;}
     const album=message.media_group_id!==undefined;
     const caption=typeof message.caption==='string'?message.caption.trim():'';
-    await rememberTelegramImage(owner,{...pair,messageId,updateId:update.update_id,image:own.image,forwarded,album,captioned:!!caption});
+    await rememberTelegramImage(owner,{...pair,messageId,updateId:update.update_id,image:own.image,forwarded,album,captioned:!!caption,claimId,privacyRevision:admittedRevision});
     if(forwarded||!caption||caption.startsWith('/')){await finishImage();return;}
     if(album){await finishImage(TELEGRAM_IMAGE_ALBUM);return;}
     bound=messageId;command=caption;explicit=true;
@@ -868,11 +871,14 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       if(!await imageFence())throw new TelegramImageRetired();
       return ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions),uploads);
      })():ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions))).catch(async error=>{
-     if(await retireUnpairedControl())return null;
+     // A definite no-commit: remove this attempt's upload first, also when the chat was unlinked meanwhile.
      if(imageTurn&&!(error instanceof TurnUncertainError)){
-      // A definite no-commit: remove this attempt's upload, then retire, retry or tell the owner what happened.
       if(uploads.length){try{await deleteChatAttachments(owner,uploads,conversation.id);}catch{await queueChatAttachmentCleanup(owner,conversation.id,uploads.map(file=>file.id)).catch(()=>undefined);}}
       uploads=[];
+     }
+     if(await retireUnpairedControl())return null;
+     if(imageTurn&&!(error instanceof TurnUncertainError)){
+      // Then retire, retry or tell the owner what happened.
       if(error instanceof TelegramImageRetired){imageFailure=TELEGRAM_IMAGE_RESEND;return null;}
       if(error instanceof TurnPrivacyChangedError){imageFailure=TELEGRAM_IMAGE_RESEND;return null;}
       const storage=error instanceof HttpError&&error.status===503&&/storage/i.test(error.message);

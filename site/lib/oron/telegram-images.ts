@@ -63,6 +63,7 @@ export const isForwardedMessage=(message:Data|undefined)=>!!(message?.forward_or
 export const adoptsRecentImage=(text:string)=>!text.trim().startsWith('/')&&attachmentBookingIntent(text)!==null&&deicticMediaRequest(text);
 
 const refId=(chatId:string,messageId:number)=>`tgimg:${chatId}:${messageId}`;
+export async function telegramPrivacyRevision(owner:string){return privacyRevision(owner);}
 async function privacyRevision(owner:string){
  const row=await db().prepare("SELECT json_extract(data,'$.revision') AS revision FROM records WHERE owner=? AND kind='privacy-revision' LIMIT 1").bind(owner).first<{revision:number|null}>();
  return Number(row?.revision)||0;
@@ -98,13 +99,21 @@ export async function imageUpdateInFlight(chatId:string,beforeUpdateId:number){
 }
 
 /** Idempotent: a redelivered update keeps the first reference, its window and its claim. */
-export async function rememberTelegramImage(owner:string,input:{chatId:string;userId:string;messageId:number;updateId:number;image:TelegramImage;forwarded:boolean;album:boolean;captioned:boolean;now?:number}){
+export async function rememberTelegramImage(owner:string,input:{chatId:string;userId:string;messageId:number;updateId:number;image:TelegramImage;forwarded:boolean;album:boolean;captioned:boolean;claimId:string;privacyRevision:number;now?:number}){
  const now=input.now??Date.now();
  if(!Number.isSafeInteger(input.messageId)||input.messageId<=0)return null;
  await purgeTelegramImageRefs(owner,{chatId:input.chatId,userId:input.userId},now);
  const id=refId(input.chatId,input.messageId);
- const data={...input.image,chatId:input.chatId,userId:input.userId,messageId:input.messageId,updateId:input.updateId,forwarded:input.forwarded,album:input.album,implicit:!input.forwarded&&!input.album&&!input.captioned,privacyRevision:await privacyRevision(owner),implicitUntil:now+TELEGRAM_IMAGE_LIMITS.implicitMs,expiresAt:now+TELEGRAM_IMAGE_LIMITS.retentionMs,claimedBy:null};
- await db().prepare('INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind(id,owner,TELEGRAM_IMAGE_REF_KIND,JSON.stringify(data),now,now).run();
+ const {claimId,privacyRevision:admitted}=input;
+ const data={...input.image,chatId:input.chatId,userId:input.userId,messageId:input.messageId,updateId:input.updateId,forwarded:input.forwarded,album:input.album,implicit:!input.forwarded&&!input.album&&!input.captioned,privacyRevision:admitted,implicitUntil:now+TELEGRAM_IMAGE_LIMITS.implicitMs,expiresAt:now+TELEGRAM_IMAGE_LIMITS.retentionMs,claimedBy:null};
+ // One statement decides: the reference exists only while this update still holds its processing claim, the privacy
+ // revision is the one it was admitted under and the chat is still the linked one. A forget or re-link that lands
+ // before or after this insert therefore never leaves a reference behind.
+ await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,?,?,?,?
+  WHERE EXISTS (SELECT 1 FROM telegram_updates WHERE id=? AND status='processing' AND reply=?)
+  AND ${currentPrivacyRevisionSql('?')}=?
+  AND EXISTS (SELECT 1 FROM keys WHERE key=? AND CAST(json_extract(value,'$.telegramChatId') AS TEXT)=? AND CAST(json_extract(value,'$.telegramUserId') AS TEXT)=?)`)
+  .bind(id,owner,TELEGRAM_IMAGE_REF_KIND,JSON.stringify(data),now,now,input.updateId,claimId,owner,admitted,'settings:'+owner,input.chatId,input.userId).run();
  return id;
 }
 

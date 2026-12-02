@@ -68,3 +68,5 @@ Relay and worker config: no change needed. The relay forwards the raw update and
 33. Saved: compound provider+calendar instruction stays a booking request; 'Schedule this event/one' adopts; verified attachment-sourced calendar copy says 'Added to your calendar' (action-replies).
 34. Saved fixtures: pre-commit failure then forget then retry/drain, forget during attachment storage, older A plus in-flight B, sourced-copy wording, compound provider phrase, adoption phrases.
 35. Merged origin/main 01f2496 (#205): docs conflicts keep both sections; agent.ts workspaceChoice keeps the owned-continuation bypass ahead of main's document capture.
+36. Backend suite: 109 failures, all 'no such table: telegram_updates' in stores built without the Telegram table. Forget batches now include the retire statement only when that table exists.
+37. Review round on 29a5c42 plus owner race: reference INSERT conditional on processing claim, admitted privacy revision and pairing; captionless finish advances only its own claim; upload cleanup before unpaired retire; retire statement honours the source fence; calendar destination after a joined name stays a calendar copy.

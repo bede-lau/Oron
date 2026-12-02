@@ -99,7 +99,8 @@ export function conversationStore(database: D1Database) {
   const dropTelegramImages=(owner:string)=>database.prepare("DELETE FROM records WHERE owner=? AND kind='telegram-image-ref'").bind(owner);
   // Forgetting also retires every unfinished Telegram update that names a file, in the same batch: the row stays as a
   // dedupe tombstone with no payload, so a webhook retry or a drain can never read forgotten evidence at the new revision.
-  const retireTelegramMedia=()=>database.prepare("UPDATE telegram_updates SET status='failed',payload=NULL,updated_at=? WHERE payload IS NOT NULL AND status IN ('pending','processing','sending') AND (json_type(payload,'$.message.photo') IS NOT NULL OR json_type(payload,'$.message.document') IS NOT NULL OR json_type(payload,'$.message.reply_to_message.photo') IS NOT NULL OR json_type(payload,'$.message.reply_to_message.document') IS NOT NULL)").bind(Date.now());
+  // A store without the Telegram table (no Telegram channel was ever set up) has nothing to retire.
+  const retireTelegramMedia=async(owner?:string,sourceFence?:SourceRevocationFence)=>!await database.prepare("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='telegram_updates'").first()?[]:[database.prepare(`UPDATE telegram_updates SET status='failed',payload=NULL,updated_at=? WHERE payload IS NOT NULL AND status IN ('pending','processing','sending') AND (json_type(payload,'$.message.photo') IS NOT NULL OR json_type(payload,'$.message.document') IS NOT NULL OR json_type(payload,'$.message.reply_to_message.photo') IS NOT NULL OR json_type(payload,'$.message.reply_to_message.document') IS NOT NULL)${owner&&sourceFence?' AND '+sourceFenceSql():''}`).bind(Date.now(),...(owner&&sourceFence?sourceFenceBindings(owner,sourceFence):[]))];
   const bumpPrivacyRevision = (owner: string,sourceFence?:SourceRevocationFence) => {
     const now=Date.now();
     if(sourceFence)return database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'${PRIVACY_REVISION_KIND}','{"revision":1}',?,? WHERE ${sourceFenceSql()}
@@ -331,7 +332,7 @@ export function conversationStore(database: D1Database) {
       database.prepare("DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND (json_type(data,'$.inviteCommitment')='object' OR json_type(data,'$.whatsAppMeeting')='object') AND json_extract(data,'$.status') IN ('draft','approved')").bind(owner, id),
       database.prepare(`DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.status') IN ('draft','approved') AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.contextMessageRefs'),'[]')) ref WHERE json_extract(ref.value,'$.conversationId')=?)`).bind(owner, id),
       dropTelegramImages(owner),
-      retireTelegramMedia(),
+      ...await retireTelegramMedia(),
       bumpPrivacyRevision(owner),
     ];
     statements.unshift(database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)").bind(cleanupId, owner, "attachment-cleanup", JSON.stringify({ conversationId: id }), now, now));
@@ -455,7 +456,7 @@ export function conversationStore(database: D1Database) {
       ...deleteStatements,
       ...(sourceFence?[]:[messageCountRecount(database,owner)]),
       dropTelegramImages(owner),
-      retireTelegramMedia(),
+      ...await retireTelegramMedia(owner,sourceFence),
       bumpPrivacyRevision(owner,sourceFence),
     ]);
     const deletedMessages=results.slice(deleteIndex,deleteIndex+deleteStatements.length).reduce((total,result)=>total+Number(result?.meta?.changes||0),0);
@@ -494,7 +495,7 @@ export function conversationStore(database: D1Database) {
       ...(sourceFence?[]:[messageCountRecount(database,owner)]),
       ...(receiptUpdate?[receiptUpdate]:[]),
       dropTelegramImages(owner),
-      retireTelegramMedia(),
+      ...await retireTelegramMedia(owner,sourceFence),
       bumpPrivacyRevision(owner,sourceFence),
     ]);
     const deletedMessages=result.slice(deleteIndex,deleteIndex+deleteStatements.length).reduce((total,row)=>total+Number(row?.meta?.changes||0),0);
