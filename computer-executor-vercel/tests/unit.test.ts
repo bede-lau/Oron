@@ -9,7 +9,6 @@ import { createProviderRegistry } from '../../site/lib/oron/computer/registry.ts
 import { createResponsesClient } from '../../site/lib/oron/computer/responses-loop.ts';
 import { createService } from '../../site/lib/oron/computer/service.ts';
 import { ownerRef, sign } from '../../site/lib/oron/computer/wire.ts';
-// @ts-expect-error The Site's offline harness is plain JavaScript.
 import { PRODUCTS, START, computerCall, fnCall, happyScript, scriptedOpenAI } from '../../site/tests/computer-harness.mjs';
 import { createDurableOrchestrator } from '../lib/durable-orchestrator.ts';
 import { CLAIM_TTL_MS, SCHEMA, durableStore, type SqlPort } from '../lib/durable-store.ts';
