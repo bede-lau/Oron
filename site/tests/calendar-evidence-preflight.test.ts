@@ -2586,6 +2586,11 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
  const retired=await telegram('check number two', 'status',2);
  assert.match(String(retired?.text),/what commitments are open first/);
  assert.doesNotMatch(String(retired?.text),/Backlog item|Rehearsal/);
+ const confirmation=f.sqlite.prepare("SELECT json_extract(data,'$.commitment.confirmationMessageId') AS id FROM records WHERE kind='followup' AND json_extract(data,'$.title')=?").get(task)!.id as string;
+ write('retired-commitment-confirmation','owner','forget-tombstone',{targetKind:'message',targetId:confirmation},Date.now());
+ const forgotten=await telegram('How’s “'+task+'” going? Cite the source','named_status',null,task);
+ assert.match(String(forgotten?.text),/no longer available/);
+ assert.ok(!(forgotten?.entities??[]).some((entity:Data)=>entity.url===source));
  assert.equal(f.router.length,0);
  assert.equal(f.inserted.length,1);
 });
