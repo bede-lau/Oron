@@ -254,7 +254,25 @@ const OP_END = OBJECT_OP_PREFIX.slice(0, -1) + ";", NO_OPEN_OP = "NOT EXISTS (SE
  * database and no lease, so a call that is in flight when its executor is paused can land at any later time.
  * While a row exists nothing else may take over, verify, release or thaw. The row names the item by hash only.
  */
-export type ObjectOperation = { id: string; token: string; delta: string; op: "put" | "delete"; item: string; openedAt: number };
+export type ObjectOperation = { id: string; token: string; delta: string; op: "put" | "delete"; item: string; openedAt: number; /** Set when the call failed without proof that no request was sent. */ ambiguous?: { at: number; observed: "before" | "after" | "other" } };
+/**
+ * Thrown only by code that knows no request left the process, such as an adapter refusing an argument before
+ * it builds the request. Every other failure of an object store call (a timeout, a disconnect, an unknown
+ * error) is ambiguous: the remote operation may still be running or may still start.
+ */
+export class NotDispatchedError extends Error {
+  constructor(message: string, options?: ErrorOptions) { super(message, options); this.name = "NotDispatchedError"; }
+}
+/**
+ * Positive evidence, from outside this process, that the call is no longer running at the provider. An operator
+ * supplies it. `provider-confirmed` is the provider's own record that the request completed or never arrived.
+ * `provider-operation-bound` is a documented limit the provider enforces on one operation, counted from the
+ * moment the executor is known to have stopped. The reference is stored as a hash.
+ */
+export type Settlement =
+  | { basis: "provider-confirmed"; reference: string }
+  | { basis: "provider-operation-bound"; reference: string; boundMs: number; executorStoppedAt: number };
+export const OBJECT_SETTLED_PREFIX = "migration:object-settled:";
 export async function openObjectOperations(db: D1Database): Promise<ObjectOperation[]> {
   const rows = await db.prepare("SELECT key,value FROM keys WHERE key>=? AND key<? ORDER BY key").bind(OBJECT_OP_PREFIX, OP_END).all<{ key: string; value: string }>();
   return rows.results.map(row => ({ id: row.key.slice(OBJECT_OP_PREFIX.length), ...JSON.parse(row.value) as Omit<ObjectOperation, "id"> }));
@@ -269,7 +287,7 @@ async function requireSettled(db: D1Database) {
  * stays closed for a manual repair. An executor that was attested stopped and is not can still write later;
  * that is what the attestation is for, as with a crashed writer's admission.
  */
-export async function settleObjectOperation(input: Stores & { delta: Delta; expectedDigest: string; id: string; executorConfirmedStopped: boolean; now: () => number }) {
+export async function settleObjectOperation(input: Stores & { delta: Delta; expectedDigest: string; id: string; executorConfirmedStopped: boolean; settlement?: Settlement; now: () => number }) {
   const { db, bucket, delta } = input;
   if (await deltaDigest(delta) !== input.expectedDigest) throw new MigrationError("digest_mismatch", "The delta is not the one the operator approved.");
   if (input.executorConfirmedStopped !== true) throw new MigrationError("object_unsettled", "An open object store call is only closed for an executor an operator confirms has stopped.");
@@ -278,13 +296,25 @@ export async function settleObjectOperation(input: Stores & { delta: Delta; expe
   const operation = JSON.parse(raw) as Omit<ObjectOperation, "id">, held = await readHold(db);
   if (!held || held.hold.role !== "target" || held.hold.delta !== input.expectedDigest || operation.delta !== input.expectedDigest) throw new MigrationError("mixed_epochs", "This store holds another recovery.");
   if (held.hold.token === operation.token && held.hold.status === "applying" && held.hold.expiresAt > input.now()) throw new MigrationError("restore_in_progress", "The run that issued this call still holds its lease.");
+  // A stopped executor and a snapshot of the object do not prove a request it sent has drained.
+  const settlement = input.settlement;
+  if (!settlement || typeof settlement.reference !== "string" || settlement.reference.trim().length < 8) throw new MigrationError("object_unsettled", "Closing an open object store call needs positive evidence from the provider that the request is no longer running.");
+  if (settlement.basis === "provider-operation-bound") {
+    if (!Number.isSafeInteger(settlement.boundMs) || settlement.boundMs <= 0 || !Number.isSafeInteger(settlement.executorStoppedAt) || settlement.executorStoppedAt > input.now()) throw new MigrationError("object_unsettled", "The provider's operation bound and the time the executor stopped are required.");
+    if (input.now() < Math.max(settlement.executorStoppedAt, operation.openedAt) + settlement.boundMs) throw new MigrationError("object_unsettled", "The provider's operation bound has not yet passed since the executor stopped.");
+  } else if (settlement.basis !== "provider-confirmed") throw new MigrationError("object_unsettled", "Unknown settlement basis.");
   let item: ObjectChange | null = null;
   for (const candidate of delta.objects) if (await short(candidate.key) === operation.item) item = candidate;
   if (!item) throw new MigrationError("conflict", "The open call names no object of this delta.");
   const actual = (await describeObject(bucket, item.key))?.entry ?? null;
   const outcome = sameObject(actual, item.after) ? "applied" as const : sameObject(actual, item.before) ? "not_applied" as const : null;
   if (!outcome) throw new MigrationError("conflict", "The stored object is neither the before nor the after image. Repair it by hand before closing the call.");
-  const closed = await db.prepare("DELETE FROM keys WHERE key=? AND value=?").bind(key, raw).run();
+  // The close and its record are one batch; the record keeps the basis and a hash of the reference.
+  const record = JSON.stringify({ basis: settlement.basis, reference: await sha256(settlement.reference), op: operation.op, item: operation.item, outcome, ambiguous: Boolean(operation.ambiguous), at: input.now() });
+  const [, closed] = await db.batch([
+    db.prepare("INSERT INTO keys (key,value,updated_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM keys WHERE key=? AND value=?)").bind(OBJECT_SETTLED_PREFIX + input.id, record, input.now(), key, raw),
+    db.prepare("DELETE FROM keys WHERE key=? AND value=?").bind(key, raw),
+  ]);
   return { settled: Boolean(closed.meta.changes), outcome };
 }
 export type ReverseSummary = { token: string; rowsWritten: number; rowsAlready: number; objectsWritten: number; objectsDeleted: number; objectsAlready: number };
@@ -353,13 +383,25 @@ export async function applyDelta(input: Stores & { delta: Delta; expectedDigest:
     const admitted = await db.prepare(`INSERT INTO keys (key,value,updated_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.token')=? AND json_extract(value,'$.status')='applying' AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)>?) AND EXISTS (SELECT 1 FROM keys WHERE key=? AND CAST(json_extract(value,'$.epoch') AS INTEGER)=? AND json_extract(value,'$.status')='drained') AND NOT EXISTS (SELECT 1 FROM keys WHERE key>=? AND key<?) AND ${NO_OPEN_OP}`)
       .bind(key, value, opened, HOLD_KEY, token, opened, FREEZE_KEY, epoch, ADMISSION_PREFIX, ADMISSION_PREFIX.slice(0, -1) + ";", OBJECT_OP_PREFIX, OP_END).run();
     if (!admitted.meta.changes) { await requireLease(db, token, now()); await requireFrozen(db, epoch); throw unsettled(); }
-    let failure: unknown = null;
-    try { await call(); } catch (error) { failure = error; }
-    // The call has returned. Read what is stored; only a known outcome closes the row.
-    const actual = (await describeObject(bucket, item.key))?.entry ?? null, applied = sameObject(actual, item.after);
-    if (!applied && !sameObject(actual, item.before)) throw new MigrationError("object_unsettled", "An object store call returned and the stored object is neither image. The call stays open for an operator.", { cause: failure });
+    let failure: unknown = null, failed = false;
+    try { await call(); } catch (error) { failure = error; failed = true; }
+    if (failed && failure instanceof NotDispatchedError) {
+      // Nothing was sent: there is no remote operation to wait for.
+      await db.prepare("DELETE FROM keys WHERE key=? AND value=?").bind(key, value).run();
+      throw failure;
+    }
+    const actual = (await describeObject(bucket, item.key))?.entry ?? null, applied = sameObject(actual, item.after), untouched = sameObject(actual, item.before);
+    if (failed) {
+      // A timeout, a disconnect or any other failure: the request may still be running at the provider, or may
+      // still arrive, whatever is stored right now. The call stays open and is marked; only an operator with
+      // evidence from the provider closes it.
+      const marked = JSON.stringify({ ...JSON.parse(value) as Omit<ObjectOperation, "id">, ambiguous: { at: now(), observed: applied ? "after" : untouched ? "before" : "other" } } satisfies Omit<ObjectOperation, "id">);
+      await db.prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?").bind(marked, now(), key, value).run();
+      throw new MigrationError("object_unsettled", "An object store call failed without proof that it was never sent. It stays open until the provider confirms it is no longer running.", { cause: failure });
+    }
+    // The call returned normally, so the provider finished it. Only a known stored outcome closes the row.
+    if (!applied && !untouched) throw new MigrationError("object_unsettled", "An object store call returned and the stored object is neither image. The call stays open for an operator.");
     await db.prepare("DELETE FROM keys WHERE key=? AND value=?").bind(key, value).run();
-    if (failure) throw failure;
     // A run that outlived its lease reports that, even when its last call landed.
     await requireLease(db, token, now());
     if (!applied) throw new MigrationError("batch_failed", "An object store call returned without effect. Run the recovery again.");

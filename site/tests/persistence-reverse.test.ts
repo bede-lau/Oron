@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FreezeError, awaitDrain, beginFreeze, thaw } from '../lib/host/cutover/admission';
 import { MigrationError, createMemoryArchive, exportSnapshot, manifestDigest, restoreSnapshot, verifyRestore, type Manifest } from '../lib/host/persistence/rehearsal';
-import { applyDelta, buildDelta, deltaDigest, holdSource, holdStatus, hostLocalBackup, invertDelta, openObjectOperations, settleObjectOperation, releaseTarget, summarize, verifyReverse, type Delta } from '../lib/host/persistence/reverse';
+import { applyDelta, buildDelta, deltaDigest, holdSource, NotDispatchedError, holdStatus, hostLocalBackup, invertDelta, openObjectOperations, settleObjectOperation, releaseTarget, summarize, verifyReverse, type Delta } from '../lib/host/persistence/reverse';
 import { SYNTHETIC_OWNER, SYNTHETIC_STUDENT, seedSyntheticDataset } from '../lib/host/persistence/synthetic-dataset';
 import { createFixtureD1 } from '../lib/host/vercel/fixture-d1';
 import { createFixtureR2 } from '../lib/host/vercel/fixture-r2';
@@ -183,7 +183,7 @@ test('a crash, a failed batch or a failed object write leaves a recovery that a 
   await run.hold();
   // The object store fails on the second write.
   let puts = 0;
-  const failingBucket = patched(run.sites.bucket, 'put', original => async (...args) => { puts += 1; if (puts === 2) throw new Error('synthetic object store failure'); return original(...args); });
+  const failingBucket = patched(run.sites.bucket, 'put', original => async (...args) => { puts += 1; if (puts === 2) throw new NotDispatchedError('synthetic object store failure'); return original(...args); });
   await assert.rejects(run.apply({ db: run.sites.db, bucket: failingBucket }), /synthetic object store failure/);
   await assert.rejects(run.apply(), fails('restore_in_progress'));
   clock += 5 * 60_000 + 1;
@@ -200,7 +200,7 @@ test('a crash, a failed batch or a failed object write leaves a recovery that a 
   await assert.rejects(run.apply(), fails('restore_in_progress'));
   clock += 5 * 60_000 + 1;
   // This run dies after the rows, before the object deletion.
-  const dying = patched(run.sites.bucket, 'delete', () => async () => { throw new Error('synthetic crash'); });
+  const dying = patched(run.sites.bucket, 'delete', () => async () => { throw new NotDispatchedError('synthetic crash'); });
   await assert.rejects(run.apply({ db: run.sites.db, bucket: dying }), /synthetic crash/);
   clock += 5 * 60_000 + 1;
   const summary = await run.apply();
@@ -346,6 +346,7 @@ function pausing(bucket: R2Bucket, method: 'put' | 'delete', key: string) {
   return { bucket: paused, release, arrived };
 }
 const LEASE = 5 * 60_000 + 1;
+const CONFIRMED = { basis: 'provider-confirmed', reference: 'synthetic-provider-request-log-0001' } as const;
 
 test('a put that outlives its lease blocks takeover, verification, release, thaw and the inverse until it returns', async () => {
   const run = await cutOver();
@@ -396,7 +397,7 @@ test('a delete that outlives its lease: closed only by an attested, reconciled o
   await slow.arrived;
   const [open] = await openObjectOperations(run.sites.db);
   assert.equal(open.op, 'delete');
-  const settle = (overrides: Partial<Parameters<typeof settleObjectOperation>[0]> = {}) => settleObjectOperation({ ...run.sites, delta: run.delta, expectedDigest: run.expectedDigest, id: open.id, executorConfirmedStopped: true, now, ...overrides });
+  const settle = (overrides: Partial<Parameters<typeof settleObjectOperation>[0]> = {}) => settleObjectOperation({ ...run.sites, delta: run.delta, expectedDigest: run.expectedDigest, id: open.id, executorConfirmedStopped: true, settlement: CONFIRMED, now, ...overrides });
   // While the lease is current the run is presumed alive, whatever is attested.
   await assert.rejects(settle(), fails('restore_in_progress'));
   clock += LEASE;
@@ -429,7 +430,7 @@ test('a paused create is written create-only: after an attested close and an inv
   await slow.arrived;
   const [open] = await openObjectOperations(run.sites.db);
   clock += LEASE;
-  assert.deepEqual(await settleObjectOperation({ ...run.sites, delta: run.delta, expectedDigest: run.expectedDigest, id: open.id, executorConfirmedStopped: true, now }), { settled: true, outcome: 'not_applied' });
+  assert.deepEqual(await settleObjectOperation({ ...run.sites, delta: run.delta, expectedDigest: run.expectedDigest, id: open.id, executorConfirmedStopped: true, settlement: CONFIRMED, now }), { settled: true, outcome: 'not_applied' });
   const second = await run.apply();
   await run.verify(second.token);
   // A new writer puts other bytes at that key (here: by hand, standing for any later accepted write).
@@ -439,13 +440,110 @@ test('a paused create is written create-only: after an attested close and an inv
   assert.equal(await (await run.sites.bucket.get(ADDED))!.text(), 'Written by a later writer.', 'the late create-only put was refused by the store');
 });
 
-test('a call that fails and returns is closed by its own run; one that returns to an unknown object stays open', async () => {
+/** A store whose next `method` call on `key` fails at once like a timeout, while the operation itself commits only when `commit` is called. */
+function deferring(bucket: R2Bucket, method: 'put' | 'delete', key: string) {
+  let commit: () => Promise<unknown> = async () => {}, used = false;
+  const store = patched(bucket, method, original => async (...args) => {
+    if (args[0] !== key || used) return original(...args);
+    used = true;
+    commit = () => original(...args);
+    throw new Error('synthetic timeout: no response from the object store');
+  });
+  return { bucket: store, commit: () => commit() };
+}
+const blocked = async (run: Awaited<ReturnType<typeof cutOver>>) => {
+  await assert.rejects(run.apply(), fails('object_unsettled'));
+  await assert.rejects(run.verify('any-token'), fails('object_unsettled'));
+  await assert.rejects(releaseTarget({ target: run.sites, source: run.vercel, expectedDigest: run.expectedDigest, delta: run.delta, baseline: run.baseline, now }), fails('object_unsettled'));
+  await assert.rejects(thaw(run.sites.db, { token: run.sitesFreeze.token }), fails('held'));
+  const inverse = invertDelta(run.delta, run.generations);
+  await assert.rejects(applyDelta({ ...run.sites, delta: inverse, expectedDigest: await deltaDigest(inverse), baseline: run.current, current: run.baseline, now }), fails('object_unsettled'));
+};
+
+test('a put that times out stays admitted while the remote write is still pending and after it commits; only provider evidence closes it', async () => {
   const run = await cutOver();
-  const failing = patched(run.sites.bucket, 'put', () => async () => { throw new Error('synthetic object store failure'); });
-  await assert.rejects(run.apply({ db: run.sites.db, bucket: failing }), /synthetic object store failure/);
-  assert.deepEqual(await openObjectOperations(run.sites.db), [], 'the call returned with no effect and is closed');
+  await run.hold();
+  const remote = deferring(run.sites.bucket, 'put', CAPTURE);
+  await assert.rejects(run.apply({ db: run.sites.db, bucket: remote.bucket }), fails('object_unsettled'));
+  const [open] = await openObjectOperations(run.sites.db);
+  assert.equal(open.op, 'put');
+  assert.equal(open.ambiguous?.observed, 'before', 'the read straight after the failure still shows the old bytes');
+  const settle = (overrides: Partial<Parameters<typeof settleObjectOperation>[0]> = {}) => settleObjectOperation({ ...run.sites, delta: run.delta, expectedDigest: run.expectedDigest, id: open.id, executorConfirmedStopped: true, now, ...overrides });
+  // The run has returned and its lease then lapses. The before image and a stopped executor prove nothing.
+  await blocked(run);
   clock += LEASE;
-  // The call lands something else (a torn write): its row stays, and blocks.
+  await blocked(run);
+  await assert.rejects(settle(), fails('object_unsettled'));
+  await assert.rejects(settle({ settlement: { basis: 'provider-confirmed', reference: 'short' } }), fails('object_unsettled'));
+  assert.equal((await openObjectOperations(run.sites.db)).length, 1);
+  // The remote write commits long after the local failure.
+  await remote.commit();
+  assert.equal(await (await run.sites.bucket.get(CAPTURE))!.text(), 'Capture text replaced after the cutover.');
+  // The after image is there, and the call is still open: nothing in the store says the request has drained.
+  await blocked(run);
+  await assert.rejects(settle(), fails('object_unsettled'));
+  assert.deepEqual(await settle({ settlement: CONFIRMED }), { settled: true, outcome: 'applied' });
+  const record = await run.sites.db.prepare("SELECT value FROM keys WHERE key LIKE 'migration:object-settled:%'").first<string>('value');
+  assert.match(record!, /"basis":"provider-confirmed"/);
+  assert.doesNotMatch(record!, /synthetic-provider-request-log|captures\//, 'the settlement record keeps a hash of the reference and of the item');
+  const second = await run.apply();
+  assert.deepEqual(await run.verify(second.token), { ok: true });
+});
+
+test('a delete that times out stays admitted; a provider operation bound counts from the stopped executor; the deferred delete then lands harmlessly', async () => {
+  const run = await cutOver();
+  await run.hold();
+  const remote = deferring(run.sites.bucket, 'delete', ATTACHMENT);
+  await assert.rejects(run.apply({ db: run.sites.db, bucket: remote.bucket }), fails('object_unsettled'));
+  const [open] = await openObjectOperations(run.sites.db);
+  assert.deepEqual([open.op, open.ambiguous?.observed], ['delete', 'before']);
+  clock += LEASE;
+  await blocked(run);
+  const stoppedAt = clock, bound = { basis: 'provider-operation-bound', reference: 'synthetic-provider-limit-document', boundMs: 60_000, executorStoppedAt: stoppedAt } as const;
+  const settle = (settlement?: Parameters<typeof settleObjectOperation>[0]['settlement']) => settleObjectOperation({ ...run.sites, delta: run.delta, expectedDigest: run.expectedDigest, id: open.id, executorConfirmedStopped: true, settlement, now });
+  await assert.rejects(settle(), fails('object_unsettled'));
+  await assert.rejects(settle(bound), fails('object_unsettled'));
+  await assert.rejects(settle({ ...bound, executorStoppedAt: clock + 1 }), fails('object_unsettled'));
+  await assert.rejects(settle({ ...bound, boundMs: 0 }), fails('object_unsettled'));
+  clock += 59_999;
+  await assert.rejects(settle(bound), fails('object_unsettled'));
+  await blocked(run);
+  // Within the bound the remote delete commits.
+  await remote.commit();
+  assert.equal(await run.sites.bucket.get(ATTACHMENT), null);
+  clock += 1;
+  assert.deepEqual(await settle(bound), { settled: true, outcome: 'applied' });
+  const second = await run.apply();
+  assert.equal(second.objectsDeleted, 0);
+  assert.deepEqual(await run.verify(second.token), { ok: true });
+});
+
+test('a failure that observed the after image is as open as one that did not; a refusal before dispatch is closed by its own run', async () => {
+  const run = await cutOver();
+  // The write lands and the response is lost.
+  const lost = patched(run.sites.bucket, 'put', original => async (...args) => { await original(...args); throw new Error('synthetic disconnect after the write'); });
+  await assert.rejects(run.apply({ db: run.sites.db, bucket: lost }), fails('object_unsettled'));
+  const [open] = await openObjectOperations(run.sites.db);
+  assert.equal(open.ambiguous?.observed, 'after');
+  clock += LEASE;
+  await assert.rejects(run.apply(), fails('object_unsettled'));
+  await assert.rejects(run.verify('any-token'), fails('object_unsettled'));
+  await assert.rejects(thaw(run.sites.db, { token: run.sitesFreeze.token }), fails('held'));
+
+  // Demonstrably before dispatch: nothing was sent, so there is nothing to wait for.
+  const other = await cutOver();
+  let calls = 0;
+  const refusing = patched(other.sites.bucket, 'put', () => async () => { calls += 1; throw new NotDispatchedError('synthetic refusal before any request was built'); });
+  await assert.rejects(other.apply({ db: other.sites.db, bucket: refusing }), /synthetic refusal before any request was built/);
+  assert.equal(calls, 1);
+  assert.deepEqual(await openObjectOperations(other.sites.db), []);
+  clock += LEASE;
+  const next = await other.apply();
+  assert.deepEqual(await other.verify(next.token), { ok: true });
+});
+
+test('a call that returns normally to an unknown object stays open', async () => {
+  const run = await cutOver();
   const torn = patched(run.sites.bucket, 'put', original => async (...args) => original(args[0], 'torn', {}));
   await assert.rejects(run.apply({ db: run.sites.db, bucket: torn }), fails('object_unsettled'));
   assert.equal((await openObjectOperations(run.sites.db)).length, 1);

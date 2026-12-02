@@ -628,3 +628,8 @@ Returning post-cutover writes to the populated Sites bindings uses a digest-boun
 ## 2026-12-02 · Recovery object calls are durably admitted
 
 Review of 1e3a33c: a put or delete issued under a lease could land after the lease lapsed and another run, an inverse or a thaw had proceeded. Each object call now has a row written with the lease check and removed only after its outcome is read back; an open row blocks every other step. A dead executor's row is closed only by operator attestation plus a reconciled stored outcome. Chosen over a second check before the call, which cannot prove an issued call settled. Adds are create-only; replace and delete have no conditional primitive on the supported adapters, which is recorded as a limit. Contract change: `thaw` also refuses while an object call row exists.
+
+## 2026-12-02 · A failed object call is ambiguous unless proven not dispatched
+
+Review of bad08f3: the run closed its object call row when the call threw and the read-back showed the before image, but a remote write or delete can still be running after a local timeout. Now only a normal return with a known stored image, or a `NotDispatchedError`, lets the run close its row. Any other failure leaves the row open and marked ambiguous, also when the after image was observed. The operator close additionally requires positive provider evidence (`provider-confirmed`, or `provider-operation-bound` elapsed since the executor stopped); a stopped executor and an object snapshot are not enough.
+
