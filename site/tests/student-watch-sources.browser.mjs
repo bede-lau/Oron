@@ -145,10 +145,10 @@ test('signed students choose and explicitly review exact pages and recurring pub
  await govukReview.getByRole('button',{name:'Confirm watch'}).click();
  const govukCard=a.getByRole('article',{name:'GOV.UK apprenticeship news'});
  await govukCard.getByRole('link',{name:'New apprenticeship guidance announced'}).waitFor();
- await govukCard.getByText('Published 30 Nov 2026', {exact:false}).waitFor();
+ await govukCard.getByText('Feed date 30 Nov 2026', {exact:false}).waitFor();
  await govukCard.getByRole('link',{name:'Open Government Licence v3.0'}).waitFor();
  const savedGovuk=(await saved('student-a')).find(row=>row.source==='govuk-apprenticeships');assert.ok(savedGovuk);assert.equal(savedGovuk.telegram,true);
- assert.equal(await a.getByLabel('Watch source').inputValue(),'page');
+ assert.equal(await a.getByLabel('Watch source').inputValue(),'govuk-apprenticeships');
  await a.getByRole('button',{name:'Refresh watch status'}).click();
  assert.equal(await a.getByRole('option',{name:'GOV.UK apprenticeship news',exact:true}).count(),1);
  await b.getByRole('button',{name:'Refresh watch status'}).click();
