@@ -112,6 +112,16 @@ export function createOperatorClient(input: { send: OperatorSend; secret: string
     seal: (epoch: number) => header<{ epoch: number; digest: string; unchanged: true }>("seal", { epoch }),
     thaw: (epoch: number) => header<{ epoch: number; frozen: false }>("thaw", { epoch }),
     releaseAdmission: (id: string, processConfirmedStopped: boolean) => header<{ removed: boolean }>("release-admission", { id, processConfirmedStopped }),
+    /** Every durable identity mapping of the frozen store, read in bounded pages. */
+    async identityMappings(epoch: number) {
+      const rows: Array<{ key: string; value: string }> = [];
+      for (let after: string | null = null;;) {
+        const page: { rows: Array<{ key: string; value: string }>; exhausted: boolean } = await header("identity-mappings", { epoch, after });
+        rows.push(...page.rows);
+        if (page.exhausted || !page.rows.length) return rows;
+        after = page.rows.at(-1)!.key;
+      }
+    },
     teardown: () => header<{ removed: number; remaining: number }>("teardown"),
     source,
     ask,

@@ -23,7 +23,7 @@ Authorization, each checked on its own:
 
 Every question carries a fresh UUID nonce and a timestamp within five minutes. The nonce is stored in the source database (`migration:operator-nonce:`), so a replay is refused on any instance. Reads need the current freeze epoch in the drained state; they stop at the thaw and an old epoch reads nothing.
 
-Operations: `freeze`, `status`, `drain` (one bounded step), `release-admission` (operator attests the process stopped), `seal`, `schema`, `pulse`, `rows`, `cell`, `objects`, `object`, `thaw`, `teardown` (prunes replay markers that can no longer match a request).
+Operations: `freeze`, `status`, `drain` (one bounded step), `release-admission` (operator attests the process stopped), `seal`, `schema`, `pulse`, `transient` (counts of staged upload state; an export refuses a source that holds any), `identity-mappings` (bounded pages of the durable identity mappings only, for the owner's separate backup), `rows`, `cell`, `objects`, `object`, `thaw`, `teardown` (prunes replay markers that can no longer match a request).
 
 ## Bounds and privacy
 

@@ -8,6 +8,7 @@
  * grant, refuses a replayed or stale request, binds every read to the drained freeze epoch, and answers only
  * in ciphertext. It logs nothing and never holds more than one bounded page or object range.
  */
+import { IDENTITY_BACKUP_LIMITS, identityMappingPage } from "../persistence/identity-backup";
 import { TRANSIENT_OBJECT_PREFIXES, transientState } from "../persistence/transient";
 import { FreezeError, beginFreeze, drainStep, freezeStatus, freezeToken, removeAdmission, thaw, type SourceDigest } from "./admission";
 import { RESERVED_OBJECT_PREFIX, MigrationError, SNAPSHOT_MAX_PAGE, SNAPSHOT_TABLES, snapshotReads, type EncodedRow } from "../persistence/rehearsal";
@@ -80,7 +81,7 @@ async function quiescent(stores: Stores, epoch: unknown) {
 }
 
 const utf8 = new TextEncoder();
-const EPOCH_READS = new Set(["seal", "schema", "pulse", "transient", "rows", "cell", "objects", "object"]);
+const EPOCH_READS = new Set(["seal", "schema", "pulse", "transient", "identity-mappings", "rows", "cell", "objects", "object"]);
 /** Reads at most `limit` bytes of the request body. A longer body is refused without being buffered. */
 async function boundedText(request: Request, limit: number): Promise<string | null> {
   const declared = request.headers.get("content-length");
@@ -146,6 +147,12 @@ async function answer(stores: Stores, body: Record<string, unknown>, now: number
       await quiescent(stores, body.epoch);
       // Counts only: staged transport state is never exported, and an export refuses a source that holds any.
       return { header: await transientState(stores) };
+    }
+    case "identity-mappings": {
+      await quiescent(stores, body.epoch);
+      // Only the durable mappings, in bounded pages, sealed like every answer. Never part of an export.
+      if (body.after !== null && typeof body.after !== "string") throw new Refused(400, "Pass the cursor as text or null.");
+      return { header: await identityMappingPage(db, body.after as string | null, IDENTITY_BACKUP_LIMITS.rows) };
     }
     case "pulse": {
       await quiescent(stores, body.epoch);

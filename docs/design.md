@@ -897,4 +897,9 @@ Freeze and drain both stores, export the store that took over, build the delta a
 | Closed by default; secrets refused as arguments; private-file rules | verified | not run |
 | Exact HTTPS origin; redirect refused, nothing sent elsewhere | verified | not run |
 | Sealed archive: completed writes, restart, reopen, tamper and wrong key refused, nothing readable on disk | verified | not run |
-| Forward of both sides, sealed reverse plan with separate sign-in backup, offline reverse verified, download parity | verified | not run |
+| Forward of both sides, sealed reverse plan, offline reverse verified, download parity | verified | not run |
+| Export and plan hold no host-local row (integrated filter); separate sealed backup of durable identity mappings only | verified | not run |
+| Completed archive authenticated in full before a second run reports success | verified | not run |
+| One archive writer: overlap refused, completion ordered after writes, attested takeover of a stopped writer | verified | not run |
+| Restore of identity mappings onto a host | not built | not built |
+| Write transport to Sites (docs/vercel-runtime/TRANSPORT-PROPOSAL.md) | proposed, not built | not built |

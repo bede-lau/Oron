@@ -3,11 +3,14 @@
  * accepted, as a digest-bound delta with per-change guards. Fixture stores and invented data only; every
  * outbound request would fail the run.
  */
+import { IDENTITY_MAPPING_PREFIXES, identityBackupOf, identityMappingPage } from '../lib/host/persistence/identity-backup';
+import { HOST_LOCAL_KEY_PREFIXES, isHostLocalKey } from '../lib/host/host-local';
+import { KEY_PREFIX, storeKey } from '../lib/host/identity-link/contract';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FreezeError, awaitDrain, beginFreeze, thaw } from '../lib/host/cutover/admission';
 import { MigrationError, createMemoryArchive, exportSnapshot, manifestDigest, restoreSnapshot, verifyRestore, type Manifest } from '../lib/host/persistence/rehearsal';
-import { applyDelta, buildDelta, deltaDigest, holdSource, NotDispatchedError, holdStatus, hostLocalBackup, invertDelta, openObjectOperations, settleObjectOperation, releaseTarget, summarize, verifyReverse, type Delta } from '../lib/host/persistence/reverse';
+import { applyDelta, buildDelta, deltaDigest, holdSource, NotDispatchedError, holdStatus, invertDelta, openObjectOperations, settleObjectOperation, releaseTarget, summarize, verifyReverse, type Delta } from '../lib/host/persistence/reverse';
 import { SYNTHETIC_OWNER, SYNTHETIC_STUDENT, seedSyntheticDataset } from '../lib/host/persistence/synthetic-dataset';
 import { createFixtureD1 } from '../lib/host/vercel/fixture-d1';
 import { createFixtureR2 } from '../lib/host/vercel/fixture-r2';
@@ -293,6 +296,8 @@ test('host-local sign-in rows are backed up apart and never carried; a store tha
     vercel.db.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('identity-link:map:synthetic-digest',?,8)").bind(MAPPING),
     vercel.db.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('identity-link:legacy:synthetic-digest','synthetic-identity-digest',8)"),
     vercel.db.prepare("DELETE FROM keys WHERE key='identity-link:issued:synthetic-legacy'"),
+    // Restartable sign-in state and the scheduler's rows: never exported and never backed up.
+    ...['identity-link:challenge:synthetic-c', 'identity-link:ticket:synthetic-t', 'identity-link:issued:synthetic-i', 'identity-link:proof:synthetic-p', 'host-session:synthetic-s', 'host-oidc:synthetic-o', 'vercel-scheduler:control'].map(key => vercel.db.prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,'{\"restartable\":\"synthetic-restartable\"}',8)").bind(key)),
     vercel.db.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('synthetic-setting','after',8)"),
   ]);
   const vercelFreeze = await freeze(vercel);
@@ -306,15 +311,21 @@ test('host-local sign-in rows are backed up apart and never carried; a store tha
   const delta = await buildDelta({ baseline, current, generations, notKept: ['contentDisposition'] }), expectedDigest = await deltaDigest(delta);
   assert.deepEqual(delta.notCarried.contentDisposition, { kept: 2, absent: 1 });
   assert.deepEqual(summarize(delta), { rows: { added: 1, updated: 0, deleted: 0 }, objects: { added: 1, updated: 1, deleted: 0 } });
-  assert.equal(delta.notCarried.hostLocal.rows, 2);
-  assert.doesNotMatch(JSON.stringify(delta), /identity-link:(map|legacy|issued)|synthetic-subject/, 'no host-local row or value is in the delta');
-
-  // The backup is separate, complete, bound to the export and to the delta.
-  const backup = await hostLocalBackup(current);
-  assert.equal(backup.of, delta.to);
-  assert.equal(backup.digest, delta.notCarried.hostLocal.digest);
-  assert.deepEqual(backup.rows.map(row => row[0][1]), ['identity-link:legacy:synthetic-digest', 'identity-link:map:synthetic-digest']);
-  assert.equal(backup.rows[1][1][1], MAPPING);
+  // The integrated export filter: no host-local row is read, digested or archived, so none can be in a delta.
+  const archived = JSON.stringify(current.manifest) + JSON.stringify(await Promise.all(current.manifest.tables.flatMap(table => table.chunks.map((_, index) => current.archive.readChunk(table.name, index)))));
+  assert.match(archived, /synthetic-setting/);
+  assert.doesNotMatch(archived, /identity-link:|host-session:|host-oidc:|vercel-scheduler:|migration:|synthetic-subject|synthetic-restartable/, 'no host-local row or value is in the export');
+  assert.doesNotMatch(JSON.stringify(delta), /identity-link:|host-session:|host-oidc:|vercel-scheduler:|synthetic-subject|synthetic-restartable/, 'no host-local row or value is in the delta');
+  // The separate backup: only the durable mappings, read from the store itself in bounded pages.
+  const page = await identityMappingPage(vercel.db, null, 1), rest = await identityMappingPage(vercel.db, page.rows[0].key, 100);
+  assert.deepEqual([page.exhausted, rest.exhausted], [false, true]);
+  const backup = await identityBackupOf([...page.rows, ...rest.rows]);
+  assert.deepEqual(backup.rows, [{ key: 'identity-link:legacy:synthetic-digest', value: 'synthetic-identity-digest' }, { key: 'identity-link:map:synthetic-digest', value: MAPPING }]);
+  assert.deepEqual(backup.kinds, ['legacy', 'map']);
+  await assert.rejects(identityBackupOf([{ key: 'identity-link:ticket:synthetic-t', value: '{}' }]), /Only durable identity mappings/);
+  // The backup's names are the identity link's and the export filter covers the whole namespace.
+  assert.deepEqual([...IDENTITY_MAPPING_PREFIXES], [storeKey('legacy', ''), storeKey('map', '')]);
+  assert.ok(IDENTITY_MAPPING_PREFIXES.every(prefix => prefix.startsWith(KEY_PREFIX)) && isHostLocalKey(KEY_PREFIX) && HOST_LOCAL_KEY_PREFIXES.includes(KEY_PREFIX as typeof HOST_LOCAL_KEY_PREFIXES[number]));
 
   await holdSource({ ...vercel, delta, expectedDigest, baselineDigest, current: current.manifest, now });
   const applied = await applyDelta({ ...sites, delta, expectedDigest, baseline, current, now });
@@ -332,10 +343,8 @@ test('host-local sign-in rows are backed up apart and never carried; a store tha
   assert.deepEqual(await meta(KEPT), ['synthetic,report', 'attachment; filename="synthetic report.csv"']);
   assert.deepEqual(await meta(REPLACED), ['synthetic,sheet,edited', 'attachment; filename="synthetic sheet.csv"']);
   assert.deepEqual(await meta(NEW), ['synthetic,new', null]);
-  // A host-local row that appears on the receiving store behind the freeze is still a divergence.
-  const again = await cutOver();
-  await again.sites.db.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('identity-link:issued:synthetic-late','{}',1)").run();
-  await assert.rejects(again.apply(), fails('quarantined'));
+  // The receiving store's own host-local rows are its own: outside the comparison, left as they are.
+  assert.equal(Number(await sites.db.prepare("SELECT COUNT(*) AS total FROM keys WHERE key LIKE 'identity-link:%'").first('total')), 1);
 });
 
 /** A store whose next `method` call on `key` waits for `release` before it reaches the store. */

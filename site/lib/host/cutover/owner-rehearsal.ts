@@ -11,7 +11,8 @@ import { awaitDrain, beginFreeze } from "./admission";
 import { OperatorError, createOperatorClient } from "./operator-client";
 import { createOwnerSend, pinnedOrigin } from "./owner-transport";
 import { MigrationError, exportSnapshot, manifestDigest, restoreSnapshot, verifyRestore, type Manifest } from "../persistence/rehearsal";
-import { applyDelta, buildDelta, deltaDigest, hostLocalBackup, summarize, verifyReverse, type Delta, type HostLocalBackup } from "../persistence/reverse";
+import { applyDelta, buildDelta, deltaDigest, summarize, verifyReverse, type Delta } from "../persistence/reverse";
+import { identityBackupOf } from "../persistence/identity-backup";
 import { ArchiveError, openSealedArchive, type SealedArchive } from "../persistence/sealed-archive";
 import { assertSyntheticArchive } from "../persistence/workflow";
 
@@ -49,7 +50,7 @@ export async function runOwnerRehearsal(argv: string[], io: RehearsalIo): Promis
       origin: { type: "string" }, archive: { type: "string" }, baseline: { type: "string" }, current: { type: "string" }, plan: { type: "string" },
       "session-file": { type: "string" }, "grant-file": { type: "string" }, "key-file": { type: "string" },
       "drain-seconds": { type: "string" }, epoch: { type: "string" }, "source-epoch": { type: "string" }, "source-digest": { type: "string" }, "target-epoch": { type: "string" },
-      "not-kept": { type: "string" },
+      "not-kept": { type: "string" }, "recover-stopped-writer": { type: "boolean" },
     } });
     const [command, ...extra] = positionals;
     if (extra.length) throw new Refusal("One command at a time.");
@@ -79,51 +80,82 @@ export async function runOwnerRehearsal(argv: string[], io: RehearsalIo): Promis
     if (command === "thaw") { say({ command, ...await (await client()).thaw(whole(values.epoch, "epoch")) }); return 0; }
     if (command === "teardown") { say({ command, ...await (await client()).teardown() }); return 0; }
 
+    // Taking over a writer lock needs the explicit flag: only the owner knows that the earlier process has stopped.
+    const recover = values["recover-stopped-writer"] === true ? { processConfirmedStopped: true } : undefined;
+    const writable = async (directory: string, keyBytes: Uint8Array, mode: "create" | "resume") => {
+      try { return await openSealedArchive(directory, { key: keyBytes, mode, recover }); }
+      catch (error) {
+        if (error instanceof ArchiveError && error.code === "locked") throw new Refusal("Another run is writing that archive, or one stopped without releasing it. Wait for it. If its process has stopped, run again with --recover-stopped-writer.");
+        throw error;
+      }
+    };
     if (command === "forward") {
       const origin = pinnedOrigin(required(values.origin, "origin")), directory = required(values.archive, "archive"), keyBytes = await key(), remote = await client();
       let archive: SealedArchive;
-      try { archive = await openSealedArchive(directory, { key: keyBytes, mode: "resume" }); }
-      catch (error) { if (!(error instanceof ArchiveError) || error.code !== "missing") throw error; archive = await openSealedArchive(directory, { key: keyBytes, mode: "create" }); }
-      const done = await archive.completion();
-      if (done) { if (done.kind !== "export") throw new Refusal("That archive is not an export."); say({ command, complete: true, resumed: true, ...done.summary }); return 0; }
-      // A restarted run continues in the freeze the source already holds.
-      const held = (await remote.status()).freeze, epoch = held ? held.epoch : (await remote.freeze(whole(values["drain-seconds"] ?? "60", "drain-seconds"))).epoch;
-      let drained = false;
-      for (let attempt = 0; attempt < 120 && !drained; attempt += 1) {
-        const step = await remote.drain(epoch);
-        if (step.status === "failed") throw new Refusal("The source did not drain. It stays frozen; inspect it with the status command.");
-        drained = step.status === "drained";
-        if (!drained) await io.sleep(1000);
-      }
-      if (!drained) throw new Refusal("The source is still draining. Run the command again.");
-      let run = await archive.readRecord<Run>("run");
-      if (!run) { run = { version: 1, origin, freeze: epoch, epoch: `sites-${epoch}-${Buffer.from(io.randomBytes(8)).toString("hex")}`, createdAt: io.now() }; await archive.writeRecord("run", run); }
-      if (run.origin !== origin || run.freeze !== epoch) throw new Refusal("That archive was started against another origin or another freeze. Use a new directory.");
-      const before = await remote.seal(epoch), created = run.createdAt;
-      const manifest = await exportSnapshot({ source: remote.source(epoch), archive, now: () => created, epoch: run.epoch });
-      const after = await remote.seal(epoch);
-      if (after.digest !== before.digest) throw new Refusal("The source changed during the export. The archive is not completed.");
-      await assertSyntheticArchive(archive, manifest);
-      await archive.writeManifest(manifest);
-      // The host-local sign-in rows of this export, kept as their own record.
-      const backup = await hostLocalBackup({ archive, manifest });
-      await archive.writeRecord("host-local-backup", backup);
-      const summary = { manifest: await manifestDigest(manifest), freeze: epoch, seal: after.digest, rows: manifest.tables.reduce((total, table) => total + table.rows, 0), objects: manifest.objects.count, hostLocalRows: backup.rows.length };
-      await archive.complete("export", summary);
-      say({ command, complete: true, resumed: false, ...summary });
-      return 0;
+      try { archive = await writable(directory, keyBytes, "resume"); }
+      catch (error) { if (!(error instanceof ArchiveError) || error.code !== "missing") throw error; archive = await writable(directory, keyBytes, "create"); }
+      try {
+        const done = await archive.completion();
+        if (done) {
+          // Nothing is reported from the completion record alone: the writer is released and the archive is
+          // opened again for reading, which authenticates every record and the exact record set.
+          await archive.close();
+          const verified = await side(directory, keyBytes, "export");
+          say({ command, complete: true, resumed: true, verified: true, ...(await verified.archive.completion())!.summary });
+          return 0;
+        }
+        // A restarted run continues in the freeze the source already holds.
+        const held = (await remote.status()).freeze, epoch = held ? held.epoch : (await remote.freeze(whole(values["drain-seconds"] ?? "60", "drain-seconds"))).epoch;
+        let drained = false;
+        for (let attempt = 0; attempt < 120 && !drained; attempt += 1) {
+          const step = await remote.drain(epoch);
+          if (step.status === "failed") throw new Refusal("The source did not drain. It stays frozen; inspect it with the status command.");
+          drained = step.status === "drained";
+          if (!drained) await io.sleep(1000);
+        }
+        if (!drained) throw new Refusal("The source is still draining. Run the command again.");
+        let run = await archive.readRecord<Run>("run");
+        if (!run) { run = { version: 1, origin, freeze: epoch, epoch: `sites-${epoch}-${Buffer.from(io.randomBytes(8)).toString("hex")}`, createdAt: io.now() }; await archive.writeRecord("run", run); }
+        if (run.origin !== origin || run.freeze !== epoch) throw new Refusal("That archive was started against another origin or another freeze. Use a new directory.");
+        const before = await remote.seal(epoch), created = run.createdAt;
+        const manifest = await exportSnapshot({ source: remote.source(epoch), archive, now: () => created, epoch: run.epoch });
+        const after = await remote.seal(epoch);
+        if (after.digest !== before.digest) throw new Refusal("The source changed during the export. The archive is not completed.");
+        await assertSyntheticArchive(archive, manifest);
+        await archive.writeManifest(manifest);
+        const summary = { manifest: await manifestDigest(manifest), freeze: epoch, seal: after.digest, rows: manifest.tables.reduce((total, table) => total + table.rows, 0), objects: manifest.objects.count };
+        await archive.complete("export", summary);
+        await side(directory, keyBytes, "export");
+        say({ command, complete: true, resumed: false, verified: true, ...summary });
+        return 0;
+      } finally { await archive.close(); }
+    }
+
+    if (command === "identity-backup") {
+      // Apart from every export: only the durable identity mappings of a frozen, drained store, sealed under the owner's key.
+      const directory = required(values.archive, "archive"), keyBytes = await key(), remote = await client(), epoch = whole(values.epoch, "epoch");
+      const seal = await remote.seal(epoch), backup = await identityBackupOf(await remote.identityMappings(epoch));
+      if ((await remote.seal(epoch)).digest !== seal.digest) throw new Refusal("The store changed during the backup. Nothing was written.");
+      const archive = await writable(directory, keyBytes, "create");
+      try {
+        await archive.writeRecord("identity-mappings", backup);
+        const summary = { freeze: epoch, seal: seal.digest, mappings: backup.rows.length, digest: backup.digest };
+        await archive.complete("identity-backup", summary);
+        const check = await openSealedArchive(directory, { key: keyBytes, mode: "read" });
+        if ((await check.readRecord<{ digest: string }>("identity-mappings"))?.digest !== backup.digest) throw new Refusal("The backup did not read back as written.");
+        say({ command, complete: true, verified: true, ...summary });
+        return 0;
+      } finally { await archive.close(); }
     }
 
     if (command === "reverse-plan") {
       const keyBytes = await key(), baseline = await side(required(values.baseline, "baseline"), keyBytes, "export"), current = await side(required(values.current, "current"), keyBytes, "export");
       const notKept = values["not-kept"] === undefined ? [] : values["not-kept"] === "contentDisposition" ? ["contentDisposition" as const] : (() => { throw new Refusal("--not-kept accepts contentDisposition only."); })();
       const generations = { source: { epoch: whole(values["source-epoch"], "source-epoch"), digest: hex64(values["source-digest"], "source-digest") }, target: { epoch: whole(values["target-epoch"], "target-epoch") } };
-      const delta = await buildDelta({ baseline, current, generations, notKept }), digest = await deltaDigest(delta), backup = await hostLocalBackup(current);
-      const plan = await openSealedArchive(required(values.plan, "plan"), { key: keyBytes, mode: "create" });
-      await plan.writeRecord("delta", delta);
-      // The last known sign-in mapping of the store that took over: never part of the delta, kept beside it.
-      await plan.writeRecord("host-local-backup", backup);
-      const summary = { delta: digest, from: delta.from, to: delta.to, hostLocalRows: backup.rows.length, hostLocalDigest: backup.digest, dispositionKept: delta.notCarried.contentDisposition.kept, dispositionAbsent: delta.notCarried.contentDisposition.absent };
+      const delta = await buildDelta({ baseline, current, generations, notKept }), digest = await deltaDigest(delta);
+      const plan = await writable(required(values.plan, "plan"), keyBytes, "create");
+      try { await plan.writeRecord("delta", delta); } catch (error) { await plan.close(); throw error; }
+      const summary = { delta: digest, from: delta.from, to: delta.to, dispositionKept: delta.notCarried.contentDisposition.kept, dispositionAbsent: delta.notCarried.contentDisposition.absent };
       await plan.complete("reverse-plan", summary);
       say({ command, ...summary, changes: summarize(delta) });
       return 0;
@@ -132,8 +164,8 @@ export async function runOwnerRehearsal(argv: string[], io: RehearsalIo): Promis
     if (command === "reverse-rehearse") {
       // Offline, on in-memory stores: the baseline is restored, frozen, and the plan's changes are applied and verified.
       const keyBytes = await key(), baseline = await side(required(values.baseline, "baseline"), keyBytes, "export"), current = await side(required(values.current, "current"), keyBytes, "export");
-      const plan = await openSealedArchive(required(values.plan, "plan"), { key: keyBytes, mode: "read" }), approved = await plan.readRecord<Delta>("delta"), backup = await plan.readRecord<HostLocalBackup>("host-local-backup");
-      if ((await plan.completion())?.kind !== "reverse-plan" || !approved || !backup) throw new Refusal("That archive is not a completed reverse plan.");
+      const plan = await openSealedArchive(required(values.plan, "plan"), { key: keyBytes, mode: "read" }), approved = await plan.readRecord<Delta>("delta");
+      if ((await plan.completion())?.kind !== "reverse-plan" || !approved) throw new Refusal("That archive is not a completed reverse plan.");
       const planDigest = await deltaDigest(approved);
       if (planDigest !== (await plan.completion())!.summary.delta) throw new Refusal("The plan's delta is not the one it was completed with.");
       const baselineDigest = await manifestDigest(baseline.manifest);
@@ -149,7 +181,7 @@ export async function runOwnerRehearsal(argv: string[], io: RehearsalIo): Promis
       const expectedDigest = await deltaDigest(delta);
       const applied = await applyDelta({ ...stores, delta, expectedDigest, baseline, current, now });
       await verifyReverse({ ...stores, delta, expectedDigest, baseline, current: current.manifest, token: applied.token, now });
-      say({ command, verified: true, plan: planDigest, rowsWritten: applied.rowsWritten, objectsWritten: applied.objectsWritten, objectsDeleted: applied.objectsDeleted, hostLocalRowsKeptApart: backup.rows.length, changes: summarize(delta), evidence: "fixture stores only; nothing was written to Sites" });
+      say({ command, verified: true, plan: planDigest, rowsWritten: applied.rowsWritten, objectsWritten: applied.objectsWritten, objectsDeleted: applied.objectsDeleted, changes: summarize(delta), evidence: "fixture stores only; nothing was written to Sites" });
       return 0;
     }
     throw new Refusal("Commands: keygen, forward, status, thaw, teardown, reverse-plan, reverse-rehearse.");

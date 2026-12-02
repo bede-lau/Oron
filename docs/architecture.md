@@ -725,13 +725,13 @@ Intended replacement for the Railway wake-up sender; implemented and fixture-ver
 - *Apply.* `applyDelta` scans the receiving store against baseline plus delta, quarantines on any divergence before writing, then writes under a lease with a generation guard per batch and a base guard per change.
 - *Object calls.* `migration:object-op:<id>` in `keys`: `{ token, delta, op, item (hash), openedAt }`, written before each put or delete and removed after the outcome is read back. Open rows block takeover, verify, release and `thaw`. `settleObjectOperation` is the attested operator close.
 - *Verify.* `verifyReverse` requires the store to equal the baseline with the delta applied.
-- *Not carried.* `keys` under `identity-link:` (returned by `hostLocalBackup`) and, when declared, a `contentDisposition` the other store cannot keep. Counts and a digest are in `delta.notCarried`.
+- *Not carried.* Host-local rows are never in an export (`lib/host/host-local.ts`), so never in a delta. `lib/host/persistence/identity-backup.ts` reads only the durable mappings (`identity-link:map:`, `identity-link:legacy:`) for a separate owner backup. When declared, a `contentDisposition` the other store cannot keep. Counts and a digest are in `delta.notCarried`.
 
 Details and limits: [vercel-runtime/ROLLBACK.md](vercel-runtime/ROLLBACK.md).
 
 ### Owner-run rehearsal (private CLI, not a host module)
 
 - `lib/host/cutover/owner-transport.ts`: `pinnedOrigin`, `createOwnerSend({ origin, session, fetch })`, an `OperatorSend` that targets one exact HTTPS origin with redirects off.
-- `lib/host/persistence/sealed-archive.ts`: `openSealedArchive(directory, { key, mode })`, the `Archive` port plus manifest, named records and completion, AES-256-GCM per record under an owner-held key.
+- `lib/host/persistence/sealed-archive.ts`: `openSealedArchive(directory, { key, mode, recover? })`, one writer at a time through an exclusive `writer.lock` released by `close` or `complete`, takeover only with `processConfirmedStopped`, the `Archive` port plus manifest, named records and completion, AES-256-GCM per record under an owner-held key.
 - `lib/host/cutover/owner-rehearsal.ts`: `runOwnerRehearsal(argv, io)`; closed unless `ORON_OWNER_REHEARSAL=synthetic`; secrets from private files only.
 - No stable contract changed. Details: docs/vercel-runtime/OWNER-REHEARSAL.md.

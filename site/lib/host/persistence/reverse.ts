@@ -5,6 +5,7 @@
  * Design, limits and operator prerequisites: docs/vercel-runtime/ROLLBACK.md. It has only ever run on fixtures.
  * It performs no outbound request and writes nothing to the console.
  */
+import { isHostLocalKey } from "../host-local";
 import { ADMISSION_PREFIX, FREEZE_KEY, HOLD_KEY, OBJECT_OP_PREFIX, confirmQuiescent, freezeStatus, type SourceDigest } from "../cutover/admission";
 import { MigrationError, assertRestoreVerified, exportSnapshot, manifestDigest, rehearsalInternals, type Archive, type EncodedRow, type Manifest, type ObjectEntry, type SnapshotTable } from "./rehearsal";
 
@@ -24,24 +25,10 @@ export type Delta = {
   /** What the delta deliberately does not carry. Counts and a digest only: no key, account or value. */
   notCarried: {
     /** Rows that belong to one host's sign-in and mean nothing on the other. Kept as a separate backup. */
-    hostLocal: { prefix: string; rows: number; digest: string };
     /** Objects whose `contentDisposition` the store that took over cannot keep. */
     contentDisposition: { kept: number; absent: number };
   };
 };
-/**
- * The identity link rows of the host that took over. They map that host's sign-in to an account and are not
- * application data: the receiving host signs in natively and must not receive them, and a later cutover needs them back.
- * The prefix is the one the identity link contract owns; this module only reads it.
- */
-export const HOST_LOCAL_PREFIX = "identity-link:";
-const hostLocal = (table: string, pk: string) => table === "keys" && pk.startsWith(HOST_LOCAL_PREFIX);
-export type HostLocalBackup = { version: 1; prefix: string; of: string; columns: string[]; rows: EncodedRow[]; digest: string };
-/** The last known host-local rows of an export, proven against its manifest. Stored by the operator apart from the delta. */
-export async function hostLocalBackup(side: Side): Promise<HostLocalBackup> {
-  const keys = await archivedRows(side, "keys"), rows = [...keys.rows.entries()].filter(([pk]) => hostLocal("keys", pk)).sort(([left], [right]) => left < right ? -1 : 1).map(([, row]) => row);
-  return { version: 1, prefix: HOST_LOCAL_PREFIX, of: await manifestDigest(side.manifest), columns: keys.columns, rows, digest: await sha256(JSON.stringify([keys.columns, rows])) };
-}
 export const deltaDigest = (delta: Delta) => sha256(JSON.stringify(delta));
 export type DeltaSummary = { rows: { added: number; updated: number; deleted: number }; objects: { added: number; updated: number; deleted: number } };
 export function summarize(delta: Delta): DeltaSummary {
@@ -81,9 +68,8 @@ export async function buildDelta(input: { baseline: Side; current: Side; generat
     const owner = before.columns.indexOf("owner"), changes: RowChange[] = [];
     for (const pk of [...new Set([...before.rows.keys(), ...after.rows.keys()])].sort()) {
       const was = before.rows.get(pk) ?? null, now = after.rows.get(pk) ?? null;
-      if (hostLocal(table.name, pk)) continue;
       if (same(was, now)) continue;
-      if (table.name === "keys" && pk.startsWith("migration:")) throw new MigrationError("conflict", "A migration control row is in an export.");
+      if (table.name === "keys" && isHostLocalKey(pk)) throw new MigrationError("conflict", "A host-local row is in an export. Exports never carry one.");
       // A row keeps its account. A change of owner is never carried back as an update.
       if (was && now && owner >= 0 && !same(was[owner], now[owner])) throw new MigrationError("cross_owner_link", `A ${table.name} row changed owner after the cutover.`);
       changes.push({ pk, before: was, after: now });
@@ -91,7 +77,7 @@ export async function buildDelta(input: { baseline: Side; current: Side; generat
     tables.push({ name: table.name, columns: before.columns, changes });
   }
   const was = new Map(baseline.manifest.objects.items.map(item => [item.key, item])), now = new Map(current.manifest.objects.items.map(item => [item.key, item]));
-  const objects: ObjectChange[] = [], local = await hostLocalBackup(current);
+  const objects: ObjectChange[] = [];
   for (const key of [...new Set([...was.keys(), ...now.keys()])].sort()) {
     const before = was.get(key) ?? null, found = now.get(key) ?? null;
     // A store that cannot keep the field reports none. The receiving store keeps the value it already has for
@@ -107,7 +93,7 @@ export async function buildDelta(input: { baseline: Side; current: Side; generat
     if (after) await archivedObject(current.archive, current.manifest, after);
     objects.push({ key, before, after });
   }
-  return { version: 1, from: await manifestDigest(baseline.manifest), to: await manifestDigest(current.manifest), schemaDigest: baseline.manifest.schemaDigest, generations: input.generations, tables, objects, notCarried: { hostLocal: { prefix: HOST_LOCAL_PREFIX, rows: local.rows.length, digest: local.digest }, contentDisposition: disposition } };
+  return { version: 1, from: await manifestDigest(baseline.manifest), to: await manifestDigest(current.manifest), schemaDigest: baseline.manifest.schemaDigest, generations: input.generations, tables, objects, notCarried: { contentDisposition: disposition } };
 }
 
 /** The same delta in the other direction: it returns a store at `to` to `from`, using the before images. */

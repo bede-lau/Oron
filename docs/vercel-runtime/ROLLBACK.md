@@ -34,7 +34,7 @@ A delta, not a second restore.
 
 Recorded in `delta.notCarried` as counts and a digest.
 
-- **Host-local sign-in rows** (`keys` under `identity-link:`, the prefix owned by the identity link contract on `codex/oron-vercel-identity`). They map the Vercel sign-in to an account and mean nothing to Sites, which signs in natively. They are never written to the receiving store. `hostLocalBackup(current)` returns the last known rows, bound to the export digest and to the delta; the operator stores it apart from the delta so a later cutover can restore the mapping. The receiving store's own rows under the prefix must still equal the baseline.
+- **Host-local rows** (`lib/host/host-local.ts`: `migration:`, `host-oidc:`, `host-session:`, `identity-link:`, `vercel-scheduler:`). No export reads them, so no delta can hold one; `buildDelta` refuses an export that does. They are outside the divergence comparison too: the receiving store's own host-local rows are left as they are. The durable identity mappings are backed up separately by the owner (`identity-backup`, docs/vercel-runtime/OWNER-REHEARSAL.md), not by this module. `delta.notCarried` records `contentDisposition` only.
 - **`contentDisposition`.** Vercel Blob does not keep it. With `notKept: ["contentDisposition"]`, an object that had the field on Sites keeps it (also under replaced bytes) and is counted `kept`; an object created after the cutover has none and is counted `absent`. Without the declaration the missing field is an ordinary change and would be stripped. Downloads are unaffected either way: `fetchChatAttachment` builds the `Content-Disposition` header from the attachment record, not from the object (`tests/persistence-contract.test.ts`, on the Blob adapter).
 
 ## Failure handling
@@ -72,7 +72,7 @@ node --experimental-loader ./tests/node-loader.mjs --test tests/persistence-reve
 - The baseline archive and manifest digest from the cutover, kept unmodified.
 - Both stores frozen and drained with `ORON_CUTOVER_FENCE` on, and the Sites freeze epoch from the cutover still held. A Sites store that was thawed after the cutover cannot be recovered into by this path.
 - A way to run this against the Sites bindings. The operator endpoint is read-only for data; a write path for Sites does not exist yet.
-- A private place for the host-local backup.
+- A private place for the identity mapping backup.
 - The upload branch must keep new objects inside the known owner layout, or the delta build stops.
 
 ## Not verified
