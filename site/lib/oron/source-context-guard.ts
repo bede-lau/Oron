@@ -1,3 +1,4 @@
+import {sourceRevisionSql} from './source-revision-proof';
 /**
  * SQL predicate for preventing writes that depend on unavailable or changed
  * source evidence. The ancestry is resolved inside the write statement so a
@@ -38,7 +39,7 @@ export function sourceContextGuard(owner: string, references: readonly SourceCon
           AND ((field.key IN ('memoryIds','wikiIds','outcomeIds') AND field.type='array')
             OR (field.key IN ('memoryId','approvedMemoryId','pageId','outcomeId','taskCaptureId') AND field.type IN ('text','integer')))
           AND reference.type NOT IN ('array','object','null')
-      ), source_refs(owner,id,revision,expires_at,fence) AS (
+      ), source_refs(owner,id,revision,expires_at,source_ref) AS (
         SELECT context.owner,source.value,NULL,NULL,NULL
         FROM contexts context CROSS JOIN json_each(context.data,'$.sourceIds') source
         UNION ALL
@@ -51,7 +52,7 @@ export function sourceContextGuard(owner: string, references: readonly SourceCon
         SELECT context.owner,CASE WHEN source.type='object' THEN json_extract(source.value,'$.id') END,
           CASE WHEN source.type='object' THEN COALESCE(json_extract(source.value,'$.revision'),json_extract(source.value,'$.syncedAt')) END,
           CASE WHEN source.type='object' THEN json_extract(source.value,'$.expiresAt') END,
-          CASE WHEN source.type='object' THEN json_extract(source.value,'$.fence') END
+          CASE WHEN source.type='object' THEN source.value END
         FROM contexts context CROSS JOIN json_each(context.data,'$.sourceRevisions') source
         UNION ALL
         SELECT context.owner,context.id,NULL,NULL,NULL
@@ -67,11 +68,7 @@ export function sourceContextGuard(owner: string, references: readonly SourceCon
             OR COALESCE(json_extract(source.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
             OR (json_extract(source.data,'$.expiresAt') IS NOT NULL
               AND CAST(json_extract(source.data,'$.expiresAt') AS REAL)<=?)
-            OR (ref.revision IS NOT NULL
-              AND NOT (COALESCE(ref.fence,'')='access' AND COALESCE(json_extract(source.data,'$.provider'),'')='calendar')
-              AND COALESCE(
-              json_extract(source.data,'$.revision'),json_extract(source.data,'$.syncedAt'),source.updated_at
-            )<>ref.revision)
+            OR NOT ${sourceRevisionSql('source','ref.source_ref','ref.revision',true)}
             OR (ref.expires_at IS NOT NULL AND CAST(ref.expires_at AS REAL)<=?)
         )
     )`,

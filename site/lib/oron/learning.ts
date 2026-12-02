@@ -1,3 +1,4 @@
+import {sourceRevisionSql} from './source-revision-proof';
 import type {Data} from './store';
 import {isSourceEligible} from './knowledge.ts';
 import {forgottenContextGuard} from './private-context-guard.ts';
@@ -49,7 +50,7 @@ export function learningStore(database:D1Database){
         AND (r.kind<>'task-capture' OR json_extract(r.data,'$.expiresAt')>?)))
     AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
-      WHERE s.id IS NULL OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))
+      WHERE s.id IS NULL OR NOT ${sourceRevisionSql('s','ref.value',"json_extract(ref.value,'$.revision')")})
     ${forgetGuard.sql} ${sourceGuard.sql}
     ${insertOnly?'ON CONFLICT(id) DO NOTHING':'ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind'}`)
    .bind(id,owner,kind,JSON.stringify(data),now,now,JSON.stringify(refs),owner,now,now,JSON.stringify(value.sourceRevisions||[]),owner,...forgetGuard.bindings,...sourceGuard.bindings).run();

@@ -1,3 +1,4 @@
+import {sourceRevisionSql,type SourceRevisionRef} from './source-revision-proof';
 /** Owner-scoped conversation storage. Existing single-stream messages are retained. */
 import { handOff } from '../host/cutover/runtime';
 import type { ChatAttachment } from "./attachment-types";
@@ -22,7 +23,7 @@ export type Conversation = { id: string; title: string; preview: string; message
 export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string;contactsConnectionId?:string};
 export type NotionConnectionGuard = {field:'notionToken';value:string};
 export type ConnectionCredentialGuard = GoogleConnectionGuard|NotionConnectionGuard;
-export type Message = { privateCalculation?: boolean; attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[];gmailMessageIds?:string[];researchResourceUrls?:string[];taskCaptureId?:string;completion?:{checks?:{id:string;status:string}[]}; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
+export type Message = { privateCalculation?: boolean; attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[];gmailMessageIds?:string[];researchResourceUrls?:string[];taskCaptureId?:string;completion?:{checks?:{id:string;status:string}[]}; sourceRevisions?: SourceRevisionRef[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
 type Row = { id: string; data: string; created_at: number; updated_at: number };
 type Cursor = { time: number; id: string };
 const decode = <T>(row: Row): T => ({ ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at });
@@ -246,7 +247,8 @@ export function conversationStore(database: D1Database) {
       WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
       OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
       OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?)
-      OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))
+      OR (json_extract(ref.value,'$.expiresAt') IS NOT NULL AND json_extract(ref.value,'$.expiresAt')<=?)
+      OR NOT ${sourceRevisionSql('s','ref.value',"json_extract(ref.value,'$.revision')")})
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=ref.value))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind=json_extract(ref.value,'$.kind') AND a.id=json_extract(ref.value,'$.id') AND a.data=json_extract(ref.value,'$.raw') AND ${evidenceAnchorScopeSql('a')}))
@@ -256,7 +258,7 @@ export function conversationStore(database: D1Database) {
       ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}${runGuard}${pairGuard}${captureGuard.sql}${commitmentGuard.sql}${commitmentProof?.sql??''}${lumaGuard?.sql??''}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,id,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(commitmentProof?.bindings??[]),...(lumaGuard?.bindings??[])];
+    const provenanceBindings=[sourceRevisions,owner,now,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,id,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(commitmentProof?.bindings??[]),...(lumaGuard?.bindings??[])];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];

@@ -767,6 +767,15 @@ The outbound fence now takes an optional host condition, checked after the admis
 `site` pinned `next` 16.3.4, which is inside the published affected ranges of GHSA-vcvr-r3jv-pc5j and GHSA-2464-fhr4-w9xw. The lowest 16.x version outside every published advisory range is 16.4.5; 16.4.6, the current stable release, is pinned, with `eslint-config-next` equal and the `sharp` override raised to 0.35.5. `vinext` stays at 1.0.0-beta.5, which targets Next 16.x and declares no narrower range; compatibility is established by building and testing both hosts. Reachability in Oron was not analysed and is not claimed. Details and evidence: [vercel-runtime/DEPENDENCIES.md](vercel-runtime/DEPENDENCIES.md).
 
 
+
+## 2 December · Let a joined member accept group ownership
+
+GitLab promotes a successor before the former owner leaves. Nextcloud Deck updates board ownership in a transaction while keeping access to existing shared content. Oron gives the current owner a 24-hour offer to one joined member. Only that member can accept it, and either party can close the offer. Update ownership in the same revision check as the group state. Keep the existing tasks, plan and membership at handoff. The former owner can then leave through the ordinary member flow. A departure or revoked membership ends that candidate’s offer. [GitLab group ownership](https://github.com/gitlabhq/gitlabhq/blob/master/doc/user/group/manage.md) · [Nextcloud Deck transfer](https://github.com/nextcloud/deck/blob/main/lib/Service/BoardService.php)
+
 ## 2026-12-02 · Return a verified stand-alone action to its Telegram commitment
 
 Extend the existing action-keyed scheduler to a verified web effect when the original commitment was already linked by the owner. Validate the exact review and its receipt before delivery. Reuse the original Telegram pair, quiet hours, and a bounded execution marker for one notice. An explicit Telegram status check which verifies the same web execution shares that claim, and observing an eventual recipient reply or task completion keeps its own finish condition. A new link to an already executed action supports status without a new proactive notice.
+
+## 2026-12-02 · Track the exact Gmail evidence used by a workflow
+
+A whole-inbox revision can advance when an unrelated email arrives. A workflow may use a document-level fence when its live Gmail response matches every corresponding message in the current authorized import. Source sync records bounded message digests, and the workflow persists only the applicable digests and stable import grant. Owner, source access, connection, expiry and privacy fences still apply. A changed or removed message fails even if a revision was reused. A live result outside the current import and existing coarse references retain their snapshot fence. When resuming a verified Gmail read, fetch its saved message IDs in order rather than repeating the original query. Shared predicates cover workflow reads and atomic write and receipt checks.

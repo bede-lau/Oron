@@ -12,6 +12,7 @@ import {conversationStore} from './conversations';
 import {indexSourceDocuments} from './source-documents';
 import {isRevokedSourceCoolingDown,sourceConnectionGeneration,sourceConnectionSqlGuard} from './source-sync';
 import {sha256Hex} from './workflow-contracts';
+import {GMAIL_PROOF_CONTENT_CHARS,gmailDocumentDigest} from './source-revision-proof';
 export {normalizeSourceSelection} from './source-selection';
 async function referenceTombstoneKey(owner:string,reference:string){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(reference));return 'forgotten-source-reference:'+owner+':'+Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');}
 function hasForgetIntent(source:Data){return source.forgetRequested===true||source.forgetRequested===1;}
@@ -48,7 +49,7 @@ export async function createSource(owner:string,data:Data):Promise<Data & {id:st
 /** Shared token adapter for saved OAuth and visitor-bound Sites connectors. */
 export async function readSelectedSource(provider:string,selection:SourceSelection,token:string,reference?:string,options:{signal?:AbortSignal}={}):Promise<{documents:SourceDocument[];coverage:string}> {
  if(provider==='notion'){const document=await new NotionClient(token,{maxContentChars:60000,signal:options.signal}).readPage(String(reference));return {documents:[document],coverage:document.metadata.databaseId?`Database row properties from data sources queried within the request budget; row page bodies, comments and attachments are excluded.${document.metadata.partial?' Results are partial.':''}`:'Recursive page text; up to 10 child requests and 8 nesting levels. Attachments and embedded media are excluded.'};}
- if(provider==='gmail')return {documents:await new GoogleClient(token,{signal:options.signal}).listGmail(selection.query??'',selection.limit,selection),coverage:`Up to ${selection.limit} matching messages, paginated; plaintext MIME bodies and snippets, no attachments.`};
+ if(provider==='gmail')return {documents:await new GoogleClient(token,{signal:options.signal,maxContentChars:GMAIL_PROOF_CONTENT_CHARS}).listGmail(selection.query??'',selection.limit,selection),coverage:`Up to ${selection.limit} matching messages, paginated; plaintext MIME bodies and snippets, no attachments.`};
  if(provider==='drive'){
   const client=new GoogleClient(token,{signal:options.signal});const files=await client.listDrive(selection.limit,selection);const documents:SourceDocument[]=[];
   let skipped=0;
@@ -97,6 +98,8 @@ function documentSnapshots(documents: unknown) {
   const metadata={...document.metadata};
   // This is the time of observation, not a revision of the source evidence.
   delete metadata.retrievedAt;
+  // A derived evidence hash can be backfilled without changing the snapshot.
+  delete metadata.workflowEvidenceDigest;
   return {...document,metadata};
  });
 }
@@ -111,7 +114,14 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
  if(hasForgetIntent(current))throw new HttpError(409,'Source was forgotten during refresh.');
  if(Number(current.revision||0)!==Number(source.revision||0))throw new HttpError(409,'Source changed during refresh. Retry with current permissions.');
  const title=current.provider==='notion'&&current.title==='Notion page'&&documents[0]?.title?documents[0].title.slice(0,160):current.title;
- const savedDocuments=documents.map(d=>{const metadata={...d.metadata};delete metadata.learningBody;return {id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata};});
+ const gmailDocumentGrant=current.provider==='gmail'?await sha256Hex(JSON.stringify([owner,current.id,current.createdAt,current.selection,connectionGeneration])):undefined;
+ const savedDocuments=await Promise.all(documents.map(async d=>{
+  const metadata={...d.metadata};
+  delete metadata.learningBody;
+  if(gmailDocumentGrant)metadata.workflowEvidenceDigest=await gmailDocumentDigest(d);
+  return {id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata};
+ }));
+ const gmailProofFields=gmailDocumentGrant?{gmailDocumentGrant,gmailDocumentConnectionId:connectionGeneration??null,documents:savedDocuments}:{};
  const same=(a:unknown,b:unknown):boolean=>{if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((item,index)=>same(item,b[index]));if(a&&b&&typeof a==='object'&&typeof b==='object'){const left=a as Data,right=b as Data,keys=Object.keys(left).sort(),other=Object.keys(right).sort();return keys.length===other.length&&keys.every((key,index)=>key===other[index]&&same(left[key],right[key]));}return a===b;};
  const ready=current.status==='ready'&&current.accessStatus==='available';
  const sameBody=current.content===content&&(current.refreshContentHash
@@ -121,14 +131,14 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
   &&current.documentCount===documents.length&&current.commit===(documents[0]?.metadata.commit??null)
   &&same(documentSnapshots(current.documents),documentSnapshots(savedDocuments));
  if(sameSnapshot){
-  const refreshed:Data={...current,refreshContentHash,syncedAt,syncAttemptAt:syncedAt,error:null,syncError:null};delete refreshed.revokedConnectionId;delete refreshed.id;delete refreshed.createdAt;delete refreshed.updatedAt;
+  const refreshed:Data={...current,...gmailProofFields,refreshContentHash,syncedAt,syncAttemptAt:syncedAt,error:null,syncError:null};delete refreshed.revokedConnectionId;delete refreshed.id;delete refreshed.createdAt;delete refreshed.updatedAt;
   const connectionGuard=connectionGeneration===undefined?null:sourceConnectionSqlGuard(owner,String(current.provider||''),connectionGeneration);
   const saved=await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.status'),'')='ready' AND COALESCE(json_extract(data,'$.accessStatus'),'available')='available' AND COALESCE(json_extract(data,'$.forgetRequested'),0)<>1${connectionGuard?.sql??''}`).bind(JSON.stringify(refreshed),syncedAt,owner,source.id,Number(current.revision),...(connectionGuard?.bindings??[])).run();
   if(!saved.meta.changes)throw new HttpError(409,'Source changed during refresh. Retry with current permissions.');
   return {...refreshed,id:current.id,createdAt:current.createdAt,updatedAt:syncedAt};
  }
  const revision=Number(current.revision||0)+1;const captureKey=await capture(owner,source.id,content,revision);
- const updated:Data={...current,title,content,refreshContentHash,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:savedDocuments,commit:documents[0]?.metadata.commit??null};delete updated.revokedConnectionId;
+ const updated:Data={...current,...gmailProofFields,title,content,refreshContentHash,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:savedDocuments,commit:documents[0]?.metadata.commit??null};delete updated.revokedConnectionId;
  let captureMayBeReferenced=false;
  try{
   // An upload can finish after a concurrent Forget or revocation scanned the

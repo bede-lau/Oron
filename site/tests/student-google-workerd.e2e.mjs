@@ -1872,3 +1872,37 @@ test('compiled student moves one verified private Google Calendar event after ex
  assert.equal(f.events.size,1);assert.equal(moveCount(),2);
  assert.deepEqual(f.unexpected,[]);
 });
+
+test('compiled group changes owner only after the joined successor accepts and keeps shared data',{timeout:30_000},async t=>{
+ const f=await setup(t,{groups:true});
+ const group=await f.request(a,'/api/group-coordination',{title:'Fixture ownership handoff'},201);
+ const path='/api/group-coordination/'+group.id;
+ let revision=group.revision;
+ async function change(actor,operation,fields={}){
+  const view=await f.request(actor,path,{operation,revision,...fields});
+  revision=view.revision;
+  return view;
+ }
+ await change(a,'invite',{participant:b});
+ await f.request(a,path,{operation:'offer-ownership',revision,participant:b},400);
+ await change(b,'join');
+ const {tasks}=await change(b,'add-task',{title:'Bring the exercise sheet'});
+ assert.equal(tasks.length,1);
+ const offered=await change(a,'offer-ownership',{participant:b});
+ assert.equal(offered.access,'owner');
+ assert.equal(offered.ownerHandoff.to,b);
+ assert.deepEqual((await f.request(b,path)).ownerHandoff,offered.ownerHandoff);
+ await f.request(a,path,{operation:'accept-ownership',revision,handoffId:offered.ownerHandoff.id},403);
+ const accepted=await change(b,'accept-ownership',{handoffId:offered.ownerHandoff.id});
+ assert.equal(accepted.access,'owner');
+ assert.equal(accepted.ownerHandoff,undefined);
+ assert.deepEqual(accepted.tasks,tasks);
+ assert.equal((await f.db.prepare('SELECT owner FROM records WHERE id=?').bind(group.id).first()).owner,b);
+ await f.request(b,path,{operation:'accept-ownership',revision,handoffId:offered.ownerHandoff.id},404);
+ assert.equal((await f.request(a,path)).access,'member');
+ await f.request(a,path,{operation:'revoke',revision,participant:b},403);
+ assert.equal((await change(a,'leave')).access,'left');
+ await f.request(a,path,undefined,404);
+ assert.deepEqual((await f.request(b,path)).tasks,tasks);
+ assert.deepEqual(f.unexpected,[]);
+});
