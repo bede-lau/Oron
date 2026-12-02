@@ -29,6 +29,7 @@ const { lookupResearchPaper, previewResearchPapers, researchPaperReference, save
 function fixture(t: TestContext) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../drizzle/0000_nice_vertigo.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../drizzle/0001_sturdy_the_initiative.sql', import.meta.url), 'utf8').replaceAll('--> statement-breakpoint', ''));
   const prepare = (sql: string, values: SQLInputValue[] = []) => ({
     bind: (...bound: SQLInputValue[]) => prepare(sql, bound),
     first: async () => sqlite.prepare(sql).get(...values) ?? null,

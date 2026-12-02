@@ -32,7 +32,7 @@ import {redactContextRecord,redactCredentials,redactModelContext,redactTurnConte
 import {readGmailBrief,searchGmailHistory,gmailHistoryConnectionGuard,assertGmailHistoryConnection,type GmailHistorySearch} from './gmail-history';
 import {ORON_PERSONA,ORON_PUNCTUATION_GUIDE} from './persona';
 import {asModelContent,loadModelAttachment,type ModelAttachment} from './attachments';
-import {calendarPageRequest,readCalendarPage,readSelectedEventSource,extractAttachmentEvent,requestsAttachmentEvent,type AttachmentEventReview} from './attachment-calendar';
+import {attachmentBookingIntent,calendarPageRequest,readCalendarPage,readSelectedEventSource,extractAttachmentEvent,requestsAttachmentEvent,type AttachmentEventReview} from './attachment-calendar';
 import {MAX_CHAT_HISTORY_ATTACHMENTS,MAX_CHAT_HISTORY_ATTACHMENT_BYTES,validateChatAttachments,validateChatAttachmentBytes} from './attachment-types';
 import type {OronAgentStage} from './agent-ui-contract';
 import {createLatencyTrace,synthesisReasoning,modelUsageCounters,addModelUsageCounters,modelCacheKey,directSourceServiceTier,modelServiceTierCounters} from './latency';
@@ -286,6 +286,19 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const calendarCancellation=unscopedOwnerTurn&&!!options.turn&&(options.ownerTelegramText||options.ownerWebChat)&&!options.voiceDerived&&isCalendarCancellationRequest(message);
  const labelSummary=unscopedOwnerTurn?/^(?:please\s+)?(?:check|show|summarize|summarise)(?: my| the)? gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!?]?$/i.exec(message.trim()):null;
  const hasEventReview=!!(matchingSourceScope&&!options.generatedPrompt&&(newUploadEvent||newPageUrl||selectedEventId||continuingUpload));
+ // A booking or registration asked for beside an upload has no reviewed hand-off: a file carries no verified
+ // provider link. Say so and ask intent. It is never answered with a calendar copy or a success claim.
+ if(attachments.length>0&&sourceIds===undefined&&!options.generatedPrompt&&!options.voiceDerived&&attachmentBookingIntent(message)==='external_booking'){
+  const again=options.telegramCommitmentPair?'reply to the image with “Schedule this”':'attach it again and ask me to add it to your calendar';
+  return saveDeterministicAnswer({reply:{summary:'I can’t book or register from an image or file, so nothing was booked',sections:[],sources:[],
+   followUp:`Want a calendar copy to review instead? If so, ${again}. For the actual booking, send me the event link`},
+   completion:{status:'needs_input',checks:[],limitations:['No reviewed booking or registration hand-off exists for an uploaded file.']},
+   details:{unscopedContext:true},reason:'attachment_booking_unsupported',uploadIds:attachments.map(file=>file.id),sourceRevisions:[],anchor:false});
+ }
+ // "Prepare calendar draft", "Cancel calendar draft" and "Calendar detail: ..." are the code-owned commands this
+ // review itself displayed. With an active review they go to its handler directly: a model's choice cannot turn
+ // them into a generic clarification. The handler still checks expiry, the original upload and the connection.
+ const ownedEventContinuation=hasEventReview&&!!continuingUpload&&!options.voiceDerived;
  const publicOwnerTurn=unscopedOwnerTurn&&options.allowAutoWeb!==false;
  const lastWatchProposal=previousAssistant?.watchProposal as PublicWatchProposal|undefined;
  const watchOrigin=lastWatchProposal&&(typeof previousAssistant?.watchProposalMessageId==='string'
@@ -403,7 +416,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},
    completion:{status:'needs_input',checks:[],limitations:[]},details,contextMessageRefs,reason:'workspace_tool_clarification',sourceRevisions:[],anchor:false});
  };
- if(workflowStop&&workflowStopApi&&options.turn){
+ if(workflowStop&&workflowStopApi&&options.turn&&!ownedEventContinuation){
   const selection=await routeWorkspace(['stop_reviewed_workflow'],'The owner explicitly asked to stop one reviewed plan. The original target stays with the resolver.',true);
   if(selection?.tool==='clarify_request')return workspaceClarification(selection);
   if(selection?.tool==='stop_reviewed_workflow'){
@@ -436,7 +449,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  const workspaceCandidates:WorkspaceTaskTool[]=[];
  if(graphQuestion)workspaceCandidates.push('read_repository_graph');
- if(hasEventReview)workspaceCandidates.push('review_sourced_calendar_event');
+ if(hasEventReview&&!ownedEventContinuation)workspaceCandidates.push('review_sourced_calendar_event');
  if(newContact||contactError)workspaceCandidates.push('prepare_google_contact');
  if(newLabel)workspaceCandidates.push('prepare_gmail_label');
  if(calendarCancellation)workspaceCandidates.push('review_calendar_cancellation');
@@ -463,7 +476,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(groceryAdmission==='continue'&&!privateHandoff&&!calendarCancellation)
   workspaceCandidates.push('continue_workspace_chat');
  const boundDocumentReview=!!commitment&&!!commitmentAnchor?.commitmentProposal?.documentSource;
- const workspaceChoice=inventoryRequest
+ const workspaceChoice=ownedEventContinuation?null:inventoryRequest
   ?await routeWorkspace(['read_owner_commitments'],'The owner wants to read their private commitment inventory or reopen one listed item. The original text and saved commitments stay with the handler.',true)
   :documentCapture
   ?await routeWorkspace(['review_document_commitment'],'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
@@ -615,7 +628,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  if(ride&&allowsWorkspace('prepare_ride_handoff'))return saveDeterministicAnswer({reply:ride.reply,completion:{status:ride.reply.sources.length?'evidence_ready':'needs_input',checks:[],limitations:[]},
    details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{})},reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
- if(hasEventReview&&allowsWorkspace('review_sourced_calendar_event')){
+ if(hasEventReview&&(ownedEventContinuation||allowsWorkspace('review_sourced_calendar_event'))){
   const prior=continuingUpload?previousUploadReview:undefined;
   const refs=new Map<string,{id:string;conversationId:string}>();
   const fileMetadata=prior?prior.attachmentIds.map(id=>{
@@ -666,7 +679,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(corrections.length>8)throw new HttpError(400,'Start a new review with the complete event details.');
    const files=prior?await Promise.all(fileMetadata.map(file=>loadModelAttachment(owner,conversation.id,file))):attachments;
    if(files.some(file=>!file))throw new HttpError(409,'An original file is no longer available. Attach it again to review this event.');
-   const extracted=await extractAttachmentEvent(prior?.request||message,corrections,files as ModelAttachment[],prior?.expiresAt||Date.now()+15*60_000,page);
+   const extracted=await extractAttachmentEvent(prior?.request||message,corrections,files as ModelAttachment[],prior?.expiresAt||Date.now()+15*60_000,page,prior?.bookingIntent);
    operationModel=extracted.model;
    extractionStage=extracted.stage;
    review=extracted.review;
@@ -674,11 +687,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(!review)throw new HttpError(409,'Start a new calendar review with the original file.');
   const evidenceRefs:EvidenceRef[]=review.savedSource?[{kind:'saved-source',id:review.savedSource.id,title:review.savedSource.title,url:review.savedSource.url}]:review.webPage?[{kind:'public-page',id:review.webPage.contentHash,title:'Original event page',url:review.webPage.url}]:review.sourceIndexes.map(index=>fileMetadata[index]).filter(Boolean).map(file=>({kind:'attachment',id:file.id,title:file.name,url:`/api/attachments/${encodeURIComponent(file.id)}`}));
   const sources=evidenceRefs.map(({title,url})=>({title,url}));
-  if(prior&&prepareUpload&&review.payload){
+  if(prior&&prepareUpload&&review.payload&&review.bookingIntent!=='unresolved'){
    const action=await ownerActions().create(owner,review.payload,{conversationId:conversation.id,contextMessageRefs,sourceRevisions,evidenceRefs,turn:options.turn,idempotencyKey:options.turn?await turnActionKey(options.turn):'upload-review:'+await actionHash({files:uploadIds,payload:review.payload,reviewExpires:review.expiresAt})});
    return saveUploadReply({summary:'Calendar draft ready. Review the details and approve it when you’re ready',sections:[],sources,followUp:null},{...review,createdActionId:action.id},[action.id]);
   }
-  if(!review.payload)return saveUploadReply({summary:'I need one detail from you. Reply with “Calendar detail:” followed by your answer',sections:[],sources,followUp:review.question},review);
+  if(!review.payload)return saveUploadReply({summary:review.bookingIntent==='unresolved'?'This looks like a slot that isn’t booked yet. Nothing is booked, and I can’t make a booking from an image or file':'I need one detail from you. Reply with “Calendar detail:” followed by your answer',sections:[],sources,followUp:review.question},review);
   const event=review.payload;
   const when=event.allDay?`${event.start} through ${new Date(Date.parse(event.end+'T00:00:00Z')-86400000).toISOString().slice(0,10)} (all day)`:formatInterval(Date.parse(event.start),Date.parse(event.end),event.timeZone)+' ('+event.timeZone+')';
   return saveUploadReply({summary:review.savedSource?'Check the event details from your selected source':review.webPage?'Check the event details from the linked page':'Check the event details from your upload',sections:[{title:event.title,items:[when,...(event.location?[event.location]:[]),'Primary calendar']}],sources,followUp:'Reply “Prepare calendar draft” or send a correction starting with “Calendar detail:”'},review);

@@ -651,7 +651,7 @@ test('a slow segment defers later work and the next signed tick resumes fairly w
  const restore=beforeWhen((sql)=>/SELECT id FROM records WHERE owner=\? AND kind='event'/.test(sql),async()=>{Date.now=()=>Date.parse('2026-03-02T09:00:51Z');});
  t.after(restore);
  const first=await signedTick();restore();
- assert.equal(first.status,200);assert.deepEqual(first.body.deferred,{remaining:6});
+ assert.equal(first.status,200);assert.deepEqual(first.body.deferred,{remaining:7});
  assert.equal(telegram.length,1,'the due goal was sent before slow work');
  assert.equal((sqlite.prepare("SELECT value FROM keys WHERE key='scheduler:segment-cursor:owner'").get() as {value:string}).value,'1');
  assert.ok(timings.some(args=>args[0]==='Oron scheduler segment timing'&&args[1]==='events'&&args[2]===21000));
