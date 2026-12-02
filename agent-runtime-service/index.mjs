@@ -11,7 +11,8 @@ const maxResponse = 2 * 1024 * 1024;
 const terra = /^gpt-6\.1-terra(?:-\d{4}-\d{2}-\d{2})?$/;
 const roles = new Set(["turn_router", "action_classifier", "action_preparation", "form_field_draft",
   "form_private_evidence", "form_public_drafter", "form_revision", "dining_request", "workflow_planner",
-  "behavior_classifier", "whatsapp_meeting_extraction", "email_invitation_booking", "shopping_intent"]);
+  "behavior_classifier", "whatsapp_meeting_extraction", "email_invitation_booking",
+  "email_commitment_extraction", "shopping_intent"]);
 
 const object = (value) => value && typeof value === "object" && !Array.isArray(value);
 
