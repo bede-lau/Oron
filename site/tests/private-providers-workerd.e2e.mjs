@@ -32,7 +32,7 @@ async function openWorker(t,handle,allowCancellation=false){
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,28).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify({...bridge,...(allowCancellation?{allowCancellation:true}:{})}),
    STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_GROCERY_PARTICIPANTS:roster,
-   STUDENT_DINING_PARTICIPANTS:roster,
+   STUDENT_DINING_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
   async outboundService(req){
@@ -630,5 +630,77 @@ test('compiled restaurant discovery verifies the real public directory and a cur
  const handoff=await f.api(a,dining,{operation:'review',token:checked.token,slot:null});
  assert.equal(handoff.bookingUrl,dish);assert.equal(handoff.availability,'not-checked');
  assert.deepEqual(calls.map(call=>call.status),[200,200]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student monthly budgets stay distinct across months, currencies, categories and approved revisions',{timeout:35_000},async t=>{
+ const f=await openWorker(t,async()=>{throw new Error('Budget controls must stay in this workspace.');});
+ const path='/api/student-workspace/spending-ledger/budgets',month='2031-06',next='2031-07';
+ const monthly=(actor,period=month,status=200)=>f.api(actor,path+'?month='+period,undefined,status);
+ const edit=(actor,overrides={},status=200)=>f.api(actor,path,{operation:'review',month,currency:'GBP',category:'Campus food',limit:'200',buffer:'20',expectedVersion:null,...overrides},status);
+ const confirm=(actor,token,status=200)=>f.api(actor,path,{operation:'confirm',approved:true,token},status);
+ const receipt=(actor,token,status=200)=>f.api(actor,path,{operation:'status',token},status);
+ await monthly(owner,month,404);
+ await monthly(a,'2031-13',400);
+ assert.deepEqual((await monthly(a)).targets,[]);
+ await edit(a,{currency:'JPY',limit:'50.00',buffer:''},400);
+ const largerBuffer=await edit(a,{currency:'GBP',limit:'10',buffer:'10.01'});
+ assert.equal(largerBuffer.target.bufferMinor,1001);
+ await edit(a,{category:'Private\u202e label'},400);
+ const candidate=await edit(a),staleEmpty=await edit(a,{category:'campus  FOOD',limit:'220'});
+ assert.equal(candidate.action,'save');
+ assert.equal(candidate.target.limitMinor,20000);
+ assert.equal(candidate.target.bufferMinor,2000);
+ assert.deepEqual((await monthly(a)).targets,[]);
+ await receipt(b,candidate.token,409);
+ await confirm(b,candidate.token,409);
+ await f.api(a,path,{operation:'confirm',token:candidate.token,approved:false},400);
+ assert.deepEqual(await receipt(a,candidate.token),{kind:'reviewable'});
+ const [saved,same]=await Promise.all([confirm(a,candidate.token),confirm(a,candidate.token)]);
+ assert.equal(saved.kind,'saved');assert.deepEqual(same,saved);
+ assert.deepEqual(await receipt(a,candidate.token),saved);
+ assert.deepEqual(await receipt(a,staleEmpty.token),{kind:'changed'});
+ assert.deepEqual((await monthly(b)).targets,[]);
+ assert.deepEqual((await monthly(a,next)).targets,[]);
+ const distinct=await Promise.all([
+  edit(a,{currency:'KWD',limit:'2.875',buffer:'0.125'}),
+  edit(a,{category:'',limit:'650',buffer:'0.00'}),
+  edit(a,{month:next,limit:'210',buffer:''}),
+ ]);
+ await Promise.all(distinct.map(review=>confirm(a,review.token)));
+ assert.deepEqual((await monthly(a)).targets.map(item=>[item.currency,item.category,item.limitMinor,item.bufferMinor]),
+  [['GBP','',65000,0],['GBP','Campus food',20000,2000],['KWD','Campus food',2875,125]]);
+ assert.deepEqual((await monthly(a,next)).targets.map(item=>item.limitMinor),[21000]);
+ const version=saved.target.version;
+ const revision=await edit(a,{category:'campus  FOOD',expectedVersion:version,limit:'240'});
+ const older=await edit(a,{expectedVersion:version,limit:'300'});
+ const revised=await confirm(a,revision.token);
+ assert.equal(revised.target.id,saved.target.id);assert.notEqual(revised.target.version,version);
+ assert.equal(revised.target.limitMinor,24000);
+ assert.deepEqual(await receipt(a,older.token),{kind:'changed'});
+ await confirm(a,older.token,409);
+
+ const removal=await f.api(a,path,{operation:'reviewRemove',month,currency:'GBP',category:'Campus food',expectedVersion:revised.target.version});
+ assert.equal(removal.action,'remove');
+ assert.equal((await monthly(a)).targets.length,3);
+ const removed=await confirm(a,removal.token);
+ assert.deepEqual(removed,{kind:'removed',id:saved.target.id,month});
+ assert.deepEqual(await receipt(a,removal.token),removed);
+ assert.deepEqual(await confirm(a,removal.token),removed);
+ assert.equal((await monthly(a)).targets.length,2);
+ await confirm(a,staleEmpty.token,409);
+ const explicit=await edit(a,{limit:'150',buffer:''});
+ assert.equal((await confirm(a,explicit.token)).target.limitMinor,15000);
+
+ const scopeData=new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,a]));
+ const digest=Buffer.from(await crypto.subtle.digest('SHA-256',scopeData)).toString('hex');
+ const scope='student-journal:'+digest;
+ const raw=await f.db.prepare('SELECT value FROM keys WHERE key=?').bind('student-monthly-budget:v1:'+scope).first();
+ assert.ok(raw?.value);assert.doesNotMatch(raw.value,/Campus food|2031-06|limitMinor/);
+ const prepared=await edit(a,{category:'Travel',limit:'24'});
+ await f.db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('student-workspace-access:'+scope,'revoked:'+crypto.randomUUID(),Date.now()).run();
+ await monthly(a,month,404);
+ await confirm(a,prepared.token,404);
+ assert.deepEqual((await monthly(b)).targets,[]);
  assert.deepEqual(f.unexpected,[]);
 });
