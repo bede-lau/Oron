@@ -631,4 +631,3 @@ To let a source with staged files reach `drained`, transient rows and objects ar
 ## 2026-12-02 · A purge claim has one executor; recovery needs a stopped-process attestation
 
 Review of af15686: a release, or a second run with the same operator token, could act while the first executor was awaiting an object list or delete. The claim now records its executor, and every other call is refused. Takeover and release are operator actions that require `processConfirmedStopped`, the same attestation `removeAdmission` requires, and both replace the token the old executor holds. The executor re-reads the freeze row before each object delete, so a paused executor does nothing after it resumes. An object delete that was already sent cannot be recalled, which is why the attestation, not the token, is the authority.
-
