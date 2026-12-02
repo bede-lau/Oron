@@ -774,6 +774,120 @@ test('compiled grocery recipe preview reads a real Hodmedod’s article without 
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled Telegram resumes a named plan started in a separate private web chat',{timeout:30_000},async t=>{
+ const title='Fixture project handoff', task='Fixture review slides';
+ const date=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+ const request='First create a private, no-guests Calendar event called “'+title+'” on '+date+' from 7 to 7:15 pm UTC. Then draft a Google Task called “'+task+'” in my default list.';
+ const show='Show the next approval for my plan “'+title+'”';
+ const status='Did my plan “'+title+'” finish? Include exact sources.';
+ const latest='Show the next approval for my latest plan';
+ const partial='Show the next approval for my plan “Fixture project”';
+ const paths={calendar:'/calendar/v3/calendars/primary/events',tasks:'/tasks/v1/lists/%40default/tasks'};
+ const router=(name,args)=>Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
+ const structured=value=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}]});
+ const writes=[],reads=[],calls=[];
+ let planned=0;
+ const wire=await openWorker(t,async (req,url)=>{
+  if(url.hostname==='api.openai.com'){
+   const body=await req.json();
+   if(body.text?.format?.name==='oron_workflow_plan'){
+    planned++;
+    return structured({status:'plan',question:null,unsupported:[],family:'research-and-capture',objective:'Review the handoff and Task',slots:[],steps:[
+     {id:'details',module:'request.calendar_event',version:1,dependsOn:[],inputs:[],required:true},
+     {id:'event',module:'action.calendar',version:1,dependsOn:['details'],required:true,
+      inputs:['title','start','end','timeZone','description','location','visibility'].map(field=>({name:field,source:'step',value:null,slot:null,fromStep:'details',field}))},
+     {id:'task',module:'action.task',version:1,dependsOn:['event'],required:true,
+      inputs:[{name:'title',source:'literal',value:task,slot:null,fromStep:null,field:null}]},
+    ]});
+   }
+   if(body.text?.format?.name==='personal_memory_facts')return Response.json({error:{message:'fixture skipped learning'}},{status:503});
+   const msg=JSON.parse(body.input).message;
+   if(msg===request)return router('plan_reviewed_workflow',{actions:[
+    {kind:'calendar',instruction:'create a private, no-guests Calendar event called'},
+    {kind:'task',instruction:'draft a Google Task called'},
+   ]});
+   assert.ok([show,status,latest,partial].includes(msg),msg);
+   assert.ok(body.tools.some(tool=>tool.name==='read_workflow_progress'));
+   return router('read_workflow_progress',{operation:msg===status?'status':'review',
+    target:msg===latest?'latest':'named',title:msg===latest?null:msg===partial?'Fixture project':title});
+  }
+  if(url.hostname==='api.telegram.org'){
+   const method=url.pathname.split('/').at(-1);
+   if(method==='getWebhookInfo')return Response.json({ok:true,result:{url:webhook}});
+   calls.push({method,...await req.json()});
+   return Response.json({ok:true,result:{message_id:45000+calls.length}});
+  }
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/profile')
+   return Response.json({emailAddress:'fixture@example.invalid'});
+  if(url.hostname==='www.googleapis.com'){
+   if(url.pathname===paths.calendar&&req.method==='POST'){
+    writes.push({kind:'calendar',data:await req.json()});
+    return Response.json({id:writes[0].data.id});
+   }
+   if(writes.length&&url.pathname===paths.calendar+'/'+writes[0].data.id){
+    reads.push('calendar');
+    return Response.json({...writes[0].data,status:'confirmed',htmlLink:'https://calendar.google.com/event?eid='+writes[0].data.id});
+   }
+   if(url.pathname.endsWith('/freeBusy'))return Response.json({calendars:{primary:{busy:[]}}});
+   if(url.pathname.includes('/calendar/v3/'))return Response.json({items:[]});
+  }
+  if(url.hostname==='tasks.googleapis.com'){
+   if(url.pathname==='/tasks/v1/users/@me/lists')return Response.json({items:[{id:'fixture-default',title:'My Tasks'}]});
+   if(url.pathname==='/tasks/v1/users/@me/lists/%40default')return Response.json({id:'fixture-default',title:'My Tasks'});
+   if(url.pathname===paths.tasks&&req.method==='POST'){
+    writes.push({kind:'tasks',data:await req.json()});
+    return Response.json({id:'verified-task'});
+   }
+   if(url.pathname===paths.tasks+'/verified-task'){
+    reads.push('tasks');
+    return Response.json({...writes[1].data,id:'verified-task',webViewLink:'https://tasks.google.com/task/verified-task'});
+   }
+  }
+ });
+ const enc=new TextEncoder(),iv=crypto.getRandomValues(new Uint8Array(12));
+ const key=await crypto.subtle.importKey('raw',Buffer.alloc(32,28),{name:'AES-GCM'},false,['encrypt']);
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(owner)},key,enc.encode('synthetic-plan-credential'));
+ const googleAccessToken=Buffer.from(iv).toString('base64')+'.'+Buffer.from(cipher).toString('base64');
+ await wire.db.prepare('UPDATE keys SET value=? WHERE key=?').bind(JSON.stringify({
+  telegramTransport:'webhook',telegramWebhookUrl:webhook,telegramChatId:'901',telegramUserId:'901',timeZone:'UTC',
+  quietHours:{start:'00:00',end:'00:00'},googleAccessToken,googleExpires:Date.now()+3600000,
+  googleConnectionId:'fixture-plan-account',googleScopes:['https://www.googleapis.com/auth/calendar.events','https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/tasks'],
+ }),'settings:'+owner).run();
+ const parent='fixture-plan-origin',dest='fixture-plan-telegram',now=Date.now();
+ for(const id of [parent,dest])await wire.db.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').bind(id,owner,'conversation',
+  JSON.stringify({title:id,messageCount:0}),now,now).run();
+ await wire.db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('default-conversation:'+owner,dest,now).run();
+ const web=await wire.api(owner,'/api/chat',{conversationId:parent,message:request});
+ assert.equal(web.actionIds?.length,1,JSON.stringify(web.reply));
+ const approvals=()=>calls.filter(c=>c.method==='editMessageReplyMarkup'&&c.reply_markup.inline_keyboard[0][0].text==='Approve & run');
+ const say=text=>wire.hook(wire.update(901,{text}));
+ const last=()=>calls.findLast(c=>c.method==='sendMessage');
+ await say(latest);
+ assert.match(last()?.text??'',/in this chat/);
+ await say(partial);
+ assert.match(last()?.text??'',/exact name/);
+ assert.equal(approvals().length,0);
+ await say(show);
+ assert.equal(approvals().length,1,JSON.stringify(last()?.text));
+ assert.equal(writes.length,0);
+ for(const [index,updateId] of [[0,46001],[1,46002]]){
+  const card=approvals()[index];
+  assert.ok(card,'each verified step opens a separate approval');
+  const callback={update_id:updateId,callback_query:{id:String(updateId),from:{id:901},message:{message_id:card.message_id,chat:{id:901,type:'private'}},data:card.reply_markup.inline_keyboard[0][0].callback_data}};
+  await wire.hook(callback);
+  await wire.hook(callback);
+  assert.equal(writes.length,index+1,'only the approved step writes once');
+ }
+ assert.deepEqual(reads,['calendar','tasks']);
+ await say(status);
+ assert.match(last()?.text??'',/verified each action/);
+ assert.deepEqual(last().entities.filter(e=>e.type==='text_link').map(e=>e.url),[
+  'https://calendar.google.com/event?eid='+writes[0].data.id,'https://tasks.google.com/task/verified-task',
+ ]);
+ assert.equal(planned,1);
+ assert.deepEqual(wire.unexpected,[]);
+});
+
 test('compiled Telegram action can finish a commitment saved in a separate private chat',{timeout:30_000},async t=>{
  const eventsPath='/calendar/v3/calendars/primary/events',mailId='synthetic-gmail-source';
  const router=(name,args)=>Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});

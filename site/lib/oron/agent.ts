@@ -1475,11 +1475,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  if(dispatch?.tool==='read_workflow_progress'){
   const {readWorkflowProgress}=await import('./workflow-progress');
-  const progress=await readWorkflowProgress(owner,conversation.id,message,dispatch.arguments);
+  const progress=await readWorkflowProgress(owner,conversation.id,message,dispatch.arguments,inventoryAllowed);
   const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
   if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
   return await saveDeterministicAnswer({reply:progress.reply,completion:{status:progress.completion??'needs_input',checks:[],limitations:[]},
-   details:{workflowRunId:progress.runGuard?.id,workflowProgressGuard:progress.runGuard,actionGuards:progress.actions},reason:'workflow_progress',
+   details:{workflowRunId:progress.runGuard?.id,workflowProgressGuard:progress.runGuard,actionGuards:progress.actions,
+    workflowProgressPair:progress.runGuard&&options.telegramCommitmentPair},reason:'workflow_progress',
    sourceRevisions:[],...progress.provenance,actionIds:progress.actionIds,anchor:false,modelAccounting:{stages:dispatchReceipts},
    conflict:'That plan changed while I was checking. Try again'});
  }
