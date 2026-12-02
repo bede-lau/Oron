@@ -181,24 +181,45 @@ export function createWakeupEngine({sql,publish,config,fetchImpl=globalThis.fetc
   return {kind,published:publication==='published',...(lanes?{lanes}:{})};
  }
 
- /** Takes over as the only sender. The control swap is the whole commit: chain rows and the first publishes follow from it and can be redone by anyone. */
+ /**
+  * Installs a new generation owned by this deployment in place of exactly the control value the caller observed. One attempt, no re-read:
+  * if anything else changed the row in between (a stop, another promotion, another start) the swap fails and nothing is reactivated or overwritten.
+  * The swap is the whole commit; chain rows and the first publishes follow from it and can be redone by anyone.
+  */
+ async function install(observed:Stored<Control>,event:string){
+  const at=now();
+  const control:Control={generation:(observed.value?.generation||0)+1,status:'active',token:randomId(),deploymentId:config.deploymentId,startedAt:at,interval:config.interval,watchdogInterval:config.watchdogInterval};
+  if(!await swap(CONTROL,observed.raw,control))return {ok:false as const,reason:'moved',problems:['The scheduler control row changed; read health and decide again.']};
+  const live:Live={raw:JSON.stringify(control),value:control};
+  const published=await publishOutbox(live,'wake')==='published';
+  const watchdogPublished=await publishOutbox(live,'watchdog')==='published';
+  // Earlier generations' chain rows are dead weight; the fence keeps a superseded caller from removing a newer generation's rows.
+  await sql.prepare('DELETE FROM keys WHERE key>=? AND key<? AND key NOT IN (?,?) AND EXISTS (SELECT 1 FROM keys WHERE key=? AND value=?)')
+   .bind(CHAIN,CHAIN.slice(0,-1)+';',chainKey(control.generation,'wake'),chainKey(control.generation,'watchdog'),CONTROL,live.raw).run();
+  const draining=await inFlightWork();
+  log(JSON.stringify({event,generation:control.generation,interval:control.interval,published,watchdogPublished,draining:draining.length}));
+  return {ok:true as const,generation:control.generation,published,watchdogPublished,draining};
+ }
+ /** Explicit start: from never started, from stopped, or a restart by the deployment that already owns the chain. It never takes an active chain from another deployment; that is `promote`. */
  async function start(){
-  if(!usable())return {ok:false as const,problems:config.problems};
-  for(let attempt=0;attempt<LIMITS.casAttempts;attempt++){
-   const stored=await read<Control>(CONTROL),at=now();
-   const control:Control={generation:(stored.value?.generation||0)+1,status:'active',token:randomId(),deploymentId:config.deploymentId,startedAt:at,interval:config.interval,watchdogInterval:config.watchdogInterval};
-   if(!await swap(CONTROL,stored.raw,control))continue;
-   const live:Live={raw:JSON.stringify(control),value:control};
-   const published=await publishOutbox(live,'wake')==='published';
-   const watchdogPublished=await publishOutbox(live,'watchdog')==='published';
-   // Earlier generations' chain rows are dead weight; the fence keeps a slower, older start from removing a newer generation's rows.
-   await sql.prepare('DELETE FROM keys WHERE key>=? AND key<? AND key NOT IN (?,?) AND EXISTS (SELECT 1 FROM keys WHERE key=? AND value=?)')
-    .bind(CHAIN,CHAIN.slice(0,-1)+';',chainKey(control.generation,'wake'),chainKey(control.generation,'watchdog'),CONTROL,live.raw).run();
-   const draining=await inFlightWork();
-   log(JSON.stringify({event:'vercel_wake_started',generation:control.generation,interval:control.interval,published,watchdogPublished,draining:draining.length}));
-   return {ok:true as const,generation:control.generation,published,watchdogPublished,draining};
-  }
-  return {ok:false as const,problems:['The scheduler control row is contended.']};
+  if(!usable())return {ok:false as const,reason:'disabled',problems:config.problems};
+  const observed=await read<Control>(CONTROL);
+  if(observed.raw&&!observed.value)return {ok:false as const,reason:'corrupt',problems:['The scheduler control row is unreadable.']};
+  if(observed.value?.status==='active'&&observed.value.deploymentId!==config.deploymentId)return {ok:false as const,reason:'active_elsewhere',problems:['Another deployment owns the active chain; use promote.']};
+  return install(observed,'vercel_wake_started');
+ }
+ /**
+  * Explicit promotion or rollback: moves an active chain to this deployment. The caller names the generation it saw in health, so a
+  * promotion decided against an older state (since stopped, or since promoted to a newer deployment) is refused instead of applied.
+  */
+ async function promote({expectedGeneration}:{expectedGeneration:number}){
+  if(!usable())return {ok:false as const,reason:'disabled',problems:config.problems};
+  const observed=await read<Control>(CONTROL);
+  if(!observed.value)return {ok:false as const,reason:'never_started',problems:['Nothing to promote; use start.']};
+  if(observed.value.generation!==expectedGeneration)return {ok:false as const,reason:'moved',problems:['The scheduler generation is not the one named.']};
+  if(observed.value.status!=='active')return {ok:false as const,reason:'stopped',problems:['A stopped scheduler is not promoted; use start.']};
+  if(observed.value.deploymentId===config.deploymentId)return {ok:true as const,generation:observed.value.generation,published:true,watchdogPublished:true,draining:await inFlightWork(),unchanged:true};
+  return install(observed,'vercel_wake_promoted');
  }
  /** Stops the chain durably and reports requests that were already admitted. Works even when sending is misconfigured, so the fallback is always reachable. */
  async function stop(){
@@ -224,19 +245,15 @@ export function createWakeupEngine({sql,publish,config,fetchImpl=globalThis.fetc
   return {ok:!failed,republished:wake.republished,...(wake.reason?{reason:wake.reason}:{}),watchdogRepublished:watchdog.republished};
  }
  /**
-  * Unattended recovery. Never starts a scheduler that was not started or was stopped. On the owning deployment it repairs; on another
-  * deployment it takes over only when the caller vouches that this request arrived through production routing (`takeover`).
+  * Unattended recovery. It only ever repairs the chain of the deployment the control row already names: it never starts a scheduler
+  * that was not started or was stopped, and never moves ownership, so a delayed or misrouted sweep cannot reactivate or overwrite anything.
   */
- async function recover({takeover}:{takeover:boolean}){
+ async function recover(){
   if(!usable())return {ok:false as const,action:'disabled' as const};
   const control=await read<Control>(CONTROL);
   if(!control.value)return {ok:true as const,action:'none' as const,reason:'never_started'};
   if(control.value.status!=='active')return {ok:true as const,action:'none' as const,reason:'stopped'};
-  if(control.value.deploymentId!==config.deploymentId){
-   if(!takeover)return {ok:true as const,action:'none' as const,reason:'deployment'};
-   const started=await start();
-   return started.ok?{ok:started.published,action:'takeover' as const,generation:started.generation,draining:started.draining.length}:{ok:false as const,action:'none' as const,reason:'contended'};
-  }
+  if(control.value.deploymentId!==config.deploymentId){log(JSON.stringify({event:'vercel_wake_unowned_sweep',generation:control.value.generation}));return {ok:true as const,action:'none' as const,reason:'deployment'};}
   const repaired=await repair();
   return {ok:repaired.ok,action:repaired.republished||repaired.watchdogRepublished?'repaired' as const:'healthy' as const};
  }
@@ -258,6 +275,6 @@ export function createWakeupEngine({sql,publish,config,fetchImpl=globalThis.fetc
    studentTopicWatchWorker:config.studentTopicWatchWorker,studentTopicWatchRuns:s.runs,studentTopicWatchLastAt:s.lastAt,studentTopicWatchLastStatus:s.lastStatus,studentTopicWatchFailures:s.failures,
    studentTopicWatchNextDelayMs:delay(s),studentTopicWatchInFlight:!!s.inFlight&&s.inFlight.leaseUntil>at,studentTopicWatchLastCounts:s.lastCounts};
  }
- return {handle,start,stop,repair,recover,health};
+ return {handle,start,promote,stop,repair,recover,health};
 }
 export type WakeupEngine=ReturnType<typeof createWakeupEngine>;

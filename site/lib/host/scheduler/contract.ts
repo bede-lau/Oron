@@ -21,7 +21,7 @@ export type SchedulerCallerDeclaration={automationId:string};
 export type LaneName='tick'|'student-topic-watch';
 
 export type SchedulerConfig={enabled:boolean;adminEnabled:boolean;targetOrigin:string;secret:string;siteAccessToken:string;caller?:SchedulerCallerDeclaration;
- interval:number;watchdogInterval:number;studentTopicWatchWorker:boolean;deploymentId:string;cronSecret:string;problems:string[]};
+ interval:number;watchdogInterval:number;studentTopicWatchWorker:boolean;deploymentId:string;routingHost:string;cronSecret:string;problems:string[]};
 
 /** Reads named settings only; it is never a pass-through of the whole environment. Names shared with the Railway sender keep their meaning. */
 export function readSchedulerConfig(env:Record<string,string|undefined>):SchedulerConfig{
@@ -51,5 +51,7 @@ export function readSchedulerConfig(env:Record<string,string|undefined>):Schedul
   else caller={automationId:id};
  }
  return {enabled,adminEnabled:enabled&&env.ORON_VERCEL_SCHEDULER_ADMIN==='true',targetOrigin,secret,siteAccessToken,...(caller?{caller}:{}),interval,watchdogInterval,
-  studentTopicWatchWorker:env.ORON_STUDENT_TOPIC_WATCH_WORKER==='true',deploymentId:String(env.VERCEL_DEPLOYMENT_ID||''),cronSecret:cronSecret.length>=LIMITS.minCronSecretChars?cronSecret:'',problems};
+  studentTopicWatchWorker:env.ORON_STUDENT_TOPIC_WATCH_WORKER==='true',deploymentId:String(env.VERCEL_DEPLOYMENT_ID||''),
+  // The host that production routing answers on: the platform's production domain, or a named host for a qualification run.
+  routingHost:String(env.ORON_VERCEL_SCHEDULER_HOST||env.VERCEL_PROJECT_PRODUCTION_URL||'').toLowerCase(),cronSecret:cronSecret.length>=LIMITS.minCronSecretChars?cronSecret:'',problems};
 }

@@ -705,7 +705,7 @@ Status: implemented and verified with fixtures only (synthetic JPEG and PNG byte
 
 ### Vercel Queue wake-up candidate (fixture-verified, not deployed)
 
-Lifecycle: signed `start` commits a new generation, token and owner in one control write; the pacemaker and watchdog chain rows follow from it and are rebuilt if missing → each delivered message is checked against the control row, claims its sequence number under the control fence, records and publishes its successor on the fixed grid → a pacemaker wake then admits each due lane under the same fence and a lease of the lane timeout plus 15 seconds → signed `stop` or an unset flag ends both chains within one period and reports requests still open. An expired lease is recorded as `failed:interrupted`. `Retry-After` on 429 or 503 and failure doubling follow the Railway rules. A wake not claimed within `max(interval, 60 s)` of its due time is republished by the watchdog; the cron sweep repairs when both chains are gone and moves ownership to the deployment serving production.
+Lifecycle: signed `start` commits a new generation, token and owner in one control write; the pacemaker and watchdog chain rows follow from it and are rebuilt if missing → each delivered message is checked against the control row, claims its sequence number under the control fence, records and publishes its successor on the fixed grid → a pacemaker wake then admits each due lane under the same fence and a lease of the lane timeout plus 15 seconds → signed `stop` or an unset flag ends both chains within one period and reports requests still open. An expired lease is recorded as `failed:interrupted`. `Retry-After` on 429 or 503 and failure doubling follow the Railway rules. A wake not claimed within `max(interval, 60 s)` of its due time is republished by the watchdog; the cron sweep repairs when both chains are gone, on the owning deployment only. Promotion and rollback are a signed `promote/<deployment>/<generation>` that checks the production host and the deployment it reached, and applies only to the generation it names.
 
 | Case | Evidence (`site/tests/vercel-scheduler.test.ts`, fake time, disposable store, intercepted queue and HTTP) |
 | --- | --- |
@@ -713,7 +713,7 @@ Lifecycle: signed `start` commits a new generation, token and owner in one contr
 | Duplicate and concurrent delivery, lost publish response, rejected publish | verified |
 | Crash mid-request, lost wake, start that never published | verified |
 | Start killed after its control commit, at three points | verified |
-| Concurrent starts, repairs and recoveries | verified |
+| Concurrent starts, repairs, recoveries and promotions | verified |
 | Stop or takeover while a wake is publishing, or just before its chain claim or lane admission | verified |
 | In-flight request reported by stop and takeover, awaited by the new owner, result kept | verified |
 | Concurrent generations, other deployment, stopped, forged and superseded wakes | verified |
@@ -722,6 +722,8 @@ Lifecycle: signed `start` commits a new generation, token and owner in one contr
 | Durable health without credentials | verified |
 | Receipt by the Site verifier, legacy and v2, replay refused | verified |
 | Watchdog repairs a lost wake; pacemaker repairs a lost watchdog | verified |
-| Cron sweep: authentication, repair, takeover on promotion, promotion-gap flap, stopped stays stopped | verified |
+| Cron sweep: authentication, repair on the owner only, stale previous-deployment runs change nothing, stopped stays stopped | verified |
+| Sweep, promotion or restart suspended after its control read while a stop or a newer promotion wins | verified |
+| Signed promotion to a second and third deployment, routing refusals, stale promotions refused, rollback | verified |
 | Entries off by default, admin signature bound to the action path, preview deployments excluded | verified |
-| Hosted queue delays, billing per wake, consumer privacy, deployment pinning, cron slots, store atomicity under real concurrency | not verified (needs a private hosted qualification) |
+| Hosted queue delays, billing per wake, consumer privacy, deployment pinning, production-host routing, cron slots, store atomicity under real concurrency | not verified (needs a private hosted qualification) |
