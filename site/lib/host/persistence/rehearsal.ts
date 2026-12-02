@@ -5,7 +5,7 @@
 export type MigrationErrorCode =
   | "unsupported_value" | "unknown_table" | "schema_mismatch" | "source_changed" | "digest_mismatch" | "mixed_epochs"
   | "target_not_empty" | "restore_in_progress" | "already_verified" | "stale_lease" | "batch_failed" | "conflict"
-  | "missing_object" | "cross_owner_link" | "unclassified_object" | "not_verified" | "pair_mismatch";
+  | "missing_object" | "cross_owner_link" | "unclassified_object" | "not_verified" | "pair_mismatch" | "not_frozen" | "quarantined";
 export class MigrationError extends Error {
   readonly code: MigrationErrorCode;
   constructor(code: MigrationErrorCode, message: string, options?: { cause?: unknown }) {
@@ -434,3 +434,7 @@ export async function assertRestoreVerified(stores: Stores, expectedDigest: stri
   if (!held || held.state.status !== "verified" || held.state.manifest !== expectedDigest) throw new MigrationError("not_verified", "This store has no verified restore of the approved export.");
   if (!sameMarker(await readMarker(stores.bucket), held.state)) throw new MigrationError("pair_mismatch", "This object store is not the one verified with this database.");
 }
+
+/** Shared with the reverse recovery module, which applies the same exact-value and validate-at-use rules. */
+export const rehearsalInternals = { TABLES, sha256, quote, pkOf, readPage, columnsOf, schemaDigest, listKeys, describeObject, archivedChunk, archivedObject, objectOwner };
+export type SnapshotTable = Table;

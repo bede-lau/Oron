@@ -16,9 +16,11 @@ type Stores = { db: D1Database; bucket: R2Bucket };
 export const FREEZE_KEY = "migration:freeze";
 export const FREEZE_EPOCH_KEY = "migration:freeze-epoch";
 export const ADMISSION_PREFIX = "migration:admission:";
+/** While this row exists the freeze cannot be thawed. Written and removed by persistence/reverse.ts only. */
+export const HOLD_KEY = "migration:hold";
 const ADMISSION_END = "migration:admission;";
 
-export type FreezeCode = "frozen" | "already_frozen" | "not_frozen" | "stale_freeze" | "drain_timeout" | "not_drained" | "source_changed" | "not_attested";
+export type FreezeCode = "frozen" | "already_frozen" | "not_frozen" | "stale_freeze" | "drain_timeout" | "not_drained" | "source_changed" | "not_attested" | "held";
 export class FreezeError extends Error {
   readonly code: FreezeCode;
   constructor(code: FreezeCode, message: string) { super(message); this.name = "FreezeError"; this.code = code; }
@@ -182,7 +184,9 @@ export async function confirmQuiescent(stores: Stores, input: { epoch: number; n
 
 /** Ends the freeze, including one that is still draining or has failed. Writers are admitted again; the epoch is spent. */
 export async function thaw(db: D1Database, input: { token: string }) {
-  const result = await db.prepare("DELETE FROM keys WHERE key=? AND json_extract(value,'$.token')=?").bind(FREEZE_KEY, input.token).run();
+  // A recovery hold keeps this writer closed whatever the freeze token: it is lifted only by the recovery's own checks.
+  const result = await db.prepare("DELETE FROM keys WHERE key=? AND json_extract(value,'$.token')=? AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)").bind(FREEZE_KEY, input.token, HOLD_KEY).run();
+  if (!result.meta.changes && await db.prepare("SELECT 1 AS held FROM keys WHERE key=?").bind(HOLD_KEY).first()) throw new FreezeError("held", "A recovery hold keeps this writer closed.");
   if (!result.meta.changes) throw new FreezeError("stale_freeze", "This freeze is no longer current.");
 }
 
