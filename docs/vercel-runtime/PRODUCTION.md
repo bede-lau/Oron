@@ -99,6 +99,27 @@ All on Node v24.23.0 in `site/`, synthetic values only, no network beyond loopba
 - `/mcp` `tools/list` answers with the static tool list without a caller check. That is the existing route behaviour, not something this root adds; it is for the MCP branch to close.
 - Not run on this branch: the existing compiled e2e and browser suites, the workerd files, and anything with the production root open (it needs a hosted store).
 
+### After the review of 3cae74e (provider mutations, rollback order)
+
+One sequential run on the tree with the structural change (Node v24.23.0, in `site/`, synthetic only).
+
+| Command | Result |
+|---|---|
+| `npm run test:backend` | 3824 tests, 3806 pass, 0 fail, 18 skipped |
+| `npx tsc --noEmit -p .`, `npm run lint` | exit 0, exit 0 |
+| `tests/production-composition.test.ts` | 5 of 5 pass |
+| `npm run build` (Sites Worker) and the five CI workerd files | exit 0; 73 tests, 61 pass, 0 fail, 12 skipped |
+| `npm run build:vercel`, then `vercel-next-start`, `vercel-webhooks`, `identity-link-built-hosts` e2e | exit 0; 8 tests, 7 pass, 1 fail (see below) |
+| `ORON_HOST_AUTH=oidc npm run build:vercel`, then `tests/integration-compiled.e2e.ts` | exit 0; 3 of 3 pass |
+| `ORON_HOST_MODE=production npm run build:vercel`, then `bash tests/production-closed-probe.sh` | exit 0; same closed answers as above in all four cases |
+| `ORON_HOST_MODE=production-fixture npm run build:vercel`, then `tests/production-compiled.e2e.ts` | exit 0; 1 of 1 pass |
+
+- **The one failure:** in `identity-link-built-hosts.e2e.mjs`, the compiled Sites Worker under local wrangler answered 503 instead of 404 to one `POST /account-link/approve` while three test files ran at once. Rerun alone twice: 2 of 2 pass both times. The cause of the 503 was not established.
+- **Compiled fixture (`tests/production-compiled.e2e.ts`).** `next start` on the test-only fixture root: the real production host, fence and application routes; stores are a libSQL file and a directory restored by the real workflow; the owner's session and link rows are written directly; a preload records every non-loopback request and answers it locally. Active: the owner's `POST /api/integrations/disconnect` reaches the recorded provider (`getWebhookInfo`, `deleteWebhook`), twice. Frozen: 503. After drain, `deactivate` and thaw, on the same running process still configured `active`: three more attempts are refused, a tick signed with the receiver key, one signed with the Sites key and a service tick are refused, and the recorder holds no new line of any kind. The owner can still read and the sign-in redirect is still offered.
+- **Sensitivity, run once by hand and not kept:** with provider settings left readable and the outbound condition on, the disconnects still reach no provider; with both removed the test fails on a recorded provider request; with only the condition removed it passes (hidden settings alone stop this particular path, because this fixture's token comes from a setting).
+- **Not shown on the compiled host:** a credential held in the restored data (not a setting) being stopped by the outbound condition, and the staged sign-in code exchange. Both are covered only by `tests/production-composition.test.ts`, with the real fence and host and a synthetic provider.
+- Not run on this tree: browser suites, the OIDC-build e2e files other than `integration-compiled`, anything on a hosted store.
+
 ## Gaps and limits
 
 - Not run on a compiled host with real stores: the hosted connector, `after()` and `headers()` bindings in `vercel/production-composition.ts` are type-checked and built but exercised only in their closed state.
@@ -131,3 +152,4 @@ All on Node v24.23.0 in `site/`, synthetic values only, no network beyond loopba
 - 5: PRODUCTION.md rewritten as the contract; architecture.md, design.md and decisions.md appended. Full check run started in the worktree (status in /tmp/p.status, logs /tmp/p-*.log): tsc, lint, backend, Sites build, Vercel build, OIDC build, production-root build. Remaining: read results, compiled closed-state probe of the production build with legacy flags, fill the Evidence section (placeholder still present), push.
 - 6: evidence recorded; compiled closed-state probe added as `site/tests/production-closed-probe.sh`; cutover-freeze structural test updated for `applicationDatabase`. Pushed. Remaining for this branch: full backend rerun, existing compiled/browser suites, staged 500→503 answer.
 - 7 (review of 3cae74e): provider mutations now need the active store. `cutover/fence.ts` `outbound(dispatch, condition)` runs a host condition under the admission; `cutover/runtime.ts` reads optional root exports `outboundCondition` and `prepareRequest`; `production/host.ts` implements both (only the sign-in flow's POST to the configured token endpoint passes while not active; provider settings readable only when the store was observed active). Unit test extended (5 of 5). Remaining: compiled fixture (test-only root over a libSQL file, recorder preload) proving zero provider effects after deactivate+thaw, rollback section rewrite, docs for the two new hooks, full backend, push.
+- 8: review fixes verified and recorded (section "After the review of 3cae74e"); pushed. Open: reverse reconciliation has no accepted implementation; staged write answers 500; unexplained single 503 from local wrangler; this branch still on Next 16.3.4 (patch is on `codex/oron-next-patch`).

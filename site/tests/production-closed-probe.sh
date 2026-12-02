@@ -5,7 +5,7 @@ run(){ label=$1; shift
  echo "== $label"
  for r in "GET /" "GET /host-auth/signin" "GET /host-auth/callback?code=x&state=y" "GET /account-link/begin" "GET /api/service/status" "POST /api/service/tick" "POST /mcp" "POST /api/scheduler/tick" "POST /api/scheduler/student-topic-watches" "POST /api/telegram/webhook" "GET /api/state"; do set -- $r
   code=$(curl -s -o /tmp/prod-body -w '%{http_code}' -X $1 -H 'content-type: application/json' -H 'authorization: Bearer synthetic-legacy-automation-0123456789abcdef' -H 'x-telegram-bot-api-secret-token: synthetic-telegram-secret' --data-binary "$([ $1 = POST ] && echo '{}')" "http://127.0.0.1:4391$2"); echo "$1 $2 -> $code $(head -c 90 /tmp/prod-body | tr '\n' ' ')"; done
- kill $pid; wait $pid 2>/dev/null; grep -c "synthetic-" /tmp/prod-probe-$label.log
+ kill $pid; wait $pid 2>/dev/null; echo "synthetic values in the server log: $(grep -c "synthetic-" /tmp/prod-probe-$label.log)"
 }
 LEGACY="SITE_OWNER_PRIVATE=1 SERVICE_TICKS_ENABLED=1 AUTOMATION_SECRET=synthetic-legacy-automation-0123456789abcdef SCHEDULER_SECRET=synthetic-sites-scheduler-key-0123456789abcdef TELEGRAM_WEBHOOK_SECRET=synthetic-telegram-secret ORON_HOST_AUTH=oidc ORON_PERSISTENCE=hosted-synthetic ORON_CUTOVER_FENCE=synthetic"
 run unset $LEGACY
