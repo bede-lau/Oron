@@ -15,3 +15,4 @@ Status: **planned; nothing implemented yet.** Branch `codex/oron-vercel-producti
 ## Checkpoints
 
 - 0: plan written. No source edit yet.
+- 1: wrote `site/lib/host/production/control.ts` (activation row, `stage`, `activate`, `deactivate`, `activationGuard`, `readOnlyBucket`). Untested, not type-checked. Next: `config.ts`, `host.ts`.
