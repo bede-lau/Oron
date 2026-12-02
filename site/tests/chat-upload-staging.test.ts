@@ -597,7 +597,7 @@ test('staging joins durable admission: an in-flight upload holds the drain, a fr
   let held = null as { epoch: number; token: string } | null;
   t.after(async () => { if (held) await cutover.thaw(db, held).catch(() => undefined); });
   const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected;
-  const purge = (freeze: { epoch: number; token: string }, enabled = true) => transient.purgeTransientState({ ...stores, enabled, epoch: freeze.epoch, token: freeze.token, now: () => 1234 });
+  const purge = (freeze: { epoch: number; token: string }, enabled = true, stopped = false) => transient.purgeTransientState({ ...stores, enabled, epoch: freeze.epoch, token: freeze.token, now: () => 1234, ...(stopped ? { takeover: { processConfirmedStopped: true } } : {}) });
   const files = [synthetic('a.png', 'image/png', MiB), synthetic('b.pdf', 'application/pdf', MiB)], conversationId = await conversation(), requestId = crypto.randomUUID();
   const { reference } = await (await open(requestId, conversationId, files)).json() as { reference: string };
   assert.equal((await part(reference, 0, files[0].file)).status, 200);
@@ -662,30 +662,35 @@ test('staging joins durable admission: an in-flight upload holds the drain, a fr
   assert.equal((await open(crypto.randomUUID(), conversationId, files)).status, 503, 'still frozen');
   assert.equal(await transient.transientPurgeProof(db), null);
   await assert.rejects(purge({ epoch: freeze.epoch, token: 'wrong' }), code('claimed'), 'another token cannot resume the claim');
-  await assert.rejects(transient.releaseTransientPurge({ db, enabled: true, epoch: freeze.epoch, token: 'wrong' }), code('claimed'));
-  await assert.rejects(transient.releaseTransientPurge({ db, enabled: false, epoch: freeze.epoch, token: freeze.token }), code('disabled'));
+  await assert.rejects(purge(freeze), code('claimed'), 'nor can the same token, without the attestation that the executor stopped');
+  await assert.rejects(transient.releaseTransientPurge({ db, enabled: true, epoch: freeze.epoch, token: 'wrong', processConfirmedStopped: true }), code('claimed'));
+  await assert.rejects(transient.releaseTransientPurge({ db, enabled: false, epoch: freeze.epoch, token: freeze.token, processConfirmedStopped: true }), code('disabled'));
+  await assert.rejects(transient.releaseTransientPurge({ db, enabled: true, epoch: freeze.epoch, token: freeze.token, processConfirmedStopped: false }), code('not_attested'));
+  await assert.rejects(cutover.thaw(db, freeze), code('stale_freeze'));
   // Release without a proof: the operator token works again, nothing was proven.
-  assert.deepEqual(await transient.releaseTransientPurge({ db, enabled: true, epoch: freeze.epoch, token: freeze.token }), { released: true });
+  assert.deepEqual(await transient.releaseTransientPurge({ db, enabled: true, epoch: freeze.epoch, token: freeze.token, processConfirmedStopped: true }), { released: true });
   assert.equal(await claimRow(), null);
   assert.equal(await transient.transientPurgeProof(db), null);
   assert.equal((await transient.transientState(stores)).rows, 3, 'rows are deleted only after every object delete succeeded');
 
-  // Crash again, then resume the same claim. A thaw is attempted while an object delete is paused.
+  // Crash again, then take over the same claim (attested). A thaw is attempted while an object delete is paused.
   bucket.delete = async () => { bucket.delete = remove; throw new Error('synthetic crash'); };
   await assert.rejects(purge(freeze), /synthetic crash/);
   const resumedClaim = (JSON.parse((await claimRow())!) as { claim: string }).claim;
   let pausedDelete = () => {}; const deleteGate = new Promise<void>(resolve => { pausedDelete = resolve; });
   let deleting = () => {}; const atDelete = new Promise<void>(resolve => { deleting = resolve; });
   bucket.delete = async keys => { bucket.delete = remove; deleting(); await deleteGate; return remove.call(bucket, keys); };
-  const running = purge(freeze);
+  const running = purge(freeze, true, true);
   await atDelete;
+  await assert.rejects(purge(freeze), code('claimed'), 'a second executor with the same token is refused while the first is active');
+  await assert.rejects(transient.releaseTransientPurge({ db, enabled: true, epoch: freeze.epoch, token: freeze.token, processConfirmedStopped: false }), code('not_attested'));
   await assert.rejects(cutover.thaw(db, freeze), code('stale_freeze'), 'a thaw during the object delete is refused');
   await assert.rejects(cutover.beginFreeze(db, { now: Date.now(), drainMs: 1 }), code('already_frozen'));
   assert.equal((await part(empty.reference, 0, files[0].file)).status, 503, 'and no writer is admitted meanwhile');
   assert.deepEqual(await cutover.listAdmissions(db), []);
   pausedDelete();
   const proof = await running;
-  assert.equal(proof.claim, resumedClaim, 'the crashed claim was resumed, not replaced');
+  assert.equal(proof.claim, resumedClaim, 'the crashed claim was taken over, not replaced');
   assert.deepEqual(proof, { epoch: freeze.epoch, claim: resumedClaim, purgedRows: 3, purgedObjects: 3, remaining: { rows: 0, objects: 0 }, checks: 2, checkedAt: 1234 });
   assert.deepEqual(await transient.transientPurgeProof(db), proof);
   assert.equal(await claimRow(), null, 'the claim ends with the proof');
@@ -712,8 +717,51 @@ test('staging joins durable admission: an in-flight upload holds the drain, a fr
   assert.deepEqual(await transient.transientState(stores), { rows: 0, objects: 1 });
   await cutover.extendDrain(db, { token: second.token, now: 3_000, drainMs: 60_000 });
   await cutover.awaitDrain(stores, { token: second.token, now: () => 3_001, sleep: async () => undefined });
-  assert.deepEqual(await purge(second).then(result => [result.epoch, result.purgedRows, result.purgedObjects]), [second.epoch, 0, 1]);
+
+  // One executor per claim. The first executor is paused while it lists objects; an attested takeover replaces it.
+  const list = bucket as unknown as { list: (options?: unknown) => Promise<unknown> }, listObjects = list.list;
+  const pauseList = () => {
+    let go = () => {}; const gate = new Promise<void>(resolve => { go = resolve; });
+    let at = () => {}; const reached = new Promise<void>(resolve => { at = resolve; });
+    list.list = async options => { list.list = listObjects; at(); await gate; return listObjects.call(bucket, options); };
+    return { go, reached };
+  };
+  let deletes = 0;
+  bucket.delete = async keys => { deletes += 1; return remove.call(bucket, keys); };
+  t.after(() => { bucket.delete = remove; list.list = listObjects; });
+  let pause = pauseList();
+  const firstExecutor = purge(second).then(() => 'finished', error => (error as { code?: string }).code);
+  await pause.reached;
+  await assert.rejects(purge(second), code('claimed'), 'same token, concurrent resume');
+  await assert.rejects(transient.releaseTransientPurge({ db, enabled: true, epoch: second.epoch, token: second.token, processConfirmedStopped: false }), code('not_attested'));
+  await assert.rejects(cutover.thaw(db, second), code('stale_freeze'));
+  assert.deepEqual(await purge(second, true, true).then(result => [result.epoch, result.purgedRows, result.purgedObjects]), [second.epoch, 0, 1]);
+  assert.equal(deletes, 1);
+  pause.go();
+  assert.equal(await firstExecutor, 'epoch_changed', 'the replaced executor stops at its next check');
+  assert.equal(deletes, 1, 'and issues no delete');
+  assert.equal((await transient.transientPurgeProof(db))?.epoch, second.epoch, 'one proof, from the executor that held the claim');
   await cutover.thaw(db, second); held = null;
+
+  // A paused executor, an attested release, a thaw, new live uploads: when the executor resumes it does no I/O.
+  const third = held = await cutover.beginFreeze(db, { now: Date.now(), drainMs: 60_000 });
+  await cutover.awaitDrain(stores, { token: third.token, now: Date.now, sleep: async () => undefined });
+  deletes = 0; pause = pauseList();
+  const pausedExecutor = purge(third).then(() => 'finished', error => (error as { code?: string }).code);
+  await pause.reached;
+  await assert.rejects(cutover.thaw(db, third), code('stale_freeze'));
+  assert.deepEqual(await transient.releaseTransientPurge({ db, enabled: true, epoch: third.epoch, token: third.token, processConfirmedStopped: true }), { released: true });
+  await cutover.thaw(db, third); held = null;
+  const live = [synthetic('live.png', 'image/png', 4096)], liveRequest = crypto.randomUUID();
+  const liveSession = await (await open(liveRequest, conversationId, live)).json() as { reference: string };
+  assert.equal((await part(liveSession.reference, 0, live[0].file)).status, 200);
+  const afterThaw = { rows: await sessions(), keys: await stagedKeys(), keysTable: (await db.prepare("SELECT key,value FROM keys WHERE key LIKE 'migration:%' ORDER BY key").all()).results };
+  pause.go();
+  assert.equal(await pausedExecutor, 'not_frozen', 'the released executor stops at its next check');
+  assert.equal(deletes, 0, 'no object delete after the thaw token was returned');
+  assert.deepEqual({ rows: await sessions(), keys: await stagedKeys(), keysTable: (await db.prepare("SELECT key,value FROM keys WHERE key LIKE 'migration:%' ORDER BY key").all()).results }, afterThaw, 'and no row, object, claim or proof change');
+  bucket.delete = remove;
+  assert.equal((await http(`/api/chat-uploads/${liveSession.reference}`, { method: 'DELETE' })).status, 200);
 
   // After the thaw the interrupted message is staged again from the browser's own files and saved.
   seen.length = 0; model.calls = 0;

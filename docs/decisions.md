@@ -627,3 +627,8 @@ The purge takes the operator's freeze epoch and token and puts that freeze row, 
 Review of e1bc6e3: the purge accepted a freeze that was not recorded as drained, and a database read before an object delete does not stop a thaw during the delete. The purge now needs `status = 'drained'` and begins with a claim that replaces the freeze row's token, so `thaw` with the operator's token is refused by its own statement until the finish batch restores it together with the proof. This uses the freeze's existing contract and changes nothing in `thaw`. A crash leaves the claim and a frozen, unthawable source; the same epoch and token resume or release it.
 
 To let a source with staged files reach `drained`, transient rows and objects are outside the snapshot namespace and the freeze digest passes `transient: "exclude"` (one line in `sourceDigest`, to be carried by the freeze branch). An export still refuses a source that holds any transient state.
+
+## 2026-12-02 · A purge claim has one executor; recovery needs a stopped-process attestation
+
+Review of af15686: a release, or a second run with the same operator token, could act while the first executor was awaiting an object list or delete. The claim now records its executor, and every other call is refused. Takeover and release are operator actions that require `processConfirmedStopped`, the same attestation `removeAdmission` requires, and both replace the token the old executor holds. The executor re-reads the freeze row before each object delete, so a paused executor does nothing after it resumes. An object delete that was already sent cannot be recalled, which is why the attestation, not the token, is the authority.
+
