@@ -1,4 +1,5 @@
 import type {StudentGrant} from '@/lib/oron/student-workspace';
+import {OPERATOR_PATH,operatorSurfaceEnabled,operatorSurface} from '@/lib/host/cutover/operator-host';
 import {fencedApi,handOff,retainStarted} from '@/lib/host/cutover/runtime';
 import {conversationStore,PRIVACY_REVISION_KIND,privacyRevisionId} from '@/lib/oron/conversations';
 import {inspectContinuation} from '@/lib/oron/continuation';
@@ -98,6 +99,8 @@ async function journalRoute(request:Request,scope:string,tail:string[],grant?:St
 async function handle(request:Request){
  try{
   const path=new URL(request.url).pathname.replace(/^\/api\//,'').split('/');const method=request.method;
+  // Operator surface for a cutover: absent unless explicitly configured (docs/vercel-runtime/SITES-OPERATOR.md). It needs the signed-in current owner here and an operator grant inside.
+  if(path[0]===OPERATOR_PATH&&operatorSurfaceEnabled()){const user=await authenticatedRequest(request);const current=await keyGet('owner');if(!current||user.userId!==current)throw new HttpError(403,'Not authorized.');return await operatorSurface(request);}
   if(path[0]==='browser'&&(path[1]==='device'||path[1]==='fixture-submit')){
    const owner=await keyGet('owner');if(!owner)throw new HttpError(409,'Open Oron to link the owner.');
    const browser=browserApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin);

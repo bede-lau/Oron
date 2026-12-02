@@ -17,6 +17,7 @@ export class MigrationError extends Error {
 
 type Cell = ["null"] | ["integer" | "text", string];
 type EncodedRow = Cell[];
+export type { EncodedRow };
 export type RowChunk = { epoch: string; table: string; index: number; rows: EncodedRow[] };
 export type ObjectEntry = { key: string; size: number; sha256: string; contentType: string | null; contentDisposition: string | null };
 export type TableManifest = { name: string; columns: string[]; rows: number; chunks: string[]; digest: string };
@@ -88,11 +89,53 @@ async function readPage(db: D1Database, table: Table, columns: string[], after: 
 const pkOf = (row: EncodedRow, columns: string[], table: Table) => row[columns.indexOf(table.pk)][1] as string;
 const chunkDigest = (table: string, columns: string[], rows: EncodedRow[]) => sha256(JSON.stringify({ table, columns, rows }));
 
-async function scanTable(db: D1Database, table: Table, pageSize: number, visit: (rows: EncodedRow[], index: number, columns: string[]) => Promise<void>): Promise<TableManifest> {
-  const columns = await columnsOf(db, table), chunks: string[] = [];
+/**
+ * Everything an export reads, as a narrow port. The local form reads the two bindings; a remote form can read
+ * the same things through bounded, authenticated requests, so the export logic and its checks run unchanged.
+ */
+export interface SnapshotSource {
+  schemaDigest(): Promise<string>;
+  columns(table: string): Promise<string[]>;
+  /** Exactly `limit` rows after `after` in primary-key order, or fewer only when the table is exhausted. */
+  page(table: string, columns: string[], after: string | null, limit: number): Promise<EncodedRow[]>;
+  pulse(): Promise<string>;
+  /** Every application object key and size, sorted by key. Reserved migration objects are not listed. */
+  objectKeys(): Promise<Array<{ key: string; size: number }>>;
+  object(key: string): Promise<{ bytes: Uint8Array; contentType: string | null; contentDisposition: string | null } | null>;
+}
+const tableNamed = (name: string): Table => {
+  const table = TABLES.find(item => item.name === name);
+  if (!table) throw new MigrationError("unknown_table", "That table is outside the known inventory.");
+  return table;
+};
+export const SNAPSHOT_TABLES: readonly string[] = TABLES.map(table => table.name);
+export const SNAPSHOT_MAX_PAGE = 500;
+/** The bounded reads behind the port, for a host that serves them one request at a time. */
+export const snapshotReads = {
+  schemaDigest: (db: D1Database) => schemaDigest(db),
+  columns: (db: D1Database, table: string) => columnsOf(db, tableNamed(table)),
+  page: (db: D1Database, table: string, columns: string[], after: string | null, limit: number) => readPage(db, tableNamed(table), columns, after, pageSizeOf(limit)),
+  pulse: (db: D1Database) => pulse(db),
+  lastKey: (table: string, columns: string[], row: EncodedRow) => pkOf(row, columns, tableNamed(table)),
+};
+export function localSnapshotSource(stores: Stores): SnapshotSource {
+  return {
+    schemaDigest: () => schemaDigest(stores.db),
+    columns: table => columnsOf(stores.db, tableNamed(table)),
+    page: (table, columns, after, limit) => readPage(stores.db, tableNamed(table), columns, after, limit),
+    pulse: () => pulse(stores.db),
+    objectKeys: () => listKeys(stores.bucket),
+    async object(key) {
+      const object = await stores.bucket.get(key);
+      return object ? { bytes: new Uint8Array(await object.arrayBuffer()), contentType: object.httpMetadata?.contentType ?? null, contentDisposition: object.httpMetadata?.contentDisposition ?? null } : null;
+    },
+  };
+}
+async function scanTable(source: SnapshotSource, table: Table, pageSize: number, visit: (rows: EncodedRow[], index: number, columns: string[]) => Promise<void>): Promise<TableManifest> {
+  const columns = await source.columns(table.name), chunks: string[] = [];
   let after: string | null = null, total = 0;
   for (;;) {
-    const rows = await readPage(db, table, columns, after, pageSize);
+    const rows = await source.page(table.name, columns, after, pageSize);
     if (!rows.length) break;
     await visit(rows, chunks.length, columns);
     chunks.push(await chunkDigest(table.name, columns, rows));
@@ -135,10 +178,10 @@ function objectKeysIn(value: unknown, found: Set<string>, depth = 0) {
   for (const item of Array.isArray(value) ? value : Object.values(value)) objectKeysIn(item, found, depth + 1);
 }
 /** Every object belongs to a known owner prefix, and every object key held in a record exists and belongs to that record's owner. */
-async function linkFindings(db: D1Database, keys: Set<string>, pageSize: number): Promise<Finding[]> {
+async function linkFindings(source: SnapshotSource, keys: Set<string>, pageSize: number): Promise<Finding[]> {
   const findings: Finding[] = [];
   for (const key of keys) if (objectOwner(key) === null) findings.push({ code: "unclassified_object", detail: key });
-  await scanTable(db, TABLES[1], pageSize, async (rows, _index, columns) => {
+  await scanTable(source, TABLES[1], pageSize, async (rows, _index, columns) => {
     const id = columns.indexOf("id"), owner = columns.indexOf("owner"), data = columns.indexOf("data");
     for (const row of rows) {
       let parsed: unknown;
@@ -164,21 +207,22 @@ async function pulse(db: D1Database) {
 const pageSizeOf = (value: number | undefined) => { const size = value ?? DEFAULT_PAGE; if (!Number.isInteger(size) || size < 1 || size > MAX_PAGE) throw new RangeError("Page size must be 1 to 500."); return size; };
 
 /** Reads the source through bounded pages and writes chunks and objects to the archive. It never writes to the source. */
-export async function exportSnapshot(input: Stores & { archive: Archive; now: () => number; pageSize?: number; epoch?: string }): Promise<Manifest> {
-  const { db, bucket, archive } = input, pageSize = pageSizeOf(input.pageSize), epoch = input.epoch ?? crypto.randomUUID();
-  const schema = await schemaDigest(db), before = await pulse(db);
+export async function exportSnapshot(input: (Stores | { source: SnapshotSource }) & { archive: Archive; now: () => number; pageSize?: number; epoch?: string }): Promise<Manifest> {
+  const { archive } = input, pageSize = pageSizeOf(input.pageSize), epoch = input.epoch ?? crypto.randomUUID();
+  const source = "source" in input ? input.source : localSnapshotSource(input);
+  const schema = await source.schemaDigest(), before = await source.pulse();
   const tables: TableManifest[] = [];
-  for (const table of TABLES) tables.push(await scanTable(db, table, pageSize, (rows, index) => archive.writeChunk({ epoch, table: table.name, index, rows })));
-  const listed = await listKeys(bucket), items: ObjectEntry[] = [];
+  for (const table of TABLES) tables.push(await scanTable(source, table, pageSize, (rows, index) => archive.writeChunk({ epoch, table: table.name, index, rows })));
+  const listed = await source.objectKeys(), items: ObjectEntry[] = [];
   for (const { key } of listed) {
-    const object = await describeObject(bucket, key);
+    const object = await source.object(key);
     if (!object) throw new MigrationError("source_changed", `Object ${key} disappeared during the export.`);
     await archive.writeObject(epoch, key, object.bytes);
-    items.push(object.entry);
+    items.push({ key, size: object.bytes.byteLength, sha256: await sha256(object.bytes), contentType: object.contentType, contentDisposition: object.contentDisposition });
   }
-  const after = await listKeys(bucket);
-  if (await pulse(db) !== before || JSON.stringify(after.map(item => item.key)) !== JSON.stringify(listed.map(item => item.key))) throw new MigrationError("source_changed", "The source changed during the export. Stop the writer and export again.");
-  const findings = await linkFindings(db, new Set(items.map(item => item.key)), pageSize);
+  const after = await source.objectKeys();
+  if (await source.pulse() !== before || JSON.stringify(after.map(item => item.key)) !== JSON.stringify(listed.map(item => item.key))) throw new MigrationError("source_changed", "The source changed during the export. Stop the writer and export again.");
+  const findings = await linkFindings(source, new Set(items.map(item => item.key)), pageSize);
   if (findings.length) throw new MigrationError(findings[0].code, `The source does not pass the link check: ${findings.slice(0, 5).map(item => item.detail).join("; ")}.`);
   return { version: 1, epoch, createdAt: input.now(), pageSize, schemaDigest: schema, tables, objects: { count: items.length, digest: await objectsDigest(items), items } };
 }
@@ -350,7 +394,7 @@ export async function verifyRestore(input: Stores & { manifest: Manifest; expect
   let rows = 0;
   for (const table of TABLES) {
     const expected = manifest.tables.find(item => item.name === table.name);
-    const actual = await scanTable(db, table, manifest.pageSize, async () => {});
+    const actual = await scanTable(localSnapshotSource({ db, bucket }), table, manifest.pageSize, async () => {});
     rows += actual.rows;
     if (!expected || expected.rows !== actual.rows || expected.digest !== actual.digest || JSON.stringify(expected.columns) !== JSON.stringify(actual.columns)) {
       const chunk = expected ? actual.chunks.findIndex((digest, index) => digest !== expected.chunks[index]) : -1;
@@ -368,7 +412,7 @@ export async function verifyRestore(input: Stores & { manifest: Manifest; expect
       if (!input.accept?.includes("contentDisposition")) findings.push({ code: "digest_mismatch", detail: `object ${item.key}: contentDisposition was not preserved` });
     }
   }
-  findings.push(...await linkFindings(db, present, manifest.pageSize));
+  findings.push(...await linkFindings(localSnapshotSource({ db, bucket }), present, manifest.pageSize));
   if (!findings.length) {
     // The pair was claimed before the first write. Certification only confirms the claim; it never writes the marker.
     if (!sameMarker(await readMarker(bucket), held.state)) throw new MigrationError("pair_mismatch", "The object store does not carry this restore's claim. The target was not certified.");

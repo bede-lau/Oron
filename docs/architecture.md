@@ -627,3 +627,15 @@ A route is therefore open during a freeze exactly when it neither writes storage
 **Control.** No route starts, ends or reports a freeze. The controls are library functions and the private CLI (`freeze`, `freeze-status`, `thaw`, `release-admission`), which reaches the hosted synthetic store only.
 
 **Limits.** The outbound fence is the global `fetch`: a reference to `fetch` captured before the fence is first found on, or egress that is not `fetch`, is outside it (none exists in the application today). A provider call made with `GET` that changes something at the provider would pass, and a provider read sent as `POST` is refused (MCP `oron_status` reads Telegram webhook status that way and answers 503 during a freeze). A page that writes while rendering shows an error during a freeze rather than a 503. A write through a raw binding bypasses the fence; `confirmQuiescent` detects the resulting change.
+
+
+## Sites operator snapshot and controls (synthetic, off by default)
+
+**Contract** (`site/lib/host/cutover/operator.ts`, `operator-crypto.ts`, `operator-client.ts`, `operator-host.ts`)
+
+- *Surface.* `POST /api/operator-cutover`, present only with `ORON_CUTOVER_FENCE=synthetic`, `ORON_OPERATOR_EXPORT=synthetic`, a current `ORON_OPERATOR_GRANT` and both D1 and R2 bound. Otherwise it is an unknown route.
+- *Authorization.* The signed current owner (route) and a separate expiring operator grant (handler). The host stores the grant hash and window, never the secret.
+- *Replay and epoch.* Each question has a UUID nonce stored in the source database and a bounded timestamp. Reads require the current drained freeze epoch.
+- *Bounds.* Row pages, object ranges, listings and bodies are capped; the host never assembles an export. `SnapshotSource` in `persistence/rehearsal.ts` lets `exportSnapshot` build the manifest outside the host.
+- *Privacy.* Answers are AES-256-GCM sealed to the grant secret and bound to the question, deterministic for an unchanged source. No plaintext data leaves the host and nothing is logged.
+- *Removal.* Unset the settings, delete the operator files and the route branch. See [vercel-runtime/SITES-OPERATOR.md](vercel-runtime/SITES-OPERATOR.md).

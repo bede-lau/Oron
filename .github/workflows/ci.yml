@@ -45,6 +45,8 @@ jobs:
         run: npm run build
       - name: Compiled Worker application checks (fixture transports)
         run: node --test tests/public-watch-workerd.e2e.mjs tests/student-google-workerd.e2e.mjs tests/private-providers-workerd.e2e.mjs tests/student-commitment-followup-workerd.e2e.mjs tests/cutover-fence-workerd.e2e.mjs
+      - name: Compiled Worker operator surface
+        run: node --experimental-loader ./tests/node-loader.mjs --test tests/cutover-operator-workerd.e2e.mjs
 
       - name: Vercel host candidate (native Next.js build, fixture storage, synthetic identity)
         run: npm run build:vercel && node --test tests/vercel-next-start.e2e.mjs

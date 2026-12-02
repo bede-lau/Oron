@@ -728,3 +728,17 @@ Lifecycle: running, then `beginFreeze` (draining), then `drained` or `failed`. `
 | Fence on Sites D1 and R2, and on hosted Turso and Blob | not run | needs a provisioned synthetic store |
 
 Read audit during a freeze, on the synthetic owner with nothing configured (a route is refused when it actually writes, so a configured account can differ): `GET /api/state` 503 (it writes on read); `GET /api/metrics`, `/api/privacy-revision`, `/api/export`, `/api/failover`, `/api/goals` 200. MCP: `initialize`, `tools/list` 200; `oron_status` 503 (its Telegram status read is a POST); `oron_run_updates`, `oron_check_goals`, `oron_check_watches` 503; `oron_refresh_memory` 200 only because memory learning is off for that owner, and it takes a lock when on.
+
+
+### Sites operator snapshot: lifecycle and verification
+
+Lifecycle: settings on, freeze, drain, seal, bounded sealed export, seal again, second export and digest compare, restore and verify on the target, teardown, thaw or cutover, settings off, files removed.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Surface absent by default and with any one setting missing | verified (compiled Sites fixture) | `tests/cutover-operator-workerd.e2e.mjs` |
+| Signed current owner and operator grant each required; replay, stale, expired, cross-site and pre-drain reads refused | verified (fixture and compiled Sites fixture) | `tests/cutover-operator.test.ts`, `tests/cutover-operator-workerd.e2e.mjs` |
+| Complete manifest through bounded requests on paired D1 and R2; restore and verify | verified (compiled Sites fixture) | same |
+| Deterministic sealed answers; lost answer and interrupted export harmless | verified (compiled Sites fixture) | same |
+| No plaintext identity or content on the wire or console | verified (fixture) | same |
+| Live Site, production sizes, platform limits | not verified, requires the owner | [vercel-runtime/SITES-OPERATOR.md](vercel-runtime/SITES-OPERATOR.md) |

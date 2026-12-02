@@ -34,18 +34,20 @@ export function createFixtureR2(): R2Bucket {
       const item = objects.get(key);
       return item ? describe(key, item) : null;
     },
-    async get(key: string) {
+    /** `range` is honoured for `{ offset, length }` only, the one form the host uses. */
+    async get(key: string, options?: { range?: { offset?: number; length?: number } }) {
       const item = objects.get(key);
       if (!item) return null;
-      const copy = () => item.bytes.slice();
+      const from = options?.range?.offset ?? 0, to = options?.range?.length === undefined ? item.bytes.byteLength : Math.min(item.bytes.byteLength, from + options.range.length);
+      const copy = () => item.bytes.slice(from, to);
       return {
         ...describe(key, item),
         get body() { return new Blob([copy()]).stream(); },
         bodyUsed: false,
         arrayBuffer: async () => copy().buffer,
         bytes: async () => copy(),
-        text: async () => new TextDecoder().decode(item.bytes),
-        json: async () => JSON.parse(new TextDecoder().decode(item.bytes)),
+        text: async () => new TextDecoder().decode(copy()),
+        json: async () => JSON.parse(new TextDecoder().decode(copy())),
         blob: async () => new Blob([copy()], { type: item.httpMetadata?.contentType }),
       };
     },

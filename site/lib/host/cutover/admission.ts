@@ -125,26 +125,39 @@ export async function sourceDigest(stores: Stores, now: number) {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(summary)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+export type SourceDigest = (stores: Stores, now: number) => Promise<string>;
+export type DrainState = { status: "draining" | "drained" | "failed"; epoch: number; remaining: number; digest?: string };
+
 /**
- * Waits for every admitted writer to release, then records the source digest. Reaching the deadline with any
- * admission left marks the freeze failed: the source stays frozen and nothing is inferred about the writers.
+ * One look at the drain, without waiting. Zero admissions: records the source digest and marks the freeze
+ * drained. Deadline reached with any left: marks it failed; the source stays frozen and nothing is inferred
+ * about the writers. `digest` defaults to the full export digest; a host that cannot hold an export in memory
+ * passes a bounded one, and must then use the same one in `confirmQuiescent`.
  */
-export async function awaitDrain(stores: Stores, input: { token: string; now: () => number; sleep: (ms: number) => Promise<void>; pollMs?: number }): Promise<{ epoch: number; digest: string }> {
+export async function drainStep(stores: Stores, input: { token: string; now: number; digest?: SourceDigest }): Promise<DrainState> {
+  const held = await owned(stores.db, input.token), epoch = held.state.epoch;
+  if (held.state.status === "drained" && held.state.digest) return { status: "drained", epoch, remaining: 0, digest: held.state.digest };
+  const remaining = (await listAdmissions(stores.db)).length;
+  if (held.state.status === "failed") return { status: "failed", epoch, remaining };
+  if (!remaining) {
+    // No writer is admitted and none can be: the freeze row has been there since before this count.
+    const digest = await (input.digest ?? sourceDigest)(stores, input.now);
+    await swap(stores.db, held, { ...held.state, status: "drained", digest, drainedAt: input.now }, input.now);
+    return { status: "drained", epoch, remaining: 0, digest };
+  }
+  if (input.now >= held.state.deadline) {
+    await swap(stores.db, held, { ...held.state, status: "failed", reason: "drain_timeout", remaining }, input.now);
+    return { status: "failed", epoch, remaining };
+  }
+  return { status: "draining", epoch, remaining };
+}
+
+/** Waits for every admitted writer to release. A failed drain throws and leaves the source frozen. */
+export async function awaitDrain(stores: Stores, input: { token: string; now: () => number; sleep: (ms: number) => Promise<void>; pollMs?: number; digest?: SourceDigest }): Promise<{ epoch: number; digest: string }> {
   for (;;) {
-    const held = await owned(stores.db, input.token);
-    if (held.state.status === "drained" && held.state.digest) return { epoch: held.state.epoch, digest: held.state.digest };
-    if (held.state.status === "failed") throw new FreezeError("drain_timeout", "This freeze did not drain. The source stays frozen.");
-    const remaining = (await listAdmissions(stores.db)).length;
-    if (!remaining) {
-      // No writer is admitted and none can be: the freeze row has been there since before this count.
-      const digest = await sourceDigest(stores, input.now());
-      await swap(stores.db, held, { ...held.state, status: "drained", digest, drainedAt: input.now() }, input.now());
-      return { epoch: held.state.epoch, digest };
-    }
-    if (input.now() >= held.state.deadline) {
-      await swap(stores.db, held, { ...held.state, status: "failed", reason: "drain_timeout", remaining }, input.now());
-      throw new FreezeError("drain_timeout", `${remaining} admitted writer${remaining === 1 ? "" : "s"} did not finish in time. The source stays frozen.`);
-    }
+    const state = await drainStep(stores, { token: input.token, now: input.now(), digest: input.digest });
+    if (state.status === "drained" && state.digest) return { epoch: state.epoch, digest: state.digest };
+    if (state.status === "failed") throw new FreezeError("drain_timeout", state.remaining ? `${state.remaining} admitted writer${state.remaining === 1 ? "" : "s"} did not finish in time. The source stays frozen.` : "This freeze did not drain. The source stays frozen.");
     await input.sleep(input.pollMs ?? 250);
   }
 }
@@ -158,12 +171,12 @@ export async function extendDrain(db: D1Database, input: { token: string; now: n
 }
 
 /** Proof, at this moment, that the source is frozen in this epoch, drained, and unchanged since the drain. */
-export async function confirmQuiescent(stores: Stores, input: { epoch: number; now: number }) {
+export async function confirmQuiescent(stores: Stores, input: { epoch: number; now: number; digest?: SourceDigest }) {
   const held = await readFreeze(stores.db);
   if (!held || held.state.epoch !== input.epoch) throw new FreezeError("stale_freeze", "The source is not frozen in this epoch.");
   if (held.state.status !== "drained" || !held.state.digest) throw new FreezeError("not_drained", "The source has not drained.");
   if ((await listAdmissions(stores.db)).length) throw new FreezeError("not_drained", "A writer is admitted. The source is not quiescent.");
-  if (await sourceDigest(stores, input.now) !== held.state.digest) throw new FreezeError("source_changed", "The source changed after it drained.");
+  if (await (input.digest ?? sourceDigest)(stores, input.now) !== held.state.digest) throw new FreezeError("source_changed", "The source changed after it drained.");
   return { epoch: held.state.epoch, digest: held.state.digest };
 }
 
@@ -181,4 +194,11 @@ export async function removeAdmission(db: D1Database, input: { id: string; proce
   if (input.processConfirmedStopped !== true) throw new FreezeError("not_attested", "Confirm that the process holding this admission has stopped.");
   const result = await db.prepare("DELETE FROM keys WHERE key=?").bind(ADMISSION_PREFIX + input.id).run();
   return { removed: Boolean(result.meta.changes) };
+}
+
+/** The token of the current freeze, for a host that has authorised an operator by other means. Never returned to a caller. */
+export async function freezeToken(db: D1Database, epoch: number) {
+  const held = await readFreeze(db);
+  if (!held || held.state.epoch !== epoch) throw new FreezeError("stale_freeze", "The source is not frozen in this epoch.");
+  return held.state.token;
 }
