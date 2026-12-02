@@ -744,3 +744,7 @@ Lifecycle: the bridge spools an event as before. With an image it sends `image-e
 | 4 MiB inbox image under a 4.5 MB cap, deduplication across both shapes, fallback, refusals, freeze | verified (fixture, real HTTP) | `tests/inbox-image-event.test.ts` |
 | Exports over 4.5 MB streamed byte-identical, unchanged on Sites | verified (fixture, real HTTP, simulated cap) | `tests/export-stream.test.ts` |
 | Either on the real platform | not run | needs a hosted preview |
+| Signed inbox ingress on the Vercel host: proofs, replay, freeze before consumption, receipts, default off, configured owner, Sites unchanged | verified (fixture, real HTTP, intercepted requests) | `tests/inbox-image-event.test.ts` |
+| Compiled build: exports over 4.5 MB streamed | verified (local `next start`) | `tests/vercel-chat-uploads.e2e.mjs` |
+
+Signed ingress order for one bridge request on the Vercel host: settings present, path and operation allowed, body read through its bound, signature, clock, write admission, nonce claim, inbox operation, receipt. A refusal at any step before the nonce claim consumes nothing.

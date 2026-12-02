@@ -195,7 +195,7 @@ function settle({ response, verified, read }, signed) {
   return read();
 }
 
-export async function serviceRequest({ origin, token, ingress, endpoint, body, fetchImpl = fetch, timeoutSignal = (milliseconds) => AbortSignal.timeout(milliseconds), now }) {
+export async function serviceRequest({ origin, token = '', ingress = /** @type {{ secret: string } | undefined} */ (undefined), endpoint, body, fetchImpl = fetch, timeoutSignal = (milliseconds) => AbortSignal.timeout(milliseconds), now = Date.now }) {
   return settle(await post({ origin, token, ingress, operation: endpoint, contentType: 'application/json', body: JSON.stringify(body), fetchImpl, timeoutSignal, now }), Boolean(ingress));
 }
 
@@ -206,7 +206,7 @@ export async function serviceRequest({ origin, token, ingress, endpoint, body, f
  * answers from its general handler without that header (400, 404, 405 or 415): it gets the original JSON
  * `events` request instead, authenticated the same way as every other request.
  */
-export async function eventRequest({ origin, token, ingress, body, fetchImpl = fetch, timeoutSignal = (milliseconds) => AbortSignal.timeout(milliseconds), now }) {
+export async function eventRequest({ origin, token = '', ingress = /** @type {{ secret: string } | undefined} */ (undefined), body, fetchImpl = fetch, timeoutSignal = (milliseconds) => AbortSignal.timeout(milliseconds), now = Date.now }) {
   const inline = () => serviceRequest({ origin, token, ingress, endpoint: 'events', body, fetchImpl, timeoutSignal, now });
   if (!body?.image || typeof body.image.data !== 'string' || !body.image.data) return inline();
   const { data, ...image } = body.image;

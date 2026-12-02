@@ -89,7 +89,7 @@ function signedRequest(operation: string, contentType: string, body: Buffer, pro
   const path = `/api/service/inbox/${operation}`;
   const signature = signInboxRequest({ secret: proof.secret ?? INGRESS_SECRET, audience: proof.audience ?? SITE, path: proof.path ?? path, operation: proof.operation ?? operation, timestamp, nonce, contentType, body });
   const headers = { 'content-type': contentType, authorization: `Oron-Inbox-HMAC-v1 ${signature}`, 'x-oron-timestamp': timestamp, 'x-oron-nonce': nonce };
-  return { path, nonce, operation, headers, body, send: (changes: { path?: string; headers?: Record<string, string>; body?: Buffer } = {}) => fetch(origin + (changes.path ?? path), { method: 'POST', headers: changes.headers ?? headers, body: changes.body ?? body }) };
+  return { path, nonce, operation, headers, body, send: (changes: { path?: string; headers?: Record<string, string>; body?: Buffer } = {}) => fetch(origin + (changes.path ?? path), { method: 'POST', headers: changes.headers ?? headers, body: (changes.body ?? body) as unknown as BodyInit }) };
 }
 const signedJson = (operation: string, value: unknown, proof?: Proof) => signedRequest(operation, 'application/json', Buffer.from(JSON.stringify(value)), proof);
 async function receiptValid(response: Response, sent: { operation: string; nonce: string }, body: Buffer) {

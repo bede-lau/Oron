@@ -118,7 +118,8 @@ export async function signedInboxIngress(request: Request, operation: string, ru
   if (Math.abs(Math.floor(now / 1000) - Number(timestamp)) > INBOX_INGRESS_LIMITS.skewSeconds) return unauthorized();
 
   // From here the caller is the bridge. The admission scope opens before the nonce is claimed.
-  const admitted = fencedApi(async () => {
+  const admitted = fencedApi(async (_admitted: Request) => {
+    void _admitted;
     try {
       const claimed = await db().prepare("INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)").bind(NONCE_PREFIX + nonce, operation, now).run();
       if (!claimed.meta.changes) return unauthorized();
