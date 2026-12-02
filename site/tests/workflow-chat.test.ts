@@ -2342,7 +2342,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  assert.equal(sent.length,1,'checking or repairing a commitment never repeats the send');
 });
 
-test('Telegram follows the exact reviewed Google Task until the original account verifies completion',async t=>{
+for(const crossChat of [false,true])test('Telegram follows the exact reviewed Google Task until the original account verifies completion'+(crossChat?' across chats':''),async t=>{
  const start=Date.UTC(2026,11,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -2437,8 +2437,23 @@ test('Telegram follows the exact reviewed Google Task until the original account
  const advance=async(minutes:number)=>{
   const now=start+minutes*60_000;t.mock.timers.setTime(now);await tickScheduled('owner',now);
  };
- await say(1200,'Can you keep track of my promise to submit the slides?');
- await say(1201,'confirm commitment');
+ const capture='Can you keep track of my promise to submit the slides?';
+ if(crossChat){
+  const {db}=await import('../lib/oron/store.ts');
+  const {conversationStore}=await import('../lib/oron/conversations.ts');
+  const {executeTurn,turnAskOptions,turnFingerprint}=await import('../lib/oron/turns.ts');
+  const origin='task-commitment-other-chat';
+  await conversationStore(db()).create('owner',origin);
+  for(const [index,text] of [capture,'confirm commitment'].entries()){
+   const result=await executeTurn({owner:'owner',conversationId:origin,key:'test-cross-task-'+index,channel:'web',
+    requestHash:await turnFingerprint({text,index})},
+    turn=>ask('owner',text,false,undefined,origin,turnAskOptions('owner',turn,{ownerWebChat:true})));
+   assert.equal(result.kind,'completed');
+  }
+ }else{
+  await say(1200,capture);
+  await say(1201,'confirm commitment');
+ }
  await say(1202,draft);
  const approval=telegram.findLast(call=>call.name==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0]?.[0]?.text==='Approve & run')?.body;
  assert.ok(approval,JSON.stringify(last()));
@@ -2449,6 +2464,7 @@ test('Telegram follows the exact reviewed Google Task until the original account
  await say(1205,link);
  assert.match(last().text,/once Google Tasks shows that task is complete/);
  assert.equal(current().commitment.completionPlan.target,'google-task-complete');
+ if(crossChat)assert.equal(current().commitment.completionPlan.actionScope.conversationId,f.rows('action')[0].conversationId);
  assert.equal(writes.length,0);
  const approve={update_id:1206,callback_query:{id:'1206',from,message:{chat,message_id:approval.message_id},data:approval.reply_markup.inline_keyboard[0][0].callback_data}};
  await deliver(approve);

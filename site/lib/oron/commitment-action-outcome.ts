@@ -5,7 +5,7 @@ import { commitmentObservers, observationConnectionGuard } from './commitment-ac
 import { forgottenContextGuard } from './private-context-guard';
 import { sourceContextGuard } from './source-context-guard';
 import { db, get, type RecordItem } from './store';
-import { contextMessagesGuard, currentPrivacyRevisionSql } from './turn-guard';
+import { contextMessagesGuard, currentPrivacyRevisionSql, type ContextMessageRef } from './turn-guard';
 import { currentPrivacyRevision } from './workflow-store';
 
 type ProofGuard = { sql: string; bindings: (string | number)[] };
@@ -62,16 +62,32 @@ async function reviewedActions(owner: string, conversationId: string, target: Di
   return result.results ?? [];
 }
 
-function referencedMessages(owner: string, conversationId: string, ids: string[], now = Date.now()) {
-  const contextMessageRefs = [...new Set(ids)].map(id => ({ id, conversationId }));
+function referencedMessages(owner:string, refs:ContextMessageRef[], now=Date.now()) {
+  const contextMessageRefs=[...new Map(refs.map(ref=>[ref.id,ref])).values()];
   const evidence = contextMessageRefs.map(ref => ({kind:'message',id:ref.id}));
   return { contextMessageRefs, guard: combined(contextMessagesGuard(owner, contextMessageRefs),
     forgottenContextGuard(owner, evidence), sourceContextGuard(owner, evidence, now)) };
 }
 
+function directMessageRefs(commitmentConversationId:string, plan:CompletionDirectAction, instruction?:ContextMessageRef):ContextMessageRef[] {
+  const actionConversationId=plan.actionScope?.conversationId??commitmentConversationId;
+  return [
+    ...(plan.actionScope?.commitmentMessageIds??[]).map(id=>({id,conversationId:commitmentConversationId})),
+    ...plan.evidenceMessageIds.map(id=>({id,conversationId:actionConversationId})),
+    ...(instruction?[instruction]:[]),
+  ];
+}
+
+function savedDirectMessageRefs(commitmentConversationId:string,plan:SavedCompletionDirectAction) {
+  return directMessageRefs(commitmentConversationId,plan,{id:plan.instructionMessageId,
+    conversationId:plan.instructionConversationId??plan.actionScope?.conversationId??commitmentConversationId});
+}
+
 export async function bindDirectCompletion(
-  owner: string, conversationId: string, commitmentTitle: string, target: DirectActionTarget, name: string, captureIds: string[], telegram?: CommitmentReplyPair,
+  owner: string, conversationId: string, commitmentTitle: string, target: DirectActionTarget, name: string, captureIds: string[],
+  scope: {commitmentConversationId:string; telegram?:CommitmentReplyPair},
 ) {
+  const {commitmentConversationId,telegram}=scope;
   const contract = directActionContract(target);
   const matches = await reviewedActions(owner, conversationId, target, name);
   if (matches.length !== 1) return { error: matches.length ? contract.duplicate : contract.missing };
@@ -92,12 +108,13 @@ export async function bindDirectCompletion(
     return unavailable;
   }
   const privacyRevision = await currentPrivacyRevision(owner);
-  const evidenceMessageIds = [...captureIds,reviewId,origin!.id];
-  const context = referencedMessages(owner,conversationId,evidenceMessageIds);
+  const crossChat=commitmentConversationId!==conversationId;
   const plan: CompletionDirectAction = { target, actionId:id, payloadHash:evidence.hash,
-    commitmentTitle, privacyRevision, evidenceMessageIds,
+    commitmentTitle, privacyRevision, evidenceMessageIds:[...(crossChat?[]:captureIds),reviewId,origin!.id],
+    ...(crossChat?{actionScope:{conversationId,commitmentMessageIds:captureIds}}:{}),
     ...(contract.observation ? { observation: { checkAfter: 0, ...(telegram ? {telegram} : {}) } }
       : telegram ? { recoveryTelegram: telegram } : {}) };
+  const context = referencedMessages(owner,directMessageRefs(commitmentConversationId,plan));
   const guards = [evidence.guard,context.guard,privacyGuard(owner,privacyRevision)];
   if (telegram) guards.push(telegramPairGuard(owner,telegram));
   const proofGuard = combined(...guards);
@@ -107,9 +124,10 @@ export async function bindDirectCompletion(
 
 async function currentDirectEvidence(owner:string, conversationId:string, plan:SavedCompletionDirectAction, now:number) {
   if (await currentPrivacyRevision(owner) !== plan.privacyRevision) return null;
-  const evidence = await ownerActions().directCompletionEvidence(owner,conversationId,plan.actionId,plan.target,plan.payloadHash);
+  const actionConversationId=plan.actionScope?.conversationId??conversationId;
+  const evidence = await ownerActions().directCompletionEvidence(owner,actionConversationId,plan.actionId,plan.target,plan.payloadHash);
   if (!evidence) return null;
-  const context = referencedMessages(owner,conversationId,[...plan.evidenceMessageIds,plan.instructionMessageId],now);
+  const context = referencedMessages(owner,savedDirectMessageRefs(conversationId,plan),now);
   const guard = combined(evidence.guard,context.guard,privacyGuard(owner,plan.privacyRevision));
   return { ...evidence, guard, contextMessageRefs:context.contextMessageRefs };
 }
@@ -192,8 +210,7 @@ export async function settleDirectCommitmentOutcomes(owner:string, now = Date.no
     if (!settled.meta.changes) {
       // A stale snapshot can also be a concurrent receipt update. Only
       // terminal lost chat context should remove it from the retry queue.
-      const refs = referencedMessages(owner,String(item.commitment.conversationId),
-        [...plan.evidenceMessageIds,plan.instructionMessageId],now).guard;
+      const refs = referencedMessages(owner,savedDirectMessageRefs(String(item.commitment.conversationId),plan),now).guard;
       await database.prepare(`UPDATE records SET data=json_set(data,'$.commitment.completionPlan.state','unavailable'),
         updated_at=MAX(updated_at+1,?)`+where+` AND NOT (1=1${refs.sql})`).bind(...bindings,...refs.bindings).run();
     }

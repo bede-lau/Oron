@@ -678,3 +678,7 @@ A linked Gmail, Notion or Drive source offers a typed commitment review tool alo
 ## 2026-12-02 · Reopen a verified commitment by name from another chat
 
 The ordinary turn model can request a status or a pending approval for one exact commitment title supplied by the owner. Resolve the same confirmed owner records as the numbered inventory. Accept an exact unique title and ask when more than one record shares it. Read status and post the review in the current chat while keeping the originating message, provider, commitment revision and action identity bound to the receipt. Reuse the existing one-use scoped Telegram challenge. Linking or stopping a commitment keeps its originating chat authority.
+
+## 2026-12-02 · Track a reviewed action against a commitment from another chat
+
+A durable owner turn can bind one explicitly named direct action reviewed in the current chat to a unique confirmed commitment from another private chat. Retain the commitment's original conversation and its confirmation, and record the action conversation and its original review separately. The acknowledgement and binding share the existing guarded transaction. Provider verification and Telegram recovery check both lineages and the exact action payload. The binding cannot run the action. Existing same-chat records keep their original format. Whole-plan bindings keep their originating chat scope.

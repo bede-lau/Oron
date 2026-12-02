@@ -2,7 +2,7 @@ import type { ObservationProof } from './commitment-action-observers';
 import type { DirectActionTarget } from './commitment-action-contract';
 import { db, type RecordItem } from './store';
 
-export type CommitmentSnapshot = { id: string; updatedAt: number; status: string };
+export type CommitmentSnapshot = { id: string; updatedAt: number; status: string; originConversationId?: string };
 type CompletionContext = {
   commitmentTitle: string;
   privacyRevision: number;
@@ -24,6 +24,7 @@ export type CompletionDirectAction = CompletionContext & {
   target: DirectActionTarget;
   actionId: string;
   payloadHash: string;
+  actionScope?: {conversationId:string; commitmentMessageIds:string[]};
   observation?: CompletionObservation;
   recoveryTelegram?: CommitmentReplyPair;
   stopTracking?: true;
@@ -31,23 +32,26 @@ export type CompletionDirectAction = CompletionContext & {
 export type CompletionBinding = CompletionPlan | CompletionDirectAction;
 type SavedBindingState = {
   instructionMessageId: string;
+  instructionConversationId?: string;
   state: 'tracking' | 'verified' | 'unavailable' | 'stopped';
 };
 export type SavedCompletionPlan = CompletionPlan & SavedBindingState;
 export type SavedCompletionDirectAction = CompletionDirectAction & SavedBindingState;
 export type SavedCompletionBinding = SavedCompletionPlan | SavedCompletionDirectAction;
 
-/** Only the saved commitment and its committed confirmation in this chat. */
-export async function confirmedCommitments(owner: string, conversationId: string, title: string) {
+/** Match a saved commitment to its committed confirmation. A null scope is reserved for an authenticated owner-wide lookup. */
+export async function confirmedCommitments(owner: string, conversationId: string|null, title: string) {
   const result = await db().prepare(`SELECT f.id,f.data,f.updated_at,f.created_at,confirmation.id AS confirmation_id
     FROM records f JOIN records confirmation ON confirmation.owner=f.owner AND confirmation.kind='message'
-      AND confirmation.data ->> '$.conversationId'=?
+      AND confirmation.data ->> '$.conversationId'=json_extract(f.data,'$.commitment.conversationId')
       AND json_extract(confirmation.data,'$.role')='assistant' AND json_extract(confirmation.data,'$.commitmentId')=f.id
       AND (json_extract(f.data,'$.commitment.confirmationMessageId') IS NULL
         OR confirmation.id=json_extract(f.data,'$.commitment.confirmationMessageId'))
     WHERE f.owner=? AND f.kind='followup' AND CASE WHEN json_valid(f.data) THEN
-      json_extract(f.data,'$.commitment.conversationId')=? AND json_extract(f.data,'$.title')=? COLLATE NOCASE ELSE 0 END
-    GROUP BY f.id ORDER BY f.created_at DESC,f.id DESC LIMIT 2`).bind(conversationId, owner, conversationId, title)
+      (? IS NULL OR json_extract(f.data,'$.commitment.conversationId')=?) AND json_extract(f.data,'$.title')=? COLLATE NOCASE ELSE 0 END
+    AND (? IS NOT NULL OR EXISTS (SELECT 1 FROM records c WHERE c.owner=f.owner AND c.kind='conversation'
+      AND c.id=json_extract(f.data,'$.commitment.conversationId')))
+    GROUP BY f.id ORDER BY f.created_at DESC,f.id DESC LIMIT 2`).bind(owner, conversationId, conversationId, title, conversationId)
     .all<{ id: string; data: string; created_at: number; updated_at: number; confirmation_id: string }>();
   return (result.results ?? []).map(row => ({
     item: { ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at } as RecordItem,
@@ -67,8 +71,9 @@ export function commitmentSnapshotGuard(owner: string, conversationId: string, s
 }
 
 /** The acknowledging chat pair and the new finish condition commit together. */
-export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionBinding, messageId: string, now: number) {
-  const binding: SavedCompletionBinding = { ...plan, instructionMessageId: messageId, state: 'tracking' };
+export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionBinding, messageId: string, now: number, conversationId: string) {
+  const binding: SavedCompletionBinding = { ...plan, instructionMessageId: messageId, state: 'tracking',
+    ...('actionScope' in plan&&plan.actionScope?{instructionConversationId:conversationId}:{}) };
   if ('stopTracking' in binding) {
     if (binding.stopTracking) binding.state = 'stopped';
     delete binding.stopTracking;
@@ -76,6 +81,8 @@ export function attachCompletionPlan(database: D1Database, owner: string, snapsh
   return database.prepare(`UPDATE records SET data=json_set(data,'$.commitment.completionPlan',json(?)),
     updated_at=MAX(updated_at+1,?) WHERE owner=? AND kind='followup' AND id=? AND updated_at=?
     AND json_extract(data,'$.status') IN ('active','snoozed')
-    AND EXISTS (SELECT 1 FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.id=?)`)
-    .bind(JSON.stringify(binding), now, owner, snapshot.id, snapshot.updatedAt, messageId);
+    AND json_extract(data,'$.commitment.conversationId')=?
+    AND EXISTS (SELECT 1 FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.id=?
+      AND json_extract(m.data,'$.conversationId')=? AND json_extract(m.data,'$.role')='assistant')`)
+    .bind(JSON.stringify(binding), now, owner, snapshot.id, snapshot.updatedAt, snapshot.originConversationId??conversationId, messageId, conversationId);
 }
