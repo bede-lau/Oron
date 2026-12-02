@@ -34,6 +34,7 @@ import { SESSION_COOKIE, verifySession } from '../lib/host/oidc/session';
 import { beginFreeze, thaw } from '../lib/host/cutover/admission';
 import { createMemoryArchive, exportSnapshot } from '../lib/host/persistence/rehearsal';
 import { createSyntheticIssuer } from './oidc-synthetic-issuer';
+import { createFetchSqlStore, SQL_ORIGIN } from './fetch-sql-port';
 
 type Slot = { env: Record<string, unknown>; headers: Headers; hostAuth?: () => unknown };
 const slots: Record<string, Slot> = (globalThis as unknown as { __oronIntegration: Record<string, Slot> }).__oronIntegration = {};
@@ -58,9 +59,12 @@ const issuer = await createSyntheticIssuer({ issuer: IDP, clientId: CLIENT, redi
 
 // Every outbound request of the process ends here. The fence wraps this function, so a refused dispatch never reaches it.
 const outbound: string[] = [];
+const sqlServer = createFetchSqlStore();
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
   const url = new URL(String(input));
+  // The synthetic database server. Its requests are storage transport, not provider calls, and are counted apart.
+  if (url.origin === SQL_ORIGIN) return sqlServer.serve(init.method ?? 'GET', String(init.body));
   outbound.push(`${init.method ?? 'GET'} ${url.pathname}`);
   if (url.origin !== IDP) throw new Error(`unexpected outbound request to ${url.origin}`);
   return url.pathname === '/token' ? issuer.token(new URLSearchParams(String(init.body))) : issuer.jwks();
@@ -86,8 +90,9 @@ test.after(closeAll);
 
 let serial = 0;
 /** One host instance: its own connection, its own copy of every module, the fence on. */
-async function instance() {
-  const name = `host-${++serial}`, raw = connect();
+async function instance(open?: (load: <T>(path: string) => Promise<T>) => Promise<D1Database>) {
+  const name = `host-${++serial}`;
+  const raw = open ? await open(path => import(`${path}?ih=${name}`)) : connect();
   const slot: Slot = slots[name] = { env: { DB: raw, ORON_CUTOVER_FENCE: 'synthetic', STUDENT_JOURNAL_PARTICIPANTS: JSON.stringify([STUDENT]) }, headers: new Headers() };
   const load = <T>(path: string) => import(`${path}?ih=${name}`) as Promise<T>;
   const cutover = await load<typeof import('../lib/host/cutover/runtime')>('../lib/host/cutover/runtime.ts');
@@ -253,4 +258,41 @@ test('durable store: sign-in, session, link, revocation, expiry and replay hold 
   const archive = createMemoryArchive();
   const manifest = await exportSnapshot({ db: a.raw, bucket: createFixtureR2(), archive, now: () => Date.now() });
   assert.equal(manifest.tables.find(table => table.name === 'keys')!.rows, carriedKeys.length);
+});
+
+test('store reached over fetch: during a freeze storage reads still travel as POST on the host-private transport, while the provider token POST and every sign-in write are refused', async () => {
+  closeAll();
+  // The store is a database server reached by POST for every statement, as the libSQL web client reaches a hosted
+  // one. The host gives it the host-private transport from this instance's own copy of lib/host/cutover/transport.ts.
+  const host = await instance(async load => createLibsqlD1(sqlServer.port((await load<typeof import('../lib/host/cutover/transport')>('../lib/host/cutover/transport.ts')).hostPrivateTransport())));
+  await host.raw.exec(schema);
+  await host.raw.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('owner',?,?)").bind(OWNER, Date.now()).run();
+
+  const first = await started(host, 'synthetic-subject-owner');
+  const signedIn = await finish(host, first);
+  assert.equal(signedIn.status, 303);
+  const cookie = sessionOf(signedIn);
+  const open = await started(host, 'synthetic-subject-owner');
+  const before = { rows: await count(host.raw, 'host-'), calls: outbound.length, sql: sqlServer.requests };
+
+  const freeze = await beginFreeze(host.raw, { now: Date.now(), drainMs: 60_000 });
+  // Reads: the session is still verified and a mapping lookup still answers, each over POST to the database.
+  assert.equal((await identityOf(host, cookie))?.subject, 'synthetic-subject-owner');
+  assert.equal(await resolveLinkedAccount(host.store(), link, (await identityOf(host, cookie))!, Date.now()), null);
+  assert.equal(sqlServer.requests > before.sql, true);
+  // Provider and writes: the redirect is refused before the token POST; a new sign-in and a sign-out are refused.
+  assert.equal((await finish(host, open)).status, 503);
+  assert.equal((await host.call('GET', 'signin')).status, 503);
+  assert.equal((await host.call('POST', 'signout', '', { cookie: cookie!, origin: NEW, 'content-type': 'application/json' }, '{}')).status, 503);
+  assert.equal(outbound.length, before.calls);
+  assert.equal(await count(host.raw, 'host-'), before.rows);
+  // The contrast the transport exists for: the same store on the global `fetch` cannot even be read while frozen.
+  const viaGlobal = createLibsqlD1(sqlServer.port(((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init)) as typeof fetch));
+  await assert.rejects(viaGlobal.prepare("SELECT value FROM keys WHERE key='owner'").first());
+  assert.equal((await host.raw.prepare("SELECT value FROM keys WHERE key='owner'").first<{ value: string }>())?.value, OWNER);
+
+  await thaw(host.raw, { token: freeze.token });
+  assert.equal((await finish(host, open)).status, 303);
+  assert.equal(outbound.filter(call => call === 'POST /token').length, tokenCalls());
+  assert.equal(outbound.length > before.calls, true);
 });
