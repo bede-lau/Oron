@@ -513,3 +513,7 @@ The existing private student goal stores a reviewed weekly routine with student-
 A typed owner capture can specify one direct Gmail message link. The workspace selector receives a neutral review request. The Gmail reader checks only the selected message metadata under the connected account. The task and date still come from the owner's words. The review stores a bounded subject, provider ID, metadata fingerprint and connection fingerprint. Confirmation reads the exact message again before the existing atomic save. The check, review and confirmation retain the original authorized Telegram pair.
 
 The saved commitment can show its original message alongside a separately verified action receipt. A request for status checks the current Gmail scope before rendering the original citation. On Telegram, links appear on request.
+
+### Private student merchant requests
+
+The signed student workspace hosts editable drafts for four merchant requests. One sealed review binds the current grant, exact fields and target version. A conditional insert or update saves the encrypted draft. A status check can return the receipt after an interruption. Copy uses the exact saved version. A separately reviewed follow-up binds the current draft version and saves one workspace-only task through the student commitment store. The student makes the call or sends the message through their own provider.

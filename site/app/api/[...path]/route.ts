@@ -354,6 +354,22 @@ async function handle(request:Request){
     throw error;
    }
   }
+  if(path.join('/')==='student-workspace/merchant-requests'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentStudyEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentStudyEnabled(actor.userId))throw new HttpError(404,'Private merchant requests are unavailable.');
+   const {studentMerchantRequests,studentMerchantRequestAction}=await import('@/lib/oron/student-merchant-requests');
+   if(method!=='GET'&&method!=='POST')throw new HttpError(405,'Use the private merchant request controls.');
+   const input=method==='POST'?await jsonBody(request):null;
+   if(method==='POST'&&(!input||typeof input!=='object'||Array.isArray(input)))throw new HttpError(400,'Choose a merchant request action.');
+   const followUp=input&&['reviewFollowUp','confirmFollowUp','followUpStatus'].includes(input.operation);
+   const result=followUp
+    ?await (await import('@/lib/oron/student-merchant-followup')).studentMerchantFollowUp(access.grant,input)
+    :input?await studentMerchantRequestAction(access.grant,input):await studentMerchantRequests(access.grant);
+   if(!studentStudyEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Private merchant requests are unavailable.');
+   return json(result);
+  }
   if(path.join('/')==='student-workspace/appointments'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentAppointmentsEnabled}=await import('@/lib/oron/student-workspace');

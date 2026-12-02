@@ -8,6 +8,7 @@ import StudentTubeArrivals from './student-tube-arrivals';
 import StudentBusArrivals from './student-bus-arrivals';
 import StudentCycleHire from './student-cycle-hire';
 import StudentGroceries from './student-groceries';
+import StudentMerchantRequests from './student-merchant-requests';
 import StudentShoeComparison from './student-shoe-comparison';
 import SpendingLedgerPanel from './oron-spending-ledger';
 import StudentCalendarCapture from './student-calendar-capture';
@@ -42,6 +43,7 @@ export default function StudentJournal({scope,socialRead=false,appointments=fals
    {busArrivals&&<StudentCycleHire/>}
    {appointments&&<StudentAppointments/>}
    {grocery&&<StudentGroceries/>}
+   {studyGoals&&<StudentMerchantRequests/>}
    {shoeComparison&&<StudentShoeComparison/>}
    {secFilings&&<StudentSecFilings/>}
    <StudentMemoryPanel key={scope} scope={scope}/>

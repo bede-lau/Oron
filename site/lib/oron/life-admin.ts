@@ -1,14 +1,9 @@
 import type { EmailAction } from './action-types';
 import { addLocalDays, localDateTime } from './schedule-time';
 import { commitmentFromTurn, type CommitmentProposal } from './commitment-conversation';
+import { merchantRequestTemplates as categories, type MerchantRequestKind } from './merchant-request-copy';
 
-const categories = {
-  refund:{recipientHint:'Use the customer support address on your receipt or order confirmation.',subject:'Refund request', question:'Please confirm whether a refund can be issued, its amount, and the expected timing.'},
-  cancellation:{recipientHint:'Use the cancellation contact listed on your subscription or renewal notice.',subject:'Subscription cancellation request', question:'Please confirm the effective cancellation date and any remaining charges.'},
-  negotiation:{recipientHint:'Use the billing contact on your latest bill.',subject:'Bill review request', question:'Please send any available adjustment and its terms for my review.'},
-  reschedule:{recipientHint:'Use the service contact in your appointment confirmation.',subject:'Service rescheduling request', question:'Please confirm whether the requested change is available, along with any fees.'},
-} as const;
-export type AdminKind=keyof typeof categories;
+export type AdminKind=MerchantRequestKind;
 type Pending = {kind:AdminKind; instruction:string; reminder:string|null; expiresAt:number};
 type AdminResult = {type:'clarify'; prompt:string; pending?:Pending}
   | {type:'draft';kind:AdminKind;payload:EmailAction;commitment?:CommitmentProposal;followUp?:string};
