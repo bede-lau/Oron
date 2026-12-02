@@ -28,3 +28,9 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - Docs written: architecture.md and design.md sections, vercel-runtime/MIGRATION.md. Next: CI steps, tsc, lint, full backend tests versus baseline, Sites build, workerd checks.
 - Final evidence on Node v24.23.0 (all exit 0): `npx tsc --noEmit`; `npm run lint` (0 errors, 48 existing warnings, none in new files); `npm run test:backend` 3584 tests, 3566 pass, 0 fail, 18 skipped (opt-in live checks); `npm run build` (Sites, vinext); compiled Worker checks 63 tests, 53 pass, 0 fail, 10 skipped (opt-in live); `npm run build:vercel`; `node --test tests/vercel-next-start.e2e.mjs` 2/2; contract tests 10/10 and 2/2.
 - Not verified: Node 22.13 (only Node 24 run), any Vercel deployment, any real store or provider.
+
+## Phase 2: persistence adapter and export/import rehearsal (branch codex/oron-vercel-persistence)
+
+- Phase 1 milestone 78fe62c stays on codex/oron-vercel-runtime, untouched. This branch starts from it plus a merge of main 700be46 (includes 87c8dfe). Conflicts were append-only doc sections; both sides kept.
+- Merged tree verified on Node v24.23.0: lint exit 0; test:backend 3591 tests, 3573 pass, 0 fail, 18 skipped; Sites build exit 0; workerd checks 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel exit 0; next start e2e 2/2; tsc exit 0 after the fresh build (one earlier tsc run exited 2 on a stale git-ignored .next/types from the pre-merge build).
+- Probed @libsql/client 0.18.0 (:memory:) and read @vercel/blob 2.9.0 types in a scratch directory outside the repo. Findings go to PERSISTENCE.md before any adapter code.
