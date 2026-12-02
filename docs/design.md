@@ -628,3 +628,10 @@ Make a fresh booking request with the title and time after Oron verifies the can
 | Delivery | Keep the existing per-goal Telegram opt-in, quiet-hour window, exact reply binding, pause and stop. Check the plan version and active destination before dispatch. |
 
 Use Workerd to verify two signed students, crossed session times, a quiet-hour wake, replay and a stale reply. Use Chromium to verify editing, review, a save and a recorded outcome through the goal workspace. Check ordinary study goals and one-time reminders against their existing tests.
+
+### Review an owner commitment from Gmail
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Scoped selector and Gmail reader | A direct Gmail message link admits the private review tool. The model receives neither the task nor the link nor earlier chat. The reader requests only metadata for one exact message on the connected account. | The signed fixture checks the model input and exact Google API request. The wrong message ID cannot supply evidence. |
+| Commitment and outcome | The first review supplies a fingerprint. Confirmation rechecks that fingerprint, the Gmail connection and the Telegram pairing before the existing atomic capture. A provider action still needs its own approval, and status combines the independently verified receipt with the original citation. | The signed Telegram fixture runs capture, failed then successful confirmation, separate Calendar approval, independent readback and completion. It checks both links and suppresses the original Gmail link after revocation. |
