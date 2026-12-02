@@ -702,3 +702,20 @@ Status: implemented and verified with fixtures only (synthetic JPEG and PNG byte
 | Gmail adapter | Only read the exact linked message under the current owner scope. Share the inline MIME decoder with the student flow. Require Gmail's Sent label or a single direct recipient matching the connected mailbox. | Paired Telegram fixtures reopen a sent promise and a directly addressed request. A different recipient yields no model call. Attachments and forwarded content are excluded. |
 | Candidate interpreter | The separate bounded call receives current plain text and direction only. Accept one literal task from a current sentence with an explicit promise or request. Interpret relative deadlines from the email date in the owner zone. | The fixture rejects an invented task, omits a forwarded injection from the prompt and verifies the exact date after a day has elapsed. |
 | Review and confirmation | Save the task only after the owner confirms and Oron rereads the same body. Keep the message reference and digest. Show source links in Telegram when requested. | The signed case rejects a changed body before confirmation, saves once after a valid recheck and keeps the exact source link. The metadata-only flow still passes. |
+
+### Vercel Queue wake-up candidate (fixture-verified, not deployed)
+
+Lifecycle: signed `start` (new generation and token, first wake published one interval ahead) → each delivered wake is checked against the control row, claims its sequence number, records and publishes the next wake on the fixed grid, then sends the due lane requests → signed `stop` or an unset flag ends the chain within one interval. A lane request holds a lease of its timeout plus 15 seconds; an expired lease is recorded as `failed:interrupted`. `Retry-After` on 429 or 503 and failure doubling follow the Railway rules. `repair` republishes a wake that was never published or not claimed within `max(interval, 60 s)` of its due time.
+
+| Case | Evidence (`site/tests/vercel-scheduler.test.ts`, fake time, disposable store, intercepted queue and HTTP) |
+| --- | --- |
+| 15 s to 1 h cadence, no drift, no burst after a late wake | verified |
+| Duplicate and concurrent delivery, lost publish response, rejected publish | verified |
+| Crash mid-request, lost wake, start that never published | verified |
+| Concurrent generations, other deployment, stopped, forged and superseded wakes | verified |
+| 503 freeze, failure backoff cap, degraded body window, timeout | verified |
+| Student lane independence and its own signature | verified |
+| Durable health without credentials | verified |
+| Receipt by the Site verifier, legacy and v2, replay refused | verified |
+| Entries off by default, admin signature bound to the action path | verified |
+| Hosted queue delays, billing per wake, consumer privacy, deployment pinning | not verified (needs a private preview) |

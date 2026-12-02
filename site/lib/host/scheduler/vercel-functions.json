@@ -1,0 +1,10 @@
+{
+  "functions": {
+    "app/api/queues/oron-wakeup/route.ts": {
+      "maxDuration": 300,
+      "experimentalTriggers": [
+        { "type": "queue/v2beta", "topic": "oron-wakeup", "retryAfterSeconds": 5 }
+      ]
+    }
+  }
+}
