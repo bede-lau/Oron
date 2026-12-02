@@ -1,15 +1,15 @@
 sources:
-  ffmpeg-7.1.1.tar.xz sha256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+  ffmpeg-7.1.6.tar.xz sha256 d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
   lame-3.100.tar.gz sha256 ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e
 toolchain: gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; GNU ld (GNU Binutils for Ubuntu) 2.38; ldd (Ubuntu GLIBC 2.35-0ubuntu3.13) 2.35
 binaries:
-  ffmpeg 7336168 bytes sha256 ec289dd2c0e797b9b98f44cb30037c2eeee9d4c5b6d1e4516a9ca9071292ae42
-  ffprobe 7228936 bytes sha256 82a5dcebd52fd809f1c4b051d01d1c38ba7fe6e060890eaf0370ba940114a176
+  ffmpeg 7364840 bytes sha256 502416078d9092cf62d37f689fc6e7520eea752c37c7a1aa761d3cbd4d2e7916
+  ffprobe 7261704 bytes sha256 eab7e2bb8d0c19759227b7491182946f0ff4ea40b6ef3541df7c146417a3b3f5
 linkage: statically linked
-version: ffmpeg version 7.1.1-oron-social-reader Copyright (c) 2000-2025 the FFmpeg developers
-protocols:  file pipe file pipe 
-demuxers:  mov,mp4,m4a,3gp,3g2,mj2 
-muxers:  image2 mp3 
-decoders: h263 h264 hevc mpeg4 vp9 aac mp3 opus 
-encoders: mjpeg libmp3lame 
-filters: aformat anull aresample atrim crop format hflip null rotate scale transpose trim vflip abuffer buffer abuffersink buffersink 
+version: ffmpeg version 7.1.6-oron-social-reader Copyright (c) 2000-2026 the FFmpeg developers
+protocols: file pipe file pipe
+demuxers: mov,mp4,m4a,3gp,3g2,mj2
+muxers: image2 mp3
+decoders: h263 h264 hevc mpeg4 vp9 aac mp3 opus
+encoders: mjpeg libmp3lame
+filters: aformat anull aresample atrim crop format hflip null rotate scale transpose trim vflip abuffer buffer abuffersink buffersink

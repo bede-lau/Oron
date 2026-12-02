@@ -628,3 +628,7 @@ The Railway social reader (`social-media-service`, vendored unmodified from `f72
 ## 2026-12-02 · The social reader's leases live in its own database and use that database's clock
 
 The reader is a separate service with public-web egress, so it gets no credential for Oron's store: its two lease rows live in a libSQL database of its own, reached with the same driver as Oron's Vercel persistence, and the reader refuses to start on Oron's persistence URL or token. Lease time is the database's clock, not a caller's, and the function's maximum duration (45 seconds) is below the expiry (60 seconds). The request body is read under the same deadline as the rest of the read. FFmpeg and FFprobe are built from signed upstream source with a fixed, minimal configuration and no assembly, after a build with inline assembly produced corrupt frames that only a byte comparison with the Railway process revealed.
+
+## 2026-12-02 · The reader's FFmpeg follows the newest release of a maintained branch
+
+The pinned FFmpeg moved from 7.1.1 to 7.1.6 on review. The rule for future pins: take the latest release of a branch upstream still publishes, verify its signature, and read the release changelog as well as the security page, because the page listed nothing for 7.1 after 7.1.2 while the changelog held hundreds of fixes in the demuxer and decoders this build uses. The build flags stay minimal and without assembly.

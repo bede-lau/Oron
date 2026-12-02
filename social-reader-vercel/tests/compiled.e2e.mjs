@@ -68,6 +68,17 @@ function pictureDifference(jpeg, source, seconds) {
   for (let index = 0; index < want.length; index += 1) total += Math.abs(got[index] - want[index]);
   return total / want.length;
 }
+/** The MP3 decoded by the full FFmpeg: its length in seconds, tone frequency (from zero crossings) and RMS level. */
+function soundOf(mp3) {
+  const file = join(work, 'sound.mp3');
+  writeFileSync(file, mp3);
+  const pcm = execFileSync(GENERATOR, ['-v', 'error', '-i', file, '-f', 's16le', '-ac', '1', '-ar', '16000', '-'], { maxBuffer: 1 << 24 });
+  const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length >> 1);
+  let crossings = 0, energy = 0;
+  for (let index = 1; index < samples.length; index += 1) { if ((samples[index - 1] < 0) !== (samples[index] < 0)) crossings += 1; energy += samples[index] * samples[index]; }
+  const seconds = samples.length / 16000;
+  return { seconds, hertz: crossings / 2 / seconds, rms: Math.sqrt(energy / samples.length) };
+}
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 /** A request whose body is written by hand, so it can stall, dribble or never end. */
 function upload(instance, { declared, write }) {
@@ -129,6 +140,14 @@ test('a small MP4 gives frames and audio within the output bounds', async () => 
   const h264 = (await read(one, link('h26401'))).json;
   assert.ok(h264.frames.length >= 3 && h264.hasAudio === true && Buffer.from(h264.audio, 'base64').length > 200);
   for (const frame of h264.frames) assert.ok(pictureDifference(Buffer.from(frame.jpeg, 'base64'), clip.h264, frame.seconds) < 6);
+  // The sound is the clip's sound: decoded, both MP3s are two seconds of the 440 Hz tone the clips were made with.
+  for (const [name, answer] of [['mpeg4 with aac', out], ['h264 with aac', h264]]) {
+    const sound = soundOf(Buffer.from(answer.audio, 'base64'));
+    assert.ok(sound.seconds > 1.9 && sound.seconds < 2.3, `${name}: ${sound.seconds.toFixed(2)} s of audio`);
+    assert.ok(Math.abs(sound.hertz - 440) < 15, `${name}: tone at ${sound.hertz.toFixed(1)} Hz`);
+    assert.ok(sound.rms > 1000, `${name}: level ${sound.rms.toFixed(0)}`);
+    console.log(`${name}: decoded audio ${sound.seconds.toFixed(2)} s, ${sound.hertz.toFixed(1)} Hz, rms ${sound.rms.toFixed(0)}`);
+  }
   const again = await read(two, link('clip01'));
   assert.deepEqual(again.json, out, 'the same clip gives the same answer, byte for byte, on the other instance');
   const audio = Buffer.from(out.audio, 'base64');
@@ -247,7 +266,11 @@ test('an instance killed while holding both slots: nobody gets a slot before the
   assert.ok(left.length <= 1 && left.every(row => holders.includes(row.holder) && row.taken_at <= storeNow() - 60_000));
   const [a, b] = await Promise.all([read(one, link('text01')), read(two, link('text01'))]);
   assert.deepEqual([a.status, b.status], [200, 200]);
-  assert.equal(leaseRows(), 0);
+  // Whether the second dead row was replaced depends on whether those two reads overlapped; a row that is
+  // still there is the dead holder's and is expired. No live lease remains.
+  const stale = sources.leases.prepare('SELECT holder,taken_at FROM social_reader_leases').all();
+  assert.ok(stale.length <= 1 && stale.every(row => holders.includes(row.holder) && row.taken_at <= storeNow() - 60_000));
+  sources.leases.prepare('DELETE FROM social_reader_leases').run();
   console.log(`dead instance: ${refusals} refusals, first grant ${granted - takenAt} ms after its lease began`);
 });
 
