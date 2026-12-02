@@ -703,3 +703,16 @@ Lifecycle: `synthetic-export` writes an invented data set to a new archive direc
 | Claim unavailable, silently dropped, lost response, damaged marker; retry keeps the pair; certification never writes the marker | verified (local) | `tests/persistence-pair.test.ts` |
 | Create-if-absent and ordinary overwrite on the Blob adapter and the fixture; other conditions refused | verified (local) | `tests/persistence-contract.test.ts` |
 | `allowOverwrite: false` is atomic and refuses an existing pathname on hosted Blob | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
+
+## Staged chat attachments (Vercel host)
+
+Lifecycle: the client asks `GET /api/chat-uploads` once per page. On `staged` it opens a session for the message's request ID and ordered files, uploads each missing file, then sends. A saved answer ends the session and deletes its objects. Any other outcome keeps it for 30 minutes so the same request ID can be sent again without uploading. Expired sessions and objects without a session are removed by the next staging request for that owner. At most 6 sessions per owner.
+
+| Behaviour | Status | Evidence |
+|---|---|---|
+| 6 MiB in five files: refused whole at 4.5 MB, saved and acknowledged staged, replayed once | verified (fixture stores, stubbed model, real HTTP) | `tests/chat-upload-staging.test.ts` |
+| Owner, origin, request ID, conversation, ordered bytes, limits, expiry, concurrency, bounded abandonment, cleanup retry | verified (fixture) | `tests/chat-upload-staging.test.ts` |
+| Compiled build under `next start` behind a 4.5 MB proxy, by HTTP and from the chat composer in Chrome | verified (local; ends at the model step, `503`, no model credential) | `tests/vercel-chat-uploads.e2e.mjs` |
+| Sites keeps the single multipart request | verified | `tests/chat-upload-transport-sites.test.ts`, compiled Worker under local wrangler |
+| Saved turn in the compiled Vercel build, the real platform cap, hosted stores | not run, gated | [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md) |
+| Inbox bridge image events, large exports | intended, not built | [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md) |

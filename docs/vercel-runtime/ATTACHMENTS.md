@@ -1,0 +1,113 @@
+# Vercel migration: request and response size parity
+
+Branch `codex/oron-vercel-attachments`, from `10899824b5d4e69b62981f53ab1ffb8f9f328b1c` (`codex/oron-vercel-persistence`).
+
+Status: chat attachment staging is **implemented** and **verified locally** with synthetic files, the fixture stores and a stubbed model. Nothing is deployed. No Vercel deployment, hosted store, provider or production credential was used. Sites behaviour is unchanged.
+
+## Host facts
+
+Read from <https://vercel.com/docs/functions/limitations> on 2026-12-02; not measured on a deployment.
+
+- Request body: 4.5 MB by default. Over it the platform answers `413 FUNCTION_PAYLOAD_TOO_LARGE` before the function runs.
+- A 20 MiB request body is a Public Beta opt-in: Fluid compute, function memory "Performance (4 GB)" (Pro and Enterprise plans), and `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1`, project wide per environment. It is a plan and project setting, so it was not used. If the owner enables it, every item below fits without staging; the staging path still works.
+- Response body: 4.5 MB, "except for streamed responses".
+- This document treats the cap as 4,500,000 bytes (`VERCEL_FUNCTION_BODY_LIMIT_BYTES`), the smaller reading of "4.5 MB".
+
+## Audit of entry points
+
+Every request reader and file response under `site/app` and `site/lib/oron` was listed with `grep` (commands in [PROGRESS.md](PROGRESS.md)) and its bound read from the code.
+
+| Entry point | Code | Largest accepted body | Under 4.5 MB | Outcome |
+|---|---|---|---|---|
+| `POST /api/chat` multipart (owner web chat) | `multipartBody` in `app/api/[...path]/route.ts`; `lib/oron/attachment-types.ts` | 5 files, 4 MiB each, 6 MiB combined, plus 256 KiB framing (6,553,600 bytes) | No | **Adapted here** (staging) |
+| `POST /api/service/inbox/events` (bridge, service secret) | `eventBody` in `lib/oron/inbox-api.ts`; `INBOX_IMAGE_LIMIT` in `lib/oron/inbox.ts` | JSON with one base64 image of 4 MiB: 5,592,408 + 20,000 = 5,612,408 bytes | No | **Needs adaptation**, assignment 1 |
+| `POST /api/student-workspace/calendar-capture` multipart (student extraction, workbook and deadline inspection) | `multipartBody`; `lib/oron/student-calendar-capture.ts` | One file: 4 MiB (PDF, PNG, JPEG, text, CSV) or 1 MiB (.xlsx), so about 4,194,304 bytes plus under 1 KB of framing | Yes, by about 300 KB | No change. A body between 4.5 MB and the application's 6.25 MiB reader bound now gets the platform's 413 instead of the application's 400 or 413 wording; no valid request is affected |
+| All JSON routes through `jsonBody` (`lib/oron/auth.ts`): vault import, skill package inspect and import, HealthKit import, calendar `.ics` import, spending ledger CSV (64 KB), settings, journal, forms | `jsonBody` | 150,000 characters | Yes | No change |
+| Shopping and Browser Companion reports | `lib/oron/shopping-api.ts`, `lib/oron/browser-api.ts` | 400,000 characters | Yes | No change |
+| `/mcp`, computer executor callbacks, scheduler, Telegram and WhatsApp webhooks | `app/mcp/route.ts`, `lib/oron/computer/*`, `jsonBody` | 16,000 characters, 8,000 bytes, empty, 150,000 characters | Yes | No change |
+| Telegram photos and voice notes, Gmail and web fetches | `lib/oron/telegram.ts`, `voice-input.ts`, `student-voice-reminder.ts` | Downloaded by the server (outbound), up to 4 MiB | Not a request body | No change |
+
+| Response | Code | Largest body | Outcome |
+|---|---|---|---|
+| `GET /api/attachments/{id}` | `fetchChatAttachment` | 4 MiB, the object stream | Fits (4,194,304 < 4,500,000) and is a stream. No change |
+| `GET /api/inbox/.../image` | `inboxOwnerRequest` | 4 MiB, the object stream | Same. No change |
+| `GET /api/export` (`Oron.md`) | catch-all route, `list(owner,'source')` | 100 memories plus 100 sources of up to 60,000 characters each: over 6,000,000 characters in one string | **At risk**, assignment 2 |
+| `GET /api/wiki/export` (Obsidian files as JSON) | catch-all route, `exportObsidian` | Same inputs plus wiki pages, as one JSON document | **At risk**, assignment 2 |
+| `GET /api/wiki/vault`, `/api/state`, skill export, calendar `.ics` download | catch-all route | Pages are 25,000 characters each; state carries source metadata without content; one event | Not shown to exceed the cap; unbounded only in the number of wiki pages. Measure with assignment 2 |
+
+## What was built for chat
+
+On a host whose composition root exports `HOST_KIND = "vercel"`, the browser sends each file in its own request and then the message. On Sites nothing changes: one multipart request to `/api/chat`.
+
+```
+GET    /api/chat-uploads                      { transport: "staged" | "multipart", maxFiles, maxFileBytes, maxTotalBytes }
+POST   /api/chat-uploads                      JSON { requestId, conversationId, files: [{ name, type, size }] } -> 201 { reference, expiresAt, uploaded: boolean[] }
+POST   /api/chat-uploads/{reference}/{index}  multipart, one `file` field (at most 4 MiB + 64 KiB per request) -> { reference, expiresAt, uploaded }
+POST   /api/chat-uploads/{reference}/send     JSON { message, conversationId, requestId, web?, sourceIds?, privacyRevision?, retry? } -> the /api/chat response
+DELETE /api/chat-uploads/{reference}          -> { ok }
+```
+
+Modules: `site/lib/host/request-limits.ts` (host seam), `site/lib/oron/chat-upload-staging.ts` (records and objects), `site/app/api/chat-uploads/[[...path]]/route.ts` (HTTP), and the staged branch in `site/app/oron-turn-client.ts`. No edit to `app/api/[...path]/route.ts`, `lib/oron/auth.ts`, `lib/oron/attachments.ts`, `next.config.ts` or `lib/host/vercel/composition.ts`.
+
+Why not direct-to-Blob: `@vercel/blob` client uploads need a token endpoint and an upload-completed callback from Vercel to a public URL, and private-store client tokens were not proven against a hosted store (none is provisioned; see PERSISTENCE.md). Staging through the existing ports needs nothing new from the host.
+
+Contract:
+
+- **Owner.** Every request passes the existing `ownerUser` check (session, pinned owner, same-origin write rule). Chat is owner only, so there is no student grant to revoke; a session that stops being the owner is refused on its next request. Record lookups are also scoped by owner.
+- **Reference.** 128 random bits, issued by the server, looked up as data in the owner's own rows. It is never used to build a path from client text: object keys are `chat-upload-staging/{owner}/{reference}/{index}-{sha256}` and are derived from the stored row. The client never sends or receives a key, URL, digest or token.
+- **Request binding.** One row per (owner, request ID) (`INSERT OR IGNORE` on a derived ID). The row fixes the conversation, the ordered file list (name, canonical type, size) and expiry. The same request ID with the same list resumes; a different list or conversation is `409`. `send` must repeat the same request ID and conversation.
+- **Bytes.** A part must be exactly the declared size and pass the existing format signature check for its declared type. Its SHA-256 is recorded with one conditional `UPDATE` (only while the slot is empty and the session unexpired). The same bytes again are accepted; different bytes are `409` and their object is deleted. At `send` every object is read again and checked against the recorded size and digest.
+- **Original limits.** `validateChatAttachments` runs when the session opens and again at `send`; the existing chat handler then runs its own count, per-file, combined, type and content checks on the rebuilt request, and its own request fingerprint (which includes each file digest).
+- **Send.** The route rebuilds the multipart request the browser sends on Sites and calls the existing chat handler in process. Turn admission, queueing (`202`), replay, `retry`, selected sources, the web flag, privacy revision, attachment storage and failed-turn cleanup are that handler's code. A saved answer (`200`, `succeeded`, including a replay) ends the session; any other outcome keeps it so the same request ID can be sent again without uploading.
+- **Expiry and bounds.** 30 minutes from opening, not extended. At most 6 unexpired sessions per owner (`429` beyond), so at most 36 MiB of staged bytes per owner for at most 30 minutes.
+- **Cleanup.** Ending a session sets its expiry to 0 in one statement, then deletes its objects, then its row. If the object delete fails the expired row stays as the record and the next staging request retries it. Each open and send first sweeps up to 4 expired sessions for the owner and deletes staged objects whose session row no longer exists (a crash between an object write and its record). A sweep failure is logged as `Chat upload staging cleanup failed`.
+- **Client.** `submitNativeTurn` asks `GET /api/chat-uploads` the first time files are sent and remembers a definite answer for the page. `404`, an error or an unknown answer means the multipart request, not remembered. If the session ends mid-send (`410`, `staging_expired`) it stages again once.
+
+Known limits, stated plainly:
+
+- Sweeping runs on staging requests only. An owner who abandons an upload and never attaches a file again leaves up to 36 MiB until some later staging request. A scheduler hook is assignment 3.
+- Staged objects are outside the conversation prefix, so deleting a conversation or a privacy forget does not remove them before their 30 minute expiry.
+- A successful send writes each file twice (staged, then the chat handler's own attachment object) and reads it once.
+- Replaying an already saved request ID uploads the files again before the handler answers with the replay.
+
+## Write entry points for the freeze agent
+
+These are new state-changing routes outside the shared catch-all wrapper. Each calls `ownerUser` itself. Any write-admission gate on the transport or the shared wrapper must also cover them:
+
+| Route | Writes |
+|---|---|
+| `POST /api/chat-uploads` | `records` row (`kind = 'chat-upload-staging'`); sweep deletes rows and objects under `chat-upload-staging/{owner}/` |
+| `POST /api/chat-uploads/{reference}/{index}` | one object under `chat-upload-staging/{owner}/{reference}/`; `UPDATE` of the session row |
+| `POST /api/chat-uploads/{reference}/send` | everything `POST /api/chat` writes (it calls that handler in process, so a gate inside the catch-all `handle` already applies to the turn); then deletes the session row and objects |
+| `DELETE /api/chat-uploads/{reference}` | deletes the session row and objects |
+
+`GET /api/chat-uploads` writes nothing. On Sites all four write routes answer `404` before any write. During a write freeze the sweep and `DELETE` are also writes; if cleanup must continue while frozen, exempt `sweepChatUploads` and `closeChatUpload` explicitly.
+
+Integration blocker: the persistence gate (`lib/host/persistence/gate.ts`) hides only `.oron-migration/`. An export or restore rehearsal taken while sessions exist will carry `chat-upload-staging/` objects and their rows; freeze writes first or exclude that prefix and record kind.
+
+## Verification
+
+All local, Node v24.23.0, from `site/`. Commands and results are in [PROGRESS.md](PROGRESS.md).
+
+| Behaviour | Status | Evidence |
+|---|---|---|
+| 6 MiB in five files refused whole by a 4.5 MB cap, then sent, saved and acknowledged through staging; every request under the cap; saved attachments byte-identical; replay without a second model call | verified (fixture stores, stubbed model, real HTTP server, real client code) | `tests/chat-upload-staging.test.ts` |
+| Failed turn keeps the session; Retry uploads nothing again; client restages once after `410` | verified (fixture) | same |
+| Sources, web flag, privacy revision and validation errors pass through the existing handler | verified (fixture) | same |
+| Unauthenticated, spoofed headers, another identity, cross-origin, wrong content type | verified (fixture) | same |
+| Six files, over 4 MiB, over 6 MiB combined, unsupported or mismatched type, empty, forged reference or index, wrong size, wrong format, oversized part, two files in one part | verified (fixture) | same |
+| Concurrent opens, rival uploads to one slot, concurrent sends: one session, one stored file, one model call, one message | verified (fixture) | same |
+| Expiry, 6 session bound, discard, orphan object reconciliation, failed object delete retried | verified (fixture) | same |
+| Compiled Vercel build under `next start` behind a 4.5 MB proxy: staged requests fit and all five files reach the chat handler's model step; negative cases | verified (local, real HTTP) | `tests/vercel-chat-uploads.e2e.mjs` |
+| Chat composer in Chrome: five files, 6 MiB, staged; Retry reuses them | verified (local, real browser; ends at `503` because the preview has no model credential) | same |
+| Sites client and host keep the multipart request | verified | `tests/chat-upload-transport-sites.test.ts`; compiled Worker under local wrangler (manual, in PROGRESS.md) |
+| A saved, acknowledged turn in the compiled Vercel build | **not verified**: the preview composition exposes no model credential | needs gate 4 of MIGRATION.md |
+| The real platform cap, `FUNCTION_PAYLOAD_TOO_LARGE`, function duration and memory with 6 MiB in flight, hosted libSQL and Blob behind the ports | **not run** | needs a preview deployment and the PERSISTENCE.md bootstrap |
+
+## Next assignments
+
+1. **Inbox bridge image events.** `POST /api/service/inbox/events`: `eventBody` in `site/lib/oron/inbox-api.ts` accepts 5,612,408 bytes; `INBOX_IMAGE_LIMIT = 4 * 1024 * 1024` in `site/lib/oron/inbox.ts` validates `image.data` as base64. A 4 MiB image is 5.59 MB of JSON, so any image over about 3.3 MB (4,480,000 x 3/4) is refused by the host. Contract to keep: service-secret authentication, one image per event, JPEG, PNG or WebP, 4 MiB decoded, the event de-duplication key. Proposed: the bridge posts the image bytes first as a raw or multipart body (4 MiB is under the cap) to a new service-authenticated staging route bound to the event ID, then the event JSON with the opaque reference; `chat-upload-staging.ts` can be generalised by owner scope. The bridge client is outside `site/` and must change in the same release.
+2. **Large exports.** `GET /api/export` and `GET /api/wiki/export` in `site/app/api/[...path]/route.ts` build one string or JSON document from up to 100 memories and 100 sources of 60,000 characters (`lib/oron/sources.ts`). That can exceed 4.5 MB. Whether a Next.js route response built from a string counts as "streamed" on Vercel is not established here. Measure on a preview with a synthetic 100 source data set; if refused, return a `ReadableStream` (Markdown) and page or stream the Obsidian export. `GET /api/wiki/vault` grows with the page count and should be measured in the same run.
+3. **Scheduler sweep.** Call `sweepChatUploads(owner)` from the service tick so abandoned sessions are removed without a later upload. The tick is shared code owned elsewhere, so it was not edited here.
+4. **Privacy and conversation deletion.** Decide whether forget and conversation delete should end staging sessions for that conversation at once (`closeChatUpload` by conversation) instead of waiting out the 30 minute expiry.
+5. **Student calendar capture margin.** 4 MiB plus framing fits by about 300 KB. If the per-file limit is ever raised, this route needs the same staging.

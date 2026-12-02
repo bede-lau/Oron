@@ -1,0 +1,399 @@
+/**
+ * Staged chat attachments on the Vercel host. The real route handlers run behind a real HTTP server that
+ * refuses any request body over the Vercel Functions cap before the application sees it, and the real
+ * browser client (app/oron-turn-client.ts) drives them with fetch. `cloudflare:workers` is the real Vercel
+ * composition with the in-memory fixture stores. The model is a local stub: this is fixture evidence, not
+ * a hosted or live-model result. Every identity, secret and file here is synthetic.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'node:http';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerHooks } from 'node:module';
+import { SignJWT } from 'jose';
+
+const requestHeaders = new AsyncLocalStorage<Headers>();
+(globalThis as unknown as { __oronStagingHeaders: AsyncLocalStorage<Headers> }).__oronStagingHeaders = requestHeaders;
+const composition = new URL('../lib/host/vercel/composition.ts', import.meta.url).href;
+// The preview composition exposes no model credential. The test host adds a synthetic one so a turn can
+// reach the stubbed model and be saved; nothing else about the composition changes.
+const testHost = `data:text/javascript,export * from ${JSON.stringify(composition)};import {env as base} from ${JSON.stringify(composition)};const extra={OPENAI_API_KEY:'synthetic-model-key',MODEL_FIRST_ROUTER:'false'};export const env=new Proxy(base,{get:(t,n)=>n in extra?extra[n]:t[n],has:(t,n)=>n in extra||n in t,set:()=>false});`;
+registerHooks({ resolve(specifier, context, nextResolve) {
+  if (specifier === 'cloudflare:workers') return { url: testHost, shortCircuit: true };
+  if (specifier === 'next/headers') return { url: 'data:text/javascript,export const headers=async()=>globalThis.__oronStagingHeaders.getStore()??new Headers();', shortCircuit: true };
+  if (specifier === 'next/server') return { url: 'data:text/javascript,export const after=work=>{void work;};', shortCircuit: true };
+  if (/^\.\/connector-(contract|errors)\.mjs$/.test(specifier)) return nextResolve(specifier.replace(/\.mjs$/, '.mts'), context);
+  return nextResolve(specifier, context);
+} });
+
+const SECRET = 'synthetic-preview-identity-secret-0123456789';
+const OWNER = 'vercel-preview-synthetic:owner';
+Object.assign(process.env, { VERCEL_ENV: 'preview', ORON_VERCEL_STORAGE: 'synthetic-fixture', ORON_PREVIEW_IDENTITY_SECRET: SECRET });
+async function cookie(name = 'owner') {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const token = await new SignJWT({ email: `${name}@oron-preview.invalid` }).setProtectedHeader({ alg: 'HS256' }).setSubject(`vercel-preview-synthetic:${name}`)
+    .setIssuer('oron-vercel-preview').setAudience('oron-vercel-preview-session').setIssuedAt(issuedAt).setExpirationTime(issuedAt + 600).sign(new TextEncoder().encode(SECRET));
+  return `__Host-oron-preview-session=${token}`;
+}
+
+const api = await import('../app/api/[...path]/route') as unknown as Record<string, (request: Request) => Promise<Response>>;
+const uploads = await import('../app/api/chat-uploads/[[...path]]/route') as unknown as Record<string, (request: Request) => Promise<Response>>;
+const staging = await import('../lib/oron/chat-upload-staging');
+const limits = await import('../lib/host/request-limits');
+const types = await import('../lib/oron/attachment-types');
+const { submitNativeTurn } = await import('../app/oron-turn-client');
+const workers = await import('cloudflare:workers') as unknown as { env: { DB: D1Database; BUCKET: R2Bucket } };
+
+// --- A real HTTP server with the host's request body cap in front of the application -----------------------
+const seen: Array<{ method: string; path: string; bytes: number; status: number }> = [];
+const server = createServer(async (incoming, outgoing) => {
+  const chunks: Buffer[] = []; let bytes = 0, refused = false;
+  const refuse = () => { if (refused) return; refused = true; seen.push({ method: incoming.method!, path: incoming.url!, bytes, status: 413 }); outgoing.writeHead(413, { 'content-type': 'text/plain', connection: 'close' }).end('FUNCTION_PAYLOAD_TOO_LARGE'); incoming.resume(); };
+  if (Number(incoming.headers['content-length']) > limits.VERCEL_FUNCTION_BODY_LIMIT_BYTES) refuse();
+  for await (const chunk of incoming) { if (refused) continue; bytes += chunk.length; if (bytes > limits.VERCEL_FUNCTION_BODY_LIMIT_BYTES) refuse(); else chunks.push(chunk); }
+  if (refused) return;
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(incoming.headers)) if (typeof value === 'string') headers.set(name, value);
+  const method = incoming.method!, body = method === 'GET' || method === 'HEAD' || !bytes ? undefined : Buffer.concat(chunks);
+  const request = new Request(origin + incoming.url, { method, headers, body });
+  const handlers = incoming.url!.startsWith('/api/chat-uploads') ? uploads : api;
+  const response = await requestHeaders.run(headers, () => handlers[method](request));
+  seen.push({ method, path: incoming.url!, bytes, status: response.status });
+  outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+  outgoing.end(Buffer.from(await response.arrayBuffer()));
+});
+await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+test.after(() => { server.closeAllConnections(); server.close(); });
+
+const realFetch = globalThis.fetch;
+const model = { calls: 0, files: 0, fail: 0 };
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.hostname !== 'api.openai.com') return realFetch(input, init);
+  const body = String(init?.body || '');
+  if (body.includes('classify_action_turn')) return Response.json({ output: [{ type: 'function_call', name: 'classify_action_turn', arguments: JSON.stringify({ intent: 'none', kind: null }) }], usage: {} });
+  model.calls += 1;
+  if (model.fail) { model.fail -= 1; return new Response('synthetic failure', { status: 500 }); }
+  model.files = (body.match(/"type":"input_(image|file)"/g) || []).length + (body.match(/Attached text evidence/g) || []).length;
+  return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ summary: 'Got the files', sections: [], sources: [], followUp: null }) }] }], usage: {} });
+}) as typeof fetch;
+test.after(() => { globalThis.fetch = realFetch; });
+
+const ownerCookie = await cookie();
+/** What the browser's same-origin fetch sends: the session cookie and the page origin. */
+const browserFetch = (session = ownerCookie) => ((input: RequestInfo | URL, init: RequestInit = {}) => {
+  const headers = new Headers(init.headers); headers.set('cookie', session); if (init.method && init.method !== 'GET') headers.set('origin', origin);
+  return realFetch(origin + String(input), { ...init, headers });
+}) as typeof fetch;
+const http = browserFetch();
+const jsonPost = (path: string, body: unknown, fetchImpl = http) => fetchImpl(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+const MiB = 1024 * 1024;
+const SIGNATURES: Record<string, number[]> = { 'image/png': [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'application/pdf': [0x25, 0x50, 0x44, 0x46, 0x2d], 'text/plain': [0x73, 0x79, 0x6e] };
+function synthetic(name: string, type: string, size: number, seed = 1) {
+  const bytes = new Uint8Array(size);
+  for (let index = 0; index < size; index += 1) bytes[index] = (index * 31 + seed * 17) & 0x7f | 0x20;
+  bytes.set(SIGNATURES[type]);
+  return { name, file: new File([bytes], name, { type }), bytes };
+}
+const sixMiB = () => [
+  synthetic('scan.png', 'image/png', 4 * MiB, 1), synthetic('paper.pdf', 'application/pdf', MiB, 2), synthetic('notes.txt', 'text/plain', MiB / 2, 3),
+  synthetic('chart.png', 'image/png', MiB / 4, 4), synthetic('appendix.pdf', 'application/pdf', MiB / 4, 5),
+];
+const manifest = (files: ReturnType<typeof synthetic>[]) => files.map(({ name, file }) => ({ name, type: file.type, size: file.size }));
+const conversation = async () => (await (await jsonPost('/api/conversations', {})).json() as { id: string }).id;
+const stagedKeys = async () => (await workers.env.BUCKET.list({ prefix: 'chat-upload-staging/' })).objects.map(object => object.key);
+const sessions = async () => ((await workers.env.DB.prepare('SELECT id,data FROM records WHERE kind=?').bind(staging.CHAT_UPLOAD_KIND).all<{ id: string; data: string }>()).results || []).map(row => ({ id: row.id, ...JSON.parse(row.data) as { ref: string; expiresAt: number; parts: unknown[] } }));
+const open = async (requestId: string, conversationId: string, files: ReturnType<typeof synthetic>[], fetchImpl = http) => jsonPost('/api/chat-uploads', { requestId, conversationId, files: manifest(files) }, fetchImpl);
+const part = (reference: string, index: number | string, file: File, fetchImpl = http) => { const body = new FormData(); body.set('file', file, 'ignored-client-name.bin'); return fetchImpl(`/api/chat-uploads/${reference}/${index}`, { method: 'POST', body }); };
+const reset = async () => { for (const row of await sessions()) await staging.closeChatUpload(OWNER, row.ref); await staging.sweepChatUploads(OWNER); seen.length = 0; };
+
+test('one staged file request always fits under the host cap, and this host stages', async () => {
+  assert.ok(staging.MAX_CHAT_UPLOAD_PART_REQUEST_BYTES < limits.VERCEL_FUNCTION_BODY_LIMIT_BYTES);
+  assert.ok(types.MAX_CHAT_ATTACHMENT_TOTAL_BYTES > limits.VERCEL_FUNCTION_BODY_LIMIT_BYTES, 'the combined limit is why staging exists');
+  assert.equal(limits.chatUploadTransport(), 'staged');
+  const answer = await (await http('/api/chat-uploads')).json();
+  assert.deepEqual(answer, { transport: 'staged', maxFiles: 5, maxFileBytes: 4 * MiB, maxTotalBytes: 6 * MiB });
+});
+
+test('five files, 6 MiB combined: refused whole by the host cap, sent and acknowledged through staging, then replayed', async () => {
+  await reset();
+  const files = sixMiB(), conversationId = await conversation(), requestId = crypto.randomUUID();
+  assert.equal(files.reduce((sum, item) => sum + item.file.size, 0), types.MAX_CHAT_ATTACHMENT_TOTAL_BYTES);
+  // The request Sites accepts never reaches the application behind this host.
+  const whole = new FormData(); whole.set('message', 'whole'); whole.set('conversationId', conversationId); whole.set('requestId', crypto.randomUUID());
+  for (const item of files) whole.append('files', item.file, item.name);
+  const refused = await http('/api/chat', { method: 'POST', body: whole }).catch(() => null);
+  assert.ok(!refused || refused.status === 413);
+  assert.deepEqual(seen.filter(entry => entry.path === '/api/chat').map(entry => entry.status), [413]);
+  seen.length = 0; model.calls = 0; model.files = 0;
+
+  const result = await submitNativeTurn({ requestId, text: 'Summarise these', web: false, files: files.map(({ file, name }) => ({ file, name })), privacyRevision: 0 }, conversationId, http) as unknown as { status: string; requestId: string; reply: string; attachments: Array<{ id: string; name: string; mimeType: string; size: number; url: string }> };
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.requestId, requestId);
+  assert.match(JSON.stringify(result), /Got the files/);
+  assert.deepEqual(result.attachments.map(({ name, mimeType, size }) => ({ name, mimeType, size })), files.map(({ name, file }) => ({ name, mimeType: file.type, size: file.size })));
+  assert.equal(model.calls, 1);
+  assert.equal(model.files, 5, 'all five files reached the model request');
+  assert.ok(Math.max(...seen.map(entry => entry.bytes)) < limits.VERCEL_FUNCTION_BODY_LIMIT_BYTES);
+  assert.deepEqual(seen.map(entry => `${entry.method} ${entry.path.replace(/[0-9a-f]{32}/, 'REF')} ${entry.status}`), ['GET /api/chat-uploads 200', 'POST /api/chat-uploads 201', 'POST /api/chat-uploads/REF/0 200', 'POST /api/chat-uploads/REF/1 200', 'POST /api/chat-uploads/REF/2 200', 'POST /api/chat-uploads/REF/3 200', 'POST /api/chat-uploads/REF/4 200', 'POST /api/chat-uploads/REF/send 200']);
+  // The saved attachments are the uploaded bytes, in order, served by the existing private download route.
+  for (const [index, attachment] of result.attachments.entries()) {
+    assert.match(attachment.url, /^\/api\/attachments\/[0-9a-f-]{36}$/);
+    const download = await http(attachment.url);
+    assert.equal(download.status, 200);
+    assert.deepEqual(new Uint8Array(await download.arrayBuffer()), files[index].bytes);
+  }
+  assert.deepEqual(await stagedKeys(), [], 'a saved answer removes the staged objects');
+  assert.deepEqual(await sessions(), []);
+  const thread = await (await http(`/api/conversations/${conversationId}`)).json() as { messages: Array<{ role: string; attachments?: unknown[] }> };
+  assert.equal(thread.messages.filter(message => message.role === 'user').length, 1);
+
+  // The same request ID sent again (a reconnect) replays the saved answer: no second model call or message.
+  const again = await submitNativeTurn({ requestId, text: 'Summarise these', web: false, files: files.map(({ file, name }) => ({ file, name })), privacyRevision: 0 }, conversationId, http) as unknown as { replayed?: boolean; attachments: Array<{ id: string }> };
+  assert.equal(again.replayed, true);
+  assert.deepEqual(again.attachments.map(item => item.id), result.attachments.map(item => item.id));
+  assert.equal(model.calls, 1);
+  assert.deepEqual(await stagedKeys(), []);
+  // The same key with different bytes is a different request, as on the multipart path.
+  const changed = files.map(({ file, name }, index) => ({ name, file: index === 4 ? synthetic(name, file.type, file.size, 99).file : file }));
+  await assert.rejects(submitNativeTurn({ requestId, text: 'Summarise these', web: false, files: changed, privacyRevision: 0 }, conversationId, http));
+  assert.equal(model.calls, 1);
+});
+
+test('a failed turn keeps its staged files: Retry with the same request ID uploads nothing again', async () => {
+  await reset();
+  const files = [synthetic('a.png', 'image/png', 3 * MiB), synthetic('b.pdf', 'application/pdf', 2 * MiB)], conversationId = await conversation(), requestId = crypto.randomUUID();
+  const request = { requestId, text: 'Read these', web: false, files: files.map(({ file, name }) => ({ file, name })), privacyRevision: 0 };
+  model.fail = 5; model.calls = 0;
+  await assert.rejects(submitNativeTurn(request, conversationId, http));
+  model.fail = 0;
+  assert.equal((await sessions()).length, 1, 'the session survives a turn that did not save');
+  assert.equal((await stagedKeys()).length, 2);
+  seen.length = 0;
+  const result = await submitNativeTurn({ ...request, retry: true }, conversationId, http) as unknown as { status: string; attachments: unknown[] };
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.attachments.length, 2);
+  assert.deepEqual(seen.map(entry => entry.path.replace(/[0-9a-f]{32}/, 'REF')), ['/api/chat-uploads', '/api/chat-uploads/REF/send'], 'resumed: no file was uploaded twice');
+  assert.deepEqual(await stagedKeys(), []);
+  // No attachment object of the failed attempt is left behind either.
+  const stored = (await workers.env.BUCKET.list({ prefix: 'chat-attachments/' })).objects.filter(object => object.key.includes(encodeURIComponent(conversationId)));
+  assert.equal(stored.length, 2);
+});
+
+test('selected sources, web flag and validation reach the unchanged chat handler', async () => {
+  await reset();
+  const files = [synthetic('a.txt', 'text/plain', 2048)], conversationId = await conversation(), requestId = crypto.randomUUID();
+  const { reference } = await (await open(requestId, conversationId, files)).json() as { reference: string };
+  assert.equal((await part(reference, 0, files[0].file)).status, 200);
+  const invalid = await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x', sourceIds: [7] });
+  assert.equal(invalid.status, 400);
+  assert.match((await invalid.json() as { error: string }).error, /valid source IDs/);
+  const stale = await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x', privacyRevision: 999 });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json() as { status: string }).status, 'privacy_changed');
+  assert.equal((await sessions()).length, 1);
+  const sent = await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId: crypto.randomUUID(), conversationId, message: 'x' });
+  assert.equal(sent.status, 409, 'a reference is bound to its request ID');
+});
+
+test('identity, origin and transport framing are enforced on every staging request', async () => {
+  await reset();
+  const files = [synthetic('a.png', 'image/png', 4096)], conversationId = await conversation(), requestId = crypto.randomUUID();
+  const { reference } = await (await open(requestId, conversationId, files)).json() as { reference: string };
+  const anonymous = ((input: RequestInfo | URL, init: RequestInit = {}) => realFetch(origin + String(input), { ...init, headers: { ...(init.headers as Record<string, string>), 'oai-authenticated-user-id': OWNER, 'oai-authenticated-user-email': 'owner@oron-preview.invalid' } })) as typeof fetch;
+  const other = browserFetch(await cookie('student-1'));
+  for (const [name, client, expected] of [['no session, spoofed identity headers', anonymous, 401], ['another signed-in identity', other, 403]] as const) {
+    assert.equal((await client('/api/chat-uploads')).status, expected, name);
+    assert.equal((await open(crypto.randomUUID(), conversationId, files, client)).status, expected, name);
+    assert.equal((await part(reference, 0, files[0].file, client)).status, expected, name);
+    assert.equal((await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x' }, client)).status, expected, name);
+    assert.equal((await client(`/api/chat-uploads/${reference}`, { method: 'DELETE' })).status, expected, name);
+  }
+  // The record lookup is itself owner scoped: another owner's valid-looking call finds nothing.
+  await assert.rejects(staging.storeChatUploadPart('another-owner', reference, '0', files[0].file), staging.ChatUploadGoneError);
+  await assert.rejects(staging.readChatUpload('another-owner', reference, { requestId, conversationId }), staging.ChatUploadGoneError);
+  assert.equal(await staging.closeChatUpload('another-owner', reference), false);
+  const crossSite = await realFetch(`${origin}/api/chat-uploads`, { method: 'POST', headers: { cookie: ownerCookie, origin: 'https://attacker.example.test', 'content-type': 'application/json' }, body: JSON.stringify({ requestId, conversationId, files: manifest(files) }) });
+  assert.equal(crossSite.status, 403);
+  assert.equal((await http('/api/chat-uploads', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).status, 415);
+  assert.equal((await http(`/api/chat-uploads/${reference}/0`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 415);
+  assert.equal((await http(`/api/chat-uploads/${reference}/send`, { method: 'POST', body: new FormData() })).status, 415);
+  assert.deepEqual((await sessions()).map(row => row.parts), [[null]], 'nothing was stored by a refused request');
+  assert.deepEqual(await stagedKeys(), []);
+});
+
+test('the original limits are enforced when a session is opened', async () => {
+  await reset();
+  const conversationId = await conversation();
+  const small = (count: number) => Array.from({ length: count }, (_, index) => synthetic(`f${index}.txt`, 'text/plain', 64, index));
+  const cases: Array<[string, unknown, number, RegExp]> = [
+    ['six files', { requestId: crypto.randomUUID(), conversationId, files: manifest(small(6)) }, 400, /up to 5 files/],
+    ['one file over 4 MiB', { requestId: crypto.randomUUID(), conversationId, files: [{ name: 'big.png', type: 'image/png', size: 4 * MiB + 1 }] }, 400, /4 MB or smaller/],
+    ['over 6 MiB combined', { requestId: crypto.randomUUID(), conversationId, files: [{ name: 'a.png', type: 'image/png', size: 4 * MiB }, { name: 'b.png', type: 'image/png', size: 2 * MiB + 1 }] }, 400, /together must be 6 MB/],
+    ['unsupported type', { requestId: crypto.randomUUID(), conversationId, files: [{ name: 'run.exe', type: 'application/x-msdownload', size: 10 }] }, 400, /Use an image, PDF/],
+    ['extension and type disagree', { requestId: crypto.randomUUID(), conversationId, files: [{ name: 'a.pdf', type: 'image/png', size: 10 }] }, 400, /Use an image, PDF/],
+    ['empty file', { requestId: crypto.randomUUID(), conversationId, files: [{ name: 'a.txt', type: 'text/plain', size: 0 }] }, 400, /Empty files/],
+    ['no files', { requestId: crypto.randomUUID(), conversationId, files: [] }, 400, /Choose the files/],
+    ['client object path instead of a file', { requestId: crypto.randomUUID(), conversationId, files: [{ key: 'chat-attachments/x/y/z', url: 'https://blob.example.test/x' }] }, 400, /valid files/],
+    ['bad request ID', { requestId: 'not-a-uuid', conversationId, files: manifest(small(1)) }, 400, /Invalid request ID/],
+    ['no conversation', { requestId: crypto.randomUUID(), files: manifest(small(1)) }, 400, /Choose a conversation/],
+  ];
+  for (const [name, body, statusCode, message] of cases) {
+    const response = await jsonPost('/api/chat-uploads', body);
+    assert.equal(response.status, statusCode, name);
+    assert.match((await response.json() as { error: string }).error, message, name);
+  }
+  assert.deepEqual(await sessions(), []);
+});
+
+test('a staged file must be the declared size and format; references and indexes are server issued', async () => {
+  await reset();
+  const files = [synthetic('a.png', 'image/png', 8192), synthetic('b.pdf', 'application/pdf', 4096)], conversationId = await conversation(), requestId = crypto.randomUUID();
+  const opened = await (await open(requestId, conversationId, files)).json() as { reference: string; uploaded: boolean[] };
+  assert.match(opened.reference, /^[0-9a-f]{32}$/);
+  assert.deepEqual(opened.uploaded, [false, false]);
+  const { reference } = opened;
+  assert.equal((await part(reference, 0, synthetic('a.png', 'image/png', 8191).file)).status, 400, 'shorter than declared');
+  assert.equal((await part(reference, 0, synthetic('a.png', 'image/png', 8193).file)).status, 400, 'longer than declared');
+  assert.equal((await part(reference, 0, synthetic('a.pdf', 'application/pdf', 8192).file)).status, 400, 'bytes of another format');
+  for (const index of ['2', '5', '-1', '00', '0x0', 'send%2F..']) assert.ok([400, 404, 410].includes((await part(reference, index, files[0].file)).status), `index ${index}`);
+  for (const forged of ['0'.repeat(32), reference.toUpperCase(), `${reference}x`, '..%2F..%2Fchat-attachments', encodeURIComponent(`chat-upload-staging/${encodeURIComponent(OWNER)}/${reference}`)]) {
+    const response = await part(forged, 0, files[0].file);
+    assert.equal(response.status, 410, forged);
+    assert.equal((await response.json() as { status: string }).status, 'staging_expired');
+  }
+  const oversized = new FormData(); oversized.set('file', new File([new Uint8Array(4 * MiB + 128 * 1024)], 'a.png', { type: 'image/png' }));
+  assert.equal((await http(`/api/chat-uploads/${reference}/0`, { method: 'POST', body: oversized })).status, 413, 'the application bound, below the host cap');
+  const two = new FormData(); two.append('file', files[0].file); two.append('file', files[0].file);
+  assert.equal((await http(`/api/chat-uploads/${reference}/0`, { method: 'POST', body: two })).status, 400);
+  assert.deepEqual(await stagedKeys(), [], 'no refused upload left an object');
+
+  const incomplete = await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x' });
+  assert.equal(incomplete.status, 409);
+  assert.equal((await part(reference, 0, files[0].file)).status, 200);
+  assert.deepEqual((await (await part(reference, 0, files[0].file)).json() as { uploaded: boolean[] }).uploaded, [true, false], 'the same bytes again are accepted once');
+  assert.equal((await part(reference, 0, synthetic('a.png', 'image/png', 8192, 9).file)).status, 409, 'different bytes cannot replace a stored file');
+  assert.equal((await stagedKeys()).length, 1);
+  // The same request ID resumes; a different file list or conversation under it is refused.
+  assert.deepEqual(await (await open(requestId, conversationId, files)).json(), { ...opened, uploaded: [true, false] });
+  assert.equal((await open(requestId, conversationId, [files[1], files[0]])).status, 409);
+  assert.equal((await open(requestId, await conversation(), files)).status, 409);
+  assert.equal((await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId: 'another-conversation', message: 'x' })).status, 409);
+
+  // Stored bytes that no longer match their recorded digest are never sent.
+  assert.equal((await part(reference, 1, files[1].file)).status, 200);
+  const key = (await stagedKeys()).find(item => item.includes('/1-'))!;
+  await workers.env.BUCKET.put(key, synthetic('b.pdf', 'application/pdf', 4096, 77).bytes);
+  model.calls = 0;
+  const tampered = await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x' });
+  assert.equal(tampered.status, 410);
+  assert.equal(model.calls, 0);
+});
+
+test('concurrent uploads and sends: one stored file per slot, one model call, one saved message', async () => {
+  await reset();
+  const files = [synthetic('a.png', 'image/png', MiB), synthetic('b.png', 'image/png', MiB)], conversationId = await conversation(), requestId = crypto.randomUUID();
+  const [first, second] = await Promise.all([open(requestId, conversationId, files), open(requestId, conversationId, files)]);
+  const reference = (await first.json() as { reference: string }).reference;
+  assert.equal((await second.json() as { reference: string }).reference, reference, 'one session per request ID');
+  assert.equal((await sessions()).length, 1);
+  const rivals = await Promise.all([1, 2, 3, 4].map(seed => part(reference, 0, synthetic('a.png', 'image/png', MiB, seed).file)));
+  assert.deepEqual(rivals.map(response => response.status).sort(), [200, 409, 409, 409]);
+  const both = await Promise.all([part(reference, 1, files[1].file), part(reference, 1, files[1].file)]);
+  assert.deepEqual(both.map(response => response.status), [200, 200]);
+  assert.equal((await stagedKeys()).length, 2, 'losing uploads left no object');
+  model.calls = 0;
+  const body = { requestId, conversationId, message: 'Compare' };
+  const responses = await Promise.all([jsonPost(`/api/chat-uploads/${reference}/send`, body), jsonPost(`/api/chat-uploads/${reference}/send`, body), jsonPost(`/api/chat-uploads/${reference}/send`, body)]);
+  const statuses = responses.map(response => response.status).sort();
+  assert.ok(statuses.includes(200), String(statuses));
+  assert.ok(statuses.every(code => [200, 202, 410].includes(code)), String(statuses));
+  assert.equal(model.calls, 1);
+  const thread = await (await http(`/api/conversations/${conversationId}`)).json() as { messages: Array<{ role: string }> };
+  assert.equal(thread.messages.filter(message => message.role === 'user').length, 1);
+  assert.deepEqual(await stagedKeys(), []);
+  assert.equal((await jsonPost(`/api/chat-uploads/${reference}/send`, body)).status, 410, 'a used reference is gone');
+});
+
+test('expiry, the abandoned-upload bound, discard and reconciliation', async () => {
+  await reset();
+  const conversationId = await conversation(), files = [synthetic('a.png', 'image/png', 2048)];
+  const now = Date.now();
+  // Bound: an owner holds at most MAX_CHAT_UPLOAD_SESSIONS unexpired sessions.
+  const held: string[] = [];
+  for (let index = 0; index < staging.MAX_CHAT_UPLOAD_SESSIONS; index += 1) held.push((await staging.openChatUpload(OWNER, { requestId: crypto.randomUUID(), conversationId, files: manifest(files) }, now - 100 + index)).reference);
+  const over = await open(crypto.randomUUID(), conversationId, files);
+  assert.equal(over.status, 429);
+  assert.equal((await sessions()).length, staging.MAX_CHAT_UPLOAD_SESSIONS);
+  // Discard frees a slot at once and removes its object.
+  assert.equal((await part(held[0], 0, files[0].file)).status, 200);
+  assert.deepEqual(await (await http(`/api/chat-uploads/${held[0]}`, { method: 'DELETE' })).json(), { ok: true });
+  assert.deepEqual(await stagedKeys(), []);
+  assert.equal((await part(held[0], 0, files[0].file)).status, 410);
+  const requestId = crypto.randomUUID();
+  const fresh = await (await open(requestId, conversationId, files)).json() as { reference: string; expiresAt: number };
+  assert.ok(fresh.expiresAt - Date.now() <= staging.CHAT_UPLOAD_TTL_MS && fresh.expiresAt > Date.now());
+  assert.equal((await part(fresh.reference, 0, files[0].file)).status, 200);
+
+  // Expiry: nothing can be stored or read after it, and the next staging request removes rows and objects.
+  const later = fresh.expiresAt + 1;
+  await assert.rejects(staging.storeChatUploadPart(OWNER, fresh.reference, '0', files[0].file, later), staging.ChatUploadGoneError);
+  await assert.rejects(staging.readChatUpload(OWNER, fresh.reference, { requestId, conversationId }, later), staging.ChatUploadGoneError);
+  // A crash between an object write and its record: an object under this owner with no session.
+  const orphan = `chat-upload-staging/${encodeURIComponent(OWNER)}/${'f'.repeat(32)}/0-${'a'.repeat(64)}`;
+  await workers.env.BUCKET.put(orphan, new Uint8Array([1]));
+  const foreign = `chat-upload-staging/${encodeURIComponent('another-owner')}/${'e'.repeat(32)}/0-${'a'.repeat(64)}`;
+  await workers.env.BUCKET.put(foreign, new Uint8Array([1]));
+  for (let pass = 0; pass < 3; pass += 1) await staging.sweepChatUploads(OWNER, later);
+  assert.deepEqual(await sessions(), []);
+  assert.deepEqual(await stagedKeys(), [foreign], 'only this owner’s objects are reconciled');
+  await workers.env.BUCKET.delete(foreign);
+  // The same request ID after expiry is staged again from nothing, under a new reference.
+  const restaged = await (await open(requestId, conversationId, files)).json() as { reference: string; uploaded: boolean[] };
+  assert.notEqual(restaged.reference, fresh.reference);
+  assert.deepEqual(restaged.uploaded, [false]);
+});
+
+test('a failed object delete keeps the expired session as the record, and a later sweep finishes it', async () => {
+  await reset();
+  const conversationId = await conversation(), files = [synthetic('a.png', 'image/png', 2048)], requestId = crypto.randomUUID();
+  const { reference } = await (await open(requestId, conversationId, files)).json() as { reference: string };
+  assert.equal((await part(reference, 0, files[0].file)).status, 200);
+  const bucket = workers.env.BUCKET as unknown as { delete: (keys: string | string[]) => Promise<void> }, remove = bucket.delete;
+  bucket.delete = async () => { throw new Error('synthetic object store outage'); };
+  try { assert.equal(await staging.closeChatUpload(OWNER, reference), true); } finally { bucket.delete = remove; }
+  const [row] = await sessions();
+  assert.equal(row.expiresAt, 0, 'unusable at once');
+  assert.equal((await stagedKeys()).length, 1);
+  assert.equal((await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x' })).status, 410);
+  // The client's automatic restage for the same request reuses the row only after its teardown completes.
+  const again = await (await open(requestId, conversationId, files)).json() as { reference: string };
+  assert.notEqual(again.reference, reference);
+  assert.deepEqual(await stagedKeys(), []);
+});
+
+test('the client stages again once when its session ends mid-upload, and gives up after a second loss', async () => {
+  await reset();
+  const files = [synthetic('a.png', 'image/png', MiB), synthetic('b.pdf', 'application/pdf', MiB)], conversationId = await conversation();
+  const request = () => ({ requestId: crypto.randomUUID(), text: 'Read these', web: false, files: files.map(({ file, name }) => ({ file, name })), privacyRevision: 0 });
+  // The session is closed (as an expiry or a discard in another tab would) just before chosen requests arrive.
+  const losing = (shouldLose: (path: string, count: number) => boolean) => { let count = 0; return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (/^\/api\/chat-uploads\/[0-9a-f]{32}\//.test(path) && shouldLose(path, count += 1)) await staging.closeChatUpload(OWNER, path.split('/')[3]);
+    return http(input, init);
+  }) as typeof fetch; };
+  model.calls = 0; seen.length = 0;
+  const result = await submitNativeTurn(request(), conversationId, losing((path, count) => count === 2)) as unknown as { status: string; attachments: unknown[] };
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.attachments.length, 2);
+  assert.equal(model.calls, 1);
+  assert.equal(seen.filter(entry => entry.status === 410).length, 1);
+  assert.equal(seen.filter(entry => entry.path === '/api/chat-uploads' && entry.method === 'POST').length, 2, 'staged twice');
+  assert.deepEqual(await stagedKeys(), []);
+  await assert.rejects(submitNativeTurn(request(), conversationId, losing(path => path.endsWith('/send'))), (error: Error & { code?: string }) => error.code === 'attempt_unclassified');
+  assert.equal(model.calls, 1, 'nothing was sent without its files');
+  assert.deepEqual(await stagedKeys(), []);
+  assert.deepEqual(await sessions(), []);
+});

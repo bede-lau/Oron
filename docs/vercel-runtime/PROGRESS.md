@@ -67,3 +67,32 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - The marker was written at certification with an overwriting put, so two databases could race into one empty object store. Now restoreSnapshot claims the store with create-if-absent (`onlyIf: { etagDoesNotMatch: "*" }`; Blob adapter: `allowOverwrite: false`; fixture R2: atomic check) before any application write; verifyRestore only confirms the claim. Tests pending.
 - Pair tests rewritten for the claim: race (two DBs, one store), unavailable, lost response, dropped, damaged, resumed. persistence + host contract 38/38. Mutation check: with the Blob adapter overwriting on the claim, the race and contract tests fail; restored. Docs updated. Full verification pending.
 - Atomic claim final evidence on Node v24.23.0 (all exit 0, local only): tsc; lint 0 errors; test:backend 3619 tests, 3601 pass, 0 fail, 18 skipped; Sites build; workerd 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel; next start e2e 3/3. Hosted evidence: none.
+
+## Request size parity: chat attachments (branch codex/oron-vercel-attachments, base 1089982)
+
+- Plan: per-file authenticated staging through the existing DB and object ports (no direct-to-Blob: client upload tokens are not proven on this host). New modules only: lib/host/request-limits.ts, lib/oron/chat-upload-staging.ts, app/api/chat-uploads/[[...path]]/route.ts; one client edit in app/oron-turn-client.ts. The shared catch-all route, auth.ts and the host composition stay unedited: the send step rebuilds the original multipart request in process and calls the existing chat handler.
+- lib/host/request-limits.ts written (untested).
+- lib/oron/chat-upload-staging.ts written (untested).
+- app/api/chat-uploads/[[...path]]/route.ts written (untested).
+- route: path segments no longer decoded. app/oron-turn-client.ts: staged transport added beside the unchanged multipart request (untested).
+- tests/chat-upload-staging.test.ts written (first run pending).
+- chat-upload-staging.test.ts: 9/10 on first run; the session-cap case created sessions with timestamps ahead of the wall clock (test source); fixed, rerun pending.
+- tests/chat-upload-transport-sites.test.ts written (first run pending).
+- chat-upload-staging.test.ts: client restage case added (run pending).
+- chat-upload-staging.test.ts: 11/11; mutation checks (digest check, request binding, single-winner claim removed in turn) each fail one test, restored. Owner-scoped lookup case added (run pending).
+- build:vercel exit 0 with /api/chat-uploads/[[...path]] listed. tests/vercel-chat-uploads.e2e.mjs written (first run pending).
+- vercel-chat-uploads.e2e.mjs under `next start` behind a 4.5 MB proxy: 2/2 on first run (real HTTP, real Chrome through playwright-core installed outside the repo).
+- Sites build exit 0. Compiled Worker under local wrangler (synthetic identity headers, local D1 and R2): GET /api/chat-uploads answers `multipart`, staging POST and DELETE answer 404, and one 6,292,576 byte multipart POST /api/chat reaches the model step (503, no key locally). vinext routes the new static segment ahead of the catch-all.
+- Vercel limits read from vercel.com/docs/functions/limitations on 2026-12-02. Audit and docs next.
+- docs/vercel-runtime/ATTACHMENTS.md written.
+- MIGRATION.md gate 10, architecture.md, design.md and decisions.md updated (one command). Final verification pending.
+- Final evidence on Node v24.23.0 (local only, real exit statuses):
+  - `npx tsc --noEmit -p .` exit 0 after the fresh builds (one earlier run exited 2 on stale git-ignored `.next/types/validator.ts` only, as in phase 2).
+  - `npx eslint app/oron-turn-client.ts app/api/chat-uploads lib/host/request-limits.ts lib/oron/chat-upload-staging.ts tests/chat-upload-staging.test.ts tests/chat-upload-transport-sites.test.ts tests/vercel-chat-uploads.e2e.mjs` exit 0, no output.
+  - `node --experimental-loader ./tests/node-loader.mjs --test tests/chat-upload-staging.test.ts tests/chat-upload-transport-sites.test.ts tests/conversation-turns.test.ts tests/outbox.test.ts tests/vercel-host-contract.test.ts tests/host-identity-sites.test.ts tests/persistence-contract.test.ts tests/persistence-hosted.test.ts tests/model-attachments.test.ts` exit 0: 122 tests, 122 pass.
+  - `npm run build` (Sites) exit 0; `npm run build:vercel` exit 0.
+  - `ORON_PLAYWRIGHT_DIR=<dir with playwright-core> ORON_CHROME_PATH=<chrome> node --test tests/vercel-chat-uploads.e2e.mjs tests/vercel-next-start.e2e.mjs` exit 0: 5 tests, 5 pass (playwright-core 1.56.1 installed outside the repo; without it the browser case skips).
+  - Audit greps: `grep -rnE "content-length|formData\(\)|arrayBuffer\(\)|request\.text\(\)|request\.json\(\)|_BYTES\s*=" app lib components` and `grep -n "request\.\(text\|json\|formData\|arrayBuffer\|body\)" -r lib/oron app`.
+  - Sites compiled Worker check: `npm run build`, drizzle/*.sql applied to local D1, `npm run start -- --port 3311` with a synthetic `.dev.vars` beside `dist/server/wrangler.json`, then curl with synthetic `oai-authenticated-user-*` headers.
+- Not run: the full `npm run test:backend` suite and whole-repo lint (verification was scoped to this change), Node 22.13, any Vercel deployment, hosted stores, a live model.
+- No edit to the shared catch-all route, auth.ts, attachments.ts, next.config.ts, package.json or the host composition.
