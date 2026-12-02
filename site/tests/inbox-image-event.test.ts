@@ -46,6 +46,7 @@ const workers = await import('cloudflare:workers') as unknown as { env: { DB: D1
 
 const seen: Array<{ method: string; path: string; bytes: number; status: number }> = [];
 let routeMissing = false;
+let edgeHost = new URL(SITE).host;
 const server = createServer(async (incoming, outgoing) => {
   const chunks: Buffer[] = []; let bytes = 0, refused = false;
   const refuse = () => { if (refused) return; refused = true; seen.push({ method: incoming.method!, path: incoming.url!, bytes, status: 413 }); outgoing.writeHead(413, { 'content-type': 'text/plain', connection: 'close' }).end('FUNCTION_PAYLOAD_TOO_LARGE'); incoming.resume(); };
@@ -55,6 +56,9 @@ const server = createServer(async (incoming, outgoing) => {
   const headers = new Headers();
   for (const [name, value] of Object.entries(incoming.headers)) if (typeof value === 'string') headers.set(name, value);
   const method = incoming.method!, body = method === 'GET' || !bytes ? undefined : Buffer.concat(chunks);
+  // The platform edge: the function sees the Host the request was routed by. Forwarding headers a caller
+  // adds pass through untouched, as they would for a caller that reaches the function.
+  headers.set('host', edgeHost);
   const request = new Request(origin + incoming.url, { method, headers, body });
   // An older server has no image-event route: the catch-all answers it.
   const handlers = incoming.url === '/api/service/inbox/image-event' && !routeMissing ? imageEvent : incoming.url!.startsWith('/api/service/inbox/') ? inboxRoute : api;
@@ -264,8 +268,8 @@ test('receipts: the bridge uses an answer only when its receipt verifies', async
   assert.equal(await receiptValid(answer, b, bytes), false);
 });
 
-test('default off and owner binding: missing settings refuse; the owner is the configured one, never the stored owner key', async t => {
-  const db = workers.env.DB, body = Buffer.from(JSON.stringify(event('config-1')));
+test('default off: each missing or malformed setting refuses, and an http origin is not a setting', async t => {
+  const body = Buffer.from(JSON.stringify(event('config-1')));
   t.after(() => { Object.assign(process.env, INGRESS_ENV); });
   for (const [name, value] of [['ORON_INBOX_INGRESS', undefined], ['ORON_INBOX_INGRESS', 'true'], ['ORON_INBOX_INGRESS_SECRET', undefined], ['ORON_INBOX_INGRESS_SECRET', 'short'], ['ORON_INBOX_INGRESS_OWNER', undefined], ['SITE_ORIGIN', undefined], ['SITE_ORIGIN', 'not a url']] as const) {
     Object.assign(process.env, INGRESS_ENV);
@@ -277,18 +281,73 @@ test('default off and owner binding: missing settings refuse; the owner is the c
     assert.equal(image.status, 403, `image-event with ${name}=${value}`);
   }
   Object.assign(process.env, INGRESS_ENV);
-  // Another account takes the stored owner key (as a first visitor would). The ingress does not follow it.
-  const stored = await db.prepare("SELECT value FROM keys WHERE key='owner'").first<{ value: string }>();
-  await db.prepare("UPDATE keys SET value=? WHERE key='owner'").bind('vercel-preview-synthetic:intruder').run();
-  t.after(async () => { await db.prepare("UPDATE keys SET value=? WHERE key='owner'").bind(stored!.value).run(); });
-  const before = (await ownerInbox().list(OWNER)).length;
-  const accepted = await eventRequest({ ...bridge, body: event('config-2') }) as { accepted: boolean };
-  assert.equal(accepted.accepted, true);
+  // HTTPS is required of the configured origin.
+  process.env.SITE_ORIGIN = SITE.replace('https:', 'http:');
+  assert.equal((await signedRequest('events', 'application/json', body, { audience: process.env.SITE_ORIGIN }).send()).status, 403);
+  Object.assign(process.env, INGRESS_ENV);
+});
+
+test('origin: a proof for the configured origin is refused on any other host before the body or nonce is used', async t => {
+  const db = workers.env.DB, configured = new URL(SITE).host;
+  t.after(() => { edgeHost = configured; });
+  const nonces = async () => (await db.prepare("SELECT COUNT(*) AS n FROM keys WHERE key>=? AND key<?").bind('inbox-ingress:nonce:', 'inbox-ingress:nonce:\uffff').first<{ n: number }>())!.n;
+  const before = (await ownerInbox().list(OWNER)).length, noncesBefore = await nonces();
+  const sent = signedJson('events', event('origin-1'));
+  for (const host of ['oron-alias.invalid', 'oron-preview-git-branch.invalid', `${configured}:8443`, `${configured}.evil.invalid`, `x.${configured}`, 'oron-preview.invalid@evil.invalid', '']) {
+    edgeHost = host;
+    // The caller claims the configured origin in every header it controls.
+    const response = await sent.send({ headers: { ...sent.headers, 'x-forwarded-host': configured, 'x-forwarded-proto': 'https', forwarded: `host=${configured};proto=https`, origin: SITE } });
+    assert.equal(response.status, 421, `host ${JSON.stringify(host)}`);
+    assert.equal(response.headers.get('x-oron-inbox-receipt'), null);
+    // Refused before the body is looked at: the same answer with no proof and an oversized-looking body.
+    assert.equal((await fetch(`${origin}/api/service/inbox/events`, { method: 'POST', body: 'x'.repeat(100_000) })).status, 421);
+    // A proof signed for the name actually reached is refused too: only the configured origin is served.
+    assert.equal((await signedJson('events', event('origin-2'), { audience: `https://${host}` }).send()).status, 421);
+    assert.equal((await rawImageEvent([['event', '{}'], ['image', new Blob([png(1024, 9)])]])).status, 421, 'image-event');
+  }
+  assert.equal(await nonces(), noncesBefore);
+  assert.equal((await ownerInbox().list(OWNER)).length, before);
+  // On the configured host, forwarding headers naming another origin change nothing, and the unused proof is accepted.
+  edgeHost = configured.toUpperCase();
+  const accepted = await sent.send({ headers: { ...sent.headers, 'x-forwarded-host': 'evil.invalid', 'x-forwarded-proto': 'http', forwarded: 'host=evil.invalid' } });
+  assert.equal(accepted.status, 200);
   assert.equal((await ownerInbox().list(OWNER)).length, before + 1);
-  assert.equal((await ownerInbox().list('vercel-preview-synthetic:intruder')).length, 0);
-  // A configured owner with no connected bridge gets nothing from this bridge's generation.
-  process.env.ORON_INBOX_INGRESS_OWNER = 'vercel-preview-synthetic:intruder';
-  assert.equal((await signedJson('events', event('config-3')).send()).status, 403);
+});
+
+test('owner: the configured owner must be the owner of the attached store, checked before the nonce and dispatch', async t => {
+  const db = workers.env.DB;
+  const stored = await db.prepare("SELECT value,updated_at FROM keys WHERE key='owner'").first<{ value: string; updated_at: number }>();
+  t.after(async () => { Object.assign(process.env, INGRESS_ENV); await db.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('owner',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(stored!.value, stored!.updated_at).run(); });
+  const nonces = async () => (await db.prepare("SELECT COUNT(*) AS n FROM keys WHERE key>=? AND key<?").bind('inbox-ingress:nonce:', 'inbox-ingress:nonce:\uffff').first<{ n: number }>())!.n;
+  const before = (await ownerInbox().list(OWNER)).length, noncesBefore = await nonces(), OTHER = 'vercel-preview-synthetic:other';
+  const refused = async (label: string) => {
+    for (const sent of [signedJson('events', event(`owner-${label}`)), await imageEventRequest([['event', described(event(`owner-image-${label}`, png(2048, 10)))], ['image', new Blob([png(2048, 10)])]])]) {
+      const response = await sent.send();
+      assert.equal(response.status, 409, label);
+      assert.ok(await receiptValid(response, sent, Buffer.from(await response.arrayBuffer())), 'the bridge can tell this refusal is the server\'s');
+    }
+    assert.equal(await status(eventRequest({ ...bridge, body: event(`owner-bridge-${label}`) })), 409);
+    assert.equal(await nonces(), noncesBefore, `${label}: no nonce claimed`);
+    assert.equal((await ownerInbox().list(OWNER)).length, before, `${label}: nothing for the stored owner`);
+    assert.equal((await ownerInbox().list(OTHER)).length, 0, `${label}: nothing for the other scope`);
+  };
+  // The store belongs to another account (a restored database of another owner, or a first visitor's link).
+  await db.prepare("UPDATE keys SET value=? WHERE key='owner'").bind(OTHER).run();
+  await refused('store owned by another account');
+  // The enrollment names another account than the store's owner.
+  await db.prepare("UPDATE keys SET value=? WHERE key='owner'").bind(stored!.value).run();
+  process.env.ORON_INBOX_INGRESS_OWNER = OTHER;
+  await refused('enrollment names another account');
+  process.env.ORON_INBOX_INGRESS_OWNER = `${OWNER} `.trimEnd() + 'x';
+  await refused('near miss');
+  // A store with no owner at all (never restored) is refused, never linked.
+  Object.assign(process.env, INGRESS_ENV);
+  await db.prepare("DELETE FROM keys WHERE key='owner'").run();
+  await refused('store without an owner');
+  assert.equal(await db.prepare("SELECT value FROM keys WHERE key='owner'").first(), null, 'the ingress did not link an owner');
+  // Matching again: accepted.
+  await db.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('owner',?,?)").bind(stored!.value, stored!.updated_at).run();
+  assert.equal(((await eventRequest({ ...bridge, body: event('owner-match') })) as { accepted: boolean }).accepted, true);
 });
 
 test('Sites keeps the edge bearer path: the same routes hand the request to the existing handler', async t => {

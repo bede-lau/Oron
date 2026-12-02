@@ -46,6 +46,8 @@ export function inboxIngressConfig(source: Record<string, string | undefined> = 
   if (secret.length < INBOX_INGRESS_LIMITS.minSecretChars || !owner || owner.length > 200 || owner !== owner.trim()) return null;
   let audience: URL;
   try { audience = new URL(source.SITE_ORIGIN ?? ""); } catch { return null; }
+  // HTTPS only: the proof names this origin, and the platform serves functions over TLS.
+  if (audience.protocol !== "https:") return null;
   if (audience.origin === "null" || audience.pathname !== "/" || audience.search || audience.hash || audience.username || audience.password) return null;
   return { secret, owner, audience: audience.origin };
 }
@@ -93,6 +95,18 @@ async function boundedBody(request: Request, limit: number) {
   return body;
 }
 
+/**
+ * The origin this request was addressed to, by the host contract: the platform routes a request to this
+ * deployment by its `Host` (a domain attached to the project) and serves functions over TLS only. Nothing a
+ * caller can add is consulted: not `X-Forwarded-Host`, `X-Forwarded-Proto` or `Forwarded`, and not
+ * `request.url`, which the server may build from a bound name. A request without a single plain `Host` has none.
+ */
+export function inboxEffectiveOrigin(request: Request): string | null {
+  const host = request.headers.get("host") ?? "";
+  if (!host || host.length > 255 || !/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) return null;
+  try { return new URL(`https://${host}`).origin; } catch { return null; }
+}
+
 export type InboxIngressRun = (owner: string, request: Request) => Promise<Response>;
 
 /**
@@ -105,6 +119,9 @@ export async function signedInboxIngress(request: Request, operation: string, ru
   if (request.method !== "POST" || !(INBOX_INGRESS_OPERATIONS as readonly string[]).includes(operation)) return json({ error: "Inbox operation not found." }, 404);
   const path = `/api/service/inbox/${operation}`;
   if (new URL(request.url).pathname !== path) return json({ error: "Inbox operation not found." }, 404);
+  // Before the body is read: a proof made for the configured origin is not accepted on any other name that
+  // reaches these settings (an alias, a generated deployment URL, a second domain).
+  if (inboxEffectiveOrigin(request) !== config.audience) return json({ error: "Inbox ingress is not served on this origin." }, 421);
   const timestamp = request.headers.get("x-oron-timestamp") ?? "", nonce = request.headers.get("x-oron-nonce") ?? "";
   const authorization = request.headers.get("authorization") ?? "", contentType = request.headers.get("content-type") ?? "";
   const presented = authorization.startsWith(`${INBOX_INGRESS_SCHEME} `) ? authorization.slice(INBOX_INGRESS_SCHEME.length + 1).trim() : "";
@@ -121,6 +138,10 @@ export async function signedInboxIngress(request: Request, operation: string, ru
   const admitted = fencedApi(async (_admitted: Request) => {
     void _admitted;
     try {
+      // The enrolled owner must be the owner of the store this deployment is attached to. This is a check
+      // only: the stored value is never used as the owner, and a store without one is refused.
+      const stored = await db().prepare("SELECT value FROM keys WHERE key='owner'").first<{ value: string }>();
+      if (!stored || stored.value !== config.owner) return json({ error: "Inbox ingress is not enrolled for this store." }, 409);
       const claimed = await db().prepare("INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)").bind(NONCE_PREFIX + nonce, operation, now).run();
       if (!claimed.meta.changes) return unauthorized();
       await db().prepare("DELETE FROM keys WHERE key IN (SELECT key FROM keys WHERE key>=? AND key<? AND updated_at<? LIMIT ?)")

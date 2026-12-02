@@ -747,4 +747,4 @@ Lifecycle: the bridge spools an event as before. With an image it sends `image-e
 | Signed inbox ingress on the Vercel host: proofs, replay, freeze before consumption, receipts, default off, configured owner, Sites unchanged | verified (fixture, real HTTP, intercepted requests) | `tests/inbox-image-event.test.ts` |
 | Compiled build: exports over 4.5 MB streamed | verified (local `next start`) | `tests/vercel-chat-uploads.e2e.mjs` |
 
-Signed ingress order for one bridge request on the Vercel host: settings present, path and operation allowed, body read through its bound, signature, clock, write admission, nonce claim, inbox operation, receipt. A refusal at any step before the nonce claim consumes nothing.
+Signed ingress order for one bridge request on the Vercel host: settings present (HTTPS origin), path and operation allowed, effective origin equals the configured origin, body read through its bound, signature, clock, write admission, configured owner equals the store's owner, nonce claim, inbox operation, receipt. A refusal at any step before the nonce claim consumes nothing.
