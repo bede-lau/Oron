@@ -197,7 +197,7 @@ test('Telegram next-step review cancels, expires and commits once against the cu
  const expired=await reviewFor(97006,'Read six pages');
  f.set(due+10*60_000+1);
  const {purgeExpiredStudentGoalChats}=await import('../lib/oron/student-goal-chat.ts');
- assert.equal(await purgeExpiredStudentGoalChats(Date.now()),1);
+ assert.equal(await purgeExpiredStudentGoalChats(Date.now(),owner),1);
  assert.deepEqual(raw().telegram.latest.nextStepReview,{updateId:97006});
  await say(97007,'confirm next step '+expired);
  assert.match(f.sends.at(-1)!.text,/no longer current/);
