@@ -39,9 +39,10 @@ const telegramSecret='synthetic-calendar-telegram-webhook';
 const agendaSchedulerSecret='compiled-calendar-agenda-scheduler-fixture';
 const telegramWebhook=origin+'/api/telegram/webhook';
 const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-20000300004';
+const lumaListing='https://luma.com/fixture-lse-workshop';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false,eventCancel=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,publicEventLive=false,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false,eventCancel=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -49,6 +50,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const {publicKey,privateKey}=await generateKeyPair('RS256');
  const jwk={...await exportJWK(publicKey),kid:'compiled-fixture-key',alg:'RS256',use:'sig'};
  const roster=JSON.stringify([a,b]),flows=new Map(),tokens=new Map(),events=new Map(),calls=[],unexpected=[];
+ const publicListing=publicEvent?new URL(publicEvent.url):null;
  const providerDrafts=new Map(),eventOwners=new Map();
  const gmailBodies=new Map();
  const appliedLabels=new Set(),labelWrites=[];
@@ -84,18 +86,23 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   async outboundService(request){
    const url=new URL(request.url),auth=request.headers.get('authorization');
    const identity=tokens.get(auth);
-   if(publicEvent&&url.origin===new URL(eventListing).origin){
+   if(publicListing&&url.origin===publicListing.origin){
     assert.equal(request.method,'GET');
     assert.equal(auth,null);
     assert.equal(request.headers.get('cookie'),null);
     assert.equal(request.headers.get('referer'),null);
-    if(url.pathname==='/robots.txt'){
-     calls.push('event-robots');
-     return new Response(`User-agent: *\n${blocked.has('event-robots')?'Disallow: /e/':'Allow: /e/'}`,{headers:{'content-type':'text/plain'}});
+    const robots=url.pathname==='/robots.txt';
+    assert.equal(url.href,robots?publicListing.origin+'/robots.txt':publicListing.href);
+    calls.push(robots?'event-robots':'event-listing');
+    if(publicEventLive){
+     const response=await fetch(url.href,{redirect:'manual',signal:AbortSignal.timeout(12_000),
+      headers:{Accept:'text/html','User-Agent':'OronWatch'}});
+     return new Response(response.body,{status:response.status,headers:{'content-type':response.headers.get('content-type')??''}});
     }
-    assert.equal(url.href,eventListing);
-    calls.push('event-listing');
-    return new Response('<script type="application/ld+json">'+JSON.stringify(publicEvent)+'</script><p>raw-page-body-must-stay-out-of-the-review</p>',{headers:{'content-type':'text/html'}});
+    if(robots)return new Response(`User-agent: *\n${blocked.has('event-robots')?'Disallow: /':'Allow: /'}`,{headers:{'content-type':'text/plain'}});
+    const visibility=blocked.has('event-private')?'private':'public';
+    const luma=publicListing.hostname==='luma.com'?'<link rel="canonical" href="'+url.href+'"><script id="__NEXT_DATA__" type="application/json">'+JSON.stringify({props:{pageProps:{initialData:{data:{event:{visibility}}}}}})+'</script>':'';
+    return new Response(luma+'<script type="application/ld+json">'+JSON.stringify(publicEvent)+'</script><p>raw-page-body-must-stay-out-of-the-review</p>',{headers:{'content-type':'text/html'}});
    }
    if(telegram&&url.origin==='https://api.telegram.org'){
     assert.ok(url.pathname.startsWith('/bot'+telegramBot+'/'));
@@ -1439,6 +1446,65 @@ test('compiled student checks one public event before private Google review',{ti
  assert.equal(f.events.get(receipt.eventId).summary,title);
  assert.doesNotMatch(JSON.stringify(f.events.get(receipt.eventId)),/eventbrite|raw-page-body-must-stay-out-of-the-review/);
  assert.deepEqual(f.calls.filter(call=>call.startsWith('event-')),['event-robots','event-listing']);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student checks a canonical public Luma snapshot and separately approves an exact private Google event',{timeout:35_000},async t=>{
+ const begin=new Date(Date.now()+35*86400_000);begin.setUTCHours(15,0,0,0);
+ const start=begin.toISOString(),end=new Date(begin.getTime()+3600_000).toISOString(),title='Fixture student research workshop';
+ const publicEvent={'@context':'https://schema.org','@type':'Event',name:title,url:lumaListing,startDate:start,endDate:end,
+  eventStatus:'https://schema.org/EventScheduled',location:{'@type':'Place',name:'Lecture suite',address:{addressLocality:'London'}}};
+ const f=await setup(t,{capture:true,publicEvent}),capture=base+'/calendar-capture',event=lanes.event.path;
+ const body={operation:'readPublicEvent',url:lumaListing.replace('luma.com','lu.ma'),consent:true,timeZone:'Europe/London'};
+ await f.request(a,capture,{...body,consent:false},400);
+ await f.request(a,capture,{...body,url:body.url+'?ticket=private'},400);
+ await f.request('unenrolled-student',capture,body,404);
+ assert.deepEqual(f.calls,[]);
+ const checked=await f.request(a,capture,body);
+ assert.equal(checked.source.name,'Public Luma listing');
+ assert.equal(checked.source.url,lumaListing);
+ assert.ok(Number.isFinite(checked.source.checkedAt));
+ assert.deepEqual(checked.fields,{title,start,end,timeZone:'Europe/London',allDay:false,location:'Lecture suite, London'});
+ assert.doesNotMatch(JSON.stringify(checked),/raw-page-body-must-stay-out-of-the-review/);
+ f.blocked.add('event-private');
+ await f.request(b,capture,body,502);
+ f.blocked.delete('event-private');
+ const reopened=await f.request(a,capture,{...body,url:lumaListing});
+ assert.equal(reopened.source.fingerprint,checked.source.fingerprint);
+ await f.request(a,capture,{operation:'export',token:checked.token,approved:true},409);
+ await f.request(b,capture,{operation:'export',token:reopened.token,approved:true},409);
+ const edited=await f.request(a,capture,{operation:'correct',token:reopened.token,fields:{...reopened.fields,location:'Lecture suite, Room 2'}});
+ const exported=await f.request(a,capture,{operation:'export',token:edited.token,approved:true});
+ assert.match(exported.file,/LOCATION:Lecture suite\\, Room 2/);
+ const readVersion=await f.connect(a,lanes.calendar);
+ const review=await f.request(a,event,{operation:'review-capture',token:edited.token,readVersion,version:null});
+ assert.equal(review.fields.location,'Lecture suite, Room 2');
+ assert.equal(f.events.size,0);
+ const proof=await f.request(a,event,{operation:'authorize',version:review.version});
+ await f.request(a,f.callback(a,lanes.event,proof.url),undefined,303);
+ const ready=await f.request(a,event);
+ const receipt=await f.request(a,event,{operation:'create',version:ready.version});
+ assert.equal(receipt.phase,'verified');
+ assert.equal(f.events.get(receipt.eventId).summary,title);
+ assert.equal(f.events.get(receipt.eventId).location,'Lecture suite, Room 2');
+ assert.doesNotMatch(JSON.stringify(f.events.get(receipt.eventId)),/luma|raw-page-body-must-stay-out-of-the-review/);
+ assert.deepEqual(f.calls.filter(call=>call.startsWith('event-')),Array.from({length:3},()=>['event-robots','event-listing']).flat());
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student reads a real public Luma workshop without issuing a Calendar write',{
+ timeout:30_000,skip:process.env.ORON_VERIFY_LUMA_CAPTURE_LIVE!=='1',
+},async t=>{
+ const url='https://luma.com/xqp75m8n';
+ const f=await setup(t,{capture:true,publicEvent:{url},publicEventLive:true});
+ const preview=await f.request(a,base+'/calendar-capture',{operation:'readPublicEvent',url,consent:true,timeZone:'Europe/London'});
+ assert.equal(preview.source.url,url);
+ assert.match(preview.fields.title,/Build a Research Agent with ChatGPT Work/i);
+ assert.equal(preview.fields.start,'2026-12-03T18:00:00.000Z');
+ assert.equal(preview.fields.end,'2026-12-03T19:00:00.000Z');
+ assert.match(preview.fields.location,/LSE Centre Building/i);
+ assert.deepEqual(f.calls,['event-robots','event-listing']);
+ assert.equal(f.events.size,0);
  assert.deepEqual(f.unexpected,[]);
 });
 

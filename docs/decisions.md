@@ -694,3 +694,10 @@ A durable owner turn can bind one explicitly named direct action reviewed in the
 Vikunja models comments separately from task completion. Kanboard retains completion as a board action and can add a comment thread to a task. For Oron, a single optional handoff belongs to the assignee’s exact completion action. This gives peers context without another thread, alert, permission or external fetch. Show plain text to joined members under the current group revision. The note’s author can withdraw it. Existing leave and removal rules retire the former member’s contribution while retaining the completion status, including on future reinvites. Historical tasks remain readable without a completion record.
 
 [Vikunja task model](https://github.com/go-vikunja/vikunja/blob/main/pkg/models/tasks.go) · [Kanboard task documentation](https://docs.kanboard.org/en/latest/user_guide/tasks.html)
+
+
+## 2 December · Read scheduled public Luma events using structured metadata
+
+Extruct reads structured metadata from a selected document. Google’s event format distinguishes active, cancelled and postponed listings with `eventStatus`. Oron reuses its bounded Eventbrite snapshot reader and strict scheduled-event validation. The real public LSE Luma listing identified one canonical event and explicit public visibility. The legacy lu.ma address redirected to the same luma.com path. Normalize only that known alias locally and require the published public signal. This keeps the student’s approval attached to one source and one event. Review captures the fields and source time without transferring full HTML, registration details or private links to Calendar.
+
+[Extruct](https://github.com/scrapinghub/extruct) · [Event structured data](https://developers.google.com/search/docs/appearance/structured-data/event) · [Public LSE workshop](https://luma.com/xqp75m8n)

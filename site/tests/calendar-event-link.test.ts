@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareLinkedCalendarEvent } from '../lib/oron/calendar-event-link.ts';
+import { prepareLinkedCalendarEvent,readPublicEventSnapshot } from '../lib/oron/calendar-event-link.ts';
+import { studentPublicEventUrl } from '../lib/oron/student-public-event-url.ts';
 
 const eventUrl = 'https://www.eventbrite.co.uk/e/ai-in-fpga-design-flows-hype-help-or-transformation-tickets-1999662373990';
 const eventJson = {
@@ -14,6 +15,59 @@ const eventJson = {
 const html = (json: unknown) => `<html><script type="application/ld+json">${JSON.stringify(json)}</script></html>`;
 const response = (body: string, headers: Record<string, string> = {}) => new Response(body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', ...headers } });
 const eventRequest = (url = eventUrl) => `Please create a calendar event from this Eventbrite link: ${url}`;
+
+const lumaUrl='https://luma.com/xqp75m8n';
+const lumaEvent={...eventJson,url:lumaUrl,eventStatus:'EventScheduled'};
+const lumaPage=(event:unknown,visibility='public',extra='')=>`<html><head>${extra}</head><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({props:{pageProps:{initialData:{data:{event:{visibility}}}}}})}</script><script type="application/ld+json">${JSON.stringify(event)}</script></html>`;
+const publicRobots=()=>new Response('User-agent: *\nAllow: /',{status:200,headers:{'content-type':'text/plain'}});
+
+test('classifies only exact Eventbrite and canonical Luma public event URLs',()=>{
+ assert.deepEqual(studentPublicEventUrl(eventUrl),{url:new URL(eventUrl),provider:'eventbrite',id:'1999662373990'});
+ assert.deepEqual(studentPublicEventUrl('https://luma.com/xqp75m8n'),{url:new URL(lumaUrl),provider:'luma',id:'xqp75m8n'});
+ assert.deepEqual(studentPublicEventUrl('https://lu.ma/xqp75m8n'),{url:new URL(lumaUrl),provider:'luma',id:'xqp75m8n'});
+ for(const input of [
+  'http://luma.com/xqp75m8n','https://luma.com/xqp75m8n?utm_source=mail','https://luma.com/xqp75m8n#details',
+  'https://luma.com/xqp75m8n/extra','https://luma.com/@host/xqp75m8n','https://luma.com:8443/xqp75m8n',
+  'https://luma.com/a/../xqp75m8n','https://luma.com/%2e%2e/xqp75m8n','https://luma.com\\xqp75m8n',
+  'https://user:secret@luma.com/xqp75m8n','https://luma.example/xqp75m8n','https://lu.ma/xqp75m8n?token=secret',
+ ])assert.equal(studentPublicEventUrl(input),null,input);
+});
+
+test('reads one explicitly public Luma Event snapshot and canonicalizes legacy lu.ma without fetching its redirect',async()=>{
+ const visited:string[]=[];
+ const result=await readPublicEventSnapshot('https://lu.ma/xqp75m8n',async(input,init)=>{
+  visited.push(String(input));assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');
+  return String(input)==='https://luma.com/robots.txt'?publicRobots():response(lumaPage(lumaEvent));
+ });
+ assert.deepEqual(visited,['https://luma.com/robots.txt',lumaUrl]);
+ assert.deepEqual(result,{url:lumaUrl,id:'xqp75m8n',provider:'luma',checkedAt:result.checkedAt,title:lumaEvent.name,start:lumaEvent.startDate,end:lumaEvent.endDate,location:'Siemens Process Systems Engineering Ltd, 26-28 Hammersmith Grove, London, W6 7HA'});
+});
+
+test('rejects private, unlisted, unmarked, noindex, mismatched and cancelled Luma listings',async()=>{
+ for(const [visibility,extra,event] of [
+  ['private','',lumaEvent],['unlisted','',lumaEvent],['', '',lumaEvent],['public','<meta name="robots" content="noindex,follow">',lumaEvent],['public','<meta name="robots" content="none">',lumaEvent],
+  ['public','',{...lumaEvent,url:'https://luma.com/other-event'}],['public','',{...lumaEvent,eventStatus:'EventCancelled'}],
+ ] as const){
+  await assert.rejects(readPublicEventSnapshot(lumaUrl,async(input)=>String(input)==='https://luma.com/robots.txt'?publicRobots():response(lumaPage(event,visibility,extra))));
+ }
+ await assert.rejects(readPublicEventSnapshot(lumaUrl,async(input)=>String(input)==='https://luma.com/robots.txt'?publicRobots():new Response(null,{status:302,headers:{location:'https://evil.example/xqp75m8n'}})));
+});
+
+test('rejects noindex X-Robots-Tag variants and does not mistake data-* attributes for HTML directives',async()=>{
+ for(const header of ['noindex','none','googlebot: noindex, max-snippet:-1','robots: none']){
+  await assert.rejects(readPublicEventSnapshot(lumaUrl,async(input)=>String(input)==='https://luma.com/robots.txt'?publicRobots():response(lumaPage(lumaEvent),{'x-robots-tag':header})));
+ }
+ const irrelevant=await readPublicEventSnapshot(lumaUrl,async(input)=>String(input)==='https://luma.com/robots.txt'?publicRobots():response(lumaPage(lumaEvent,'public','<meta data-name="robots" data-content="noindex">')));
+ assert.equal(irrelevant.provider,'luma');
+ await assert.rejects(readPublicEventSnapshot(lumaUrl,async(input)=>String(input)==='https://luma.com/robots.txt'?publicRobots():response(`<script data-id="__NEXT_DATA__" type="application/json">${JSON.stringify({props:{pageProps:{initialData:{data:{event:{visibility:'public'}}}}}})}</script><script type="application/ld+json">${JSON.stringify(lumaEvent)}</script>`)));
+ await assert.rejects(readPublicEventSnapshot(lumaUrl,async(input)=>String(input)==='https://luma.com/robots.txt'?publicRobots():response(lumaPage(lumaEvent).replace('type="application/json"','type="text/plain"'))));
+});
+
+test('accepts an explicit schema.org EventScheduled URL representation',async()=>{
+ const event={...lumaEvent,eventStatus:'https://schema.org/EventScheduled'};
+ const result=await readPublicEventSnapshot(lumaUrl,async(input)=>String(input)==='https://luma.com/robots.txt'?publicRobots():response(lumaPage(event)));
+ assert.equal(result.provider,'luma');assert.equal(result.url,lumaUrl);
+});
 
 test('the reported link-in-description request is not mistaken for a guest invitation',async()=>{
   const signed='https://www.eventbrite.co.uk/mytickets/123/?sig=synthetic';
