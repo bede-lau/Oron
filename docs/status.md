@@ -294,3 +294,6 @@ The local F01 qualification passed 3,660 backend checks (19 opt-in cases skipped
 
 
 **2 December · F02 Telegram next-step review.** Students can reply to an active daily or weekly study alert with “change my next step to read two pages”, compare the two steps, and confirm or cancel against the original message. An explicit confirmation changes the goal step while keeping the check-in schedule, latest receipt and quiet hours. The focused signed suite checks cancellation, expiry, forwarded and cross-student attempts, concurrent confirmations, and the next scheduled text. A consenting student’s real-device experience remains open.
+
+
+**2 December · F08 shared task handoff.** An authorized task owner can include a short plain-text note when marking the task done. Joined members can read it without a new notification. The author can withdraw the note, and leaving or removal clears the former member’s note and attribution while the task remains complete. Signed and browser fixtures exercise the group path. Group pilot settings and real-member acceptance remain separate.

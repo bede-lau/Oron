@@ -684,3 +684,10 @@ The ordinary turn model can request a status or a pending approval for one exact
 Home Assistant gives each actionable notification a unique context for the run. Habitica keeps the next action and routine in an editable goal record. Oron combines exact alert identity with a versioned goal and a short, explicit review. Use the existing goal validator and receipt checks. A direct next-step edit updates the step without recalculating check-in dates or rewriting delivery history. The existing expiry segment retires unconfirmed draft tokens. Recent signed tests cover stale and forwarded replies and protect ordinary conversational setup.
 
 [Home Assistant actionable notifications](https://companion.home-assistant.io/docs/notifications/actionable-notifications/) · [Habitica repository](https://github.com/HabitRPG/habitica)
+
+
+## 2 December · Add an optional handoff to shared task completion
+
+Vikunja models comments separately from task completion. Kanboard retains completion as a board action and can add a comment thread to a task. For Oron, a single optional handoff belongs to the assignee’s exact completion action. This gives peers context without another thread, alert, permission or external fetch. Show plain text to joined members under the current group revision. The note’s author can withdraw it. Existing leave and removal rules retire the former member’s contribution while retaining the completion status, including on future reinvites. Historical tasks remain readable without a completion record.
+
+[Vikunja task model](https://github.com/go-vikunja/vikunja/blob/main/pkg/models/tasks.go) · [Kanboard task documentation](https://docs.kanboard.org/en/latest/user_guide/tasks.html)
