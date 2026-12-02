@@ -47,16 +47,21 @@ function describe(run: WorkflowRun, next: ActionSnapshot | undefined) {
 }
 
 /** Read-only projection of the saved plan and its independently verified action receipts. */
-export async function readWorkflowProgress(owner: string, conversationId: string, message: string, args: Data) {
+export async function readWorkflowProgress(owner: string, conversationId: string, message: string, args: Data, allowCrossChat = false) {
   const title = typeof args.title === 'string' ? args.title.trim().slice(0, 180) : null;
   if (!['status', 'review'].includes(args.operation) || !['latest', 'named', 'unspecified'].includes(args.target)) return { reply: reply(unavailable) };
   if (args.target === 'named' && (!title || title.length < 3 || redactCredentials(title) !== title || !message.toLowerCase().includes(title.toLowerCase()))) {
     return { reply: reply('Which plan should I check? Send its name') };
   }
-  const candidates = await committedReviewedRuns(owner, conversationId, args.target === 'named' ? title : null);
-  if (!candidates.length) return { reply: reply('I couldn’t find that plan in this chat') };
+  const lowerMessage = message.toLowerCase(), lowerTitle = title?.toLowerCase();
+  const exact = allowCrossChat && args.target === 'named' && lowerTitle &&
+    [['“', '”'], ['"', '"'], ['‘', '’'], ["'", "'"]].some(([left, right]) => lowerMessage.includes(left + lowerTitle + right));
+  const candidates = await committedReviewedRuns(owner, exact ? null : conversationId, args.target === 'named' ? title : null, !!exact);
+  if (!candidates.length) return { reply: reply(exact ? 'I couldn’t find a saved plan with that exact name' : 'I couldn’t find that plan in this chat') };
   const explicitlyLatest = args.target === 'latest' && /\b(?:latest|last|most recent)\b/i.test(message);
-  if (candidates.length > 1 && !explicitlyLatest) return { reply: reply('I found more than one plan. Which one? You can also say “latest”') };
+  if (candidates.length > 1 && !explicitlyLatest) return { reply: reply(exact
+    ? 'I found more than one plan with that name. Open its original chat and ask for the latest plan'
+    : 'I found more than one plan. Which one? You can also say “latest”') };
   const { run, anchorId, originId } = candidates[0];
   if (!(await lineageCurrent(owner, run)) || run.status === 'stale') return { reply: reply(unavailable) };
   const lineage = run.lineage;
@@ -73,7 +78,8 @@ export async function readWorkflowProgress(owner: string, conversationId: string
   const receipts = steps.map(({ kind, action }) => action?.status === 'succeeded' && action.receipt?.verified &&
     action.receipt.provider === providers[kind] ? action.receipt : null);
   const next = steps[receipts.indexOf(null)];
-  const pending = run.status === 'awaiting_approval' && next?.action?.status === 'draft' && next.state.status === 'awaiting_approval' ? next.action.id : null;
+  const pending = run.status === 'awaiting_approval' && next?.state.status === 'awaiting_approval'
+    && (next.action?.status === 'draft' || next.action?.status === 'approved') ? next.action.id : null;
   const sources = receipts.flatMap((receipt, index) => receipt?.url ? [{ title: names[steps[index].kind], url: receipt.url }] : []);
   const actions = steps.flatMap(step => step.action ? [{ id: step.action.id, revision: step.action.revision, status: step.action.status }] : []);
   const verifiedCount = receipts.filter(Boolean).length;
@@ -86,9 +92,9 @@ export async function readWorkflowProgress(owner: string, conversationId: string
     completion: pending ? 'approval_required' as const : run.status === 'succeeded' && !next || run.status === 'cancelled' ? 'evidence_ready' as const : 'incomplete' as const,
     provenance: {
       guard, memoryRevisions, autoMemoryGuards, wikiRevisions: lineage.wikiRevisions ?? [], sourceRevisions: lineage.sourceRevisions,
-      contextMessageRefs: [{ id: originId, conversationId }, { id: anchorId, conversationId }, ...lineage.contextMessageRefs],
+      contextMessageRefs: [originId, anchorId].map(id => ({ id, conversationId: run.conversationId })).concat(lineage.contextMessageRefs),
     },
-    runGuard: { id: run.id, updatedAt: run.updatedAt, privacyRevision: run.privacyRevision, status: run.status },
+    runGuard: { id: run.id, updatedAt: run.updatedAt, privacyRevision: run.privacyRevision, status: run.status, conversationId: run.conversationId },
     actions,
   };
 }

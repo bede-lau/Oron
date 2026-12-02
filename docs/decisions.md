@@ -694,3 +694,7 @@ A durable owner turn can bind one explicitly named direct action reviewed in the
 Vikunja models comments separately from task completion. Kanboard retains completion as a board action and can add a comment thread to a task. For Oron, a single optional handoff belongs to the assignee’s exact completion action. This gives peers context without another thread, alert, permission or external fetch. Show plain text to joined members under the current group revision. The note’s author can withdraw it. Existing leave and removal rules retire the former member’s contribution while retaining the completion status, including on future reinvites. Historical tasks remain readable without a completion record.
 
 [Vikunja task model](https://github.com/go-vikunja/vikunja/blob/main/pkg/models/tasks.go) · [Kanboard task documentation](https://docs.kanboard.org/en/latest/user_guide/tasks.html)
+
+## 2026-12-02 · Reopen a named plan in another private chat
+
+The progress tool may resolve a uniquely named committed plan across the owner's private chats when both requests contain the quoted title. Unnamed requests keep the current-chat scope. Reuse the original run, receipts and action review challenge. A different-chat reply is turn-bound and checks the original conversation, exact run version, saved source and message lineage and, in Telegram, the current pair. The approval and outcome watcher use the original action and its run. This requires no new plan or provider permission.
