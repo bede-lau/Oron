@@ -23,7 +23,7 @@ test('signed students choose and explicitly review exact pages and recurring pub
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(part=>part.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- const errors=[],searchRequests=[];let delayedResolve,delayedStartedResolve;
+ const errors=[],searchRequests=[],watchRequests=[];let delayedResolve,delayedStartedResolve;
  const delayedStarted=new Promise(resolve=>{delayedStartedResolve=resolve;});
  const watchableUrl='https://www.gov.uk/free-pop-up-market',openOnlyUrl='https://news.bbc.co.uk/community-pop-ups';
  const transport=globalThis.fetch;
@@ -56,8 +56,15 @@ test('signed students choose and explicitly review exact pages and recurring pub
   await page.route('**/api/**',async route=>{
    const req=route.request(),url=new URL(req.url()).pathname,body=req.postData()?req.postDataJSON():undefined;
    if(url===searchPath){searchRequests.push({actor,body});}
+   if(url===watchPath&&body?.operation==='review')watchRequests.push({actor,body});
    const response=await f.request(actor,url,req.method(),body);
-   await route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});
+   let responseBody=await response.text();
+   if(url===watchPath&&req.method()==='GET'&&response.status===200){
+    const data=JSON.parse(responseBody);
+    for(const watch of data.watches??[])if(watch.source==='govuk-apprenticeships')watch.news=[{kind:'Posted',id:'govuk-apprenticeship-story',url:'https://www.gov.uk/government/news/apprenticeship-guidance',title:'New apprenticeship guidance announced',published:Date.parse('2026-11-30T00:00:00Z'),publisher:'govuk'}];
+    responseBody=JSON.stringify(data);
+   }
+   await route.fulfill({status:response.status,contentType:'application/json',body:responseBody});
   });
   await page.goto('https://student.example.test/');await page.getByRole('heading',{name:'Public page watches'}).waitFor();
   return page;
@@ -127,6 +134,24 @@ test('signed students choose and explicitly review exact pages and recurring pub
  assert.equal(await delivery.isChecked(),false,'The next topic starts without Telegram consent');
  assert.equal(await topicCard.getByRole('button',{name:'Check source now'}).count(),0);
  assert.equal((await saved('student-a')).find(row=>row.source==='public-topic').query,topic);
+ await a.getByLabel('Watch source').selectOption('govuk-apprenticeships');
+ await a.getByLabel('Check frequency').selectOption('6');
+ const govukAlert=a.getByRole('checkbox',{name:/Alert my verified private Telegram/});await govukAlert.check();
+ await a.getByRole('button',{name:'Review GOV.UK apprenticeship news watch'}).click();
+ const govukReview=a.getByRole('region',{name:'Review GOV.UK apprenticeship news watch'});
+ await govukReview.getByRole('link',{name:'Open Government Licence v3.0'}).waitFor();
+ assert.equal(await govukReview.getByRole('link',{name:'Open the official GOV.UK feed'}).getAttribute('href'),'https://www.gov.uk/search/news-and-communications.atom?topic=aaeb7f58-d410-4c42-8775-05b0bdeceeea');
+ assert.match(await govukReview.innerText(),/GOV\.UK apprenticeship news/);
+ assert.equal(watchRequests.at(-1).body.source,'govuk-apprenticeships');assert.equal(watchRequests.at(-1).body.hours,6);assert.equal(watchRequests.at(-1).body.telegram,true);
+ await govukReview.getByRole('button',{name:'Confirm watch'}).click();
+ const govukCard=a.getByRole('article',{name:'GOV.UK apprenticeship news'});
+ await govukCard.getByRole('link',{name:'New apprenticeship guidance announced'}).waitFor();
+ await govukCard.getByText('Feed date 30 Nov 2026', {exact:false}).waitFor();
+ await govukCard.getByRole('link',{name:'Open Government Licence v3.0'}).waitFor();
+ const savedGovuk=(await saved('student-a')).find(row=>row.source==='govuk-apprenticeships');assert.ok(savedGovuk);assert.equal(savedGovuk.telegram,true);
+ assert.equal(await a.getByLabel('Watch source').inputValue(),'govuk-apprenticeships');
+ await a.getByRole('button',{name:'Refresh watch status'}).click();
+ assert.equal(await a.getByRole('option',{name:'GOV.UK apprenticeship news',exact:true}).count(),1);
  await b.getByRole('button',{name:'Refresh watch status'}).click();
  await b.getByRole('option',{name:'Public topic',exact:true}).waitFor({state:'attached'});
  assert.equal(await b.getByRole('article',{name:topic,exact:true}).count(),0);

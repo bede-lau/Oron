@@ -1135,3 +1135,18 @@ test('deleting a Telegram-created watch clears only its matching pending setup t
  assert.equal(await studentWatchChat(workspace.grant,binding,3,'confirm watch '+code),'That watch review is unavailable. Send the page again.');
  assert.deepEqual(await f.list(a),[]);assert.equal(f.sends.length,0);
 });
+
+test('Telegram apprenticeship news watch requires the exact GOV.UK source and explicit confirmation',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);
+ const workspace=await (await import('../lib/oron/student-workspace.ts')).studentWorkspace(a);assert.equal(workspace.mode,'student');if(workspace.mode!=='student')return;
+ const binding=await (await import('../lib/oron/student-telegram.ts')).studentDeliveryBinding(workspace.grant);assert.ok(binding);
+ const {studentWatchChat}=await import('../lib/oron/student-public-watch.ts');
+ assert.equal(await studentWatchChat(workspace.grant,binding,1,'what apprenticeship jobs are open?'),null);
+ assert.equal(await studentWatchChat(workspace.grant,binding,2,'watch apprenticeships'),null);
+ const prompt=await studentWatchChat(workspace.grant,binding,3,'watch GOV.UK apprenticeship news every 6 hours and alert me here');
+ assert.ok(prompt);assert.match(prompt,/GOV\.UK apprenticeship news \(https:\/\/www\.gov\.uk\/search\/news-and-communications\.atom\?topic=aaeb7f58-d410-4c42-8775-05b0bdeceeea\)/);
+ assert.match(prompt,/Send one change alert to this private chat/);assert.match(prompt,/Reply “confirm watch [a-f0-9]{8}”/);assert.deepEqual(await f.list(a),[]);
+ const code=/confirm watch ([a-f0-9]{8})/.exec(prompt)?.[1];assert.ok(code);
+ const confirmation=await studentWatchChat(workspace.grant,binding,4,'confirm watch '+code);assert.match(confirmation??'',/^Watching GOV\.UK apprenticeship news every 6 hours/);
+ const [saved]=await f.list(a);assert.equal(saved.source,'govuk-apprenticeships');assert.equal(saved.hours,6);assert.equal(saved.telegram,true);
+});

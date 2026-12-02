@@ -663,6 +663,14 @@ An unresolved event stays available to the router until it expires or closes. A 
 
 Register the existing owner commitment inventory in the ordinary model tool catalog, with a typed operation and a literal list position. The router sees whether a current list and another page exist. It receives no inventory rows or outcome text in routing history. The handler keeps the latest page as the only authority for a position, including across unrelated turns. An expired, fenced or missing page cannot expose an earlier page. The handler still resolves the exact commitment confirmation and independently checks its linked action. Telegram uses committed review metadata to bind the original scoped approval. No provider operation or approval authority changes.
 
+## 2 December · Watch official GOV.UK apprenticeship announcements
+
+Use the filtered Atom feed for the GOV.UK apprenticeships, traineeships and internships taxonomy. GOV.UK Finder Frontend documents its topic facet. A live comparison confirmed the unfiltered and filtered feeds share a feed ID, while only the filtered feed advertises the intended `rel=self` URL. GOV.UK describes the underlying Search API as unsupported. Miniflux demonstrates bounded feed reads and durable entry identity. Oron reuses its existing GOV.UK Atom parser and student watch state instead of adding another crawler or database.
+
+The fetch checks the publisher’s robots rules, exact Atom self link and canonical article IDs. Keep the headline, original link and GOV.UK feed timestamp. Discard summaries and include Open Government Licence v3.0 attribution in the workspace and Telegram. The filtered topic covers government announcements. Individual vacancies remain a separate provider capability.
+
+[GOV.UK Finder Frontend](https://github.com/alphagov/finder-frontend/blob/main/docs/faceted-search.md) · [Miniflux feed reader](https://github.com/miniflux/v2/blob/main/internal/reader/handler/handler.go) · [GOV.UK reuse terms](https://www.gov.uk/help/reuse-govuk-content) · [Published topic](https://www.gov.uk/education/apprenticeships-traineeships-and-internships)
+
 ## 2026-12-02 · Review a linked commitment in ordinary language
 
 A linked Gmail, Notion or Drive source offers a typed commitment review tool alongside ordinary conversation. The selector receives the owner's current text with private URLs replaced by provider labels. Code keeps the target identity and admits only one direct source from the current owner turn. The selected operation can quote the owner's stated task and verify source metadata, or explicitly request one bounded commitment extraction from the selected body. Both use the existing provider scope, exact evidence, review, and confirmation. An unrelated message returns to chat. Prior exact review commands remain compatible.
