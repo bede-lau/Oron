@@ -10,6 +10,7 @@ Status: **assembled and verified offline, fixtures only.** Branch `codex/oron-ve
 | `codex/oron-vercel-write-freeze` | b966ac3, then 118e1d0 | host seam, persistence adapters, restore pair, durable freeze, provider admission, host-private storage transport |
 | `codex/oron-vercel-oidc` | 5c74b10 | account link, provider sign-in, the OIDC composition root |
 | `codex/oron-vercel-attachments` | 1594f84 | staged chat uploads, single-executor transient purge |
+| `codex/oron-vercel-attachments` | b70d870 (code checkpoint 62a5f30) | streamed exports, multipart inbox image event, signed inbox ingress on the Vercel host |
 
 Conflicts were only where two sides appended to the same place; both sides were kept every time: `docs/architecture.md`, `docs/decisions.md`, `docs/design.md`, `docs/vercel-runtime/PROGRESS.md`, and one code conflict in `site/lib/host/persistence/rehearsal.ts` (host-local filter on `keys` from this branch, transient filter on `records` from attachments). b966ac3, 118e1d0 and 1594f84 each carry a stray `||||||| 79b8346` line in three docs; it is removed here. No conflict or base marker is left in the tree; `git diff --check ad50ae0 HEAD` is clean. After the merges `cutover/fence.ts`, `vercel/composition.ts` and `oron/store.ts` are byte-equal to b966ac3, and `app/api/chat-uploads` is still exported through `fencedApi`.
 
@@ -68,6 +69,31 @@ What each new test shows:
 
 Mutations, each failing a test: storing around the fence in the composition; the `host-auth` route without `fencedApi`; the export filter back to `migration:` only; the storage client on the global `fetch`.
 
+## After merging b70d870 (attachment follow-up)
+
+Conflicts: `docs/decisions.md`, `docs/vercel-runtime/PROGRESS.md` (both kept), `docs/design.md` (this branch's corrected read-audit line kept, the new section taken). No marker left.
+
+One combined failure, found by the full pass and fixed in the test harness: `tests/inbox-image-event.test.ts` "a frozen source refuses before the nonce or the event is consumed" failed in the backend suite (1 of 3758) and the focused run (1 of 131). Its client requests used the process's global `fetch`, which b966ac3's outbound fence wraps once the fence is on, so the test's own bridge POST was refused as if it were a provider call by the host. The attachment branch does not have that fence, so it passes there. The file now takes its client dispatch before any fence (one declaration). No application source changed.
+
+| Command | Result |
+|---|---|
+| `npx tsc --noEmit` | exit 0 |
+| `npm run lint` | exit 0 |
+| `npm run test:backend` (after the harness fix) | 3758 tests, 3740 pass, 0 fail, 18 skipped |
+| Focused: inbox image event, export stream, chat uploads, cutover, persistence, integration-durable, oidc, identity-link, host contract | 131 of 131 (130 before the fix; the two changed files rerun 18 of 18) |
+| `npm run test:evaluations` | 39 of 39 |
+| `npm run build` | exit 0 |
+| Five CI workerd files | 70 tests, 59 pass, 0 fail, 11 skipped |
+| `npm run build:vercel` | exit 0 |
+| Next start, chat uploads (incl. export stream), built-hosts e2e | 9 tests, 8 pass, 0 fail, 1 skipped |
+| `ORON_HOST_AUTH=oidc npm run build:vercel` | exit 0 |
+| `tests/integration-compiled.e2e.ts` | 2 of 2 |
+| `tests/oidc-browser.e2e.ts` + `identity-link-browser.e2e.ts` | 9 of 9 |
+
+The builds and compiled tests ran before the one-line test fix; it is not application source.
+
+Open point for the attachment and persistence sessions: `inbox-ingress:nonce:` rows are documented in `ATTACHMENTS.md` as travelling with an export, like the scheduler's nonces. They are replay state of one host. They are not in `host-local.ts`; I left that as documented.
+
 ## Gaps
 
 - **Compiled Next on a durable store: not run.** The compiled Next host ran on the in-process fixture store only. Durability across instances and restart, and the freeze on the new host, are shown with the real route modules and adapters on a libSQL file and on a POST-transport store, in one process with separately loaded module copies. Hosted mode needs a provisioned synthetic database and Blob store.
@@ -92,3 +118,4 @@ Mutations, each failing a test: storing around the fence in the composition; the
 - 6: merged 118e1d0 (host-private storage transport; descends from b966ac3; delta is `cutover/transport.ts`, two lines in `cutover/runtime.ts`, `hosted-connect.ts`, tests, docs). Conflicts: `docs/decisions.md`, `PROGRESS.md` (both kept). No marker. Added a second case to `tests/integration-durable.test.ts`: OIDC on a store reached by POST through `hostPrivateTransport()`; frozen reads pass, the token POST and sign-in writes are refused, the same store on the global `fetch` cannot be read while frozen. 2 of 2 pass; tsc exit 0. Next: compiled two-host browser test.
 - 7: `site/tests/integration-compiled.e2e.ts` written; 2 of 2 pass after five harness corrections (return path refused by `safeReturnPath`, an element ID, the paused message, a `no-cors` expectation, the page after sign-out). One source change from it: the three link pages showed "(undefined)" for a paused (503) answer; they now say "(unavailable, try again shortly)" (`identity-link/http.ts`). `tests/e2e-chrome.ts` accepts names with a port. Next: full checks.
 - 8: full pass on 4d9ca2d recorded above (lint failed on one error in my test; fixed and rerun). Added the freeze case to `tests/oidc-browser.e2e.ts` (5 of 5), four mutations, `docs/decisions.md` entry. Next: merge attachment follow-up b70d870, then the production composition on a separate branch.
+- 9: merged b70d870; one combined test-harness failure found and fixed (above); full pass recorded. Removed the extra blank line after this branch's `decisions.md` entry. Next: main acbb17b.

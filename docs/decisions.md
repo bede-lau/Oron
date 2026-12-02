@@ -694,7 +694,6 @@ Integration of persistence, freeze and OIDC/link (`docs/vercel-runtime/INTEGRATI
 
 The OIDC composition stores through `hostDatabase`, and `app/host-auth` and `app/account-link` run inside `fencedApi`. Consequence, accepted for now: nobody can sign in, sign out or link while a host is frozen; the provider's redirect is refused before the code is exchanged and can be repeated after a thaw while the attempt is unexpired.
 
-
 ## 2026-12-02 · Inbox images and exports cross the host cap as transport-only routes
 
 A 4 MiB inbox image as base64 JSON is 5.6 MB and two exports can exceed 4.5 MB, both over the Vercel Function body cap. Each gets a small route module beside the catch-all that changes only the shape on the wire and calls the existing handler in process: `image-event` carries the image as raw multipart bytes, and the export routes send the finished body as a chunked stream on the Vercel host. The JSON event route and the Sites responses are unchanged, and the bridge falls back to JSON when a server does not mark its answer as coming from the new route. Rejected: staging inbox images like chat files (one image always fits one request once it is not base64), and splitting exports into pages (changes the download contract; kept as the fallback if the platform refuses the stream).

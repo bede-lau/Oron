@@ -11,6 +11,10 @@ import { registerHooks } from 'node:module';
 import { SignJWT } from 'jose';
 import { eventRequest, serviceRequest, signInboxReceipt, signInboxRequest } from '../scripts/personal-inbox-bridge/core.mjs';
 
+// The bridge and the browser in this file are other machines. This process is also the host, whose outbound fence
+// wraps the global `fetch` once it is on (lib/host/cutover/runtime.ts); a client request must not be taken for one
+// of the host's own provider calls, so every client call here uses the dispatch as it was before any fence.
+const fetch = globalThis.fetch.bind(globalThis);
 const requestHeaders = new AsyncLocalStorage<Headers>();
 (globalThis as unknown as { __oronInboxImageHeaders: AsyncLocalStorage<Headers> }).__oronInboxImageHeaders = requestHeaders;
 const composition = new URL('../lib/host/vercel/composition.ts', import.meta.url).href;
