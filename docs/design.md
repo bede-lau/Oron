@@ -875,3 +875,15 @@ Lifecycle of a production store: restored and verified (existing rehearsal) → 
 | Zero provider effects after freeze, deactivate and thaw on a deployment still configured active | `tests/production-compiled.e2e.ts` | compiled Next, test-only fixture root, local stores, recorded provider |
 | Production-root build closed with every legacy flag set | see PRODUCTION.md evidence | compiled Next, no stores |
 | Hosted stores, real provider, real deployment | not verified | needs owner authorization |
+
+
+## 2 December · Student Calendar cancellation lifecycle and checks
+
+The exact event comes from the private student record. Review uses the current record version and Calendar connection. The existing same-account OAuth permission enables explicit confirmation. Confirmation moves the record to checking atomically and spends the write token once. A second exact read checks the marker and ETag before dispatch. Google HTTP 412 records a refused attempt. An interrupted request, absent event or wrong returned ID keeps checking open. A matching cancelled tombstone settles a seven-day receipt. Discarding the review before dispatch restores the previous verified event.
+
+| Component | Contract and expected changes | Stable behavior and verification |
+| --- | --- | --- |
+| Student Calendar panel | Present one current action state and send exact review, approval or readback requests. Render removal effects and receipt separately. | Existing create and move screens keep their controls. Signed Chromium verifies explicit review, account authorization, confirmation and receipt. |
+| Student event route | Validate phase-specific keys and derive the event ID from scoped state. The finite actions stay in the existing signed route. | The route adds two operations. Existing request shapes keep their behavior. Signed cases reject peer, stale and substituted data. |
+| Event state and storage | A versioned, encrypted per-student record owns the review, OAuth token and result. An exact state change burns write authority before contacting Google. | Reuse the existing account binding and database compare-and-swap. Fixtures cover discard recovery, a competing ETag, concurrent approvals and GET-only recovery. |
+| Calendar adapter | Translate exact-ID snapshot, conditional delete and tombstone read into bounded requests. The layer uses the same provider and existing private auth. | Create and move keep their existing reads and writes. Compiled tests cover HTTP 412, exact source identity, absence and a mismatched tombstone. A signed-in student provider check remains open. |

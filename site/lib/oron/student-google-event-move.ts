@@ -31,17 +31,18 @@ async function readJsonBounded(response:Response):Promise<unknown>{
 }
 
 function requestSignal(){return AbortSignal.timeout(10_000);}
-function eventProjectionUrl(id:string){
+function eventProjectionUrl(id:string,forCancellation:boolean){
  const url=eventUrl(id);
- url.searchParams.set('fields','id,etag,eventType,status,summary,location,start,end,visibility,reminders,extendedProperties/private,attendees,recurrence,attachments,conferenceData');
+ const fields='id,etag,eventType,status,summary,location,start,end,visibility,reminders,extendedProperties/private,attendees,recurrence,attachments,conferenceData';
+ url.searchParams.set('fields',forCancellation?fields+',organizer(self),attendeesOmitted,recurringEventId,originalStartTime':fields);
  return url;
 }
 
-export async function readStudentEventMove(access:string,id:string,verify:(raw:unknown)=>boolean):Promise<string>{
+export async function readStudentEventMove(access:string,id:string,verify:(raw:unknown)=>boolean,forCancellation=false):Promise<string>{
  safeId(id);
  let response:Response;
  try{
-  response=await fetch(eventProjectionUrl(id),{method:'GET',headers:{Authorization:`Bearer ${access}`},cache:'no-store',redirect:'manual',signal:requestSignal()});
+  response=await fetch(eventProjectionUrl(id,forCancellation),{method:'GET',headers:{Authorization:`Bearer ${access}`},cache:'no-store',redirect:'manual',signal:requestSignal()});
  }catch{throw providerUnavailable();}
  if(response.status>=300&&response.status<400){await response.body?.cancel();throw providerUnavailable();}
  if(response.status===404||response.status===410){await response.body?.cancel();throw eventChanged();}
@@ -77,4 +78,24 @@ export async function patchStudentEventMove(access:string,id:string,move:Student
  }
  await response.body?.cancel();
  return 'uncertain';
+}
+
+export async function deleteStudentEvent(access:string,id:string,etag:string):Promise<'refused'|'check'>{
+ safeId(id);
+ if(!strongEtag(etag))return 'refused';
+ const url=eventUrl(id);
+ url.searchParams.set('sendUpdates','none');
+ const response=await fetch(url,{method:'DELETE',headers:{Authorization:`Bearer ${access}`,'If-Match':etag},cache:'no-store',redirect:'manual',signal:requestSignal()});
+ await response.body?.cancel();
+ return response.status===412?'refused':'check';
+}
+
+export async function readStudentEventCancellation(access:string,id:string):Promise<boolean>{
+ safeId(id);
+ const url=eventUrl(id);
+ url.searchParams.set('fields','id,status');
+ const response=await fetch(url,{method:'GET',headers:{Authorization:`Bearer ${access}`},cache:'no-store',redirect:'manual',signal:requestSignal()});
+ if(!response.ok){await response.body?.cancel();return false;}
+ const data=await readJsonBounded(response);
+ return !!data&&typeof data==='object'&&!Array.isArray(data)&&(data as {id?:unknown}).id===id&&(data as {status?:unknown}).status==='cancelled';
 }

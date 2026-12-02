@@ -721,3 +721,8 @@ Optional composition exports extend the host contract; a host that exports neith
 - `outboundCondition(input, init)`: checked by the cutover fence after the admission is held and before a mutating outbound request is dispatched (`cutover/fence.ts` `outbound`). The production host uses it to refuse application provider mutations unless the store is active, allowing only its own sign-in code exchange.
 - `prepareRequest()`: run by `fencedApi` and `fencedMcp` before the handler. The production host reads the activation record there so provider settings close as soon as a store is deactivated.
 - `signedLaneOwner()`: the owner for the two HMAC-signed scheduler lanes, reached through `lib/host/service-owner.ts` only after the exact-path signature check. `serviceOwner()` and the Sites service flags are not consulted on a host that exports it, and remain the only path for `/api/service/*` and the `/mcp` service fallback, which such a host therefore leaves closed.
+
+
+## Cancel a verified private student Calendar event
+
+Start from an upcoming, private timed event created directly in Oron. A review freezes the exact provider ETag and presents the original title and time. Check the private marker, Google organizer, event shape and current account before and after the explicit Google authorization. The exact approval spends its stored OAuth write token once. A fresh provider read and record revision fence the conditional delete. A cancelled state requires a matching Google tombstone. An unresolved state can read the original event again. Discard before dispatch restores the prior verified record. [Student Calendar state](../site/lib/oron/student-google-event.ts) · [Exact Google transport](../site/lib/oron/student-google-event-move.ts)

@@ -221,8 +221,12 @@ async function handle(request:Request){
      if(Object.keys(b).some(key=>!['operation','readVersion','version','start','end','zone'].includes(key)))throw new HttpError(400,'Review the recorded event with its new start and end time.');
      result=await events.reviewMove(g,b.readVersion,b.version,{start:b.start,end:b.end,zone:b.zone});
     }
-    else if(b?.operation==='move'){
-     if(Object.keys(b).some(key=>!['operation','version'].includes(key)))throw new HttpError(400,'Confirm the exact event move already reviewed.');
+    else if(b?.operation==='reviewCancel'){
+     if(Object.keys(b).some(key=>!['operation','readVersion','version'].includes(key)))throw new HttpError(400,'Review the recorded event without additional event fields.');
+     result=await events.reviewCancel(g,b.readVersion,b.version);
+    }
+    else if(b?.operation==='move'||b?.operation==='cancel'){
+     if(Object.keys(b).some(key=>!['operation','version'].includes(key)))throw new HttpError(400,b.operation==='move'?'Confirm the exact event move already reviewed.':'Confirm the exact cancellation already reviewed.');
      result=await events.resolveEvent(g,b.operation,b.version);
     }
     else if(b?.operation==='review-capture'){
