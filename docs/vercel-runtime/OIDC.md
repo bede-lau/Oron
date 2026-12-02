@@ -104,7 +104,7 @@ What the browser test covers (headless Chrome, temporary self-signed certificate
 - Eight invalid or absent configurations give 404 on all routes and an empty identity; five link misconfigurations leave sign-in on and the link 404; changed client ID or issuer invalidates sessions.
 - The host called only the configured token and key addresses; no stored row holds a token, the client secret or an email.
 
-Mutations: seven against `tests/oidc.test.ts` (checkpoint 9) and four against the browser test (checkpoint 16) each fail a test. Removing only the sign-out `Origin` check fails `oidc.test.ts` but not the browser test.
+Mutations: seven against `tests/oidc.test.ts` (checkpoint 13) and four against the browser test (checkpoint 16) each fail a test. Removing only the sign-out `Origin` check fails `oidc.test.ts` but not the browser test.
 
 **Not verified:** the sign-in or link flow on a compiled host (only status codes and the first redirect were observed there; the browser test loads the route modules behind a test server); the durable store, the cutover fence, or any combined branch; multiple real instances (the cap test uses separately loaded module copies on one fixture store); the Sites Worker runtime beyond its build; Safari or Firefox; any real provider, credential, data or hosted environment.
 
