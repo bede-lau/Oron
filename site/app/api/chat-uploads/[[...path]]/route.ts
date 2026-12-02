@@ -8,6 +8,7 @@
  *   POST   /api/chat-uploads/{reference}/{index}  store one declared file (multipart, one `file` field)
  *   POST   /api/chat-uploads/{reference}/send     send the message with the staged files (JSON)
  *   DELETE /api/chat-uploads/{reference}          discard the session
+ *   DELETE /api/chat-uploads/request/{requestId}  discard whatever is staged for a discarded message
  *
  * The send step rebuilds the multipart request the browser would have sent on Sites and passes it, in
  * process, to the existing chat handler, so turn admission, retries, selected sources, replies and
@@ -17,7 +18,8 @@ import { POST as chatRoute } from "@/app/api/[...path]/route";
 import { HttpError, jsonBody, ownerUser } from "@/lib/oron/auth";
 import { chatUploadTransport } from "@/lib/host/request-limits";
 import { MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES } from "@/lib/oron/attachment-types";
-import { ChatUploadGoneError, MAX_CHAT_UPLOAD_PART_REQUEST_BYTES, closeChatUpload, openChatUpload, readChatUpload, storeChatUploadPart, sweepChatUploads } from "@/lib/oron/chat-upload-staging";
+import { ChatUploadGoneError, MAX_CHAT_UPLOAD_PART_REQUEST_BYTES, closeChatUpload, closeChatUploadsFor, openChatUpload, readChatUpload, storeChatUploadPart, sweepChatUploads } from "@/lib/oron/chat-upload-staging";
+import { TurnPrivacyChangedError } from "@/lib/oron/turns";
 
 export const dynamic = "force-dynamic";
 
@@ -53,13 +55,18 @@ async function partFile(request: Request) {
 
 async function send(request: Request, owner: string, reference: string) {
   const body = await jsonBody(request) as Record<string, unknown>;
-  const files = await readChatUpload(owner, reference, { requestId: body.requestId, conversationId: body.conversationId });
+  const { files, privacyRevision } = await readChatUpload(owner, reference, { requestId: body.requestId, conversationId: body.conversationId });
+  // The files were staged under one privacy revision. A client that names another one is refused here, and
+  // the turn is admitted under the generation's revision, never one the client substituted: if a forget
+  // lands after the check above, the chat handler's own admission fence refuses the turn.
+  const claimed = typeof body.privacyRevision === "string" && body.privacyRevision !== "" ? Number(body.privacyRevision) : body.privacyRevision;
+  if (claimed !== undefined && claimed !== privacyRevision) return json({ error: new TurnPrivacyChangedError().message, status: "privacy_changed", requestId: body.requestId }, 409);
   const form = new FormData();
   form.set("message", typeof body.message === "string" ? body.message : "");
   form.set("conversationId", String(body.conversationId));
   form.set("web", String(body.web === true));
   form.set("requestId", String(body.requestId));
-  if (body.privacyRevision !== undefined) form.set("privacyRevision", String(body.privacyRevision));
+  form.set("privacyRevision", String(privacyRevision));
   if (body.retry === true) form.set("retry", "true");
   if (body.sourceIds !== undefined) form.set("sourceIds", JSON.stringify(body.sourceIds));
   for (const file of files) form.append("files", file, file.name);
@@ -91,6 +98,7 @@ async function handle(request: Request) {
     if (part) return json(await storeChatUploadPart(owner, path[0], path[1], await partFile(request)));
     if (method === "POST" && path.length === 2) { await sweepChatUploads(owner); return await send(request, owner, path[0]); }
     if (method === "DELETE" && path.length === 1) return json({ ok: await closeChatUpload(owner, path[0]) });
+    if (method === "DELETE" && path.length === 2 && path[0] === "request") { const closed = await closeChatUploadsFor(owner, { requestId: path[1] }); await sweepChatUploads(owner); return json({ ok: true, closed }); }
     throw new HttpError(404, "That page was not found.");
   } catch (error) {
     if (error instanceof ChatUploadGoneError) return json({ error: error.message, status: error.code }, 410);

@@ -118,6 +118,9 @@ export async function fetchTurnStatus(requestId: string, conversationId: string,
 export async function cancelRemoteTurn(requestId: string, conversationId: string, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; status?: string }> {
   try {
     const response = await fetchImpl(`/api/turns/${encodeURIComponent(requestId)}?conversationId=${encodeURIComponent(conversationId)}`, { method: "DELETE" });
+    // The cancelled turn already makes anything staged for it unusable on the server; this only removes the
+    // bytes sooner. Its outcome never changes the result of the discard.
+    if (response.ok && knownUploadTransport === "staged") void fetchImpl(`/api/chat-uploads/request/${encodeURIComponent(requestId)}`, { method: "DELETE" }).catch(() => undefined);
     if (!response.ok) return { ok: false };
     const status = (await response.json().catch(() => ({})) as { status?: unknown }).status;
     return typeof status === "string" ? { ok: true, status } : { ok: false };

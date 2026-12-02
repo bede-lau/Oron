@@ -137,6 +137,26 @@ test("real HTTP under next start: 6 MiB whole is refused by the host cap; staged
   assert.match((await fat.json()).error, /4 MB or smaller/);
   assert.deepEqual(await (await call(`/api/chat-uploads/${reference}`, { method: "DELETE" })).json(), { ok: true });
   assert.equal((await post(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: "x" })).status, 410);
+
+  // A forget (deleting another chat) ends a staged generation: its bytes are not sent under the new revision.
+  const small = [synthetic("a.png", "image/png", 4096)], smallManifest = [{ name: "a.png", type: "image/png", size: 4096 }], second = crypto.randomUUID();
+  const generation = (await (await post("/api/chat-uploads", { requestId: second, conversationId, files: smallManifest })).json()).reference;
+  assert.equal((await part(generation, 0, small[0])).status, 200);
+  const other = (await (await post("/api/conversations", {})).json()).id;
+  assert.equal((await call(`/api/conversations/${other}`, { method: "DELETE" })).status, 200);
+  const revision = (await (await call("/api/privacy-revision")).json()).privacyRevision;
+  assert.equal((await post(`/api/chat-uploads/${generation}/send`, { requestId: second, conversationId, message: "x", privacyRevision: revision })).status, 410);
+  assert.notEqual((await (await post("/api/chat-uploads", { requestId: second, conversationId, files: smallManifest })).json()).reference, generation);
+  // A discarded message cannot be staged or sent.
+  const third = crypto.randomUUID();
+  const discarded = (await (await post("/api/chat-uploads", { requestId: third, conversationId, files: smallManifest })).json()).reference;
+  assert.equal((await call(`/api/turns/${third}?conversationId=${encodeURIComponent(conversationId)}`, { method: "DELETE" })).status, 200);
+  assert.equal((await part(discarded, 0, small[0])).status, 410);
+  assert.deepEqual(await (await call(`/api/chat-uploads/request/${third}`, { method: "DELETE" })).json(), { ok: true, closed: 1 });
+  // Twenty concurrent opens: the cap admits exactly six sessions in total (one is already held above).
+  const burst = await Promise.all(Array.from({ length: 20 }, () => post("/api/chat-uploads", { requestId: crypto.randomUUID(), conversationId, files: smallManifest })));
+  assert.equal(burst.filter(response => response.status === 201).length, 5);
+  assert.equal(burst.filter(response => response.status === 429).length, 15);
 });
 
 test("real browser under next start: five files, 6 MiB combined, attached and sent from the chat composer; Retry uploads nothing again", { timeout: 180_000 }, async t => {

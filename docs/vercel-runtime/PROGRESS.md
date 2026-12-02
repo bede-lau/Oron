@@ -96,3 +96,15 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
   - Sites compiled Worker check: `npm run build`, drizzle/*.sql applied to local D1, `npm run start -- --port 3311` with a synthetic `.dev.vars` beside `dist/server/wrangler.json`, then curl with synthetic `oai-authenticated-user-*` headers.
 - Not run: the full `npm run test:backend` suite and whole-repo lint (verification was scoped to this change), Node 22.13, any Vercel deployment, hosted stores, a live model.
 - No edit to the shared catch-all route, auth.ts, attachments.ts, next.config.ts, package.json or the host composition.
+
+## Attachment review fixes (from 065e60a)
+
+- Plan: (1) admission is one INSERT whose WHERE counts the owner's sessions, so the cap cannot be exceeded by any interleaving and no admitted session is ever evicted; (2) each session is a generation bound in SQL to the privacy revision, its conversation and its turn key at open; part and send re-check that binding in the same statement or lookup; a cancelled turn, a deleted conversation or a newer revision invalidates it and the sweep removes it. No freeze module exists on any pushed branch; asked the owner where it lives.
+- chat-upload-staging.ts: atomic admission count, generation binding (liveSql), closeChatUploadsFor (untested).
+- route: send admits under the generation's revision and refuses a different client revision; DELETE by request ID (untested).
+- oron-turn-client.ts: a discard on a staged host also asks for the staged bytes to be removed (untested).
+- chat-upload-staging.test.ts: 11/11 after the module change; interleaving, generation and invalidation cases added (first run pending).
+- chat-upload-staging.test.ts 16/16 on first run; mutation checks (cap out of the insert, revision out of liveness, cancelled turn out of liveness, no generation revision forwarded, client revision not compared) each fail 1 to 3 tests; restored, 16/16. e2e HTTP case extended (run pending after build).
+- build:vercel exit 1 on a test type (sessions() lacked privacyRevision); fixed, rebuild pending.
+- e2e 2/2 after rebuild (forget, discard and 20-open burst over HTTP under next start). ATTACHMENTS.md updated for the review fixes.
+- Milestone 1 evidence (Node v24.23.0, local): tsc exit 0; scoped eslint exit 0; staging, transport, conversation-turns, outbox and host-contract tests 111/111; build:vercel exit 0; Sites build exit 0; vercel-chat-uploads e2e 2/2. Broad offline suite runs on the pushed commit in a detached worktree.

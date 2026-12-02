@@ -104,7 +104,7 @@ const sixMiB = () => [
 const manifest = (files: ReturnType<typeof synthetic>[]) => files.map(({ name, file }) => ({ name, type: file.type, size: file.size }));
 const conversation = async () => (await (await jsonPost('/api/conversations', {})).json() as { id: string }).id;
 const stagedKeys = async () => (await workers.env.BUCKET.list({ prefix: 'chat-upload-staging/' })).objects.map(object => object.key);
-const sessions = async () => ((await workers.env.DB.prepare('SELECT id,data FROM records WHERE kind=?').bind(staging.CHAT_UPLOAD_KIND).all<{ id: string; data: string }>()).results || []).map(row => ({ id: row.id, ...JSON.parse(row.data) as { ref: string; expiresAt: number; parts: unknown[] } }));
+const sessions = async () => ((await workers.env.DB.prepare('SELECT id,data FROM records WHERE kind=?').bind(staging.CHAT_UPLOAD_KIND).all<{ id: string; data: string }>()).results || []).map(row => ({ id: row.id, ...JSON.parse(row.data) as { ref: string; expiresAt: number; privacyRevision: number; parts: unknown[] } }));
 const open = async (requestId: string, conversationId: string, files: ReturnType<typeof synthetic>[], fetchImpl = http) => jsonPost('/api/chat-uploads', { requestId, conversationId, files: manifest(files) }, fetchImpl);
 const part = (reference: string, index: number | string, file: File, fetchImpl = http) => { const body = new FormData(); body.set('file', file, 'ignored-client-name.bin'); return fetchImpl(`/api/chat-uploads/${reference}/${index}`, { method: 'POST', body }); };
 const reset = async () => { for (const row of await sessions()) await staging.closeChatUpload(OWNER, row.ref); await staging.sweepChatUploads(OWNER); seen.length = 0; };
@@ -396,4 +396,189 @@ test('the client stages again once when its session ends mid-upload, and gives u
   assert.equal(model.calls, 1, 'nothing was sent without its files');
   assert.deepEqual(await stagedKeys(), []);
   assert.deepEqual(await sessions(), []);
+});
+
+// --- Review fixes: atomic admission, generation binding ------------------------------------------------------
+type Statement = { bind: (...values: unknown[]) => Statement; run: () => Promise<unknown>; first: () => Promise<unknown>; all: () => Promise<unknown> };
+/** Runs `action` once, just before or just after the first statement matching `sql` executes: a controlled interleaving. */
+function interleave(t: { after: (fn: () => void) => void }, sql: RegExp, when: 'before' | 'after', action: () => Promise<unknown>) {
+  const database = workers.env.DB as unknown as { prepare: (text: string) => Statement }, original = database.prepare;
+  let armed = true;
+  const wrap = (statement: Statement): Statement => new Proxy(statement, { get(target, name) {
+    if (name === 'bind') return (...values: unknown[]) => wrap(target.bind(...values));
+    if (name === 'run' || name === 'first' || name === 'all') return async () => {
+      const mine = armed; armed = false;
+      if (mine && when === 'before') await action();
+      const result = await target[name]();
+      if (mine && when === 'after') await action();
+      return result;
+    };
+    return Reflect.get(target, name);
+  } });
+  database.prepare = (text: string) => { const statement = original.call(database, text); return armed && sql.test(text) ? wrap(statement) : statement; };
+  const restore = () => { database.prepare = original; };
+  t.after(restore);
+  return restore;
+}
+const ADMISSION = /INSERT OR IGNORE INTO records[\s\S]*SELECT COUNT\(\*\)/;
+const revision = async () => (await (await http('/api/privacy-revision')).json() as { privacyRevision: number }).privacyRevision;
+const openDirect = (requestId: string, conversationId: string, files: ReturnType<typeof synthetic>[], now: number) => staging.openChatUpload(OWNER, { requestId, conversationId, files: manifest(files) }, now).then(value => value.reference, error => (error as { status?: number }).status ?? 500);
+
+test('the session cap is part of the admission insert: no interleaving admits a seventh, and no admitted session is evicted', async t => {
+  await reset();
+  const conversationId = await conversation(), files = [synthetic('a.png', 'image/png', 1024)], now = Date.now();
+  // Six rivals run to completion, at the same timestamp, between one request's insert and its read-back.
+  let rivals: Array<string | number> = [];
+  const restore = interleave(t, ADMISSION, 'after', async () => { rivals = await Promise.all(Array.from({ length: 6 }, () => openDirect(crypto.randomUUID(), conversationId, files, now))); });
+  const first = await openDirect(crypto.randomUUID(), conversationId, files, now);
+  restore();
+  assert.equal(typeof first, 'string', 'the request that inserted first keeps its session');
+  assert.equal(rivals.filter(value => typeof value === 'string').length, 5);
+  assert.deepEqual(rivals.filter(value => typeof value !== 'string'), [429]);
+  assert.equal((await sessions()).length, staging.MAX_CHAT_UPLOAD_SESSIONS);
+  // Every caller that was told it has a session can still use it.
+  for (const reference of [first, ...rivals].filter((value): value is string => typeof value === 'string')) assert.equal((await part(reference, 0, files[0].file)).status, 200);
+
+  // The other order: the cap fills between a request's first read and its insert. It is refused; nothing is evicted.
+  await reset();
+  let before: Array<string | number> = [];
+  const again = interleave(t, ADMISSION, 'before', async () => { before = await Promise.all(Array.from({ length: 6 }, () => openDirect(crypto.randomUUID(), conversationId, files, now))); });
+  assert.equal(await openDirect(crypto.randomUUID(), conversationId, files, now), 429);
+  again();
+  assert.equal(before.every(value => typeof value === 'string'), true);
+  assert.equal((await sessions()).length, staging.MAX_CHAT_UPLOAD_SESSIONS);
+
+  // Twenty concurrent opens over HTTP: exactly six sessions.
+  await reset();
+  const burst = await Promise.all(Array.from({ length: 20 }, () => open(crypto.randomUUID(), conversationId, files)));
+  assert.equal(burst.filter(response => response.status === 201).length, staging.MAX_CHAT_UPLOAD_SESSIONS);
+  assert.equal(burst.filter(response => response.status === 429).length, 14);
+  assert.equal((await sessions()).length, staging.MAX_CHAT_UPLOAD_SESSIONS);
+});
+
+test('concurrent retries of one request share one session, also at the cap and across an interleaved insert', async t => {
+  await reset();
+  const conversationId = await conversation(), files = [synthetic('a.png', 'image/png', 1024)], now = Date.now(), requestId = crypto.randomUUID();
+  for (let index = 0; index < staging.MAX_CHAT_UPLOAD_SESSIONS - 1; index += 1) assert.equal(typeof await openDirect(crypto.randomUUID(), conversationId, files, now), 'string');
+  const retries = await Promise.all(Array.from({ length: 8 }, () => open(requestId, conversationId, files)));
+  assert.deepEqual(retries.map(response => response.status), Array(8).fill(201));
+  const references = new Set(await Promise.all(retries.map(async response => (await response.json() as { reference: string }).reference)));
+  assert.equal(references.size, 1);
+  assert.equal((await sessions()).length, staging.MAX_CHAT_UPLOAD_SESSIONS);
+  assert.equal((await open(crypto.randomUUID(), conversationId, files)).status, 429, 'the cap is full for a new request');
+  assert.equal((await open(requestId, conversationId, files)).status, 201, 'but the request that holds a session resumes it');
+
+  // A retry that completes between the first attempt's insert and its read-back gets the same session.
+  await reset();
+  let inner: string | number = 0;
+  const other = crypto.randomUUID();
+  const restore = interleave(t, ADMISSION, 'after', async () => { inner = await openDirect(other, conversationId, files, now); });
+  const outer = await openDirect(other, conversationId, files, now);
+  restore();
+  assert.equal(typeof outer, 'string');
+  assert.equal(inner, outer);
+  assert.equal((await sessions()).length, 1);
+});
+
+test('a staging generation is bound to the privacy revision: after a forget its bytes are refused, cleaned and must be uploaded again', async () => {
+  await reset();
+  const files = [synthetic('a.png', 'image/png', MiB), synthetic('b.pdf', 'application/pdf', MiB)], conversationId = await conversation(), requestId = crypto.randomUUID();
+  const before = await revision();
+  const { reference } = await (await open(requestId, conversationId, files)).json() as { reference: string };
+  assert.equal((await sessions())[0].privacyRevision, before, 'read from the authoritative record at admission');
+  assert.equal((await part(reference, 0, files[0].file)).status, 200);
+  // A forget elsewhere (deleting another chat) bumps the owner's privacy revision.
+  assert.equal((await http(`/api/conversations/${await conversation()}`, { method: 'DELETE' })).status, 200);
+  const after = await revision();
+  assert.ok(after > before);
+  model.calls = 0;
+  const late = await part(reference, 1, files[1].file);
+  assert.equal(late.status, 410, 'no new bytes join an old generation');
+  assert.equal((await stagedKeys()).length, 1, 'the refused upload left no object');
+  // The client cannot carry the old bytes forward by naming the new revision, the old one, or none.
+  for (const claimed of [after, before, undefined]) {
+    const response = await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x', ...(claimed === undefined ? {} : { privacyRevision: claimed }) });
+    assert.equal(response.status, 410, String(claimed));
+  }
+  assert.equal(model.calls, 0);
+  assert.deepEqual(await stagedKeys(), [], 'the send attempt swept the ended generation');
+  assert.deepEqual(await sessions(), []);
+  // Retry under the current revision: a new generation, every file uploaded again, then saved.
+  seen.length = 0;
+  const result = await submitNativeTurn({ requestId, text: 'Read these', web: false, files: files.map(({ file, name }) => ({ file, name })), privacyRevision: after }, conversationId, http) as unknown as { status: string; attachments: unknown[] };
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.attachments.length, 2);
+  assert.equal(seen.filter(entry => /\/[0-9a-f]{32}\/[01]$/.test(entry.path) && entry.status === 200).length, 2);
+  assert.equal(seen.some(entry => entry.path.includes(reference)), false, 'under a new reference');
+});
+
+test('the turn is admitted under the generation revision: a client revision that differs, or a forget during the send, saves nothing', async t => {
+  await reset();
+  const files = [synthetic('a.png', 'image/png', 4096)], conversationId = await conversation();
+  const current = await revision();
+  const staged = async () => { const requestId = crypto.randomUUID(); const { reference } = await (await open(requestId, conversationId, files)).json() as { reference: string }; assert.equal((await part(reference, 0, files[0].file)).status, 200); return { requestId, reference }; };
+  model.calls = 0;
+  const first = await staged();
+  for (const claimed of [current + 1, current - 1, String(current + 1)]) {
+    const response = await jsonPost(`/api/chat-uploads/${first.reference}/send`, { requestId: first.requestId, conversationId, message: 'x', privacyRevision: claimed });
+    assert.equal(response.status, 409, String(claimed));
+    assert.equal((await response.json() as { status: string }).status, 'privacy_changed');
+  }
+  // The revision changes after the staged files were read and checked, before the turn is admitted.
+  const other = await conversation();
+  interleave(t, /'agent-run'[\s\S]*'queued'/, 'before', async () => { await workers.env.DB.prepare("UPDATE records SET data=json_set(data,'$.revision',json_extract(data,'$.revision')+1) WHERE owner=? AND kind='privacy-revision'").bind(OWNER).run(); });
+  void other;
+  const raced = await jsonPost(`/api/chat-uploads/${first.reference}/send`, { requestId: first.requestId, conversationId, message: 'x' });
+  assert.equal(raced.status, 409);
+  assert.equal((await raced.json() as { status: string }).status, 'privacy_changed');
+  assert.equal(await revision(), current + 1, 'the interleaved change happened');
+  assert.equal(model.calls, 0);
+  const thread = await (await http(`/api/conversations/${conversationId}`)).json() as { messages: unknown[] };
+  assert.equal(thread.messages.length, 0);
+  assert.equal((await jsonPost(`/api/chat-uploads/${first.reference}/send`, { requestId: first.requestId, conversationId, message: 'x' })).status, 410, 'and the generation is over');
+});
+
+test('a discarded message and a deleted conversation end their staged files at once; cleanup is retried until it succeeds', async () => {
+  await reset();
+  const files = [synthetic('a.png', 'image/png', 4096), synthetic('b.png', 'image/png', 4096)], conversationId = await conversation();
+  const { cancelRemoteTurn } = await import('../app/oron-turn-client');
+  // Discard: the cancelled turn key is the authority; the client then asks for the bytes to go.
+  const requestId = crypto.randomUUID();
+  const { reference } = await (await open(requestId, conversationId, files)).json() as { reference: string };
+  assert.equal((await part(reference, 0, files[0].file)).status, 200);
+  assert.equal((await http(`/api/turns/${requestId}?conversationId=${encodeURIComponent(conversationId)}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await part(reference, 1, files[1].file)).status, 410);
+  assert.equal((await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x' })).status, 410);
+  assert.equal((await open(requestId, conversationId, files)).status, 410, 'a discarded message cannot stage again');
+  assert.deepEqual(await stagedKeys(), []);
+  assert.deepEqual(await sessions(), []);
+  // The browser's discard removes staged bytes without waiting for a sweep.
+  const second = crypto.randomUUID();
+  const opened = await (await open(second, conversationId, files)).json() as { reference: string };
+  assert.equal((await part(opened.reference, 0, files[0].file)).status, 200);
+  assert.deepEqual(await cancelRemoteTurn(second, conversationId, http), { ok: true, status: 'cancelled' });
+  for (let wait = 0; wait < 100 && (await stagedKeys()).length; wait += 1) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(await stagedKeys(), []);
+  assert.deepEqual(await sessions(), []);
+  const explicit = await (await http(`/api/chat-uploads/request/${second}`, { method: 'DELETE' })).json();
+  assert.deepEqual(explicit, { ok: true, closed: 0 }, 'idempotent');
+
+  // Conversation deletion while the object store is failing: unusable at once, removed by a later bounded sweep.
+  const doomed = await conversation(), third = crypto.randomUUID();
+  const kept = await (await open(third, doomed, files)).json() as { reference: string };
+  assert.equal((await part(kept.reference, 0, files[0].file)).status, 200);
+  assert.equal((await http(`/api/conversations/${doomed}`, { method: 'DELETE' })).status, 200);
+  const bucket = workers.env.BUCKET as unknown as { delete: (keys: string | string[]) => Promise<void> }, remove = bucket.delete;
+  bucket.delete = async () => { throw new Error('synthetic object store outage'); };
+  try {
+    assert.equal((await jsonPost(`/api/chat-uploads/${kept.reference}/send`, { requestId: third, conversationId: doomed, message: 'x' })).status, 410);
+    assert.deepEqual(await staging.sweepChatUploads(OWNER), { removed: 0, failed: 1 });
+    assert.equal((await sessions()).length, 1, 'the ended row is the record of the failed cleanup');
+    assert.equal((await stagedKeys()).length, 1);
+  } finally { bucket.delete = remove; }
+  assert.equal((await part(kept.reference, 1, files[1].file)).status, 410);
+  assert.deepEqual(await staging.sweepChatUploads(OWNER), { removed: 1, failed: 0 });
+  assert.deepEqual(await stagedKeys(), []);
+  assert.deepEqual(await sessions(), []);
+  assert.equal((await open(crypto.randomUUID(), doomed, files)).status, 410, 'nothing is staged for a deleted conversation');
 });

@@ -5,21 +5,26 @@
  * from its own records and objects. A client never supplies an object key, URL, digest or stored size.
  *
  * Authority: one `records` row per (owner, request ID) and private objects under a server-derived prefix.
- * Every session has an owner, a fixed expiry and an idempotent teardown; expired sessions and objects with
- * no session are removed by `sweepChatUploads`, which each staging request runs first.
+ * A row is one generation: it is bound, in SQL at admission, to the owner's privacy revision, and it names
+ * its conversation and turn key. It is usable only while unexpired, the revision is unchanged, the
+ * conversation exists and the turn is not cancelled (`liveSql`), which every lookup and every write checks in
+ * the same statement. A forget, a conversation deletion or a discard therefore ends it at once; its bytes are
+ * never accepted under a newer revision. Teardown is idempotent, and `sweepChatUploads` removes ended
+ * sessions and objects with no session.
  */
 import { HttpError } from "./auth";
 import { db, runtime } from "./store";
 import { MAX_CHAT_ATTACHMENT_BYTES, chatAttachmentMimeType, validateChatAttachmentBytes, validateChatAttachments } from "./attachment-types";
 import { bytesFingerprint } from "./turns";
+import { TURN_KIND, currentPrivacyRevisionSql, turnRecordId } from "./turn-guard";
 
 export const CHAT_UPLOAD_KIND = "chat-upload-staging";
 export const CHAT_UPLOAD_TTL_MS = 30 * 60_000;
-/** Unexpired sessions one owner may hold: at most 6 x 6 MiB of abandoned bytes for at most the TTL. */
+/** Sessions one owner may hold, counted by the admission insert itself: at most 6 x 6 MiB of staged bytes. */
 export const MAX_CHAT_UPLOAD_SESSIONS = 6;
 /** One file plus its multipart framing. Below the 4.5 MB host cap by construction (asserted in tests). */
 export const MAX_CHAT_UPLOAD_PART_REQUEST_BYTES = MAX_CHAT_ATTACHMENT_BYTES + 64 * 1024;
-const SWEEP_LIMIT = 4;
+const SWEEP_LIMIT = 8;
 const ORPHAN_SCAN_LIMIT = 100;
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REFERENCE = /^[0-9a-f]{32}$/;
@@ -27,9 +32,18 @@ const SHA256 = /^[0-9a-f]{64}$/;
 
 type StagedFile = { name: string; mimeType: string; size: number };
 type StagedPart = { sha256: string } | null;
-type Session = { ref: string; requestId: string; conversationId: string; files: StagedFile[]; parts: StagedPart[]; expiresAt: number };
+type Session = { ref: string; requestId: string; turnId: string; conversationId: string; privacyRevision: number; files: StagedFile[]; parts: StagedPart[]; expiresAt: number };
 type Row = { id: string; data: string };
 export type ChatUploadStatus = { reference: string; expiresAt: number; uploaded: boolean[] };
+
+/**
+ * True for a row (aliased `row`) that may still be used. Binds one value: the current time. The privacy
+ * revision, the conversation and the turn are read from their authoritative records, never from the client.
+ */
+const liveSql = (row: string) => `json_extract(${row}.data,'$.expiresAt')>?
+  AND json_extract(${row}.data,'$.privacyRevision')=${currentPrivacyRevisionSql(`${row}.owner`)}
+  AND EXISTS (SELECT 1 FROM records staged_conversation WHERE staged_conversation.owner=${row}.owner AND staged_conversation.kind='conversation' AND staged_conversation.id=json_extract(${row}.data,'$.conversationId'))
+  AND NOT EXISTS (SELECT 1 FROM records staged_turn WHERE staged_turn.owner=${row}.owner AND staged_turn.kind='${TURN_KIND}' AND staged_turn.id=json_extract(${row}.data,'$.turnId') AND json_extract(staged_turn.data,'$.status')='cancelled')`;
 
 export class ChatUploadGoneError extends HttpError {
   constructor() { super(410, "These attachments are no longer staged. Send the message again.", "staging_expired"); }
@@ -45,14 +59,14 @@ const sessionPrefix = (owner: string, ref: string) => `${ownerPrefix(owner)}${re
 const partKey = (owner: string, ref: string, index: number, sha256: string) => `${sessionPrefix(owner, ref)}${index}-${sha256}`;
 
 async function recordId(owner: string, requestId: string) {
-  return `chat-upload:${await bytesFingerprint(new TextEncoder().encode(`${owner}\n${requestId.toLowerCase()}`))}`;
+  return `chat-upload:${await bytesFingerprint(new TextEncoder().encode(`${owner}\n${requestId}`))}`;
 }
 
 function parse(row: Row | null): Session | null {
   if (!row) return null;
   try {
     const data = JSON.parse(row.data) as Session;
-    if (typeof data.ref !== "string" || !REFERENCE.test(data.ref) || !Array.isArray(data.files) || !Array.isArray(data.parts) || data.parts.length !== data.files.length || !Number.isSafeInteger(data.expiresAt)) return null;
+    if (typeof data.ref !== "string" || !REFERENCE.test(data.ref) || !Array.isArray(data.files) || !Array.isArray(data.parts) || data.parts.length !== data.files.length || !Number.isSafeInteger(data.expiresAt) || !Number.isSafeInteger(data.privacyRevision)) return null;
     return data;
   } catch { return null; }
 }
@@ -60,9 +74,9 @@ const status = (session: Session): ChatUploadStatus => ({ reference: session.ref
 
 async function byReference(owner: string, reference: unknown, now: number) {
   if (typeof reference !== "string" || !REFERENCE.test(reference)) throw new ChatUploadGoneError();
-  const row = await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.ref')=?").bind(owner, CHAT_UPLOAD_KIND, reference).first<Row>();
+  const row = await db().prepare(`SELECT id,data FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.ref')=? AND ${liveSql("records")}`).bind(owner, CHAT_UPLOAD_KIND, reference, now).first<Row>();
   const session = parse(row);
-  if (!row || !session || session.expiresAt <= now) throw new ChatUploadGoneError();
+  if (!row || !session) throw new ChatUploadGoneError();
   return { id: row.id, session };
 }
 
@@ -83,13 +97,14 @@ async function teardown(owner: string, id: string, ref: string) {
 }
 
 /**
- * Bounded reconciliation for one owner: tear down expired sessions, then delete staged objects whose session
- * no longer exists (a crash between an object write and its record). Returns what could not be cleaned; the
- * expired rows that remain are the durable record of that failure.
+ * Bounded reconciliation for one owner: tear down sessions that ended (expired, superseded by a privacy
+ * change, conversation deleted, turn discarded), then delete staged objects whose session no longer exists
+ * (a crash between an object write and its record). Returns what could not be cleaned; the ended rows that
+ * remain are the durable record of that failure and are retried by the next sweep.
  */
 export async function sweepChatUploads(owner: string, now = Date.now()) {
   let removed = 0, failed = 0;
-  const expired = (await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind=? AND COALESCE(json_extract(data,'$.expiresAt'),0)<=? ORDER BY created_at ASC LIMIT ?").bind(owner, CHAT_UPLOAD_KIND, now, SWEEP_LIMIT).all<Row>()).results || [];
+  const expired = (await db().prepare(`SELECT id,data FROM records WHERE owner=? AND kind=? AND NOT COALESCE((${liveSql("records")}),0) ORDER BY created_at ASC LIMIT ?`).bind(owner, CHAT_UPLOAD_KIND, now, SWEEP_LIMIT).all<Row>()).results || [];
   for (const row of expired) {
     const ref = parse(row)?.ref;
     try {
@@ -138,31 +153,32 @@ export async function openChatUpload(owner: string, input: { requestId?: unknown
   bucket();
   await sweepChatUploads(owner, now);
   const id = await recordId(owner, requestId);
-  const read = async () => db().prepare("SELECT id,data FROM records WHERE id=? AND owner=? AND kind=?").bind(id, owner, CHAT_UPLOAD_KIND).first<Row>();
+  const read = async () => db().prepare(`SELECT id,data,COALESCE((${liveSql("records")}),0) AS live FROM records WHERE id=? AND owner=? AND kind=?`).bind(now, id, owner, CHAT_UPLOAD_KIND).first<Row & { live: number }>();
   let row = await read(), session = parse(row);
-  if (row && (!session || session.expiresAt <= now)) {
-    // This request's earlier session expired but could not be swept: finish its teardown before reuse.
+  if (row && (!session || !row.live)) {
+    // This request's earlier generation ended (expiry, a privacy change, a discard): finish its teardown
+    // before a new generation is admitted, so its bytes can never be resumed.
     if (session) await teardown(owner, id, session.ref);
     else await db().prepare("DELETE FROM records WHERE id=? AND owner=? AND kind=?").bind(id, owner, CHAT_UPLOAD_KIND).run();
     row = null;
   }
   if (!row) {
     const ref = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-    const created: Session = { ref, requestId: requestId.toLowerCase(), conversationId, files, parts: files.map(() => null), expiresAt: now + CHAT_UPLOAD_TTL_MS };
-    // One winner per (owner, request ID): a concurrent open reads the winner's row below.
-    await db().prepare("INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)").bind(id, owner, CHAT_UPLOAD_KIND, JSON.stringify(created), now, now).run();
+    const created: Omit<Session, "privacyRevision"> = { ref, requestId, turnId: turnRecordId(owner, requestId), conversationId, files, parts: files.map(() => null), expiresAt: now + CHAT_UPLOAD_TTL_MS };
+    // One statement admits the session: it counts this owner's sessions and reads the authoritative privacy
+    // revision as it inserts, so no interleaving can exceed the cap, and one winner exists per request ID.
+    await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at)
+      SELECT ?,?,?,json_set(?,'$.privacyRevision',${currentPrivacyRevisionSql("?")}),?,?
+      WHERE (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?`).bind(id, owner, CHAT_UPLOAD_KIND, JSON.stringify(created), owner, now, now, owner, CHAT_UPLOAD_KIND, MAX_CHAT_UPLOAD_SESSIONS).run();
     row = await read(); session = parse(row);
-    if (!row || !session) throw new HttpError(409, "The attachments could not be staged. Try again.");
-    if (session.ref === ref) {
-      // Bound on abandoned uploads: only the oldest sessions under the cap survive their own creation.
-      const live = (await db().prepare("SELECT id FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.expiresAt')>? ORDER BY created_at ASC,id ASC LIMIT ?").bind(owner, CHAT_UPLOAD_KIND, now, MAX_CHAT_UPLOAD_SESSIONS).all<{ id: string }>()).results || [];
-      if (!live.some(item => item.id === id)) {
-        await teardown(owner, id, ref);
-        throw new HttpError(429, "Too many uploads are in progress. Try again in a few minutes.");
-      }
+    if (!row || !session) throw new HttpError(429, "Too many uploads are in progress. Try again in a few minutes.");
+    if (!row.live) {
+      // Admitted for a deleted conversation or a discarded message: it could never be sent.
+      await teardown(owner, id, session.ref);
+      throw new ChatUploadGoneError();
     }
   }
-  if (!session || session.requestId !== requestId.toLowerCase() || session.conversationId !== conversationId || !sameManifest(session.files, files)) throw new HttpError(409, "This request already has different attachments.");
+  if (!session || session.requestId !== requestId || session.conversationId !== conversationId || !sameManifest(session.files, files)) throw new HttpError(409, "This request already has different attachments.");
   return status(session);
 }
 
@@ -186,10 +202,10 @@ export async function storeChatUploadPart(owner: string, reference: unknown, ind
   const key = partKey(owner, session.ref, index, sha256);
   await bucket().put(key, bytes, { httpMetadata: { contentType: "application/octet-stream" } });
   const path = `$.parts[${index}]`;
-  const claimed = await db().prepare(`UPDATE records SET data=json_set(data,'${path}',json(?)),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.ref')=? AND json_extract(data,'${path}') IS NULL AND json_extract(data,'$.expiresAt')>?`)
+  const claimed = await db().prepare(`UPDATE records SET data=json_set(data,'${path}',json(?)),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.ref')=? AND json_extract(data,'${path}') IS NULL AND ${liveSql("records")}`)
     .bind(JSON.stringify({ sha256 }), now, id, owner, CHAT_UPLOAD_KIND, session.ref, now).run();
-  const current = parse(await db().prepare("SELECT id,data FROM records WHERE id=? AND owner=? AND kind=?").bind(id, owner, CHAT_UPLOAD_KIND).first<Row>());
-  const winner = current && current.ref === session.ref && current.expiresAt > now ? current.parts[index] : null;
+  const current = parse(await db().prepare(`SELECT id,data FROM records WHERE id=? AND owner=? AND kind=? AND ${liveSql("records")}`).bind(id, owner, CHAT_UPLOAD_KIND, now).first<Row>());
+  const winner = current && current.ref === session.ref ? current.parts[index] : null;
   if (winner?.sha256 === sha256) return status(current!);
   // Lost to a different upload, or the session ended meanwhile: this request's object must not remain.
   if (!claimed.meta?.changes || !winner) await bucket().delete(key).catch(() => console.error("Chat upload staging cleanup failed"));
@@ -198,12 +214,13 @@ export async function storeChatUploadPart(owner: string, reference: unknown, ind
 }
 
 /**
- * The ordered files of a complete session, for one send. Bound to the authenticated owner, the request ID and
- * the conversation it was opened for; every object is re-read and checked against its recorded size and digest.
+ * The ordered files of a complete, live session for one send, with the privacy revision the generation was
+ * admitted under. Bound to the authenticated owner, the request ID and the conversation it was opened for;
+ * every object is re-read and checked against its recorded size and digest.
  */
-export async function readChatUpload(owner: string, reference: unknown, bound: { requestId: unknown; conversationId: unknown }, now = Date.now()): Promise<File[]> {
+export async function readChatUpload(owner: string, reference: unknown, bound: { requestId: unknown; conversationId: unknown }, now = Date.now()): Promise<{ files: File[]; privacyRevision: number }> {
   const { session } = await byReference(owner, reference, now);
-  if (typeof bound.requestId !== "string" || bound.requestId.toLowerCase() !== session.requestId || bound.conversationId !== session.conversationId) throw new HttpError(409, "These attachments belong to a different message.");
+  if (bound.requestId !== session.requestId || bound.conversationId !== session.conversationId) throw new HttpError(409, "These attachments belong to a different message.");
   validateChatAttachments(session.files.map(file => ({ name: file.name, type: file.mimeType, size: file.size })));
   const files: File[] = [];
   for (const [index, declared] of session.files.entries()) {
@@ -215,7 +232,7 @@ export async function readChatUpload(owner: string, reference: unknown, bound: {
     if (bytes.byteLength !== declared.size || await bytesFingerprint(bytes) !== part.sha256) throw new ChatUploadGoneError();
     files.push(new File([bytes], declared.name, { type: declared.mimeType }));
   }
-  return files;
+  return { files, privacyRevision: session.privacyRevision };
 }
 
 /** Ends a session (after a saved answer, or on discard): it expires at once, then its objects and row go. */
@@ -227,4 +244,17 @@ export async function closeChatUpload(owner: string, reference: unknown, now = D
   await db().prepare("UPDATE records SET data=json_set(data,'$.expiresAt',0),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.ref')=?").bind(now, row.id, owner, CHAT_UPLOAD_KIND, reference).run();
   try { await teardown(owner, row.id, reference); } catch { console.error("Chat upload staging cleanup failed"); }
   return true;
+}
+
+/**
+ * Ends every session of this owner that matches (a discarded request, a deleted conversation). Bounded by
+ * the session cap. A session that cannot be cleaned now stays ended and is retried by the sweep.
+ */
+export async function closeChatUploadsFor(owner: string, match: { requestId?: string; conversationId?: string }, now = Date.now()) {
+  const field = match.requestId !== undefined ? "requestId" : "conversationId", value = match.requestId ?? match.conversationId;
+  if (typeof value !== "string" || !value || value.length > 200) return 0;
+  const rows = (await db().prepare(`SELECT json_extract(data,'$.ref') AS ref FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.${field}')=? LIMIT ?`).bind(owner, CHAT_UPLOAD_KIND, value, MAX_CHAT_UPLOAD_SESSIONS + SWEEP_LIMIT).all<{ ref: string | null }>()).results || [];
+  let closed = 0;
+  for (const row of rows) if (await closeChatUpload(owner, row.ref, now)) closed += 1;
+  return closed;
 }
