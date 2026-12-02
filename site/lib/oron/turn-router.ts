@@ -30,6 +30,7 @@ export type TelegramTaskTool = keyof typeof TELEGRAM_TASKS;
 const telegramTools = Object.keys(TELEGRAM_TASKS) as TelegramTaskTool[];
 
 const WORKSPACE_TASKS = {
+  review_document_commitment: 'Review the owner’s stated commitment tied to one selected Notion or Drive document. Use the private handler to verify the source and show a review.',
   review_gmail_commitment: "Review a personal obligation from an explicitly selected Gmail message. The request and its exact source remain with the private handler. Do not send mail or create an external action.",
   stop_reviewed_workflow: "Stop a reviewed cross-app plan on the owner’s explicit instruction. Use the plan bound to this conversation. This never rolls back or runs an external action.",
   continue_workspace_chat: "Return to the ordinary conversation for a reply or request that does not address the offered workspace review.",

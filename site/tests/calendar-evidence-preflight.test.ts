@@ -2197,3 +2197,123 @@ test('the signed owner can review and confirm a commitment from one exact Gmail 
  assert.ok(!(stale?.entities??[]).some((entity:Data)=>entity.url===source),'disconnected Gmail is not cited');
  assert.equal(f.actionCount(),1);
 });
+
+for(const provider of ['notion','drive'] as const)test('signed Telegram commitment uses only a scoped exact '+provider+' document',async t=>{
+ const f=fixture(t),prior=environment.MODEL_FIRST_ROUTER;
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
+ await keySet('owner','owner');
+ await f.connect();
+ const config=await settings('owner');
+ await saveSettings('owner',{...config,telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London',
+  notionToken:await seal('notion-owner-fixture','owner'),googleScopes:[...config.googleScopes,'https://www.googleapis.com/auth/drive.readonly']});
+ const notion=provider==='notion',notionId='852408da-2e28-4f47-a56a-8126cb887e82',driveId='fixture-drive-file-A0';
+ const id=notion?notionId.replace(/-/g,''):driveId;
+ const url=notion?'https://www.notion.so/Lab-Notes-'+id:'https://docs.google.com/document/d/'+id+'/edit?usp=sharing';
+ const citation=notion?'https://www.notion.so/'+id:'https://drive.google.com/open?id='+id;
+ const label=notion?'Notion':'Drive',task='Review the lab notes';
+ const req='Capture a commitment: '+task+' by tomorrow. From '+label+': '+url;
+ const row={status:'ready',provider,accessStatus:'verified',connectionMode:'token',
+  ...(notion?{pageId:notionId}:{selection:{limit:50,folderId:'allowedFolder'}})};
+ const put=(value:Data)=>f.sqlite.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?,?,?)')
+  .run('source-'+provider,'owner','source',JSON.stringify(value),NOW-100,NOW);
+ let version='1',invalidScope=false,reads=0;
+ const send=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const uri=new URL(String(input));
+  if(uri.hostname==='api.openai.com'){
+   const call=JSON.parse(String(init?.body));
+   if(call.tools?.some((tool:Data)=>['review_document_commitment','review_personal_commitment'].includes(tool.name))){
+    assert.deepEqual(JSON.parse(String(call.input)).recentTurns,[]);
+    assert.doesNotMatch(String(call.input),new RegExp(id+'|'+task));
+   }
+  }
+  if(uri.hostname==='api.notion.com'||uri.pathname.startsWith('/drive/v3/')){
+   assert.equal(uri.hostname,notion?'api.notion.com':'www.googleapis.com');
+   assert.equal(uri.pathname,notion?'/v1/pages/'+notionId:'/drive/v3/files/'+driveId);
+   assert.equal(init?.method??'GET','GET');
+   assert.equal(new Headers(init?.headers).get('authorization'),notion?'Bearer notion-owner-fixture':'Bearer calendar-token');
+   if(!notion)assert.equal(uri.searchParams.get('fields'),'id,name,mimeType,modifiedTime,parents,trashed,version');
+   reads++;
+   return Response.json(notion
+    ?{object:'page',id:notionId,archived:false,in_trash:false,title:'Lab notes under review',last_edited_time:version==='1'?'2026-10-30T10:00:00Z':'2026-10-30T10:08:00Z'}
+    :{id:driveId,trashed:false,name:'Lab notes under review',modifiedTime:'2026-10-30T10:00:00Z',version,
+      parents:[invalidScope?'anotherFolder':'allowedFolder'],mimeType:'application/vnd.google-apps.document'});
+  }
+  if(uri.href==='https://www.googleapis.com/calendar/v3/freeBusy')return Response.json({calendars:{primary:{busy:[]}}});
+  return send(input,init);
+ };
+ const chat={id:123,type:'private'},from={id:456};
+ let seq=3600;
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+   body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+  return f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body;
+ };
+ const say=(text:string,tool:string,args:Data={})=>{
+  const id=++seq;
+  f.router.push({tool,args});
+  return deliver({update_id:id,message:{message_id:id,text,chat,from}});
+ };
+ const saved=()=>{
+  const row=f.sqlite.prepare("SELECT data FROM records WHERE kind='followup'").get();
+  return row?JSON.parse(String(row.data)):null;
+ };
+ const report=()=>say('What’s the status of my commitment “'+task+'”? Cite the source','track_commitment_outcome',
+  {operation:'status',commitmentTitle:task,planTitle:null});
+ assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t verify/);
+ assert.equal(reads,0,'No provider call without an eligible saved scope');
+ put(row);
+ if(!notion){
+  invalidScope=true;
+  assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t verify/);
+  assert.equal(saved(),null);
+  invalidScope=false;
+ }
+ const reviewed=await say(req,'review_document_commitment');
+ assert.match(String(reviewed?.text),new RegExp(label+' source: Lab notes under review'));
+ assert.ok(!(reviewed?.entities??[]).some((entity:Data)=>entity.url===citation));
+ assert.equal(saved(),null);
+ version='2';
+ assert.match(String((await say('confirm commitment','review_personal_commitment'))?.text),/document changed/);
+ assert.equal(saved(),null);
+ await say(req,'review_document_commitment');
+ assert.match(String((await say('confirm commitment','review_personal_commitment'))?.text),/Commitment saved/);
+ assert.equal(saved().commitment.documentSource.id,id);
+ assert.equal(saved().commitment.deadline,'2026-10-31');
+ assert.ok((await report())?.entities?.some((entity:Data)=>entity.url===citation));
+
+ if(!notion){
+  const eventTitle='Lab notes review';
+  const booking='Add a Calendar event called “'+eventTitle+'” on 31 October 2026 from 7 pm to 7:15 pm London time.';
+  await say(booking,'prepare_calendar_booking',{request:booking,contextMode:'new_event',title:eventTitle,date:'2026-10-31',
+   startTime:'19:00',endTime:'19:15',durationMinutes:null,timeZone:'Europe/London',location:null,description:null,venueSearchQuery:null});
+  await say('Mark my commitment “'+task+'” done once the Calendar event “'+eventTitle+'” is verified as added.',
+   'track_commitment_outcome',{operation:'link',commitmentTitle:task,planTitle:null,calendarEventTitle:eventTitle});
+  assert.equal(f.inserted.length,0);
+  assert.equal(saved().status,'active');
+  const review=f.telegram.filter(item=>item.method==='editMessageReplyMarkup'
+   && item.body.reply_markup?.inline_keyboard?.[0]?.[0]?.text==='Approve & run').at(-1)?.body;
+  assert.ok(review);
+  const approval={update_id:++seq,callback_query:{id:String(seq),from,message:{message_id:review.message_id,chat},
+   data:review.reply_markup.inline_keyboard[0][0].callback_data}};
+  await deliver(approval);
+  await deliver(approval);
+  assert.equal(f.inserted.length,1);
+  assert.equal(saved().status,'completed');
+  const after=await report();
+  assert.deepEqual(new Set(after?.entities?.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url)),
+   new Set([citation,'https://calendar.google.com/event?eid='+f.inserted[0].id]));
+ }
+ const requestCount=reads;
+ put({...row,status:'revoking',accessStatus:'revoked'});
+ const stale=await report();
+ assert.ok(!(stale?.entities??[]).some((entity:Data)=>entity.url===citation));
+ assert.equal(reads,requestCount,'Revoked scope must not query the provider');
+ assert.ok(saved());
+});
