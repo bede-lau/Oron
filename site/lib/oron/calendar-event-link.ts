@@ -2,6 +2,7 @@ import { draftLocation } from './calendar-location';
 import { normalizeAction } from './actions-store.ts';
 import type { ActionPayload } from './action-types.ts';
 import { localDateTime, validClockTime, validTimeZone, zonedTimeToUtc } from './schedule-time.ts';
+import { studentPublicEventUrl } from './student-public-event-url';
 
 const MAX_HTML_BYTES = 1_500_000;
 const MAX_TOTAL_BYTES = 2_500_000;
@@ -341,7 +342,9 @@ export function publicEventbriteUrl(input:unknown){
  const id=parsed.url.pathname.match(/-tickets-(\d+)\/?$/)![1];return {url:parsed.url,id};
 }
 export async function readPublicEventSnapshot(input:unknown,fetcher:typeof fetch=fetch){
- const validated=publicEventbriteUrl(input),parsed={url:validated.url},url=parsed.url.href,signal=AbortSignal.timeout(FETCH_TIMEOUT_MS),{readBounded,robotsAllow,robotsDelayMs}=await import('./public-page-watch');
+ const validated=studentPublicEventUrl(input);
+ if(!validated)throw new TypeError('Choose a public Eventbrite or Luma event link without a query or fragment.');
+ const parsed={url:validated.url},url=parsed.url.href,signal=AbortSignal.timeout(FETCH_TIMEOUT_MS),{readBounded,robotsAllow,robotsDelayMs}=await import('./public-page-watch');
  const options:RequestInit={method:'GET',redirect:'manual',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',headers:{Accept:'text/html','User-Agent':'OronWatch'},signal};
  const rules=await fetcher(parsed.url.origin+'/robots.txt',options);
  if(rules.status===404||rules.status===410)await rules.body?.cancel();
@@ -353,8 +356,9 @@ export async function readPublicEventSnapshot(input:unknown,fetcher:typeof fetch
   if(delay)await new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,delay);signal.addEventListener('abort',()=>{clearTimeout(timer);reject(Error('Public listing timed out.'));},{once:true});});
  }
  const response=await fetcher(url,options);
- if(!response.ok||!/^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type')??'')){await response.body?.cancel();throw Error('Public listing unavailable.');}
+ if(!response.ok||(validated.provider==='luma'&&response.status!==200)||!/^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type')??'')){await response.body?.cancel();throw Error('Public listing unavailable.');}
  const html=await readBounded(response,MAX_HTML_BYTES);
+ if(validated.provider==='luma'&&(!lumaPublicVisibility(html)||hasNoindex(html,response.headers)))throw Error('The Luma listing is not publicly available.');
  if(/<title\b[^>]*>\s*(?:just a moment|access denied|attention required|verify you are human)/i.test(html)||/id=["'](?:challenge-form|cf-challenge)/i.test(html))throw Error('Public listing unavailable.');
  const found:Record<string,unknown>[]=[],types=new Set(['Event','BusinessEvent','ChildrensEvent','ComedyEvent','CourseInstance','DanceEvent','DeliveryEvent','EducationEvent','ExhibitionEvent','Festival','FoodEvent','LiteraryEvent','MusicEvent','PublicationEvent','SaleEvent','ScreeningEvent','SocialEvent','SportsEvent','TheaterEvent','VisualArtsEvent']);
  let count=0;
@@ -370,7 +374,9 @@ export async function readPublicEventSnapshot(input:unknown,fetcher:typeof fetch
  const unique=new Map(found.map(item=>[JSON.stringify(item),item]));
  if(unique.size!==1)throw Error('The listing does not identify one event.');
  const item=[...unique.values()][0],status=stringValue(item.eventStatus);
- if(item.eventStatus!==undefined&&!status||status&&!['EventScheduled','https://schema.org/EventScheduled','http://schema.org/EventScheduled'].includes(status)||item.eventSchedule||item.previousStartDate)throw Error('The event is not a single scheduled listing.');
+ const scheduledStatuses=['EventScheduled','https://schema.org/EventScheduled','http://schema.org/EventScheduled'];
+ if(item.eventStatus!==undefined&&!status||status&&!scheduledStatuses.includes(status)||item.eventSchedule||item.previousStartDate||validated.provider==='luma'&&!status)throw Error('The event is not a single scheduled listing.');
+ if(validated.provider==='luma'&&item.url!==url)throw Error('The listing identity is unclear.');
  for(const value of [item.url,item['@id']])if(value!==undefined){
   if(typeof value!=='string')throw Error('The listing identity is unclear.');
   let id:URL;try{id=new URL(value,url);}catch{throw Error('The listing identity is unclear.');}
@@ -378,5 +384,33 @@ export async function readPublicEventSnapshot(input:unknown,fetcher:typeof fetch
  }
  const title=stringValue(item.name),start=stringValue(item.startDate),end=stringValue(item.endDate);
  if(!title||!start||!end||!hasOffset(start)||!hasOffset(end)||Date.parse(end)<=Date.parse(start))throw Error('The listing needs a title and exact start and end times with offsets.');
- return {url,id:validated.id,checkedAt:Date.now(),title,start,end,location:eventLocation(item.location)};
+ return {url,id:validated.id,provider:validated.provider,checkedAt:Date.now(),title,start,end,location:eventLocation(item.location)};
+}
+
+function hasNoindex(html:string,headers:Headers){
+ const headerDirectives=(headers.get('x-robots-tag')??'').split(',').map(value=>value.trim().replace(/^[^:]+:\s*/,'').trim());
+ if(headerDirectives.some(value=>/^(?:noindex|none)(?:$|[\s;])/i.test(value)))return true;
+ const tags=html.match(/<meta\b[^>]*>/gi)??[];
+ return tags.some(tag=>{
+  const attributes=tag.replace(/^<meta\b/i,'').replace(/>$/,'');
+  const name=htmlAttribute(attributes,'name')?.toLowerCase();
+  if(name!=='robots'&&!/bot$/i.test(name??''))return false;
+  const content=htmlAttribute(attributes,'content')??'';
+  return /(?:^|[\s,])(?:noindex|none)(?:$|[\s,])/i.test(content);
+ });
+}
+function lumaPublicVisibility(html:string):boolean{
+ const scripts=[...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].filter(match=>htmlAttribute(match[1],'id')==='__NEXT_DATA__');
+ if(scripts.length!==1||htmlAttribute(scripts[0][1],'type')?.toLowerCase()!=='application/json')return false;
+ try{
+  const root=JSON.parse(scripts[0][2].trim()) as Record<string,unknown>;
+  const props=root.props as Record<string,unknown>|undefined,pageProps=props?.pageProps as Record<string,unknown>|undefined;
+  const initialData=pageProps?.initialData as Record<string,unknown>|undefined,data=initialData?.data as Record<string,unknown>|undefined,event=data?.event as Record<string,unknown>|undefined;
+  return event?.visibility==='public';
+ }catch{return false;}
+}
+function htmlAttribute(attributes:string,name:string):string|null{
+ const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const match=new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,'i').exec(attributes);
+ return match?(match[1]??match[2]??match[3]??''):null;
 }

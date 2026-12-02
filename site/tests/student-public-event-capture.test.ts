@@ -41,3 +41,22 @@ test('a revoked or superseded in-flight read cannot release a review',async t=>{
  const review=await second.json() as CapturePreview;assert.equal((await f.request('private-owner','/api/student-workspace-access','POST',{actor:'student-a',active:false,generation:null})).status,200);
  assert.equal((await f.request('student-a',path,'POST',{operation:'export',approved:true,token:review.token})).status,404);
 });
+
+test('revoking a student during the Luma rules read prevents the listing request',async t=>{
+ const f=studentFixture(),old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;f.close();});
+ Object.assign(env,{STUDENT_CALENDAR_CAPTURE_PARTICIPANTS:'["student-a"]'});
+ const started=Promise.withResolvers<void>(),release=Promise.withResolvers<void>(),calls:string[]=[];
+ globalThis.fetch=(async input=>{
+  const address=String(input);calls.push(address);
+  assert.equal(address,'https://luma.com/robots.txt');
+  started.resolve();await release.promise;
+  return new Response('User-agent: *\nAllow: /',{headers:{'Content-Type':'text/plain'}});
+ }) as typeof fetch;
+ const pending=f.request('student-a',path,'POST',{operation:'readPublicEvent',url:'https://lu.ma/fixture-workshop',consent:true,timeZone:'UTC'});
+ await started.promise;
+ const revoke=await f.request('private-owner','/api/student-workspace-access','POST',{actor:'student-a',active:false,generation:null});
+ assert.equal(revoke.status,200);
+ release.resolve();
+ assert.equal((await pending).status,404);
+ assert.deepEqual(calls,['https://luma.com/robots.txt']);
+});

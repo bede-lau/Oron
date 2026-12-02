@@ -784,3 +784,13 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Open and assigned | Enter a short optional handoff note and choose Mark done. The field explains that joined members can see it. | Check joined membership, assignment and the exact board revision. Validate the single-line text and resolve the author from the session. |
 | Done | Joined members see the completion and any note after refreshing. | Keep completion immutable. Only the author can withdraw its note, and the task stays done. |
 | Author leaves or is removed | Remaining members still see a completed task. | Retire the former member’s note and attribution in the same write as the membership change. Invited and former members cannot read group task contents. |
+
+
+## 2 December · Review a public Luma event before adding it to Calendar
+
+| Stage | Student experience | Implementation contract |
+| --- | --- | --- |
+| Before check | Paste one public Eventbrite or Luma event link, choose a display time zone and ask Oron to check it. | No list discovery, page request or model call before the explicit read. Legacy lu.ma URLs resolve locally. |
+| Snapshot | See the verified title, times and published venue with a source link and checked time. | A single bounded exact page and the publisher’s robots controls determine eligibility. Public status and scheduled structured evidence are required for Luma. |
+| Review and save | Correct the fields, approve a calendar download or open the separate Google Calendar review. | Current actor, active revision and expiry gate export and provider writes. Snapshot metadata stays in review. Google receives only approved private event fields. |
+| Expired or unavailable | Select a fresh listing if the page or publisher access changes. | Replaced, revoked, ambiguous or unavailable sources yield no usable review. |

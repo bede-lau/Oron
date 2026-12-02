@@ -8,7 +8,8 @@ import {db,keyGet,seal,unseal,type Data} from './store';
 import {studentCaptureEnabled,studentGmailContentEnabled,studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
 import {studentReadBinding} from './student-google-calendar';
 import {localDateTime,validClockTime,validTimeZone} from './schedule-time';
-import {publicEventbriteUrl,readPublicEventSnapshot} from './calendar-event-link';
+import {readPublicEventSnapshot} from './calendar-event-link';
+import {studentPublicEventUrl} from './student-public-event-url';
 import {openStudentGmailCalendarProof,verifyStudentGmailCalendarProof} from './student-gmail-content';
 
 export type CaptureFields={title:string;start:string;end:string;timeZone:string;location:string;allDay:boolean};
@@ -229,17 +230,26 @@ async function deadlineAction(g:StudentGrant,input:Data){
 }
 async function publicEvent(g:StudentGrant,input:Data){
  await permitted(g);
- if(Object.keys(input).some(k=>!['operation','url','consent','timeZone'].includes(k))||input.consent!==true||typeof input.timeZone!=='string'||!validTimeZone(input.timeZone)||typeof input.url!=='string'||input.url.length>2048||/[\u0000-\u0020\u007f?#]/u.test(input.url))throw new HttpError(400,'Choose a public Eventbrite event link and a valid display time zone.');
- let url:URL;try{url=publicEventbriteUrl(input.url).url;}catch{throw new HttpError(400,'Choose a public Eventbrite event link without a query or fragment.');}
+ if(Object.keys(input).some(k=>!['operation','url','consent','timeZone'].includes(k))||input.consent!==true||typeof input.timeZone!=='string'||!validTimeZone(input.timeZone))throw new HttpError(400,'Choose a public Eventbrite or Luma event link and a valid display time zone.');
+ const source=studentPublicEventUrl(input.url);
+ if(!source)throw new HttpError(400,'Choose a public Eventbrite or Luma event link without a query or fragment.');
  const now=Date.now(),expires=now+15*60_000,revision=crypto.randomUUID(),previous=await keyGet(currentKey(g));
  await claimCaptureQuota(g,now);
  await marker(g,previous,revision);
  let event:Awaited<ReturnType<typeof readPublicEventSnapshot>>;
- try{event=await readPublicEventSnapshot(url.href);}catch{await permitted(g);throw new HttpError(502,'The public event listing could not be verified.');}
+ try{event=await readPublicEventSnapshot(source.url.href,async(address,options)=>{
+  await permitted(g);
+  if(Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();
+  return fetch(address,options);
+ });}catch(error){
+  if(error instanceof HttpError)throw error;
+  await permitted(g);throw new HttpError(502,'The public event listing could not be verified.');
+ }
  await permitted(g);if(Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();
  let fields:CaptureFields;try{fields=fieldsOf({title:event.title,location:event.location,start:event.start,end:event.end,timeZone:input.timeZone,allDay:false});}catch{throw new HttpError(502,'The listing does not contain a usable event interval.');}
- const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('eventbrite:'+event.id))),fingerprint=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
- const result=await preview(g,{revision,eventId:crypto.randomUUID(),stamp:now,readable:true,expires,fields,question:null,source:{name:'Public Eventbrite listing',fingerprint,url:event.url,checkedAt:event.checkedAt}});
+ const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(event.provider+':'+event.id))),fingerprint=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+ const name=event.provider==='luma'?'Public Luma listing':'Public Eventbrite listing';
+ const result=await preview(g,{revision,eventId:crypto.randomUUID(),stamp:now,readable:true,expires,fields,question:null,source:{name,fingerprint,url:event.url,checkedAt:event.checkedAt}});
  await permitted(g);if(Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();return result;
 }
 export async function changeStudentCalendar(g:StudentGrant,input:Data){

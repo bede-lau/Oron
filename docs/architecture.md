@@ -615,3 +615,10 @@ An exact private reply to a delivered check-in may open one sealed next-step rev
 ## Shared task completion and handoff
 
 A task can move from open to done once under the current group revision and the existing accepted-assignee rule. A completion captures the server-resolved actor and an optional bounded note. The group read returns it only in the joined-member view. Withdrawing the note preserves the done state and author. When its author leaves or is removed, the existing membership cleanup retires both note and attribution while retaining the completed task. These actions use the same board record and generate no outbound notifications.
+
+
+## Student Calendar capture from a public Luma listing
+
+The student link form accepts one supported public event. A shared URL classifier normalizes legacy `lu.ma` links to the same `luma.com` event address. The bounded publisher reader checks robots, uses credential-free GETs and refuses redirects. Luma must explicitly identify the event as public, have no noindex directive, and publish one scheduled event with a matching canonical structured URL and exact offset-qualified start and end. Description, guest, registration and account data stay outside the snapshot.
+
+The existing student review holds the source URL and checked time, validated fields and provider-qualified identity in the encrypted expiring token. Each network request rechecks the student’s access and active review. The editable download and separate optional Google review retain their existing approval gates. Eventbrite retains the original fingerprint.

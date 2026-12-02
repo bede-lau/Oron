@@ -698,3 +698,9 @@ Vikunja models comments separately from task completion. Kanboard retains comple
 ## 2026-12-02 · Reopen a named plan in another private chat
 
 The progress tool may resolve a uniquely named committed plan across the owner's private chats when both requests contain the quoted title. Unnamed requests keep the current-chat scope. Reuse the original run, receipts and action review challenge. A different-chat reply is turn-bound and checks the original conversation, exact run version, saved source and message lineage and, in Telegram, the current pair. The approval and outcome watcher use the original action and its run. This requires no new plan or provider permission.
+
+## 2 December · Read scheduled public Luma events using structured metadata
+
+Extruct reads structured metadata from a selected document. Google’s event format distinguishes active, cancelled and postponed listings with `eventStatus`. Oron reuses its bounded Eventbrite snapshot reader and strict scheduled-event validation. The real public LSE Luma listing identified one canonical event and explicit public visibility. The legacy lu.ma address redirected to the same luma.com path. Normalize only that known alias locally and require the published public signal. This keeps the student’s approval attached to one source and one event. Review captures the fields and source time without transferring full HTML, registration details or private links to Calendar.
+
+[Extruct](https://github.com/scrapinghub/extruct) · [Event structured data](https://developers.google.com/search/docs/appearance/structured-data/event) · [Public LSE workshop](https://luma.com/xqp75m8n)
