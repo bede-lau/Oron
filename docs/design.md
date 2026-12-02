@@ -755,3 +755,13 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Active baseline | Oron confirms the watch and starts quietly. | The first scheduled read records recent IDs. A provider error retains the old boundary and verified time. |
 | New announcement | See the headline, feed timestamp and original GOV.UK link with licence attribution. | A newly observed ID must have an eligible timestamp. The existing quiet-hours queue and transport claim send a held alert once. |
 | Pause or end | Pause from the workspace or by replying to the exact Telegram alert. | Existing scoped controls and optional expiry prevent further runs and delivery. |
+
+
+## 2 December · Review a changed study step in Telegram
+
+| State | Student interaction | Durable behavior |
+| --- | --- | --- |
+| Current check-in | Reply with “change my next step to read two pages”. | Recognize deliberate wording for an active daily or weekly study goal. Check the exact private sender, delivered message, active binding and occurrence. |
+| Pending | Compare the current step and proposed step. Reply to the original check-in with the displayed confirmation or cancellation code. | Store only a sealed draft, its short code, expiry and inbound update cursor in the delivery receipt. Each newer proposal replaces the previous code. |
+| Confirmed | Read the acknowledgment and continue on the same check-in schedule. | Claim the exact draft and goal version in one write. Keep any due time, history, quiet hours and provider receipt. |
+| Canceled, expired or stale | Keep the current plan. | Revoke the draft. Cancellation and timed cleanup retain the update cursor until the receipt changes. |

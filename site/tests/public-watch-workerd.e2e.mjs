@@ -139,6 +139,41 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
  return {worker,db,sends,unexpected,api,link,save,result,message};
 }
 
+test('compiled student can confirm a new next step from the exact signed Telegram check-in',{timeout:32_000},async t=>{
+ const f=await openWorker(t,()=>{throw new Error('No publisher request expected.');},[]);
+ const path='/api/student-workspace/study-goals';
+ await f.link(a,101);await f.link(b,202);
+ const time=new Date(Date.now()+60*60_000).toISOString().slice(11,16);
+ const review=await f.api(a,path,{operation:'review',title:'Algebra notes',nextStep:'Read one chapter',
+  tone:'gentle',timeZone:'UTC',schedule:{type:'daily',time}});
+ const created=await f.api(a,path,{operation:'confirm',token:review.token});
+ const enabled=await f.api(a,path,{operation:'enableTelegram',id:created.id,version:created.version});
+ const at=Date.now(),older=at-2000;
+ const ready=await f.db.prepare("UPDATE records SET data=json_set(data,'$.telegram.dueAt',?,'$.telegram.readyAt',?) WHERE kind='student-study-goal' AND id=?")
+  .bind(older,older,enabled.id).run();
+ assert.equal(ready.meta.changes,1);
+ const wake=await f.worker.dispatchFetch(origin+TICK_PATH,{method:'POST',headers:tickHeaders(schedulerSecret,at,{automationId:'fixture-next-step'}),body:'{}'});
+ assert.equal(wake.status,200,await wake.text());
+ const [before]=(await f.api(a,path)).goals;
+ const alert=f.sends.at(-1);
+ assert.equal(alert.chatId,'101');assert.equal(alert.messageId,before.telegram.latest.messageId);
+ assert.match(alert.text,/change my next step to/);
+ const parent=chat=>({reply_to_message:{chat:{id:chat,type:'private'},from:{id:123456,is_bot:true},message_id:alert.messageId}});
+ const draft=await f.message(101,58201,'change my next step to Read two pages',parent(101));
+ assert.match(draft,/Current step · Read one chapter\nNew step · Read two pages/);
+ const code=draft.match(/confirm next step [a-f0-9]{8}/)?.[0];assert.ok(code);
+ assert.deepEqual((await f.api(a,path)).goals,[before]);
+ assert.match(await f.message(202,58202,code,parent(202)),/does not match a current check-in/);
+ assert.deepEqual((await f.api(b,path)).goals,[]);
+ assert.match(await f.message(101,58203,code,parent(101)),/^Saved your new next step/);
+ await f.message(101,58203,code,parent(101));
+ const [saved]=(await f.api(a,path)).goals;
+ assert.notEqual(saved.version,before.version);
+ assert.deepEqual(saved,{...before,version:saved.version,nextStep:'Read two pages'});
+ assert.equal(f.sends.filter(x=>x.text.startsWith('Saved your new next step')).length,1);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 const tubeArrivalsPath='/api/student-workspace/tube-arrivals',tflRoot='https://api.tfl.gov.uk';
 const tubeSearchUrl=query=>tflRoot+'/StopPoint/Search/'+encodeURIComponent(query)+'?modes=tube&maxResults=8&includeHubs=false';
 const tubePredictionUrl=id=>tflRoot+'/StopPoint/'+id+'/Arrivals';
