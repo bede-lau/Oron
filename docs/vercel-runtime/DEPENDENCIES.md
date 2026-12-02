@@ -39,7 +39,26 @@ Read from the GitHub advisory database on 2026-12-02 (`gh api advisories/<id>` a
 
 ## Evidence
 
-EVIDENCE_PLACEHOLDER
+One sequential run on the patched tree (Node v24.23.0, in `site/`, fixtures only, no network beyond loopback after the install).
+
+| Check | Result |
+|---|---|
+| `npm install` (lock regenerated) | `next` 16.4.6, `@next/swc-linux-x64-gnu` 16.4.6, `eslint-config-next` 16.4.6, `sharp` 0.35.5 (single copy), `vinext` 1.0.0-beta.5 |
+| `npx tsc --noEmit -p .` | exit 0, before and after the builds |
+| `npm run lint` | exit 0 |
+| `npm run build` (Sites Worker, Vinext on Vite 8.0.13) | exit 0 |
+| Five CI workerd files on the compiled Worker | 73 tests, 61 pass, 0 fail, 12 skipped |
+| `npm run build:vercel` (reports Next.js 16.4.6, Turbopack) | exit 0 |
+| `vercel-next-start`, `vercel-chat-uploads`, `vercel-webhooks`, `identity-link-built-hosts` e2e | 11 tests, 10 pass, 0 fail, 1 skipped |
+| `ORON_HOST_AUTH=oidc npm run build:vercel` | exit 0 |
+| Same four e2e files on the OIDC build | 11 tests, 10 pass, 0 fail, 1 skipped |
+| `tests/integration-compiled.e2e.ts` | 3 of 3 pass |
+| `tests/oidc-browser.e2e.ts` + `tests/identity-link-browser.e2e.ts` | 9 of 9 pass |
+| `tests/student-dining.browser.mjs`, `tests/student-monthly-budget.browser.mjs` (Playwright) | 1 of 1, 1 of 1 pass |
+| `npm run test:backend` | 3819 tests, 3801 pass, 0 fail, 18 skipped (same counts as before the patch) |
+| `npm run test:evaluations` | 39 of 39 pass |
+
+Not run: the scheduler service tests, any hosted store, any real provider, any deployment. The production composition branch (`codex/oron-vercel-production`) was not rebuilt on this version.
 
 ## Not done, and what else pins Next
 
