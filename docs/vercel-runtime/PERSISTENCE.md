@@ -77,3 +77,25 @@ Manifests hold digests and keys, not values, but keys contain account IDs. Chunk
 - Any binding of these adapters in the Vercel composition, and the credentials for it.
 - A real export from Sites D1 and R2. The rehearsal reads through the D1 and R2 contracts, so it applies to the Sites bindings, but it has never touched them.
 - Direct-to-storage upload staging for the 6 MiB limit.
+
+## Hosted synthetic mode: what is wired, and what is not proven
+
+Wired and tested locally: explicit settings, the restore gate, the directory archive, the workflow and the CLI (see docs/architecture.md and the matrix in docs/design.md). Nothing below has been run, because no store or credential exists and none has been requested.
+
+Bootstrap, once approved (synthetic data only):
+
+1. Provision one Turso database and one private Blob store for the preview. Record that neither holds anything.
+2. `npm run persistence -- synthetic-export --archive <new directory>`; keep the printed manifest digest.
+3. With `ORON_PERSISTENCE_SCOPE=hosted-synthetic` and the three store settings in the operator shell: `npm run persistence -- restore --archive <directory> --digest <digest> --init-schema`. Exit 0 means verified; exit 3 lists findings.
+4. Run the contract suites against the hosted store (integration blocker 1).
+5. Set the four settings and `ORON_VERCEL_STORAGE=hosted-synthetic` on the preview environment only, then `npm run persistence -- status --digest <digest>`.
+
+Integration blockers:
+
+1. **No hosted contract run exists.** `tests/persistence-contract.test.ts` opens `:memory:` and a fake Blob port. It needs an opt-in variant that reads the hosted settings and uses a disposable prefix; that is not written, because it cannot be exercised here.
+2. **libSQL over HTTP is untested.** Batch atomicity, `rowsAffected`, the `RETURNING` correction, `executeMultiple` for the schema, and interactive behaviour under concurrency are verified on the embedded engine only.
+3. **The Blob wire behaviour is untested.** `get` with `useCache: false` on a private store, the not-found error name, list ordering and cursor stability, overwrite visibility, and whether pathnames containing `~` and `:` are accepted are taken from the 2.9.0 type declarations.
+4. **Restore is not resumable across a Blob-side failure without a rerun**, and reads every object fully into memory twice (check, then use). Fine for synthetic data; the real migration needs a size bound or streaming digests.
+5. **Gate cost.** A failed check is retried on every call, and each host process checks once after it passes. A store altered after certification is not re-verified by the host.
+6. **The gate rejects non-synthetic identities by design.** The real migration needs a different, reviewed gate and a secure identity link; this mode cannot be reused for it.
+7. **Per-function limits.** The 4.5 MB request limit and function duration apply to this mode as to the fixture; chat uploads above the limit are not staged.

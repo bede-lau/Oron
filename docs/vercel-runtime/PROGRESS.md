@@ -47,3 +47,11 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - rehearsal.ts: the certifying UPDATE in verifyRestore now also requires an unexpired lease at that instant; archive object bodies are validated (presence, epoch, size, digest) before the first mutation and again at use. Tests added: clock advance during scans with no competing runner, mixed object epoch no-write, missing and short object bytes no-write, late epoch change at use. Run pending.
 - Review fixes verified: persistence-rehearsal 11/11, persistence-contract 5/5, tsc 0, eslint 0. Mutation check: with the expiry clause removed from the certifying UPDATE, the clock-advance test fails; restored, it passes.
 - rehearsal.ts: row chunks are now validated at use as well (table, index, epoch, digest) through one archivedChunk check. Regression added (rows, epoch and place swapped after preflight). Run pending.
+
+## Phase 3: hosted-synthetic wiring (offline; no store provisioned)
+
+- Added @vercel/blob 2.9.0 and moved @libsql/client 0.18.0 to dependencies. Added lib/host/persistence/gate.ts, hosted.ts and lib/host/vercel/hosted-connect.ts. Composition wiring, CLI and tests pending.
+- Wired composition.ts for the explicit `hosted-synthetic` mode behind the restore gate (no fixture fallback). Added synthetic-dataset.ts, file-archive.ts, workflow.ts, scripts/persistence-cli.ts and `npm run persistence`. Tests pending.
+- Added tests/persistence-hosted.test.ts (config, gate, workflow, file archive, CLI refusals). First run pending.
+- persistence-hosted 5/5; vercel-host-contract 11/11 after wrapping driver TypeError/RangeError (store-error.ts): the application had answered 400 with driver text for an unreachable store. Docs updated. Full verification pending.
+- Phase 3 final evidence on Node v24.23.0 (all exit 0, local only): tsc; lint 0 errors; test:backend 3614 tests, 3596 pass, 0 fail, 18 skipped (opt-in live); Sites build; workerd checks 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel; next start e2e 3/3. Hosted evidence: none.

@@ -23,6 +23,8 @@ Known facts: the Vercel project `emanate-projects/oron` has no production deploy
 
 Update: the adapters and an offline export, restore and verification rehearsal now exist; see [PERSISTENCE.md](PERSISTENCE.md). The steps below remain gated: nothing hosted has been provisioned or tested.
 
+Update 2: a `hosted-synthetic` storage mode is wired behind a restore gate, with a private CLI. It is verified locally only; the bootstrap steps and integration blockers are in [PERSISTENCE.md](PERSISTENCE.md).
+
 - Choose and record the stores behind the D1 and R2 contracts (for example keeping Cloudflare D1 and R2 reached with scoped API credentials, or a Vercel Marketplace SQLite-compatible database and private object store). The adapter must keep: one atomic transaction per `batch`, per-statement `meta.changes`, SQLite JSON functions, `INSERT OR IGNORE` single-winner semantics, read-your-writes for leases, and private objects with no public URL.
 - Run the contract tests in `tests/vercel-host-contract.test.ts` against the real adapter with synthetic data before any export.
 - Export, restore and parity: freeze writers, export D1 with the platform export and R2 by listing, restore into the new stores, then compare per table row counts, per row digests of `keys`, `records` and `telegram_updates`, and per object key, size and digest. Exports contain personal data and encrypted tokens: they stay in owner-controlled storage, are never attached to a PR, log or agent session, and are deleted after parity.

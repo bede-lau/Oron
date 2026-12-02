@@ -2,15 +2,19 @@
  * Vercel host composition root. The native Next.js build aliases `cloudflare:workers` to this module
  * (next.config.ts, ORON_HOST=vercel), so application modules keep their existing imports.
  *
- * Scope today: a private preview candidate with synthetic identities and fixture storage. Everything is
- * closed unless the deployment is a Vercel preview and the fixture mode is named explicitly. There is no
- * fallback to production Sites, a network database or local files, and no provider credential is readable.
+ * Scope today: a private preview candidate with synthetic identities and one explicitly named storage mode:
+ * `synthetic-fixture` (in memory) or `hosted-synthetic` (a hosted store that holds a verified restore of
+ * synthetic data). Everything is closed unless the deployment is a Vercel preview and a mode is named. One mode
+ * never stands in for the other, and there is no fallback to production Sites or local files. No provider
+ * credential is readable by the application.
  */
 import { headers } from "next/headers";
 import { after } from "next/server";
 import { createFixtureD1 } from "./fixture-d1";
 import { createFixtureR2 } from "./fixture-r2";
 import { FIXTURE_SCHEMA } from "./fixture-schema";
+import { HOSTED_SYNTHETIC_MODE, gatedHostedStores, readHostedConfig } from "../persistence/hosted";
+import { connectHostedStores } from "./hosted-connect";
 import { PREVIEW_LIMITS, PREVIEW_OWNER_ID, PREVIEW_SESSION_COOKIE, previewSecret, verifyPreviewSession } from "./preview-identity";
 
 export const HOST_KIND = "vercel" as const;
@@ -38,9 +42,34 @@ function fixture(): Fixture | undefined {
   };
 }
 
+/** True only for a Vercel preview deployment that names the hosted synthetic mode. Production is always closed. */
+export function previewHostedEnabled(source: NodeJS.ProcessEnv = process.env) {
+  return source.VERCEL_ENV === "preview" && source.ORON_VERCEL_STORAGE === HOSTED_SYNTHETIC_MODE;
+}
+const previewEnabled = () => previewFixtureEnabled() || previewHostedEnabled();
+
+const HOSTED_SLOT = Symbol.for("oron.host.vercel.hosted");
+const hostedSlots = globalThis as unknown as Record<symbol, { key: string; stores: Fixture } | undefined>;
+
+/**
+ * The hosted synthetic store, behind the restore gate. Incomplete configuration leaves storage closed; it never
+ * selects the fixture. The tokens are read here only and are not readable through `env`.
+ */
+function hosted(): Fixture | undefined {
+  if (!previewHostedEnabled()) return undefined;
+  const settings = readHostedConfig(process.env);
+  if (!settings.ok) return undefined;
+  const key = `${settings.config.databaseUrl}\n${settings.config.manifestDigest}`;
+  const held = hostedSlots[HOSTED_SLOT];
+  if (held?.key === key) return held.stores;
+  const stores = gatedHostedStores(connectHostedStores(settings.config), settings.config.manifestDigest);
+  hostedSlots[HOSTED_SLOT] = { key, stores };
+  return stores;
+}
+
 function read(name: string | symbol): unknown {
-  if (name === "DB" || name === "BUCKET") return fixture()?.[name];
-  if (typeof name === "string" && (PREVIEW_ENV_ALLOW_LIST as readonly string[]).includes(name) && previewFixtureEnabled()) return process.env[name];
+  if (name === "DB" || name === "BUCKET") return (fixture() ?? hosted())?.[name];
+  if (typeof name === "string" && (PREVIEW_ENV_ALLOW_LIST as readonly string[]).includes(name) && previewEnabled()) return process.env[name];
   return undefined;
 }
 
@@ -58,7 +87,7 @@ export function waitUntil(promise: Promise<unknown>): void {
 }
 
 function sessionSecret() {
-  return previewFixtureEnabled() ? previewSecret(process.env.ORON_PREVIEW_IDENTITY_SECRET) : null;
+  return previewEnabled() ? previewSecret(process.env.ORON_PREVIEW_IDENTITY_SECRET) : null;
 }
 
 function sessionCookie(cookieHeader: string | null) {
@@ -119,7 +148,7 @@ export async function accessRoute(request: Request, action: string): Promise<Res
     return new Response(null, { status: request.method === "POST" ? 303 : 302, headers: { ...PRIVATE, Location: returnTo, "Set-Cookie": cookie("", 0) } });
   }
   if (request.method === "GET") {
-    const page = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Oron private preview</title><body style="font:16px system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem"><h1 style="font-size:1.25rem">Oron private preview</h1><p>Synthetic identities and fixture storage only.</p><form method="post"><label for="token">Preview session token</label><br><textarea id="token" name="token" rows="6" required autocomplete="off" spellcheck="false" style="width:100%;margin:.5rem 0"></textarea><button type="submit">Continue</button></form></body></html>`;
+    const page = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Oron private preview</title><body style="font:16px system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem"><h1 style="font-size:1.25rem">Oron private preview</h1><p>Synthetic identities and synthetic data only.</p><form method="post"><label for="token">Preview session token</label><br><textarea id="token" name="token" rows="6" required autocomplete="off" spellcheck="false" style="width:100%;margin:.5rem 0"></textarea><button type="submit">Continue</button></form></body></html>`;
     return new Response(page, { headers: { ...PRIVATE, "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" } });
   }
   if (!(request.headers.get("content-type") ?? "").includes("application/x-www-form-urlencoded")) return plain(415, "Use the preview sign-in form.");

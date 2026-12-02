@@ -581,3 +581,13 @@ Use a libSQL primary behind the D1 contract and a private Blob store behind the 
 Migration is a rehearsed, fenced procedure rather than a copy. An export carries an epoch and digests for every row chunk and object. A restore needs the operator-approved manifest digest, an empty target or the same unfinished restore, and a lease that every batch checks inside its own transaction. A differing row or object is never overwritten, a verified target is never restored again, and a store counts as usable only after verification of rows, objects and owner links. The link check is strict: a record that names a missing object stops an export. Production data may contain such records, so a real run may need a reviewed allowance; none exists yet.
 
 `@libsql/client` 0.18.0 is a development dependency for the contract suite only. `@vercel/blob` is not installed; its adapter is tested against an in-memory port that encodes the documented behaviour, which is fixture evidence.
+
+## 2026-12-02 · Hosted synthetic storage mode behind a restore gate
+
+Add a second, separately named storage mode to the Vercel composition, `hosted-synthetic`, instead of extending `synthetic-fixture`. The two never substitute for each other: an incomplete, unreachable or unverified hosted store is closed or an error. The bindings sit behind a gate that requires a verified restore of the configured manifest digest and a synthetic-only store, checked in the host process, so a store that was merely written to cannot be served.
+
+Restore is a private CLI, not an HTTP route. A route would add an authenticated write surface to the preview and run inside function time and body limits; the CLI runs where the operator already holds the tokens. Restore and verification run in one process so the lease token is never stored or printed. The archive is a directory the operator names; a hosted archive store is not needed for synthetic data and is left for the real migration.
+
+After independent review of c94e1a3: certification is fenced on lease expiry in the certifying statement, and archive row chunks and object bodies are validated before the first write and again at use.
+
+`@libsql/client` 0.18.0 moved to dependencies and `@vercel/blob` 2.9.0 was added, both exact. Only `lib/host/vercel/hosted-connect.ts` imports them, and only the Vercel build reaches that file.

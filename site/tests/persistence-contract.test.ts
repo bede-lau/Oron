@@ -74,7 +74,7 @@ for (const [name, open] of databases) {
 test('libSQL adapter: an integer beyond 2^53 is refused, never rounded', async () => {
   const db = await libsql();
   await db.prepare('INSERT INTO telegram_updates (id,status,updated_at) VALUES (CAST(? AS INTEGER),?,?)').bind('9007199254740993', 'done', 1).run();
-  await assert.rejects(db.prepare('SELECT id FROM telegram_updates').all(), /cannot be safely represented/);
+  await assert.rejects(db.prepare('SELECT id FROM telegram_updates').all(), (error: Error) => /cannot be safely represented/.test(error.message) && !(error instanceof RangeError), 'a plain error, so the application reports a failure and not a bad request');
   assert.equal(await db.prepare('SELECT CAST(id AS TEXT) AS id FROM telegram_updates').first('id'), '9007199254740993');
 });
 

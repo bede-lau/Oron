@@ -679,3 +679,18 @@ Lifecycle: export (read only, bounded pages, quiet-source check, link check) pro
 | Refusals: unapproved manifest, altered archive, mixed epochs, stale or replaced lease, failed batch, missing object, cross-owner link, occupied or altered target, writer during export, unknown table, schema drift, inexact value | verified (synthetic) | `tests/persistence-rehearsal.test.ts` |
 | Hosted Turso and hosted Blob behaviour, limits and latency | intended, gated | [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
 | Export from Sites D1 and R2 | intended, gated | [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md) |
+
+### Hosted synthetic mode
+
+Lifecycle: `synthetic-export` writes an invented data set to a new archive directory and prints its manifest digest; `restore` checks the archive is synthetic, optionally creates the schema on a database with no tables, restores under a lease, verifies and certifies in the same process; the operator sets `ORON_PERSISTENCE_MANIFEST_DIGEST` on the preview; each host process then passes the gate on its first storage call. Rollback is switching `ORON_VERCEL_STORAGE` back to `synthetic-fixture` or removing it.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Settings parsing; unsafe URL forms and missing values close the store | verified (local) | `tests/persistence-hosted.test.ts` |
+| Gate closes every D1 and R2 call until verified; opens after; closed for another digest or a non-synthetic identity | verified (local, in-memory engine, fake Blob port) | `tests/persistence-hosted.test.ts` |
+| Restore validates row chunks and object bodies before the first write and again at use; certification is fenced on lease expiry | verified (local) | `tests/persistence-rehearsal.test.ts` |
+| Directory archive written by the CLI restores and verifies; an altered file writes nothing | verified (local) | `tests/persistence-hosted.test.ts` |
+| CLI refusals: no scope, production, incomplete settings; no token or store address printed | verified (local) | `tests/persistence-hosted.test.ts` |
+| Composition: closed without settings, error when unreachable, never the fixture; production closed | verified (local, real route handlers and `next start`) | `tests/vercel-host-contract.test.ts`, `tests/vercel-next-start.e2e.mjs` |
+| `@vercel/blob` calls match the port | type-checked only | `lib/host/vercel/hosted-connect.ts` under `tsc` |
+| Any call to a hosted Turso database or Blob store, including the CLI `restore` and `status` against one | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |

@@ -90,3 +90,23 @@ test("the same build is closed as a production deployment or without the fixture
     assert.equal((await request("/", { headers: { cookie, ...spoofed } })).response.status, 307);
   }
 });
+
+test("hosted synthetic mode under next start: closed without settings, an error when the store is unreachable, never the fixture", async t => {
+  const settings = { ORON_PERSISTENCE_DATABASE_URL: "https://127.0.0.1:1", ORON_PERSISTENCE_DATABASE_TOKEN: "synthetic-database-token", ORON_PERSISTENCE_BLOB_TOKEN: "vercel_blob_rw_synthetic_0123456789", ORON_PERSISTENCE_MANIFEST_DIGEST: "a".repeat(64) };
+  for (const hostEnv of [
+    { VERCEL_ENV: "preview", ORON_VERCEL_STORAGE: "hosted-synthetic", ORON_PREVIEW_IDENTITY_SECRET: SECRET },
+    { VERCEL_ENV: "preview", ORON_VERCEL_STORAGE: "hosted-synthetic", ORON_PREVIEW_IDENTITY_SECRET: SECRET, ...settings },
+  ]) {
+    const request = await start(t, hostEnv);
+    const cookie = `${COOKIE}=${await token()}`;
+    assert.equal((await request("/signin-with-chatgpt")).response.status, 200, "the synthetic sign-in is available in this mode");
+    assert.equal((await request("/api/state", { headers: spoofed })).response.status, 401);
+    const state = (await request("/api/state", { headers: { cookie } })).response;
+    assert.ok(state.status >= 500, `storage must be closed, got ${state.status}`);
+    const body = await state.text();
+    assert.ok(!body.includes("127.0.0.1") && !body.includes("synthetic-database-token"), body);
+  }
+  const production = await start(t, { VERCEL_ENV: "production", ORON_VERCEL_STORAGE: "hosted-synthetic", ORON_PREVIEW_IDENTITY_SECRET: SECRET, ...settings });
+  assert.equal((await production("/api/state", { headers: { cookie: `${COOKIE}=${await token()}` } })).response.status, 401);
+  assert.equal((await production("/signin-with-chatgpt")).response.status, 503);
+});

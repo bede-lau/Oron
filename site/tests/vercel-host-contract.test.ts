@@ -25,7 +25,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
 const SECRET = 'synthetic-preview-identity-secret-0123456789';
 const ORIGIN = 'https://oron-preview.example.test';
 const OWNER = 'vercel-preview-synthetic:owner';
-const hostKeys = ['VERCEL_ENV', 'ORON_VERCEL_STORAGE', 'ORON_PREVIEW_IDENTITY_SECRET', 'SITE_ORIGIN', 'OPENAI_API_KEY', 'TOKEN_ENCRYPTION_KEY', 'SCHEDULER_SECRET', 'AUTOMATION_SECRET', 'TELEGRAM_WEBHOOK_SECRET', 'TELEGRAM_BOT_TOKEN', 'SITE_OWNER_PRIVATE', 'SERVICE_TICKS_ENABLED', 'GOOGLE_CLIENT_SECRET'];
+const hostKeys = ['ORON_PERSISTENCE_DATABASE_URL', 'ORON_PERSISTENCE_DATABASE_TOKEN', 'ORON_PERSISTENCE_BLOB_TOKEN', 'ORON_PERSISTENCE_MANIFEST_DIGEST', 'VERCEL_ENV', 'ORON_VERCEL_STORAGE', 'ORON_PREVIEW_IDENTITY_SECRET', 'SITE_ORIGIN', 'OPENAI_API_KEY', 'TOKEN_ENCRYPTION_KEY', 'SCHEDULER_SECRET', 'AUTOMATION_SECRET', 'TELEGRAM_WEBHOOK_SECRET', 'TELEGRAM_BOT_TOKEN', 'SITE_OWNER_PRIVATE', 'SERVICE_TICKS_ENABLED', 'GOOGLE_CLIENT_SECRET'];
 function host(values: Record<string, string>) {
   for (const key of hostKeys) delete process.env[key];
   Object.assign(process.env, values);
@@ -233,4 +233,44 @@ test('background work is handed to the host, and no connector capability exists'
   const { connectorsForRequest } = await import('../lib/connectors');
   assert.equal(getConnectorBinding(), undefined);
   assert.equal((await connectorsForRequest().getContext()).status, 'binding_unavailable');
+});
+
+test('hosted synthetic mode is explicit and gated: incomplete settings close storage, an unreachable store is an error, and the fixture never stands in', async () => {
+  const hostedSettings = { ORON_PERSISTENCE_DATABASE_URL: 'https://127.0.0.1:1', ORON_PERSISTENCE_DATABASE_TOKEN: 'synthetic-database-token', ORON_PERSISTENCE_BLOB_TOKEN: 'vercel_blob_rw_synthetic_0123456789', ORON_PERSISTENCE_MANIFEST_DIGEST: 'a'.repeat(64) };
+  const hostedMode = (extra: Record<string, string> = {}) => host({ VERCEL_ENV: 'preview', ORON_VERCEL_STORAGE: 'hosted-synthetic', ORON_PREVIEW_IDENTITY_SECRET: SECRET, ...extra });
+
+  // The fixture is live first, so a fallback to it would be visible below.
+  preview(hostedSettings);
+  const fixtureDb = workers.env.DB!;
+  assert.equal(await fixtureDb.prepare("SELECT value FROM keys WHERE key='owner'").first('value'), OWNER, 'fixture mode ignores hosted settings');
+
+  for (const missing of Object.keys(hostedSettings)) {
+    hostedMode({ ...hostedSettings, [missing]: '' });
+    assert.equal(workers.env.DB, undefined, missing);
+    assert.equal(workers.env.BUCKET, undefined, missing);
+  }
+  hostedMode();
+  assert.equal(workers.previewFixtureEnabled(), false);
+  assert.equal(workers.env.DB, undefined);
+  const closed = await call('/api/state', { headers: await session() });
+  assert.ok(closed.status >= 500, `storage is closed, got ${closed.status}`);
+
+  hostedMode(hostedSettings);
+  const db = workers.env.DB!;
+  assert.ok(db && workers.env.BUCKET);
+  assert.notEqual(db, fixtureDb);
+  assert.equal(workers.env.DB, db, 'one connection per configuration');
+  for (const name of Object.keys(hostedSettings)) assert.equal((workers.env as unknown as Record<string, unknown>)[name], undefined, `${name} is not readable by the application`);
+  await assert.rejects(db.prepare("SELECT value FROM keys WHERE key='owner'").first('value'));
+  await assert.rejects(workers.env.BUCKET!.list());
+  const unreachable = await call('/api/state', { headers: await session() });
+  assert.ok(unreachable.status >= 500, `an unreachable store is an error, got ${unreachable.status}`);
+  assert.ok(!(await unreachable.text()).includes('127.0.0.1'));
+  assert.equal((await call('/api/state', { headers: { 'oai-authenticated-user-id': OWNER, 'oai-authenticated-user-email': 'owner@oron-preview.invalid' } })).status, 401, 'identity is still the signed synthetic session only');
+
+  host({ VERCEL_ENV: 'production', ORON_VERCEL_STORAGE: 'hosted-synthetic', ORON_PREVIEW_IDENTITY_SECRET: SECRET, ...hostedSettings });
+  assert.equal(workers.env.DB, undefined);
+  assert.equal((await call('/api/state', { headers: await session() })).status, 401);
+  host({ VERCEL_ENV: 'preview', ORON_VERCEL_STORAGE: 'hosted', ORON_PREVIEW_IDENTITY_SECRET: SECRET, ...hostedSettings });
+  assert.equal(workers.env.DB, undefined, 'an unknown mode name is closed');
 });

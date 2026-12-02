@@ -2,8 +2,10 @@
  * The D1 binding contract over a libSQL (Turso) primary. Constraints are recorded in docs/vercel-runtime/PERSISTENCE.md:
  * the port must be a primary connection (no embedded or read replica), `batch` is one write transaction, and
  * `meta.changes` is the statement's own change count, corrected for RETURNING where the driver reports none.
- * Nothing binds this adapter to a running host yet.
+ * Only the hosted synthetic mode of the Vercel composition binds it, behind the restore gate.
  */
+import { storeCall } from "./store-error";
+
 type Row = Record<string, unknown>;
 export type SqlArg = null | string | number | bigint | Uint8Array;
 export type SqlStatement = { sql: string; args: SqlArg[] };
@@ -54,7 +56,7 @@ class LibsqlStatement {
   bind(...values: unknown[]) { return new LibsqlStatement(this.port, this.statement.sql, values.map(bindable)); }
   private async execute<T = Row>(): Promise<Result<T>> {
     const started = performance.now();
-    return shape<T>(this.statement, await this.port.execute(this.statement), started);
+    return shape<T>(this.statement, await storeCall("database", () => this.port.execute(this.statement)), started);
   }
   async first<T = Row>(column?: string): Promise<T | null> {
     const row = (await this.execute<Row>()).results[0];
@@ -74,12 +76,12 @@ export function createLibsqlD1(port: SqlPort): D1Database {
     async batch(statements: LibsqlStatement[]) {
       if (!statements.length) return [];
       const started = performance.now();
-      const results = await port.batch(statements.map(item => item.statement), "write");
+      const results = await storeCall("database", () => port.batch(statements.map(item => item.statement), "write"));
       return results.map((result, index) => shape(statements[index].statement, result, started));
     },
     async exec(sql: string) {
       const started = performance.now();
-      await port.executeMultiple(sql);
+      await storeCall("database", () => port.executeMultiple(sql));
       return { count: sql.split(";").filter(part => part.trim()).length, duration: performance.now() - started };
     },
     // Every read goes to the primary, so a session adds nothing and a lease is always read after its write.

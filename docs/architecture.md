@@ -548,4 +548,21 @@ Status: **implemented** on `codex/oron-vercel-persistence`, **verified offline**
 - `site/lib/host/persistence/blob-r2.ts` implements the R2 methods Oron uses over a `BlobPort` (a private Blob store). Objects are private, keys are escaped reversibly, reads bypass the cache, pages are capped at 1000, and only `contentType` is kept.
 - `site/lib/host/persistence/rehearsal.ts` exports a store to row and object manifests with SHA-256 digests, restores it under a lease into an empty target, and verifies it. A composition may bind a restored store only after `assertRestoreVerified` passes for the approved manifest digest.
 
-Neither composition root imports these modules. The Vercel composition still serves the in-memory fixtures and Sites is unchanged. Constraints, the choice and the gates are in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md).
+Sites imports none of these modules. The Vercel composition binds the adapters only in the explicit `hosted-synthetic` mode described next; `synthetic-fixture` still serves the in-memory fixtures. Constraints, the choice and the gates are in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md).
+
+### Hosted synthetic mode (wired, never run against a hosted store)
+
+Status: **implemented**, **verified offline only**. No database or Blob store has been provisioned, and no credential exists.
+
+| Setting | Meaning |
+| --- | --- |
+| `ORON_VERCEL_STORAGE=hosted-synthetic` with `VERCEL_ENV=preview` | selects the mode; any other value or environment is closed |
+| `ORON_PERSISTENCE_DATABASE_URL` | `libsql://` or `https://` URL of a remote primary; no file, memory or replica URL, no credentials in the URL |
+| `ORON_PERSISTENCE_DATABASE_TOKEN`, `ORON_PERSISTENCE_BLOB_TOKEN` | one token per store, read only in the composition root, never readable through `env` |
+| `ORON_PERSISTENCE_MANIFEST_DIGEST` | the operator-approved manifest digest the store must hold a verified restore of |
+
+- `lib/host/persistence/hosted.ts` reads the settings and builds the gated bindings. `lib/host/persistence/gate.ts` puts one check in front of every D1 statement, batch and `exec`, and every R2 call: a verified restore of exactly that digest, and a store whose owner and record owners all carry the synthetic prefix. A failed check throws and is retried on the next call.
+- `lib/host/vercel/hosted-connect.ts` is the only module that opens a hosted store (`@libsql/client/web`, `@vercel/blob`).
+- Incomplete settings leave `DB` and `BUCKET` absent. An unreachable or unverified store is an error. Neither case selects the fixture, Sites or a file. Identity is unchanged: the signed synthetic preview session only.
+- `lib/host/persistence/store-error.ts` turns a driver `TypeError` or `RangeError` into a plain error, so the application reports a failure instead of a bad request carrying driver text.
+- Operator path: `npm run persistence -- synthetic-export | restore | status` (`scripts/persistence-cli.ts`, `lib/host/persistence/workflow.ts`). The durable archive is one operator-chosen directory (`file-archive.ts`), which no host composition imports. The CLI has no source other than an invented data set, refuses production, and requires `ORON_PERSISTENCE_SCOPE=hosted-synthetic`.
