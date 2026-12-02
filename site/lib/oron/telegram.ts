@@ -8,7 +8,7 @@ import {renderRichReply} from './telegram-rich-layouts';
 import {visualPreference} from './venue-cards';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
-import {executeTurn,turnAskOptions,turnFingerprint,TurnPrivacyChangedError,TurnUncertainError,TURN_LIMITS,type TurnOutcome} from './turns';
+import {executeTurn,readTurn,turnAskOptions,turnFingerprint,turnRecordId,TurnPrivacyChangedError,TurnUncertainError,TURN_LIMITS,type TurnOutcome} from './turns';
 import {ownerActions} from './actions';
 import {ActionError,actionHash} from './actions-store';
 import {actionStatusReply} from './action-replies';
@@ -18,7 +18,7 @@ import {calendarColorLabel} from './calendar-colors';
 import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate,matchTelegramReviewCommand} from './telegram-natural-language';
 import type {TelegramTaskTool} from './turn-router';
 import {deleteChatAttachments,queueChatAttachmentCleanup,saveChatAttachments,type ModelAttachment} from './attachments';
-import {adoptsRecentImage,claimTelegramImage,downloadTelegramImage,purgeTelegramImageRefs,recentTelegramImages,rememberTelegramImage,telegramImageNotice,telegramImageOf,telegramImageRefFor,TelegramImageError,TELEGRAM_IMAGE_ALBUM,TELEGRAM_IMAGE_FAILED,TELEGRAM_IMAGE_RESEND,TELEGRAM_IMAGE_WHICH,type TelegramImage} from './telegram-images';
+import {adoptsRecentImage,claimedTelegramImage,claimTelegramImage,downloadTelegramImage,imageUpdateInFlight,purgeTelegramImageRefs,recentTelegramImages,rememberTelegramImage,scrubTelegramMediaPayloads,telegramImageNotice,telegramImageOf,telegramImageRefFor,TelegramImageError,TELEGRAM_IMAGE_ALBUM,TELEGRAM_IMAGE_ARRIVING,TELEGRAM_IMAGE_FAILED,TELEGRAM_IMAGE_RESEND,TELEGRAM_IMAGE_WHICH} from './telegram-images';
 export class TelegramDeliveryError extends HttpError {
  uncertain:boolean;
  /** Telegram's own error code, set only for its explicit refusal. */
@@ -562,6 +562,8 @@ function sourceContactName(text:string){
  const contextual=text.match(/\b(?:from|about|regarding)\s+([\p{L}][\p{L}'’-]{1,30}(?:\s+[\p{L}][\p{L}'’-]{1,30})?)(?=\s+(?:on|in|and|who|sent|WhatsApp|the|to|for)\b|[,.!?]|$)/iu)?.[1];
  return (contextual||possessive)?.trim()||null;
 }
+/** The pairing, privacy revision or update claim changed while an image turn was starting: stop without storing or replying. */
+class TelegramImageRetired extends Error {}
 class TelegramTurnState extends Error {busy:boolean;constructor(busy:boolean){super(busy?'Conversation busy.':'Turn outcome unavailable.');this.busy=busy;}}
 function telegramTurnReply(outcome:TurnOutcome<{reply:unknown;actionIds?:string[];userId?:string}>):{reply:unknown;actionIds?:string[];userId?:string}{
  if(outcome.kind==='completed')return {reply:outcome.result.reply,actionIds:outcome.result.actionIds,userId:outcome.result.userId};
@@ -583,6 +585,9 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  let voiceDerived=false;
  let receiveMs=0,claimMs=0,askMs=0,sendMs=0,deliveredAt:number|undefined,deliveredReply=false;
  await enqueueUpdate(update);
+ // A stored update that names Telegram files is retried only while fresh, and loses its payload once finished.
+ const mediaBearing=!privateCallback&&!!(telegramImageOf(message)||telegramImageOf(message?.reply_to_message));
+ if(mediaBearing)await scrubTelegramMediaPayloads(Date.now(),update.update_id);
  receiveMs=elapsedMs(receivedAt,monotonicNow());
  const claimId=crypto.randomUUID();
  const claimStarted=monotonicNow();
@@ -608,57 +613,82 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   }
   // Image evidence. Only the linked owner's own caption, typed text or reply text is a command; a forwarded
   // caption and anything written inside the picture never are. The bytes join the turn as an ordinary upload.
-  let imageFile:File|null=null;
+  let imageTurn:{messageId:number;privacyRevision?:number}|null=null,imageFile:File|null=null;
+  let imageFence:()=>Promise<boolean>=async()=>true;
   if(pairedMessage){
    const finishImage=async(notice?:string)=>{
     if(notice){if(!await beginDelivery('Telegram image notice'))return;deliveryStarted=true;await sendPlainText(owner,notice,pair);}
     await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
    };
    const own=typeof message.text==='string'?null:telegramImageOf(message),messageId=Number(message.message_id);
-   let target:TelegramImage|null=null,targetMessage=0,command='';
+   // Step 1: which image message, if any, this update names. Nothing is downloaded yet.
+   let bound=0,command='',explicit=false;
    if(own){
     if('problem' in own){await finishImage(telegramImageNotice(own.problem));return;}
     const album=message.media_group_id!==undefined;
-    await rememberTelegramImage(owner,{...pair,messageId,updateId:update.update_id,image:own.image,forwarded,album});
     const caption=typeof message.caption==='string'?message.caption.trim():'';
+    await rememberTelegramImage(owner,{...pair,messageId,updateId:update.update_id,image:own.image,forwarded,album,captioned:!!caption});
     if(forwarded||!caption||caption.startsWith('/')){await finishImage();return;}
     if(album){await finishImage(TELEGRAM_IMAGE_ALBUM);return;}
-    target=own.image;targetMessage=messageId;command=caption;
+    bound=messageId;command=caption;explicit=true;
    }else if(typeof message.text==='string'&&!forwarded&&!message.text.startsWith('/')&&!inboxEdit){
     const replied=message.reply_to_message as Data|undefined;
     const repliedImage=Number.isSafeInteger(replyTo)&&String(replied?.from?.id)===pair.userId&&!replied?.from?.is_bot?telegramImageOf(replied):null;
     if(repliedImage){
      // An explicit reply names its image. It is used only through the reference bound to this chat and privacy revision.
      if('problem' in repliedImage){await finishImage(telegramImageNotice(repliedImage.problem));return;}
-     const ref=await telegramImageRefFor(owner,pair,replyTo);
-     if(!ref){await finishImage(TELEGRAM_IMAGE_RESEND);return;}
-     target=ref;targetMessage=ref.messageId;command=message.text;
+     bound=replyTo;command=message.text;explicit=true;
     }else if(!Number.isSafeInteger(replyTo)&&adoptsRecentImage(message.text)){
-     // Typed text adopts an image only when exactly one captionless image is still inside its short window.
-     const recent=await recentTelegramImages(owner,pair,{beforeMessageId:messageId,updateId:update.update_id});
-     if(recent.length>1){await finishImage(TELEGRAM_IMAGE_WHICH);return;}
-     if(recent.length===1&&await claimTelegramImage(owner,recent[0].id,update.update_id)){target=recent[0];targetMessage=recent[0].messageId;command=message.text;}
+     // Typed text that points at media adopts an image only when exactly one eligible standalone image is waiting.
+     const mine=await claimedTelegramImage(owner,update.update_id);
+     if(mine)bound=mine.messageId;
+     else{
+      const recent=await recentTelegramImages(owner,pair,{beforeMessageId:messageId,updateId:update.update_id});
+      if(recent.length>1){await finishImage(TELEGRAM_IMAGE_WHICH);return;}
+      if(recent.length===1&&await claimTelegramImage(owner,recent[0].id,update.update_id))bound=recent[0].messageId;
+      // An image update that is still being handled cannot be judged: ask, never guess and never answer as if there were none.
+      else if(await imageUpdateInFlight(pair.chatId,update.update_id)){await finishImage(TELEGRAM_IMAGE_ARRIVING);return;}
+     }
+     if(bound)command=message.text;
     }
    }
-   if(target){
-    try{imageFile=await downloadTelegramImage(target,targetMessage,{getFile:id=>call(token,'getFile',{file_id:id}) as Promise<Data>,download:(path,limit)=>downloadTelegramFile(token,path,limit)});}
-    catch(error){if(!(error instanceof TelegramImageError))throw error;await finishImage(telegramImageNotice(error.problem));return;}
-    // Binding and privacy fence, again after the download: a re-link or a privacy change retires the image.
-    const current=await settings(owner);
-    if(current.telegramChatId!==pair.chatId||current.telegramUserId!==pair.userId||!await telegramImageRefFor(owner,pair,targetMessage)){
-     await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,'processing',claimId).run();
-     return;
+   if(bound){
+    imageTurn={messageId:bound};
+    // Step 2: a turn this update already committed is replayed from its receipt (after a rejected send), so the
+    // image is not resolved or downloaded again and a since-expired file cannot turn a saved review into a failure.
+    const committed=(await readTurn(owner,turnRecordId(owner,`telegram:${token.split(':')[0]}:${update.update_id}`)))?.status==='succeeded';
+    if(!committed){
+     const ref=await telegramImageRefFor(owner,pair,bound);
+     if(!ref){await finishImage(TELEGRAM_IMAGE_RESEND);return;}
+     // Consumed on use: an image named explicitly is not left for a later bare request to adopt.
+     if(explicit)await claimTelegramImage(owner,ref.id,update.update_id);
+     imageTurn.privacyRevision=ref.privacyRevision;
+     // Pair, privacy revision (through the reference) and this update's claim must all still hold.
+     imageFence=async()=>{
+      const current=await settings(owner);
+      return current.telegramChatId===pair.chatId&&current.telegramUserId===pair.userId&&!!await telegramImageRefFor(owner,pair,bound)
+       &&!!await db().prepare('SELECT 1 AS held FROM telegram_updates WHERE id=? AND status=? AND reply=?').bind(update.update_id,'processing',claimId).first();
+     };
+     try{imageFile=await downloadTelegramImage(ref,bound,{getFile:id=>call(token,'getFile',{file_id:id}) as Promise<Data>,download:(path,limit)=>downloadTelegramFile(token,path,limit)});}
+     catch(error){if(!(error instanceof TelegramImageError))throw error;await finishImage(telegramImageNotice(error.problem));return;}
+     if(!await imageFence()){
+      // Same chat, so only the privacy revision or the reference changed: say the image is gone. A re-link gets nothing.
+      const current=await settings(owner);
+      if(current.telegramChatId===pair.chatId&&current.telegramUserId===pair.userId){await finishImage(TELEGRAM_IMAGE_RESEND);return;}
+      await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,'processing',claimId).run();
+      return;
+     }
     }
     message.text=command;
    }
   }
   const taskStarted=monotonicNow();
-  const task=modelTasks&&pairedText&&!imageFile?await (await import('./telegram-task-routing')).routeOwnerTelegramTask(owner,{
+  const task=modelTasks&&pairedText&&!imageTurn?await (await import('./telegram-task-routing')).routeOwnerTelegramTask(owner,{
    text:message.text,replyTo,chatId:pair.chatId,userId:pair.userId,timeZone:s.timeZone,forwarded,inboxEditAvailable:!!inboxEdit,
   }):null;
   if(task)askMs=elapsedMs(taskStarted,monotonicNow());
   const selectedTask=task&&'tool' in task?task.tool:null;
-  const allows=(tool:TelegramTaskTool)=>!imageFile&&(!modelTasks||selectedTask===tool);
+  const allows=(tool:TelegramTaskTool)=>!imageTurn&&(!modelTasks||selectedTask===tool);
   const taskNotice=task&&'notice' in task?task.notice:modelTasks&&pairedText&&forwarded&&!selectedTask
    ?'Tell me what to do with the forwarded message, or reply to the prompt that asked for it':null;
   if(task||taskNotice){
@@ -768,7 +798,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(!await beginDelivery('dining reply'))return;deliveryStarted=true;
     await (await import('./telegram-dining')).replyTelegramDining(await telegramDiningDeps(token,owner),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
    }
-   else if(!voiceDerived&&!imageFile&&(selectedTask==='start_dining_lookup'||!modelTasks&&(diningFirst=await diningRequestFor(message.text)))){
+   else if(!voiceDerived&&!imageTurn&&(selectedTask==='start_dining_lookup'||!modelTasks&&(diningFirst=await diningRequestFor(message.text)))){
     if(!await beginDelivery('dining request'))return;deliveryStarted=true;
     const started=await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,owner,diningFirst??undefined),owner,String(message.chat.id),String(message.from.id),message.text);
     if(!started)await sendActionText(token,String(message.chat.id),'Which restaurant should I check for a table?');
@@ -814,7 +844,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
      &&(await import('./workflow-stop')).workflowStopRequest(prompt));
     const boundControl=boundWorkflowStop||askOptions.ownerTelegramText&&/\bcommitment\b/i.test(prompt);
     const retireUnpairedControl=async()=>{
-     if(!boundControl&&!imageFile)return false;
+     if(!boundControl&&!imageTurn)return false;
      const current=await settings(owner),original=askOptions.telegramCommitmentPair;
      if(current.telegramChatId===original.chatId&&current.telegramUserId===original.userId)return false;
      await db().prepare("UPDATE telegram_updates SET status='done',updated_at=? WHERE id=? AND status='processing' AND reply=?")
@@ -823,20 +853,26 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     };
     const stopTyping=typingWhileSlow(token,String(message.chat.id));
     let uploads:ModelAttachment[]=[],imageFailure:string|null=null;
-    const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt,...(imageFile?{image:{name:imageFile.name,size:imageFile.size}}:{})}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs},
-     // The image is stored only once this update owns its turn, as on the web.
-     turn=>imageFile?saveChatAttachments(owner,conversation.id,[imageFile]).then(saved=>{uploads=saved;return ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions),saved);})
-      :ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions))).catch(async error=>{
+    const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt,...(imageTurn?{image:{messageId:imageTurn.messageId}}:{})}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs,
+      // The turn is admitted only at the privacy revision the image arrived under.
+      ...(imageTurn?.privacyRevision!==undefined?{privacyRevision:imageTurn.privacyRevision}:{})},
+     // The image is stored only once this update owns its turn, as on the web, and only while its fences hold.
+     turn=>imageTurn?(async()=>{
+      if(!imageFile)throw new HttpError(409,'The image is no longer available.');
+      if(!await imageFence())throw new TelegramImageRetired();
+      uploads=await saveChatAttachments(owner,conversation.id,[imageFile]);
+      return ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions),uploads);
+     })():ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions))).catch(async error=>{
      if(await retireUnpairedControl())return null;
-     if(imageFile&&!(error instanceof TurnUncertainError)){
-      // A definite no-commit: remove this attempt's upload, then either retry or tell the owner what happened.
+     if(imageTurn&&!(error instanceof TurnUncertainError)){
+      // A definite no-commit: remove this attempt's upload, then retire, retry or tell the owner what happened.
       if(uploads.length){try{await deleteChatAttachments(owner,uploads,conversation.id);}catch{await queueChatAttachmentCleanup(owner,conversation.id,uploads.map(file=>file.id)).catch(()=>undefined);}}
       uploads=[];
-      if(!(error instanceof TurnPrivacyChangedError)){
-       const storage=error instanceof HttpError&&error.status===503&&/storage/i.test(error.message);
-       const attempts=(await db().prepare('SELECT attempts FROM telegram_updates WHERE id=?').bind(update.update_id).first<{attempts:number}>())?.attempts||0;
-       if(storage||error instanceof TypeError||error instanceof HttpError&&(error.status<500||error.status===502)||attempts>=3){imageFailure=storage?telegramImageNotice('storage'):TELEGRAM_IMAGE_FAILED;return null;}
-      }
+      if(error instanceof TelegramImageRetired){imageFailure=TELEGRAM_IMAGE_RESEND;return null;}
+      if(error instanceof TurnPrivacyChangedError){imageFailure=TELEGRAM_IMAGE_RESEND;return null;}
+      const storage=error instanceof HttpError&&error.status===503&&/storage/i.test(error.message);
+      const attempts=(await db().prepare('SELECT attempts FROM telegram_updates WHERE id=?').bind(update.update_id).first<{attempts:number}>())?.attempts||0;
+      if(storage||error instanceof TypeError||error instanceof HttpError&&(error.status<500||error.status===502)||attempts>=3){imageFailure=storage?telegramImageNotice('storage'):TELEGRAM_IMAGE_FAILED;return null;}
      }
      throw error;
     }).finally(stopTyping);
@@ -853,7 +889,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     deliveryStarted=true;
     const sendStarted=monotonicNow();
     const watchRequest=/\bdecision\b/i.test(prompt)&&(await import('./decision-watch')).decisionWatchDirective(prompt);
-    const bindGeneralReply=boundControl||!!imageFile||!!watchRequest||!!(task&&'continueChat' in task);
+    const bindGeneralReply=boundControl||!!imageTurn||!!watchRequest||!!(task&&'continueChat' in task);
     await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true,
      ...(bindGeneralReply?{binding:askOptions.telegramCommitmentPair}:{})});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true,checkPair:bindGeneralReply});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }
@@ -879,6 +915,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    const status=(current?.attempts||0)>=3?'failed':'pending';
    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(status,Date.now(),update.update_id,'processing',claimId).run();
   }
+ }finally{
+  if(mediaBearing)await scrubTelegramMediaPayloads(Date.now(),update.update_id).catch(()=>undefined);
  }
 }
 export async function pollBot(owner:string){
@@ -930,6 +968,7 @@ export async function enqueueUpdate(update:unknown){
  await db().prepare('INSERT OR IGNORE INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').bind(update.update_id,'pending',JSON.stringify(update),Date.now()).run();
 }
 export async function drainTelegram(){
+ await scrubTelegramMediaPayloads().catch(()=>undefined);
  await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE status=? AND updated_at<?').bind('uncertain',Date.now(),'sending',Date.now()-180000).run();
  const jobs=await db().prepare('SELECT payload FROM telegram_updates WHERE attempts<3 AND (status=? OR (status=? AND updated_at<?)) ORDER BY id LIMIT 5').bind('pending','processing',Date.now()-180000).all<{payload:string}>();
  for(const job of jobs.results||[])if(job.payload)await handleUpdate(JSON.parse(job.payload));

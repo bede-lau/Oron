@@ -80,6 +80,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  async function events(){result.events=await segment('events',async()=>(await import('./event-consumer')).consumeEvents(owner),{error:'Background events need attention.'});}
  async function whatsappAdvisories(){result.whatsappAdvisories=await segment('whatsapp-advisories',async()=>(await import('./inbox-advisory')).drainWhatsAppAdvisories(owner,{limit:3}),{processed:0,error:'WhatsApp invitation advisories need attention.'});}
  async function voicePurge(){result.voiceTranscriptsPurged=await segment('voice-purge',async()=>(await import('./voice-input')).purgeExpiredTranscripts(owner),null);}
+ async function telegramImagePurge(){result.telegramImagesPurged=await segment('telegram-image-purge',async()=>{const prefs=await settings(owner);return (await import('./telegram-images')).sweepTelegramImages(owner,prefs.telegramChatId&&prefs.telegramUserId?{chatId:String(prefs.telegramChatId),userId:String(prefs.telegramUserId)}:null);},null);}
  async function skillPurge(){result.skillTracesPurged=await segment('skill-purge',async()=>(await import('./skill-improvement')).purgeExpiredTraces(owner),null);}
  async function inbox(){result.personalInbox=await segment('inbox',async()=>{const pending=await (await import('./inbox')).ownerInbox().drain(owner);await (await import('./inbox-telegram')).deliverTelegramInbox(owner);return pending;},{error:'Personal reply drafts need attention in Settings.'});}
  async function workflows(){result.workflows=await segment('workflows',async()=>(await import('./workflow-chat')).tickWorkflows(owner),{error:'Workflow progress needs attention.'});}
@@ -89,7 +90,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  // Preserve the existing ordering of check-ins, incoming Telegram commands,
  // source refresh, delivery and time-sensitive jobs on every signed tick.
  if(budgeted){await proactiveEmail();await telegram();await sources();await delivery();await jobs();}
- const tasks=budgeted?[events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning]:[proactiveEmail,telegram,sources,delivery,jobs,events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning];
+ const tasks=budgeted?[events,whatsappAdvisories,voicePurge,telegramImagePurge,skillPurge,inbox,workflows,memoryLearning]:[proactiveEmail,telegram,sources,delivery,jobs,events,whatsappAdvisories,voicePurge,telegramImagePurge,skillPurge,inbox,workflows,memoryLearning];
  if(schedulerCredential&&studentGroupNoticeActors().length)tasks.push(async()=>{result.groupNotices=await segment('student-group-notices',async()=>(await import('./group-notice-delivery')).tickGroupNotices(owner),{error:'Private group notices need attention.'});});
  if(studentWatchActors().length)tasks.push(async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner),{error:'Student watches need attention.'});});
  const cursorKey='scheduler:segment-cursor:'+owner;

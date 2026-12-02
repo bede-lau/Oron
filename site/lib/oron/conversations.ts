@@ -95,6 +95,8 @@ export function messageCountRecount(database:D1Database,owner:string,sourceFence
     UPDATE records SET data=json_set(data,'$.messageCount',COALESCE((SELECT n FROM g WHERE g.cid=records.id),0)) WHERE owner=? AND kind='conversation'${sourceFence?` AND id IN (SELECT value FROM json_each(?)) AND ${sourceFenceSql()}`:''}`).bind(owner,owner,...(sourceFence?[JSON.stringify(conversationIds),...sourceFenceBindings(owner,sourceFence)]:[]));
 }
 export function conversationStore(database: D1Database) {
+  // A forget also deletes waiting Telegram image references; the owner can always send an image again.
+  const dropTelegramImages=(owner:string)=>database.prepare("DELETE FROM records WHERE owner=? AND kind='telegram-image-ref'").bind(owner);
   const bumpPrivacyRevision = (owner: string,sourceFence?:SourceRevocationFence) => {
     const now=Date.now();
     if(sourceFence)return database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'${PRIVACY_REVISION_KIND}','{"revision":1}',?,? WHERE ${sourceFenceSql()}
@@ -325,6 +327,7 @@ export function conversationStore(database: D1Database) {
       // Unapproved drafts derived from this chat's recalled messages go with it.
       database.prepare("DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND (json_type(data,'$.inviteCommitment')='object' OR json_type(data,'$.whatsAppMeeting')='object') AND json_extract(data,'$.status') IN ('draft','approved')").bind(owner, id),
       database.prepare(`DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.status') IN ('draft','approved') AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.contextMessageRefs'),'[]')) ref WHERE json_extract(ref.value,'$.conversationId')=?)`).bind(owner, id),
+      dropTelegramImages(owner),
       bumpPrivacyRevision(owner),
     ];
     statements.unshift(database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)").bind(cleanupId, owner, "attachment-cleanup", JSON.stringify({ conversationId: id }), now, now));
@@ -447,6 +450,7 @@ export function conversationStore(database: D1Database) {
       ...cleanupStatements(owner,cleanupJobs,sourceFence),
       ...deleteStatements,
       ...(sourceFence?[]:[messageCountRecount(database,owner)]),
+      dropTelegramImages(owner),
       bumpPrivacyRevision(owner,sourceFence),
     ]);
     const deletedMessages=results.slice(deleteIndex,deleteIndex+deleteStatements.length).reduce((total,result)=>total+Number(result?.meta?.changes||0),0);
@@ -484,6 +488,7 @@ export function conversationStore(database: D1Database) {
       ...deleteStatements,
       ...(sourceFence?[]:[messageCountRecount(database,owner)]),
       ...(receiptUpdate?[receiptUpdate]:[]),
+      dropTelegramImages(owner),
       bumpPrivacyRevision(owner,sourceFence),
     ]);
     const deletedMessages=result.slice(deleteIndex,deleteIndex+deleteStatements.length).reduce((total,row)=>total+Number(row?.meta?.changes||0),0);

@@ -1,6 +1,7 @@
 import {HttpError} from './auth';
 import {MAX_CHAT_ATTACHMENT_BYTES,validateChatAttachmentBytes} from './attachment-types';
-import {attachmentBookingIntent} from './attachment-calendar';
+import {attachmentBookingIntent,deicticMediaRequest} from './attachment-calendar';
+import {currentPrivacyRevisionSql} from './turn-guard';
 import {db,type Data} from './store';
 
 /**
@@ -10,12 +11,15 @@ import {db,type Data} from './store';
  * A reference keeps the Telegram file identity, never bytes or a file path.
  */
 export const TELEGRAM_IMAGE_REF_KIND='telegram-image-ref';
-export const TELEGRAM_IMAGE_LIMITS={maxBytes:MAX_CHAT_ATTACHMENT_BYTES,implicitMs:5*60_000,retentionMs:24*60*60_000} as const;
+/** `payloadMs` bounds how long an unfinished media update may still be retried from its stored payload. */
+export const TELEGRAM_IMAGE_LIMITS={maxBytes:MAX_CHAT_ATTACHMENT_BYTES,implicitMs:5*60_000,retentionMs:24*60*60_000,payloadMs:60*60_000} as const;
 const IMAGE_TYPES:Record<string,string>={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'};
 const FILE_ID=/^[A-Za-z0-9_-]{1,250}$/;
 
 export type TelegramImage={fileId:string;fileUniqueId:string;mimeType:string;fileSize:number|null};
-export type TelegramImageRef=TelegramImage&{id:string;chatId:string;userId:string;messageId:number;updateId:number;forwarded:boolean;album:boolean;privacyRevision:number;implicitUntil:number;expiresAt:number;claimedBy:number|null};
+export type TelegramImageRef=TelegramImage&{id:string;chatId:string;userId:string;messageId:number;updateId:number;forwarded:boolean;album:boolean;
+ /** Typed text may adopt this image: the owner's own captionless, unforwarded, standalone image. Fixed when first seen. */
+ implicit:boolean;privacyRevision:number;implicitUntil:number;expiresAt:number;claimedBy:number|null};
 export type TelegramImageProblem='too_large'|'unsupported'|'download'|'empty'|'storage';
 export class TelegramImageError extends Error{problem:TelegramImageProblem;constructor(problem:TelegramImageProblem){super('Telegram image unavailable.');this.problem=problem;}}
 
@@ -30,6 +34,7 @@ export const telegramImageNotice=(problem:TelegramImageProblem)=>({
 export const TELEGRAM_IMAGE_WHICH='I have more than one recent image. Reply to the one you mean with your request';
 export const TELEGRAM_IMAGE_RESEND='That image is no longer available here. Send it again with your request';
 export const TELEGRAM_IMAGE_ALBUM='I can use one image at a time. Reply to the one you mean with your request';
+export const TELEGRAM_IMAGE_ARRIVING='An image is still arriving, so I haven’t used one. Reply to the image with your request';
 export const TELEGRAM_IMAGE_FAILED='I couldn’t read that image this time, and nothing was scheduled. Send it again with your request';
 
 const safeSize=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0?value:null;
@@ -54,8 +59,8 @@ export function telegramImageOf(message:Data|undefined):{image:TelegramImage}|{p
  return {image:{fileId:document.file_id,fileUniqueId:document.file_unique_id,mimeType,fileSize:safeSize(document.file_size)}};
 }
 export const isForwardedMessage=(message:Data|undefined)=>!!(message?.forward_origin||message?.forward_from||message?.forward_from_chat||message?.forward_sender_name||message?.forward_date||message?.is_automatic_forward);
-/** Typed owner text that may adopt the one recent captionless image: the deictic schedule or booking command only. */
-export const adoptsRecentImage=(text:string)=>!text.trim().startsWith('/')&&attachmentBookingIntent(text)!==null;
+/** Typed owner text that may adopt the one recent standalone image: a schedule or booking request that points at media ("this", "the screenshot"), never a request with its own subject. */
+export const adoptsRecentImage=(text:string)=>!text.trim().startsWith('/')&&attachmentBookingIntent(text)!==null&&deicticMediaRequest(text);
 
 const refId=(chatId:string,messageId:number)=>`tgimg:${chatId}:${messageId}`;
 async function privacyRevision(owner:string){
@@ -64,21 +69,41 @@ async function privacyRevision(owner:string){
 }
 const parse=(row:{id:string;data:string}):TelegramImageRef=>({...JSON.parse(row.data),id:row.id});
 
-/** Remove references that expired or belong to a chat that is no longer the linked one. */
+/** Delete references that expired, belong to a chat that is no longer the linked one, or predate a privacy change. */
 export async function purgeTelegramImageRefs(owner:string,pair:{chatId:string;userId:string}|null,now=Date.now()){
  const result=pair
-  ?await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}' AND (json_extract(data,'$.expiresAt')<=? OR json_extract(data,'$.chatId')<>? OR json_extract(data,'$.userId')<>?)`).bind(owner,now,pair.chatId,pair.userId).run()
+  ?await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}' AND (json_extract(data,'$.expiresAt')<=? OR json_extract(data,'$.chatId')<>? OR json_extract(data,'$.userId')<>? OR json_extract(data,'$.privacyRevision')<>${currentPrivacyRevisionSql('records.owner')})`).bind(owner,now,pair.chatId,pair.userId).run()
   :await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}'`).bind(owner).run();
  return result.meta.changes;
 }
+const MEDIA_PAYLOAD="(json_type(payload,'$.message.photo') IS NOT NULL OR json_type(payload,'$.message.document') IS NOT NULL OR json_type(payload,'$.message.reply_to_message.photo') IS NOT NULL OR json_type(payload,'$.message.reply_to_message.document') IS NOT NULL)";
+/**
+ * Bound the life of stored updates that carry Telegram file identities. A finished update keeps its row as a
+ * dedupe tombstone and loses its payload. An unfinished one older than `payloadMs` is retired the same way,
+ * so a late retry or drain can never run a stale image update.
+ */
+export async function scrubTelegramMediaPayloads(now=Date.now(),updateId?:number){
+ const only=updateId===undefined?'':' AND id=?',bound=updateId===undefined?[]:[updateId],cutoff=now-TELEGRAM_IMAGE_LIMITS.payloadMs;
+ const stale=await db().prepare(`UPDATE telegram_updates SET status='failed',payload=NULL,updated_at=? WHERE payload IS NOT NULL AND status IN ('pending','processing') AND ${MEDIA_PAYLOAD} AND (updated_at<? OR COALESCE(json_extract(payload,'$.message.date'),0)*1000<?)${only}`).bind(now,cutoff,cutoff,...bound).run();
+ const finished=await db().prepare(`UPDATE telegram_updates SET payload=NULL WHERE payload IS NOT NULL AND status IN ('done','failed','uncertain') AND ${MEDIA_PAYLOAD}${only}`).bind(...bound).run();
+ return {retired:stale.meta.changes,scrubbed:finished.meta.changes};
+}
+/** Scheduler and forget cleanup: literal deletion, independent of any later lookup or upload. */
+export async function sweepTelegramImages(owner:string,pair:{chatId:string;userId:string}|null,now=Date.now()){
+ return {references:await purgeTelegramImageRefs(owner,pair,now),...await scrubTelegramMediaPayloads(now)};
+}
+/** An image update from this chat that arrived before `beforeUpdateId` and has not finished: its image cannot be judged yet. */
+export async function imageUpdateInFlight(chatId:string,beforeUpdateId:number){
+ return !!await db().prepare(`SELECT 1 AS found FROM telegram_updates WHERE id<? AND status IN ('pending','processing') AND payload IS NOT NULL AND (json_type(payload,'$.message.photo') IS NOT NULL OR json_type(payload,'$.message.document') IS NOT NULL) AND CAST(json_extract(payload,'$.message.chat.id') AS TEXT)=? LIMIT 1`).bind(beforeUpdateId,chatId).first();
+}
 
 /** Idempotent: a redelivered update keeps the first reference, its window and its claim. */
-export async function rememberTelegramImage(owner:string,input:{chatId:string;userId:string;messageId:number;updateId:number;image:TelegramImage;forwarded:boolean;album:boolean;now?:number}){
+export async function rememberTelegramImage(owner:string,input:{chatId:string;userId:string;messageId:number;updateId:number;image:TelegramImage;forwarded:boolean;album:boolean;captioned:boolean;now?:number}){
  const now=input.now??Date.now();
  if(!Number.isSafeInteger(input.messageId)||input.messageId<=0)return null;
  await purgeTelegramImageRefs(owner,{chatId:input.chatId,userId:input.userId},now);
  const id=refId(input.chatId,input.messageId);
- const data={...input.image,chatId:input.chatId,userId:input.userId,messageId:input.messageId,updateId:input.updateId,forwarded:input.forwarded,album:input.album,privacyRevision:await privacyRevision(owner),implicitUntil:now+TELEGRAM_IMAGE_LIMITS.implicitMs,expiresAt:now+TELEGRAM_IMAGE_LIMITS.retentionMs,claimedBy:null};
+ const data={...input.image,chatId:input.chatId,userId:input.userId,messageId:input.messageId,updateId:input.updateId,forwarded:input.forwarded,album:input.album,implicit:!input.forwarded&&!input.album&&!input.captioned,privacyRevision:await privacyRevision(owner),implicitUntil:now+TELEGRAM_IMAGE_LIMITS.implicitMs,expiresAt:now+TELEGRAM_IMAGE_LIMITS.retentionMs,claimedBy:null};
  await db().prepare('INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind(id,owner,TELEGRAM_IMAGE_REF_KIND,JSON.stringify(data),now,now).run();
  return id;
 }
@@ -92,10 +117,15 @@ async function currentRefs(owner:string,pair:{chatId:string;userId:string},now:n
 export async function telegramImageRefFor(owner:string,pair:{chatId:string;userId:string},messageId:number,now=Date.now()){
  return (await currentRefs(owner,pair,now)).find(ref=>ref.messageId===messageId)??null;
 }
-/** Recent captionless images that typed text may adopt: inside the short window, earlier than the text, unclaimed or claimed by this same update. */
+/** The image this update already adopted, read without windows so a retry of a committed turn can still name it. */
+export async function claimedTelegramImage(owner:string,updateId:number){
+ const row=await db().prepare(`SELECT id,data FROM records WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}' AND json_extract(data,'$.claimedBy')=? LIMIT 1`).bind(owner,updateId).first<{id:string;data:string}>();
+ return row?parse(row):null;
+}
+/** Images typed text may adopt: explicitly eligible (standalone, captionless, own), inside the short window, earlier than the text, and unclaimed or claimed by this same update. */
 export async function recentTelegramImages(owner:string,pair:{chatId:string;userId:string},input:{beforeMessageId:number;updateId:number;now?:number}){
  const now=input.now??Date.now();
- return (await currentRefs(owner,pair,now)).filter(ref=>ref.implicitUntil>now&&ref.messageId<input.beforeMessageId&&(ref.claimedBy===null||ref.claimedBy===input.updateId));
+ return (await currentRefs(owner,pair,now)).filter(ref=>ref.implicit===true&&ref.implicitUntil>now&&ref.messageId<input.beforeMessageId&&(ref.claimedBy===null||ref.claimedBy===input.updateId));
 }
 /** One update owns an adopted image. A retry of that update keeps it; another update cannot take it. */
 export async function claimTelegramImage(owner:string,id:string,updateId:number){

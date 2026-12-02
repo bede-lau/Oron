@@ -36,6 +36,19 @@ function deicticScheduleRequest(message:string){
  const command=ownerDirectiveText(message);
  return !!command&&DEICTIC_SCHEDULE.test(command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,''));
 }
+const MEDIA_NOUN=/\b(?:this|that|the|attached)\s+(?:image|photo|picture|screenshot|poster|flyer|flier|invite|invitation|attachment)\b/i;
+const BARE_DEICTIC=/^(?:schedule|add|put|book|reserve|rsvp(?:\s+(?:to|for))?|register(?:\s+me)?(?:\s+for)?|enrol+(?:\s+me)?(?:\s+(?:in|for))?|sign\s+(?:me\s+)?up(?:\s+(?:to|for))?|(?:buy|get)(?:\s+me)?(?:\s+(?:an?|the))?\s+tickets?\s+(?:to|for))\s+(?:this|that|it)(?=\s*(?:$|[?.!,])|\s+(?:to|on|in|onto|for me|please)\b)/i;
+/**
+ * True only when the owner's request points at supplied media instead of naming its own subject:
+ * a bare "this", "that" or "it" as the object, or an explicit image noun. "Schedule a call with Ada
+ * tomorrow" is a complete request of its own and is never a media reference.
+ */
+export function deicticMediaRequest(message:string){
+ const command=ownerDirectiveText(message);
+ if(!command||ADVICE.test(command)||NEGATED.test(command))return false;
+ const directive=command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'');
+ return BARE_DEICTIC.test(directive)||MEDIA_NOUN.test(directive);
+}
 /**
  * What the owner asks for beside a supplied file. A calendar copy goes to the sourced review.
  * A provider booking or registration is a different outcome and never becomes a calendar copy.

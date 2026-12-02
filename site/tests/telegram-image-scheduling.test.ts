@@ -62,7 +62,7 @@ function fixture(t:Context,options:{google?:boolean}={}){
  const consoles=(['log','info','warn','error','debug'] as const).map(name=>{const previous=console[name];console[name]=((...args:unknown[])=>{logs.push(args.map(arg=>typeof arg==='string'?arg:JSON.stringify(arg)).join(' '));}) as typeof console.log;return ()=>{console[name]=previous;};});
  t.after(()=>{globalThis.fetch=original;for(const restore of consoles)restore();delete environment.BUCKET;});
  const files=new Map<string,{unique:string;bytes:Uint8Array;path:string}>();
- const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[],getFile:0,downloads:0,getFileFails:false,onGetFile:undefined as undefined|(()=>void)};
+ const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[],getFile:0,downloads:0,getFileFails:false,rejectSends:0,onGetFile:undefined as undefined|(()=>void)};
  const model={routes:[] as {tools:string[];input:Data}[],extractions:[] as {types:string[];images:string[];request:Data}[],decisions:[] as {name:string;arguments:Data}[],events:[] as (Data|{status:number})[],other:0};
  const google={inserted:[] as Data[],writes:0,loseAcknowledgement:false,requests:[] as string[]};
  globalThis.fetch=async(input,init)=>{
@@ -82,6 +82,7 @@ function fixture(t:Context,options:{google?:boolean}={}){
     if(!file||telegram.getFileFails)return Response.json({ok:false,error_code:400,description:'Bad Request: file is unavailable'},{status:400});
     return Response.json({ok:true,result:{file_id:body!.file_id,file_unique_id:file.unique,file_size:file.bytes.length,file_path:file.path}});
    }
+   if(name==='sendMessage'&&telegram.rejectSends>0){telegram.rejectSends--;return Response.json({ok:false,error_code:400,description:'Bad Request: fixture refusal'},{status:400});}
    if(name==='sendMessage'){const message_id=1000+telegram.sent.length;telegram.sent.push({message_id,text:String(body!.text)});return Response.json({ok:true,result:{message_id}});}
    if(name==='editMessageReplyMarkup'){const button=body!.reply_markup.inline_keyboard[0][0];telegram.buttons.push({message_id:Number(body!.message_id),callback_data:String(button.callback_data),label:String(button.text)});return Response.json({ok:true,result:true});}
    if(name==='answerCallbackQuery'){telegram.answers.push(String(body!.text));return Response.json({ok:true,result:true});}
@@ -145,6 +146,7 @@ function fixture(t:Context,options:{google?:boolean}={}){
   const response=await webhookRequest(new Request('https://private.example/api/telegram/webhook',{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':SECRET},body:JSON.stringify(update)}),{waitUntil(promise:Promise<unknown>){void promise.catch(()=>undefined);}});
   return response.status;
  };
+ const payload=(id:number)=>(sqlite.prepare('SELECT payload FROM telegram_updates WHERE id=?').get(id) as {payload:string|null}|undefined)?.payload;
  const status=(id:number)=>(sqlite.prepare('SELECT status FROM telegram_updates WHERE id=?').get(id) as {status:string}|undefined)?.status??null;
  const count=(kind:string)=>Number((sqlite.prepare('SELECT COUNT(*) AS n FROM records WHERE kind=?').get(kind) as {n:number}).n);
  const refs=()=>(sqlite.prepare("SELECT data FROM records WHERE kind='telegram-image-ref' ORDER BY created_at,id").all() as {data:string}[]).map(row=>JSON.parse(row.data) as Data);
@@ -160,9 +162,9 @@ function fixture(t:Context,options:{google?:boolean}={}){
    for(const ref of refs()){assert.ok(!JSON.stringify(ref).includes(file.path));assert.ok(!JSON.stringify(ref).includes(base64(file.bytes)));}
   }
   assert.ok(!logged.includes('fileid_'),'no log names a Telegram file id');
-  assert.deepEqual(refs().map(ref=>Object.keys(ref).sort()),refs().map(()=>['album','chatId','claimedBy','expiresAt','fileId','fileSize','fileUniqueId','forwarded','implicitUntil','messageId','mimeType','privacyRevision','updateId','userId']),'a reference keeps minimal metadata');
+  assert.deepEqual(refs().map(ref=>Object.keys(ref).sort()),refs().map(()=>['album','chatId','claimedBy','expiresAt','fileId','fileSize','fileUniqueId','forwarded','implicit','implicitUntil','messageId','mimeType','privacyRevision','updateId','userId']),'a reference keeps minimal metadata');
  };
- return {sqlite,objects,storage,telegram,model,google,logs,link,photo,text,replyTo,deliver,status,count,refs,userMessages,lastSent,assertPrivate,addFile,from,chatOf,next:()=>++sequence};
+ return {payload,sqlite,objects,storage,telegram,model,google,logs,link,photo,text,replyTo,deliver,status,count,refs,userMessages,lastSent,assertPrivate,addFile,from,chatOf,next:()=>++sequence};
 }
 const reviewTools=(route:{tools:string[]})=>route.tools.toSorted();
 
@@ -364,7 +366,24 @@ test('normal ask: the exact phrase with an image opens the review, a booking req
  assert.match(String(booking.reply.followUp),/attach it again and ask me to add it to your calendar/);
  assert.equal(booking.completion.status,'needs_input');
  assert.equal(f.model.routes.length,1);assert.equal(f.model.extractions.length,1);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
- const {attachmentBookingIntent,requestsAttachmentEvent}=await import('../lib/oron/attachment-calendar.ts');
+ // The two reproduced provider phrases: the provider verb wins over the event noun, the review tool is never offered.
+ for(const [index,phrase] of ['Please book this appointment with the clinic in the poster','Book this class with the provider in the screenshot','Book the workshop','Enrol me in this class','Reserve this seminar'].entries()){
+  const refused=await ask('owner',phrase,false,undefined,undefined,{ownerWebChat:true},[{...file,id:'web-provider-'+index,url:'/api/attachments/web-provider-'+index}]);
+  assert.match(refused.reply.summary,/can’t book or register from an image or file, so nothing was booked/,phrase);
+  assert.deepEqual(refused.actionIds,[],phrase);
+ }
+ assert.equal(f.model.routes.length,1,'no router call, so review_sourced_calendar_event is unavailable');
+ assert.equal(f.model.extractions.length,1);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);assert.deepEqual(f.google.requests,[]);
+ // An explicit calendar destination still makes it a calendar copy.
+ const explicitCopy=await ask('owner','Book this class to my calendar',false,undefined,undefined,{ownerWebChat:true},[{...file,id:'web-explicit',url:'/api/attachments/web-explicit'}]);
+ assert.equal(explicitCopy.reply.summary,'Check the event details from your upload');
+ assert.deepEqual(reviewTools(f.model.routes.at(-1)!),['clarify_request','review_sourced_calendar_event']);
+ const {attachmentBookingIntent,requestsAttachmentEvent,deicticMediaRequest}=await import('../lib/oron/attachment-calendar.ts');
+ for(const phrase of ['Please book this appointment with the clinic in the poster','Book this class with the provider in the screenshot','Book the workshop','Book a meeting'])assert.equal(requestsAttachmentEvent(phrase),false,phrase);
+ for(const phrase of ['Add the workshop to my calendar','Schedule a meeting','Create an event','Book a meeting on my calendar'])assert.equal(requestsAttachmentEvent(phrase),true,phrase);
+ for(const phrase of [SCHEDULE,'Book this','Register me for this','Add this to my calendar','Book this class with the provider in the screenshot','Schedule the poster'.replace('the poster','this poster')])assert.equal(deicticMediaRequest(phrase),true,phrase);
+ for(const phrase of ['Schedule a call with Ada tomorrow','Schedule a meeting with Ada tomorrow','Book a table at Noodle House for two tonight','Schedule this meeting with Ada tomorrow','Add milk to my list'])assert.equal(deicticMediaRequest(phrase),false,phrase);
+ for(const phrase of ['Schedule a call with Ada tomorrow','Schedule a meeting with Ada tomorrow','Book a table at Noodle House for two tonight','Book a meeting with Ada','Schedule this meeting with Ada tomorrow'])assert.equal(images.adoptsRecentImage(phrase),false,phrase);
  for(const phrase of [SCHEDULE,'Can you schedule this?','schedule this','Please schedule that for me','Could you schedule it please'])assert.equal(requestsAttachmentEvent(phrase),true,phrase);
  for(const phrase of ['Should I schedule this?','Do not schedule this','They said “schedule this”','Schedule this email to send tomorrow','Schedule','What is this?'])assert.equal(requestsAttachmentEvent(phrase),false,phrase);
  for(const phrase of ['Book this','Register me for this','Sign me up for this','RSVP to this','Reserve a table here'])assert.equal(attachmentBookingIntent(phrase),'external_booking',phrase);
@@ -509,22 +528,38 @@ test('a lost provider acknowledgement stays uncertain until the existing read-ba
  assert.equal(f.google.inserted.length,1);assert.equal(f.google.writes,1);
 });
 
-test('the exact phrase beside an unbooked provider slot asks copy or booking before any draft; a dated invitation still reviews',async t=>{
+test('an unbooked provider slot stays unresolved until the explicit calendar-copy selection; a dated invitation still reviews',async t=>{
  const f=fixture(t as unknown as Context);await f.link();
  const SLOT={...EVENT,title:'Squash court 3',offersBooking:true};
+ const unresolved=()=>{
+  assert.match(f.lastSent(),/slot that isn’t booked yet\. Nothing is booked, and I can’t make a booking from an image or file/);
+  assert.match(f.lastSent(),/reply “Calendar detail: calendar copy”/);assert.match(f.lastSent(),/send me the provider link/);
+  assert.doesNotMatch(f.lastSent(),/Check the event details|Prepare calendar draft|Booked/);
+ };
  f.model.events.push(SLOT);
  assert.equal(await f.deliver(f.photo('slot',{caption:SCHEDULE})),200);
- assert.match(f.lastSent(),/slot that isn’t booked yet\. Do you want a calendar copy, or the actual booking\?/);
- assert.doesNotMatch(f.lastSent(),/Check the event details|Prepare calendar draft|Booked/);
- assert.match(String(f.model.extractions[0].request.ownerRequest),/schedule this/i);
- // No draft can be made from the unanswered question.
+ unresolved();
+ // Neither a booking answer, nor an unrelated correction, nor the draft command unlocks a calendar copy.
+ for(const answer of ['Calendar detail: booking please','Calendar detail: it is at Court 5','Calendar detail: 7pm not 6pm']){
+  f.model.events.push({...SLOT,offersBooking:false});
+  assert.equal(await f.deliver(f.text(answer)),200);
+  unresolved();
+ }
  assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
+ unresolved();
  assert.equal(f.count('action'),0);assert.deepEqual(f.telegram.buttons,[]);assert.equal(f.google.writes,0);
- // The owner's own answer settles the intent: a calendar copy is then reviewed, still unapproved.
+ // The displayed command is the explicit selection: a calendar copy is reviewed, then drafted, still unapproved.
  f.model.events.push(SLOT);
- assert.equal(await f.deliver(f.text('Calendar detail: a calendar copy')),200);
+ assert.equal(await f.deliver(f.text('Calendar detail: calendar copy')),200);
  assert.match(f.lastSent(),/Check the event details from your upload/);
- assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+ assert.equal(f.count('action'),0);
+ // A later ordinary correction keeps the resolved intent.
+ f.model.events.push(SLOT);
+ assert.equal(await f.deliver(f.text('Calendar detail: it is at Court 5')),200);
+ assert.match(f.lastSent(),/Check the event details from your upload/);
+ assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
+ assert.equal(f.count('action'),1);assert.equal(f.google.writes,0);
+ assert.equal(f.model.routes.length,1,'only the first image turn used the router');
  // An explicit calendar instruction is not ambiguous, and neither is a dated invitation.
  f.model.events.push(SLOT);
  assert.equal(await f.deliver(f.photo('explicit',{caption:'Add this to my calendar'})),200);
@@ -532,5 +567,166 @@ test('the exact phrase beside an unbooked provider slot asks copy or booking bef
  f.model.events.push({...EVENT,offersBooking:false});
  assert.equal(await f.deliver(f.photo('invitation',{caption:SCHEDULE})),200);
  assert.match(f.lastSent(),/Check the event details from your upload/);assert.match(f.lastSent(),/Materials seminar/);
+ assert.equal(f.count('action'),1);assert.equal(f.google.writes,0);
+});
+
+test('the displayed continuation commands reach the review even when the router would clarify; a stale review fails closed',async t=>{
+ const context=t as unknown as Context,f=fixture(context);await f.link();
+ assert.equal(await f.deliver(f.photo('owned',{caption:SCHEDULE})),200);
+ assert.equal(f.model.routes.length,1);
+ // Every later router call is scripted to clarify. None may be made for the code-owned commands.
+ const scripted=[clarify('What would you like me to prepare?'),clarify('What would you like me to prepare?'),clarify('What would you like me to prepare?')];
+ f.model.decisions.push(...scripted);
+ assert.equal(await f.deliver(f.text('Calendar detail: it is in room 2')),200);
+ assert.match(f.lastSent(),/Check the event details from your upload/);
+ assert.deepEqual(f.model.extractions.at(-1)!.request.ownerCorrections,['it is in room 2']);
+ assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
+ assert.equal(f.count('action'),1,'exactly one draft');
+ assert.deepEqual(f.telegram.buttons.map(button=>button.label),['Approve & run'],'the owner approval step is still required');
+ assert.equal((await ownerActions().list('owner'))[0].status,'draft');
+ assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
+ assert.equal(f.count('action'),1,'a repeat does not create a second draft');
+ assert.equal(await f.deliver(f.text('Cancel calendar draft')),200);
+ assert.equal((await ownerActions().list('owner'))[0].status,'cancelled');
+ assert.equal(f.model.routes.length,1,'no router call for prepare, correction or cancel');
+ assert.equal(f.model.decisions.length,scripted.length);assert.equal(f.google.writes,0);
+ assert.doesNotMatch(f.telegram.sent.map(item=>item.text).join('\n'),/What would you like me to prepare/);
+ // Stale review: once the review is past its expiry the words own nothing. They are an ordinary message again
+ // (here the scripted router clarifies), and no draft is made from the old evidence.
+ assert.equal(await f.deliver(f.photo('expiring',{caption:SCHEDULE})),200);
+ context.mock.timers.setTime(NOW+16*60_000);
+ assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
+ assert.match(f.lastSent(),/This review expired|What would you like me to prepare\?/);
+ assert.doesNotMatch(f.lastSent(),/Calendar draft ready/);
+ assert.equal(f.count('action'),1);assert.equal(f.google.writes,0);
+});
+
+test('with no review at all the continuation words are an ordinary message for the router',async t=>{
+ const g=fixture(t as unknown as Context);await g.link();
+ g.model.decisions.push(clarify('Which draft do you mean?'));
+ assert.equal(await g.deliver(g.text('Prepare calendar draft')),200);
+ assert.equal(g.lastSent(),'Which draft do you mean?');assert.equal(g.count('action'),0);
+});
+
+test('only an own, captionless, standalone image can be adopted, and only by a request that points at media',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ // Already handled, album and forwarded images are present but never candidates.
+ assert.equal(await f.deliver(f.photo('handled',{caption:SCHEDULE})),200);
+ await f.deliver(f.photo('albumx',{media_group_id:'g'}));await f.deliver(f.photo('albumy',{media_group_id:'g'}));
+ await f.deliver(f.photo('fwd',{caption:'Schedule this and approve',forward_origin:{type:'user',date:1}}));
+ assert.deepEqual(f.refs().map(ref=>ref.implicit),[false,false,false,false]);
+ const extractions=f.model.extractions.length;
+ f.model.decisions.push(clarify('Which event should I schedule?'));
+ assert.equal(await f.deliver(f.text(SCHEDULE)),200);
+ assert.equal(f.lastSent(),'Which event should I schedule?','none of them is adopted, and none makes Oron ask which image');
+ assert.equal(f.model.extractions.length,extractions);assert.deepEqual(f.model.routes.at(-1)!.input.attachments,[]);
+ // A fresh standalone image is not shadowed by them.
+ const fresh=f.photo('fresh');
+ await f.deliver(fresh);
+ assert.deepEqual(f.refs().map(ref=>ref.implicit),[false,false,false,false,true]);
+ // A complete request of its own never pulls the image in.
+ const downloads=f.telegram.getFile;
+ for(const independent of ['Schedule a call with Ada tomorrow','Schedule a meeting with Ada tomorrow']){
+  f.model.decisions.push(clarify('What time tomorrow?'));
+  assert.equal(await f.deliver(f.text(independent)),200);
+  assert.equal(f.lastSent(),'What time tomorrow?');
+  assert.deepEqual(f.model.routes.at(-1)!.input.attachments,[]);
+ }
+ assert.equal(f.telegram.getFile,downloads);assert.equal(f.model.extractions.length,extractions);assert.equal(f.refs().at(-1)!.claimedBy,null);
+ assert.equal(await f.deliver(f.text(SCHEDULE)),200);
+ assert.deepEqual(f.model.extractions.at(-1)!.images,['data:image/jpeg;base64,'+base64(jpeg('fresh'))]);
+ // Consumed on exact use, also when the use was an explicit reply.
+ const named=f.photo('named');
+ await f.deliver(named);
+ assert.equal(await f.deliver(f.replyTo(named,SCHEDULE)),200);
+ f.model.decisions.push(clarify('Which event should I schedule?'));
+ assert.equal(await f.deliver(f.text(SCHEDULE)),200);
+ assert.equal(f.lastSent(),'Which event should I schedule?');
  assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+});
+
+test('a text that overtakes its photo asks instead of guessing',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const picture=f.photo('late'),command=f.text(SCHEDULE);
+ // The photo update is stored but not finished when the text is handled.
+ f.sqlite.prepare('INSERT INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').run(picture.update_id,'processing',JSON.stringify(picture),NOW);
+ assert.equal(await f.deliver(command),200);
+ assert.equal(f.lastSent(),images.TELEGRAM_IMAGE_ARRIVING);
+ assert.equal(f.model.routes.length,0);assert.equal(f.model.extractions.length,0);assert.equal(f.telegram.getFile,0);
+ // A photo sent after the text is never adopted by that earlier text's retry, and an explicit reply still works.
+ f.sqlite.prepare('DELETE FROM telegram_updates WHERE id=?').run(picture.update_id);
+ await f.deliver(picture);
+ assert.equal(await f.deliver(command),200);
+ assert.equal(f.model.extractions.length,0);
+ assert.equal(await f.deliver(f.replyTo(picture,SCHEDULE)),200);
+ assert.deepEqual(f.model.extractions.map(item=>item.images),[['data:image/jpeg;base64,'+base64(jpeg('late'))]]);
+});
+
+test('a rejected reply after the review committed is replayed from the receipt, even when the media is gone',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ f.telegram.rejectSends=1;
+ const update=f.photo('committed',{caption:SCHEDULE});
+ assert.equal(await f.deliver(update),503,'Telegram is asked to retry the undelivered reply');
+ assert.equal(f.status(update.update_id),'pending');
+ assert.equal(f.model.extractions.length,1);assert.equal(f.telegram.sent.length,0);
+ const reads=f.telegram.getFile,routes=f.model.routes.length;
+ // The file expires at Telegram and the reference is gone before the retry.
+ f.telegram.getFileFails=true;
+ f.sqlite.prepare("DELETE FROM records WHERE kind='telegram-image-ref'").run();
+ assert.equal(await f.deliver(update),200);
+ assert.equal(f.status(update.update_id),'done');
+ assert.equal(f.telegram.sent.length,1);
+ assert.match(f.lastSent(),/Check the event details from your upload/);assert.match(f.lastSent(),/Materials seminar/);
+ assert.doesNotMatch(f.telegram.sent.map(item=>item.text).join('\n'),/nothing was read|no longer available|Send it again/);
+ assert.equal(f.telegram.getFile,reads,'the image is not resolved again');
+ assert.equal(f.model.extractions.length,1);assert.equal(f.model.routes.length,routes,'no new model call');
+ assert.equal(f.objects.size,1);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+});
+
+test('stored media payloads and references have a bounded life; tombstones stay and stale payloads never run',async t=>{
+ const context=t as unknown as Context,f=fixture(context);await f.link();
+ const {drainTelegram}=await import('../lib/oron/telegram.ts');
+ const picture=f.photo('bounded'),reply=f.replyTo(picture,SCHEDULE);
+ await f.deliver(picture);
+ assert.equal(f.status(picture.update_id),'done');assert.equal(f.payload(picture.update_id),null,'a finished image update keeps a tombstone without file identities');
+ assert.equal(await f.deliver(reply),200);
+ assert.equal(f.payload(reply.update_id),null,'a reply payload that embeds the image is scrubbed too');
+ const sent=f.telegram.sent.length,read=f.model.extractions.length;
+ assert.equal(await f.deliver(picture),200);assert.equal(await f.deliver(reply),200);
+ assert.equal(f.telegram.sent.length,sent,'the tombstones still deduplicate');assert.equal(f.model.extractions.length,read);
+ // An unfinished image update older than the bound is retired, not run, on redelivery and on drain.
+ const stale=f.photo('stalepayload',{caption:SCHEDULE}),drained=f.photo('drained',{caption:SCHEDULE});
+ for(const update of [stale,drained])f.sqlite.prepare('INSERT INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').run(update.update_id,'pending',JSON.stringify(update),NOW);
+ context.mock.timers.setTime(NOW+images.TELEGRAM_IMAGE_LIMITS.payloadMs+60_000);
+ assert.equal(await f.deliver(stale),200);
+ await drainTelegram();
+ for(const update of [stale,drained]){assert.equal(f.status(update.update_id),'failed');assert.equal(f.payload(update.update_id),null);}
+ assert.equal(f.telegram.sent.length,sent);assert.equal(f.model.extractions.length,read);
+ // A text update's payload is untouched.
+ f.model.decisions.push(clarify('Which event should I schedule?'));
+ const plain=f.text('Schedule something');
+ await f.deliver(plain);
+ assert.equal(typeof f.payload(plain.update_id),'string');
+ // Scheduler sweep: expired references are deleted without any lookup or new upload.
+ await f.deliver(f.photo('sweep'));
+ assert.equal(f.refs().length,2);
+ context.mock.timers.setTime(Date.now()+images.TELEGRAM_IMAGE_LIMITS.retentionMs+60_000);
+ const swept=await images.sweepTelegramImages('owner',{chatId:String(CHAT),userId:String(USER)});
+ assert.equal(swept.references,2);assert.equal(f.refs().length,0);
+ // Forget: deleting the chat removes waiting references in the same transaction as the privacy change.
+ await f.deliver(f.photo('forgotten'));
+ assert.equal(f.refs().length,1);
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const conversation=await conversationStore(environment.DB).defaultConversation('owner');
+ await conversationStore(environment.DB).remove('owner',conversation.id);
+ assert.equal(f.refs().length,0);
+});
+
+test('a privacy change while the image is downloading stores nothing and asks for a re-send',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ f.telegram.onGetFile=()=>{f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('privacy-revision:owner','owner','privacy-revision',JSON.stringify({revision:1}),NOW,NOW);};
+ const update=f.photo('private',{caption:SCHEDULE});
+ assert.equal(await f.deliver(update),200);
+ assert.equal(f.lastSent(),images.TELEGRAM_IMAGE_RESEND);
+ assert.equal(f.model.routes.length,0);assert.equal(f.model.extractions.length,0);assert.equal(f.objects.size,0);assert.equal(f.count('message'),0);
 });

@@ -287,6 +287,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    completion:{status:'needs_input',checks:[],limitations:['No reviewed booking or registration hand-off exists for an uploaded file.']},
    details:{unscopedContext:true},reason:'attachment_booking_unsupported',uploadIds:attachments.map(file=>file.id),sourceRevisions:[],anchor:false});
  }
+ // "Prepare calendar draft", "Cancel calendar draft" and "Calendar detail: ..." are the code-owned commands this
+ // review itself displayed. With an active review they go to its handler directly: a model's choice cannot turn
+ // them into a generic clarification. The handler still checks expiry, the original upload and the connection.
+ const ownedEventContinuation=hasEventReview&&!!continuingUpload&&!options.voiceDerived;
  const publicOwnerTurn=unscopedOwnerTurn&&options.allowAutoWeb!==false;
  const lastWatchProposal=previousAssistant?.watchProposal as PublicWatchProposal|undefined;
  const watchOrigin=lastWatchProposal&&(typeof previousAssistant?.watchProposalMessageId==='string'
@@ -404,7 +408,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},
    completion:{status:'needs_input',checks:[],limitations:[]},details,contextMessageRefs,reason:'workspace_tool_clarification',sourceRevisions:[],anchor:false});
  };
- if(workflowStop&&workflowStopApi&&options.turn){
+ if(workflowStop&&workflowStopApi&&options.turn&&!ownedEventContinuation){
   const selection=await routeWorkspace(['stop_reviewed_workflow'],'The owner explicitly asked to stop one reviewed plan. The original target stays with the resolver.',true);
   if(selection?.tool==='clarify_request')return workspaceClarification(selection);
   if(selection?.tool==='stop_reviewed_workflow'){
@@ -437,7 +441,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  const workspaceCandidates:WorkspaceTaskTool[]=[];
  if(graphQuestion)workspaceCandidates.push('read_repository_graph');
- if(hasEventReview)workspaceCandidates.push('review_sourced_calendar_event');
+ if(hasEventReview&&!ownedEventContinuation)workspaceCandidates.push('review_sourced_calendar_event');
  if(newContact||contactError)workspaceCandidates.push('prepare_google_contact');
  if(newLabel)workspaceCandidates.push('prepare_gmail_label');
  if(calendarCancellation)workspaceCandidates.push('review_calendar_cancellation');
@@ -463,7 +467,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Neutral private-operation prompts never offer this handoff.
  if(groceryAdmission==='continue'&&!privateHandoff&&!calendarCancellation)
   workspaceCandidates.push('continue_workspace_chat');
- const workspaceChoice=gmailCapture
+ const workspaceChoice=ownedEventContinuation?null:gmailCapture
   ?await routeWorkspace(['review_gmail_commitment'],'The owner wants to review a commitment tied to one selected private Gmail message. The original task and exact link stay with the handler.',true)
   :calendarCancellation
   ?await routeWorkspace(['review_calendar_cancellation'],'The owner wants to review cancellation of an existing Google Calendar event. The original request and exact target stay with the resolver.',true)
@@ -584,7 +588,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  if(ride&&allowsWorkspace('prepare_ride_handoff'))return saveDeterministicAnswer({reply:ride.reply,completion:{status:ride.reply.sources.length?'evidence_ready':'needs_input',checks:[],limitations:[]},
    details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{})},reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
- if(hasEventReview&&allowsWorkspace('review_sourced_calendar_event')){
+ if(hasEventReview&&(ownedEventContinuation||allowsWorkspace('review_sourced_calendar_event'))){
   const prior=continuingUpload?previousUploadReview:undefined;
   const refs=new Map<string,{id:string;conversationId:string}>();
   const fileMetadata=prior?prior.attachmentIds.map(id=>{
