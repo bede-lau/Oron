@@ -76,7 +76,8 @@ export async function signInboxReceipt(input: { secret: string; operation: strin
 const json = (data: unknown, status: number) => Response.json(data, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 const unauthorized = () => json({ error: "Unauthorized" }, 401);
 
-async function boundedBody(request: Request, limit: number) {
+/** The body bytes, or null when the declared or actual size is over `limit`. */
+export async function boundedBody(request: Request, limit: number) {
   const declared = Number(request.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) return null;
   if (!request.body) return new Uint8Array();
