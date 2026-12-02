@@ -68,3 +68,45 @@ test('old chat proofs, expired reviews and explicit cancellation cannot create s
   assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key GLOB 'student-goal-chat:*'").get()?.n,0);
   assert.equal((await goals(f,'student-a')).length,0);
 });
+
+test('private workout setup through the signed webhook requires a fresh authored review and confirmation',async t=>{
+ const f=await studentTelegramFixture();t.after(f.close);
+ await f.link('student-a',101);await f.link('student-b',102);
+ const say=async(chat:number,text:string,expected:RegExp,forward=false)=>{
+  const update=f.update(chat,text),before=f.sends.length;
+  const message=forward?{...update.message,forward_origin:{type:'hidden_user',sender_user_name:'Synthetic forward'}}:update.message;
+  assert.equal((await f.hook({...update,message})).status,200);
+  assert.equal(f.sends.length,before+1);
+  assert.equal(f.sends.at(-1)?.chatId,String(chat));
+  assert.match(f.sends.at(-1)!.text,expected);
+  return update;
+ };
+
+ await say(101,'Set up a workout routine',/say “Set up a workout routine”/,true);
+ await say(101,'confirm goal',/no pending goal/);
+ await say(101,'Create my workout routine',/What would you like to call/);
+ await say(101,'Campus workouts',/one small way/);
+ await say(101,'Pack my gym bag',/Which sessions/);
+ await say(101,'Monday at 6pm Walk; Monday at 18:30 Lifting',/different weekday/);
+ await say(101,'Monday at 6pm Campus walk; Thursday at 07:30 Gym',/Which time zone/);
+ await say(101,'Europe/London',/gentle or direct/);
+ await say(101,'gentle',/Monday 18:00 · Campus walk\nThursday 07:30 · Gym[\s\S]+confirm goal/);
+ assert.deepEqual(await goals(f,'student-a'),[]);
+ const pending=String(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-goal-chat:*'").get()?.value);
+ assert.doesNotMatch(pending,/Campus|gym bag/);
+
+ await say(102,'confirm goal',/no pending goal/);
+ await say(101,'confirm goal',/say “Set up a workout routine”/,true);
+ assert.deepEqual(await goals(f,'student-a'),[]);
+ await say(101,'Still thinking about it',/Reply “confirm goal”/);
+ const confirmed=await say(101,'confirm goal',/Saved your workout routine/);
+ const count=f.sends.length;
+ assert.equal((await f.hook(confirmed)).status,200);
+ assert.equal(f.sends.length,count);
+ const [saved]=await goals(f,'student-a');
+ assert.equal(saved.title,'Campus workouts');
+ assert.equal(saved.nextStep,'Pack my gym bag');
+ assert.equal((await goals(f,'student-a')).length,1);
+ assert.deepEqual(await goals(f,'student-b'),[]);
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job'").get()?.n,0);
+});

@@ -550,3 +550,7 @@ Register Calendar update and Calendar cancellation as separate direct completion
 ## 2026-12-01 · Stop a reviewed workflow from its chat
 
 Register an owner-only stop tool. The model selects the operation and sees a neutral description. Code requires an explicit stop instruction, resolves one committed plan from the same conversation and validates the original review anchors, live turn, privacy and Telegram pairing in the message transaction. The stop and its acknowledgement commit together. The existing cancellation fence blocks later approvals, new drafts and follow-on actions. Earlier provider receipts remain authoritative. Quiet hours delay delivery of a verified workflow result and its next approval card. The internal recovery and draft may proceed.
+
+### Planned · Let students review a private weekly workout routine
+
+wger puts sessions on a routine schedule and ties completed logs to the session. Loop distinguishes a user checkmark, a skip and an empty day. Oron will use student-authored weekly labels and explicit check-in outcomes, with local scheduling and opt-in Telegram inherited from the student goal. The plan can advance with the calendar. The history reports only outcomes the student recorded. [wger routines](https://github.com/wger-project/docs/blob/master/docs/manual/routines.rst) · [Loop checkmarks and skipped days](https://github.com/iSoron/uhabits/discussions/689)

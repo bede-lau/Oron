@@ -214,7 +214,12 @@ async function deadlineAction(g:StudentGrant,input:Data){
   const reviewed:DeadlineTicket={kind:'deadline-review',revision,reviewId,expires:ticket.expires,source:ticket.source,rows:selected};
   const token=await seal(JSON.stringify(reviewed),aad(g));await permitted(g);
   if(!studentStudyEnabled(g.actor)||Date.now()>=ticket.expires||await keyGet(currentKey(g))!==revision)throw stale();
-  return {kind:'deadlineReview' as const,expires:ticket.expires,token,rows:selected.map(r=>({sheet:r.sheet,row:r.row,title:r.fields.title,date:r.fields.schedule.type==='once'?r.fields.schedule.date:'',time:r.fields.schedule.time,timeZone:r.fields.timeZone,dueAt:r.nextDueAt}))};
+  const rows=selected.map(row=>{
+   const {schedule,title,timeZone}=row.fields;
+   if(schedule.type!=='once')throw stale();
+   return {sheet:row.sheet,row:row.row,title,date:schedule.date,time:schedule.time,timeZone,dueAt:row.nextDueAt};
+  });
+  return {kind:'deadlineReview' as const,expires:ticket.expires,token,rows};
  }
  if(input.operation!=='confirmDeadlines'||ticket.kind!=='deadline-review'||!ticket.reviewId||!ticket.rows?.length||Object.keys(input).some(k=>!['operation','token'].includes(k)))throw stale();
  const {savePrivateDeadlineBatch}=await import('./student-study-goals');

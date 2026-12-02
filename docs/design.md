@@ -609,3 +609,14 @@ Make a fresh booking request with the title and time after Oron verifies the can
 | Private router and resolver | Register an empty-argument stop tool. Match a quoted name, explicit latest choice or only active plan in the same committed chat. Forwarded and generated text cannot authorize a stop. The model receives no title, destination, sources or history for the control. | Signed Telegram fixture tests a forwarded command and a wrong name before the valid stop. |
 | Conversation transaction | Append a guarded stop acknowledgement and revoke the exact run fence in one transaction. A changed run, action, chat, privacy revision or original Telegram pair blocks the commit. A stopped plan cannot start a previously reviewed action. Earlier provider outcomes remain available. | Signed fixture cancels before approval and after one uncertain write. Replayed stop and approval are safe. Relinking during dispatch invalidates the stop and retires the original Telegram update. |
 | Outcome watch | A retired plan cannot send scheduled results or create later steps. Otherwise a quiet-hours readback can progress internally to a new draft, with delivery deferred and the original approval retained. | Existing shared signed workflow scenarios cover both Telegram and web approval during quiet hours, exactly one provider write per approval, and the separate later send. |
+
+## Student workout routine
+
+| State | Evidence and transition |
+| --- | --- |
+| Draft | Student supplies the name, their own weekly sessions, time zone and tone. Show the exact local times and session labels in a private review. |
+| Active | One signed review saves the plan. The next explicit weekday and clock time advances using the same calendar math as other check-ins. A late or unreported session does not produce an outcome. |
+| Outcome and revision | Record an explicit completion or deferral for the exact current occurrence. Preserve a bounded history of confirmed outcomes when revising or stopping the plan. Compare the plan version and scheduled occurrence on concurrent actions. |
+| Delivery | Keep the existing per-goal Telegram opt-in, quiet-hour window, exact reply binding, pause and stop. Check the plan version and active destination before dispatch. |
+
+Use Workerd to verify two signed students, crossed session times, a quiet-hour wake, replay and a stale reply. Use Chromium to verify editing, review, a save and a recorded outcome through the goal workspace. Check ordinary study goals and one-time reminders against their existing tests.

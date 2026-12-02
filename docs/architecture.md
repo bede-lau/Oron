@@ -497,3 +497,7 @@ Updates finish only when the existing verified receipt matches the exact reviewe
 The owner’s explicit stop instruction admits a private workspace tool. The model sees only that operation. The server resolves the original text to one committed, current same-conversation reviewed plan. The durable chat write checks its review anchors and current run and action snapshots. A Telegram turn also checks its exact pairing. The same transaction saves the acknowledgement and revokes the plan lease. The pending provider action can no longer be approved or claimed. Provider work that was already attempted keeps its receipt and uncertainty state.
 
 The scheduler can use verified results to prepare the next approval while quiet hours are active. The Telegram outcome watch stops operating on a cancelled plan, and quiet hours defer the status and approval card to the original current pair.
+
+### Student workout routines
+
+The existing private student goal stores a reviewed weekly routine with student-authored session labels. The shared local-time recurrence helper resolves the exact slot for the workspace, count-only agenda and scheduler. The Telegram setup uses the same signed goal review as the workspace and changes no delivery settings until the student opts in for the saved goal. Quiet hours, signed source attribution and delivery receipts use the existing tick. Replies can record only the exact current occurrence, and the encrypted history holds only explicit outcomes.
