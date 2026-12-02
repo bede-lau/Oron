@@ -6,7 +6,7 @@ Known facts: the Vercel project `emanate-projects/oron` has no production deploy
 
 ## What the candidate is
 
-- `npm run build:vercel` (native Next.js 16.3.4, `ORON_HOST=vercel`) with `site/vercel.json`. Vercel project root directory must be `site`, Node 22.13 or later (verified locally on Node 24 only).
+- `npm run build:vercel` (native Next.js 16.4.6, see DEPENDENCIES.md, `ORON_HOST=vercel`) with `site/vercel.json`. Vercel project root directory must be `site`, Node 22.13 or later (verified locally on Node 24 only).
 - Storage is in memory and per function instance: data is lost on a cold start and is not shared between instances. It is a contract fixture, not a preview database.
 - Identity is a signed synthetic session only. Providers, scheduler, webhooks, connectors, MCP service access and token encryption are closed.
 

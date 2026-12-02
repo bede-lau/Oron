@@ -1,0 +1,48 @@
+# Next.js dependency gate (review branch)
+
+Status: **review branch `codex/oron-next-patch`, from the integration candidate. Not deployed, not published to Sites, no setting or credential added.** This is a gate before any hosted promotion with production access.
+
+## What changed
+
+`site/package.json` and `site/package-lock.json` only. Both hosts build from this one package: the Sites Worker through Vinext (`npm run build`) and the Vercel host through native Next (`npm run build:vercel`).
+
+| Package | Before | After | Why this exact version |
+|---|---|---|---|
+| `next` | 16.3.4 | 16.4.6 | See below |
+| `eslint-config-next` | 16.3.4 | 16.4.6 | Kept equal to `next` |
+| `sharp` (override under `miniflare`, which also fixes the copy `next` resolves) | 0.35.4 | 0.35.5 | First fixed version named by GHSA-2464-fhr4-w9xw; `next` 16.4.6 itself asks for `^0.35.5` |
+| `vinext` | 1.0.0-beta.5 | unchanged | See below |
+
+The lockfile diff is limited to `next`, its `@next/*` packages, `eslint-config-next` and `sharp` with its `@img/*` packages.
+
+## Choice of Next version
+
+Read from the GitHub advisory database on 2026-12-02 (`gh api advisories/<id>` and `advisories?ecosystem=npm&affects=next`).
+
+| Advisory | Affected 16.x range | First patched |
+|---|---|---|
+| GHSA-vcvr-r3jv-pc5j (`next/og` ImageResponse, critical) | >= 16.2.0, < 16.3.6 | 16.3.6 |
+| GHSA-2464-fhr4-w9xw (Image Optimization with SVG, critical) | >= 16.0.0, <= 16.4.0 | 16.4.1 (or `sharp` >= 0.35.5) |
+| Other 16.x advisories published 2026-10-07 to 2026-10-22 | up to 16.4.0 | 16.3.8 or 16.4.1 |
+| Seven advisories published 2026-11-16 to 2026-11-19 | up to 16.4.4 | 16.4.5 |
+
+- The pinned 16.3.4 is inside the published range of both named advisories.
+- The lowest version outside every published 16.x range is **16.4.5**. No advisory in that listing names 16.4.5 or 16.4.6.
+- **16.4.6** is chosen: it is the current `latest` tag (published 2026-11-09), one patch above the minimum, and the 16.3 line has no release that clears the November advisories. The choice comes from the ranges above; that another package in this repository's ecosystem uses the same number was not an input.
+- This is a version-range statement only. **No claim is made that any of these advisories is reachable in Oron.** No reachability analysis was done.
+
+## Vinext
+
+- Pinned `vinext` 1.0.0-beta.5 declares no `next` peer or dependency range; its README states it targets Next.js 16.x. There is therefore no published compatibility matrix to select from, and "supported" here means: inside the stated 16.x target, and the Sites build and the compiled Worker tests pass with the pair (evidence below).
+- No GitHub advisory is published for `vinext`.
+- npm `latest` for `vinext` is 1.4.7. Moving from the beta to 1.4.x is a separate change with its own risk for the live Sites host and is not part of this patch.
+
+## Evidence
+
+EVIDENCE_PLACEHOLDER
+
+## Not done, and what else pins Next
+
+- `telegram-relay/package.json` also pins `next` 16.3.4, `vinext` 1.0.0-beta.5 and `sharp` 0.35.4. It is a separate deployable with its own lockfile and is unchanged here.
+- No `next` dependency was found in `agent-runtime-service/` in this checkout, so its pin could not be compared.
+- Publishing this to Sites or deploying it anywhere needs the owner's separate authorization.
