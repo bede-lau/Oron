@@ -2,7 +2,7 @@
  * The account link over HTTP. One handler serves the steps of whichever role the host's runtime names:
  *
  *   new host   GET  begin    shows the verified provider account and a start button
- *              POST begin    opens a challenge, sets the flow cookie, shows the confirmation code
+ *              POST begin    opens a challenge, sets the flow cookie, returns the confirmation code
  *              GET  return   page whose script takes the proof from the fragment and clears the fragment
  *              POST confirm  redeems the proof for the flow that opened the challenge
  *   Sites      GET  approve  page whose script takes the challenge from the fragment
@@ -131,6 +131,29 @@ fetch('${LINK_PATHS.confirm}',{method:'POST',credentials:'same-origin',cache:'no
 });
 })();`;
 
+/**
+ * Start button on the new host. It is a fetch and not a form: under `Referrer-Policy: no-referrer` a browser
+ * sends `Origin: null` with a form post, even a same-origin one, and the begin step refuses that.
+ */
+export const BEGIN_SCRIPT = `(function(){
+var status=document.getElementById('status'),button=document.getElementById('start');
+button.addEventListener('click',function(){
+button.disabled=true;
+fetch('${LINK_PATHS.begin}',{method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',headers:{'content-type':'application/json'},body:'{}'})
+.then(function(response){return response.json();})
+.then(function(started){
+if(!started||!started.ok){status.textContent='Link not started ('+String(started&&started.reason)+').';return;}
+document.getElementById('code').textContent=started.code;
+document.getElementById('approve-new-tab').href=started.approveUrl;
+document.getElementById('approve-same-tab').href=started.approveUrl;
+document.getElementById('intro').hidden=true;
+document.getElementById('started').hidden=false;
+status.textContent='';
+})
+.catch(function(){status.textContent='Link not started.';});
+});
+})();`;
+
 /** Browser step on Sites. The challenge reference arrives in the fragment and is removed from the address at once. */
 export const APPROVE_SCRIPT = `(function(){
 var hash=location.hash;
@@ -141,7 +164,7 @@ function post(path,body){return fetch(path,{method:'POST',credentials:'same-orig
 if(!input.get('challenge')){status.textContent='Nothing to approve. Start from the new site.';return;}
 post('${LINK_PATHS.prepare}',{challenge:input.get('challenge'),target:input.get('target'),binding:input.get('binding')}).then(function(prepared){
 if(!prepared||!prepared.ok){status.textContent=prepared&&prepared.reason==='not_signed_in'?'Sign in to Oron here first, then start again from the new site.':'This link cannot be approved ('+String(prepared&&prepared.reason)+').';return;}
-document.getElementById('account').textContent=prepared.account.userId+' ('+prepared.account.role+')'+(prepared.account.label?' \\u2014 '+prepared.account.label:'');
+document.getElementById('account').textContent=prepared.account.userId+' ('+prepared.account.role+')'+(prepared.account.label?', shown as '+prepared.account.label:'');
 document.getElementById('target').textContent=prepared.target.origin;
 form.hidden=false;
 status.textContent='Type the code shown on the new site. Only approve a link you started yourself.';
@@ -169,30 +192,34 @@ async function newHost(request: Request, step: string, rt: NewHostRuntime): Prom
     if (!session) return signedOut();
     const linked = await resolveLinkedAccount(rt.store, rt.config, session.identity, now);
     if (linked) return page(200, 'Already linked', `<p>This sign-in already opens Oron account <strong id="linked">${esc(linked.userId)} (${esc(linked.role)})</strong>. A link is permanent.</p>${identityList(session)}`);
-    return page(200, 'Link your Oron account', `<p>You are signed in here as:</p>${identityList(session)}<p>Continue only if this is the sign-in you want to use for your existing Oron account. The link is permanent.</p><form method="post" action="${LINK_PATHS.begin}"><button id="start">Start linking</button></form>`);
+    const body = `<p>You are signed in here as:</p>${identityList(session)}`
+      + `<div id="intro"><p>Continue only if this is the sign-in you want to use for your existing Oron account. The link is permanent.</p><button id="start">Start linking</button></div>`
+      + `<div id="started" hidden><p>Your confirmation code:</p><p class="code" id="code"></p>`
+      + `<p>Open Oron on its current site, <strong id="legacy-origin">${esc(rt.config.legacyOrigin)}</strong>, check the account shown there, and type this code. Do not share the code or type it for anyone else.</p>`
+      + `<p><a id="approve-new-tab" target="_blank" rel="noopener noreferrer">Open Oron in a new tab</a> (keeps this code visible)</p>`
+      + `<p><a id="approve-same-tab" rel="noreferrer">Continue in this tab</a> (note the code first)</p></div><p id="status"></p>`;
+    return page(200, 'Link your Oron account', body, BEGIN_SCRIPT);
   }
   if (step === 'begin' && post) {
-    if (!sameOrigin()) return plain(403, 'Open this page on the site and try again.');
+    if (!sameOrigin()) return refused(failed('request_rejected'));
+    if (!await jsonBody(request)) return refused(failed('invalid_request'));
     const session = await rt.session(request);
-    if (!session) return signedOut();
+    if (!session) return refused(failed('not_signed_in'));
     const started = await beginLink(rt.store, rt.config, { identity: session.identity, targetId: target.id, request: requestFacts(request) }, now);
-    if (!started.ok) return page(statusOf(started.reason), 'Link not started', `<p id="reason">${esc(started.reason)}</p>`);
+    if (!started.ok) return refused(started);
     // Too many open flows in one browser: the older ones are dropped rather than left to accumulate.
     const open = [...flows(request).keys()];
     const cookies = (open.length >= MAX_OPEN_FLOWS ? open : []).map(id => flowCookie(id, '', 0));
     cookies.push(flowCookie(started.challengeId, `${started.verifier}.${started.csrfToken}`, Math.max(1, Math.ceil((started.expiresAt - now) / 1000))));
-    const body = `<p>You are signed in here as:</p>${identityList(session)}<p>Your confirmation code:</p><p class="code" id="code">${esc(started.code)}</p>`
-      + `<p>Open Oron on its current site, check the account shown there, and type this code. Do not share the code or type it for anyone else.</p>`
-      + `<p><a id="approve-new-tab" href="${esc(started.approveUrl)}" target="_blank" rel="noopener noreferrer">Open Oron in a new tab</a> (keeps this code visible)</p>`
-      + `<p><a id="approve-same-tab" href="${esc(started.approveUrl)}" rel="noreferrer">Continue in this tab</a> (note the code first)</p>`;
-    return page(200, 'Confirm on Oron', body, undefined, cookies);
+    // The verifier and the form token go only into the cookie. The page gets the code and the Sites address.
+    return json(200, { ok: true, code: started.code, approveUrl: started.approveUrl, expiresAt: started.expiresAt }, cookies);
   }
   if (step === 'return' && get) {
     const session = await rt.session(request);
     if (!session) return signedOut();
     const open: Record<string, string> = {};
     for (const [id, flow] of flows(request)) if (flow) open[id] = flow.csrfToken;
-    const body = `<p id="status">Checking\u2026</p><div id="review" hidden><p>This sign-in:</p>${identityList(session)}<p>will permanently open this Oron account (as stated by the proof, verified when you confirm):</p><p><strong id="stated"></strong></p><button id="confirm">Link these accounts</button></div>`
+    const body = `<p id="status">Checking\u2026</p><div id="review" hidden><p>This sign-in at <strong id="new-origin">${esc(target.origin)}</strong>:</p>${identityList(session)}<p>will permanently open this Oron account from <strong id="legacy-origin">${esc(rt.config.legacyOrigin)}</strong> (as stated by the proof, verified when you confirm):</p><p><strong id="stated"></strong></p><button id="confirm">Link these accounts</button></div>`
       + `<script type="application/json" id="flows">${JSON.stringify(open).replace(/</g, '\\u003c')}</script>`;
     return page(200, 'Finish linking', body, RETURN_SCRIPT);
   }
@@ -220,7 +247,7 @@ async function legacy(request: Request, step: string, rt: LegacyRuntime): Promis
 
   if (step === 'approve' && get) {
     // Static: the account and the target are filled in from the prepare step, never from the address.
-    const body = `<p id="status">Checking\u2026</p><form id="approve" hidden><dl><dt>Your Oron account here</dt><dd id="account"></dd><dt>Will be linked for sign-in at</dt><dd id="target"></dd></dl>`
+    const body = `<p id="status">Checking\u2026</p><form id="approve" hidden><dl><dt>Your Oron account here, at <span id="legacy-origin">${esc(rt.config.legacyOrigin)}</span></dt><dd id="account"></dd><dt>Will be linked for sign-in at</dt><dd id="target"></dd></dl>`
       + `<p><label for="code">Confirmation code</label><br><input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" required></p><button id="submit">Approve this link</button></form>`;
     return page(200, 'Link a new sign-in to Oron', body, APPROVE_SCRIPT);
   }

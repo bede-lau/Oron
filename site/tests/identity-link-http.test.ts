@@ -164,13 +164,12 @@ async function openTab(host: HostName, b: Browser, address: string) {
 }
 const decode = (text: string) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
 const text = (html: string, id: string) => decode(new RegExp(`id="${id}"[^>]*>([^<]*)`).exec(html)?.[1] ?? '');
-const href = (html: string, id: string) => decode(new RegExp(`id="${id}" href="([^"]*)"`).exec(html)?.[1] ?? '');
 
-/** The new host's begin step, as the start button's form post. */
+/** The new host's begin step, as the start button's script sends it. */
 async function begin(b: Browser) {
-  const response = await send('next', b, 'POST', '/account-link/begin', { contentType: 'application/x-www-form-urlencoded' });
-  const html = await response.text();
-  return { status: response.status, html, code: text(html, 'code'), approveUrl: href(html, 'approve-same-tab'), challengeId: new URLSearchParams(new URL(href(html, 'approve-same-tab') || `${SITES}/#`).hash.slice(1)).get('challenge') ?? '' };
+  const response = await post('next', b, 'begin', {});
+  const html = await response.text(), value = JSON.parse(html) as { code?: string; approveUrl?: string };
+  return { status: response.status, html, code: value.code ?? '', approveUrl: value.approveUrl ?? '', challengeId: new URLSearchParams(new URL(value.approveUrl ?? `${SITES}/#`).hash.slice(1)).get('challenge') ?? '' };
 }
 /** The Sites approval page, with the person typing the code. Returns the address Sites sends the browser back to. */
 async function approve(b: Browser, started: { code: string; approveUrl: string }) {
@@ -365,16 +364,19 @@ test('cross-origin and malformed calls are refused on every state-changing step,
   const hostile: Send[] = [{ origin: EVIL }, { origin: null }, { origin: 'null' }, { secFetchSite: 'cross-site' }, { secFetchSite: 'same-site' }, { origin: `${NEW}.attacker.example.test` }, { origin: SITES.replace('https:', 'http:') }];
 
   for (const options of hostile) {
-    assert.equal((await send('next', b, 'POST', '/account-link/begin', { contentType: 'application/x-www-form-urlencoded', ...options, origin: options.origin === undefined ? undefined : options.origin })).status, 403);
+    assert.equal(await reasonOf(await post('next', b, 'begin', {}, options)), '403 request_rejected');
     assert.equal(await reasonOf(await post('sites', b, 'prepare', reference, options)), '403 request_rejected');
     assert.equal(await reasonOf(await post('sites', b, 'approve', { csrfToken: 'A'.repeat(43), code: started.code }, options)), '403 request_rejected');
     assert.equal(await reasonOf(await post('next', b, 'confirm', { challenge: started.challengeId, csrfToken: 'A'.repeat(43), proof: 'a.b.c' }, options)), '403 request_rejected');
   }
+  // What a browser sends for a same-origin form post under no-referrer: refused, which is why the pages use fetch.
+  assert.equal((await send('next', b, 'POST', '/account-link/begin', { contentType: 'application/x-www-form-urlencoded', origin: 'null' })).status, 403);
   // The other host's origin is not this host's origin, in either direction.
   assert.equal(await reasonOf(await post('sites', b, 'prepare', reference, { origin: NEW })), '403 request_rejected');
   assert.equal(await reasonOf(await post('next', b, 'confirm', { challenge: started.challengeId, csrfToken: 'A'.repeat(43), proof: 'a.b.c' }, { origin: SITES })), '403 request_rejected');
   // A form post (what a cross-site page can send without a preflight) is not accepted where JSON is expected.
   for (const contentType of ['application/x-www-form-urlencoded', 'text/plain', 'multipart/form-data']) {
+    assert.equal(await reasonOf(await post('next', b, 'begin', {}, { contentType })), '400 invalid_request');
     assert.equal(await reasonOf(await post('sites', b, 'prepare', reference, { contentType })), '400 invalid_request');
     assert.equal(await reasonOf(await post('sites', b, 'approve', { csrfToken: 'A'.repeat(43), code: started.code }, { contentType })), '400 invalid_request');
     assert.equal(await reasonOf(await post('next', b, 'confirm', { challenge: started.challengeId, csrfToken: 'A'.repeat(43), proof: 'a.b.c' }, { contentType })), '400 invalid_request');
