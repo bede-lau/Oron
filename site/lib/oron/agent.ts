@@ -635,7 +635,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(corrections.length>8)throw new HttpError(400,'Start a new review with the complete event details.');
    const files=prior?await Promise.all(fileMetadata.map(file=>loadModelAttachment(owner,conversation.id,file))):attachments;
    if(files.some(file=>!file))throw new HttpError(409,'An original file is no longer available. Attach it again to review this event.');
-   const extracted=await extractAttachmentEvent(prior?.request||message,corrections,files as ModelAttachment[],prior?.expiresAt||Date.now()+15*60_000,page);
+   const extracted=await extractAttachmentEvent(prior?.request||message,corrections,files as ModelAttachment[],prior?.expiresAt||Date.now()+15*60_000,page,prior?.bookingIntent);
    operationModel=extracted.model;
    extractionStage=extracted.stage;
    review=extracted.review;
@@ -643,11 +643,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(!review)throw new HttpError(409,'Start a new calendar review with the original file.');
   const evidenceRefs:EvidenceRef[]=review.savedSource?[{kind:'saved-source',id:review.savedSource.id,title:review.savedSource.title,url:review.savedSource.url}]:review.webPage?[{kind:'public-page',id:review.webPage.contentHash,title:'Original event page',url:review.webPage.url}]:review.sourceIndexes.map(index=>fileMetadata[index]).filter(Boolean).map(file=>({kind:'attachment',id:file.id,title:file.name,url:`/api/attachments/${encodeURIComponent(file.id)}`}));
   const sources=evidenceRefs.map(({title,url})=>({title,url}));
-  if(prior&&prepareUpload&&review.payload){
+  if(prior&&prepareUpload&&review.payload&&review.bookingIntent!=='unresolved'){
    const action=await ownerActions().create(owner,review.payload,{conversationId:conversation.id,contextMessageRefs,sourceRevisions,evidenceRefs,turn:options.turn,idempotencyKey:options.turn?await turnActionKey(options.turn):'upload-review:'+await actionHash({files:uploadIds,payload:review.payload,reviewExpires:review.expiresAt})});
    return saveUploadReply({summary:'Calendar draft ready. Review the details and approve it when you’re ready',sections:[],sources,followUp:null},{...review,createdActionId:action.id},[action.id]);
   }
-  if(!review.payload)return saveUploadReply({summary:'I need one detail from you. Reply with “Calendar detail:” followed by your answer',sections:[],sources,followUp:review.question},review);
+  if(!review.payload)return saveUploadReply({summary:review.bookingIntent==='unresolved'?'This looks like a slot that isn’t booked yet. Nothing is booked, and I can’t make a booking from an image or file':'I need one detail from you. Reply with “Calendar detail:” followed by your answer',sections:[],sources,followUp:review.question},review);
   const event=review.payload;
   const when=event.allDay?`${event.start} through ${new Date(Date.parse(event.end+'T00:00:00Z')-86400000).toISOString().slice(0,10)} (all day)`:formatInterval(Date.parse(event.start),Date.parse(event.end),event.timeZone)+' ('+event.timeZone+')';
   return saveUploadReply({summary:review.savedSource?'Check the event details from your selected source':review.webPage?'Check the event details from the linked page':'Check the event details from your upload',sections:[{title:event.title,items:[when,...(event.location?[event.location]:[]),'Primary calendar']}],sources,followUp:'Reply “Prepare calendar draft” or send a correction starting with “Calendar detail:”'},review);

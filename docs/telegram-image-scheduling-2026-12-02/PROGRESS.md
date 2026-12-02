@@ -46,3 +46,8 @@ Branch `codex/oron-telegram-image-scheduling`, based on `origin/main` 87c8dfe6. 
 | `node --test tests/*.test.mjs` in `scheduler-service/` | exit 0, 17 pass |
 
 Relay and worker config: no change needed. The relay forwards the raw update and `allowed_updates` already includes `message`, which carries photos and documents.
+
+## Blocking review on b53ccaef
+
+17. Saved `attachment-calendar.ts`: a leading provider verb (book, reserve, enrol, register, RSVP, sign up, tickets) is a calendar request only with an explicit calendar destination; `bookingIntent` is persisted on the review and only the explicit "calendar copy" selection resolves it. Next: `agent.ts` passes the prior intent and words the unresolved reply.
+18. Saved `agent.ts`: passes the stored `bookingIntent` to the extraction, refuses a draft while it is unresolved, and words the unresolved reply. Then a second blocking review (media) arrived: implicit eligibility, text/photo race, payload and reference lifetime, privacy revision pinned to `executeTurn`. Next: tests for the intent fixes, then the media work.
