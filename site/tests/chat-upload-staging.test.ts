@@ -594,7 +594,7 @@ test('staging joins durable admission: an in-flight upload holds the drain, a fr
   assert.deepEqual([...transient.TRANSIENT_RECORD_KINDS], [staging.CHAT_UPLOAD_KIND]);
   assert.deepEqual([...transient.TRANSIENT_OBJECT_PREFIXES], [staging.CHAT_UPLOAD_OBJECT_PREFIX]);
   const stores = { db: workers.env.DB, bucket: workers.env.BUCKET }, db = stores.db;
-  let held: { epoch: number; token: string } | null = null;
+  let held = null as { epoch: number; token: string } | null;
   t.after(async () => { if (held) await cutover.thaw(db, held).catch(() => undefined); });
   const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected;
   const purge = (freeze: { epoch: number; token: string }, enabled = true) => transient.purgeTransientState({ ...stores, enabled, epoch: freeze.epoch, token: freeze.token, now: () => 1234 });
@@ -649,7 +649,7 @@ test('staging joins durable admission: an in-flight upload holds the drain, a fr
   assert.deepEqual(await transient.transientState(stores), { rows: 3, objects: 3 });
 
   // Thaw and refreeze while the purge is deleting: the old epoch's purge stops and records no proof.
-  let second: { epoch: number; token: string } | null = null;
+  let second = null as { epoch: number; token: string } | null;
   bucket.delete = async keys => { bucket.delete = remove; await remove.call(bucket, keys); await cutover.thaw(db, freeze); second = held = await cutover.beginFreeze(db, { now: Date.now(), drainMs: 60_000 }); };
   await assert.rejects(purge(freeze), code('epoch_changed'));
   bucket.delete = remove;
@@ -660,7 +660,7 @@ test('staging joins durable admission: an in-flight upload holds the drain, a fr
   await assert.rejects(purge({ epoch: second!.epoch, token: freeze.token }), code('epoch_changed'), 'and so is the right epoch with the wrong token');
   // A thaw between the row delete and the proof: no proof.
   await workers.env.BUCKET.put(`${staging.CHAT_UPLOAD_OBJECT_PREFIX}${encodeURIComponent(OWNER)}/${'d'.repeat(32)}/0-${'a'.repeat(64)}`, new Uint8Array([1]));
-  let third: { epoch: number; token: string } | null = null;
+  let third = null as { epoch: number; token: string } | null;
   const restore = interleave(t, /INSERT INTO keys[\s\S]*transient|SELECT \?,\?,\? WHERE EXISTS/, 'before', async () => { await cutover.thaw(db, second!); third = held = await cutover.beginFreeze(db, { now: Date.now(), drainMs: 60_000 }); });
   await assert.rejects(purge(second!), code('epoch_changed'));
   restore();
