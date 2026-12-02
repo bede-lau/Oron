@@ -1355,9 +1355,9 @@ async function handle(request:Request){
     // After an owner-approved action changes state, only its linked workflow's read/draft
     // advancement resumes (best-effort); this never approves or executes another action.
     const resumeLinked=async<T>(result:T)=>{const work=import('@/lib/oron/workflow-chat').then(m=>m.resumeRunsForAction(owner,path[1])).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}return result;};
-    if(path[2]==='confirm')return json(await resumeLinked(await actions.confirmAndExecute(owner,path[1],b.revision)));
+    if(path[2]==='confirm')return json(await resumeLinked(await actions.confirmAndExecute(owner,path[1],b.revision,undefined,'web')));
     if(path[2]==='approve')return json(await actions.approve(owner,path[1],b.revision));
-    if(path[2]==='execute')return json(await resumeLinked(await actions.execute(owner,path[1],b.revision)));
+    if(path[2]==='execute')return json(await resumeLinked(await actions.execute(owner,path[1],b.revision,undefined,'web')));
     if(path[2]==='reconcile')return json(await resumeLinked(await actions.reconcile(owner,path[1],b.externalId)));
    }
    throw new HttpError(404,'Action route not found.');
