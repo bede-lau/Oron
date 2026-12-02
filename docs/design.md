@@ -668,6 +668,25 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 | Inventory and selection | List six confirmed active or snoozed records in deadline order and paginate from a stable cursor. Keep positions in the current chat for 15 minutes. The confirmed record and originating conversation must still exist. | The signed fixture lists one page, reads a selected record after another turn, pages forward and rejects a removed confirmation. It excludes another owner and an unconfirmed record. |
 | Verified outcome | Resolve the current status against the exact stored origin and reuse its action receipt and source checks. Bind the reply to the current record, earlier list and paired Telegram identity. | An owner web turn saves a Gmail-sourced task and drafts Calendar. Telegram opens it while waiting, then shows independently verified completion and both exact sources when requested. The fixture sees one provider write after approval. |
 
+
+
+
+### Schedule from a private Telegram image
+
+| Stage | Contract | Verification |
+| --- | --- | --- |
+| Admission | A linked owner's photo or image document enters the existing webhook queue. A stranger's image is not stored. A captionless or forwarded image is recorded as a reference and answered with nothing. | `site/tests/telegram-image-scheduling.test.ts` through `webhookRequest`: stranger, forwarded caption, forwarded text. |
+| Binding | Caption, explicit reply, or one recent captionless image for the exact deictic request. Several recent images, or an album caption, ask which. An expired window, a claimed image, a former chat or a changed privacy revision never supplies an image and is never downloaded. | Fixtures assert zero `getFile` calls, an empty router attachment list and no extraction for each stale case, and the exact bytes for the named image. |
+| Media | 4 MB, JPEG, PNG, WebP or GIF, signature checked. Empty, oversized, unsupported, mislabelled or undownloadable media gets one notice and reaches no model. | Fixture per case; a duplicate delivery sends no second notice. |
+| Turn | The image is stored inside the durable turn and passed to `ask`. The workspace router is offered `clarify_request` and `review_sourced_calendar_event` only. The extraction receives the bytes as `input_image`. No provider write happens in a review. | Fixture asserts the exact tool list, the base64 payload and zero non-GET Google requests. |
+| Intent | "Schedule this" with a dated invitation reviews a calendar copy. Book, register, sign up or tickets states that no booking was made and asks intent. A slot only on offer asks copy or booking before any draft. | Fixtures for each, through the webhook and through `ask` directly. |
+| Approval | Unchanged: "Prepare calendar draft", then Approve & run, then read-back. A lost acknowledgement stays `unknown` with "I’ll check and let you know" until `reconcile` reads the event back; a repeated tap does not write again. Without a Calendar grant the draft has no verified destination and no button. | Fixture: one POST across tap, repeated tap and reconcile; permission trace for the missing grant. |
+| Failure and cleanup | A storage error leaves the update pending for Telegram's retry. A reader error, or the third failed attempt, sends one notice and removes the upload. A re-link during download retires the turn. Disconnect removes all references. | Fixtures: 503 then 200 with one reply, deleted upload, mid-download re-link, disconnect. |
+
+| Review round on b53ccaef | Provider verbs need an explicit calendar destination. An unresolved slot intent survives every correction except the explicit "calendar copy". Displayed continuation commands bypass the router. Only standalone captionless own images are adoptable, and only by a media-pointing request. A committed turn replays before image resolution. Media payloads and references have bounded lives with tombstones. | Fixtures: both reproduced clinic and provider phrases through `ask` with no router call; booking and venue corrections stay unresolved; router scripted to clarify still yields one draft; "Schedule a call with Ada tomorrow" adopts nothing; rejected send then missing media replays the review; stale payload retired on redelivery and drain; privacy change during download. |
+
+Status: implemented and verified with fixtures only (synthetic JPEG and PNG bytes, fake Telegram, model and Google). No live Telegram, model or Calendar run was made. Not covered: a live model's reading of a real poster, PDF or other document types sent in Telegram, and albums as one multi-image review.
+
 ### Reopen a linked review in Telegram
 
 | Component | Contract | Verification |
