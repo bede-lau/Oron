@@ -73,7 +73,7 @@ export async function hostAuthRoute(request: Request, action: string, resolveRun
       const result = await completeSignIn(store, settings, rt.deps, { state, code, error, cookieOf: name => cookieValue(request.headers.get('cookie'), name) }, now);
       const clear = result.attemptId ? [flowCookie(result.attemptId, '', 0)] : [];
       if (!result.ok) return plain(result.reason === 'invalid_request' ? 400 : 403, 'Sign-in did not finish. Start again.', clear);
-      const session = await createSession(store, settings.config, result.identity, now);
+      const session = await createSession(store, settings.config, result.identity, result.tokenExpiresAt, now);
       if (!session) return plain(500, 'Sign-in did not finish. Start again.', clear);
       return redirect(result.returnTo, [...clear, sessionCookie(session.secret, Math.max(1, Math.ceil((session.expiresAt - now) / 1000)))]);
     }

@@ -3,8 +3,7 @@
  *
  * `beginSignIn` makes a one-use attempt: state, nonce and PKCE verifier are random, stored server side under a
  * digest of the state, and tied to this browser by a second random value held only in a host-only cookie.
- * `completeSignIn` spends the attempt before anything else (one winner, whatever follows), requires that
- * cookie, exchanges the code at the configured token endpoint, and checks the ID token: signature by a key
+ * `completeSignIn` requires that cookie, then spends the attempt (one winner among bound callbacks), exchanges the code at the configured token endpoint, and checks the ID token: signature by a key
  * from the configured key set under an allowed algorithm, exact issuer, this client as audience, the nonce
  * of this attempt, and its times. The result is an identity (issuer, client, subject) and nothing else:
  * no email or profile claim is read, and no token is kept, logged or returned.
@@ -54,9 +53,21 @@ export const keySetCache = (): KeySetCache => ({ set: null, fetchedAt: 0, source
 async function boundedJson(fetcher: Fetcher, address: string, init: RequestInit): Promise<unknown> {
   // Redirects are refused: the configured address is the only one this host calls.
   const response = await fetcher(address, { ...init, redirect: 'error', signal: AbortSignal.timeout(OIDC_LIMITS.fetchTimeoutMs), cache: 'no-store' });
-  const text = await response.text();
-  if (!response.ok || text.length > OIDC_LIMITS.maxResponseBytes) throw new Error('response');
-  return JSON.parse(text) as unknown;
+  if (!response.ok || !response.body || Number(response.headers.get('content-length') ?? 0) > OIDC_LIMITS.maxResponseBytes) { await response.body?.cancel().catch(() => {}); throw new Error('response'); }
+  // Counted while reading: a body past the limit is dropped as soon as it crosses it, never held whole.
+  const reader = response.body.getReader(), chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > OIDC_LIMITS.maxResponseBytes) { await reader.cancel().catch(() => {}); throw new Error('response'); }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown;
 }
 async function loadKeys(settings: OidcSettings, deps: OidcDeps, now: number) {
   const value = await boundedJson(deps.fetch, settings.config.jwksUri, { method: 'GET', headers: { accept: 'application/json' } }) as JSONWebKeySet;
@@ -77,7 +88,7 @@ async function verifyIdToken(token: string, settings: OidcSettings, deps: OidcDe
   }
 }
 
-export type SignInResult = { ok: true; identity: Pick<VerifiedIdentity, 'issuer' | 'audience' | 'subject'>; returnTo: string; attemptId: string } | { ok: false; reason: SignInFailure; attemptId: string | null };
+export type SignInResult = { ok: true; identity: Pick<VerifiedIdentity, 'issuer' | 'audience' | 'subject'>; /** The verified ID token's `exp`, in ms. A session never outlives it. */ tokenExpiresAt: number; returnTo: string; attemptId: string } | { ok: false; reason: SignInFailure; attemptId: string | null };
 
 /** Finishes an attempt from the provider's redirect. `cookieOf` reads this browser's cookie for a given name. */
 export async function completeSignIn(db: LinkStore, settings: OidcSettings, deps: OidcDeps, input: { state: unknown; code: unknown; error: unknown; cookieOf(name: string): string | null }, now: number): Promise<SignInResult> {
@@ -85,13 +96,15 @@ export async function completeSignIn(db: LinkStore, settings: OidcSettings, deps
   if (typeof input.state !== 'string' || !TOKEN.test(input.state)) return { ok: false, reason: 'invalid_request', attemptId: null };
   const id = await digest('oidc-state', input.state), fail = (reason: SignInFailure): SignInResult => ({ ok: false, reason, attemptId: id });
   const stored = await storeGet(db, flowKey(id));
-  // Spent first, by exact value: of any number of requests carrying this state, one continues.
-  if (!stored || !changed(await db.prepare('DELETE FROM keys WHERE key=? AND value=?').bind(flowKey(id), stored).run())) return fail('replayed');
+  if (!stored) return fail('replayed');
   let row: FlowRow;
   try { row = JSON.parse(stored) as FlowRow; } catch { return fail('invalid_request'); }
   if (row.v !== 1 || row.expiresAt <= now) return fail('expired');
+  // Checked before the attempt is spent: a callback from a browser that did not start it leaves it usable.
   const browser = input.cookieOf(`${FLOW_COOKIE_PREFIX}${id}`);
   if (!browser || !TOKEN.test(browser) || !constantTimeEqual(await digest('oidc-browser', id, browser), row.binding)) return fail('wrong_browser');
+  // Spent by exact value, before the code is exchanged: of any number of bound callbacks, one continues.
+  if (!changed(await db.prepare('DELETE FROM keys WHERE key=? AND value=?').bind(flowKey(id), stored).run())) return fail('replayed');
   if (input.error !== null && input.error !== undefined) return fail('provider_refused');
   if (typeof input.code !== 'string' || !/^[\x20-\x7e]{1,2048}$/.test(input.code)) return fail('invalid_request');
 
@@ -111,7 +124,8 @@ export async function completeSignIn(db: LinkStore, settings: OidcSettings, deps
   if (Array.isArray(claims.aud) && claims.aud.length !== 1 && claims.azp !== config.clientId) return fail('invalid_token');
   if (claims.azp !== undefined && claims.azp !== config.clientId) return fail('invalid_token');
   if (typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > OIDC_LIMITS.maxIdChars) return fail('invalid_token');
-  return { ok: true, identity: { issuer: config.issuer, audience: config.clientId, subject: claims.sub }, returnTo: row.returnTo, attemptId: id };
+  if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) return fail('invalid_token');
+  return { ok: true, identity: { issuer: config.issuer, audience: config.clientId, subject: claims.sub }, tokenExpiresAt: claims.exp * 1000, returnTo: row.returnTo, attemptId: id };
 }
 
 /** Removes attempts past their expiry. */

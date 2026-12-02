@@ -24,8 +24,10 @@ export function cookieValue(header: string | null, name: string) {
 const sessionIdOf = (secret: string) => digest('host-session', secret);
 
 /** Creates a session for an identity the callback has just verified. Returns the cookie value, once. */
-export async function createSession(db: LinkStore, config: OidcConfig, identity: Pick<VerifiedIdentity, 'issuer' | 'audience' | 'subject'>, now: number) {
-  const secret = randomToken(), id = await sessionIdOf(secret), expiresAt = now + Math.min(config.sessionTtlMs, OIDC_LIMITS.maxSessionTtlMs);
+export async function createSession(db: LinkStore, config: OidcConfig, identity: Pick<VerifiedIdentity, 'issuer' | 'audience' | 'subject'>, tokenExpiresAt: number, now: number) {
+  // The earliest of the configured life, the hard cap and the ID token's own expiry.
+  const secret = randomToken(), id = await sessionIdOf(secret), expiresAt = Math.min(now + Math.min(config.sessionTtlMs, OIDC_LIMITS.maxSessionTtlMs), tokenExpiresAt);
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return null;
   const generation = await storeGet(db, subjectKey(await identityDigest(identity)));
   const row: SessionRow = { v: 1, issuer: identity.issuer, audience: identity.audience, subject: identity.subject, generation, createdAt: now, expiresAt };
   const written = await db.prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(sessionKey(id), JSON.stringify(row), now).run();
