@@ -15,10 +15,11 @@
 import { headers } from "next/headers";
 import * as base from "./composition";
 import { OIDC_PATHS, oidcSettings } from "../oidc/config";
-import { keySetCache } from "../oidc/flow";
+import { keySetCache, safeReturnPath } from "../oidc/flow";
 import { requestIdentity, type HostAuthRuntime } from "../oidc/http";
 import { linkSettings } from "../oidc/link-settings";
 import { linkedIdentityHeaders, type NewHostRuntime } from "../identity-link/http";
+import { resolveLinkedAccount } from "../identity-link/new-host";
 import { storeAccountDirectory } from "../identity-link/sites";
 
 export * from "./composition";
@@ -82,6 +83,12 @@ export async function accessRoute(request: Request, action: string): Promise<Res
   const returnTo = new URL(request.url).searchParams.get("return_to");
   const query = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
   let location = `${action === "signin" ? OIDC_PATHS.signin : OIDC_PATHS.signout}${query}`;
-  if (action === "signin" && await requestIdentity(rt, request.headers.get("cookie"))) location = (await identityLink()) ? "/account-link/begin" : "/";
+  const identity = action === "signin" ? await requestIdentity(rt, request.headers.get("cookie")) : null;
+  if (identity) {
+    // Already signed in. A linked account goes where it was going; only an account with no mapping is offered the link.
+    const link = await linkSettings(settings());
+    const account = link && await resolveLinkedAccount(rt.store, link.config, identity, Date.now());
+    location = account ? safeReturnPath(returnTo) : (await identityLink()) ? "/account-link/begin" : "/";
+  }
   return new Response(null, { status: 303, headers: { ...PRIVATE, Location: location } });
 }
