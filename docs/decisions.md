@@ -647,4 +647,3 @@ Review of d4c3887: the proof named the configured origin but the server never co
 ## 2026-12-02 · Telegram reaches the Vercel host directly, with the relay's checks in process
 
 The relay Site exists because the private Site cannot be called by Telegram. Vercel has no private audience, so the relay's checks (exact path, secret, JSON content type, 150,000 bytes, update id, generic answers, 503 for any failure) move into a default-off ingress in front of the unchanged handler, served on the canonical origin only and inside the existing write admission. The handler's post-authentication part is exported as `acceptTelegramUpdate` so both hosts run one implementation. Registration on Vercel accepts only the deployment's own webhook URL. The secret keeps its name and value so cutover and rollback are each one `setWebhook`. WhatsApp stays the sidecar on the signed inbox ingress; no Meta webhook was introduced. The relay is retained until acceptance.
-

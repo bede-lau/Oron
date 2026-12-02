@@ -202,8 +202,8 @@ test('retry and uncertain states: still processing, failure before send, ambiguo
 test('a frozen source refuses before the update is stored or any provider is called, and takes it after the thaw', async () => {
   const seen = await both(async (id, kind) => {
     const freeze = await cutover.beginFreeze(db, { now: Date.now(), drainMs: 60_000 });
-    let frozen;
-    try { frozen = await deliver(kind, { body: json(ownerMessage(id, '/help')) }); } finally { var during = { calls: [...calls], row: await row(id), admissions: (await cutover.listAdmissions(db)).length }; await cutover.thaw(db, freeze); }
+    let frozen, during;
+    try { frozen = await deliver(kind, { body: json(ownerMessage(id, '/help')) }); } finally { during = { calls: [...calls], row: await row(id), admissions: (await cutover.listAdmissions(db)).length }; await cutover.thaw(db, freeze); }
     const after = await deliver(kind, { body: json(ownerMessage(id, '/help')) });
     return { status: frozen.status, body: frozen.body, during, after, sends: calls.filter(name => name === 'sendMessage').length, row: await row(id) };
   }) as { status: number; body: string; during: { calls: string[]; row: unknown; admissions: number }; after: { status: number }; sends: number; row: { status: string } };
