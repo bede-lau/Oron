@@ -1,7 +1,23 @@
 import type { NextConfig } from "next";
 
-const nextConfig: NextConfig = {
-  /* config options here */
-};
+// The Sites build (vinext) leaves ORON_HOST unset and resolves `cloudflare:workers` to the platform.
+// The native Next.js build for Vercel names its host and gets the Vercel composition root instead.
+const vercelHost = process.env.ORON_HOST === "vercel";
+
+const nextConfig: NextConfig = vercelHost
+  ? {
+      turbopack: {
+        resolveAlias: { "cloudflare:workers": "./lib/host/vercel/composition.ts" },
+      },
+      async rewrites() {
+        return [
+          { source: "/signin-with-chatgpt", destination: "/host-access/signin" },
+          { source: "/signout-with-chatgpt", destination: "/host-access/signout" },
+        ];
+      },
+    }
+  : {
+      /* config options here */
+    };
 
 export default nextConfig;

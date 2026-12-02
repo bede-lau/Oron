@@ -503,3 +503,28 @@ The scheduler can use verified results to prepare the next approval while quiet 
 A reviewed personal commitment is admitted by the shared router, then its exact current proposal is bound to the conversation write. The transaction checks the review, original lineage, expiry, pending turn and any confirmed Telegram pair. It stores the chat confirmation and the follow-up together. The follow-up points to the exact confirmation, which the outcome resolver uses as its source. A split legacy save is repairable only when its stored data still matches the reviewed proposal.
 
 The reminder worker requires a saved confirmation for chat-derived commitments. New commitments with a verified Telegram pair keep that destination. Selection and delivery recheck it; a replacement account cannot inherit the reminder. A commitment deliberately saved without a pair can use a later first pairing.
+
+## Host composition (Sites production, Vercel preview candidate)
+
+Status: **implemented** on `codex/oron-vercel-runtime`, **verified** with fixtures only. Sites is the only production host. Nothing here is deployed.
+
+Application modules depend on five host contracts and never on a host:
+
+| Contract | Sites composition | Vercel composition (`site/lib/host/vercel/composition.ts`) |
+| --- | --- | --- |
+| `cloudflare:workers` `env` | Platform bindings and private settings | A proxy exposing `DB`, `BUCKET` and the allow-listed `SITE_ORIGIN` only. Every other name, including every credential and signing secret, reads as absent |
+| D1 (`DB`) | Sites D1 | In-memory SQLite (`node:sqlite`) behind the same `prepare`, `bind`, `first`, `all`, `run`, `raw`, `batch`, `exec` and `withSession` shapes. `batch` is one `BEGIN IMMEDIATE` transaction; `meta.changes` reports the statement's own changes |
+| R2 (`BUCKET`) | Sites R2 | An in-memory object map with `put`, `get`, `head`, `delete` and `list` |
+| Trusted account identity | Platform-injected `oai-authenticated-user-*` request headers | A header set built only from a verified signed preview session cookie. Request headers are never copied |
+| Background work (`waitUntil`) | Worker `waitUntil` | Next.js `after` |
+| Request-scoped connector binding | `ctx.props.CONNECTORS` bound by the Sites worker | None is supplied; calls report `binding_unavailable` |
+
+The host is chosen at build time. `ORON_HOST=vercel` makes `next.config.ts` alias `cloudflare:workers` to the Vercel composition root; with it unset the config is empty and the Sites build (`vinext`) is unchanged. `lib/host/identity.ts` is the single identity seam: it uses the host's `trustedIdentityHeaders` and `accessRoute` when the composition exports them, and the request headers and a 404 otherwise.
+
+Rules for the Vercel composition:
+
+- Fixture storage exists only when `VERCEL_ENV` is `preview` and `ORON_VERCEL_STORAGE` is `synthetic-fixture`. In any other case `DB` and `BUCKET` are absent and the application answers with its existing unavailable errors. There is no network storage, no local file and no call to Sites.
+- An identity is a HS256 token signed with `ORON_PREVIEW_IDENTITY_SECRET` (32 characters or more, read only inside the composition root), with the fixed issuer and audience, a subject under `vercel-preview-synthetic:`, an email under `oron-preview.invalid` and a lifetime of at most 12 hours. Anything else is no identity. The fixture owner is the pinned subject `vercel-preview-synthetic:owner`; ownership is never derived from an email, and no Sites owner or student ID can be expressed.
+- The fixture database is per process and is lost on restart. It is not a store and must never hold real data.
+
+The remaining path to a real preview and to cutover is gated in [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md).

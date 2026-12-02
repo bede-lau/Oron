@@ -1,0 +1,30 @@
+# Vercel runtime migration: progress checkpoint
+
+Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d2c89772`.
+
+## Done
+- Probe: unmodified `next build` (next 16.3.4, Turbopack, Node 24.23.0) compiles and type checks; fails only at `cloudflare:workers` during page data collection.
+- docs/decisions.md: host composition seam decision appended.
+
+## Next
+- site/lib/host/vercel/{composition,fixture-d1,fixture-r2,preview-identity}.ts, site/lib/host/identity.ts
+- chatgpt-auth.ts one-line seam, next.config.ts alias + rewrites, access route, vercel.json
+- contract tests (loader + real route handlers), `next start` HTTP check, both builds
+- architecture.md, design.md, MIGRATION.md
+- site/lib/host/vercel/fixture-d1.ts written (not yet tested).
+- site/lib/host/vercel/fixture-schema.ts (generated from drizzle/*.sql) and fixture-r2.ts written (not yet tested).
+- site/lib/host/vercel/preview-identity.ts written (not yet tested).
+- composition.ts, lib/host/identity.ts, app/host-access/[action]/route.ts, chatgpt-auth.ts seam, next.config.ts alias written (deviation: these five were saved in one command before this note). Untested.
+- Verified: `tsc --noEmit` exit 0; `ORON_HOST=vercel next build` exit 0 (18 routes). Found /browser and /compositions prerendered static because the identity seam returned before reading the request; fixed in composition.ts (rebuild pending).
+- tests/vercel-host-contract.test.ts written (first run pending).
+- fixture-d1.ts: plain fields instead of parameter properties (Node type stripping).
+- vercel-host-contract.test.ts: 9 of 10 passed on first full run; connector test needed the .mjs to .mts resolution in the test hook (fixed, rerun pending).
+- Verified: tests/vercel-host-contract.test.ts 10/10 pass.
+- Added vercel.json, scripts/vercel-preview-identity.mjs, tests/host-identity-sites.test.ts, tests/vercel-next-start.e2e.mjs, package.json scripts build:vercel and test:vercel (deviation: one command). Runs pending.
+- Native build after dynamic fix: exit 0, every identity-gated route dynamic. host-identity-sites test 2/2.
+- next start e2e: sign-in POST answered 403 because request.url origin differs from the browser Origin under next start; composition.ts now compares Origin host with the Host header. Rebuild and rerun pending.
+- Rebuild exit 0; sign-in now passes. e2e sets SITE_ORIGIN (the allow-listed canonical origin) so the existing unchanged write-origin check in lib/oron/auth.ts accepts the test origin. Rerun pending.
+- e2e under next start: 2/2 pass.
+- Docs written: architecture.md and design.md sections, vercel-runtime/MIGRATION.md. Next: CI steps, tsc, lint, full backend tests versus baseline, Sites build, workerd checks.
+- Final evidence on Node v24.23.0 (all exit 0): `npx tsc --noEmit`; `npm run lint` (0 errors, 48 existing warnings, none in new files); `npm run test:backend` 3584 tests, 3566 pass, 0 fail, 18 skipped (opt-in live checks); `npm run build` (Sites, vinext); compiled Worker checks 63 tests, 53 pass, 0 fail, 10 skipped (opt-in live); `npm run build:vercel`; `node --test tests/vercel-next-start.e2e.mjs` 2/2; contract tests 10/10 and 2/2.
+- Not verified: Node 22.13 (only Node 24 run), any Vercel deployment, any real store or provider.

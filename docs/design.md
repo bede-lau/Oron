@@ -617,3 +617,31 @@ Make a fresh booking request with the title and time after Oron verifies the can
 | Chat and capture store | The model selects the review operation. Capture validation binds the literal current proposal, exact review message, expiry, contact access and turn. A new follow-up and the chat receipt share one database transaction. A retry can repair an exact unchanged legacy split insert. | Signed fixtures interrupt the confirmation insert, retry the same update, and verify one follow-up and acknowledgement. A legacy split record sends nothing until repaired. |
 | Telegram and due worker | A changed pair blocks capture before commit. The old inbound update is retired. A due reminder requires its saved chat confirmation and, when present, its original pair. Delivery rechecks the pair before contacting Telegram. | Signed fixture relinks during model dispatch and again before delivery. The replacement pairing receives nothing. Restoring the original pair delivers once. |
 | Outcome resolver | New rows use the exact confirmation message as evidence. Previously confirmed rows without a stored confirmation ID can resolve their same-chat acknowledgement. | The full workflow suite exercises a captured commitment through separately reviewed actions and independent provider evidence. |
+
+## Vercel preview candidate (fixture only)
+
+Lifecycle of a preview request:
+
+1. An operator mints a synthetic session with `site/scripts/vercel-preview-identity.mjs` and posts it in the form at `/signin-with-chatgpt` (rewritten to `/host-access/signin`). The token is verified, then stored as the `__Host-oron-preview-session` cookie (HttpOnly, Secure, SameSite=Lax). A cross-origin post is refused.
+2. Each request reads the cookie, verifies it again and builds the trusted identity headers. Exactly one cookie of that name must be present.
+3. Existing owner pinning, scope checks, write-origin checks, leases and compare-and-swap run unchanged against the fixture D1 and R2.
+4. Signed scheduler ticks, automation drains, provider webhooks, OAuth token sealing and connector calls are rejected, because their secrets and bindings are not readable on this host.
+
+Limits: token at most 2048 characters, session at most 12 hours, secret at least 32 characters.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Client `oai-authenticated-user-*` headers ignored on Vercel, on `/api`, `/mcp` and pages | verified (fixture) | `tests/vercel-host-contract.test.ts`, `tests/vercel-next-start.e2e.mjs` |
+| Forged, unsigned, expired, over-lifetime, wrong issuer or audience, non-namespaced and duplicate sessions rejected | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Same email with a different subject is not the owner; first-owner bootstrap flag unreadable | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Storage and sign-in closed outside an explicit preview fixture deployment | verified (fixture) | both files above |
+| Atomic batch rollback, compare-and-swap `meta.changes`, single-winner insert, scheduler tick lock | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| R2 put, get, list paging, delete, per-identity prefixes through the store | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Scheduler, automation, Telegram webhook and token sealing reject without readable secrets | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Connector binding unavailable; background work handed to `after` | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Embedded fixture schema equals `drizzle/*.sql` | verified | `tests/vercel-host-contract.test.ts` |
+| Sites identity path and absence of the access route | verified (fixture) | `tests/host-identity-sites.test.ts` |
+| Native build serves the above over HTTP under `next start` | verified (local, fixture) | `tests/vercel-next-start.e2e.mjs` |
+| Deployment on Vercel, Vercel Deployment Protection, real storage, providers, scheduler, webhooks, MCP auth, 6 MiB uploads | intended, gated | [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md) |
+
+None of these rows is live-cloud or signed-in evidence.

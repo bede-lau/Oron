@@ -9,6 +9,8 @@
     "install:ci": "node scripts/install-ci.mjs",
     "dev": "node scripts/run-framework.mjs dev",
     "build": "node scripts/run-framework.mjs build",
+    "build:vercel": "ORON_HOST=vercel next build",
+    "test:vercel": "node --experimental-loader ./tests/node-loader.mjs --test tests/vercel-host-contract.test.ts tests/host-identity-sites.test.ts && node --test tests/vercel-next-start.e2e.mjs",
     "test:backend": "node --experimental-loader ./tests/node-loader.mjs --test tests/*.test.ts",
     "test:inbox": "node --experimental-loader ./tests/node-loader.mjs --test tests/*inbox*.test.ts tests/personal-inbox*.test.mjs",
     "bench:memory": "node --experimental-loader ./tests/node-loader.mjs --test tests/memory-benchmark-suite.test.ts",
