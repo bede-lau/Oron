@@ -54,7 +54,9 @@ Names only. None was created or read from a real environment.
 | Compiled `next start`: Telegram route off by default and with the secret alone; with settings, nine gates, an ignored update acknowledged twice, the secret absent from logs | verified (local compiled build) | `site/tests/vercel-webhooks.e2e.mjs` |
 | Compiled `next start`: signed sidecar ingress off by default; Sites bearer, wrong secret and moved operation 401; other host 421; a valid proof reaches the operation and is receipted; replay 401; enrollment for another owner 409 | verified (local compiled build) | same file |
 | Provider dispatch, deduplication and delivery states inside a compiled Vercel build | **not verifiable yet**: the composition exposes no bot token or model setting | |
-| Student Telegram updates on the Vercel ingress | shared code (`acceptTelegramUpdate`); existing student tests pass; no separate ingress scenario | `tests/student-telegram*.test.ts` |
+| Student Telegram through the direct Vercel ingress, synthetic students: wrong secret changes nothing; `/start` proof then browser confirmation links and sends nothing; a linked student's message gets exactly one delivery, a duplicate none, an unlinked chat none; a superseded link and a confirmation against a stale version are refused with nothing sent; group, other sender, bot and the other student's token link nothing; a store with no owner stores and sends nothing | verified (fixture store, intercepted Bot API) | `site/tests/student-telegram-ingress.test.ts` (3) |
+| Student dining hand-off (`acbb17b`, PR #215) through the ingress | **not in this source**: `acbb17b` is on `main` only and this branch is based on `1089982`. To be covered when the branches are integrated | |
+| Compiled route with a dispatch-mock composition (bot token and model reachable, providers intercepted) | **final gate, open**: needs the production composition | |
 | Anything on the real platform or against Telegram | **not run** | |
 
 ## Needs hosted confirmation
@@ -83,21 +85,28 @@ Cutover:
 8. From the Vercel app, as the owner, run `POST /api/telegram/webhook-register`. It calls `setWebhook` with the Vercel URL and the same secret, and confirms with `getWebhookInfo`.
 9. Send `/help` from the paired account. Accept when one reply arrives, `telegram_updates` on Vercel shows that update `done`, and `getWebhookInfo` shows the Vercel URL with no last error. Updates queued during the freeze are delivered to Vercel in order; their ids are new to the restored store only if they were never stored on Sites, and a stored one is not replayed.
 
-Rollback (any time before the relay is retired):
+Rollback (any time before the relay is retired). Until the webhook is repointed Vercel can still receive real traffic, so the Vercel writer is closed first and Sites stays frozen until the stores agree. Sites has been frozen since step 6 and is not thawed before step 16.
 
-10. Call `setWebhook` with the relay URL and the same secret: on Sites, `POST /api/telegram/webhook-register` after thawing Sites; or the relay URL can be registered by the same owner action there. Nothing on the relay changes.
-11. Set `ORON_TELEGRAM_INGRESS` to unset on Vercel; the route answers 503 again.
-12. Updates answered on Vercel after step 8 exist only in the Vercel store. Before thawing Sites, decide whether to carry those `telegram_updates` rows back; without them a redelivery of the same update id on Sites would be answered again.
+10. Stop inbound delivery on Vercel: unset `ORON_TELEGRAM_INGRESS` (and `ORON_INBOX_INGRESS` for the sidecar). `POST /api/telegram/webhook` now answers 503 before any store access, so Telegram keeps new updates queued and retries them. The webhook still points at Vercel.
+11. Freeze the Vercel store with the cutover freeze and wait for `drained` with zero admissions. This closes every other writer (browser, scheduler, sidecar) and lets in-flight updates finish or fail. No update may remain mid-flight: every `telegram_updates` row on Vercel is then `done`, `failed`, `uncertain`, or a `pending`, `processing` or `sending` row whose admission has ended.
+12. Reconcile everything Vercel accepted since step 8 into the frozen Sites store, using the cutover transfer in the reverse direction (not a hand edit). This is required, not optional, and includes:
+    - every `telegram_updates` row, with its status, attempts and reply. Terminal ids (`done`, `failed`, `uncertain`) so a redelivered update is never answered twice; `uncertain` stays `uncertain` and is never resent; `pending`, `processing` and `sending` rows keep their state so Telegram's retry of that update resumes or is refused exactly as it would have been on Vercel;
+    - conversations, turns, actions and their outcomes, settings, student bindings and inbox state written in that window, including pending and uncertain inbox deliveries.
+13. Verify parity before anything else changes: the transfer's digest of the Vercel source equals the digest of what Sites now holds, and the count and per-status set of `telegram_updates` ids match. If they do not, stop here with both stores frozen and the webhook still on Vercel (Telegram is queueing, nothing is lost) and resolve the difference.
+14. Repoint the single webhook while both writers are closed. This is an operator-side change that must be explicitly authorized: one `setWebhook` call with the relay URL, the unchanged secret and the same `allowed_updates` and `max_connections: 1`, made by the operator with the bot token. It cannot be made through the app's `webhook-register` action, which is a write on a frozen store. Confirm with `getWebhookInfo` that the URL is the relay's. The relay answers 503 while Sites is frozen, so Telegram keeps queueing.
+15. Leave the Vercel store frozen and its ingress settings unset. Do not thaw Vercel.
+16. Thaw Sites only now, after parity (step 13) and the repoint (step 14). Queued updates arrive through the relay in order; ids that Vercel already handled are found in the reconciled rows and are not answered again.
+17. Accept the rollback as in step 9, against Sites: `/help` gets one reply, the row is `done` on Sites, `getWebhookInfo` shows the relay URL with no last error, and the pending count falls to zero.
 
 Retire the relay only after acceptance: remove its two secrets and its deployment, then rotate `TELEGRAM_WEBHOOK_SECRET` with one more `webhook-register`.
 
-The WhatsApp sidecar has no provider-side registration. Its cutover is the sidecar's own environment: set `ORON_SITE_ORIGIN` to the Vercel origin and `ORON_INBOX_INGRESS_SECRET`, restart it; rollback is restoring the Sites origin and removing the secret. The sidecar keeps undelivered events in its spool across the switch.
+The WhatsApp sidecar has no provider-side registration. Its cutover is the sidecar's own environment: set `ORON_SITE_ORIGIN` to the Vercel origin and `ORON_INBOX_INGRESS_SECRET`, restart it. On rollback it is stopped before step 10, its inbox state is part of the reconciliation in step 12, and it is restarted against the Sites origin without the secret only after step 16. The sidecar keeps undelivered events in its spool across the switch.
 
 ## Commands
 
 ```
 cd site
-node --experimental-loader ./tests/node-loader.mjs --test tests/telegram-ingress.test.ts tests/telegram-webhook.test.ts tests/inbox-image-event.test.ts
+node --experimental-loader ./tests/node-loader.mjs --test tests/telegram-ingress.test.ts tests/student-telegram-ingress.test.ts tests/telegram-webhook.test.ts tests/inbox-image-event.test.ts
 (cd ../telegram-relay && node --test tests/telegram-relay.test.mjs)
 npm run build:vercel && node --test tests/vercel-webhooks.e2e.mjs
 npx tsc --noEmit -p . && npm run build && npm run test:backend
