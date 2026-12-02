@@ -8,6 +8,10 @@ import { registerHooks } from 'node:module';
 import { createFixtureD1 } from '../lib/host/vercel/fixture-d1';
 import { createFixtureR2 } from '../lib/host/vercel/fixture-r2';
 import { FIXTURE_SCHEMA } from '../lib/host/vercel/fixture-schema';
+import { createLibsqlD1 } from '../lib/host/persistence/libsql-d1';
+import { MigrationError, assertRestoreVerified } from '../lib/host/persistence/rehearsal';
+import { hostPrivateTransport } from '../lib/host/cutover/transport';
+import { SQL_ORIGIN, createFetchSqlStore } from './fetch-sql-port';
 
 type Slots = { __oronCutoverEnv: Record<string, unknown>; __oronCutoverUser: unknown; __oronCutoverHandedOff: Promise<unknown>[] };
 const slots = globalThis as unknown as Slots;
@@ -18,9 +22,12 @@ slots.__oronCutoverEnv = {};
 // Every outbound request in this file lands here. Installed before the fence first wraps `fetch`, so it is what the fence dispatches to.
 type Outbound = { method: string; url: string };
 const outbound: Outbound[] = [];
+let sqlServer: ((method: string, body: string) => Promise<Response>) | null = null;
 let provider: (request: Outbound) => Response | Promise<Response> = () => Response.json({ ok: false }, { status: 500 });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = { method: (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase(), url: String(input instanceof Request ? input.url : input) };
+  // The synthetic SQL endpoint is storage, not a provider: it is answered here and kept out of the provider record.
+  if (request.url.startsWith(SQL_ORIGIN) && sqlServer) return sqlServer(request.method, String(init?.body ?? ''));
   outbound.push(request);
   return provider(request);
 }) as typeof fetch;
@@ -165,6 +172,8 @@ test('MCP: protocol reads stay open during a freeze; a tool that writes is 503 w
   console.log('MCP tool audit during freeze: ' + JSON.stringify(audit));
   assert.equal(audit.oron_run_updates, 503);
   assert.equal(audit.oron_check_goals, 503);
+  // Its Telegram status read is sent as POST, which the outbound fence cannot tell from a mutation.
+  assert.equal(audit.oron_status, 503);
   assert.equal(await count(db, "SELECT COUNT(*) AS total FROM keys WHERE key NOT LIKE 'migration:%' AND key<>'owner'"), 0);
   assert.equal(await count(db, 'SELECT COUNT(*) AS total FROM records'), 0);
   await awaitDrain({ db, bucket }, { token: freeze.token, now, sleep });
@@ -249,4 +258,84 @@ test('fence off: the outbound wrapper, once installed, passes every request stra
   await call('/api/service/telegram-setup', { method: 'POST', body: '{}' });
   assert.ok(outbound.some(request => request.method === 'POST' && /\/setWebhook$/.test(request.url)));
   assert.equal(await migrationRows(db), 2, 'only the freeze and its epoch; no admission was ever written');
+});
+
+test('a database reached over fetch (every statement a POST): with the host-private transport, reads and freeze maintenance stay open during a freeze while database writes and provider POSTs stay refused', async () => {
+  const { bucket } = host(true), sql = createFetchSqlStore();
+  sqlServer = sql.serve;
+  // The store is opened the way the host opens it: the client is handed the host's own transport.
+  const db = createLibsqlD1(sql.port(hostPrivateTransport()));
+  slots.__oronCutoverEnv.DB = db;
+  await db.exec(FIXTURE_SCHEMA.replaceAll('--> statement-breakpoint', ''));
+  await owner(db);
+  provider = () => Response.json({ ok: true, result: { url: 'https://synthetic-relay.chatgpt.site/api/telegram/webhook', pending_update_count: 0 } });
+
+  // Running: the routes work on this store, and a provider POST is dispatched.
+  const running = await call('/api/scheduler/tick', { method: 'POST', headers: scheduler.tickHeaders(SCHEDULER_SECRET), body: '{}' });
+  assert.equal(running.status, 200, await running.clone().text());
+  outbound.length = 0;
+  await call('/api/service/telegram-setup', { method: 'POST', body: '{}' });
+  assert.ok(outbound.some(request => request.method === 'POST' && /\/setWebhook$/.test(request.url)));
+  await settled();
+  assert.deepEqual(await listAdmissions(db), []);
+
+  const freeze = await beginFreeze(db, { now: now(), drainMs: 5000 });
+  outbound.length = 0;
+  const before = sql.requests;
+  // Reads through the real routes: each is a POST to the SQL endpoint and none is taken for a provider mutation.
+  assert.equal((await call('/api/metrics')).status, 200);
+  assert.equal((await call('/api/privacy-revision')).status, 200);
+  assert.equal((await call('/api/goals')).status, 200);
+  assert.equal((await rpc('tools/list')).status, 200);
+  assert.ok(sql.requests > before, 'the reads reached the database');
+  // Maintenance on the unfenced binding: freeze status, the drain, the quiescence proof and the restore-gate read.
+  const drained = await awaitDrain({ db, bucket }, { token: freeze.token, now, sleep });
+  assert.deepEqual(await confirmQuiescent({ db, bucket }, { epoch: freeze.epoch, now: now() }), drained);
+  await assert.rejects(assertRestoreVerified({ db, bucket }, 'd'.repeat(64)), (error: unknown) => error instanceof MigrationError && error.code === 'not_verified');
+  // Writes and provider POSTs are refused exactly as on a binding.
+  const keys = await count(db, "SELECT COUNT(*) AS total FROM keys WHERE key NOT LIKE 'migration:%'");
+  for (const refused of [
+    await call('/api/scheduler/tick', { method: 'POST', headers: scheduler.tickHeaders(SCHEDULER_SECRET), body: '{}' }),
+    await call('/api/google/start', { method: 'POST', body: '{}' }),
+    await telegram(update(7201)),
+    await call('/api/service/telegram-setup', { method: 'POST', body: '{}' }),
+    await rpc('tools/call', { name: 'oron_run_updates', arguments: {} }),
+  ]) { assert.equal(refused.status, 503); assert.equal(refused.headers.get('retry-after'), '30'); }
+  assert.equal((await call('/api/scheduler/tick', { method: 'POST', headers: { authorization: 'Oron-HMAC ' + '0'.repeat(64) }, body: '{}' })).status, 401);
+  assert.deepEqual((outbound as Outbound[]).filter(request => request.method !== 'GET'), [], 'no provider POST was dispatched');
+  assert.equal(await count(db, "SELECT COUNT(*) AS total FROM keys WHERE key NOT LIKE 'migration:%'"), keys);
+  assert.equal(await count(db, 'SELECT COUNT(*) AS total FROM telegram_updates'), 0);
+  assert.deepEqual(await confirmQuiescent({ db, bucket }, { epoch: freeze.epoch, now: now() }), drained);
+  await thaw(db, { token: freeze.token });
+  assert.equal((await call('/api/scheduler/tick', { method: 'POST', headers: scheduler.tickHeaders(SCHEDULER_SECRET), body: '{}' })).status, 200);
+  sqlServer = null;
+});
+
+test('control: the same store resolving the global fetch is misclassified during a freeze, which is why the host hands its storage client a private transport', async () => {
+  const { bucket } = host(true), sql = createFetchSqlStore();
+  sqlServer = sql.serve;
+  const db = createLibsqlD1(sql.port(((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init)) as typeof fetch));
+  slots.__oronCutoverEnv.DB = db;
+  await db.exec(FIXTURE_SCHEMA.replaceAll('--> statement-breakpoint', ''));
+  await owner(db);
+  assert.equal((await call('/api/metrics')).status, 200);
+  // The freeze row has to be written on the engine directly: through the wrapped fetch even that is refused once frozen.
+  // Through the wrapped fetch even the freeze's own read-back is refused once the row is in.
+  await assert.rejects(beginFreeze(db, { now: now(), drainMs: 5000 }), /paused/);
+  assert.notEqual((await call('/api/metrics')).status, 200, 'a frozen read travels as POST and is refused');
+  await assert.rejects(listAdmissions(db), /paused/);
+  void bucket;
+  sqlServer = null;
+});
+
+test('the libSQL web client uses the transport it is given and never the global fetch', async () => {
+  const { createClient } = await import('@libsql/client/web');
+  const seen: Array<[string, string]> = [];
+  const transport = (async (input: RequestInfo | URL, init?: RequestInit) => { const request = input instanceof Request ? input : new Request(input, init); seen.push([request.method, new URL(request.url).pathname]); return new Response('unavailable', { status: 503 }); }) as typeof fetch;
+  outbound.length = 0;
+  const client = createClient({ url: 'https://synthetic-sql.example.test', authToken: 'synthetic-database-token', intMode: 'number', fetch: transport });
+  await assert.rejects(client.execute('SELECT 1'));
+  assert.ok(seen.length > 0 && seen.every(([method, path]) => method === 'POST' && /^\/v[23]\/pipeline$/.test(path)), JSON.stringify(seen));
+  assert.deepEqual(outbound, [], 'the global fetch was not used');
+  client.close();
 });

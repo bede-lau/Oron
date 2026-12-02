@@ -296,6 +296,18 @@ test('the application reaches storage only through the two fenced accessors', ()
   };
   walk(join(root, 'lib')); walk(join(root, 'app'));
   assert.deepEqual(offenders, ['lib/oron/store.ts']);
+  // The host-private transport is reachable only from the module that opens a hosted store and from the fence itself.
+  const importers: string[] = [];
+  const find = (directory: string) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) { if (!/node_modules|\.next|dist$/.test(path)) find(path); continue; }
+      if (/\.(ts|tsx|mts|mjs)$/.test(entry.name) && /cutover\/transport['"]/.test(readFileSync(path, 'utf8'))) importers.push(path.slice(root.length));
+    }
+  };
+  for (const directory of ['lib', 'app', 'build', 'scripts']) find(join(root, directory));
+  assert.deepEqual(importers.sort(), ['lib/host/vercel/hosted-connect.ts']);
+  assert.match(readFileSync(join(root, 'lib/host/cutover/runtime.ts'), 'utf8'), /from "\.\/transport"/);
   const store = readFileSync(join(root, 'lib/oron/store.ts'), 'utf8');
   assert.match(store, /export const runtime=\(\)=>hostEnvironment\(\) as OronEnv;/);
   assert.match(store, /return hostDatabase\(/);
