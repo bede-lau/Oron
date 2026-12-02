@@ -456,6 +456,52 @@ test('review 22: every invocation, retry and reread is durably reserved before d
  assert.equal(pending.steps.research.status,'pending');assert.equal(pending.budget.invocations,1,'the consumed invocation stays recorded');
 });
 
+test('interrupted Gmail plans only draft from the original verified evidence',async t=>{
+ const run=await plannedRun(t);
+ const source={id:'mail',revision:12};
+ const connection={provider:'google',field:'googleRefreshToken',fingerprint:'mailbox-a'};
+ const doc={id:'invite-a',sourceId:source.id,title:'Invitation',url:'https://mail.google.com/mail/u/0/#all/invite-a',content:'The fair opens 1 May.',provider:'gmail'};
+ run.plan={...run.plan,steps:[
+  {...run.plan.steps[0],module:'gmail.search'},
+  run.plan.steps[1],
+  {id:'send',module:'action.email',version:1,dependsOn:['answer'],inputs:[{name:'to',source:'literal',value:'a@example.test'},{name:'subject',source:'literal',value:'Fair'},{name:'body',source:'step',fromStep:'answer',field:'summary'}],required:true},
+ ]};
+ run.steps.send={status:'pending',attempts:0};
+ const reads=(message=doc,identity=connection)=>async()=>({status:'ok',documents:[message],sources:[source],connection:identity});
+ let clock=run.createdAt;
+ const initial=await runner.executeRun(run as never,baseAdapters({gmailSearch:reads(),now:()=>clock}),{save:async saved=>{
+  if(saved.steps.research?.status==='succeeded')clock=run.createdAt+101;
+  return structuredClone(saved);
+ }},{budgetMs:100});
+ assert.equal(initial.status,'running');
+ assert.equal(initial.steps.answer?.status,'pending');
+ assert.match(initial.steps.research?.evidenceWitness??'',/^[a-f0-9]{64}$/);
+ assert.ok(!JSON.stringify(initial).includes(doc.content),'the digest does not store the email body');
+
+ let reasoning=0,drafted=0;
+ const resume=(saved:typeof initial,gmailSearch=reads())=>runner.executeRun(saved,baseAdapters({gmailSearch,
+  model:async()=>{reasoning++;return {abstained:false,summary:'Opens 1 May.',points:[{text:'Opens 1 May.',evidenceIds:[doc.id]}]};},
+  createAction:async(payload:Data)=>{drafted++;assert.equal(payload.to,'a@example.test');assert.match(payload.body,/Opens 1 May/);return {id:'exact-draft',status:'draft',payload};},
+ }),memoryPersistence() as never);
+ for(const changed of [reads({...doc,content:'The fair opens 2 May.'}),reads({...doc,id:'invite-b'}),reads(doc,{...connection,fingerprint:'mailbox-b'})]){
+  const result=await resume(initial,changed);
+  assert.equal(result.status,'stale');
+  assert.equal(result.steps.answer?.status,'blocked');
+  assert.match(result.limitations.at(-1)??'',/evidence changed/i);
+ }
+ const legacy=structuredClone(initial);
+ delete legacy.steps.research?.evidenceWitness;
+ assert.equal((await resume(legacy)).status,'stale');
+ assert.equal(reasoning,0);
+ assert.equal(drafted,0);
+
+ const resumed=await resume(initial);
+ assert.equal(resumed.status,'awaiting_approval');
+ assert.deepEqual(resumed.actionIds,['exact-draft']);
+ assert.equal(reasoning,1);
+ assert.equal(drafted,1);
+});
+
 test('review 23: an interrupted running read step is re-executed; an interrupted action step recovers its draft by stable key',async t=>{
  const run=await plannedRun(t);run.steps.research={status:'running',attempts:1};
  let webCalls=0;const recovered=await runner.executeRun(run as never,baseAdapters({webResearch:async()=>{webCalls++;return {status:'ok',documents:[{id:'web-1',sourceId:null,title:'Fair',url:'https://example.org/fair',content:'x',provider:'web'}]};}}),memoryPersistence() as never);
