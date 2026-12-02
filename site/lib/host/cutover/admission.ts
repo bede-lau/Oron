@@ -120,7 +120,8 @@ async function owned(db: D1Database, token: string) {
 
 /** A digest of everything an export would carry. Migration rows and reserved objects are outside it. */
 export async function sourceDigest(stores: Stores, now: number) {
-  const manifest = await exportSnapshot({ ...stores, archive: createMemoryArchive(), now: () => now });
+  // Transient transport state (lib/host/persistence/transient.ts) is outside this digest; it is purged after the drain.
+  const manifest = await exportSnapshot({ ...stores, archive: createMemoryArchive(), now: () => now, transient: "exclude" });
   const summary = JSON.stringify({ schema: manifest.schemaDigest, tables: manifest.tables.map(table => [table.name, table.rows, table.digest]), objects: [manifest.objects.count, manifest.objects.digest] });
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(summary)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
