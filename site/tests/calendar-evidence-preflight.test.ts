@@ -2422,7 +2422,9 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
     assert.ok(payload.tools.some((tool:Data)=>tool.name==='reply_directly'),'Inventory is available alongside ordinary chat');
     assert.ok(payload.tools.some((tool:Data)=>tool.name==='search_personal_sources'),'Inventory is available alongside normal source reads');
     assert.equal(typeof parsed.commitmentInventory.pageAvailable,'boolean');
-    assert.doesNotMatch(JSON.stringify(parsed),/Send the rehearsal|fixture-web-origin|Backlog item|Other owner secret|18a3210567890abc/);
+    assert.doesNotMatch(JSON.stringify(parsed),/fixture-web-origin|18a3210567890abc/);
+    assert.doesNotMatch(JSON.stringify(parsed.recentTurns.filter((turn:Data)=>turn.role==='assistant')),
+     /Send the rehearsal|Backlog item|Other owner secret/);
     assert.ok(parsed.recentTurns.every((turn:Data)=>!turn.text.includes('Here’s the linked review')));
    }
   }
@@ -2475,13 +2477,37 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
   assert.equal(reply.status,200,await reply.text());
   return f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body;
  };
- const telegram=async(text:string,op:'list'|'more'|'status'|'review'|'chat',position:number|null=null)=>{
+ const telegram=async(text:string,op:'list'|'more'|'status'|'review'|'chat'|'named_status'|'named_review'|'legacy_status',
+  position:number|null=null,title:string|null=null)=>{
   t.mock.timers.tick(1);
   const id=++seq;
-  f.router.push(op==='chat'?{tool:'reply_directly',args:{reply:'hey'}}:{tool:'read_owner_commitments',args:{operation:op,position}});
+  f.router.push(op==='chat'?{tool:'reply_directly',args:{reply:'hey'}}
+   :op==='legacy_status'?{tool:'track_commitment_outcome',args:{operation:'status',commitmentTitle:title,planTitle:null}}
+   :{tool:'read_owner_commitments',args:{operation:op,position,title}});
   return deliver({update_id:id,message:{message_id:id,text,chat,from}});
  };
  testingInventory=true;
+ const named=await telegram('How’s “'+task+'” going? Cite the source','named_status',null,task);
+ assert.match(String(named?.text),/still open/i);
+ assert.ok(named?.entities?.some((entity:Data)=>entity.url===source));
+ const oldSelector=await telegram('What’s the status of my commitment “'+task+'”?','legacy_status',null,task);
+ assert.match(String(oldSelector?.text),/still open/i);
+ const local=await telegram('How’s “'+task+'” going in this chat?','named_status',null,task);
+ assert.match(String(local?.text),/couldn’t find a saved commitment/);
+ const mismatch=await telegram('Open the review for “'+task+'”','named_review',null,'Backlog item 1');
+ assert.match(String(mismatch?.text),/its exact title/);
+ const foreign=await telegram('How’s “Other owner secret” going?','named_status',null,'Other owner secret');
+ assert.match(String(foreign?.text),/couldn’t find a saved commitment/);
+ assert.doesNotMatch(String(foreign?.text),/Other owner secret/);
+ seed('owner',origin,'duplicate-name',task,true,NOW+10);
+ const ambiguousName=await telegram('Open the approval for “'+task+'”','named_review',null,task);
+ assert.match(String(ambiguousName?.text),/More than one commitment/);
+ assert.ok(!f.telegram.some(call=>call.method==='editMessageReplyMarkup'));
+ await db().prepare("DELETE FROM records WHERE id IN ('duplicate-name','confirmation-duplicate-name')").run();
+ const beforeList=await telegram('Bring up the approval for “'+task+'”','named_review',null,task);
+ assert.match(String(beforeList?.text),/Rehearsal handoff/);
+ assert.ok(f.telegram.some(call=>call.method==='editMessageReplyMarkup'));
+ assert.equal(f.inserted.length,0);
  const listed=await telegram('What do I still owe people?', 'list');
  assert.match(String(listed?.text),new RegExp('1\\. '+task+' · due '+display));
  assert.match(String(listed?.text),/Backlog item 5/);
@@ -2489,9 +2515,10 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
  assert.match(String((await telegram('hey','chat'))?.text),/^hey$/i);
  const second=await telegram('How’s the second one looking?', 'status',2);
  assert.match(String(second?.text),/Backlog item 1/);
+ const beforeWrongNumber=f.telegram.filter(call=>call.method==='editMessageReplyMarkup').length;
  const invented=await telegram('How’s the second one looking?', 'review',1);
  assert.match(String(invented?.text),/Which numbered commitment/);
- assert.ok(!f.telegram.some(call=>call.method==='editMessageReplyMarkup'),'A model cannot change the position and send a card');
+ assert.equal(f.telegram.filter(call=>call.method==='editMessageReplyMarkup').length,beforeWrongNumber,'A model cannot change the position and send a card');
  const ambiguous=await telegram('Open the first or second one', 'status',2);
  assert.match(String(ambiguous?.text),/Which numbered commitment/);
  const selectedBefore=await telegram('show commitment 1','status',1);
@@ -2527,6 +2554,8 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
  assert.equal(f.inserted.length,0,'An authority change during duplicate-check must fence the execution claim');
  await link();
  await reopen();
+ const namedReview=await telegram('Open the draft for '+task,'named_review',null,task);
+ assert.match(String(namedReview?.text),/Rehearsal handoff/);
  const latestCard=approve(card()!);
  await deliver(latestCard);
  await deliver(latestCard);
@@ -2539,6 +2568,10 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
  assert.deepEqual(new Set(selectedAfter?.entities?.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url)),
   new Set([source,'https://calendar.google.com/event?eid='+f.inserted[0].id]));
  assert.equal(f.inserted.length,1);
+ const completeByName=await telegram('How’s “'+task+'” going?','named_status',null,task);
+ assert.match(String(completeByName?.text),/verified/i);
+ const alreadyComplete=await telegram('Reopen the approval for “'+task+'”','named_review',null,task);
+ assert.match(String(alreadyComplete?.text),/no review waiting for approval/);
  const next=await telegram('Can I see the next page?', 'more');
  assert.match(String(next?.text),/1\. Backlog item 6/);
  assert.match(String(next?.text),/2\. Backlog item 7/);

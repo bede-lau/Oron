@@ -217,7 +217,7 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const title = namedTitle(message, 'commitment', args.commitmentTitle);
   if (!title) return { reply: reply('Which commitment should I check?') };
   const found = await confirmedCommitments(owner, conversationId, title);
-  if (!found.length) return { reply: reply('I couldn’t find that saved commitment in this chat') };
+  if (!found.length) return { reply: reply('I couldn’t find that saved commitment in this chat'), ownerStatusTitle:args.operation==='status'?title:undefined };
   if (found.length !== 1) return { reply: reply('I found more than one commitment with that title') };
   if (args.operation === 'status') return readSavedCommitmentOutcome(owner,conversationId,found[0]);
   const { item, confirmationId } = found[0];

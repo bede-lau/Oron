@@ -1483,12 +1483,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    sourceRevisions:[],...progress.provenance,actionIds:progress.actionIds,anchor:false,modelAccounting:{stages:dispatchReceipts},
    conflict:'That plan changed while I was checking. Try again'});
  }
- if(dispatch?.tool==='read_owner_commitments'){
-  const inventoryApi=await import('./commitment-inventory');
-  const request=inventoryApi.commitmentInventoryRequest(message,dispatch.arguments);
-  if(!request)return saveCalendarRoutingNotice('Which numbered commitment should I check?', 'commitment_position_unclear');
-  const previous=request.operation!=='list'&&inventoryView?inventoryMarker:undefined;
-  const result=await inventoryApi.commitmentInventoryForTurn(owner,request,previous?inventoryView:null);
+ const answerOwnerCommitment=async(request:NonNullable<ReturnType<typeof import('./commitment-inventory').commitmentInventoryRequest>>)=>{
+  const {commitmentInventoryForTurn}=await import('./commitment-inventory');
+  const previous=(request.operation==='more'||'position' in request)&&inventoryView?inventoryMarker:undefined;
+  const result=await commitmentInventoryForTurn(owner,request,previous?inventoryView:null,conversation.id);
   const eventAnchor=eventChain?.turnId??initialVenueAnchor?.turnId;
   if(eventAnchor)pausedEventMarker={v:1,eventTurnId:eventAnchor};
   const details:Data={commitmentInventoryReply:true,commitmentSourcePair:options.telegramCommitmentPair};
@@ -1503,6 +1501,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return saveDeterministicAnswer({reply:result.reply,actionIds:review?[review.actionId]:[],completion:{status:'evidence_ready',checks:[],limitations:[]},
    details,reason:'owner_commitments',sourceRevisions:[],...provenance,
    contextMessageRefs,anchor:false,modelAccounting:{stages:dispatchReceipts},conflict:'A commitment changed while I was checking. Ask me again'});
+ };
+ if(dispatch?.tool==='read_owner_commitments'){
+  const {commitmentInventoryRequest}=await import('./commitment-inventory');
+  const request=commitmentInventoryRequest(message,dispatch.arguments);
+  if(request)return answerOwnerCommitment(request);
+  const named=dispatch.arguments.operation==='named_status'||dispatch.arguments.operation==='named_review';
+  return saveCalendarRoutingNotice(named?'Which commitment did you mean? Send me its exact title':'Which numbered commitment should I check?', 'commitment_selection_unclear');
  }
  if(dispatch?.tool==='capture_personal_commitment'){
   const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
@@ -1523,6 +1528,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(dispatch?.tool==='track_commitment_outcome'){
   const {commitmentOutcomeForTurn}=await import('./commitment-outcome');
   const outcome=await commitmentOutcomeForTurn(owner,conversation.id,message,dispatch.arguments,!!options.turn,options.telegramCommitmentPair);
+  if(inventoryAllowed&&'ownerStatusTitle' in outcome&&outcome.ownerStatusTitle){
+   const {commitmentInventoryRequest}=await import('./commitment-inventory');
+   const named=commitmentInventoryRequest(message,{operation:'named_status',position:null,title:outcome.ownerStatusTitle});
+   if(named&&'currentChatOnly' in named&&!named.currentChatOnly)return answerOwnerCommitment(named);
+  }
   const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
   if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
   const run='run' in outcome?outcome.run:undefined;

@@ -674,3 +674,7 @@ The fetch checks the publisher’s robots rules, exact Atom self link and canoni
 ## 2026-12-02 · Review a linked commitment in ordinary language
 
 A linked Gmail, Notion or Drive source offers a typed commitment review tool alongside ordinary conversation. The selector receives the owner's current text with private URLs replaced by provider labels. Code keeps the target identity and admits only one direct source from the current owner turn. The selected operation can quote the owner's stated task and verify source metadata, or explicitly request one bounded commitment extraction from the selected body. Both use the existing provider scope, exact evidence, review, and confirmation. An unrelated message returns to chat. Prior exact review commands remain compatible.
+
+## 2026-12-02 · Reopen a verified commitment by name from another chat
+
+The ordinary turn model can request a status or a pending approval for one exact commitment title supplied by the owner. Resolve the same confirmed owner records as the numbered inventory. Accept an exact unique title and ask when more than one record shares it. Read status and post the review in the current chat while keeping the originating message, provider, commitment revision and action identity bound to the receipt. Reuse the existing one-use scoped Telegram challenge. Linking or stopping a commitment keeps its originating chat authority.
