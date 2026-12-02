@@ -774,8 +774,13 @@ test('compiled grocery recipe preview reads a real Hodmedod’s article without 
  assert.deepEqual(f.unexpected,[]);
 });
 
-test('compiled Telegram resumes a named plan started in a separate private web chat',{timeout:30_000},async t=>{
+test('compiled Telegram closes a separately saved commitment after both steps of a named web plan',{timeout:30_000},async t=>{
  const title='Fixture project handoff', task='Fixture review slides';
+ const commitmentTitle='Deliver the fixture project', mailId='fixture-project-confirmation';
+ const link='Mark my commitment “'+commitmentTitle+'” done once the plan “'+title+'” is verified.';
+ const partialLink=link.replace(title,'Fixture project');
+ const openCommitment='Open the approval for my commitment “'+commitmentTitle+'”';
+ const commitmentStatus='What’s the status of my commitment “'+commitmentTitle+'”? Include exact sources.';
  const date=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
  const request='First create a private, no-guests Calendar event called “'+title+'” on '+date+' from 7 to 7:15 pm UTC. Then draft a Google Task called “'+task+'” in my default list.';
  const show='Show the next approval for my plan “'+title+'”';
@@ -806,6 +811,12 @@ test('compiled Telegram resumes a named plan started in a separate private web c
     {kind:'calendar',instruction:'create a private, no-guests Calendar event called'},
     {kind:'task',instruction:'draft a Google Task called'},
    ]});
+   if(msg===link||msg===partialLink){
+    assert.ok(body.tools.some(tool=>tool.name==='track_commitment_outcome'));
+    return router('track_commitment_outcome',{operation:'link',commitmentTitle,planTitle:msg===link?title:'Fixture project'});
+   }
+   if(msg===openCommitment||msg===commitmentStatus)
+    return router('read_owner_commitments',{operation:msg===openCommitment?'named_review':'named_status',position:null,title:commitmentTitle});
    assert.ok([show,status,latest,partial].includes(msg),msg);
    assert.ok(body.tools.some(tool=>tool.name==='read_workflow_progress'));
    return router('read_workflow_progress',{operation:msg===status?'status':'review',
@@ -848,14 +859,20 @@ test('compiled Telegram resumes a named plan started in a separate private web c
  const key=await crypto.subtle.importKey('raw',Buffer.alloc(32,28),{name:'AES-GCM'},false,['encrypt']);
  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(owner)},key,enc.encode('synthetic-plan-credential'));
  const googleAccessToken=Buffer.from(iv).toString('base64')+'.'+Buffer.from(cipher).toString('base64');
+ const fingerprint=Buffer.from(await crypto.subtle.digest('SHA-256',
+  enc.encode(['oron-workflow-connection',owner,'googleAccessToken',googleAccessToken].join(String.fromCharCode(0))))).toString('hex');
  await wire.db.prepare('UPDATE keys SET value=? WHERE key=?').bind(JSON.stringify({
   telegramTransport:'webhook',telegramWebhookUrl:webhook,telegramChatId:'901',telegramUserId:'901',timeZone:'UTC',
   quietHours:{start:'00:00',end:'00:00'},googleAccessToken,googleExpires:Date.now()+3600000,
-  googleConnectionId:'fixture-plan-account',googleScopes:['https://www.googleapis.com/auth/calendar.events','https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/tasks'],
+  googleConnectionId:'fixture-plan-account',googleScopes:['https://www.googleapis.com/auth/calendar.events','https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/tasks','https://www.googleapis.com/auth/gmail.readonly'],
  }),'settings:'+owner).run();
- const parent='fixture-plan-origin',dest='fixture-plan-telegram',now=Date.now();
- for(const id of [parent,dest])await wire.db.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').bind(id,owner,'conversation',
-  JSON.stringify({title:id,messageCount:0}),now,now).run();
+ const parent='fixture-plan-origin',dest='fixture-plan-telegram',commitmentOrigin='fixture-commitment-origin',now=Date.now();
+ const put=(id,kind,data)=>wire.db.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').bind(id,owner,kind,JSON.stringify(data),now,now).run();
+ for(const id of [parent,dest,commitmentOrigin])await put(id,'conversation',{title:id,messageCount:0});
+ await put('fixture-plan-commitment-confirmation','message',{conversationId:commitmentOrigin,role:'assistant',content:{summary:'Commitment saved'},commitmentId:'fixture-plan-commitment'});
+ await put('fixture-plan-commitment','followup',{title:commitmentTitle,status:'active',commitment:{confirmationMessageId:'fixture-plan-commitment-confirmation',conversationId:commitmentOrigin,timeZone:'UTC',
+  gmailSource:{id:mailId,title:'Fixture project confirmation',witness:'synthetic-reviewed-witness',
+   connection:{provider:'google',field:'googleAccessToken',fingerprint}}}});
  await wire.db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('default-conversation:'+owner,dest,now).run();
  const web=await wire.api(owner,'/api/chat',{conversationId:parent,message:request});
  assert.equal(web.actionIds?.length,1,JSON.stringify(web.reply));
@@ -870,13 +887,40 @@ test('compiled Telegram resumes a named plan started in a separate private web c
  await say(show);
  assert.equal(approvals().length,1,JSON.stringify(last()?.text));
  assert.equal(writes.length,0);
+ const saved=async()=>JSON.parse((await wire.db.prepare("SELECT data FROM records WHERE id='fixture-plan-commitment'").first()).data);
+ await say(partialLink);
+ assert.equal((await saved()).commitment.completionPlan,undefined);
+ const linkUpdate=wire.update(901,{text:link});
+ await wire.hook(linkUpdate);
+ await wire.hook(linkUpdate);
+ const binding=(await saved()).commitment.completionPlan;
+ assert.ok(binding,JSON.stringify(last()?.text));
+ assert.equal(binding.planScope.conversationId,parent);
+ assert.equal(binding.instructionConversationId,dest);
+ assert.deepEqual(binding.evidenceMessageIds,['fixture-plan-commitment-confirmation']);
+ assert.deepEqual(new Set(binding.planScope.messageIds),new Set([web.id,web.userId]));
+ assert.match(last()?.text??'',/verified the whole plan/);
+ const tap=(card,updateId)=>({update_id:updateId,callback_query:{id:String(updateId),from:{id:901},
+  message:{message_id:card.message_id,chat:{id:901,type:'private'}},data:card.reply_markup.inline_keyboard[0][0].callback_data}});
+ await say(openCommitment);
+ assert.equal(approvals().length,2,JSON.stringify(last()?.text));
+ const acknowledgement=await wire.db.prepare('SELECT * FROM records WHERE id=?').bind(binding.instructionMessageId).first();
+ const stale=tap(approvals().at(-1),45999);
+ await wire.db.prepare('DELETE FROM records WHERE id=?').bind(acknowledgement.id).run();
+ await wire.hook(stale);
+ assert.equal(writes.length,0,'the linked review cannot execute after the acknowledgement is removed');
+ await wire.db.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').bind(acknowledgement.id,acknowledgement.owner,acknowledgement.kind,
+  acknowledgement.data,acknowledgement.created_at,acknowledgement.updated_at).run();
+ await say(openCommitment);
+ assert.equal(approvals().length,3,JSON.stringify(last()?.text));
  for(const [index,updateId] of [[0,46001],[1,46002]]){
-  const card=approvals()[index];
+  const card=approvals()[2+index];
   assert.ok(card,'each verified step opens a separate approval');
-  const callback={update_id:updateId,callback_query:{id:String(updateId),from:{id:901},message:{message_id:card.message_id,chat:{id:901,type:'private'}},data:card.reply_markup.inline_keyboard[0][0].callback_data}};
+  const callback=tap(card,updateId);
   await wire.hook(callback);
   await wire.hook(callback);
   assert.equal(writes.length,index+1,'only the approved step writes once');
+  assert.equal((await saved()).status,index===0?'active':'completed','the first receipt cannot settle the commitment');
  }
  assert.deepEqual(reads,['calendar','tasks']);
  await say(status);
@@ -884,6 +928,11 @@ test('compiled Telegram resumes a named plan started in a separate private web c
  assert.deepEqual(last().entities.filter(e=>e.type==='text_link').map(e=>e.url),[
   'https://calendar.google.com/event?eid='+writes[0].data.id,'https://tasks.google.com/task/verified-task',
  ]);
+ await say(commitmentStatus);
+ assert.match(last()?.text??'',/verified the linked plan/);
+ assert.deepEqual(new Set(last().entities.filter(e=>e.type==='text_link').map(e=>e.url)),new Set([
+  'https://calendar.google.com/event?eid='+writes[0].data.id,'https://tasks.google.com/task/verified-task','https://mail.google.com/mail/u/0/#all/'+mailId,
+ ]));
  assert.equal(planned,1);
  assert.deepEqual(wire.unexpected,[]);
 });

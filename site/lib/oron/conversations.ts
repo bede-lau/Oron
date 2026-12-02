@@ -210,8 +210,6 @@ export function conversationStore(database: D1Database) {
     const proofClaimId=commitmentProof?.sql.trim()?`commitment-proof-${assistantId}`:null;
     const proofClaimSql=proofClaimId?` AND EXISTS (SELECT 1 FROM records proof WHERE proof.owner=? AND proof.kind='commitment-proof' AND proof.id=?)`:'';
     const commitmentOrigin=commitment?.originConversationId??id;
-    if(commitmentOrigin!==id&&(!completionPlan||!('actionScope' in completionPlan)||completionPlan.actionScope?.conversationId!==id
-      ||(!completionPlan.stopTracking&&!proofClaimId)))return null;
     const commitmentGuard=commitmentSnapshotGuard(owner,commitmentOrigin,commitment);
     const lumaChange=details.lumaSignupChange as LumaSignupChange|undefined;
     const lumaGuard=details.lumaSignupGuard as SignupGuard|undefined;
@@ -226,6 +224,10 @@ export function conversationStore(database: D1Database) {
     const run=workflowStop?.run??progressGuard;
     const runConversation=workflowStop?id:progressGuard?.conversationId??id;
     if(runConversation!==id&&!turn)return null;
+    if(completionPlan?.target===undefined&&completionPlan?.planScope){
+      if(!progressGuard||progressGuard.id!==completionPlan.runId||runConversation!==completionPlan.planScope.conversationId)return null;
+    }else if(commitmentOrigin!==id&&(!completionPlan?.target||completionPlan.actionScope?.conversationId!==id
+      ||(!completionPlan.stopTracking&&!proofClaimId)))return null;
     const runGuard=run?` AND EXISTS (SELECT 1 FROM records watched WHERE watched.owner=? AND watched.kind='workflow-run'
       AND watched.id=? AND watched.updated_at=? AND json_extract(watched.data,'$.conversationId')=?
       AND json_extract(watched.data,'$.status')=? AND json_extract(watched.data,'$.privacyRevision')=?
