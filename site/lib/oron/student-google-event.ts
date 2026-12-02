@@ -3,7 +3,7 @@ import {HttpError} from './auth';
 import {db,keyGet,seal,unseal} from './store';
 import {studentEventEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
 import {studentReadBinding,withStudentReadToken} from './student-google-calendar';
-import {patchStudentEventMove,readStudentEventMove,type StudentEventMove} from './student-google-event-move';
+import {deleteStudentEvent,patchStudentEventMove,readStudentEventCancellation,readStudentEventMove,type StudentEventMove} from './student-google-event-move';
 import {authorizeCode,authorizeUrl,hash,randomSecret,studentGoogleWriteConfiguration} from './student-google-provider';
 import {localDateTime,validTimeZone} from './schedule-time';
 import {agreedGroupCalendarSource,assertGroupCalendarSource,groupCalendarGuard} from './group-coordination';
@@ -13,8 +13,9 @@ type Fields={title:string;location:string;start:string;end:string;zone:string;al
 type GroupSource={id:string;revision:string;planId:string;digest:string};
 type PriorTimes=StudentEventMove['previous'];
 type ReviewedMove=StudentEventMove&{previousVerifiedAt:number;previousExpires:number;previousMove?:PriorTimes};
-type EventData={source?:GroupSource|CaptureEventSource;move?:ReviewedMove;previousMove?:PriorTimes;fields:Fields;id:string;marker:string;start:string;end:string;proof?:{state:string;nonce:string;verifier:string};access?:string;config?:string;verifiedAt?:number};
-type Phase='review'|'oauth'|'exchange'|'ready'|'checking'|'verified'|'rejected';
+type CancellationReview={etag:string;previousExpires:number};
+type EventData={source?:GroupSource|CaptureEventSource;move?:ReviewedMove;cancellation?:CancellationReview;previousMove?:PriorTimes;fields:Fields;id:string;marker:string;start:string;end:string;proof?:{state:string;nonce:string;verifier:string};access?:string;config?:string;verifiedAt?:number};
+type Phase='review'|'oauth'|'exchange'|'ready'|'checking'|'verified'|'rejected'|'cancelled';
 type Record={phase:Phase;version:string;readVersion:string;generation:string|null;expires:number;sealed:string};
 type Snapshot={raw:string|null;entry:Record|null};
 const minute=60_000,day=24*60*minute;
@@ -89,9 +90,23 @@ async function discardReview(g:StudentGrant,s:Snapshot,d:EventData){
  const next=await transition(g,s,s.entry!.readVersion,'verified',restored,previous.previousExpires);
  return view(next,restored);
 }
+async function discardCancellation(g:StudentGrant,s:Snapshot,d:EventData){
+ const expires=d.cancellation!.previousExpires;
+ if(expires<=Date.now()){await discard(g,s);return {phase:'empty' as const};}
+ const restored={...d};
+ delete restored.cancellation;delete restored.proof;delete restored.access;delete restored.config;
+ const next=await transition(g,s,s.entry!.readVersion,'verified',restored,expires);
+ return view(next,restored);
+}
 function view(s:Snapshot,d:EventData){
+ const {phase,version,expires}=s.entry!;
  const previous=d.move?.previous??d.previousMove;
- return {phase:s.entry!.phase,version:s.entry!.version,fields:d.fields,expires:s.entry!.expires,...(d.source?{source:'kind' in d.source&&d.source.kind==='capture'?'capture' as const:'group-plan' as const}:{}),...(previous?{move:{previous}}:{}),...(s.entry!.phase==='verified'?{eventId:d.id,verifiedAt:d.verifiedAt,...(movable(s,d)?{canMove:true}:{})}:{})};
+ const source=d.source?('kind' in d.source&&d.source.kind==='capture'?'capture' as const:'group-plan' as const):undefined;
+ return {phase,version,fields:d.fields,expires,...(source?{source}:{}),
+  ...(d.cancellation&&phase!=='cancelled'?{cancellation:true as const}:{}),
+  ...(previous&&!d.cancellation?{move:{previous}}:{}),
+  ...(phase==='verified'||phase==='cancelled'?{eventId:d.id,verifiedAt:d.verifiedAt}:{}),
+  ...(movable(s,d)?{canMove:true as const,canCancel:true as const}:{})};
 }
 export async function eventStatus(g:StudentGrant){
  const s=await load(g);if(!s.entry)return {phase:'empty' as const};
@@ -115,6 +130,17 @@ export async function reviewMove(g:StudentGrant,readVersion:unknown,version:unkn
  await assertCurrent(g,s);
  const move:ReviewedMove={etag,previous:{start:existing.start,end:existing.end,zone:existing.fields.zone},previousVerifiedAt:existing.verifiedAt!,previousExpires:s.entry.expires,previousMove:existing.move?.previous??existing.previousMove};
  const draft:EventData={...candidate,id:existing.id,marker:existing.marker,move};
+ const next=await transition(g,s,s.entry.readVersion,'review',draft,Date.now()+10*minute);
+ return view(next,draft);
+}
+export async function reviewCancel(g:StudentGrant,readVersion:unknown,version:unknown){
+ const s=await load(g);
+ if(!s.entry||s.entry.version!==version||s.entry.readVersion!==readVersion||s.entry.phase!=='verified')throw changed();
+ const event=await readData(g,s);
+ if(!movable(s,event))throw new HttpError(409,'Choose an upcoming, private timed event you created directly in Oron.');
+ const etag=await cancellationTag(g,s,event);
+ await assertCurrent(g,s);
+ const draft:EventData={...event,move:undefined,previousMove:event.move?.previous??event.previousMove,cancellation:{etag,previousExpires:s.entry.expires}};
  const next=await transition(g,s,s.entry.readVersion,'review',draft,Date.now()+10*minute);
  return view(next,draft);
 }
@@ -187,10 +213,26 @@ function verifies(d:EventData,raw:unknown){
   (!e.start.timeZone||e.start.timeZone===d.fields.zone)&&(!e.end.timeZone||e.end.timeZone===d.fields.zone);
  return e.id===d.id&&e.extendedProperties.private.oronReview===d.marker&&e.summary===d.fields.title&&(e.location??'')===d.fields.location&&times;
 }
+const cancellationTarget=z.object({
+ organizer:z.object({self:z.literal(true)}),
+ attendeesOmitted:z.literal(false).optional(),recurringEventId:z.undefined(),originalStartTime:z.undefined(),
+});
+function cancellationTag(g:StudentGrant,s:Snapshot,d:EventData){
+ return withStudentReadToken(g,s.entry!.readVersion,access=>readStudentEventMove(access,d.id,
+  raw=>verifies(d,raw)&&cancellationTarget.safeParse(raw).success,true));
+}
 async function reconcile(g:StudentGrant,s:Snapshot,d:EventData,refused=false){
- if(refused&&d.move){
+ if(refused&&(d.move||d.cancellation)){
   const rejected=await transition(g,s,s.entry!.readVersion,'rejected',d,Date.now()+7*day);
   return view(rejected,d);
+ }
+ if(d.cancellation){
+  const cancelled=await withStudentReadToken(g,s.entry!.readVersion,access=>readStudentEventCancellation(access,d.id).catch(()=>false));
+  await assertCurrent(g,s);
+  if(!cancelled)return view(s,d);
+  const receipt={...d,verifiedAt:Date.now()};
+  const confirmed=await transition(g,s,s.entry!.readVersion,'cancelled',receipt,Date.now()+7*day);
+  return view(confirmed,receipt);
  }
  const response=await withStudentReadToken(g,s.entry!.readVersion,async access=>{
   try{
@@ -219,13 +261,15 @@ export async function resolveEvent(g:StudentGrant,operation:unknown,version:unkn
   }else if(operation!=='discard')throw changed();
   if(operation==='discard'&&s.entry.phase!=='verified'&&s.entry.expires>Date.now()){
    const current=await readData(g,s).catch(()=>null);
+   if(current?.cancellation)return discardCancellation(g,s,current);
    if(current?.move)return discardReview(g,s,current);
   }
   await discard(g,s);return {phase:'empty' as const};
  }
  const d=await readData(g,s);await assertCurrent(g,s);
  if(operation==='check'&&s.entry.phase==='checking')return reconcile(g,s,d);
- if(operation!==(d.move?'move':'create')||s.entry.phase!=='ready'||!d.access||(d.fields.allDay?d.start<=new Date(Date.now()).toISOString().slice(0,10):Date.parse(d.start)<=Date.now())||(d.move&&Date.parse(d.move.previous.start)<=Date.now())||d.config!==await projectWitness())throw changed();
+ const expectedOperation=d.cancellation?'cancel':d.move?'move':'create';
+ if(operation!==expectedOperation||s.entry.phase!=='ready'||!d.access||(d.fields.allDay?d.start<=new Date(Date.now()).toISOString().slice(0,10):Date.parse(d.start)<=Date.now())||(d.move&&Date.parse(d.move.previous.start)<=Date.now())||d.config!==await projectWitness())throw changed();
  const token=d.access,clean={...d};delete clean.access;delete clean.config;
  // Commit the provider ID and burn write authority before the first network write.
  // A retry, replica, or process restart can only GET the same event.
@@ -234,6 +278,11 @@ export async function resolveEvent(g:StudentGrant,operation:unknown,version:unkn
  try{
   if(d.config!==await projectWitness())throw changed();
   if(clean.source)await sourceGuard(g,clean.source);
+  if(clean.cancellation){
+   const currentTag=await cancellationTag(g,sent,clean);
+   if(currentTag!==clean.cancellation.etag||Date.parse(clean.start)<=Date.now())throw changed();
+   await assertCurrent(g,sent);
+  }
   if(clean.move){
    await assertCurrent(g,sent);
    if(Date.parse(clean.move.previous.start)<=Date.now())throw changed();
@@ -242,7 +291,9 @@ export async function resolveEvent(g:StudentGrant,operation:unknown,version:unkn
  catch(e){await transition(g,sent,s.entry.readVersion,'rejected',clean,Date.now()+7*day);throw e;}
  let refused=false;
  try{
-  if(clean.move){
+  if(clean.cancellation){
+   refused=await deleteStudentEvent(token,clean.id,clean.cancellation.etag)==='refused';
+  }else if(clean.move){
    refused=await patchStudentEventMove(token,clean.id,clean.move,{start:clean.start,end:clean.end,zone:clean.fields.zone})==='refused';
   }else{
    const res=await fetch(eventsUrl+'?fields=id,status',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(eventPayload(clean)),redirect:'manual',signal:AbortSignal.timeout(10000)});

@@ -199,3 +199,105 @@ test('capture review fences source changes and reads back a one-shot timed or al
  assert.equal((await f.request(a,await f.auth(p.data.version))).status,303);ready=await f.state();
  result=await f.op(a,{operation:'create',version:ready.version});assert.equal(result.data.phase,'verified');assert.equal(f.inserts[2].body.id,firstId);
 });
+
+test('cancellation is a separately reviewed, exact, account-bound action with a tombstone receipt',async t=>{
+ const f=await fixture(t),ready=await f.ready();
+ const created=await f.op(a,{operation:'create',version:ready.version});assert.equal(created.status,200);assert.equal(created.data.phase,'verified');
+ const eventId=created.data.eventId!;const eventKey=sub+'/'+eventId,existing=f.providerEvents.get(eventKey);assert.ok(existing);
+ f.providerEvents.set(eventKey,{...existing,organizer:{self:true},attendees:[],attendeesOmitted:false});
+ const state=await f.state() as unknown as Record<string,unknown>;assert.equal(state.phase,'verified');assert.equal(state.canCancel,true);
+ const deletes:Array<{sub:string;id:string;etag:string|null;sendUpdates:string|null;body:unknown}> = [];
+ const originalFetch=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(input instanceof Request?input.url:input.toString());
+  if(url.hostname==='www.googleapis.com'&&url.pathname===`/calendar/v3/calendars/primary/events/${eventId}`&&init?.method==='DELETE'){
+   const headers=new Headers(init.headers),current=f.providerEvents.get(eventKey);
+   deletes.push({sub,id:eventId,etag:headers.get('If-Match'),sendUpdates:url.searchParams.get('sendUpdates'),body:init.body??null});
+   if(!current||headers.get('If-Match')!==current.etag)return Response.json({error:{code:412}},{status:412});
+   f.providerEvents.set(eventKey,{...current,status:'cancelled',etag:'"fixture-cancelled"'});
+   return new Response(null,{status:204});
+  }
+  return originalFetch(input,init);
+ };
+ try{
+  const review=await f.op(a,{operation:'reviewCancel',readVersion:f.read.version,version:state.version});
+  assert.equal(review.status,200);assert.equal(review.data.phase,'review');assert.equal((review.data as unknown as Record<string,unknown>).cancellation,true);
+  assert.equal(deletes.length,0);
+  const peer=await f.op(b,{operation:'reviewCancel',readVersion:f.read.version,version:review.data.version});assert.notEqual(peer.status,200);
+  const swapped=await f.op(a,{operation:'move',version:review.data.version});assert.notEqual(swapped.status,200);assert.equal(deletes.length,0);
+  const auth=await f.auth(review.data.version);assert.equal((await f.request(a,auth)).status,303);
+  const authorized=await f.state() as unknown as Record<string,unknown>;assert.equal(authorized.phase,'ready');assert.equal(authorized.cancellation,true);assert.equal(deletes.length,0);
+  assert.notEqual((await f.op(a,{operation:'cancel',version:review.data.version})).status,200);assert.equal(deletes.length,0);
+  const cancelled=await f.op(a,{operation:'cancel',version:String(authorized.version)});
+  assert.equal(cancelled.status,200);assert.equal(cancelled.data.phase,'cancelled');
+  assert.equal(cancelled.data.eventId,eventId);assert.equal(typeof (cancelled.data as unknown as Record<string,unknown>).verifiedAt,'number');
+  assert.deepEqual(deletes,[{sub,id:eventId,etag:existing.etag,sendUpdates:'none',body:null}]);
+  assert.equal((f.providerEvents.get(eventKey) as Record<string,unknown>).status,'cancelled');
+  assert.notEqual((await f.op(a,{operation:'cancel',version:String(authorized.version)})).status,200);assert.equal(deletes.length,1);
+  assert.equal((await f.state(b)).phase,'empty');
+ }finally{globalThis.fetch=originalFetch;}
+});
+
+test('cancellation discard restores the verified event and a changed ETag blocks deletion',async t=>{
+ const f=await fixture(t),ready=await f.ready();const created=await f.op(a,{operation:'create',version:ready.version});
+ assert.equal(created.data.phase,'verified');const eventId=created.data.eventId!,eventKey=sub+'/'+eventId,existing=f.providerEvents.get(eventKey);assert.ok(existing);
+ f.providerEvents.set(eventKey,{...existing,organizer:{self:true},attendees:[],attendeesOmitted:false});
+ const deletes:string[]=[],originalFetch=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(input instanceof Request?input.url:input.toString());
+  if(url.hostname==='www.googleapis.com'&&url.pathname===`/calendar/v3/calendars/primary/events/${eventId}`&&init?.method==='DELETE'){deletes.push(eventId);return new Response(null,{status:204});}
+  return originalFetch(input,init);
+ };
+ try{
+  let state=await f.state() as unknown as Record<string,unknown>;
+  const first=await f.op(a,{operation:'reviewCancel',readVersion:f.read.version,version:state.version});assert.equal(first.status,200);
+  const discarded=await f.op(a,{operation:'discard',version:first.data.version});assert.equal(discarded.status,200);assert.equal(discarded.data.phase,'verified');
+  state=await f.state() as unknown as Record<string,unknown>;assert.equal(state.canCancel,true);assert.equal(deletes.length,0);
+  const second=await f.op(a,{operation:'reviewCancel',readVersion:f.read.version,version:state.version});assert.equal(second.status,200);
+  const auth=await f.auth(second.data.version);assert.equal((await f.request(a,auth)).status,303);
+  const approved=await f.state() as unknown as Record<string,unknown>;
+  f.providerEvents.set(eventKey,{...(f.providerEvents.get(eventKey) as Record<string,unknown>),etag:'"changed-in-Google"'});
+  const stale=await f.op(a,{operation:'cancel',version:String(approved.version)});
+  assert.equal(stale.status,409);const rejected=await f.state() as unknown as Record<string,unknown>;
+  assert.equal(rejected.phase,'rejected');assert.equal(rejected.cancellation,true);
+  assert.equal(deletes.length,0);assert.equal((f.providerEvents.get(eventKey) as Record<string,unknown>).status,'confirmed');
+ }finally{globalThis.fetch=originalFetch;}
+});
+
+test('lost cancellation acknowledgement uses GET-only recovery; 404 and wrong-ID reads are not receipts',async t=>{
+ const f=await fixture(t),ready=await f.ready();const created=await f.op(a,{operation:'create',version:ready.version});
+ assert.equal(created.data.phase,'verified');const eventId=created.data.eventId!,eventKey=sub+'/'+eventId,existing=f.providerEvents.get(eventKey);assert.ok(existing);
+ f.providerEvents.set(eventKey,{...existing,organizer:{self:true},attendees:[],attendeesOmitted:false});
+ const deletes:string[]=[],originalFetch=globalThis.fetch;let loseAck=true,hideCancellationReads=false;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(input instanceof Request?input.url:input.toString());
+  if(url.hostname==='www.googleapis.com'&&url.pathname===`/calendar/v3/calendars/primary/events/${eventId}`&&(!init?.method||init.method==='GET')&&hideCancellationReads)
+   return Response.json({error:{code:404}},{status:404});
+  if(url.hostname==='www.googleapis.com'&&url.pathname===`/calendar/v3/calendars/primary/events/${eventId}`&&init?.method==='DELETE'){
+   const current=f.providerEvents.get(eventKey) as Record<string,unknown>;deletes.push(eventId);
+   assert.equal(new Headers(init.headers).get('If-Match'),current.etag);assert.equal(url.searchParams.get('sendUpdates'),'none');
+   f.providerEvents.set(eventKey,{...current,status:'cancelled',etag:'"fixture-cancelled"'});
+   hideCancellationReads=true;
+   if(loseAck){loseAck=false;throw new Error('Synthetic cancellation acknowledgement lost');}
+   return new Response(null,{status:204});
+  }
+  return originalFetch(input,init);
+ };
+ try{
+  const state=await f.state() as unknown as Record<string,unknown>;
+  const review=await f.op(a,{operation:'reviewCancel',readVersion:f.read.version,version:state.version});assert.equal(review.status,200);
+  const auth=await f.auth(review.data.version);assert.equal((await f.request(a,auth)).status,303);
+  const approved=await f.state() as unknown as Record<string,unknown>;
+  const pending=await f.op(a,{operation:'cancel',version:String(approved.version)});assert.equal(pending.status,200);assert.equal(pending.data.phase,'checking');
+  assert.equal(deletes.length,1);
+  assert.notEqual((await f.op(a,{operation:'cancel',version:String(pending.data.version)})).status,200);assert.equal(deletes.length,1);
+  const absent=await f.op(a,{operation:'check',version:pending.data.version});assert.equal(absent.status,200);assert.equal(absent.data.phase,'checking');assert.equal(deletes.length,1);
+  hideCancellationReads=false;
+  const tombstone=f.providerEvents.get(eventKey) as Record<string,unknown>;f.providerEvents.set(eventKey,{...tombstone,id:'another-event-id'});
+  const wrongId=await f.op(a,{operation:'check',version:pending.data.version});assert.equal(wrongId.data.phase,'checking');assert.equal(deletes.length,1);
+  f.providerEvents.set(eventKey,tombstone);
+  const checked=await f.op(a,{operation:'check',version:(await f.state() as unknown as Record<string,unknown>).version});
+  assert.equal(checked.status,200);assert.equal(checked.data.phase,'cancelled');assert.equal(checked.data.eventId,eventId);
+  assert.equal(deletes.length,1);assert.equal((await f.state(b)).phase,'empty');
+ }finally{globalThis.fetch=originalFetch;}
+});

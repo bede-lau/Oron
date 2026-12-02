@@ -11,7 +11,7 @@ const require=createRequire(import.meta.url);
 let playwright;
 try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 const actor='student-a',peer='student-b',sub='100000000000001011';
-test('a signed student reviews, confirms, verifies, and safely discards a refused private event move',{timeout:60_000},async t=>{
+test('a signed student reviews, moves, cancels, and verifies a private Google Calendar event without replay',{timeout:60_000},async t=>{
  const entry='/student-google-event-browser.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'student-google-event-browser',resolveId(id){if(id===entry)return '\0student-google-event-browser';},
@@ -53,5 +53,12 @@ test('a signed student reviews, confirms, verifies, and safely discards a refuse
  const moveCall=calls.findLast(call=>call.body?.operation==='move');assert.deepEqual(moveCall.body,{operation:'move',version:moveCall.body.version});assert.equal(await b.page.getByRole('button',{name:'Move this event'}).count(),0);
  await panel.getByRole('button',{name:'Move this event'}).click();const retry=panel.getByRole('form',{name:'Move Google Calendar event'});await retry.getByLabel('New local start').fill(year+'-06-17T16:00');await retry.getByLabel('New local end').fill(year+'-06-17T17:00');await retry.getByRole('button',{name:'Review event move'}).click();await panel.getByRole('button',{name:'Authorize this move with Google'}).click();await a.page.getByRole('link',{name:'Approve synthetic Google account'}).click();await panel.getByRole('button',{name:'Confirm event move'}).waitFor();
  f.refuseMove(true);await panel.getByRole('button',{name:'Confirm event move'}).click();await panel.getByRole('status').filter({hasText:'may have changed'}).waitFor();assert.equal(await panel.getByRole('button',{name:'Confirm event move'}).count(),0);await panel.getByRole('button',{name:'Discard move review and restore event'}).click();await panel.getByRole('status').filter({hasText:'Moved and verified'}).waitFor();await panel.getByRole('region',{name:'Google Calendar event move'}).getByText(year+'-06-16 16:00 to '+year+'-06-16 17:00 · Europe/London',{exact:true}).waitFor();
- assert.equal(f.moves.length,1);assert.deepEqual(errors,[]);
+ assert.equal(f.moves.length,1);
+ // Cancellation is a separate review. Discarding it before authorization does not delete the event.
+ await panel.getByRole('button',{name:'Review event cancellation'}).click();await panel.getByRole('button',{name:'Authorize this cancellation with Google'}).waitFor();
+ const cancelReview=calls.findLast(call=>call.body?.operation==='reviewCancel');assert.deepEqual(cancelReview.body,{operation:'reviewCancel',readVersion:read.version,version:cancelReview.body.version});assert.equal(f.deletes.length,0);
+ await panel.getByRole('button',{name:'Discard cancellation review and restore event'}).click();await panel.getByRole('status').filter({hasText:'Moved and verified'}).waitFor();assert.equal(f.deletes.length,0);
+ await panel.getByRole('button',{name:'Review event cancellation'}).click();await panel.getByRole('button',{name:'Authorize this cancellation with Google'}).click();await a.page.getByRole('link',{name:'Approve synthetic Google account'}).click();await panel.getByRole('button',{name:'Confirm event cancellation'}).waitFor();
+ await panel.getByRole('button',{name:'Confirm event cancellation'}).click();await panel.getByRole('status').filter({hasText:'Cancelled and verified'}).waitFor();assert.equal(f.deletes.length,1);
+ const cancelCall=calls.findLast(call=>call.body?.operation==='cancel');assert.deepEqual(cancelCall.body,{operation:'cancel',version:cancelCall.body.version});assert.equal(await panel.getByRole('button',{name:'Review event cancellation'}).count(),0);assert.deepEqual(errors,[]);
 });
