@@ -1,3 +1,4 @@
+import { handOff } from '../host/cutover/runtime';
 import { HttpError, jsonBody } from './auth';
 import { ownerInbox, INBOX_IMAGE_LIMIT } from './inbox';
 import { runtime, settings } from './store';
@@ -65,7 +66,7 @@ async function scheduleWork(work: () => Promise<unknown>, options?: InboxService
   }
   try {
     const workers = await import('cloudflare:workers');
-    if (typeof workers.waitUntil === 'function') workers.waitUntil(pending);
+    if (typeof workers.waitUntil === 'function') workers.waitUntil(handOff(pending));
   } catch { /* Local tests and non-Worker runtimes rely on durable tick recovery. */ }
   start();
 }

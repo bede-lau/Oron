@@ -703,3 +703,21 @@ Lifecycle: `synthetic-export` writes an invented data set to a new archive direc
 | Claim unavailable, silently dropped, lost response, damaged marker; retry keeps the pair; certification never writes the marker | verified (local) | `tests/persistence-pair.test.ts` |
 | Create-if-absent and ordinary overwrite on the Blob adapter and the fixture; other conditions refused | verified (local) | `tests/persistence-contract.test.ts` |
 | `allowOverwrite: false` is atomic and refuses an existing pathname on hosted Blob | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
+
+### Cutover write freeze: lifecycle and verification
+
+Lifecycle: running, then `beginFreeze` (draining), then `drained` or `failed`. `extendDrain` returns a failed freeze to draining in the same epoch. `thaw` ends any of them and spends the epoch.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Admission and freeze fenced in one database; late writes refused on every instance; reads open | verified (fixture) | `tests/cutover-freeze.test.ts` |
+| Per-instance admission counts; drain completes only after the last admitted writer releases | verified (fixture, two fences on one database) | `tests/cutover-freeze.test.ts` |
+| Background work tracked at hand-off; drain timeout fails closed; crashed writer never assumed stopped | verified (fixture) | `tests/cutover-freeze.test.ts` |
+| Cancel, repeat epochs, stale token and epoch refused; repeated exports give the same digests | verified (fixture) | `tests/cutover-freeze.test.ts` |
+| Scheduler and Telegram: 401 unauthenticated, 503 with Retry-After authenticated, nothing consumed, accepted after thaw | verified (fixture, real API route) | `tests/cutover-entrypoints.test.ts` |
+| HTTP and MCP: writes 503, reads open, fence off unchanged | verified (fixture, real routes) | `tests/cutover-entrypoints.test.ts` |
+| Google callback refused before the provider call; existing ten-minute expiry unchanged | verified (fixture, stubbed provider) | `tests/cutover-entrypoints.test.ts` |
+| Fence inside the compiled Worker and under `next start` | not run | no private way to start a freeze in those harnesses yet |
+| Fence on Sites D1 and R2, and on hosted Turso and Blob | not run | needs a provisioned synthetic store |
+
+Read audit during a freeze, on the synthetic owner with nothing configured (a route is refused when it actually writes, so a configured account can differ): `GET /api/state` 503 (it writes on read); `GET /api/metrics`, `/api/privacy-revision`, `/api/export`, `/api/failover`, `/api/goals` 200. MCP: `initialize`, `tools/list`, `oron_status` 200; `oron_run_updates`, `oron_check_goals`, `oron_check_watches` 503; `oron_refresh_memory` 200 only because memory learning is off for that owner, and it takes a lock when on.

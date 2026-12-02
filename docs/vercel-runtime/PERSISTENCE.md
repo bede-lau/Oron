@@ -102,3 +102,13 @@ Integration blockers:
 
 8. **The pair claim on hosted Blob is untested.** It relies on `allowOverwrite: false` refusing an existing pathname atomically under concurrency, on a leading `.` being an accepted pathname, and on an uncached read immediately after the write. The local race test proves the protocol on a fake port, not the provider's atomicity. A damaged or foreign marker needs manual removal before a rerun; a losing database keeps a restore record that only a different, empty object store can complete.
 9. **The existing empty private Preview Blob store** can be the target once the database exists; until then nothing can be restored or certified, because certification needs both stores.
+
+## Write freeze: unresolved gates
+
+1. **No control path for the Sites source.** The CLI reaches the hosted synthetic store only. How an operator starts and ends a freeze on the Sites database (it must not be a public route) is undecided.
+2. **Not exercised in a compiled host.** The fence is verified through the real route modules in process, not inside the compiled Worker or `next start`, because those harnesses have no private way to start a freeze.
+3. **Provider calls are not fenced.** Only storage writes are. Every entrypoint tested writes before it calls a provider; that is not proven for all routes.
+4. **Pages.** A page that writes while rendering (the first-owner link, workspace state) shows an error during a freeze.
+5. **Digest cost.** The source digest runs a full in-memory export. Real data needs the streaming form.
+6. **Cost when on.** Each writing request adds two statements (admit, release). Not measured on D1.
+7. **Admission with an unknown outcome.** If the admit statement's response is lost, the row may remain; the drain then fails closed and needs `release-admission`.

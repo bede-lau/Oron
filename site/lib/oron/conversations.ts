@@ -1,4 +1,5 @@
 /** Owner-scoped conversation storage. Existing single-stream messages are retained. */
+import { handOff } from '../host/cutover/runtime';
 import type { ChatAttachment } from "./attachment-types";
 import { normalizePlainText } from "./format.ts";
 import {forgottenContextGuard} from "./private-context-guard.ts";
@@ -283,7 +284,7 @@ export function conversationStore(database: D1Database) {
       ...(commit?[database.prepare(`DELETE FROM records WHERE owner=? AND kind='workflow-commit' AND id=? AND json_extract(data,'$.nonce')=?`).bind(owner,commitId,nonce)]:[]),
     ]);
     if (!results[claim.length].meta.changes) return null; // Deletion during a model call cannot recreate a chat.
-    if(details.privateCalculation!==true&&details.generatedPrompt!==true&&details.deferMemoryJob!==true&&!prompt.startsWith('/'))try{const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');if(await enqueueMemoryAnchor(owner,'message',userId)){const work=refreshAutoMemory(owner,{limit:1,budgetMs:15000}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}}}catch{/* Backfill retries if queueing is unavailable. */}
+    if(details.privateCalculation!==true&&details.generatedPrompt!==true&&details.deferMemoryJob!==true&&!prompt.startsWith('/'))try{const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');if(await enqueueMemoryAnchor(owner,'message',userId)){const work=refreshAutoMemory(owner,{limit:1,budgetMs:15000}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(handOff(work));}catch{void work;}}}catch{/* Backfill retries if queueing is unavailable. */}
     const [conversation, saved] = await Promise.all([
       get(owner, id),
       database.prepare("SELECT created_at FROM records WHERE owner=? AND kind='message' AND id=?").bind(owner, assistantId).first<{ created_at: number }>(),
