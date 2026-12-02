@@ -1,3 +1,4 @@
+import {sourceRevisionMatches,type SourceRevisionRef} from './source-revision-proof';
 type KnowledgeRecord = {
   id: string;
   title?: string;
@@ -385,11 +386,7 @@ type Provenanced = {
   sourceIds?: string[];
   contextSourceIds?: string[];
   meta?: { sourceIds?: string[] };
-  sourceRevisions?: {
-    id: string;
-    revision?: string | number;
-    expiresAt?: number | null;
-  }[];
+  sourceRevisions?: SourceRevisionRef[];
 };
 export function provenanceIds(record: Provenanced): string[] {
   return [
@@ -436,9 +433,7 @@ export function scopeKnowledgeContext<
       return (
         !!source &&
         (!ref.expiresAt || ref.expiresAt > now) &&
-        (ref.revision === undefined ||
-          ref.revision ===
-            (source.revision ?? source.syncedAt ?? source.updatedAt))
+        sourceRevisionMatches(source, ref)
       );
     });
   };

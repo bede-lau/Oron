@@ -8,6 +8,7 @@ import { isSourceEligible } from './knowledge';
 import { filterEligibleAutoMemories } from './auto-memory';
 import type { GoogleConnectionGuard } from './conversations';
 import { sha256Hex, type WorkflowRun } from './workflow-contracts';
+import { sourceRevisionMatches } from './source-revision-proof';
 import { currentPrivacyRevision } from './workflow-store';
 
 /** Current Google connection. The guard value stays transient; only its fingerprint is ever persisted. */
@@ -38,9 +39,10 @@ export async function lineageCurrent(owner: string, run: WorkflowRun) {
   }
   for (const ref of run.lineage.wikiRevisions ?? []) { const page = await get(owner, 'wiki-page', ref.id); if (!page || page.updatedAt !== ref.updatedAt) return false; }
   for (const used of run.lineage.connections ?? []) { const current = await googleConnection(owner); if (!current || current.ref.fingerprint !== used.fingerprint || current.ref.field !== used.field) return false; }
+  const gmailGeneration = run.lineage.sourceRevisions.some(ref => ref.gmailProof) ? (await settings(owner)).googleConnectionId ?? null : null;
   for (const ref of run.lineage.sourceRevisions) {
     const source = await get(owner, 'source', ref.id);
-    if (!source || !isSourceEligible(source) || String(source.revision ?? source.syncedAt ?? source.updatedAt) !== String(ref.revision) || (typeof ref.expiresAt === 'number' && ref.expiresAt <= Date.now())) return false;
+    if (!source || !isSourceEligible(source) || !sourceRevisionMatches(source, ref) || (ref.gmailProof && (source.gmailDocumentConnectionId ?? null) !== gmailGeneration) || (typeof ref.expiresAt === 'number' && ref.expiresAt <= Date.now())) return false;
   }
   for (const ref of run.lineage.contextMessageRefs) {
     const message = await get(owner, 'message', ref.id);

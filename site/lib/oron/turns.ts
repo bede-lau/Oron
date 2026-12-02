@@ -1,3 +1,4 @@
+import {sourceRevisionMatches,sourceRevisionSql,type SourceRevisionRef} from './source-revision-proof';
 /**
  * Durable, D1-serialized conversation turns shared by native chat, the agent
  * gateway and Telegram.
@@ -263,9 +264,9 @@ export function turnAskOptions<T extends object>(owner:string,turn:TurnFence,opt
 }
 
 function stringArray(value:unknown):string[]{return Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'):[];}
-function revisions(value:unknown):Array<{id:string;revision?:number|string}>{
+function revisions(value:unknown):SourceRevisionRef[]{
   if(!Array.isArray(value))return [];
-  return value.flatMap(item=>isRecord(item)&&typeof item.id==='string'?[{id:item.id,...(typeof item.revision==='number'||typeof item.revision==='string'?{revision:item.revision}:{})}]:[]);
+  return value.flatMap(item=>isRecord(item)&&typeof item.id==='string'?[item as SourceRevisionRef]:[]);
 }
 
 /** Reconstruct a terminal receipt from current owner-scoped records. Replay is
@@ -287,7 +288,7 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
   ]);
   if(sources.some((source,index)=>!source||!isSourceEligible(source)||(()=>{
     const saved=sourceRevisions.find(ref=>ref.id===sourceIds[index]);
-    return saved?.revision!==undefined&&String(source.revision??source.syncedAt??source.updatedAt)!==String(saved.revision);
+    return saved&&(!sourceRevisionMatches(source,saved)||(typeof saved.expiresAt==='number'&&saved.expiresAt<=Date.now()));
   })())||memories.some(item=>!item)||wiki.some(item=>!item))return null;
   // Learned memories: the ORIGINAL revision the answer used must still be current, and
   // each must still be eligible with its exact supporting evidence (anchor/quote/hash/URL);
@@ -315,7 +316,7 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
     {kind:'message',id:record.messageId},{kind:'message',id:record.userMessageId},
   ]);
   const lineageGuard=contextMessagesGuard(owner,contextMessages);
-  const sourceRefs=JSON.stringify(sourceIds.map(id=>({id,revision:sourceRevisions.find(ref=>ref.id===id)?.revision??null})));
+  const sourceRefs=JSON.stringify(sourceIds.map(id=>sourceRevisions.find(ref=>ref.id===id)??{id}));
   // The durable privacy revision is read in the SAME statement that re-validates the
   // receipt, so a client can later tell whether anything was forgotten since.
   const still=await db().prepare(`SELECT ${currentPrivacyRevisionSql('c.owner')} AS privacyRevision FROM records c WHERE c.owner=? AND c.kind='conversation' AND c.id=?
@@ -329,9 +330,10 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
       WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
       OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
       OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?)
-      OR (json_extract(ref.value,'$.revision') IS NOT NULL AND CAST(COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at) AS TEXT)<>CAST(json_extract(ref.value,'$.revision') AS TEXT)))
+      OR (json_extract(ref.value,'$.expiresAt') IS NOT NULL AND json_extract(ref.value,'$.expiresAt')<=?)
+      OR NOT ${sourceRevisionSql('s','ref.value',"json_extract(ref.value,'$.revision')")})
     ${lineageGuard.sql} ${forget.sql}`)
-    .bind(owner,record.conversationId,record.userMessageId,record.messageId,JSON.stringify(stringArray(assistant.memoryIds)),JSON.stringify(stringArray(assistant.wikiIds)),JSON.stringify(memoryRevisionRefs),JSON.stringify(evidenceSnapshots),sourceRefs,Date.now(),...lineageGuard.bindings,...forget.bindings).first<{privacyRevision:number|string|null}>();
+    .bind(owner,record.conversationId,record.userMessageId,record.messageId,JSON.stringify(stringArray(assistant.memoryIds)),JSON.stringify(stringArray(assistant.wikiIds)),JSON.stringify(memoryRevisionRefs),JSON.stringify(evidenceSnapshots),sourceRefs,Date.now(),Date.now(),...lineageGuard.bindings,...forget.bindings).first<{privacyRevision:number|string|null}>();
   if(!still)return null;
   try{
     return {
