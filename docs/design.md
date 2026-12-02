@@ -775,3 +775,12 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Pending | Compare the current step and proposed step. Reply to the original check-in with the displayed confirmation or cancellation code. | Store only a sealed draft, its short code, expiry and inbound update cursor in the delivery receipt. Each newer proposal replaces the previous code. |
 | Confirmed | Read the acknowledgment and continue on the same check-in schedule. | Claim the exact draft and goal version in one write. Keep any due time, history, quiet hours and provider receipt. |
 | Canceled, expired or stale | Keep the current plan. | Revoke the draft. Cancellation and timed cleanup retain the update cursor until the receipt changes. |
+
+
+## 2 December · Complete a shared task with a handoff
+
+| State | Member interaction | Durable behavior |
+| --- | --- | --- |
+| Open and assigned | Enter a short optional handoff note and choose Mark done. The field explains that joined members can see it. | Check joined membership, assignment and the exact board revision. Validate the single-line text and resolve the author from the session. |
+| Done | Joined members see the completion and any note after refreshing. | Keep completion immutable. Only the author can withdraw its note, and the task stays done. |
+| Author leaves or is removed | Remaining members still see a completed task. | Retire the former member’s note and attribution in the same write as the membership change. Invited and former members cannot read group task contents. |

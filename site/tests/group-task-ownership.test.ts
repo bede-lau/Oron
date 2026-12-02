@@ -19,6 +19,63 @@ async function setup(t:{after:(f:()=>void)=>void}){
  return {...f,created,read,change,invite,join,path};
 }
 const a='student-a',b='student-b',c='student-c';
+test('an assignee shares one completion note with joined members and can withdraw it without reopening the task',async t=>{
+ const f=await setup(t);await f.invite(b);await f.join(b);await f.invite(c);
+ const opened=await f.change(a,{operation:'add-task',title:'Share lab handoff',participant:b});
+ const taskId=opened.body.tasks[0].id;
+ const accepted=await f.change(b,{operation:'accept-task',taskId});
+ const complete={operation:'complete-task',taskId};
+ assert.equal((await f.change(a,{...complete,completionNote:'Owner cannot take credit'})).status,404);
+ assert.equal((await f.change(b,{...complete,completion:{by:a}})).status,400);
+ assert.equal((await f.change(b,{operation:'release-task',taskId,completionNote:'Wrong action'})).status,400);
+ for(const completionNote of [42,null,'x'.repeat(241),'Two\nlines','\nHeading','Hidden\u202e direction','access token: fixture-0042']){
+  assert.equal((await f.change(b,{...complete,completionNote})).status,400);
+ }
+ assert.equal((await f.read(a)).revision,accepted.body.revision);
+ const note='The checked figures are in the lab notebook.';
+ const completed=await f.change(b,{...complete,completionNote:' '+note+' '});
+ assert.equal(completed.status,200);
+ assert.deepEqual(completed.body.tasks[0].completion,{by:b,note});
+ assert.equal(completed.body.tasks[0].status,'done');
+ assert.deepEqual((await f.read(a)).tasks[0],completed.body.tasks[0]);
+ assert.equal((await f.read(c)).tasks,undefined);
+ const unauthorized=await f.request('outsider',f.path);assert.equal(unauthorized.status,404);
+ assert.doesNotMatch(await unauthorized.text(),/lab notebook/);
+ assert.equal((await f.change(b,{...complete,completionNote:'Overwrite'},accepted.body.revision)).status,409);
+ assert.equal((await f.change(b,{...complete,completionNote:'Overwrite'})).status,404);
+ const withdraw={operation:'withdraw-task-completion-note',taskId};
+ assert.equal((await f.change(a,withdraw)).status,404);
+ const ready=(await f.read(b)).revision;
+ const overlap=await Promise.all([f.change(b,withdraw,ready),f.change(b,withdraw,ready)]);
+ assert.equal(overlap.filter(result=>result.status===200).length,1);
+ assert.ok(overlap.every(result=>[200,404,409].includes(result.status)));
+ const final=(await f.read(a)).tasks[0];
+ assert.equal(final.status,'done');assert.deepEqual(final.completion,{by:b});
+ assert.doesNotMatch(JSON.stringify(final),/lab notebook/);
+ assert.deepEqual(f.sends,[]);
+});
+
+test('leaving and revocation remove completion attribution and note while retaining the task result',async t=>{
+ const f=await setup(t);
+ for(const mode of ['leave','revoke']){
+  await f.invite(b);await f.join(b);
+  const opened=await f.change(a,{operation:'add-task',title:'Lab handoff '+mode,participant:b});
+  const taskId=opened.body.tasks.at(-1).id;
+  await f.change(b,{operation:'accept-task',taskId});
+  const note='Peer-only handoff '+mode;
+  const completed=await f.change(b,{operation:'complete-task',taskId,completionNote:note});
+  assert.deepEqual(completed.body.tasks.find((task:Data)=>task.id===taskId).completion,{by:b,note});
+  const transition=mode==='leave'?await f.change(b,{operation:'leave'}):await f.change(a,{operation:'revoke',participant:b});
+  assert.equal(transition.status,200);
+  const own=(await f.read(a)).tasks.find((task:Data)=>task.id===taskId);
+  assert.equal(own.status,'done');assert.equal(own.assignee,null);assert.equal(own.completion,undefined);
+  const lost=await f.request(b,f.path);assert.equal(lost.status,404);assert.ok(!(await lost.text()).includes(note));
+  const stored=f.sqlite.prepare("SELECT data FROM records WHERE id=?").get(f.created.id);
+  assert.ok(!String(stored?.data).includes(note),'retiring a membership removes the note from saved board data');
+ }
+ assert.deepEqual(f.sends,[]);
+});
+
 test('only the invited joined member can accept a task and then mark it done, with no outbound delivery',async t=>{
  const f=await setup(t);await f.invite(b);
  const pending=await f.read(b);assert.equal(pending.access,'invited');assert.equal(pending.tasks,undefined);
@@ -37,7 +94,8 @@ test('only the invited joined member can accept a task and then mark it done, wi
  assert.equal((await f.change(a,{operation:'withdraw-task-offer',taskId:id},response.body.revision)).status,409);
  assert.equal((await f.change(a,{operation:'complete-task',taskId:id})).status,404);
  assert.equal((await f.change(c,{operation:'complete-task',taskId:id})).status,404);
- assert.equal((await f.change(b,{operation:'complete-task',taskId:id})).body.tasks[0].status,'done');
+ const completed=(await f.change(b,{operation:'complete-task',taskId:id,completionNote:'   '})).body.tasks[0];
+ assert.equal(completed.status,'done');assert.deepEqual(completed.completion,{by:b});
  assert.equal((await f.read(a)).plan,null);assert.deepEqual(f.sends,[]);
  assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM records WHERE kind<>'coordination-group'").get()?.n,0);
 });
