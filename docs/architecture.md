@@ -518,6 +518,13 @@ The saved commitment can show its original message alongside a separately verifi
 
 The signed student workspace hosts editable drafts for four merchant requests. One sealed review binds the current grant, exact fields and target version. A conditional insert or update saves the encrypted draft. A status check can return the receipt after an interruption. Copy uses the exact saved version. A separately reviewed follow-up binds the current draft version and saves one workspace-only task through the student commitment store. The student makes the call or sends the message through their own provider.
 
+## Exact Notion and Drive evidence for owner commitments
+
+The owner can attach a selected Notion page or supported Drive file to a typed commitment in Telegram or web chat. The private model selector receives a description of the operation. The adapter registry resolves the exact provider ID, checks the saved app scope and fetches only metadata. Notion requires the selected page to be imported and eligible. Drive checks the saved type and optional folder against the selected file. The task and due date come from the owner.
+
+The shared confirmation transaction checks the current source and connection, the version observed during review and the exact chat review. Status still works after a source changes or loses access. The original citation drops from fresh status replies when it cannot be verified. Action approval and provider readback follow their existing separate lifecycle.
+
+
 ## Private Telegram images as turn evidence
 
 `site/lib/oron/telegram-images.ts` is the image intake adapter for the linked owner's private chat. It reads a photo (largest size within the limit) or an image document (JPEG, PNG, WebP, GIF, 4 MB), and keeps a `telegram-image-ref` record per image message: chat, user, message and update IDs, the Telegram file identity, MIME, declared size, forwarded and album flags, the privacy revision, a five-minute adoption window, a 24-hour retention and the update that claimed it. It stores no bytes and no provider file path. The existing durable webhook (`telegram_updates` insert, claim, retry) admits the update; nothing new is registered with Telegram.
@@ -537,4 +544,3 @@ Retry and lifetime. The request hash is keyed by the image message, and a turn t
 The provider verbs book, reserve, register, enrol, RSVP, sign up and tickets ask for the provider's outcome. They are a calendar request only with an explicit calendar destination ("to my calendar") in the same instruction; "Reserve the court and put it on my calendar" still asks for the booking. A verified calendar copy whose evidence is only uploaded files replies "Added to your calendar" (`actionStatusReply`); other verified calendar receipts keep "Booked". "Prepare calendar draft", "Cancel calendar draft" and "Calendar detail: ..." are code-owned commands of an active review: `ask` sends them to the review handler with no router call (typed owner turns only), and the handler still checks expiry, the original upload and the connection. A slot only on offer sets `bookingIntent: 'unresolved'` on the stored review. Only the latest correction "calendar copy" resolves it; a review stored without the field behaves as before.
 
 `attachmentBookingIntent` in `attachment-calendar.ts` separates a calendar copy from a provider booking or registration. Beside an upload, a booking or registration request has no reviewed hand-off, so `ask` states that and asks intent before any routing; it never drafts a calendar copy in its place. The extraction also reports `offersBooking`: for "schedule this" beside a slot that is only on offer, the review asks copy or booking before a payload exists.
-||||||| 700be46

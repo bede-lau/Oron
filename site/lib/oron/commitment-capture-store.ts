@@ -19,7 +19,8 @@ function capturedData(conversationId: string, capture: CommitmentCapture) {
     createdBy: 'owner',
     commitment: { person: draft.person, deadline: draft.deadline, timeZone: draft.timeZone, conversationId, reviewMessageId,
       ...(draft.selectedContact ? { contactUrl: draft.selectedContact.url } : {}),
-      ...(draft.gmailSource ? { gmailSource: draft.gmailSource } : {}) },
+      ...(draft.gmailSource ? { gmailSource: draft.gmailSource } : {}),
+      ...(draft.documentSource ? { documentSource: draft.documentSource } : {}) },
   };
 }
 

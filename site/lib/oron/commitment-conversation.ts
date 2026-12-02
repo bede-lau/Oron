@@ -1,3 +1,5 @@
+import type { CommitmentDocumentSource } from './commitment-document-contract';
+
 import type { GmailCommitmentSource } from './gmail-commitment-source';
 import { addLocalDays, localDateTime, validClockTime, validTimeZone, zonedTimeToUtc } from './schedule-time';
 import { parseCalendarDay, parseCalendarRange } from './calendar-agenda-intent';
@@ -14,6 +16,7 @@ export type CommitmentProposal = {
   matchingContacts?: {connectionId:string; choices:{name:string;url:string}[]};
   selectedContact?: {connectionId:string; name:string; url:string; typedPerson:string};
   gmailSource?: GmailCommitmentSource;
+  documentSource?: CommitmentDocumentSource;
   expiresAt: number;
 };
 

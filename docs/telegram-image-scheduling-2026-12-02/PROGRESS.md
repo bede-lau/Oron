@@ -67,3 +67,4 @@ Relay and worker config: no change needed. The relay forwards the raw update and
 32. Saved P1 fixes: forget batches retire unfinished media updates to payload-free tombstones; in-flight check runs before adopting a recent image; fence checked before download and after attachment storage. Tests next.
 33. Saved: compound provider+calendar instruction stays a booking request; 'Schedule this event/one' adopts; verified attachment-sourced calendar copy says 'Added to your calendar' (action-replies).
 34. Saved fixtures: pre-commit failure then forget then retry/drain, forget during attachment storage, older A plus in-flight B, sourced-copy wording, compound provider phrase, adoption phrases.
+35. Merged origin/main 01f2496 (#205): docs conflicts keep both sections; agent.ts workspaceChoice keeps the owned-continuation bypass ahead of main's document capture.
