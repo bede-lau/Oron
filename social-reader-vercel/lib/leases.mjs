@@ -3,28 +3,33 @@
 // statement (insert, or replace only an expired holder), so two instances cannot both take the same slot,
 // and a holder that crashed frees its slot when the lease expires. Nothing else is written.
 //
-// The store is a D1-shaped port: prepare(sql).bind(...).run() answering { meta: { changes } }, over a table
-// keys(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL), the shape Oron already has.
+// Time is the store's, never the caller's: the statement stamps and compares with the database clock, so
+// instances with different clocks cannot disagree about expiry. A holder only measures its own duration
+// (the 38 second deadline, and the function's maximum duration) with its own monotonic timer, and both are
+// shorter than the expiry, so a slot is never re-issued while its holder can still be working.
+//
+// The store is a D1-shaped port: prepare(sql).bind(...).run() answering { meta: { changes } }.
 import { randomUUID } from 'node:crypto';
 
 export const LEASE_SLOTS = 2;
-// Longer than the 38 second read deadline plus teardown, shorter than anything a person would wait out.
+/** Above the function's maximum duration (45 s), which is above the read deadline (38 s). */
 export const LEASE_TTL_MS = 60_000;
-export const LEASE_PREFIX = 'social-reader:lease:';
+export const LEASE_TABLE = 'social_reader_leases';
+export const LEASE_SCHEMA = `CREATE TABLE IF NOT EXISTS ${LEASE_TABLE} (slot INTEGER PRIMARY KEY, holder TEXT NOT NULL, taken_at INTEGER NOT NULL)`;
+/** Milliseconds on the store's clock. */
+export const STORE_NOW = "CAST(unixepoch('subsec')*1000 AS INTEGER)";
 
-export function sqlLeases(db, { slots = LEASE_SLOTS, ttlMs = LEASE_TTL_MS, now = Date.now } = {}) {
+export function sqlLeases(db, { slots = LEASE_SLOTS, ttlMs = LEASE_TTL_MS, storeNow = STORE_NOW } = {}) {
+  const take = `INSERT INTO ${LEASE_TABLE} (slot,holder,taken_at) VALUES (?,?,${storeNow}) ON CONFLICT(slot) DO UPDATE SET holder=excluded.holder,taken_at=excluded.taken_at WHERE ${LEASE_TABLE}.taken_at<=excluded.taken_at-?`;
   return {
     /** A release function, or null when every slot is held by a live lease. */
     async acquire() {
-      const token = randomUUID();
+      const holder = randomUUID();
       for (let slot = 0; slot < slots; slot += 1) {
-        const at = now();
-        const taken = await db.prepare(
-          'INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE keys.updated_at<=?'
-        ).bind(LEASE_PREFIX + slot, token, at, at - ttlMs).run();
+        const taken = await db.prepare(take).bind(slot, holder, ttlMs).run();
         if (taken.meta?.changes === 1) {
           // Only the holder's own token removes the row, so a late release cannot free a successor's lease.
-          return async () => { await db.prepare('DELETE FROM keys WHERE key=? AND value=?').bind(LEASE_PREFIX + slot, token).run(); };
+          return async () => { await db.prepare(`DELETE FROM ${LEASE_TABLE} WHERE slot=? AND holder=?`).bind(slot, holder).run(); };
         }
       }
       return null;
