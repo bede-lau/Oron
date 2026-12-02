@@ -177,7 +177,8 @@ test('restart: a queued job whose trigger was lost is started by reconciliation;
   const w = world(), a = instance(w);
   const { job } = await a.orchestrator.submit('own_a', task());
   // The instance died after claiming and before doing anything.
-  assert.ok(await a.store.claim(job.id, 'dead-runner'));
+  const dead = await a.store.claim(job.id, 'dead-runner');
+  assert.ok(dead);
   const b = instance(w);
   await b.orchestrator.reconcile(); await Promise.all(b.work);
   assert.equal((await b.orchestrator.get('own_a', job.id)).status, 'queued', 'not while the claim is live');
@@ -185,6 +186,15 @@ test('restart: a queued job whose trigger was lost is started by reconciliation;
   await b.orchestrator.reconcile(); await Promise.all(b.work);
   assert.equal(w.fixture.created.length, 0);
   w.advance(2);
+  // A newer generation holds the job while it is still unfinished: the dead runner's generation writes nothing.
+  const newer = await a.store.claim(job.id, 'newer-runner');
+  assert.deepEqual([dead.generation, newer?.generation], [1, 2]);
+  const old = a.store.runner(dead), snapshot = w.sqlite.prepare('SELECT status,record,lease_id FROM computer_jobs WHERE id=?').get(job.id);
+  await assert.rejects(old.putJob({ ...job, status: 'running', startedAt: 1 }), { code: 'stale_generation' });
+  await assert.rejects(old.insertLease({ id: leaseIdFor(job.id), jobId: job.id, owner: 'own_a', provider: 'fixture', externalId: null, status: 'creating', control: 'model', createdAt: 0, expiresAt: 1, releasedAt: null, cleanupError: null, cleanupAttempts: 0 }), { code: 'stale_generation' });
+  assert.deepEqual(w.sqlite.prepare('SELECT status,record,lease_id FROM computer_jobs WHERE id=?').get(job.id), snapshot);
+  assert.equal(w.sqlite.prepare('SELECT COUNT(*) AS n FROM computer_leases').get()!.n, 0);
+  await a.store.release(newer!);
   const both = [instance(w), instance(w)];
   await Promise.all(both.map(item => item.orchestrator.reconcile()));
   await Promise.all(both.flatMap(item => item.work));
