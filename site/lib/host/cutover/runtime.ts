@@ -7,6 +7,7 @@
 import { env } from "cloudflare:workers";
 import { createFence, fencedD1, fencedR2, RETRY_AFTER_SECONDS, type Fence } from "./fence";
 import type { AdmissionKind } from "./admission";
+import { keepHostTransport } from "./transport";
 
 export const CUTOVER_FENCE_ENV = "ORON_CUTOVER_FENCE";
 export const CUTOVER_FENCE_MODE = "synthetic";
@@ -39,6 +40,7 @@ function fenceOutbound() {
   if (outboundFenced) return;
   outboundFenced = true;
   const dispatch = globalThis.fetch.bind(globalThis);
+  keepHostTransport(dispatch);
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const item = cutoverFenceEnabled() && env.DB ? bound.get(env.DB) : undefined;
     return item ? item.fence.outbound(dispatch)(input, init) : dispatch(input, init);

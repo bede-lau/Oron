@@ -116,3 +116,5 @@ Staged chat attachments are rows (`records.kind = 'chat-upload-staging'`) and ob
 5. **Digest cost.** The source digest runs a full in-memory export. Real data needs the streaming form.
 6. **Cost when on.** Each writing request adds two statements (admit, release). Not measured on D1.
 7. **Admission with an unknown outcome.** If the admit statement's response is lost, the row may remain; the drain then fails closed and needs `release-admission`.
+8. **Fetch-backed SQL under a freeze is qualified on a synthetic port only.** The combined fixture proves the transport split with a port that sends every statement as a POST, and the real libSQL web client is shown to honour the transport it is given. The same run against hosted Turso is still to do before hosted use.
+9. **Provider reads sent as POST are refused during a freeze** (MCP `oron_status`). A narrow, named allow-list of read-only provider calls would reopen them; it is not built, because it is an exception to the outbound fence and needs a decision.

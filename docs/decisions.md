@@ -683,3 +683,7 @@ To let a source with staged files reach `drained`, transient rows and objects ar
 ## 2026-12-02 · A purge claim has one executor; recovery needs a stopped-process attestation
 
 Review of af15686: a release, or a second run with the same operator token, could act while the first executor was awaiting an object list or delete. The claim now records its executor, and every other call is refused. Takeover and release are operator actions that require `processConfirmedStopped`, the same attestation `removeAdmission` requires, and both replace the token the old executor holds. The executor re-reads the freeze row before each object delete, so a paused executor does nothing after it resumes. An object delete that was already sent cannot be recalled, which is why the attestation, not the token, is the authority.
+
+## 2026-12-02 · Trusted storage clients get a host-private transport
+
+Review of b966ac3: libSQL sends read-only SQL as `POST /v2/pipeline`, so a client resolving the wrapped global `fetch` would have its frozen reads, the freeze's own status reads and the restore-gate reads refused as provider mutations. The client is now given the host's transport explicitly when it is constructed. Chosen over marking reads as admitted inside the fence, because that would let a statement classifier decide what crosses the outbound fence; with a separate transport the outbound fence has no storage exception at all, and the storage fence alone decides writes. The transport module is importable only by the module that opens a hosted store.
