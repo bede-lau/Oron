@@ -7,7 +7,8 @@ const vercelHost = process.env.ORON_HOST === "vercel";
 const nextConfig: NextConfig = vercelHost
   ? {
       turbopack: {
-        resolveAlias: { "cloudflare:workers": "./lib/host/vercel/composition.ts" },
+        // ORON_HOST_AUTH=oidc selects the root that adds provider sign-in (docs/vercel-runtime/OIDC.md).
+        resolveAlias: { "cloudflare:workers": process.env.ORON_HOST_AUTH === "oidc" ? "./lib/host/vercel/oidc-composition.ts" : "./lib/host/vercel/composition.ts" },
       },
       async rewrites() {
         return [
