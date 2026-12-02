@@ -15,6 +15,7 @@ const modules: Record<string, string> = {
   jobs: 'export const GOAL_RUN_SOURCE_PATHS={schedulerIngress:"/api/scheduler/tick",serviceTick:"/api/service/tick",internalServiceTick:"/internal/serviceTick",internalGoalTick:"/internal/serviceGoalTick"}; export const tickJobs=async()=>({}); export const tickAccountabilityJobs=async(owner,now,sourcePath)=>{globalThis.__oronServiceAdvisoryTest.calls.push({goalPass:owner,sourcePath}); return {due:0,sent:0,failed:0,uncertain:0,skipped:0,deferred:0};};',
   'event-consumer': 'export const consumeEvents=async()=>({});',
   'voice-input': 'export const purgeExpiredTranscripts=async()=>0;',
+  'telegram-images': 'export const sweepTelegramImages=async()=>({references:0,retired:0,scrubbed:0});',
   'skill-improvement': 'export const purgeExpiredTraces=async()=>0;',
   'inbox-advisory': 'export const drainWhatsAppAdvisories=async(owner,{limit})=>{globalThis.__oronServiceAdvisoryTest.calls.push({owner,limit}); return {processed:2};};',
   inbox: 'export const ownerInbox=()=>({drain:async()=>({})});',

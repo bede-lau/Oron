@@ -63,3 +63,4 @@ Relay and worker config: no change needed. The relay forwards the raw update and
 28. Saved test fix: an expired review is no longer the active turn, so the words go to the router; the assertion is that no draft is made. 21/22 passed before.
 29. Saved test fix: the no-review case is its own test (one fixture per test).
 30. 23/23 fixture tests pass; tsc exit 0; eslint on changed files 0 errors. Saved docs for the review round (architecture, design, decisions). Full backend suite and build running.
+31. Backend suite: 3606 tests, 2 fail, both from the new telegram-image-purge scheduler segment (stub list and deferred count 6 to 7). Saved both test updates. Build exit 0.
