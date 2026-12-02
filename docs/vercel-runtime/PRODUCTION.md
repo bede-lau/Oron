@@ -16,3 +16,4 @@ Status: **planned; nothing implemented yet.** Branch `codex/oron-vercel-producti
 
 - 0: plan written. No source edit yet.
 - 1: wrote `site/lib/host/production/control.ts` (activation row, `stage`, `activate`, `deactivate`, `activationGuard`, `readOnlyBucket`). Untested, not type-checked. Next: `config.ts`, `host.ts`.
+- 2: wrote `production/config.ts` and `production/host.ts` (`createProductionHost(ports)`). Not type-checked, untested. Known open point in `host.ts`: `env` is read synchronously by the application but the stores open asynchronously; `prime()` must have run for the request first (identity lookup does it). A request that reads `env.DB` before any identity call sees it closed; decide whether to prime in the route wrappers or make the gate carry the opening. Next: tsc in the worktree, `service-owner.ts`, `production-composition.ts`, `next.config.ts`, tests.
