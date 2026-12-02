@@ -1,0 +1,15 @@
+sources:
+  ffmpeg-7.1.1.tar.xz sha256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+  lame-3.100.tar.gz sha256 ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e
+toolchain: gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; GNU ld (GNU Binutils for Ubuntu) 2.38; ldd (Ubuntu GLIBC 2.35-0ubuntu3.13) 2.35
+binaries:
+  ffmpeg 7336168 bytes sha256 ec289dd2c0e797b9b98f44cb30037c2eeee9d4c5b6d1e4516a9ca9071292ae42
+  ffprobe 7228936 bytes sha256 82a5dcebd52fd809f1c4b051d01d1c38ba7fe6e060890eaf0370ba940114a176
+linkage: statically linked
+version: ffmpeg version 7.1.1-oron-social-reader Copyright (c) 2000-2025 the FFmpeg developers
+protocols:  file pipe file pipe 
+demuxers:  mov,mp4,m4a,3gp,3g2,mj2 
+muxers:  image2 mp3 
+decoders: h263 h264 hevc mpeg4 vp9 aac mp3 opus 
+encoders: mjpeg libmp3lame 
+filters: aformat anull aresample atrim crop format hflip null rotate scale transpose trim vflip abuffer buffer abuffersink buffersink 

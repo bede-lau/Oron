@@ -24,7 +24,7 @@ tar -xJf "$SOURCES/ffmpeg-7.1.1.tar.xz"
 cd ffmpeg-7.1.1
 ./configure --prefix="$BUILD/prefix" \
   --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug --disable-ffplay \
-  --disable-x86asm --disable-shared --enable-static --enable-small --disable-avdevice \
+  --disable-asm --disable-shared --enable-static --disable-avdevice \
   --enable-libmp3lame \
   --enable-protocol=file,pipe --enable-demuxer=mov \
   --enable-decoder=h264,hevc,vp9,mpeg4,aac,mp3,opus \
