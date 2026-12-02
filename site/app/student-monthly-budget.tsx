@@ -50,16 +50,16 @@ export default function StudentMonthlyBudget({month,currencies,entries}:{month:s
   try{
    const result=await call<unknown>(endpoint+'?month='+encodeURIComponent(month),{signal:next.signal});
    if(!validView(result,month))throw Error('The monthly budget response changed.');
-   if(!mounted.current||ticket!==serial.current)return;
+   if(next.signal.aborted||!mounted.current||ticket!==serial.current)return;
    setView(result);setDraft(current=>selectedDraft(current,result.targets));
   }catch(cause){if(next.signal.aborted||!mounted.current||ticket!==serial.current)return;setError(cause instanceof Error?cause.message:'The private budget could not be refreshed.');}
-  finally{if(mounted.current&&ticket===serial.current)setLoading(false);}
+  finally{if(!next.signal.aborted&&mounted.current&&ticket===serial.current)setLoading(false);}
  },[month]);
  const refreshChanged=()=>{setReview(null);setUncertain(false);setView(null);void load(true);};
  useEffect(()=>{
   mounted.current=true;
   const timer=window.setTimeout(()=>void load(),0);
-  return ()=>{mounted.current=false;serial.current++;controller.current?.abort();window.clearTimeout(timer);};
+  return ()=>{mounted.current=false;controller.current?.abort();window.clearTimeout(timer);};
  },[load]);
  const target=view?.targets.find(target=>targetKey(target)===targetKey(draft))??null;
  const categories=useMemo(()=>Array.from(new Set(entries.filter(entry=>entry.kind==='expense'&&entry.currency===draft.currency).map(entry=>entry.category).filter(Boolean))).sort((a,b)=>a.localeCompare(b)),[entries,draft.currency]);
