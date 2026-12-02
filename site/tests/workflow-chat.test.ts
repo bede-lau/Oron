@@ -2351,9 +2351,13 @@ test('Telegram follows the exact reviewed Google Task until the original account
  assert.doesNotMatch(last().text,/Sources/);
 });
 
-for(const scenario of ['Telegram','web','Telegram with a new pairing','web with a forgotten chat'] as const)
+for(const scenario of ['Telegram','web','Telegram with a new pairing','web with a forgotten chat',
+ 'web verified immediately','web verified during quiet hours','web verified before relink','web verified before forget',
+ 'web verified and claimed manually','web verified before the commitment was linked'] as const)
 test(`A reviewed Notion commitment keeps exact receipt and channel boundaries with ${scenario}`,async t=>{
  const viaWeb=scenario.startsWith('web');
+ const immediate=scenario.startsWith('web verified');
+ const lateLink=scenario.endsWith('was linked');
  const start=Date.UTC(2026,11,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -2468,10 +2472,12 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
  await say(1305,link.replace('is appended','is appended and approved by Maya'));
  await say(1306,link.replace('Project Notes','Different Page'));
  assert.equal(current().commitment.completionPlan,undefined);
- await say(1307,link);
- assert.match(last().text,/once I’ve verified the note on that Notion page/);
- assert.equal(current().commitment.completionPlan.actionId,action.id);
- assert.equal(current().commitment.completionPlan.target,'notion-append');
+ if(!lateLink){
+  await say(1307,link);
+  assert.match(last().text,/once I’ve verified the note on that Notion page/);
+  assert.equal(current().commitment.completionPlan.actionId,action.id);
+  assert.equal(current().commitment.completionPlan.target,'notion-append');
+ }
  writingSecond=true;
  await say(1320,secondDraft);
  assert.equal(f.rows('action').length,2,'the Telegram inbox can contain several reviewed notes on one page');
@@ -2481,9 +2487,11 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
  assert.match(last().text,/More than one reviewed note starts like that/);
  await say(1323,prefixLink('the dashboard ships'));
  assert.match(last().text,/couldn’t find a reviewed Notion note starting with that text/);
- await say(1324,prefixLink('The dashboard ships'));
- assert.equal(current().commitment.completionPlan.target,'notion-append-by-text');
- assert.equal(current().commitment.completionPlan.actionId,action.id);
+ if(!lateLink){
+  await say(1324,prefixLink('The dashboard ships'));
+  assert.equal(current().commitment.completionPlan.target,'notion-append-by-text');
+  assert.equal(current().commitment.completionPlan.actionId,action.id);
+ }
  const approvedNote=()=>f.rows('action').find(candidate=>candidate.id===action.id)!;
  assert.equal(writes.length,0);
  const approve={update_id:1308,callback_query:{id:'1308',from,message:{chat,message_id:approval.message_id},data:approval.reply_markup.inline_keyboard[0][0].callback_data}};
@@ -2491,6 +2499,8 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
   await deliver(approve);
   await deliver(approve);
  }else{
+  t.mock.timers.setTime(start+1000);
+  if(immediate)mode='verified';
   const {POST}=await import('../app/api/[...path]/route.ts');
   environment.webUser={userId:'owner'};
   t.after(()=>{delete environment.webUser;});
@@ -2500,13 +2510,53 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
   });
   const response=await POST(request);
   assert.equal(response.status,200,await response.clone().text());
-  assert.equal((await response.json() as {status:string}).status,'unknown');
+  assert.equal((await response.json() as {status:string}).status,immediate?'succeeded':'unknown');
   assert.equal(f.count('calendar-outcome-watch'),0,'the scheduled repair must discover a web approval without a Telegram callback');
+ }
+ const notices=()=>telegram.filter(call=>call.name==='sendMessage'&&call.body.text==='Saved');
+ if(immediate){
+  const quiet=scenario.endsWith('quiet hours'),relinked=scenario.endsWith('relink'),forgotten=scenario.endsWith('forget'),manual=scenario.endsWith('manually');
+  assert.deepEqual([writes.length,reads,approvedNote().status],[1,1,'succeeded']);
+  if(quiet)await saveSettings('owner',{...await settings('owner'),timeZone:'UTC',quietHours:{start:'12:00',end:'13:00'}});
+  if(relinked)await saveSettings('owner',{...await settings('owner'),telegramChatId:'789',telegramUserId:'987'});
+  if(forgotten){
+   const {db}=await import('../lib/oron/store.ts');
+   assert.ok(await conversationStore(db()).remove('owner',approvedNote().conversationId));
+  }
+  if(lateLink){
+   t.mock.timers.setTime(start+2000);
+   await say(1324,prefixLink('The dashboard ships'));
+   assert.equal(current().commitment.completionPlan.actionId,action.id);
+  }
+  if(manual){
+   const {claimDirectWebActionNotice}=await import('../lib/oron/action-outcome-watch.ts');
+   const {ownerActions}=await import('../lib/oron/actions.ts');
+   const saved=await ownerActions().get('owner',action.id);
+   const claim=()=>claimDirectWebActionNotice('owner',saved,{chatId:'123',userId:'456'});
+   assert.deepEqual((await Promise.all([claim(),claim()])).sort(),[false,true]);
+  }
+  assert.equal(notices().length,0);
+  await advance(2);
+  if(quiet){
+   assert.equal(current().status,'completed','a verified effect still settles during quiet hours');
+   assert.equal(notices().length,0);
+  }
+  if(relinked)await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456'});
+  await advance(64);
+  await advance(81);
+  assert.deepEqual([lists,reads,writes.length],[0,1,1],'scheduled notices do not reread verified evidence or replay the write');
+  assert.deepEqual(notices().map(call=>call.body.chat_id),forgotten||relinked||lateLink||manual?[]:['123']);
+  if(!forgotten){
+   assert.equal(current().status,'completed');
+   await say(1310,status+' Include exact sources.');
+   assert.match(last().text,/Done\. I verified the note in Notion/);
+   assert.deepEqual(last().entities.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url),[proofUrl]);
+  }
+  return;
  }
  assert.deepEqual([writes.length,reads,approvedNote().status],[1,1,'unknown']);
  await say(1309,status);
  assert.match(last().text,/Still open.*couldn’t confirm the Notion result/);
- const notices=()=>telegram.filter(call=>call.name==='sendMessage'&&call.body.text==='Saved');
  assert.equal(notices().length,0);
  await advance(14);
  assert.equal(lists,0,'allow time for the original execution to finish');
