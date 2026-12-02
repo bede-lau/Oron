@@ -76,6 +76,10 @@ Review an explicit public query, UK-English Google News source, schedule and des
 
 Join, decline and leave still use the exact signed group revision. The board can show a current invitation, member view, closed access or an unresolved check. After an ambiguous mutation response, remove the old view and ask for the current signed state once. A fresh invitation or member response becomes current. A definitive denial closes access. A second unavailable response leaves the retry action as a membership read. The existing group data and applicable notices remain governed by the server’s membership revision.
 
+## Transfer group ownership with a joined successor
+
+The board stores at most one offer from its current owner to a joined member. Both can view and close it. The chosen member can accept the exact current offer under the existing revision guard until its deadline. An expired offer stays out of the current board, and leaving or revoking the member consumes the offer. Acceptance updates the ownership column and group revision together, preserving shared data and membership. The former owner has the ordinary member controls, including Leave. [Group coordination](../site/lib/oron/group-coordination.ts)
+
 ## Admit people to the group pilot
 
 Oron uses its existing Sites sign-in. Set `GROUP_COORDINATION_PREVIEW=pilot` in Sites to expose the signed `/group-coordination/access` page, which reveals only the visitor’s own Site account ID. Older releases ignore the `pilot` value, so rolling back does not open a board. A coordinator admits people who chose to share that ID by setting `GROUP_COORDINATION_PILOT_PARTICIPANTS` to a JSON array of exact IDs. The list defaults to empty and is capped at 64. Only admitted accounts can start a board. An admitted participant must still accept a group-specific invitation before they can view shared tasks or enter availability. A group holds at most eight active members and invitations. Group access grants no private app or connector access.

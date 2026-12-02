@@ -23,6 +23,8 @@ type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availabil
   | { operation: "share-availability"; start: number; end: number }
   | { operation: "propose-plan"; title: string; start: number; end: number;format:PlanFormat;place?:string }
   | { operation: "accept-plan" | "unavailable-plan" | "withdraw-plan" | "withdraw-plan-vote" | "export-plan"; planId: string }
+  | { operation:"offer-ownership";participant:string }
+  | { operation:"accept-ownership"|"cancel-ownership";handoffId:string }
   | GroupTaskOperation
   | { operation: "invite" | "revoke"; participant: string };
 const deliveryText={queued:'Telegram queued',deferred:'Waiting for your delivery hours',sent:'Delivered to your linked Telegram',failed:'Telegram delivery failed',uncertain:'Telegram delivery unconfirmed',cancelled:'Telegram delivery cancelled'};
@@ -50,7 +52,14 @@ function planDetails(plan:unknown):PlanDetails{
  return {...(format==='online'||format==='in-person'?{format}:{}),...(typeof value.place==='string'?{place:value.place}:{})};
 }
 type Closed = { access: "left" | "declined" };
+type OwnerHandoff={id:string;from:string;to:string;expiresAt:number};
+function ownerHandoff(value:unknown):OwnerHandoff|null{
+ if(!value||typeof value!=="object"||Array.isArray(value))return null;
+ const row=value as Record<string,unknown>;
+ return typeof row.id==='string'&&typeof row.from==='string'&&typeof row.to==='string'&&typeof row.expiresAt==='number'&&Number.isSafeInteger(row.expiresAt)?{id:row.id,from:row.from,to:row.to,expiresAt:row.expiresAt}:null;
+}
 const selfMembership = (input: Operation | undefined) => input?.operation === "join" || input?.operation === "decline" || input?.operation === "leave";
+const ownershipOperation=(input:Operation|undefined)=>input?.operation==='offer-ownership'||input?.operation==='accept-ownership'||input?.operation==='cancel-ownership';
 function closed(value: unknown): value is Closed {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const { access } = value as Record<string, unknown>;
@@ -129,6 +138,8 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   const [calendarBusy, setCalendarBusy] = useState(false);
   const [proposalFormat,setProposalFormat]=useState<PlanFormat|''>('');
   const [rescheduleFormat,setRescheduleFormat]=useState<{planId:string;format:PlanFormat|''}|null>(null);
+  const [ownershipRecipient,setOwnershipRecipient]=useState('');
+  const [ownershipReview,setOwnershipReview]=useState<string|null>(null);
   const [membershipRecovery, setMembershipRecovery] = useState(false);
   const pending = useRef(false);
   const path = `${api}/${encodeURIComponent(initial.id)}`;
@@ -167,6 +178,21 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     try {
       if (!input && membershipRecovery) return await reconcileMembership(currentRequest);
       const result = await requestGroup<GroupView | Closed | {calendar: string}>(path, input);
+      if(input&&ownershipOperation(input)){
+        if(requestVersion.current!==currentRequest)return false;
+        if(groupView(result,initial.id)){
+          const current=ownerHandoff((result as unknown as Record<string,unknown>).ownerHandoff);
+          const confirmed=input.operation==='offer-ownership'?result.access==='owner'&&current?.to===input.participant:
+            input.operation==='accept-ownership'?result.access==='owner'&&!current:!current;
+          setView(result);setMembershipRecovery(false);
+          if(confirmed)return true;
+        }
+        const latest=await requestGroup<unknown>(path);
+        if(requestVersion.current!==currentRequest)return false;
+        if(!groupView(latest,initial.id))throw Error("The group returned no current ownership state.");
+        setView(latest);setMembershipRecovery(false);setError("The ownership handoff changed. Current membership is refreshed. Review it before responding.");
+        return false;
+      }
       if(input && selfMembership(input)){
         const confirmed = confirmedMembership(input, result, initial.id);
         if (!confirmed) return await recover();
@@ -193,6 +219,28 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
       } else throw new Error("The group returned no current membership.");
       return true;
     } catch (reason) {
+      if(input&&ownershipOperation(input)){
+        try{
+          const latest=await requestGroup<unknown>(path);
+          if(requestVersion.current!==currentRequest)return false;
+          if(!groupView(latest,initial.id))throw Error("The group returned no current ownership state.");
+          const current=ownerHandoff((latest as unknown as Record<string,unknown>).ownerHandoff);
+          setView(latest);setMembershipRecovery(false);
+          if(input.operation==='accept-ownership'&&latest.access==='owner'&&!current){setError("");setMessage("You now own this group. The former owner remains a member.");return true;}
+          if(input.operation==='offer-ownership'&&latest.access==='owner'&&current?.to===input.participant){setError("");setMessage("Ownership handoff offered. It takes effect only if the selected member accepts.");return true;}
+          if(input.operation==='cancel-ownership'&&!current){setError("");setMessage("This ownership handoff is no longer open.");return false;}
+          setError(reason instanceof GroupRequestError&&reason.status===404?"This ownership handoff is no longer available. Current membership is refreshed.":"We couldn’t confirm that ownership handoff. Current membership is refreshed; review it before trying again.");
+          return false;
+        }catch(readError){
+          if(requestVersion.current!==currentRequest)return false;
+          if(readError instanceof GroupRequestError&&[401,403,404].includes(readError.status)){
+            setView(null);setMembershipRecovery(false);setError("This group or invitation is no longer available to this account.");
+          }else{
+            setView(null);setMembershipRecovery(true);setError("We couldn’t confirm that ownership handoff. Check the current group status.");
+          }
+          return false;
+        }
+      }
       if (selfMembership(input)) return await recover();
       if (reason instanceof GroupRequestError && [401, 403, 404].includes(reason.status)) {
         setView(null);
@@ -223,6 +271,8 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   }, [initial.id, membershipRecovery, path, reconcileMembership]);
 
   const hasAccess = view !== null&&!membershipRecovery;
+  const handoff=ownerHandoff(view&&view.access!=="invited"?(view as unknown as Record<string,unknown>).ownerHandoff:null);
+  const joinedSuccessors=view&&view.access==="owner"?view.members.filter(member=>member.state==="joined"&&member.actor!==actor):[];
   useEffect(() => {
     if (!hasAccess) return;
     const refresh = () => { if (document.visibilityState === "visible") void run(); };
@@ -279,6 +329,32 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     const format = new FormData(event.currentTarget).get("format");
     if (format === "online" || format === "in-person" || format === "either") {
       if (await change({operation: "set-meeting-format", format})) setMessage("Meeting preference shared.");
+    }
+  }
+
+  function beginOwnershipOffer() {
+    if (!joinedSuccessors.some(member=>member.actor===ownershipRecipient)) {
+      setError("Choose a current joined member before offering ownership.");
+      return;
+    }
+    setOwnershipReview(ownershipRecipient);
+    setError("");
+    setMessage("");
+  }
+
+  async function confirmOwnershipOffer() {
+    if(!ownershipReview)return;
+    if(await change({operation:"offer-ownership",participant:ownershipReview})){
+      setOwnershipRecipient("");
+      setOwnershipReview(null);
+      setMessage("Ownership handoff offered. It takes effect only if the selected member accepts.");
+    }
+  }
+
+  async function respondToOwnership(handoffId:string,operation:"accept-ownership"|"cancel-ownership") {
+    if(await change({operation,handoffId})){
+      setOwnershipReview(null);
+      setMessage(operation==="accept-ownership"?"You now own this group. The former owner remains a member.":"Ownership handoff cancelled.");
     }
   }
 
@@ -499,9 +575,25 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
       </section>
       <SharedTasks tasks={view.tasks} joined={view.members.filter(member=>member.state==='joined').map(member=>member.actor)}
         actor={actor} owner={view.access==='owner'} busy={busy} change={change}/>
+      {handoff&&(view.access==='owner'||handoff.to===actor)&&<section className="space-y-3" aria-label="Ownership handoff">
+        <h2 className="text-lg font-semibold">Ownership handoff</h2>
+        {view.access==='owner'?<>
+          <p>Awaiting an explicit answer from <strong className="break-all">{handoff.to}</strong>. You remain the owner unless they accept.</p>
+          <p>Offer expires <time dateTime={new Date(handoff.expiresAt).toISOString()}>{new Date(handoff.expiresAt).toISOString().slice(0,16).replace("T"," ")} UTC</time>.</p>
+          <Button type="button" variant="outline" disabled={busy} onClick={()=>void respondToOwnership(handoff.id,"cancel-ownership")}>Cancel ownership handoff</Button>
+        </>:<>
+          <p><strong className="break-all">{handoff.from}</strong> offered you ownership of this group. Accept only if you want to manage invitations and future handoffs.</p>
+          <p>Offer expires <time dateTime={new Date(handoff.expiresAt).toISOString()}>{new Date(handoff.expiresAt).toISOString().slice(0,16).replace("T"," ")} UTC</time>.</p>
+          <div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void respondToOwnership(handoff.id,"accept-ownership")}>Accept group ownership</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>void respondToOwnership(handoff.id,"cancel-ownership")}>Decline ownership handoff</Button></div>
+        </>}
+      </section>}
       </>}
       {view.access === "owner" ? <section className="space-y-3" aria-label="Group access">
         <h2 className="text-lg font-semibold">Group access</h2>
+        {!handoff&&!view.pilotPaused&&<section className="space-y-2" aria-label="Offer group ownership">
+          <h3 className="font-medium">Offer group ownership</h3>
+          {ownershipReview?<section className="space-y-2" aria-label="Review ownership handoff"><p>Offer ownership to <strong className="break-all">{ownershipReview}</strong>. They must explicitly accept before their role changes.</p><div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void confirmOwnershipOffer()}>Offer ownership handoff</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setOwnershipReview(null)}>Back</Button></div></section>:joinedSuccessors.length?<div className="flex flex-wrap items-end gap-2"><label className="text-sm">Joined member<select className={inputClass+" block"} value={ownershipRecipient} onChange={event=>setOwnershipRecipient(event.target.value)} disabled={busy}><option value="" disabled>Choose a member</option>{joinedSuccessors.map(member=><option key={member.actor} value={member.actor}>{member.actor}</option>)}</select></label><Button type="button" disabled={busy} onClick={beginOwnershipOffer}>Review ownership handoff</Button></div>:<p className="text-sm">Invite and wait for another member to join before offering ownership.</p>}
+        </section>}
         {!view.pilotPaused && <>
         <form className="space-y-2" onSubmit={event => void inviteMember(event)}>
           <label className="block text-sm font-medium" htmlFor="group-participant">Participant account ID</label>
