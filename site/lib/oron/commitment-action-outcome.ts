@@ -63,7 +63,7 @@ async function reviewedActions(owner: string, conversationId: string, target: Di
 }
 
 function referencedMessages(owner:string, refs:ContextMessageRef[], now=Date.now()) {
-  const contextMessageRefs=[...new Map(refs.map(ref=>[ref.id,ref])).values()];
+  const contextMessageRefs=[...new Map(refs.map(ref=>[JSON.stringify([ref.id,ref.conversationId]),ref])).values()];
   const evidence = contextMessageRefs.map(ref => ({kind:'message',id:ref.id}));
   return { contextMessageRefs, guard: combined(contextMessagesGuard(owner, contextMessageRefs),
     forgottenContextGuard(owner, evidence), sourceContextGuard(owner, evidence, now)) };
@@ -115,9 +115,9 @@ export async function bindDirectCompletion(
     ...(contract.observation ? { observation: { checkAfter: 0, ...(telegram ? {telegram} : {}) } }
       : telegram ? { recoveryTelegram: telegram } : {}) };
   const context = referencedMessages(owner,directMessageRefs(commitmentConversationId,plan));
-  const guards = [evidence.guard,context.guard,privacyGuard(owner,privacyRevision)];
-  if (telegram) guards.push(telegramPairGuard(owner,telegram));
-  const proofGuard = combined(...guards);
+  // Place the nested exact-action proof last in the conjunction to bound D1 expression depth.
+  const proofGuard = combined(context.guard,privacyGuard(owner,privacyRevision),
+    ...(telegram?[telegramPairGuard(owner,telegram)]:[]),evidence.guard);
   if (!await eligible(proofGuard)) return unavailable;
   return { plan, contextMessageRefs:context.contextMessageRefs, proofGuard };
 }
@@ -128,7 +128,7 @@ async function currentDirectEvidence(owner:string, conversationId:string, plan:S
   const evidence = await ownerActions().directCompletionEvidence(owner,actionConversationId,plan.actionId,plan.target,plan.payloadHash);
   if (!evidence) return null;
   const context = referencedMessages(owner,savedDirectMessageRefs(conversationId,plan),now);
-  const guard = combined(evidence.guard,context.guard,privacyGuard(owner,plan.privacyRevision));
+  const guard = combined(context.guard,privacyGuard(owner,plan.privacyRevision),evidence.guard);
   return { ...evidence, guard, contextMessageRefs:context.contextMessageRefs };
 }
 
@@ -162,7 +162,7 @@ export async function readDirectCompletion(owner:string, conversationId:string, 
   const observer = contract.observation ? commitmentObservers[contract.observation] : null;
   const observedProof = confirmed && observer ? plan.observation?.proof : undefined;
   const connectionGuard = observedProof ? await observationConnectionGuard(owner, observedProof.connection) : null;
-  const proofGuard = connectionGuard ? combined(guard, connectionGuard) : guard;
+  const proofGuard = connectionGuard ? combined(connectionGuard,guard) : guard;
   const url = observer ? observedProof && connectionGuard ? observer.source(observedProof) : undefined
     : confirmed ? (contract.receiptSource ? contract.receiptSource(action) : action.receipt?.url) : undefined;
   const summary = (observer ? !!connectionGuard : confirmed) ? contract.verified
@@ -285,7 +285,7 @@ export async function deliverObservedCommitmentNotices(owner: string, now: numbe
     const evidence = item.title === plan.commitmentTitle ? await currentDirectEvidence(owner, String(item.commitment.conversationId), plan, now) : null;
     const connection = await observationConnectionGuard(owner, watch.proof.connection);
     const pair = telegramPairGuard(owner,watch.telegram);
-    const guard = evidence?.verified && connection ? combined(evidence.guard,connection,pair) : null;
+    const guard = evidence?.verified && connection ? combined(connection,pair,evidence.guard) : null;
     const claimNotice = (onlyIf: ProofGuard) => database.prepare(
       "UPDATE records SET data=json_set(data,'$.commitment.completionPlan.observation.noticeClaimedAt',?),updated_at=MAX(updated_at+1,?)"
       + where.sql + onlyIf.sql).bind(now, now, ...where.bindings, ...onlyIf.bindings).run();
