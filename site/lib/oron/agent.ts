@@ -1527,7 +1527,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  if(dispatch?.tool==='track_commitment_outcome'){
   const {commitmentOutcomeForTurn}=await import('./commitment-outcome');
-  const outcome=await commitmentOutcomeForTurn(owner,conversation.id,message,dispatch.arguments,!!options.turn,options.telegramCommitmentPair);
+  const outcome=await commitmentOutcomeForTurn(owner,conversation.id,message,dispatch.arguments,!!options.turn,options.telegramCommitmentPair,inventoryAllowed);
   if(inventoryAllowed&&'ownerStatusTitle' in outcome&&outcome.ownerStatusTitle){
    const {commitmentInventoryRequest}=await import('./commitment-inventory');
    const named=commitmentInventoryRequest(message,{operation:'named_status',position:null,title:outcome.ownerStatusTitle});
@@ -1539,7 +1539,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return await saveDeterministicAnswer({reply:outcome.reply,
    completion:{status:outcome.snapshot?'evidence_ready':'needs_input',checks:[],limitations:[]},reason:'commitment_outcome',
    details:{commitmentSnapshot:outcome.snapshot,commitmentCompletionPlan:'plan' in outcome?outcome.plan:undefined,commitmentProofGuard:outcome.proofGuard,
-    commitmentSourcePair:outcome.proofGuard?options.telegramCommitmentPair:undefined,
+    commitmentSourcePair:outcome.proofGuard||'plan' in outcome?options.telegramCommitmentPair:undefined,
     workflowProgressGuard:run&&{id:run.id,updatedAt:run.updatedAt,status:run.status,privacyRevision:run.privacyRevision},
     actionGuards:'actions' in outcome?outcome.actions:undefined},
    sourceRevisions:[],...outcome.provenance,anchor:false,modelAccounting:{stages:dispatchReceipts},

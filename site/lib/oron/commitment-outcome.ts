@@ -212,36 +212,47 @@ export async function readSavedCommitmentOutcome(owner: string, conversationId: 
     actions: proof ? proof.map(({id,revision}) => ({id,revision,status:'succeeded'})) : currentActions };
 }
 
-export async function commitmentOutcomeForTurn(owner: string, conversationId: string, message: string, args: Data, durable: boolean, telegram?: CommitmentReplyPair) {
+export async function commitmentOutcomeForTurn(owner: string, conversationId: string, message: string, args: Data, durable: boolean, telegram?: CommitmentReplyPair, allowCrossChat=false) {
   if (args.operation !== 'link' && args.operation !== 'status' && args.operation !== 'stop') return { reply: reply('Which saved commitment should I check?') };
   const title = namedTitle(message, 'commitment', args.commitmentTitle);
   if (!title) return { reply: reply('Which commitment should I check?') };
-  const found = await confirmedCommitments(owner, conversationId, title);
+  const targets = directActionTargets.filter(target => args[directActionContract(target).argument] != null);
+  const eligibleCrossChat=allowCrossChat&&durable&&(
+    args.operation==='link'&&targets.length===1&&args.planTitle==null&&!!explicitFinishCondition(message,targets[0])
+    ||args.operation==='stop'&&stopObservationCondition(message)
+  );
+  const local = await confirmedCommitments(owner,conversationId,title);
+  const found=local.length||!eligibleCrossChat?local:await confirmedCommitments(owner,null,title);
   if (!found.length) return { reply: reply('I couldn’t find that saved commitment in this chat'), ownerStatusTitle:args.operation==='status'?title:undefined };
   if (found.length !== 1) return { reply: reply('I found more than one commitment with that title') };
   if (args.operation === 'status') return readSavedCommitmentOutcome(owner,conversationId,found[0]);
   const { item, confirmationId } = found[0];
-  const snapshot = { id: item.id, updatedAt: item.updatedAt, status: String(item.status) };
+  const commitmentConversationId=String(item.commitment.conversationId);
+  const crossChat=commitmentConversationId!==conversationId;
+  const snapshot = { id: item.id, updatedAt: item.updatedAt, status: String(item.status),
+    ...(crossChat?{originConversationId:commitmentConversationId}:{}) };
   const captureIds = [confirmationId, item.commitment.reviewMessageId].filter((id): id is string => typeof id === 'string');
-  const contextMessageRefs = captureIds.map(id => ({ id, conversationId }));
+  const contextMessageRefs = captureIds.map(id => ({ id, conversationId:commitmentConversationId }));
   const attached = item.commitment.completionPlan as SavedCompletionBinding | undefined;
   if (args.operation === 'stop') {
     if (!durable || !stopObservationCondition(message)) {
       return { reply:reply('Which commitment should I stop tracking?') };
     }
+    if (crossChat&&(!attached?.target||attached.actionScope?.conversationId!==conversationId))
+      return {reply:reply('Open the chat where you linked that watch to stop it')};
     if (!active(item) || !attached?.target || !isDirectActionTarget(attached.target)
       || attached.state !== 'tracking' || !attached.observation) {
-      return { reply:reply('There’s no active watch for that commitment'), snapshot, provenance:{contextMessageRefs} };
+      return { reply:reply('There’s no active watch for that commitment'), ...(crossChat?{}:{snapshot}), provenance:{contextMessageRefs} };
     }
-    const { instructionMessageId, state, ...saved } = attached;
+    const { instructionMessageId, instructionConversationId, state, ...saved } = attached;
     void instructionMessageId;
+    void instructionConversationId;
     void state;
     const plan = { ...saved, stopTracking:true as const };
     const subject = directActionContract(attached.target).watchingFor ?? 'the result';
     return { reply:reply(`I’ll stop checking for ${subject}. The commitment stays open`), snapshot, plan, provenance:{contextMessageRefs} };
   }
-  if (!active(item)) return { reply: reply('That commitment is already closed'), snapshot, provenance: { contextMessageRefs } };
-  const targets = directActionTargets.filter(target => args[directActionContract(target).argument] != null);
+  if (!active(item)) return { reply: reply('That commitment is already closed'), ...(crossChat?{}:{snapshot}), provenance: { contextMessageRefs } };
   if (targets.length) {
     if (!durable || args.planTitle != null || targets.length !== 1) {
       return { reply:reply('Which one reviewed action should finish that commitment?') };
@@ -256,7 +267,7 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
       || typeof supplied !== 'string' || name.trim().normalize('NFC').toLowerCase() !== supplied.trim().normalize('NFC').toLowerCase()) {
       return { reply:reply(`Which ${contract.draft} should finish that commitment after I verify it?`) };
     }
-    const result = await bindDirectCompletion(owner,conversationId,title,target,name.trim(),captureIds,telegram);
+    const result = await bindDirectCompletion(owner,conversationId,String(item.title),target,name.trim(),captureIds,{commitmentConversationId,telegram});
     if (result.error !== undefined) return { reply:reply(result.error) };
     return { reply:reply(contract.link), snapshot, plan:result.plan, proofGuard:result.proofGuard,
       provenance:{contextMessageRefs:result.contextMessageRefs} };

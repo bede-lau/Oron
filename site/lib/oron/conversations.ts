@@ -205,7 +205,10 @@ export function conversationStore(database: D1Database) {
     const completionPlan=details.commitmentCompletionPlan as CompletionBinding|undefined;
     if(completionPlan&&(!commitment||!turn||!['active','snoozed'].includes(commitment.status)))return null;
     const commitmentProof=details.commitmentProofGuard as {sql:string;bindings:(string|number)[]}|undefined;
-    const commitmentGuard=commitmentSnapshotGuard(owner,id,commitment);
+    const commitmentOrigin=commitment?.originConversationId??id;
+    if(commitmentOrigin!==id&&(!completionPlan||!('actionScope' in completionPlan)||completionPlan.actionScope?.conversationId!==id
+      ||(!completionPlan.stopTracking&&!commitmentProof)))return null;
+    const commitmentGuard=commitmentSnapshotGuard(owner,commitmentOrigin,commitment);
     const lumaChange=details.lumaSignupChange as LumaSignupChange|undefined;
     const lumaGuard=details.lumaSignupGuard as SignupGuard|undefined;
     if(lumaChange&&(!turn||!lumaGuard))return null;
@@ -283,7 +286,7 @@ export function conversationStore(database: D1Database) {
         WHERE owner=? AND kind='${TURN_KIND}' AND id=? AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.fence')=?
         AND COALESCE(json_extract(data,'$.leaseUntil'),0)>? AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='message' AND m.id=?)`).bind(assistantId,userId,now,now,owner,turn.id,id,turn.fence,now,owner,assistantId)]:[]),
       ...(capture?[commitCapturedFollowup(database,owner,id,capture,assistantId,now)]:[]),
-      ...(completionPlan&&commitment?[attachCompletionPlan(database,owner,commitment,completionPlan,assistantId,now)]:[]),
+      ...(completionPlan&&commitment?[attachCompletionPlan(database,owner,commitment,completionPlan,assistantId,now,id)]:[]),
       ...(lumaChange?[signupChangeStatement(database,owner,lumaChange,assistantId,now)]:[]),
       ...(workflowStop?[stopWorkflowStatement(database,owner,id,workflowStop,assistantId,now)]:[]),
       // Same transaction: our claim never outlives this batch (no stuck claim). After a committed pair,

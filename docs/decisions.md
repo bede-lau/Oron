@@ -685,6 +685,9 @@ Home Assistant gives each actionable notification a unique context for the run. 
 
 [Home Assistant actionable notifications](https://companion.home-assistant.io/docs/notifications/actionable-notifications/) · [Habitica repository](https://github.com/HabitRPG/habitica)
 
+## 2026-12-02 · Track a reviewed action against a commitment from another chat
+
+A durable owner turn can bind one explicitly named direct action reviewed in the current chat to a unique confirmed commitment from another private chat. Retain the commitment's original conversation and its confirmation, and record the action conversation and its original review separately. The acknowledgement and binding share the existing guarded transaction. Provider verification and Telegram recovery check both lineages and the exact action payload. The binding cannot run the action. Existing same-chat records keep their original format. Whole-plan bindings keep their originating chat scope.
 
 ## 2 December · Add an optional handoff to shared task completion
 
