@@ -39,7 +39,7 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'techcrunch-news':'New items in TechCrunch’s official RSS feed. Alerts include the original publication date and article link. Items indexed late or outside the latest 50 can be missed.',
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
- 'lemmy-community':'Latest 20 local posts from this exact public Lemmy.World community. Federated posts, removed or deleted posts, and NSFW posts are excluded. Older posts or changes outside this window can be missed.',
+ 'lemmy-community':'Checks the latest 20 posts returned for this community. Only public local posts are shown. Federated, removed, deleted, and NSFW posts are excluded.',
 };
 export const studentFeedNames:Record<StudentFeedSource,string>={'google-news':'Google News','public-topic':'Public topic search','premier-league-results':'Premier League results','premier-league-fixtures':'Premier League fixtures','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status','lemmy-community':'Lemmy.World community'};
 

@@ -67,7 +67,7 @@ export async function verifyStudentLemmy(input:unknown,fetcher:typeof fetch=fetc
  return resolveCommunity(name,fetcher,deadline);
 }
 
-/** Observe the latest 20 local posts in one previously verified community. */
+/** Observe public local posts within the 20 newest results for the verified community. */
 export async function observeStudentLemmy(binding:StudentLemmyBinding,sourceUrl:string,raw:string|null,fetcher:typeof fetch=fetch,now=Date.now()):Promise<{baseline:string;changes:StudentLemmyPost[];latest:StudentLemmyPost[];checkedAt:number}>{
  if(!binding||!positiveId(binding.id)||typeof binding.title!=='string'||!cleanTitle(binding.title)||cleanTitle(binding.title).length>140)throw new Error('The saved Lemmy community identity is invalid.');
  const canonical=studentLemmyUrl(sourceUrl);

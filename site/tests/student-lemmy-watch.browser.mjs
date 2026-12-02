@@ -59,7 +59,7 @@ test('students review the exact Lemmy.World community and see only their verifie
  await review.getByText('Technology',{exact:true}).waitFor();
  const source=review.getByRole('link',{name:'https://lemmy.world/c/technology'});
  assert.equal(await source.getAttribute('href'),'https://lemmy.world/c/technology');
- await review.getByText(/Latest 20 local posts/).waitFor();
+ await review.getByText(/Checks the latest 20 posts returned for this community/).waitFor();
  const reviewRequest=requests.find(request=>request.actor==='student-a'&&request.path==='/api/student-workspace/watches'&&request.input?.operation==='review');
  assert.deepEqual(reviewRequest?.input,{operation:'review',source:'lemmy-community',url:'https://lemmy.world/c/technology',hours:6,telegram:false});
  assert.equal(communityReads,1);assert.equal(postReads,0,'the review does not list posts');
