@@ -78,9 +78,9 @@ test('a refresh completing after source revision revocation or deletion cannot r
 
 test('an unchanged source refresh updates freshness without revising or rebuilding its document index',async t=>{
  const {insert,get,captures,sqlite}=fixture(t);
- const document={id:'notion:doc',title:'Stable notes',url:'https://www.notion.so/stable',content:'Same body',updatedAt:'2026-11-08T10:00:00.000Z',metadata:{}};
+ const document={id:'notion:doc',title:'Stable notes',url:'https://www.notion.so/stable',content:'Same body',updatedAt:'2026-11-08T10:00:00.000Z',metadata:{retrievedAt:'2026-11-08T12:01:00.000Z',blockCount:1}};
  const content=`## ${document.title}\n${document.url}\nUpdated: ${document.updatedAt}\n${document.content}`;
- insert('stable-source','source',{provider:'notion',title:document.title,status:'ready',accessStatus:'available',revision:3141,docSyncToken:'stable-index-token',indexTruncated:false,partial:false,content,coverage:'One page',documentCount:1,documents:[{id:document.id,title:document.title,url:document.url,updatedAt:document.updatedAt,metadata:{}}],links:[{title:document.title,url:document.url}],commit:null,syncedAt:100,syncAttemptAt:100});
+ insert('stable-source','source',{provider:'notion',title:document.title,status:'ready',accessStatus:'available',revision:3141,docSyncToken:'stable-index-token',indexTruncated:false,partial:false,content,coverage:'One page',documentCount:1,documents:[{id:document.id,title:document.title,url:document.url,updatedAt:document.updatedAt,metadata:{...document.metadata,retrievedAt:'2026-11-08T12:00:00.000Z'}}],links:[{title:document.title,url:document.url}],commit:null,syncedAt:100,syncAttemptAt:100});
  const database=testEnv.DB as {prepare:(sql:string)=>unknown};const prepare=database.prepare.bind(database);const statements:string[]=[];database.prepare=(sql:string)=>{statements.push(sql);return prepare(sql);};t.after(()=>{database.prepare=prepare;});
  const previousNow=Date.now;Date.now=()=>200;t.after(()=>{Date.now=previousNow;});
  const refreshed:Data=await saveSourceDocuments('owner',{id:'stable-source',revision:3141},[document],'One page');
@@ -92,6 +92,34 @@ test('an unchanged source refresh updates freshness without revising or rebuildi
  assert.equal(captures.size,0,'unchanged content is not recaptured to the bucket');
  assert.equal(statements.length,2,'unchanged snapshots use only one source read and one guarded timestamp update');
  assert.match(statements[0]!,/^SELECT \* FROM records/);assert.match(statements[1]!,/^UPDATE records SET data=/);
+ const changed=await saveSourceDocuments('owner',{id:'stable-source',revision:3141},[
+  {...document,metadata:{...document.metadata,blockCount:2}},
+ ],'One page',undefined,{automatic:true});
+ assert.equal(changed.revision,3142,'other provider metadata still changes the revision');
+ assert.notEqual(changed.docSyncToken,refreshed.docSyncToken);
+});
+
+test('a source refresh compares fetched text beyond the aggregate preview',async t=>{
+ const {insert,get}=fixture(t);
+ insert('long-source','source',{provider:'gmail',title:'Inbox',status:'ready',accessStatus:'available',revision:1});
+ const documents=Array.from({length:4},(_,i)=>({
+  id:'gmail:'+i,title:'Message '+i,url:'https://mail.google.com/mail/u/0/#all/'+i,
+  content:'a'.repeat(20_000),updatedAt:null,metadata:{retrievedAt:'2026-11-08T12:00:00.000Z'},
+ }));
+ const save=(revision:number,docs:typeof documents)=>saveSourceDocuments('owner',{id:'long-source',revision},docs,'Selected Gmail',undefined,{automatic:true});
+ const initial=await save(1,documents);
+ assert.equal(initial.content.length,60000);
+ assert.equal(initial.indexTruncated,false);
+ const later=documents.map(doc=>({...doc,metadata:{retrievedAt:'2026-11-08T12:01:00.000Z'}}));
+ const unchanged=await save(initial.revision,later);
+ assert.equal(unchanged.revision,initial.revision);
+ later[3]={...later[3]!,content:'a'.repeat(19_999)+'b'};
+ const changed=await save(unchanged.revision,later);
+ assert.equal(changed.content,initial.content,'the fetched change is outside the preview');
+ assert.equal(changed.revision,initial.revision+1);
+ assert.equal(get('long-source').revision,changed.revision);
+ await invalidateSource('owner','long-source');
+ assert.equal(get('long-source').refreshContentHash,undefined);
 });
 
 test('a capture write racing source deletion is cleaned and cannot recreate the record',async t=>{
