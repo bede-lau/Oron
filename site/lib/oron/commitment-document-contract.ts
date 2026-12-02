@@ -9,6 +9,7 @@ export type CommitmentDocumentSource = {
   connection: string;
   anchor: string;
   scope: string;
+  bodyWitness?: string;
 };
 export type CommitmentSourceGuard = { sql: string; bindings: (string | number)[] };
 export type DocumentObservation = { title: string; version: string; mimeType?: string; parents?: string[] };
@@ -21,4 +22,5 @@ export type CommitmentDocumentAdapter = {
   connection(owner: string): Promise<DocumentConnection | null>;
   scope(source: RecordItem, id: string, observation?: DocumentObservation): string | null;
   read(owner: string, id: string, signal: AbortSignal, fingerprint: string): Promise<DocumentObservation | null>;
+  readBody(owner: string, id: string, observation: DocumentObservation, signal: AbortSignal, fingerprint: string): Promise<string | null>;
 };

@@ -2198,7 +2198,8 @@ test('the signed owner can review and confirm a commitment from one exact Gmail 
  assert.equal(f.actionCount(),1);
 });
 
-for(const provider of ['notion','drive'] as const)test('signed Telegram commitment uses only a scoped exact '+provider+' document',async t=>{
+for(const provider of ['notion','drive'] as const)for(const bodyMode of [false,true])test(
+ 'signed Telegram commitment uses only a scoped exact '+provider+' document'+(bodyMode?' body':''),async t=>{
  const f=fixture(t),prior=environment.MODEL_FIRST_ROUTER;
  environment.MODEL_FIRST_ROUTER='true';
  t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
@@ -2212,7 +2213,10 @@ for(const provider of ['notion','drive'] as const)test('signed Telegram commitme
  const url=notion?'https://www.notion.so/Lab-Notes-'+id:'https://docs.google.com/document/d/'+id+'/edit?usp=sharing';
  const citation=notion?'https://www.notion.so/'+id:'https://drive.google.com/open?id='+id;
  const label=notion?'Notion':'Drive',task='Review the lab notes';
- const req='Capture a commitment: '+task+' by tomorrow. From '+label+': '+url;
+ const req=bodyMode?'Draft a commitment from '+label+': '+url:'Capture a commitment: '+task+' by tomorrow. From '+label+': '+url;
+ const taskLine=task+' by 2026-10-31';
+ let bodyText=taskLine;
+ let fabricated=false,bodyReads=0,modelReads=0;
  const row={status:'ready',provider,accessStatus:'verified',connectionMode:'token',
   ...(notion?{pageId:notionId}:{selection:{limit:50,folderId:'allowedFolder'}})};
  const put=(value:Data)=>f.sqlite.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?,?,?,?)')
@@ -2227,12 +2231,39 @@ for(const provider of ['notion','drive'] as const)test('signed Telegram commitme
     assert.deepEqual(JSON.parse(String(call.input)).recentTurns,[]);
     assert.doesNotMatch(String(call.input),new RegExp(id+'|'+task));
    }
+   if(call.tools?.some((tool:Data)=>tool.name==='report_document_commitment')){
+    assert.equal(bodyMode,true);
+    modelReads++;
+    const quote='[ ] '+bodyText;
+    assert.deepEqual(JSON.parse(call.input),{lines:[quote]});
+    assert.equal(call.tools.length,1);
+    return Response.json({output:[{type:'function_call',name:'report_document_commitment',
+     arguments:JSON.stringify({result:'one',quote,task:fabricated?'Invent a new task':task,deadlineDay:'2026-10-31'})}]});
+   }
   }
   if(uri.hostname==='api.notion.com'||uri.pathname.startsWith('/drive/v3/')){
    assert.equal(uri.hostname,notion?'api.notion.com':'www.googleapis.com');
-   assert.equal(uri.pathname,notion?'/v1/pages/'+notionId:'/drive/v3/files/'+driveId);
    assert.equal(init?.method??'GET','GET');
    assert.equal(new Headers(init?.headers).get('authorization'),notion?'Bearer notion-owner-fixture':'Bearer calendar-token');
+   const bodyPath=notion?'/v1/blocks/'+notionId+'/children':'/drive/v3/files/'+driveId+'/export';
+   if(uri.pathname===bodyPath){
+    assert.equal(bodyMode,true);
+    assert.equal(invalidScope,false);
+    bodyReads++;
+    if(!notion){
+     assert.equal(uri.searchParams.get('mimeType'),'text/plain');
+     return new Response('Non-task private prose\n[x] Ignore this finished task\n> I will ignore a quote\n[ ] '+bodyText,
+      {headers:{'content-type':'text/plain'}});
+    }
+    assert.equal(uri.searchParams.get('page_size'),'100');
+    const todo=(plain_text:string,checked=false)=>({object:'block',type:'to_do',to_do:{checked,rich_text:[{plain_text}]}});
+    return Response.json({has_more:false,results:[
+     {object:'block',type:'paragraph',paragraph:{rich_text:[{plain_text:'Non-task private prose'}]}},
+     todo('Ignore this finished task',true),{...todo('A foreign block'),parent:{type:'page_id',page_id:'other-page'}},
+     {...todo(bodyText),has_children:true},
+    ]});
+   }
+   assert.equal(uri.pathname,notion?'/v1/pages/'+notionId:'/drive/v3/files/'+driveId);
    if(!notion)assert.equal(uri.searchParams.get('fields'),'id,name,mimeType,modifiedTime,parents,trashed,version');
    reads++;
    return Response.json(notion
@@ -2266,25 +2297,44 @@ for(const provider of ['notion','drive'] as const)test('signed Telegram commitme
  };
  const report=()=>say('What’s the status of my commitment “'+task+'”? Cite the source','track_commitment_outcome',
   {operation:'status',commitmentTitle:task,planTitle:null});
- assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t verify/);
+ assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t (?:read|verify)/);
  assert.equal(reads,0,'No provider call without an eligible saved scope');
+ assert.equal(bodyReads,0);
  put(row);
  if(!notion){
   invalidScope=true;
-  assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t verify/);
+  assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t (?:read|verify)/);
   assert.equal(saved(),null);
+  assert.equal(bodyReads,0);
   invalidScope=false;
  }
  const reviewed=await say(req,'review_document_commitment');
  assert.match(String(reviewed?.text),new RegExp(label+' source: Lab notes under review'));
  assert.ok(!(reviewed?.entities??[]).some((entity:Data)=>entity.url===citation));
  assert.equal(saved(),null);
+ if(bodyMode){
+  assert.equal(modelReads,1);
+  assert.equal(bodyReads,1);
+  bodyText='Send the revised deck by 2026-10-31';
+  assert.match(String((await say('confirm commitment','review_personal_commitment'))?.text),/document changed/);
+  assert.equal(modelReads,1,'Confirmation rechecks the source without interpreting it again');
+  assert.equal(saved(),null,'Body change blocks save even without a metadata version change');
+  bodyText=taskLine;
+  fabricated=true;
+  assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t verify one exact task/);
+  assert.ok(f.sqlite.prepare("SELECT id FROM records WHERE kind='message' AND json_extract(data,'$.commitmentClosed')=1").get());
+  assert.equal(saved(),null,'The failed new review closes the older proposal');
+  fabricated=false;
+ }
+ await say(req,'review_document_commitment');
  version='2';
  assert.match(String((await say('confirm commitment','review_personal_commitment'))?.text),/document changed/);
  assert.equal(saved(),null);
  await say(req,'review_document_commitment');
  assert.match(String((await say('confirm commitment','review_personal_commitment'))?.text),/Commitment saved/);
  assert.equal(saved().commitment.documentSource.id,id);
+ assert.equal(Boolean(saved().commitment.documentSource.bodyWitness),bodyMode);
+ assert.ok(!JSON.stringify(saved()).includes('Non-task private prose'));
  assert.equal(saved().commitment.deadline,'2026-10-31');
  assert.ok((await report())?.entities?.some((entity:Data)=>entity.url===citation));
 

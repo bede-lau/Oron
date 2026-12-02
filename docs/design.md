@@ -646,6 +646,12 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 
 ### Owner commitment with an exact Notion or Drive document
 
+| Document body flow | Contract and verification |
+| --- | --- |
+| Selected item | Verify the connected account and saved source scope before reading the selected body. Check permission and provider version again before sending candidate lines for interpretation. Signed Telegram fixtures exercise missing scope, wrong Drive folder and exclusion of foreign or completed Notion blocks. |
+| Proposal and confirmation | The handler accepts a literal unchecked item or first-person commitment. An explicit deadline must use YYYY-MM-DD. A wrong model span cannot replace the grounded task. Save requires a second owner message and an unchanged body digest. Signed tests exercise a changed body without a version change, a fabricated task and exact citation on request. |
+| Outcome | The saved task and exact source use the existing commitment and action registries. Signed Drive cases preserve separate Calendar approval and idempotent provider readback. Model deployment uses the signed service role with its own contract check. |
+
 | Component | Contract | Verification |
 | --- | --- | --- |
 | Private model selector | Admit a typed capture with a named provider and direct link in owner web or paired Telegram. Select the document review tool with a neutral request. Continuing the typed review keeps previous turns, the supplied link and the task out of the selector. | Signed Telegram requests and confirmation assert the isolated model inputs. |
