@@ -202,6 +202,15 @@ async function requireManifest(manifest: Manifest, expectedDigest: string) {
   if (manifest.version !== 1 || await manifestDigest(manifest) !== expectedDigest) throw new MigrationError("digest_mismatch", "The manifest is not the one the operator approved.");
 }
 
+/** One archived row chunk, proven to be the manifest's: present, in its place, from this export, and of the recorded digest. */
+async function archivedChunk(archive: Archive, manifest: Manifest, table: TableManifest, index: number): Promise<EncodedRow[]> {
+  const chunk = await archive.readChunk(table.name, index);
+  if (!chunk || chunk.table !== table.name || chunk.index !== index) throw new MigrationError("digest_mismatch", `Chunk ${table.name}/${index} is missing from the archive.`);
+  if (chunk.epoch !== manifest.epoch) throw new MigrationError("mixed_epochs", `Chunk ${table.name}/${index} belongs to another export.`);
+  if (!chunk.rows.length || await chunkDigest(table.name, table.columns, chunk.rows) !== table.chunks[index]) throw new MigrationError("digest_mismatch", `Chunk ${table.name}/${index} does not match the manifest.`);
+  return chunk.rows;
+}
+
 /** One archived object body, proven to be the manifest's: present, from this export, and of the recorded size and digest. */
 async function archivedObject(archive: Archive, manifest: Manifest, item: ObjectEntry): Promise<Uint8Array> {
   const stored = await archive.readObject(item.key);
@@ -222,10 +231,7 @@ export async function restoreSnapshot(input: Stores & { archive: Archive; manife
   if (await schemaDigest(db) !== manifest.schemaDigest) throw new MigrationError("schema_mismatch", "The target schema differs from the exported schema.");
   // Check every part before the first write, so a mixed or altered archive changes nothing.
   for (const table of manifest.tables) for (let index = 0; index < table.chunks.length; index += 1) {
-    const chunk = await archive.readChunk(table.name, index);
-    if (!chunk || chunk.table !== table.name || chunk.index !== index) throw new MigrationError("digest_mismatch", `Chunk ${table.name}/${index} is missing from the archive.`);
-    if (chunk.epoch !== manifest.epoch) throw new MigrationError("mixed_epochs", `Chunk ${table.name}/${index} belongs to another export.`);
-    if (await chunkDigest(table.name, table.columns, chunk.rows) !== table.chunks[index]) throw new MigrationError("digest_mismatch", `Chunk ${table.name}/${index} does not match the manifest.`);
+    await archivedChunk(archive, manifest, table, index);
   }
   if (await objectsDigest(manifest.objects.items) !== manifest.objects.digest || manifest.objects.count !== manifest.objects.items.length) throw new MigrationError("digest_mismatch", "The object list does not match the manifest.");
   for (const item of manifest.objects.items) await archivedObject(archive, manifest, item);
@@ -253,7 +259,8 @@ export async function restoreSnapshot(input: Stores & { archive: Archive; manife
     if (JSON.stringify(await columnsOf(db, table)) !== JSON.stringify(entry.columns)) throw new MigrationError("schema_mismatch", `Table ${entry.name} has different columns in the target.`);
     const insert = `INSERT INTO ${quote(table.name)} (${entry.columns.map(quote).join(",")}) VALUES `;
     for (let index = 0; index < entry.chunks.length; index += 1) {
-      const rows = (await archive.readChunk(table.name, index))!.rows;
+      // Checked before the first write above, and again here: these are the rows actually written.
+      const rows = await archivedChunk(archive, manifest, entry, index);
       // Rows already present in this chunk's key range must be exactly the manifest's rows.
       const first = pkOf(rows[0], entry.columns, table), last = pkOf(rows[rows.length - 1], entry.columns, table);
       const bound = table.integerPk ? "CAST(? AS INTEGER)" : "?";

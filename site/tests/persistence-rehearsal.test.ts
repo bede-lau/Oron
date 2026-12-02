@@ -274,3 +274,26 @@ test('a lease that expires while verification scans does not certify the target,
   assert.deepEqual([again.rowsWritten, again.objectsWritten], [0, 0]);
   assert.equal((await verifyRestore({ ...to, manifest, expectedDigest: digest, token: again.token, now, accept: ['contentDisposition'] })).ok, true);
 });
+
+test('a row chunk replaced after the first check is refused at use, and its rows never land', async () => {
+  const one = await exported(5), two = await exported(5);
+  for (const swap of ['rows', 'epoch', 'place'] as const) {
+    const to = await target();
+    let reads = 0;
+    // The first read of records/3 (the check before any write) is genuine; the read at use is not.
+    const late: Archive = { ...one.archive, async readChunk(table, index) {
+      const chunk = (await one.archive.readChunk(table, index))!;
+      if (table !== 'records' || index !== 3 || (reads += 1) === 1) return chunk;
+      if (swap === 'epoch') return two.archive.readChunk(table, index);
+      if (swap === 'place') return { ...(await one.archive.readChunk(table, 4))!, index: 4 };
+      chunk.rows[0] = chunk.rows[0].map((cell, position) => (position === 0 ? ['text', 'message-999-unexpected'] : position === 1 ? ['text', B] : cell)) as typeof chunk.rows[0];
+      return chunk;
+    } };
+    await assert.rejects(restoreSnapshot({ ...to, archive: late, manifest: one.manifest, expectedDigest: one.digest, now: one.now, leaseMs: 1000 }), fails(swap === 'epoch' ? 'mixed_epochs' : 'digest_mismatch'));
+    assert.equal(reads, 2, swap);
+    assert.equal(await appRows(to.db), 2 + 15, 'the chunks before it, and nothing of the replaced chunk');
+    assert.equal(await to.db.prepare("SELECT COUNT(*) AS total FROM records WHERE id='message-999-unexpected'").first('total'), 0);
+    assert.equal(to.fake.blobs.size, 0);
+    await assert.rejects(assertRestoreVerified(to.db, one.digest), fails('not_verified'));
+  }
+});

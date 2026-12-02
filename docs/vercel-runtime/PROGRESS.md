@@ -46,3 +46,4 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 
 - rehearsal.ts: the certifying UPDATE in verifyRestore now also requires an unexpired lease at that instant; archive object bodies are validated (presence, epoch, size, digest) before the first mutation and again at use. Tests added: clock advance during scans with no competing runner, mixed object epoch no-write, missing and short object bytes no-write, late epoch change at use. Run pending.
 - Review fixes verified: persistence-rehearsal 11/11, persistence-contract 5/5, tsc 0, eslint 0. Mutation check: with the expiry clause removed from the certifying UPDATE, the clock-advance test fails; restored, it passes.
+- rehearsal.ts: row chunks are now validated at use as well (table, index, epoch, digest) through one archivedChunk check. Regression added (rows, epoch and place swapped after preflight). Run pending.
