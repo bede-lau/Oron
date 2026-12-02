@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { wrapD1, d1DiagnosticActive } from './d1-diagnostic';
-import { hostDatabase, hostEnvironment } from '../host/cutover/runtime';
+import { applicationDatabase, hostEnvironment } from '../host/cutover/runtime';
 export type OronEnv = Cloudflare.Env & {
   ORON_AGENT_RUNTIME_URL?:string;ORON_AGENT_RUNTIME_SECRET?:string;ORON_AGENT_RUNTIME_WEBSITE_ORIGINS?:string;
   OPENAI_API_KEY?:string;TOKEN_ENCRYPTION_KEY?:string;AUTOMATION_SECRET?:string;
@@ -22,7 +22,7 @@ export type OronEnv = Cloudflare.Env & {
 // With the cutover write fence on (ORON_CUTOVER_FENCE), the object and database bindings are the fenced ones; otherwise these are the bindings themselves.
 export const runtime=()=>hostEnvironment() as OronEnv;
 // Opt-in per-isolate query-family diagnostic (D1_QUERY_DIAGNOSTIC='on'): a cached pass-through proxy; otherwise the binding itself.
-export function db(){if(!env.DB)throw new Error('Storage is not ready.');return hostDatabase(d1DiagnosticActive(env as OronEnv)?wrapD1(env.DB):env.DB);}
+export function db(){if(!env.DB)throw new Error('Storage is not ready.');return applicationDatabase(d1DiagnosticActive(env as OronEnv)?wrapD1(env.DB):env.DB);}
 // JSON records and provider responses have heterogeneous schemas; callers validate fields at their boundary.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Data=Record<string,any>;

@@ -15,9 +15,9 @@ import { keySetCache, safeReturnPath } from "../oidc/flow";
 import { requestIdentity, type HostAuthRuntime } from "../oidc/http";
 import { linkedIdentityHeaders, type NewHostRuntime } from "../identity-link/http";
 import { resolveLinkedAccount } from "../identity-link/new-host";
-import type { AccountDirectory } from "../identity-link/new-host";
-import { activationGuard, readActivation, readOnlyBucket } from "./control";
-import { PRODUCTION, PRODUCTION_ENROLLMENT_CONTRACTS, PRODUCTION_ENV_CONTRACTS, readProductionConfig, type ProductionConfig } from "./config";
+import type { LinkSettings } from "../oidc/link-settings";
+import { activationGuard, activeCheck, guardedBucket, readActivation } from "./control";
+import { PRODUCTION, PRODUCTION_ENROLLMENT_CONTRACTS, PRODUCTION_ENV_CONTRACTS, readProductionConfig, readProductionLink, type ProductionConfig } from "./config";
 
 export type ProductionPorts = {
   env: Record<string, string | undefined>;
@@ -25,7 +25,7 @@ export type ProductionPorts = {
   /** The cutover fence binding (lib/host/cutover/runtime.ts `hostDatabase`), injected to keep this module free of the host alias. */
   fenced(db: D1Database): D1Database;
   requestHeaders(): Promise<Pick<Headers, "get">>;
-  directory: AccountDirectory;
+  directory: NewHostRuntime["directory"];
   after(work: () => Promise<unknown>): void;
 };
 const LINKED_DISPLAY = "account@linked.invalid";
@@ -33,20 +33,24 @@ const PRIVATE = { "Cache-Control": "private, no-store", "X-Content-Type-Options"
 const notFound = () => new Response("Not found.", { status: 404, headers: { ...PRIVATE, "Content-Type": "text/plain; charset=utf-8" } });
 
 export function createProductionHost(ports: ProductionPorts) {
-  type Opened = { key: string; config: ProductionConfig; raw: D1Database; gated: D1Database; app: { DB: D1Database; BUCKET: R2Bucket } };
-  let opened: Opened | null = null, settled: { key: string; value: Promise<Opened | null> } | null = null;
+  type Opened = { key: string; config: ProductionConfig; link: Promise<LinkSettings | null>; gated: D1Database; bucket: R2Bucket; guards: WeakMap<D1Database, D1Database>; requireActive: () => Promise<void> };
+  let opened: Opened | null = null;
   const keys = keySetCache();
   const deps = { fetch: (input: string, init: RequestInit) => fetch(input, init), keys };
 
-  async function open(): Promise<Opened | null> {
-    const parsed = await readProductionConfig(ports.env);
-    if (!parsed.ok) return null;
-    const config = parsed.config, key = JSON.stringify([config.stage, config.host, config.owner, config.stores.databaseUrl, config.stores.manifestDigest]);
+  /** Settings are read on every call, so a changed environment is seen; the connection is reused while they match. */
+  function open(): Opened | null {
+    const parsed = readProductionConfig(ports.env);
+    if (!parsed.ok) { opened = null; return null; }
+    const config = parsed.config;
+    const key = JSON.stringify([config, ports.env["ORON_IDENTITY_LINK_CONFIG"], ports.env["ORON_IDENTITY_LINK_KEYS"], ports.env["ORON_IDENTITY_LINK_TARGET"]]);
     if (opened?.key === key) return opened;
     const stores = ports.connect(config.stores);
-    // One check in front of every statement and object call: the approved verified pair, the named owner, and an
-    // activation record for exactly that generation. A failure is thrown to the caller and checked again next time.
+    const link = readProductionLink(ports.env, config).catch(() => null);
+    // One check in front of every statement and object call: valid link settings, the approved verified pair, the
+    // named owner, and an activation record for exactly that generation. A failure is thrown and checked again next time.
     const gate = createGate(async () => {
+      if (!await link) throw new MigrationError("not_verified", "This host's account-link settings are absent or invalid.");
       await assertRestoreVerified(stores, config.stores.manifestDigest);
       const owner = await stores.db.prepare("SELECT value FROM keys WHERE key='owner'").first<string>("value");
       if (owner !== config.owner) throw new MigrationError("not_verified", "This store's owner is not the one this host was configured for.");
@@ -54,24 +58,16 @@ export function createProductionHost(ports: ProductionPorts) {
       if (activation?.state.generation !== config.stores.manifestDigest) throw new MigrationError("not_verified", "This store is not staged for the approved export.");
     });
     const gated = gatedD1(stores.db, gate), bucket = gatedR2(stores.bucket, gate, RESERVED_OBJECT_PREFIX);
-    // The application's database always requires `active` for a write, whatever the deployment's stage setting
-    // says; a `staged` deployment additionally gets a read-only object store.
-    const app = { DB: activationGuard(gated, config.stores.manifestDigest), BUCKET: config.stage === "active" ? bucket : readOnlyBucket(bucket) };
-    return opened = { key, config, raw: stores.db, gated, app };
+    // Application writes require a deployment set to `active` and a store that is `active` for this generation.
+    const requireActive = activeCheck(gated, config.stores.manifestDigest, config.stage === "active");
+    return opened = { key, config, link, gated, bucket: guardedBucket(bucket, requireActive), guards: new WeakMap(), requireActive };
   }
-  /** Settings are read on every call so a changed environment is seen; the opened stores are reused while they match. */
-  function current(): Promise<Opened | null> {
-    const key = JSON.stringify(Object.entries(ports.env).filter(([name]) => name.startsWith("ORON_") || name.startsWith("VERCEL_") || name === "SCHEDULER_SECRET").sort());
-    if (settled?.key !== key) settled = { key, value: open().catch(() => null) };
-    return settled.value;
-  }
-  let synchronous: Opened | null = null;
-  const prime = async () => { synchronous = await current(); return synchronous; };
 
   function read(name: string | symbol): unknown {
-    const host = synchronous;
+    const host = open();
     if (!host || typeof name !== "string") return undefined;
-    if (name === "DB" || name === "BUCKET") return host.app[name];
+    if (name === "DB") return host.gated;
+    if (name === "BUCKET") return host.bucket;
     // The write fence is always on for this host.
     if (name === "ORON_CUTOVER_FENCE") return "synthetic";
     if (name === "SITE_ORIGIN") return host.config.origin;
@@ -84,10 +80,22 @@ export function createProductionHost(ports: ProductionPorts) {
   }
   const env = new Proxy({}, { get: (_target, name) => read(name), has: (_target, name) => read(name) !== undefined, set: () => false, defineProperty: () => false, deleteProperty: () => false }) as Cloudflare.Env;
 
+  /**
+   * The binding the application writes through (lib/host/cutover/runtime.ts `applicationDatabase`): the guard
+   * over the host's database or a pass-through wrapper of it. `env.DB` itself is unguarded so the fence's own
+   * rows and the sign-in and link rows can be written while staged; nothing else is given that binding.
+   */
+  function applicationDatabase(binding: D1Database): D1Database {
+    const host = open();
+    if (!host) throw new Error("Storage is not ready.");
+    let guard = host.guards.get(binding);
+    if (!guard) { guard = activationGuard(binding, host.requireActive); host.guards.set(binding, guard); }
+    return guard;
+  }
   /** Sign-in and link rows: the gated store behind the fence, not behind the activation guard, so they work while staged. */
-  async function auth(): Promise<(HostAuthRuntime & { host: Opened }) | null> {
-    const host = await prime();
-    return host ? { settings: host.config.oidc, store: ports.fenced(host.gated), deps, host } : null;
+  async function auth(): Promise<(HostAuthRuntime & { host: Opened; link: LinkSettings }) | null> {
+    const host = open(), link = host && await host.link;
+    return host && link ? { settings: host.config.oidc, store: ports.fenced(host.gated), deps, host, link } : null;
   }
   /** True when the request was addressed to the production host. A request for any other name is not served an identity. */
   async function addressed(host: Opened) { return ((await ports.requestHeaders()).get("host") ?? "").toLowerCase() === host.config.host; }
@@ -99,7 +107,7 @@ export function createProductionHost(ports: ProductionPorts) {
   async function identityLink(): Promise<NewHostRuntime | null> {
     const rt = await auth();
     if (!rt || !await addressed(rt.host)) return null;
-    const link = rt.host.config.link;
+    const link = rt.link;
     return { role: "new-host", config: link.config, store: rt.store, targetId: link.targetId, keys: link.keys, directory: ports.directory,
       session: async request => { const identity = await requestIdentity(rt, request.headers.get("cookie")); return identity ? { identity } : null; } };
   }
@@ -107,15 +115,15 @@ export function createProductionHost(ports: ProductionPorts) {
     const request = await ports.requestHeaders(), rt = await auth();
     if (!rt || (request.get("host") ?? "").toLowerCase() !== rt.host.config.host) return new Headers();
     const identity = await requestIdentity(rt, request.get("cookie"));
-    return linkedIdentityHeaders({ store: rt.store, config: rt.host.config.link.config }, identity ? { identity } : null, LINKED_DISPLAY);
+    return linkedIdentityHeaders({ store: rt.store, config: rt.link.config }, identity ? { identity } : null, LINKED_DISPLAY);
   }
   async function accessRoute(request: Request, action: string): Promise<Response> {
-    const rt = await hostAuth() as (HostAuthRuntime & { host: Opened }) | null;
-    if (!rt || (action !== "signin" && action !== "signout")) return notFound();
+    const rt = await auth();
+    if (!rt || !await addressed(rt.host) || (action !== "signin" && action !== "signout")) return notFound();
     const returnTo = new URL(request.url).searchParams.get("return_to"), query = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
     let location = `${action === "signin" ? OIDC_PATHS.signin : OIDC_PATHS.signout}${query}`;
     const identity = action === "signin" ? await requestIdentity(rt, request.headers.get("cookie")) : null;
-    if (identity) location = await resolveLinkedAccount(rt.store, rt.host.config.link.config, identity, Date.now()) ? safeReturnPath(returnTo) : "/account-link/begin";
+    if (identity) location = await resolveLinkedAccount(rt.store, rt.link.config, identity, Date.now()) ? safeReturnPath(returnTo) : "/account-link/begin";
     return new Response(null, { status: 303, headers: { ...PRIVATE, Location: location } });
   }
   /**
@@ -124,12 +132,12 @@ export function createProductionHost(ports: ProductionPorts) {
    * service flags. Null means the lane is closed.
    */
   async function signedLaneOwner(): Promise<string | null> {
-    const host = await prime();
+    const host = open();
     if (!host || host.config.stage !== "active" || !host.config.receiverSecret) return null;
     try {
       const activation = await readActivation(host.gated);
       return activation?.state.state === "active" && activation.state.generation === host.config.stores.manifestDigest ? host.config.owner : null;
     } catch { return null; }
   }
-  return { HOST_KIND: "vercel" as const, PRODUCTION_HOST: true as const, env, waitUntil: (promise: Promise<unknown>) => ports.after(() => promise), hostAuth, identityLink, trustedIdentityHeaders, accessRoute, signedLaneOwner, prime, settingNames: PRODUCTION };
+  return { HOST_KIND: "vercel" as const, PRODUCTION_HOST: true as const, env, waitUntil: (promise: Promise<unknown>) => ports.after(() => promise), hostAuth, identityLink, trustedIdentityHeaders, accessRoute, signedLaneOwner, applicationDatabase, settingNames: PRODUCTION };
 }

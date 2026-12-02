@@ -4,6 +4,7 @@
  *
  * There is no route that starts, ends or reports a freeze. Those are operator actions against the database.
  */
+import * as host from "cloudflare:workers";
 import { env } from "cloudflare:workers";
 import { createFence, fencedD1, fencedR2, RETRY_AFTER_SECONDS, type Fence } from "./fence";
 import type { AdmissionKind } from "./admission";
@@ -57,6 +58,16 @@ export function hostDatabase(binding: D1Database): D1Database {
   let fenced = item.databases.get(binding);
   if (!fenced) { fenced = fencedD1(binding, item.fence); item.databases.set(binding, fenced); }
   return fenced;
+}
+
+/**
+ * The database binding for application data. A composition root may export `applicationDatabase(binding)` to put
+ * its own write condition under the fence (the production host: writes only while activated). A host that
+ * exports none, including Sites, gets exactly `hostDatabase(binding)`.
+ */
+export function applicationDatabase(binding: D1Database): D1Database {
+  const wrap = (host as unknown as { applicationDatabase?: (binding: D1Database) => D1Database }).applicationDatabase;
+  return hostDatabase(typeof wrap === "function" ? wrap(binding) : binding);
 }
 
 let fencedEnv: Cloudflare.Env | null = null;

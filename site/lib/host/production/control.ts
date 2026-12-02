@@ -88,15 +88,20 @@ export function deactivate(db: D1Database, input: { generation: string; epoch: n
 
 export class StagedError extends Error { constructor() { super("Oron is not open for changes yet."); this.name = "StagedError"; } }
 
-/**
- * A database binding whose every write first requires the store to be `active` for `generation`. Reads pass.
- * Place it under the cutover fence, never over it.
- */
-export function activationGuard(db: D1Database, generation: string): D1Database {
-  const requireActive = async () => {
+/** Resolves when the store is `active` for `generation`; throws `StagedError` otherwise. Read on every call. */
+export function activeCheck(db: D1Database, generation: string, deploymentActive: boolean) {
+  return async () => {
+    if (!deploymentActive) throw new StagedError();
     const held = await readActivation(db);
     if (held?.state.state !== "active" || held.state.generation !== generation) throw new StagedError();
   };
+}
+
+/**
+ * A database binding whose every write first passes `requireActive`. Reads pass. Place it under the cutover
+ * fence, never over it: the fence's own rows and the sign-in rows go to the unguarded binding.
+ */
+export function activationGuard(db: D1Database, requireActive: () => Promise<void>): D1Database {
   const sqlOf = new WeakMap<object, { statement: D1PreparedStatement; sql: string }>();
   const wrap = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
     const guarded = async <T>(operation: () => Promise<T>) => { if (!isReadStatement(sql)) await requireActive(); return operation(); };
@@ -124,8 +129,8 @@ export function activationGuard(db: D1Database, generation: string): D1Database 
   return guard as unknown as D1Database;
 }
 
-/** The object binding for a store that is not active: reads only. */
-export function readOnlyBucket(bucket: R2Bucket): R2Bucket {
-  const refuse = async () => { throw new StagedError(); };
-  return { put: refuse, delete: refuse, get: (...args: unknown[]) => (bucket.get as (...values: unknown[]) => Promise<unknown>)(...args), head: (key: string) => bucket.head(key), list: (options?: R2ListOptions) => bucket.list(options) } as unknown as R2Bucket;
+/** The object binding: reads pass, every write first passes `requireActive`. */
+export function guardedBucket(bucket: R2Bucket, requireActive: () => Promise<void>): R2Bucket {
+  const write = (name: "put" | "delete") => async (...args: unknown[]) => { await requireActive(); return (bucket[name] as (...values: unknown[]) => Promise<unknown>)(...args); };
+  return { put: write("put"), delete: write("delete"), get: (...args: unknown[]) => (bucket.get as (...values: unknown[]) => Promise<unknown>)(...args), head: (key: string) => bucket.head(key), list: (options?: R2ListOptions) => bucket.list(options) } as unknown as R2Bucket;
 }

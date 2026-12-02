@@ -32,6 +32,7 @@ import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
+import {signedLaneOwner} from '@/lib/host/service-owner';
 import {serviceOwner,serviceTick,serviceGoalTick,serviceWatchTick,markSchedulerConnected} from '@/lib/oron/service';
 import {runPublicWatchNow} from '@/lib/oron/followups';
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
@@ -107,7 +108,7 @@ async function handle(request:Request){
   if(path.join('/')==='scheduler/student-topic-watches'&&method==='POST'){
    const {verifySchedulerRequest}=await import('@/lib/oron/scheduler-ingress');
    await verifySchedulerRequest(request.headers,'/api/scheduler/student-topic-watches');
-   const owner=await serviceOwner();
+   const owner=await signedLaneOwner();
    if((await request.text()).length)throw new HttpError(400,'This scheduler request must be empty.');
    const result=await (await import('@/lib/oron/student-public-watch')).tickStudentTopicWatches(owner);
    return json({ok:true,...result});
@@ -116,7 +117,7 @@ async function handle(request:Request){
    // Separate scheduler service ingress (B2a): HMAC-authenticated, replay/skew fenced, overlapping ticks collapse to one.
    const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
    const verifiedSchedulerRequest=await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
-   const owner=await serviceOwner();
+   const owner=await signedLaneOwner();
    // Opt-in query-family diagnostic: one numeric isolate-delta line per tick (own checkpoint), emitted even when the tick throws; never touches the response.
    const d1Diagnostic=await loadD1Diagnostic();
    let outcome:Awaited<ReturnType<typeof withTickLock<Awaited<ReturnType<typeof serviceTick>>>>>;

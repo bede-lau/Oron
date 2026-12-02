@@ -12,13 +12,13 @@ export const PRODUCTION = {
   senderSecret: "SCHEDULER_SECRET", senderTarget: "ORON_VERCEL_SCHEDULER_TARGET",
 } as const;
 export type ProductionStage = "staged" | "active";
-export type ProductionConfig = { stage: ProductionStage; host: string; origin: string; owner: string; stores: HostedConfig; oidc: OidcSettings; link: LinkSettings; receiverSecret: string | null };
+export type ProductionConfig = { stage: ProductionStage; host: string; origin: string; owner: string; stores: HostedConfig; oidc: OidcSettings; receiverSecret: string | null };
 export type ProductionConfigResult = { ok: true; config: ProductionConfig } | { ok: false; problems: string[] };
 type Source = Record<string, string | undefined>;
 
 const HOST_NAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 
-export async function readProductionConfig(source: Source): Promise<ProductionConfigResult> {
+export function readProductionConfig(source: Source): ProductionConfigResult {
   const problems: string[] = [], value = (name: string) => (source[name] ?? "").trim();
   if (value(PRODUCTION.platformEnv) !== "production") problems.push(`${PRODUCTION.platformEnv} is not production`);
   if (value(PRODUCTION.mode) !== PRODUCTION.modeValue) problems.push(`${PRODUCTION.mode} does not name the production host`);
@@ -36,12 +36,6 @@ export async function readProductionConfig(source: Source): Promise<ProductionCo
   const oidc = oidcSettings(source);
   if (!oidc) problems.push("the provider sign-in settings are absent or invalid");
   else if (oidc.config.origin !== origin) problems.push("the provider sign-in origin is not the production host");
-  const link = await linkSettings(source);
-  if (!link) problems.push("the account-link settings are absent or invalid");
-  else if (oidc) {
-    if (!link.config.providers.some(provider => provider.issuer === oidc.config.issuer && provider.audience === oidc.config.clientId)) problems.push("the account link does not name this sign-in provider and client");
-    if (link.config.targets.find(target => target.id === link.targetId)?.origin !== origin) problems.push("the account-link target is not the production host");
-  }
   // The scheduler receiver key is this host's own. A signature covers the path and not the origin, so a key shared
   // with another host would let that host's requests be replayed here.
   const receiver = source[PRODUCTION.receiverSecret] ?? "", sender = source[PRODUCTION.senderSecret] ?? "", target = value(PRODUCTION.senderTarget);
@@ -51,8 +45,16 @@ export async function readProductionConfig(source: Source): Promise<ProductionCo
     else if (sender && receiver === sender && target !== origin) problems.push(`${PRODUCTION.receiverSecret} must not be the key used to sign for another host`);
     else receiverSecret = receiver;
   }
-  if (problems.length || !stores.ok || !oidc || !link) return { ok: false, problems };
-  return { ok: true, config: { stage: stage as ProductionStage, host, origin, owner, stores: stores.config, oidc, link, receiverSecret } };
+  if (problems.length || !stores.ok || !oidc) return { ok: false, problems };
+  return { ok: true, config: { stage: stage as ProductionStage, host, origin, owner, stores: stores.config, oidc, receiverSecret } };
+}
+
+/** The account-link settings, only when they name exactly this host's provider, client and origin. Null closes the host. */
+export async function readProductionLink(source: Source, config: ProductionConfig): Promise<LinkSettings | null> {
+  const link = await linkSettings(source);
+  if (!link) return null;
+  if (!link.config.providers.some(provider => provider.issuer === config.oidc.config.issuer && provider.audience === config.oidc.config.clientId)) return null;
+  return link.config.targets.find(target => target.id === link.targetId)?.origin === config.origin ? link : null;
 }
 
 /**
