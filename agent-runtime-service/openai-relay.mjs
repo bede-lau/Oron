@@ -3,6 +3,8 @@ import { Transform } from "node:stream";
 const origin = "https://api.openai.com";
 const sessionPath = /^\/v1\/agents\/sessions\/[a-zA-Z0-9_-]+(?:\/(events|items))?$/;
 export const relayRequestLimit = 16 * 1024 * 1024;
+export const relayResponseLimit = 16 * 1024 * 1024;
+export const relayResponseHeaders = ["content-type", "retry-after", "x-request-id"];
 
 export function openAIRoute(path, method) {
   if (typeof path !== "string" || !path.startsWith("/v1/") || path.length > 2048) return null;
@@ -48,7 +50,7 @@ export async function openAIRequest(input, request, apiKey, signal) {
 
 export async function relayResponse(res, upstream, signal) {
   const headers = { "Cache-Control": "no-store" };
-  for (const name of ["content-type", "retry-after", "x-request-id"]) {
+  for (const name of relayResponseHeaders) {
     const value = upstream.headers.get(name);
     if (value) headers[name] = value;
   }
@@ -59,7 +61,7 @@ export async function relayResponse(res, upstream, signal) {
   const bounded = new Transform({
     transform(chunk, _encoding, callback) {
       bytes += chunk.length;
-      if (bytes > 16 * 1024 * 1024) return callback(new Error("response_limit"));
+      if (bytes > relayResponseLimit) return callback(new Error("response_limit"));
       callback(null, chunk);
     },
   });

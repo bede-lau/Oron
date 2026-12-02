@@ -1,0 +1,21 @@
+{
+  "name": "@oron/agent-runtime-vercel",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "build": "next build",
+    "start": "next start",
+    "test": "node --test tests/*.test.mjs",
+    "test:compiled": "node --test tests/compiled.e2e.mjs"
+  },
+  "dependencies": {
+    "@libsql/client": "0.18.0",
+    "@vercel/sandbox": "5.0.0",
+    "next": "16.3.4",
+    "react": "19.2.6",
+    "react-dom": "19.2.6"
+  }
+}

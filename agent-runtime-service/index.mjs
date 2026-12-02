@@ -1,20 +1,10 @@
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { verifier } from "./auth.mjs";
+import { apiEndpoint, interpretationBody, interpretationTimeoutMs, maxRequest, maxResponse, object, relayTimeoutMs } from "./policy.mjs";
 import { openAIRequest, relayRequestLimit, relayResponse } from "./openai-relay.mjs";
 import { publicApiReaders } from "./public-apis.mjs";
 import { approvedBrowserOrigins, readWithPlaywright, websiteReader } from "./website.mjs";
-
-const apiEndpoint = "https://api.openai.com/v1/responses";
-const maxRequest = 512 * 1024;
-const maxResponse = 2 * 1024 * 1024;
-const terra = /^gpt-6\.1-terra(?:-\d{4}-\d{2}-\d{2})?$/;
-const roles = new Set(["turn_router", "action_classifier", "action_preparation", "form_field_draft",
-  "form_private_evidence", "form_public_drafter", "form_revision", "dining_request", "workflow_planner",
-  "behavior_classifier", "whatsapp_meeting_extraction", "email_invitation_booking",
-  "email_commitment_extraction", "document_commitment_extraction", "shopping_intent"]);
-
-const object = (value) => value && typeof value === "object" && !Array.isArray(value);
 
 function reply(res, status, body) {
   if (res.destroyed || res.headersSent) return;
@@ -41,7 +31,7 @@ export function createAgentRuntime({ secret, openAIKey, website, request = fetch
     const pending = new AbortController();
     res.once("close", () => pending.abort());
     const openAI = req.url === "/v1/openai";
-    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(openAI ? 120_000 : 22_000)]);
+    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(openAI ? relayTimeoutMs : interpretationTimeoutMs)]);
     try {
       if (req.method === "GET" && req.url === "/healthz") return reply(res, 200, '{"status":"ok"}');
       if (req.method !== "POST" || !openAI && !["/v1/interpretation", "/v1/website"].includes(req.url)) {
@@ -64,17 +54,12 @@ export function createAgentRuntime({ secret, openAIKey, website, request = fetch
           return fail(res, 422, "website_unavailable");
         }
       }
-      const { role, response } = input;
-      if (!roles.has(role) || !object(response) || !terra.test(String(response.model)) ||
-          response.stream || response.background || response.previous_response_id ||
-          (response.tools !== undefined && (!Array.isArray(response.tools) ||
-            response.tools.length > 32 || response.tools.some((tool) => !object(tool) || tool.type !== "function")))) {
-        return fail(res, 400, "unsupported_interpretation");
-      }
+      const interpretation = interpretationBody(input);
+      if (!interpretation) return fail(res, 400, "unsupported_interpretation");
       const upstream = await request(apiEndpoint, {
         method: "POST", redirect: "error", signal,
         headers: { Authorization: `Bearer ${openAIKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ ...response, store: false }),
+        body: interpretation,
       });
       const data = await boundedBytes(upstream.body, maxResponse);
       return reply(res, upstream.status, data);
