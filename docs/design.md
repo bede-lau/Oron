@@ -676,8 +676,9 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 
 | Component | Contract | Verification |
 | --- | --- | --- |
-| Private selector | A typed owner web or paired Telegram request admits the read tool. The selector receives the operation description with empty history. Reads require a genuine owner turn. | Signed Telegram requests inspect model input and record ownership. |
+| Private selector | A typed owner web or paired Telegram request admits the read tool. The ordinary turn router sees whether a current list is available and masks saved inventory output in its history. Reads require a genuine owner turn. | Signed Telegram requests inspect model input and record ownership. |
 | Inventory and selection | List six confirmed active or snoozed records in deadline order and paginate from a stable cursor. Keep positions in the current chat for 15 minutes. The confirmed record and originating conversation must still exist. | The signed fixture lists one page, reads a selected record after another turn, pages forward and rejects a removed confirmation. It excludes another owner and an unconfirmed record. |
+| Named status and pending review | One exact literal title can open status or a scoped approval without an inventory. Check the originating confirmation, its privacy fence and the current exact action. Reject ambiguous names, model-invented names and foreign or unconfirmed records. | Signed Telegram checks the task by name before listing, reopens its cross-chat draft, then verifies the original Calendar event and exact source. A duplicate title shows no button. A completed task no longer has an approval to reopen. |
 | Verified outcome | Resolve the current status against the exact stored origin and reuse its action receipt and source checks. Bind the reply to the current record, earlier list and paired Telegram identity. | An owner web turn saves a Gmail-sourced task and drafts Calendar. Telegram opens it while waiting, then shows independently verified completion and both exact sources when requested. The fixture sees one provider write after approval. |
 
 
