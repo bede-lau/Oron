@@ -140,6 +140,7 @@ test('signed students choose and explicitly review exact pages and recurring pub
  await a.getByRole('button',{name:'Review GOV.UK apprenticeship news watch'}).click();
  const govukReview=a.getByRole('region',{name:'Review GOV.UK apprenticeship news watch'});
  await govukReview.getByRole('link',{name:'Open Government Licence v3.0'}).waitFor();
+ assert.equal(await govukReview.getByRole('link',{name:'Open the official GOV.UK feed'}).getAttribute('href'),'https://www.gov.uk/search/news-and-communications.atom?topic=aaeb7f58-d410-4c42-8775-05b0bdeceeea');
  assert.match(await govukReview.innerText(),/GOV\.UK apprenticeship news/);
  assert.equal(watchRequests.at(-1).body.source,'govuk-apprenticeships');assert.equal(watchRequests.at(-1).body.hours,6);assert.equal(watchRequests.at(-1).body.telegram,true);
  await govukReview.getByRole('button',{name:'Confirm watch'}).click();
