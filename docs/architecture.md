@@ -507,3 +507,7 @@ The reminder worker requires a saved confirmation for chat-derived commitments. 
 ### Student workout routines
 
 The existing private student goal stores a reviewed weekly routine with student-authored session labels. The shared local-time recurrence helper resolves the exact slot for the workspace, count-only agenda and scheduler. The Telegram setup uses the same signed goal review as the workspace and changes no delivery settings until the student opts in for the saved goal. Quiet hours, signed source attribution and delivery receipts use the existing tick. Replies can record only the exact current occurrence, and the encrypted history holds only explicit outcomes.
+
+### Private student merchant requests
+
+The signed student workspace hosts editable drafts for four merchant requests. One sealed review binds the current grant, exact fields and target version. A conditional insert or update saves the encrypted draft. A status check can return the receipt after an interruption. Copy uses the exact saved version. A separately reviewed follow-up binds the current draft version and saves one workspace-only task through the student commitment store. The student makes the call or sends the message through their own provider.

@@ -628,3 +628,11 @@ Make a fresh booking request with the title and time after Oron verifies the can
 | Delivery | Keep the existing per-goal Telegram opt-in, quiet-hour window, exact reply binding, pause and stop. Check the plan version and active destination before dispatch. |
 
 Use Workerd to verify two signed students, crossed session times, a quiet-hour wake, replay and a stale reply. Use Chromium to verify editing, review, a save and a recorded outcome through the goal workspace. Check ordinary study goals and one-time reminders against their existing tests.
+
+## Student merchant draft lifecycle
+
+| State | Contract | Verification |
+| --- | --- | --- |
+| Editable | Choose one request kind, own merchant, optional literal email and exact message text. Provide category-specific guidance outside the draft body. | Signed browser edits two independent student sessions and validates the complete review. |
+| Reviewed or saved | Encrypt one exact approved version. An intervening draft change invalidates an unused edit review. A repeat returns the exact saved receipt. | Signed route tests cover stale review, peer access and duplicate confirmation. Browser simulates a response lost after persistence. |
+| Copy and follow up | Copy uses the latest verified version. An optional exact follow-up goes to the private workspace. | Compiled fixture verifies changed-draft refusal, a single task and zero outbound fetches. |

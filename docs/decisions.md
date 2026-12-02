@@ -558,3 +558,7 @@ Use the existing conversation transaction for an exact commitment review, its ow
 ## 2026-12-02 · Let students review a private weekly workout routine
 
 wger puts sessions on a routine schedule and ties completed logs to the session. Loop distinguishes a user checkmark, a skip and an empty day. Oron uses student-authored weekly labels and explicit check-in outcomes, with local scheduling and opt-in Telegram inherited from the student goal. The plan can advance with the calendar. The history reports only outcomes the student recorded. [wger routines](https://github.com/wger-project/docs/blob/master/docs/manual/routines.rst) · [Loop checkmarks and skipped days](https://github.com/iSoron/uhabits/discussions/689)
+
+## 2026-12-02 · Prepare private merchant requests in the student workspace
+
+Use the owner’s existing four request templates for refunds, subscription cancellation, bill review, and service rescheduling. Thunderbird scopes drafting and sending separately. Chatwoot inserts editable template copy into the composer. The student workspace uses editable plain text, a separately reviewed exact save, and a user-controlled copy to the clipboard. The optional follow-up names the reviewed request and stays in Your day. The merchant and email address come from the student. [Thunderbird compose permissions](https://github.com/thunderbird/webext-docs/blob/beta-mv2/compose.rst) · [Chatwoot templates](https://app.chatwoot.com/hc/user-guide/articles/1677501325-how-to-create-saved-reply-templates-with-canned-responses)
