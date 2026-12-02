@@ -9,6 +9,7 @@ import {swishVariantUrl,type PriceTerms} from './retail-variants';
 import {observeStudentPrice,priceCoverage} from './student-price-watch';
 import {readWordPressPosts,wordPressFeedFromUrl,wordPressHome} from './wordpress-posts';
 import {readYouTubeAtom} from './youtube-atom';
+import {GOV_APPRENTICESHIPS_FEED,readGovApprenticeshipNews} from './gov-news';
 import {isYouTubeFeedId,youtubeChannelUrl,youtubeFeedFromUrl,type YouTubeFeedId} from './youtube-uploads';
 import {PUBLISHER_FEEDS,googleNewsFeedUrl,readGoogleNewsFeed,readPublisherFeed} from './publisher-feed';
 import type {PremierLeagueFixture,PremierLeagueResult} from './student-premier-league';
@@ -22,8 +23,8 @@ import {exactTubeLine,tubeApiUrl} from './tube-lines';
 export const studentBlogHome='https://terrytao.wordpress.com/';
 export type StudentWordPressBinding={siteId:number;title:string};
 const legacyStudentBlog:StudentWordPressBinding={siteId:817149,title:'What’s new by Terence Tao'};
-export type StudentFeedSource='google-news'|'slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'techcrunch-news'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic'|'premier-league-results'|'premier-league-fixtures'|'lemmy-community';
-type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number;publisher?:'techcrunch'|'google-news';sourceName?:string};
+export type StudentFeedSource='google-news'|'slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'techcrunch-news'|'govuk-apprenticeships'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic'|'premier-league-results'|'premier-league-fixtures'|'lemmy-community';
+type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number;publisher?:'techcrunch'|'google-news'|'govuk';sourceName?:string};
 type TopicChange={kind:'Topic';id:string;url:string;title:string;observed:number};
 export type StudentFeedChange=TopicChange|StudentNewsChange|Publication|TubeObservation|StudentFilingNotice|ConcertListing|PremierLeagueResult|PremierLeagueFixture|StudentLemmyPost;
 export const studentFeedCoverage:Record<StudentFeedSource,string>={
@@ -37,11 +38,13 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'retail-price':priceCoverage,
  'wordpress-posts':'New public posts from the selected WordPress.com blog. Alerts include the original publication date and post link. Posts indexed late or outside the latest 20 can be missed.',
  'techcrunch-news':'New items in TechCrunch’s official RSS feed. Alerts include the original publication date and article link. Items indexed late or outside the latest 50 can be missed.',
+ 'govuk-apprenticeships':'New announcements in the official GOV.UK apprenticeships, traineeships and internships news feed. Includes the headline, GOV.UK link and feed date for up to 20 recent entries. Individual vacancies require a separate search. The first successful check sets a quiet baseline.',
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
  'lemmy-community':'Checks the latest 20 posts returned for this community. Only public local posts are shown. Federated, removed, deleted, and NSFW posts are excluded.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'google-news':'Google News','public-topic':'Public topic search','premier-league-results':'Premier League results','premier-league-fixtures':'Premier League fixtures','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status','lemmy-community':'Lemmy.World community'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'google-news':'Google News','public-topic':'Public topic search','premier-league-results':'Premier League results','premier-league-fixtures':'Premier League fixtures','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','govuk-apprenticeships':'GOV.UK apprenticeship news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status','lemmy-community':'Lemmy.World community'};
+export const govApprenticeshipAttribution='GOV.UK · Contains public sector information licensed under the Open Government Licence v3.0 · https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/';
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
  if(typeof input!=='string'||input.length>200)return null;
@@ -61,6 +64,7 @@ export function studentFeedUrl(source:unknown,input:unknown):string|null {
   return id?wordPressHome(id):null;
  }
  if(source==='techcrunch-news')return input===undefined||input===PUBLISHER_FEEDS.techcrunch.feedUrl?PUBLISHER_FEEDS.techcrunch.feedUrl:null;
+ if(source==='govuk-apprenticeships')return input===undefined||input===GOV_APPRENTICESHIPS_FEED?GOV_APPRENTICESHIPS_FEED:null;
  if(source==='tfl-line'){const line=exactTubeLine(input);return line?tubeApiUrl(line):null;}
  if(source==='slc-news')return input===undefined||input===slcUrl?slcUrl:null;
  if(source==='lemmy-community')return studentLemmyUrl(input);
@@ -89,6 +93,10 @@ export function studentFeedLabel(item:StudentFeedChange) {
   return 'Lemmy post · '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
  }
  if(item.kind==='Published'||item.kind==='Updated')return studentNewsLabel(item);
+ if(item.kind==='Posted'&&item.publisher==='govuk'){
+  const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?'GOV.UK announcement':item.title;
+  return 'Feed date '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
+ }
  // Keep creator-supplied URLs and Telegram mentions out of notification text.
  const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?(item.kind==='Posted'&&item.publisher==='techcrunch'?'Publisher post':item.kind==='Posted'&&item.publisher==='google-news'?'News headline':item.kind==='Posted'?'WordPress post':'YouTube video'):item.title;
  return (item.kind==='Posted'&&item.publisher==='google-news'?'Google News'+(item.sourceName?' · '+item.sourceName:'')+' · ':'')+item.kind+' '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
@@ -126,6 +134,21 @@ export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSo
  if(source==='retail-price')return observeStudentPrice(scope,url,terms,raw,now);
  if(source==='tfl-line')return observeStudentTube(scope,url,raw,now);
  if(source==='slc-news')return observeSlcNews(raw,await readStudentSlcNews(scope,now),now);
+ if(source==='govuk-apprenticeships'){
+  if(url!==GOV_APPRENTICESHIPS_FEED)throw new Error('Invalid public publisher address.');
+  const snapshot=await publisherRead(grant,reader=>readGovApprenticeshipNews(reader));
+  const previous:{asOf:number;seen:string[]}=raw?JSON.parse(raw):{asOf:now,seen:[]};
+  const seen=new Set(previous.seen),changes:Publication[]=[];
+  for(const item of snapshot.items){
+   const published=Date.parse(item.updatedAt);
+   if(published>now)continue;
+   if(raw&&published>previous.asOf&&!seen.has(item.id))
+    changes.push({kind:'Posted',publisher:'govuk',id:item.id,url:item.url,title:item.title,published});
+   seen.delete(item.id);seen.add(item.id);
+  }
+  changes.sort((a,b)=>b.published-a.published);
+  return {baseline:JSON.stringify({asOf:Math.max(now,previous.asOf),seen:[...seen].slice(-200)}),changes};
+ }
  const wordpress=source==='wordpress-posts',techcrunch=source==='techcrunch-news',googleNews=source==='google-news',lemmySource=source==='lemmy-community',channel=studentChannelId(url),blogId=wordpress?wordPressFeedFromUrl(url):null;
  const googleQuery=googleNews?new URL(url).searchParams.get('q')??'':null;
  const binding=blog??(url===studentBlogHome?legacyStudentBlog:null);

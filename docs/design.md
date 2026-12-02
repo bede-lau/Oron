@@ -735,3 +735,13 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Recipe publisher adapter | Canonical fixed-origin URL, publisher access rules, bounded content read and exact article ingredients. Changes to publisher markup belong here. | Synthetic article and bounded read cases, plus one direct read of a public example. |
 | Student recipe projection | Interpret original ingredient lines against the current catalogue aliases. Keep units, alternatives and unmatched text visible. | Signed compiled checks validate allowed actor, normalized URL, no quote side effect and revocation during the read. |
 | Grocery panel and quote | A fresh preview clears previous selections and acknowledgments. The student selects a product, a pack and quantity explicitly. | Chromium exercises the transition into the existing quote without replacing the typed basket flow. |
+
+
+## 2 December · Student apprenticeship watch lifecycle
+
+| Stage | User experience | Implementation and test contract |
+| --- | --- | --- |
+| Review | Choose the named GOV.UK feed, cadence and private delivery destination in the workspace or Telegram. | Review binds the exact topic and actor. No custom URL or publisher query. |
+| Active baseline | Oron confirms the watch and starts quietly. | The first scheduled read records recent IDs. A provider error retains the old boundary and verified time. |
+| New announcement | See the headline, feed timestamp and original GOV.UK link with licence attribution. | A newly observed ID must have an eligible timestamp. The existing quiet-hours queue and transport claim send a held alert once. |
+| Pause or end | Pause from the workspace or by replying to the exact Telegram alert. | Existing scoped controls and optional expiry prevent further runs and delivery. |

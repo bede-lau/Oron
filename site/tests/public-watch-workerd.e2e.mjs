@@ -27,6 +27,8 @@ const postsFeed=wordpressBase+'817149/posts/?number=20&order_by=date&order=DESC&
 const youtubeChannel='UCsooa4yRKGN_zEE8iknghZA';
 const youtubeFeed='https://www.youtube.com/feeds/videos.xml?channel_id='+youtubeChannel;
 const techCrunchFeed='https://techcrunch.com/feed/';
+const govRobots='https://www.gov.uk/robots.txt';
+const apprenticeshipFeed='https://www.gov.uk/search/news-and-communications.atom?topic=aaeb7f58-d410-4c42-8775-05b0bdeceeea';
 
 function post(id,published){
  return {ID:id,site_ID:817149,title:'Mathematics post '+id,date:new Date(published).toISOString(),
@@ -830,6 +832,126 @@ test('compiled TechCrunch watch seeds a silent baseline from its official RSS fe
   assert.equal(result.kind,'checked',JSON.stringify(result.watch));
   assert.equal(result.watch.outcome,'Baseline saved');
   assert.equal(reads,1);assert.deepEqual(f.sends,[]);assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled GOV.UK apprenticeship watch sends one unattended alert after quiet hours and accepts a bound Telegram reply',{timeout:115_000},async t=>{
+ const story='https://www.gov.uk/government/news/fixture-apprenticeship-announcement';
+ const entry=(url,title,at)=>`<entry><id>tag:www.gov.uk,2005:${new URL(url).pathname}</id><title>${title}</title><updated>${new Date(at).toISOString()}</updated><link rel="alternate" href="${url}"/><summary>Fixture summary that must never appear in an alert.</summary></entry>`;
+ const older=entry('https://www.gov.uk/government/news/fixture-earlier','Earlier announcement',Date.now()-60_000);
+ const responses=[];
+ let phase=0,freshAt=0;
+ const f=await openWorker(t,(address,request)=>{
+  responses.push([phase,address]);
+  assert.equal(request.headers.get('user-agent'),'OronWatch');
+  if(address===govRobots)return new Response('User-agent: *\nAllow: /');
+  if(phase===1)return new Response(null,{status:503});
+  const fresh=phase>=2?entry(story,'New apprenticeship announcement',freshAt):'';
+  return new Response(`<feed xmlns="http://www.w3.org/2005/Atom"><id>fixture-feed</id><title>News and communications</title><updated>${new Date().toISOString()}</updated><link rel="self" href="${apprenticeshipFeed}"/>${fresh}${older}</feed>`,{
+   headers:{'content-type':'application/atom+xml'},
+  });
+ },[govRobots,apprenticeshipFeed]);
+ await f.link(a,101);
+ await f.link(b,202);
+ await f.api(a,watchPath,{operation:'review',source:'govuk-apprenticeships',url:apprenticeshipFeed,hours:1,telegram:true},400);
+ const reply=await f.message(101,57901,'watch GOV.UK apprenticeship news every 6 hours and alert me here');
+ assert.match(reply,/GOV\.UK apprenticeship news/i);
+ assert.match(reply,/first check is silent/i);
+ const confirm=reply.match(/confirm watch [a-f0-9]{8}/i)?.[0];
+ assert.ok(confirm,'a confirmed opt-in is required');
+ assert.match(await f.message(202,57902,confirm),/unavailable/i);
+ assert.match(await f.message(101,57903,confirm),/Watching/i);
+ const watch=await f.result(a);
+ assert.equal(watch.source,'govuk-apprenticeships');
+ assert.equal(watch.url,apprenticeshipFeed);
+ assert.equal(watch.hours,6);
+ assert.deepEqual(await f.api(b,watchPath),{watches:[]});
+ assert.deepEqual(responses,[]);
+ async function quiet(on){
+  const path='/api/student-workspace/notification-preferences';
+  const {version,grantVersion}=await f.api(a,path),now=Date.now();
+  const time=value=>new Date(value).toISOString().slice(11,16);
+  await f.api(a,path,{version,grantVersion,timeZone:'UTC',quietHours:{
+   start:time(now+(on?-60:60)*60_000),end:time(now+120*60_000),
+  }});
+ }
+ await quiet(true);
+ const before=f.sends.length;
+ const dir=await mkdtemp(join(tmpdir(),'oron-apprenticeship-workerd-'));
+ const cfg=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_AUTOMATION_ID:'fixture-apprenticeship-news',ORON_STATE_FILE:join(dir,'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(cfg.problems,[]);
+ const checks=[];
+ let fault;
+ const service=createService(cfg,{log(){},async fetchImpl(url,request){
+  try{
+   const at=Date.now(),response=await f.worker.dispatchFetch(url,request);
+   assert.equal(response.status,200);
+   const current=await f.result(a);
+   checks.push({at,current,sends:f.sends.length-before});
+   phase++;
+   if(phase===2)freshAt=Date.now();
+   if(phase===3)await quiet(false);
+   if(phase<4){
+    const next=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+     .bind(Date.now(),watchKind,current.id).run();
+    assert.equal(next.meta.changes,1);
+    await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+   }
+   return response;
+  }catch(error){fault=error;throw error;}
+ }});
+ try{
+  await service.start();
+  const deadline=Date.now()+96_000;
+  while(service.health().ticks<4&&Date.now()<deadline&&!fault)await delay(100);
+ }finally{await service.stop();}
+ if(fault)throw fault;
+ assert.equal(service.health().failures,0);
+ assert.equal(checks.length,4);
+ assert.ok(checks[3].at-checks[0].at>=44_000);
+ assert.equal(checks[0].current.outcome,'Baseline saved');
+ assert.match(checks[1].current.outcome,/previous baseline retained/i);
+ assert.equal(checks[1].current.failureReason,'GOV.UK returned HTTP 503.');
+ assert.equal(checks[1].current.verifiedAt,checks[0].current.verifiedAt);
+ assert.equal(checks[2].current.alert,'Waiting for quiet hours to end');
+ assert.equal(checks[2].current.outcome,'New GOV.UK announcements');
+ assert.deepEqual(checks[2].current.news?.map(({url,title})=>[url,title]),[[story,'New apprenticeship announcement']]);
+ assert.equal(checks[3].current.outcome,'No change');
+ assert.deepEqual(checks.map(check=>check.sends),[0,0,0,1]);
+ const [alert]=f.sends.slice(before);
+ assert.equal(alert.chatId,'101');
+ assert.match(alert.text,/GOV\.UK apprenticeship news · 1 new announcement\nFeed date .* UTC · New apprenticeship announcement/);
+ assert.ok(alert.text.includes(story));
+ assert.match(alert.text,/Open Government Licence v3\.0/);
+ assert.doesNotMatch(alert.text,/Fixture summary/);
+ assert.deepEqual(responses.map(([,address])=>address),[govRobots,apprenticeshipFeed,govRobots,apprenticeshipFeed,govRobots,apprenticeshipFeed,govRobots,apprenticeshipFeed]);
+ assert.deepEqual(f.unexpected,[]);
+ assert.match(await f.message(101,57905,'pause watch',{reply_to_message:{
+  message_id:alert.messageId,chat:{id:101,type:'private'},from:{id:123456,is_bot:true},
+ }}),/Watch paused/);
+ assert.equal((await f.result(a)).status,'paused');
+});
+
+test('compiled GOV.UK apprenticeship watch reads its real filtered Atom feed and saves a silent baseline',{
+ timeout:30_000,skip:process.env.ORON_VERIFY_GOV_APPRENTICESHIP_LIVE!=='1',
+},async t=>{
+ const reads=[];
+ const f=await openWorker(t,async(address,request)=>{
+  reads.push(address);
+  const headers=new Headers();
+  for(const key of ['accept','user-agent'])headers.set(key,request.headers.get(key)??'');
+  assert.equal(headers.get('user-agent'),'OronWatch');
+  const response=await fetch(address,{redirect:'manual',headers,signal:AbortSignal.timeout(12_000)});
+  assert.equal(response.status,200);
+  return new Response(response.body,{headers:{'content-type':response.headers.get('content-type')??''}});
+ },[govRobots,apprenticeshipFeed]);
+ const watch=await f.save(a,'govuk-apprenticeships');
+ const result=await f.api(a,watchPath,{operation:'checkNow',id:watch.id,version:watch.version,requestId:crypto.randomUUID()});
+ assert.equal(result.kind,'checked',JSON.stringify(result.watch));
+ assert.equal(result.watch.outcome,'Baseline saved');
+ assert.deepEqual(reads,[govRobots,apprenticeshipFeed]);
+ assert.deepEqual(f.sends,[]);
+ assert.deepEqual(f.unexpected,[]);
 });
 
 const footballRoot='https://api.openligadb.de';

@@ -658,3 +658,12 @@ The chat router owns whether an eligible owner turn starts a workflow. The same 
 ## 2026-12-02 · Let the router distinguish a Calendar continuation from a separate turn
 
 An unresolved event stays available to the router until it expires or closes. A selected reply or read pauses that event, including an informal request without a question mark. A Calendar selection can use the owner's literal title as supplied, including punctuation. A title-only turn cannot contribute dates, times, notes or a venue. An explicit new event cannot inherit old fields, and a public detour must use only words from the current turn. Calendar creation still requires exact review and approval. The legacy route keeps its separate text-based behavior.
+
+
+## 2 December · Watch official GOV.UK apprenticeship announcements
+
+Use the filtered Atom feed for the GOV.UK apprenticeships, traineeships and internships taxonomy. GOV.UK Finder Frontend documents its topic facet. A live comparison confirmed the unfiltered and filtered feeds share a feed ID, while only the filtered feed advertises the intended `rel=self` URL. GOV.UK describes the underlying Search API as unsupported. Miniflux demonstrates bounded feed reads and durable entry identity. Oron reuses its existing GOV.UK Atom parser and student watch state instead of adding another crawler or database.
+
+The fetch checks the publisher’s robots rules, exact Atom self link and canonical article IDs. Keep the headline, original link and GOV.UK feed timestamp. Discard summaries and include Open Government Licence v3.0 attribution in the workspace and Telegram. The filtered topic covers government announcements. Individual vacancies remain a separate provider capability.
+
+[GOV.UK Finder Frontend](https://github.com/alphagov/finder-frontend/blob/main/docs/faceted-search.md) · [Miniflux feed reader](https://github.com/miniflux/v2/blob/main/internal/reader/handler/handler.go) · [GOV.UK reuse terms](https://www.gov.uk/help/reuse-govuk-content) · [Published topic](https://www.gov.uk/education/apprenticeships-traineeships-and-internships)
