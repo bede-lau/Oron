@@ -72,3 +72,4 @@ Relay and worker config: no change needed. The relay forwards the raw update and
 37. Review round on 29a5c42 plus owner race: reference INSERT conditional on processing claim, admitted privacy revision and pairing; captionless finish advances only its own claim; upload cleanup before unpaired retire; retire statement honours the source fence; calendar destination after a joined name stays a calendar copy.
 38. research-paper test store applied only migration 0000 (no payload column); it now also applies 0001, the shipped schema the forget batch relies on.
 39. Merged origin/main 622d85a (#207): docs conflicts keep both entries, no source conflicts.
+40. Review on 69f2a3a: second-instruction verb list after a conjunction widened (create, make, draft, prepare, set, record, write, keep, include, drop, slot, have, get) with fixture phrases.

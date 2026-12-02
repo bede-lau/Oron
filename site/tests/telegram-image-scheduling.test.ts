@@ -802,7 +802,7 @@ test('requests that point at the image adopt it; a compound booking and calendar
  for(const phrase of [SCHEDULE,'Schedule this event','Schedule this one','Add this to my calendar'])assert.equal(images.adoptsRecentImage(phrase),true,phrase);
  for(const phrase of ['Schedule a call with Ada tomorrow','/schedule this'])assert.equal(images.adoptsRecentImage(phrase),false,phrase);
  for(const phrase of ['Book a meeting with Ada and Ben on my calendar','Book this class to my calendar'])assert.equal(calendar.attachmentBookingIntent(phrase),'calendar_copy',phrase);
- for(const phrase of ['Reserve the court and put it on my calendar','Book this class, then add it to my calendar'])assert.equal(calendar.attachmentBookingIntent(phrase),'external_booking',phrase);
+ for(const phrase of ['Reserve the court and put it on my calendar','Book this class, then add it to my calendar','Book this class and create an event on my calendar','Register me for the seminar and also make a calendar entry in my calendar'])assert.equal(calendar.attachmentBookingIntent(phrase),'external_booking',phrase);
 });
 
 test('a forget between the processing claim and the reference insert leaves no reference, for a captionless or captioned photo',async t=>{
