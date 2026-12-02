@@ -50,6 +50,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const jwk={...await exportJWK(publicKey),kid:'compiled-fixture-key',alg:'RS256',use:'sig'};
  const roster=JSON.stringify([a,b]),flows=new Map(),tokens=new Map(),events=new Map(),calls=[],unexpected=[];
  const providerDrafts=new Map();
+ const gmailBodies=new Map();
  const appliedLabels=new Set(),labelWrites=[];
  const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set(),telegramSends=[],dayReads=[];
  const received=String(Date.now());
@@ -281,7 +282,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     if(blocked.has('gmail-content'))return redirect({id:'fixture-header'});
     const body=blocked.has('gmail-content-changed-body')?'Private message for '+identity.actor+'\nThe body changed.':
      blocked.has('gmail-calendar-notice')?['Title: Algebra seminar','Date: '+gmailNoticeDate,'Time: 14:00-15:00 Europe/London','Location: Science Hall'].join('\r\n'):
-     'Private message for '+identity.actor+'\nKeep <b>this literal</b>.';
+     gmailBodies.get(identity.actor)??('Private message for '+identity.actor+'\nKeep <b>this literal</b>.');
     return Response.json({id:'fixture-header',labelIds:['INBOX'],internalDate:received,payload:{
      mimeType:'multipart/mixed',
      headers:[{name:'Subject',value:(blocked.has('gmail-content-new-header')?'Different header ':'Header ')+identity.actor},{name:'From',value:'example@example.invalid'}],parts:[
@@ -407,7 +408,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const tick=()=>worker.dispatchFetch(origin+'/api/scheduler/tick',{method:'POST',headers:tickHeaders(agendaSchedulerSecret,Date.now(),{automationId:'compiled-calendar-agenda-fixture'}),body:'{}'});
  const groupPage=(path,actor)=>worker.dispatchFetch(origin+path,{redirect:'manual',headers:actor?
   {'oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'}:{}});
- return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,changedInbox,archivedInbox,
+ return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,gmailBodies,changedInbox,archivedInbox,
   holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,telegramSends,tick,labelWrites,groupPage,receivedAt:new Date(Number(received)).toISOString()};
 }
 
@@ -714,6 +715,79 @@ test('compiled Gmail content consent reads only the exact selected message for e
  const keys=await f.db.prepare('SELECT value FROM keys').all();
  assert.doesNotMatch(JSON.stringify({records:records.results,keys:keys.results}),/Private message for|this literal|fixture-attachment/);
  assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled selected Gmail body opens an editable private commitment and saves one verified receipt',{timeout:45_000},async t=>{
+ const f=await setup(t,{study:true,content:true,capture:true});
+ const day=base+'/day?day=tomorrow&zone=UTC',headerPath=lanes.gmail.path,contentPath=lanes.gmailContent.path;
+ const deadline=gmailNoticeDate,quote='Private forwarded quote with unrelated fixture instructions';
+ f.gmailBodies.set(a,'Maya asked me to share the seminar slides by '+deadline+' at 14:00 UTC.\n\n> '+quote);
+ f.gmailBodies.set(b,'Could you share the lab summary?');
+ async function open(actor){
+  const metadataVersion=await f.connect(actor,lanes.gmail),version=await f.connect(actor,lanes.gmailContent);
+  const {headers}=await f.request(actor,headerPath,{operation:'read',version:metadataVersion,mode:'recent'});
+  return {version,metadataVersion,selection:headers[0].contentSelection};
+ }
+ const own=await open(a),peer=await open(b);
+ const fullReads=()=>f.calls.filter(call=>call==='gmail-content').length;
+ assert.equal(fullReads(),0);
+ const read=(actor,binding)=>f.request(actor,contentPath,{operation:'readContent',...binding,consent:'read'});
+ const exact=await read(a,own),other=await read(b,peer);
+ assert.equal(typeof exact.commitmentProof,'string');assert.equal(typeof exact.calendarProof,'string');
+ assert.notEqual(exact.commitmentProof,other.commitmentProof);
+ const language={operation:'draftBodyCommitment',commitmentProof:exact.commitmentProof,timeZone:'UTC'};
+ const beforeProofRejections=fullReads();
+ await f.request(a,contentPath,{...language,commitmentProof:exact.calendarProof},409);
+ await f.request(b,contentPath,language,409);
+ assert.equal(fullReads(),beforeProofRejections,'foreign and wrong-purpose proofs are refused before requesting email content');
+ const preview=await f.request(a,contentPath,language);
+ assert.equal(preview.phase,'draft');assert.equal(preview.fields.person,'Maya');
+ assert.equal(preview.fields.date,deadline);assert.equal(preview.fields.time,'14:00');
+ assert.doesNotMatch(JSON.stringify(preview.fields),/example@example\.invalid|unrelated fixture instructions/);
+ const otherDraft=await f.request(b,contentPath,{...language,commitmentProof:other.commitmentProof});
+ assert.equal(otherDraft.fields.personState,'unresolved');assert.equal(otherDraft.fields.date,'');assert.equal(otherDraft.fields.time,'');
+ assert.deepEqual((await f.request(a,day)).commitments,[]);
+ const fields={task:'Share the updated seminar slides',person:preview.fields.person,personState:'named',date:preview.fields.date,time:preview.fields.time,timeZone:preview.fields.timeZone,followUp:null};
+ const reviewBody={operation:'reviewBodyCommitment',draftToken:preview.draftToken,fields};
+ const first=await f.request(a,contentPath,reviewBody);
+ assert.equal(first.phase,'review');assert.equal(first.fields.task,fields.task);
+ const confirm=(actor,token,status=200,approved=true)=>f.request(actor,contentPath,{operation:'confirmBodyCommitment',token,approved},status);
+ await confirm(a,first.token,400,false);
+ await confirm(b,first.token,409);
+ f.blocked.add('gmail-content-changed-body');await confirm(a,first.token,409);f.blocked.delete('gmail-content-changed-body');
+ assert.deepEqual((await f.request(a,day)).commitments,[]);
+ const fresh=await read(a,own),freshDraft=await f.request(a,contentPath,{...language,commitmentProof:fresh.commitmentProof});
+ const second=await f.request(a,contentPath,{...reviewBody,draftToken:freshDraft.draftToken});
+ const saved=await confirm(a,second.token);
+ assert.equal(saved.phase,'saved');
+ const beforeReceipt=fullReads();
+ f.blocked.add('gmail-content-changed-body');assert.equal((await confirm(a,second.token)).phase,'saved');
+ assert.equal(fullReads(),beforeReceipt,'the exact local receipt does not depend on rereading the body');
+ const ownDay=await f.request(a,day);
+ assert.equal(ownDay.commitments.length,1);
+ const commitment=ownDay.commitments[0];
+ assert.equal(commitment.fields.task,fields.task);assert.equal(commitment.fields.person,'Maya');assert.equal(commitment.gmailSource,true);
+ const source={operation:'followupSource',id:commitment.id,itemVersion:commitment.version};
+ await f.request(b,headerPath,source,409);
+ assert.deepEqual(await f.request(a,headerPath,source),{header:exact.header});
+ assert.equal(fullReads(),beforeReceipt,'saved provenance reopens the verified header without the email body');
+ assert.deepEqual(ownDay.reminders,[],'the approved deadline-only commitment has no scheduled follow-up');
+ assert.deepEqual((await f.request(b,day)).commitments,[]);
+ f.blocked.delete('gmail-content-changed-body');
+ const followUp={date:deadline,time:'09:00',timeZone:'UTC'};
+ const peerFields={task:'Share the lab summary',person:'',personState:'none',date:deadline,time:'17:00',timeZone:'UTC',followUp};
+ const peerReview=await f.request(b,contentPath,{operation:'reviewBodyCommitment',draftToken:otherDraft.draftToken,fields:peerFields});
+ const peerSaved=await confirm(b,peerReview.token);
+ assert.equal(peerSaved.fields.time,'17:00','the receipt identifies the deadline');
+ assert.deepEqual(peerSaved.fields.followUp,followUp);
+ const peerDay=await f.request(b,day);
+ assert.equal(peerDay.commitments.length,1);assert.equal(peerDay.commitments[0].fields.personState,'none');
+ assert.equal(peerDay.reminders[0].at,Date.parse(deadline+'T09:00:00Z'));
+ assert.equal(peerDay.reminders[0].telegram,false);
+ assert.equal((await f.request(a,day)).commitments.length,1);
+ const stored=await f.db.prepare('SELECT value FROM keys').all(),records=await f.db.prepare('SELECT data FROM records').all();
+ assert.doesNotMatch(JSON.stringify([stored.results,records.results]),/unrelated fixture instructions|The body changed|Could you share the lab summary/);
+ assert.deepEqual(f.modelRequests,[]);assert.equal(f.events.size,0);assert.deepEqual(f.telegramSends,[]);assert.deepEqual(f.unexpected,[]);
 });
 
 test('compiled selected Gmail event capture stays private, rechecks its proof, and requires a separate reviewed Google write',{timeout:45_000},async t=>{

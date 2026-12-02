@@ -35,7 +35,7 @@ test('signed students open, summarize and review a calendar event from only the 
   }catch(error){if(!res.destroyed)res.writeHead(500).end(error instanceof Error?error.message:'Fixture route failed');}
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
- origin='http://localhost:'+server.address().port;f=googleFixture(origin);f.enableMail();f.enableContent();t.after(f.close);
+ origin='http://localhost:'+server.address().port;f=googleFixture(origin);f.enableMail();f.enableContent();f.allowGoals(['student-a','student-b']);t.after(f.close);
  Object.assign(f.config,{STUDENT_GMAIL_SUMMARY_MODEL:'gpt-6.1-terra',OPENAI_API_KEY:'fixture-summary-key',STUDENT_CALENDAR_CAPTURE_PARTICIPANTS:'["student-a","student-b"]'});
  const modelRequests=[];let delayedModel;
  const fixtureFetch=globalThis.fetch;
@@ -57,7 +57,7 @@ test('signed students open, summarize and review a calendar event from only the 
  }
  await connectMail('student-a','100000000000001001');await connectMail('student-b','100000000000002002');
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- const errors=[],requests=[];
+ const errors=[],requests=[];let dropCommitmentConfirmReply=false;
  async function open(actor,sub,existingContext){
   const context=existingContext??await browser.newContext(),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
   await context.addCookies([{name:'fixture',value:actor,url:origin,sameSite:'Lax',httpOnly:true}]);
@@ -73,6 +73,7 @@ test('signed students open, summarize and review a calendar event from only the 
    const body=req.postData()?req.postDataJSON():undefined;
    const response=await f.request(actor,path,req.method(),body),text=await response.text();
    requests.push({actor,path,body,status:response.status,text});
+   if(dropCommitmentConfirmReply&&actor==='student-a'&&path===contentApi&&body?.operation==='confirmBodyCommitment'&&response.ok){dropCommitmentConfirmReply=false;await route.abort('failed');return;}
    await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:text}).catch(()=>{});
   });
   await page.goto(origin);return {actor,context,page,panel:page.getByRole('region',{name:'Student Gmail Inbox'})};
@@ -216,8 +217,48 @@ test('signed students open, summarize and review a calendar event from only the 
  await a.panel.getByRole('button',{name:'Search Inbox',exact:true}).click();
  const searchResults=a.panel.getByRole('region',{name:'Gmail search results'});
  await searchResults.getByRole('button',{name:'Select this message to read'}).first().click();
+ const commitmentDate=new Date(Date.now()+7*24*60*60*1000).toISOString().slice(0,10),commitmentText='Maya asked me to share the seminar slides by '+commitmentDate+'.';
+ let changedCommitmentBody=false;
+ f.atContentRead((url,sub)=>{
+  if(!url.pathname.endsWith('/m20'))return;
+  const body=changedCommitmentBody?'Maya changed the seminar request.':commitmentText;
+  return Response.json({id:'m20',labelIds:['INBOX'],internalDate:String(Date.UTC(2026,10,25,8,20)),payload:{mimeType:'text/plain',filename:'',headers:[{name:'Subject',value:'Seminar 20'},{name:'From',value:sub+'@example.test'}],body:{size:Buffer.byteLength(body),data:Buffer.from(body).toString('base64url')}}});
+ });
  await searchResults.getByLabel('I consent to Oron reading this selected message now.').check();
  await searchResults.getByRole('button',{name:'Read this message'}).click();
- await searchResults.getByRole('button',{name:'Review a calendar event from this email'}).waitFor();
+ const commitmentContent=searchResults.getByRole('region',{name:'Selected Gmail message content'});
+ await commitmentContent.getByLabel('Message body').getByText(commitmentText).waitFor();
+ const modelCount=modelRequests.length,insertCount=f.inserts.length;
+ assert.equal(await commitmentContent.getByRole('button',{name:'Approve and save private commitment'}).count(),0,'reading a selected message never creates a commitment');
+ await commitmentContent.getByRole('button',{name:'Draft private commitment'}).click();
+ let draft=commitmentContent.getByRole('region',{name:'Edit private commitment from selected message'});await draft.waitFor();
+ await draft.getByText('100000000000001001@example.test',{exact:false}).waitFor();assert.equal(await draft.getByLabel('Literal person name').inputValue(),'Maya','only the literal body mention is proposed as a person');
+ assert.equal(await draft.getByLabel('Deadline time',{exact:true}).inputValue(),'');assert.equal(await draft.getByRole('button',{name:'Review private commitment'}).isDisabled(),true,'missing time blocks review');
+ const draftCall=requests.findLast(call=>call.actor==='student-a'&&call.path===contentApi&&call.body?.operation==='draftBodyCommitment');
+ assert.ok(draftCall);assert.deepEqual(Object.keys(draftCall.body).sort(),['commitmentProof','operation','timeZone']);assert.equal(typeof draftCall.body.commitmentProof,'string');
+ const foreign=await f.request('student-b',contentApi,'POST',{operation:'draftBodyCommitment',commitmentProof:draftCall.body.commitmentProof,timeZone:'Europe/London'});assert.equal(foreign.status,409,'a selected-body proof is private to its student');
+ await draft.getByLabel('Deadline time',{exact:true}).fill('16:00');await draft.getByLabel('Deadline time zone',{exact:true}).fill('Europe/London');changedCommitmentBody=true;await draft.getByRole('button',{name:'Review private commitment'}).click();
+ await commitmentContent.getByRole('alert').waitFor();await commitmentContent.getByLabel('I consent to Oron reading this selected message now.').waitFor();
+ assert.equal(await commitmentContent.getByLabel('Message body').count(),0,'a changed source drops the temporary body and commitment draft');
+ changedCommitmentBody=false;await commitmentContent.getByLabel('I consent to Oron reading this selected message now.').check();await commitmentContent.getByRole('button',{name:'Read this message'}).click();
+ await commitmentContent.getByLabel('Message body').getByText(commitmentText).waitFor();await commitmentContent.getByRole('button',{name:'Draft private commitment'}).click();
+ draft=commitmentContent.getByRole('region',{name:'Edit private commitment from selected message'});await draft.waitFor();await draft.getByLabel('Deadline time',{exact:true}).fill('16:00');await draft.getByLabel('Deadline time zone',{exact:true}).fill('Europe/London');await draft.getByRole('button',{name:'Review private commitment'}).click();
+ const commitmentReview=commitmentContent.getByRole('region',{name:'Review private commitment from selected message'});await commitmentReview.waitFor();
+ assert.equal(await commitmentReview.getByRole('button',{name:'Approve and save private commitment'}).count(),1);
+ const reviewCall=requests.findLast(call=>call.actor==='student-a'&&call.path===contentApi&&call.body?.operation==='reviewBodyCommitment');
+ assert.ok(reviewCall);assert.deepEqual(Object.keys(reviewCall.body.fields).sort(),['date','followUp','person','personState','task','time','timeZone']);assert.equal(reviewCall.body.fields.person,'Maya');assert.equal(reviewCall.body.fields.personState,'named');
+ assert.equal((await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,0,'draft and review remain non-persistent');
+ dropCommitmentConfirmReply=true;
+ await commitmentReview.getByRole('button',{name:'Approve and save private commitment'}).click();
+ await commitmentContent.getByRole('button',{name:'Retry same approved save'}).waitFor();
+ const firstConfirm=requests.findLast(call=>call.actor==='student-a'&&call.path===contentApi&&call.body?.operation==='confirmBodyCommitment');
+ assert.ok(firstConfirm,'the first explicit approval reaches the signed route before its reply is lost');
+ await commitmentContent.getByRole('button',{name:'Retry same approved save'}).click();
+ await commitmentContent.getByRole('region',{name:'Saved private commitment'}).getByText(new RegExp('share the seminar slides.*'+commitmentDate+'.*16:00 Europe/London','i')).waitFor();
+ const retryConfirm=requests.findLast(call=>call.actor==='student-a'&&call.path===contentApi&&call.body?.operation==='confirmBodyCommitment');
+ assert.deepEqual(retryConfirm.body,firstConfirm.body,'retry keeps the exact approved token rather than drafting another commitment');
+ const savedCommitments=(await (await f.request('student-a','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments;
+ assert.equal(savedCommitments.length,1);assert.equal((await (await f.request('student-b','/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json()).commitments.length,0);
+ assert.equal(modelRequests.length,modelCount,'drafting a private commitment does not call a model');assert.equal(f.inserts.length,insertCount,'drafting a private commitment does not write to Google Calendar');
  assert.deepEqual(errors,[]);
 });
