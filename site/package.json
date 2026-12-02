@@ -34,6 +34,7 @@
     "@shadcn/react": "^0.3.0",
     "@tanstack/react-virtual": "^3.14.13",
     "@vercel/blob": "2.9.0",
+    "@vercel/queue": "0.11.0",
     "@zip.js/zip.js": "2.25.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
