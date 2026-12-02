@@ -596,6 +596,10 @@ Status: **implemented** on `codex/oron-vercel-attachments`, **verified locally**
 
 Module boundaries: `lib/oron/chat-upload-staging.ts` owns staging records (`records.kind = 'chat-upload-staging'`) and objects (`chat-upload-staging/{owner}/{reference}/`) through the existing `db()` and `BUCKET` ports. `app/api/chat-uploads/[[...path]]/route.ts` owns HTTP and depends on the chat route only through its exported `POST` handler, which it calls with the rebuilt multipart request. The chat handler, `auth.ts`, `attachments.ts` and the host composition do not know staging exists. The full contract is in [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md).
 
+## Response size seam and the inbox image event (hosts with a 4.5 MB body cap)
+
+`lib/host/response-stream.ts` is the response-side twin of `lib/host/request-limits.ts`: it reads the host kind from the composition root and sends a finished download as a stream of bounded chunks on the Vercel host, unchanged on Sites. `app/api/export/route.ts` and `app/api/wiki/export/route.ts` use it around the existing handler, which they call in process. `app/api/service/inbox/image-event/route.ts` accepts one inbox event with its image as raw multipart bytes, rebuilds the JSON event and calls the existing `events` handler in process, under `fencedApi`. None of the three owns policy, storage or identity: each is transport only. Contract and evidence: [docs/vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md).
+
 ## Cutover write freeze (synthetic, off by default)
 
 Intended use: stop every writer on the source, prove it has stopped, then export. Implemented and verified on fixture stores only. Nothing here runs unless `ORON_CUTOVER_FENCE` is exactly `synthetic`; with it absent, `db()`, `runtime()`, the route exports and `handOff` return what they were given.
