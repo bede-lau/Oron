@@ -52,6 +52,7 @@ One sequential run on the patched tree (Node v24.23.0, in `site/`, fixtures only
 | `vercel-next-start`, `vercel-chat-uploads`, `vercel-webhooks`, `identity-link-built-hosts` e2e | 11 tests, 10 pass, 0 fail, 1 skipped |
 | `ORON_HOST_AUTH=oidc npm run build:vercel` | exit 0 |
 | Same four e2e files on the OIDC build | 11 tests, 10 pass, 0 fail, 1 skipped |
+| The skipped case in both rows above (chat uploads in a real browser), rerun on the OIDC build with `ORON_PLAYWRIGHT_DIR` set | `tests/vercel-chat-uploads.e2e.mjs` 3 of 3 pass, 0 skipped. Not rerun on the plain build. |
 | `tests/integration-compiled.e2e.ts` | 3 of 3 pass |
 | `tests/oidc-browser.e2e.ts` + `tests/identity-link-browser.e2e.ts` | 9 of 9 pass |
 | `tests/student-dining.browser.mjs`, `tests/student-monthly-budget.browser.mjs` (Playwright) | 1 of 1, 1 of 1 pass |
