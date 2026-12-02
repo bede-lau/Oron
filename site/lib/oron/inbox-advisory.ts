@@ -736,8 +736,8 @@ export async function requestWhatsAppAdvisoryLookup(owner: string, ownerText: st
     if (!evidence) return { handled: true, message: 'That WhatsApp message was invalidated or its connection changed; I did not process it.' };
     await db().prepare("UPDATE records SET data=json_set(data,'$.sourceRecordId',?,'$.sourceRevision',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='queued' AND json_extract(data,'$.accountGeneration')=?")
       .bind(evidence.id, evidence.revision, Date.now(), owner, KIND, id, existing.accountGeneration).run();
-    const work = processWhatsAppAdvisory(owner, id).catch(() => undefined);
-    try { const workers = await import('cloudflare:workers'); workers.waitUntil(handOff(work)); }
+    const work = handOff(() => processWhatsAppAdvisory(owner, id)).catch(() => undefined);
+    try { const workers = await import('cloudflare:workers'); workers.waitUntil(work); }
     catch { await work; }
     return { handled: true, message: 'I found the retained WhatsApp message and started the private invitation check. I’ll send you the result here.' };
   }

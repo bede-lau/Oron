@@ -102,23 +102,25 @@ test('a writer admitted before the freeze finishes its writes; the drain counts 
   assert.deepEqual(await confirmQuiescent(stores, { epoch: freeze.epoch, now: time.now() }), drained);
 });
 
-test('handed-off background work is tracked before the request lets go and keeps the admission until it settles', async () => {
+test('handed-off work starts only after its admission is held, is tracked before the request lets go, and keeps the admission until it settles', async () => {
   const { stores, instance } = await source(), a = instance('a'), time = clock();
-  const hold = gate();
+  const hold = gate(), order: string[] = [];
+  let dispatched = 0;
+  const provider = a.fence.outbound((async () => { dispatched += 1; order.push(`dispatch:${(await listAdmissions(stores.db)).length}`); return new Response('{}'); }) as typeof fetch);
   let background!: Promise<void>;
   const response = await a.fence.scoped('telegram', async () => {
-    // No write has happened yet: the hand-off itself takes the admission.
-    background = a.fence.handOff((async () => { await hold.wait; await insert(a.db, 'bg'); })());
+    // No storage write has happened. The work begins with a provider call, and only then writes.
+    background = a.fence.handOff(async () => { order.push('started'); await provider('https://provider.example.test/send', { method: 'POST' }); await hold.wait; await insert(a.db, 'bg'); });
+    order.push('handed-off');
     return ok();
   }, paused);
   assert.equal(response.status, 200);
-  await response.text();
   await new Promise(resolve => setImmediate(resolve));
-  const held = await listAdmissions(stores.db);
-  assert.deepEqual(held.map(item => [item.kind, item.background]), [['telegram', true]], 'the response is done and the admission is still held');
+  assert.deepEqual(order, ['handed-off', 'started', 'dispatch:1'], 'the provider call was dispatched under a durable admission, after the hand-off');
+  assert.deepEqual((await listAdmissions(stores.db)).map(item => [item.kind, item.background]), [['telegram', true]], 'the response is done and the admission is still held');
 
   const freeze = await beginFreeze(stores.db, { now: time.now(), drainMs: 500 });
-  // The drain reaches its deadline with the background task still running: failed, still frozen, nothing removed.
+  // The drain reaches its deadline with the admitted work still running: failed, still frozen, nothing removed.
   await assert.rejects(awaitDrain(stores, { token: freeze.token, ...time, pollMs: 100 }), fails('drain_timeout'));
   assert.equal((await freezeStatus(stores.db)).freeze?.status, 'failed');
   assert.equal((await listAdmissions(stores.db)).length, 1);
@@ -126,19 +128,64 @@ test('handed-off background work is tracked before the request lets go and keeps
   await assert.rejects(confirmQuiescent(stores, { epoch: freeze.epoch, now: time.now() }), fails('not_drained'));
   await assert.rejects(awaitDrain(stores, { token: freeze.token, ...time }), fails('drain_timeout'));
 
-  // The task was admitted before the freeze, so it still finishes; then the same epoch can be drained.
+  // The work was admitted before the freeze, so it still finishes; then the same epoch drains, and its write is in the digest.
   hold.open(); await background; await new Promise(resolve => setImmediate(resolve));
   assert.ok(await has(stores.db, 'bg'));
   await extendDrain(stores.db, { token: freeze.token, now: time.now(), drainMs: 500 });
-  assert.equal((await awaitDrain(stores, { token: freeze.token, ...time })).epoch, freeze.epoch);
+  const drained = await awaitDrain(stores, { token: freeze.token, ...time });
+  assert.equal(drained.epoch, freeze.epoch);
+  assert.equal(drained.digest, await sourceDigest(stores, time.now()));
 
-  // Work handed off by a request that starts after the freeze is refused at its first write.
-  let lateWork!: Promise<unknown>;
-  const late = await a.fence.scoped('http', async () => { lateWork = a.fence.handOff(insert(a.db, 'late-bg')); return ok(); }, paused);
+  // During the freeze: handed-off work never starts, in or out of a request, and nothing is dispatched.
+  const before = dispatched;
+  let started = 0, lateWork!: Promise<unknown>;
+  const start = async () => { started += 1; await provider('https://provider.example.test/send', { method: 'POST' }); await insert(a.db, 'late-bg'); };
+  const late = await a.fence.scoped('http', async () => { lateWork = a.fence.handOff(start); lateWork.catch(() => undefined); return ok(); }, paused);
   await assert.rejects(lateWork, isFreezeRefusal);
+  await assert.rejects(a.fence.handOff(start), isFreezeRefusal);
   assert.equal(late.status, 503, 'a request whose hand-off was refused does not report success');
-  assert.equal(await has(stores.db, 'late-bg'), false);
+  assert.deepEqual([started, dispatched - before, await has(stores.db, 'late-bg')], [0, 0, false]);
   assert.deepEqual(await listAdmissions(stores.db), []);
+});
+
+test('outbound requests: a mutating one is dispatched only under an admission taken first; none is dispatched during a freeze; reads pass', async () => {
+  const { stores, instance } = await source(), a = instance('a'), b = instance('b'), time = clock();
+  const seen: Array<[string, number]> = [], hold = gate(), reached = gate();
+  const dispatch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    seen.push([method, (await listAdmissions(stores.db)).length]);
+    if (String(input instanceof Request ? input.url : input).endsWith('/slow')) { reached.open(); await hold.wait; }
+    return new Response('{}');
+  }) as typeof fetch;
+  const fetchA = a.fence.outbound(dispatch), fetchB = b.fence.outbound(dispatch);
+  await fetchA('https://provider.example.test/read');
+  await fetchA('https://provider.example.test/write', { method: 'POST' });
+  await fetchA(new Request('https://provider.example.test/write', { method: 'DELETE' }));
+  assert.deepEqual(seen, [['GET', 0], ['POST', 1], ['DELETE', 1]], 'each mutating dispatch saw its own admission already stored');
+  assert.deepEqual(await listAdmissions(stores.db), []);
+
+  // An operation admitted before the freeze is mid provider call when the freeze starts. The drain waits for it to settle.
+  const operation = a.fence.scoped('http', async () => { await fetchA('https://provider.example.test/slow', { method: 'POST' }); await insert(a.db, 'receipt'); return ok(); }, paused);
+  await reached.wait;
+  const freeze = await beginFreeze(stores.db, { now: time.now(), drainMs: 10_000 });
+  seen.length = 0;
+  for (const outbound of [fetchA, fetchB]) {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) await assert.rejects(outbound('https://provider.example.test/write', { method }), isFreezeRefusal);
+    await assert.rejects(outbound(new Request('https://provider.example.test/write', { method: 'POST', body: 'x' })), isFreezeRefusal);
+    assert.equal((await outbound('https://provider.example.test/read')).status, 200);
+    assert.equal((await outbound('https://provider.example.test/read', { method: 'head' })).status, 200);
+    const refused = await a.fence.scoped('http', async () => { try { await outbound('https://provider.example.test/write', { method: 'POST' }); } catch { /* swallowed */ } return ok(); }, paused);
+    assert.equal(refused.status, 503);
+  }
+  assert.deepEqual(seen.map(([method]) => method), ['GET', 'HEAD', 'GET', 'HEAD'], 'zero mutating dispatches during the freeze');
+
+  let polls = 0;
+  const draining = awaitDrain(stores, { token: freeze.token, now: time.now, pollMs: 100, sleep: async ms => { await time.sleep(ms); polls += 1; if (polls === 3) hold.open(); await new Promise(resolve => setImmediate(resolve)); } });
+  const drained = await draining;
+  assert.ok(polls >= 3, 'the drain did not complete while the admitted operation was still running');
+  assert.equal((await operation).status, 200);
+  assert.ok(await has(stores.db, 'receipt'), 'the admitted operation recorded its provider result');
+  assert.equal(drained.digest, await sourceDigest(stores, time.now()));
 });
 
 test('a streamed answer holds its admission until the body ends', async () => {

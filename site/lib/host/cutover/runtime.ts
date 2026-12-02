@@ -25,7 +25,24 @@ function current(): Bound | null {
   if (!raw) return null;
   let item = bound.get(raw);
   if (!item) { item = { fence: createFence(raw), databases: new WeakMap(), buckets: new WeakMap() }; bound.set(raw, item); }
+  fenceOutbound();
   return item;
+}
+
+let outboundFenced = false;
+/**
+ * Puts outbound `fetch` behind the fence, once, the first time the fence is found on. Providers are called through
+ * the global `fetch` across the application, so this is the one boundary every dispatch crosses. The wrapper
+ * consults the fence on each call and passes straight through when it is off.
+ */
+function fenceOutbound() {
+  if (outboundFenced) return;
+  outboundFenced = true;
+  const dispatch = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const item = cutoverFenceEnabled() && env.DB ? bound.get(env.DB) : undefined;
+    return item ? item.fence.outbound(dispatch)(input, init) : dispatch(input, init);
+  }) as typeof fetch;
 }
 
 /**
@@ -92,8 +109,18 @@ export function fencedMcp<T extends (request: Request) => Promise<Response>>(han
   }) as T;
 }
 
-/** Call on work passed to `waitUntil`: it is tracked from this moment until it settles. Returns the same promise. */
-export function handOff<T>(work: Promise<T>): Promise<T> {
+/**
+ * Starts work that is passed to `waitUntil`. With the fence off this is `start()`. With it on, the work is
+ * tracked from this call and `start` runs only once its admission is held; during a freeze it never runs and
+ * the returned promise rejects.
+ */
+export function handOff<T>(start: () => Promise<T>): Promise<T> {
   const item = current();
-  return item ? item.fence.handOff(work) : work;
+  return item ? item.fence.handOff(start) : start();
+}
+
+/** Only for an interface that passes promises that are already running (the Telegram update context). */
+export function retainStarted<T>(work: Promise<T>): Promise<T> {
+  const item = current();
+  return item ? item.fence.retainStarted(work) : work;
 }

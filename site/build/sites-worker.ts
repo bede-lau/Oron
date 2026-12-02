@@ -3,10 +3,12 @@ import handler from "vinext/server/fetch-handler";
 import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
 import { staticAssetResponse } from './static-assets';
+import { fencedApi, retainStarted } from '../lib/host/cutover/runtime';
 
 export default {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
-    if(new URL(request.url).pathname==='/api/telegram/webhook')return webhookRequest(request,ctx);
+    // With the cutover write fence off (the default) this is `webhookRequest(request,ctx)` itself.
+    if(new URL(request.url).pathname==='/api/telegram/webhook')return fencedApi(incoming=>webhookRequest(incoming,{waitUntil:work=>ctx.waitUntil(retainStarted(work))}))(request);
     const asset = staticAssetResponse(request, env.ASSETS);
     if (asset) return asset;
     let binding = ctx.props?.CONNECTORS;

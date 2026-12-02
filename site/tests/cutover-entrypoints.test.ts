@@ -15,6 +15,15 @@ const OWNER = 'vercel-preview-synthetic:owner', ORIGIN = 'https://oron-cutover.e
 const SCHEDULER_SECRET = 'synthetic-scheduler-secret-0123456789abcdef', TELEGRAM_SECRET = 'synthetic-telegram-webhook-secret';
 slots.__oronCutoverHandedOff = [];
 slots.__oronCutoverEnv = {};
+// Every outbound request in this file lands here. Installed before the fence first wraps `fetch`, so it is what the fence dispatches to.
+type Outbound = { method: string; url: string };
+const outbound: Outbound[] = [];
+let provider: (request: Outbound) => Response | Promise<Response> = () => Response.json({ ok: false }, { status: 500 });
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const request = { method: (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase(), url: String(input instanceof Request ? input.url : input) };
+  outbound.push(request);
+  return provider(request);
+}) as typeof fetch;
 slots.__oronCutoverUser = { userId: OWNER, email: 'owner@oron-preview.invalid' };
 registerHooks({
   resolve(specifier, context, next) {
@@ -35,7 +44,7 @@ function host(fence: boolean) {
   for (const key of Object.keys(slots.__oronCutoverEnv)) delete slots.__oronCutoverEnv[key];
   Object.assign(slots.__oronCutoverEnv, {
     DB: db, BUCKET: bucket, MODEL_FIRST_ROUTER: 'false', SITE_OWNER_PRIVATE: 'true', SITE_ORIGIN: ORIGIN, SERVICE_TICKS_ENABLED: 'true',
-    SCHEDULER_SECRET, TELEGRAM_WEBHOOK_SECRET: TELEGRAM_SECRET, TELEGRAM_BOT_TOKEN: 'synthetic-telegram-token', OPENAI_API_KEY: 'synthetic-key',
+    SCHEDULER_SECRET, TELEGRAM_WEBHOOK_SECRET: TELEGRAM_SECRET, TELEGRAM_WEBHOOK_URL: 'https://synthetic-relay.chatgpt.site/api/telegram/webhook', TELEGRAM_BOT_TOKEN: 'synthetic-telegram-token', OPENAI_API_KEY: 'synthetic-key',
     GOOGLE_CLIENT_ID: 'synthetic-client.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'synthetic-client-secret', TOKEN_ENCRYPTION_KEY: 'synthetic-token-encryption-key-0123456789',
     ...(fence ? { ORON_CUTOVER_FENCE: 'synthetic' } : {}),
   });
@@ -164,10 +173,8 @@ test('MCP: protocol reads stay open during a freeze; a tool that writes is 503 w
 test('provider callback: refused during a freeze before any provider call, with no Retry-After; afterwards the pending state follows its existing ten-minute expiry exactly', async t => {
   const { db, bucket } = host(true);
   await owner(db);
-  const realFetch = globalThis.fetch;
   let exchanges = 0;
-  globalThis.fetch = (async () => { exchanges += 1; return Response.json({ error: 'invalid_grant' }, { status: 400 }); }) as typeof fetch;
-  t.after(() => { globalThis.fetch = realFetch; });
+  provider = () => { exchanges += 1; return Response.json({ error: 'invalid_grant' }, { status: 400 }); };
   t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
 
   const start = async () => {
@@ -202,4 +209,44 @@ test('provider callback: refused during a freeze before any provider call, with 
   assert.match(JSON.stringify(await expired.json()), /The Google connection expired\. Please connect again\./);
   assert.equal(exchanges, 1);
   assert.deepEqual(await listAdmissions(db), []);
+});
+
+test('a route whose first act is a mutating provider call: dispatched under an admission when running, and not dispatched at all during a freeze', async () => {
+  const { db, bucket } = host(true);
+  await owner(db);
+  const admittedAtDispatch: number[] = [];
+  provider = async request => { if (request.method !== 'GET') admittedAtDispatch.push((await listAdmissions(db)).length); return Response.json({ ok: true, result: { url: 'https://synthetic-relay.chatgpt.site/api/telegram/webhook', pending_update_count: 0 } }); };
+  // Registering the Telegram webhook calls the provider before it touches storage.
+  outbound.length = 0;
+  const running = await call('/api/service/telegram-setup', { method: 'POST', body: '{}' });
+  const sent = outbound.filter(request => request.method !== 'GET');
+  assert.ok(sent.some(request => /\/setWebhook$/.test(request.url)), `the route dispatched to the provider (status ${running.status})`);
+  assert.ok(admittedAtDispatch.length > 0 && admittedAtDispatch.every(count => count === 1), 'every mutating dispatch happened with the request admission already stored');
+  await settled();
+  assert.deepEqual(await listAdmissions(db), []);
+
+  const freeze = await beginFreeze(db, { now: now(), drainMs: 5000 });
+  outbound.length = 0;
+  const refused = await call('/api/service/telegram-setup', { method: 'POST', body: '{}' });
+  assert.equal(refused.status, 503);
+  assert.equal(refused.headers.get('retry-after'), '30');
+  assert.deepEqual(outbound, [], 'zero outbound dispatch during the freeze');
+  // Other mutating entrypoints, same observation.
+  assert.equal((await call('/api/scheduler/tick', { method: 'POST', headers: scheduler.tickHeaders(SCHEDULER_SECRET), body: '{}' })).status, 503);
+  assert.equal((await telegram(update(7101))).status, 503);
+  assert.equal((await rpc('tools/call', { name: 'oron_run_updates', arguments: {} })).status, 503);
+  assert.deepEqual((outbound as Outbound[]).filter(request => request.method !== 'GET'), []);
+  const drained = await awaitDrain({ db, bucket }, { token: freeze.token, now, sleep });
+  assert.deepEqual(await confirmQuiescent({ db, bucket }, { epoch: freeze.epoch, now: now() }), drained);
+});
+
+test('fence off: the outbound wrapper, once installed, passes every request straight through', async () => {
+  const { db } = host(false);
+  await owner(db);
+  await beginFreeze(db, { now: now(), drainMs: 1000 });
+  provider = () => Response.json({ ok: true, result: {} });
+  outbound.length = 0;
+  await call('/api/service/telegram-setup', { method: 'POST', body: '{}' });
+  assert.ok(outbound.some(request => request.method === 'POST' && /\/setWebhook$/.test(request.url)));
+  assert.equal(await migrationRows(db), 2, 'only the freeze and its epoch; no admission was ever written');
 });

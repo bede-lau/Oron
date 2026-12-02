@@ -66,7 +66,8 @@ async function scheduleWork(work: () => Promise<unknown>, options?: InboxService
   }
   try {
     const workers = await import('cloudflare:workers');
-    if (typeof workers.waitUntil === 'function') workers.waitUntil(handOff(pending));
+    // The work starts only once its hand-off is admitted (immediately when the cutover fence is off).
+    if (typeof workers.waitUntil === 'function') { workers.waitUntil(handOff(() => { start(); return pending; }).catch(() => undefined)); return; }
   } catch { /* Local tests and non-Worker runtimes rely on durable tick recovery. */ }
   start();
 }

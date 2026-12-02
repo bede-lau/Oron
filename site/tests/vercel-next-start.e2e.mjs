@@ -110,3 +110,18 @@ test("hosted synthetic mode under next start: closed without settings, an error 
   assert.equal((await production("/api/state", { headers: { cookie: `${COOKIE}=${await token()}` } })).response.status, 401);
   assert.equal((await production("/signin-with-chatgpt")).response.status, 503);
 });
+
+test("cutover write fence under next start: with the fence on and no freeze, signed-in reads and writes are admitted and served as before", async t => {
+  const request = await start(t, { VERCEL_ENV: "preview", ORON_VERCEL_STORAGE: "synthetic-fixture", ORON_PREVIEW_IDENTITY_SECRET: SECRET, SITE_OWNER_PRIVATE: "true", ORON_CUTOVER_FENCE: "synthetic" });
+  const { origin } = await request("/host-access/other");
+  const signedIn = (await request("/signin-with-chatgpt?return_to=%2F", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin }, body: new URLSearchParams({ token: await token() }).toString() })).response;
+  assert.equal(signedIn.status, 303);
+  const cookie = (signedIn.headers.get("set-cookie") ?? "").split(";")[0];
+  assert.equal((await request("/api/state", { headers: spoofed })).response.status, 401, "the fence changes no authentication answer");
+  // Reading state writes lazily, and saving a setting writes: both pass through an admission in the fixture database.
+  assert.equal((await request("/api/state", { headers: { cookie } })).response.status, 200);
+  const saved = (await request("/api/memory/learning", { method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ enabled: false }) })).response;
+  assert.equal(saved.status, 200, await saved.clone().text());
+  assert.equal((await request("/", { headers: { cookie } })).response.status, 200);
+  assert.equal((await request("/api/state", { headers: { cookie } })).response.status, 200);
+});

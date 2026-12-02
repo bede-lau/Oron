@@ -717,7 +717,11 @@ Lifecycle: running, then `beginFreeze` (draining), then `drained` or `failed`. `
 | Scheduler and Telegram: 401 unauthenticated, 503 with Retry-After authenticated, nothing consumed, accepted after thaw | verified (fixture, real API route) | `tests/cutover-entrypoints.test.ts` |
 | HTTP and MCP: writes 503, reads open, fence off unchanged | verified (fixture, real routes) | `tests/cutover-entrypoints.test.ts` |
 | Google callback refused before the provider call; existing ten-minute expiry unchanged | verified (fixture, stubbed provider) | `tests/cutover-entrypoints.test.ts` |
-| Fence inside the compiled Worker and under `next start` | not run | no private way to start a freeze in those harnesses yet |
+| Mutating outbound requests dispatched only under an admission; zero dispatch during a freeze; reads pass | verified (fixture, intercepted provider) | `tests/cutover-freeze.test.ts`, `tests/cutover-entrypoints.test.ts` |
+| Handed-off work starts only after admission, never during a freeze; drain waits for an admitted operation that is mid provider call | verified (fixture) | `tests/cutover-freeze.test.ts` |
+| Fence inside the compiled Sites Worker on its D1 binding: 401 unchanged, 503 with Retry-After, zero mutating dispatch, nothing written, thaw resumes; fence off inert | verified (compiled Worker in Miniflare, freeze row set through the test's database handle) | `tests/cutover-fence-workerd.e2e.mjs` |
+| Fence on under `next start`, no freeze: reads and writes admitted and served | verified (compiled Next, fixture) | `tests/vercel-next-start.e2e.mjs` |
+| A freeze under `next start` | not run | the fixture database lives inside the server process and there is no private way to freeze it |
 | Fence on Sites D1 and R2, and on hosted Turso and Blob | not run | needs a provisioned synthetic store |
 
 Read audit during a freeze, on the synthetic owner with nothing configured (a route is refused when it actually writes, so a configured account can differ): `GET /api/state` 503 (it writes on read); `GET /api/metrics`, `/api/privacy-revision`, `/api/export`, `/api/failover`, `/api/goals` 200. MCP: `initialize`, `tools/list`, `oron_status` 200; `oron_run_updates`, `oron_check_goals`, `oron_check_watches` 503; `oron_refresh_memory` 200 only because memory learning is off for that owner, and it takes a lock when on.

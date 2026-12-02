@@ -595,7 +595,7 @@ Intended use: stop every writer on the source, prove it has stopped, then export
 | --- | --- |
 | `admission.ts` | The durable records and their state machine. No host, no environment. |
 | `fence.ts` | Storage bindings that require an admission to write, and the request scope. |
-| `runtime.ts` | Binding the fence to the host: `hostDatabase`, `hostEnvironment`, `fencedApi`, `fencedMcp`, `handOff`. |
+| `runtime.ts` | Binding the fence to the host: `hostDatabase`, `hostEnvironment`, the outbound `fetch` wrapper, `fencedApi`, `fencedMcp`, `handOff`, `retainStarted`. |
 
 **Records**, all in `keys` under `migration:` (outside the application namespace and the export):
 
@@ -605,11 +605,18 @@ Intended use: stop every writer on the source, prove it has stopped, then export
 
 **Fencing.** Admission is one statement: `INSERT ... SELECT ... WHERE NOT EXISTS (freeze row)`. The freeze is one insert into the same table. The database serialises them, so a writer is either a row the drain can see or is refused. This holds for any number of host instances on one database.
 
-**Where the fence sits.** At the storage bindings, not per route. `db()` and `runtime().BUCKET` in `lib/oron/store.ts` are the only places the application reaches storage (a test asserts this), and with the fence on both return fenced bindings: a single plain `SELECT`, `get`, `head` and `list` pass; every other statement, any batch containing one, `exec`, `put` and `delete` first require an admission. A route is therefore open during a freeze exactly when it does not write, whatever its method.
+**Where the fence sits.** At two boundaries, not per route.
 
-**Request scope.** `fencedApi` and `fencedMcp` run the handler in an `AsyncLocalStorage` scope. The first write takes one admission for the request; it is released when the handler returns (for an event stream, when the body ends). If any write in the scope was refused, even one the handler caught, the answer is replaced by 503 with `Retry-After: 30`, so a request that could not write never reports success. Authentication is the handler's own and runs first: an unauthenticated scheduler or Telegram call is still 401, and an authenticated one is refused at its first write, which is the scheduler nonce or the Telegram update insert, before any lock or update is consumed.
+- *Storage.* `db()` and `runtime().BUCKET` in `lib/oron/store.ts` are the only places the application reaches storage (a test asserts this), and with the fence on both return fenced bindings: a single plain `SELECT`, `get`, `head` and `list` pass; every other statement, any batch containing one, `exec`, `put` and `delete` first require an admission.
+- *Outbound.* Providers are called through the global `fetch` across the application. The first time the fence is found on, `runtime.ts` wraps it once: a request with any method but `GET` or `HEAD` is dispatched only after an admission is held; reads pass. The wrapper consults the fence on every call and passes straight through when it is off.
 
-**Background work.** Each `waitUntil` call site passes `handOff(work)`. It adds a holder to the scope synchronously, before the request returns, takes the admission if the request had not yet written, marks the row `background`, and releases when the work settles. Work outside any scope writes under an admission of its own per operation.
+A route is therefore open during a freeze exactly when it neither writes storage nor sends a mutating request, whatever its own method. Both fences take the admission before the write or dispatch happens.
+
+**Request scope.** `fencedApi` and `fencedMcp` run the handler in an `AsyncLocalStorage` scope. The first storage write or mutating dispatch takes one admission for the whole request, so a provider call and the receipt written after it sit under the same admission and the drain cannot complete between them. It is released when the handler returns (for an event stream, when the body ends). If anything in the scope was refused, even something the handler caught, the answer is replaced by 503 with `Retry-After: 30`, so a request that could not act never reports success. Authentication is the handler's own and runs first: an unauthenticated scheduler or Telegram call is still 401, and an authenticated one is refused at its first write, which is the scheduler nonce or the Telegram update insert, before any lock or update is consumed.
+
+**Entrypoints wired.** The API route and the MCP route (their exports), and on Sites the Worker entry `build/sites-worker.ts`, which answers `/api/telegram/webhook` itself without reaching the API route.
+
+**Background work.** A `waitUntil` call site passes `handOff(() => work())`. It adds a holder to the scope synchronously, before the request returns, takes the admission, and only then calls the factory; a refused admission rejects without calling it, so handed-off work never starts during a freeze. The row is marked `background` and released when the work settles. With no open scope the work gets a scope of its own. One interface can only pass a promise that is already running (the Telegram update context, used by the agent's post-answer work); it goes through `retainStarted`, which retains and admits it the same way, and whatever it did before that admission is bounded by the two fences above.
 
 **Provider callbacks.** A `GET .../callback` is admitted before the handler runs. During a freeze it gets 503 with no `Retry-After` and a page asking the user to start again: no provider code is spent and the pending state is not consumed. Nothing retries a provider redirect, and none is promised. After a thaw the pending state follows its existing rules unchanged (Google: ten minutes from start, single use).
 
@@ -617,4 +624,4 @@ Intended use: stop every writer on the source, prove it has stopped, then export
 
 **Control.** No route starts, ends or reports a freeze. The controls are library functions and the private CLI (`freeze`, `freeze-status`, `thaw`, `release-admission`), which reaches the hosted synthetic store only.
 
-**Limits.** The fence stops storage writes, not provider calls: a handler that calls a provider before its first write would make that call during a freeze. A page that writes while rendering shows an error during a freeze rather than a 503. A write through a raw binding bypasses the fence; `confirmQuiescent` detects the resulting change.
+**Limits.** The outbound fence is the global `fetch`: a reference to `fetch` captured before the fence is first found on, or egress that is not `fetch`, is outside it (none exists in the application today). A provider call made with `GET` that changes something at the provider would pass. A page that writes while rendering shows an error during a freeze rather than a 503. A write through a raw binding bypasses the fence; `confirmQuiescent` detects the resulting change.

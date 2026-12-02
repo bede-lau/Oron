@@ -2,8 +2,9 @@
  * The write fence: storage bindings that let a write through only under a durable admission, and the request
  * scope that holds one admission for a request and the background work it hands off.
  *
- * The fence is at the storage binding, so it does not depend on any route knowing whether it writes. A read
- * passes untouched. The first write in a scope takes the admission; a refused admission refuses the write.
+ * The fence is at the storage binding and at outbound `fetch`, so it does not depend on any route knowing
+ * whether it writes. A read passes untouched. The first storage write or mutating outbound request in a scope
+ * takes the admission, before it is dispatched; a refused admission refuses it.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { admit, markBackground, release, type AdmissionKind } from "./admission";
@@ -27,7 +28,7 @@ class Scope {
   constructor(db: D1Database, kind: AdmissionKind, instance: string) { this.db = db; this.kind = kind; this.instance = instance; }
   get open() { return this.holders > 0; }
   admit() {
-    this.admission ??= admit(this.db, { id: this.id, instance: this.instance, kind: this.kind, admittedAt: Date.now(), background: this.background })
+    this.admission ??= inside(() => admit(this.db, { id: this.id, instance: this.instance, kind: this.kind, admittedAt: Date.now(), background: this.background }))
       .catch(error => { this.refused = true; throw error; });
     return this.admission;
   }
@@ -40,17 +41,22 @@ class Scope {
       if (!this.admission) return;
       try { await this.admission; } catch { return; }
       // A row that cannot be removed stays, and the next drain fails closed on it.
-      try { await release(this.db, this.id); } catch { console.error("Oron cutover: an admission could not be released."); }
+      try { await inside(() => release(this.db, this.id)); } catch { console.error("Oron cutover: an admission could not be released."); }
     })();
     return this.closing;
   }
+  /** Admits, then records that the admission carries handed-off work. Rejects when the admission is refused. */
   async handOff() {
     this.background = true;
-    try { await this.admit(); await markBackground(this.db, this.id); } catch { /* a refused or failed admission refuses the task's writes */ }
+    await this.admit();
+    try { await inside(() => markBackground(this.db, this.id)); } catch { /* informational only */ }
   }
 }
 
 const scopes = new AsyncLocalStorage<Scope>();
+/** Set while the fence runs its own statements or an already admitted storage call, whose transport must not ask for admission again. */
+const admitted = new AsyncLocalStorage<true>();
+const inside = <T>(work: () => Promise<T>) => admitted.run(true, work);
 
 export type Fence = ReturnType<typeof createFence>;
 /** One fence per database binding. `db` is the unfenced binding; the fence's own rows go through it. */
@@ -58,11 +64,28 @@ export function createFence(db: D1Database, named?: string) {
   const instance = () => named ?? instanceId();
   /** Runs one write under the current scope's admission, or under an admission of its own when there is no open scope. */
   async function write<T>(operation: () => Promise<T>): Promise<T> {
+    if (admitted.getStore()) return operation();
     const scope = scopes.getStore();
-    if (scope?.open) { await scope.admit(); return operation(); }
+    if (scope?.open) { await scope.admit(); return inside(operation); }
     const single = new Scope(db, "operation", instance());
-    try { await single.admit(); return await operation(); }
+    try { await single.admit(); return await inside(operation); }
     finally { await single.drop(); }
+  }
+
+  /**
+   * Outbound `fetch` behind the fence. A request that can change something at a provider (any method but GET
+   * and HEAD) is dispatched only under an admission, taken first. Reads pass.
+   */
+  function outbound(dispatch: typeof fetch): typeof fetch {
+    return ((input: RequestInfo | URL, init?: RequestInit) => {
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      if (method === "GET" || method === "HEAD" || admitted.getStore()) return dispatch(input, init);
+      const scope = scopes.getStore();
+      // Unlike a storage call, the dispatch is not marked as inside: what the caller does with the answer is its own work.
+      if (scope?.open) return scope.admit().then(() => dispatch(input, init));
+      const single = new Scope(db, "operation", instance());
+      return single.admit().then(() => dispatch(input, init)).finally(() => single.drop());
+    }) as typeof fetch;
   }
 
   /**
@@ -102,20 +125,37 @@ export function createFence(db: D1Database, named?: string) {
   }
 
   /**
-   * Registers work that will outlive the request, before the request lets go: the scope gains a holder now,
-   * synchronously, and keeps its admission until the work settles. Returns the same promise.
+   * Hands off work that will outlive the request. The scope gains a holder now, synchronously, before the
+   * request lets go. `start` is called only after the admission is held, so nothing in the work, not even its
+   * first provider call, begins without one; a refused admission rejects without calling it. The scope keeps
+   * the admission until the work settles. Outside a scope the work gets a scope of its own.
    */
-  function handOff<T>(work: Promise<T>): Promise<T> {
-    const scope = scopes.getStore();
-    if (!scope?.open) return work;
-    scope.retain();
-    void scope.handOff();
+  function handOff<T>(start: () => Promise<T>): Promise<T> {
+    const current = scopes.getStore();
+    const scope = current?.open ? current : new Scope(db, "background", instance());
+    if (scope === current) scope.retain();
+    const work = scope.handOff().then(() => scopes.run(scope, start));
     const settle = () => { void scope.drop(); };
     work.then(settle, settle);
     return work;
   }
 
-  return { write, scoped, handOff };
+  /**
+   * For a caller that can only pass a promise that is already running. It is retained and admitted like a
+   * hand-off; what it did before the admission is bounded by the other two fences (no storage write and no
+   * mutating outbound request without one).
+   */
+  function retainStarted<T>(work: Promise<T>): Promise<T> {
+    const scope = scopes.getStore();
+    if (!scope?.open) return work;
+    scope.retain();
+    scope.handOff().catch(() => undefined);
+    const settle = () => { void scope.drop(); };
+    work.then(settle, settle);
+    return work;
+  }
+
+  return { write, scoped, handOff, retainStarted, outbound };
 }
 
 /** A statement that cannot change the database. Anything else, including `WITH`, counts as a write. */

@@ -106,8 +106,8 @@ Integration blockers:
 ## Write freeze: unresolved gates
 
 1. **No control path for the Sites source.** The CLI reaches the hosted synthetic store only. How an operator starts and ends a freeze on the Sites database (it must not be a public route) is undecided.
-2. **Not exercised in a compiled host.** The fence is verified through the real route modules in process, not inside the compiled Worker or `next start`, because those harnesses have no private way to start a freeze.
-3. **Provider calls are not fenced.** Only storage writes are. Every entrypoint tested writes before it calls a provider; that is not proven for all routes.
+2. **A freeze is not exercised under `next start`.** The compiled Sites Worker is covered with a freeze; compiled Next is covered with the fence on and no freeze only.
+3. **Outbound fence coverage.** It is the global `fetch`. A mutating provider call sent as `GET`, a `fetch` reference captured before the fence turned on, or non-`fetch` egress would be outside it. The Telegram update context still passes already-started promises (`retainStarted`); converting the agent's post-answer work to factories means editing the model loop and was left out.
 4. **Pages.** A page that writes while rendering (the first-owner link, workspace state) shows an error during a freeze.
 5. **Digest cost.** The source digest runs a full in-memory export. Real data needs the streaming form.
 6. **Cost when on.** Each writing request adds two statements (admit, release). Not measured on D1.
