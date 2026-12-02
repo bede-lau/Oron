@@ -2102,3 +2102,98 @@ test('an exact split legacy save waits for confirmation and can be safely repair
  assert.equal(await deliverDueFollowups('owner',due),1);
  assert.equal(await deliverDueFollowups('owner',due),0);
 });
+
+test('the signed owner can review and confirm a commitment from one exact Gmail message',async t=>{
+ const f=fixture(t),prior=environment.MODEL_FIRST_ROUTER;
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
+ await keySet('owner','owner');
+ await f.connect();
+ await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London'});
+ const mailId='18a1234567890abc',threadId='18aabcd000000001';
+ const source='https://mail.google.com/mail/u/0/#all/'+mailId;
+ const task='Send the lab slides',title='Lab slide request';
+ const request='Capture a commitment: '+task+' by tomorrow. From Gmail: '+source;
+ const receipt=()=>f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body;
+ const reads:string[]=[];
+ let wrongMessage=false;
+ const provider=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname.includes('/messages/')){
+   reads.push(url.pathname);
+   assert.equal(init?.method??'GET','GET');
+   assert.equal(url.pathname,'/gmail/v1/users/me/messages/'+mailId);
+   assert.equal(url.searchParams.get('format'),'metadata');
+   return Response.json({id:wrongMessage?'another-message':mailId,threadId,labelIds:['INBOX'],internalDate:String(NOW-1_000),
+    payload:{headers:[{name:'Subject',value:title},{name:'Message-ID',value:'<slide-fixture@example.test>'}]}});
+  }
+  if(url.href==='https://www.googleapis.com/calendar/v3/freeBusy')return Response.json({calendars:{primary:{busy:[]}}});
+  if(url.hostname==='api.openai.com'){
+   const body=JSON.parse(String(init?.body));
+   if(body.tools?.some((tool:Data)=>tool.name==='review_gmail_commitment')){
+    assert.deepEqual(JSON.parse(String(body.input)).recentTurns,[]);
+    assert.doesNotMatch(String(body.input),new RegExp(mailId+'|'+task));
+   }
+  }
+  return provider(input,init);
+ };
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+   body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+  return receipt();
+ };
+ const chat={id:123,type:'private'},from={id:456};
+ const say=(id:number,text:string,tool:string,args:Data={})=>{
+  f.router.push({tool,args});
+  return deliver({update_id:id,message:{message_id:id,text,chat,from}});
+ };
+ const reviewed=await say(2501,request,'review_gmail_commitment');
+ assert.match(String(reviewed?.text),/Task: Send the lab slides/);
+ assert.match(String(reviewed?.text),/Gmail source: Lab slide request/);
+ assert.ok(!(reviewed?.entities??[]).some((entity:Data)=>entity.url===source),'normal Telegram replies omit source links');
+ const saved=()=>f.sqlite.prepare("SELECT data FROM records WHERE kind='followup'").get();
+ assert.equal(saved(),undefined);
+ wrongMessage=true;
+ assert.match(String((await say(2502,'confirm commitment','review_personal_commitment'))?.text),/couldn’t verify that Gmail message/);
+ assert.equal(saved(),undefined,'a changed message cannot confirm');
+ wrongMessage=false;
+ assert.match(String((await say(2503,'confirm commitment','review_personal_commitment'))?.text),/Commitment saved/);
+ const commitment=JSON.parse(String(saved()?.data)).commitment;
+ assert.equal(commitment.gmailSource.id,mailId);
+ assert.equal(commitment.deadline,'2026-10-31');
+ assert.equal(reads.length,3,'one selected message per review or confirmation attempt');
+ const statusText='What’s the status of my commitment “'+task+'”? Cite the source';
+ const status=await say(2504,statusText,'track_commitment_outcome',{operation:'status',commitmentTitle:task,planTitle:null});
+ assert.ok(status?.entities?.some((entity:Data)=>entity.url===source));
+ const eventTitle='Slides handoff';
+ const booking='Add a Calendar event called “Slides handoff” on 31 October 2026 from 7 pm to 7:15 pm London time.';
+ await say(2506,booking,'prepare_calendar_booking',{request:booking,contextMode:'new_event',title:eventTitle,date:'2026-10-31',
+  startTime:'19:00',endTime:'19:15',durationMinutes:null,timeZone:'Europe/London',location:null,description:null,venueSearchQuery:null});
+ assert.equal(f.actionCount(),1);
+ assert.equal(f.inserted.length,0);
+ const link='Mark my commitment “'+task+'” done once the Calendar event “'+eventTitle+'” is verified as added.';
+ await say(2507,link,'track_commitment_outcome',{operation:'link',commitmentTitle:task,planTitle:null,calendarEventTitle:eventTitle});
+ const review=f.telegram.filter(item=>item.method==='editMessageReplyMarkup'
+  && item.body.reply_markup?.inline_keyboard?.[0]?.[0]?.text==='Approve & run').at(-1)?.body;
+ assert.ok(review);
+ const approval={update_id:2508,callback_query:{id:'2508',from,message:{message_id:review.message_id,chat},data:review.reply_markup.inline_keyboard[0][0].callback_data}};
+ await deliver(approval);
+ await deliver(approval);
+ assert.equal(f.inserted.length,1);
+ const [verified]=await ownerActions().list('owner');
+ assert.equal(verified?.status,'succeeded');
+ assert.equal(JSON.parse(String(saved()?.data)).status,'completed');
+ const result=await say(2509,statusText,'track_commitment_outcome',{operation:'status',commitmentTitle:task,planTitle:null});
+ const urls=result?.entities?.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url);
+ assert.deepEqual(new Set(urls),new Set([source,'https://calendar.google.com/event?eid='+f.inserted[0].id]));
+ const cfg=await settings('owner');delete cfg.googleAccessToken;await saveSettings('owner',cfg);
+ const stale=await say(2510,statusText,'track_commitment_outcome',{operation:'status',commitmentTitle:task,planTitle:null});
+ assert.ok(!(stale?.entities??[]).some((entity:Data)=>entity.url===source),'disconnected Gmail is not cited');
+ assert.equal(f.actionCount(),1);
+});
