@@ -81,6 +81,11 @@ function parse(text:string):Selection|null{
 }
 
 const normalized=(value:string)=>value.toLowerCase().replace(/[’']/g,'').replace(/\s+/g,' ').trim();
+export function matchGroceryProduct(label:string):Product|null{
+ const name=normalized(label);
+ const match=(Object.entries(catalogue) as [Product,typeof catalogue[Product]][]).find(([,item])=>(item.aliases as readonly string[]).includes(name));
+ return match?.[0]??null;
+}
 const unsupportedConstraint=(text:string)=>{
  if(/\b(?:deliver(?:ed|y)?|shipping|postage|arrive|arrival|collect(?:ion)?|allerg(?:en|y|ic|ies)|gluten[- ]free|nut[- ]free|dairy[- ]free|vegan|vegetarian|organic only)\b/i.test(text))return 'Delivery, collection and dietary requirements are not checked by this item quote.';
  if(/\b(?:at|from)\s+(?!most\b|hodmedod[’']?s\b)[a-z]/i.test(text))return 'This item quote only checks the Hodmedod’s UK shop.';
@@ -112,8 +117,8 @@ function parseRequestLine(raw:string):{line:Line}|{unmatched:string}{
  if(!Number.isInteger(quantity)||quantity<1||quantity>6)return {unmatched:raw.trim().slice(0,180)};
  const packMatch=part.match(/\b(500\s*g|1\s*kg)\b/i),pack=packMatch?size(packMatch[0]):null;
  const label=part.replace(/\b(500\s*g|1\s*kg)\b/i,'').replace(/\b(?:of|pack|bag)\b/g,'').replace(/\s+/g,' ').trim();
- const match=(Object.entries(catalogue) as [Product,typeof catalogue[Product]][]).find(([,v])=>(v.aliases as readonly string[]).includes(label));
- return match?{line:{product:match[0],pack,quantity}}:{unmatched:raw.trim().slice(0,180)};
+ const product=matchGroceryProduct(label);
+ return product?{line:{product,pack,quantity}}:{unmatched:raw.trim().slice(0,180)};
 }
 export function interpretGroceryRequest(text:string):GroceryInterpretation{
  if(typeof text!=='string'||text.length>600||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text))throw new Error('Use a grocery request under 600 characters.');

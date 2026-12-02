@@ -1,3 +1,4 @@
+import {previewStudentRecipe,type StudentRecipePreview} from './student-recipe-grocery';
 import {HttpError} from './auth';
 import {groceryBasketTurn,groceryMenu,interpretGroceryRequest,type GroceryBasketState,type GroceryInterpretation} from './grocery-basket';
 import {db,get,keyGet,seal,unseal,type Data} from './store';
@@ -147,7 +148,13 @@ async function write(grant:StudentGrant,previous:string|null,saved:Stored|null){
  if(!updated.meta.changes)throw stale();
  return {raw,version};
 }
-export async function studentGrocery(grant:StudentGrant,input?:Data):Promise<GroceryView|GroceryInterpretation|GroceryFollowUpResult>{
+export async function studentGrocery(grant:StudentGrant,input?:Data):Promise<GroceryView|GroceryInterpretation|GroceryFollowUpResult|StudentRecipePreview>{
+ if(input?.operation==='previewRecipe'){
+  await access(grant);
+  const preview=await previewStudentRecipe(grant.scope,input);
+  await access(grant);
+  return preview;
+ }
  if(input?.operation==='interpret'){
   await access(grant);
   if(Object.keys(input).sort().join(',')!=='operation,text'||typeof input.text!=='string')throw new HttpError(400,'Send only the grocery request text to interpret.');
