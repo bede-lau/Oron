@@ -595,3 +595,9 @@ The shipped Telegram handler dropped photos, so "Can you schedule this" reached 
 ## 2026-12-02 · Image reference insert is conditional on the claim
 
 A forget could land between an update's processing claim and its reference insert, and the unconditional insert then registered the forgotten photo at the new privacy revision. The insert now checks the claim, the admitted revision and the pairing in SQL, and finishing only advances the matching claim. The retire statement follows the source fence of the revision bump it accompanies, an upload is removed before an unlinked turn is retired, and a store without the Telegram table skips the retire statement.
+
+## 2026-12-02 · Reopen the exact linked action from a numbered commitment
+
+A distinct read operation can reopen the original pending review from the owner's latest commitment inventory. Resolve it through its saved confirmation and completion instruction. A direct action must still match the bound payload. A workflow must have exactly one currently eligible approval step. Reuse the existing action card and the one-use Telegram confirmation. Durable references carry the commitment, original instruction and exact action identity, with no provider credentials.
+
+Recheck that linkage before posting, after destination inspection and when consuming approval. The action store accepts an optional scoped authority guard and checks it in the existing approval and execution claims. A changed linkage, expired selection, edited action, removed conversation, lost Telegram pairing, cancelled workflow or ambiguous next step cannot authorize a provider write. Other review entry points retain their existing contract.

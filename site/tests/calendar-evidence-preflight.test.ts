@@ -2318,7 +2318,7 @@ for(const provider of ['notion','drive'] as const)test('signed Telegram commitme
  assert.ok(saved());
 });
 
-test('owner Telegram inventory reopens an exact verified commitment from another chat',async t=>{
+test('owner Telegram inventory reopens an exact linked approval from another chat',async t=>{
  const f=fixture(t),prior=environment.MODEL_FIRST_ROUTER;
  environment.MODEL_FIRST_ROUTER='true';
  t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
@@ -2328,7 +2328,6 @@ test('owner Telegram inventory reopens an exact verified commitment from another
  const {db}=await import('../lib/oron/store.ts');
  const {conversationStore}=await import('../lib/oron/conversations.ts');
  const {executeTurn,turnAskOptions,turnFingerprint}=await import('../lib/oron/turns.ts');
- const {settleDirectCommitmentOutcomes}=await import('../lib/oron/commitment-action-outcome.ts');
  const origin='fixture-web-origin',chats=conversationStore(db());
  await chats.create('owner',origin);
  const mailId='18a3210567890abc',source='https://mail.google.com/mail/u/0/#all/'+mailId;
@@ -2365,8 +2364,9 @@ test('owner Telegram inventory reopens an exact verified commitment from another
  const booking='Add a Calendar event called “'+bookingTitle+'” on 31 October 2026 from 7 pm to 7:15 pm London time.';
  await web(booking,'prepare_calendar_booking',{request:booking,contextMode:'new_event',title:bookingTitle,date:'2026-10-31',
   startTime:'19:00',endTime:'19:15',durationMinutes:null,timeZone:'Europe/London',location:null,description:null,venueSearchQuery:null});
- await web('Mark my commitment “'+task+'” done once the Calendar event “'+bookingTitle+'” is verified as added.',
+ const link=()=>web('Mark my commitment “'+task+'” done once the Calendar event “'+bookingTitle+'” is verified as added.',
   'track_commitment_outcome',{operation:'link',commitmentTitle:task,planTitle:null,calendarEventTitle:bookingTitle});
+ await link();
  assert.equal(f.inserted.length,0);
  const write=(id:string,owner:string,kind:string,data:Data,at:number)=>f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)')
   .run(id,owner,kind,JSON.stringify(data),at,at);
@@ -2382,17 +2382,20 @@ test('owner Telegram inventory reopens an exact verified commitment from another
  seed('another-owner',peer,'other-commitment','Other owner secret',true,NOW-5000);
  const chat={id:123,type:'private'},from={id:456};
  let seq=3800;
- const telegram=async(text:string)=>{
-  const id=++seq;
-  f.router.push({tool:'read_owner_commitments',args:{}});
+ const deliver=async(update:Data)=>{
   const jobs:Promise<unknown>[]=[];
   const reply=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
    method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
-   body:JSON.stringify({update_id:id,message:{message_id:id,text,chat,from}}),
+   body:JSON.stringify(update),
   }),{waitUntil(promise){jobs.push(promise);}});
   await Promise.all(jobs);
   assert.equal(reply.status,200,await reply.text());
   return f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body;
+ };
+ const telegram=async(text:string)=>{
+  const id=++seq;
+  f.router.push({tool:'read_owner_commitments',args:{}});
+  return deliver({update_id:id,message:{message_id:id,text,chat,from}});
  };
  const listed=await telegram('What have I promised to do?');
  assert.match(String(listed?.text),new RegExp('1\\. '+task+' · due '+display));
@@ -2404,10 +2407,39 @@ test('owner Telegram inventory reopens an exact verified commitment from another
  assert.equal(f.inserted.length,0);
  const [action]=await ownerActions().list('owner');
  assert.equal(action.status,'draft');
- await f.approve(action.id);
- const executed=await f.execute(action.id);
+ const reopen=()=>telegram('reopen approval for commitment 1');
+ const card=()=>f.telegram.filter(call=>call.method==='editMessageReplyMarkup'
+  && call.body.reply_markup?.inline_keyboard?.[0]?.[0]?.text==='Approve & run').at(-1)?.body;
+ const approve=(review:Data)=>({update_id:++seq,callback_query:{id:String(seq),from,
+  message:{message_id:review.message_id,chat},data:review.reply_markup.inline_keyboard[0][0].callback_data}});
+ const stop=async()=>db().prepare("UPDATE records SET data=json_set(data,'$.commitment.completionPlan.state','stopped'),updated_at=updated_at+1 WHERE kind='followup' AND json_extract(data,'$.title')=?").bind(task).run();
+ const firstCard=await reopen();
+ assert.match(String(firstCard?.text),/Rehearsal handoff/);
+ assert.ok(card());
+ assert.equal(f.actionCount(),1);
+ assert.equal(f.inserted.length,0);
+ const staleCard=approve(card()!);
+ await stop();
+ await deliver(staleCard);
+ assert.match(String(f.telegram.filter(call=>call.method==='answerCallbackQuery').at(-1)?.body.text),/commitment review changed/i);
+ assert.equal(f.inserted.length,0);
+ await link();
+ await reopen();
+ const racingCard=approve(card()!);
+ f.onCalendarList=async()=>{
+  f.onCalendarList=null;
+  await stop();
+ };
+ await deliver(racingCard);
+ assert.equal(f.inserted.length,0,'An authority change during duplicate-check must fence the execution claim');
+ await link();
+ await reopen();
+ const latestCard=approve(card()!);
+ await deliver(latestCard);
+ await deliver(latestCard);
+ const executed=await ownerActions().get('owner',action.id);
  assert.equal(executed.status,'succeeded');
- await settleDirectCommitmentOutcomes('owner',Date.now(),action.id);
+ assert.equal(f.actionCount(),1);
  const selectedAfter=await telegram('show commitment 1 and cite its source');
  assert.match(String(selectedAfter?.text),new RegExp(task));
  assert.match(String(selectedAfter?.text),/verified/i);
