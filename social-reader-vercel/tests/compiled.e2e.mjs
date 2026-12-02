@@ -267,6 +267,20 @@ test('credentials and sources stay out of answers, logs and upstream requests', 
   assert.equal(refused.text, '{"error":"source-unavailable"}');
 });
 
+test('nothing but the two reader paths is served, including the framework\'s own endpoints', async () => {
+  // Next serves an image optimizer and a Server Action entry by default, used or not. The rewrite in next.config.mjs closes them.
+  for (const [path, options] of [['/_next/image?url=%2Fx.png&w=64&q=75', { method: 'GET' }], ['/_next/image?url=https%3A%2F%2Fevil.invalid%2Fx.png&w=64&q=75', { method: 'GET' }], ['/_next/image', { method: 'GET' }], ['/_next/static/chunks/x.js', { method: 'GET' }], ['/favicon.ico', { method: 'GET' }], ['/', { method: 'GET' }], ['/', { body: 'x' }], ['/v1/read/extra', { body: {} }]]) {
+    const answer = await one.send(path, options);
+    assert.deepEqual([answer.status, answer.text], [404, '{"error":"route"}'], path);
+  }
+  const action = await new Promise((resolve, reject) => { const outgoing = httpRequest({ host: '127.0.0.1', port: one.port, method: 'POST', path: '/', headers: { 'next-action': 'abc', 'content-type': 'text/plain', 'content-length': 1 } }, response => { response.resume(); response.on('end', () => resolve(response.statusCode)); }); outgoing.on('error', reject); outgoing.end('x'); });
+  assert.equal(action, 404);
+  // Path matching is case-insensitive in the rewrite and case-sensitive in routing: this one falls to the framework's plain 404.
+  assert.equal((await one.send('/V1/READ', { body: {} })).status, 404);
+  assert.equal((await one.send('/healthz', { method: 'GET' })).status, 200);
+  assert.equal(requestsTo('evil.invalid').length, 0);
+});
+
 test('off without the approved configuration, and not ready without a store', async () => {
   for (const change of [{ ORON_SOCIAL_READER: '' }, { ORON_SOCIAL_SERVICE_TOKEN: TOKEN.slice(0, 31) }, { ORON_SOCIAL_FFMPEG_PATH: 'ffmpeg' }]) {
     const off = await candidate({ ...settings, ...change });
