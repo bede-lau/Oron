@@ -265,12 +265,15 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
   &&/from (?:this )?(?:notion|(?:google )?drive)(?: (?:page|file|document))?\s*:/i.test(message)?await import('./commitment-document-source'):null;
  const documentCapture=documentCaptureApi?.documentCommitmentRequest(message);
+ const linkedCaptureApi=inventoryAllowed&&!gmailCapture&&!documentCapture&&/https?:\/\//i.test(message)
+  ?await import('./linked-commitment-intake'):null;
+ const linkedCapture=linkedCaptureApi?.linkedCommitmentIntake(message);
 
  const lastCommitmentTurn=unscopedOwnerTurn?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&
   (turn.commitmentProposal||turn.commitmentClosed||turn.commitmentId)):undefined;
  const commitmentAnchor=lastCommitmentTurn?.commitmentProposal?lastCommitmentTurn:undefined;
  const commitmentOptions={timeZone,telegramReady,detached:!!commitmentAnchor&&commitmentAnchor.id!==previousAssistant?.id};
- const parsedCommitment=unscopedOwnerTurn&&!gmailCapture&&!documentCapture?commitmentFromTurn(message,commitmentAnchor?.commitmentProposal,commitmentOptions):null;
+ const parsedCommitment=unscopedOwnerTurn&&!gmailCapture&&!documentCapture&&!linkedCapture?commitmentFromTurn(message,commitmentAnchor?.commitmentProposal,commitmentOptions):null;
  const untrustedCommitmentControl=options.voiceDerived||options.telegramCommitmentPair&&!options.ownerTelegramText;
  const commitment=untrustedCommitmentControl&&(parsedCommitment?.kind==='confirm'||parsedCommitment?.kind==='reply'&&parsedCommitment.closed)?null:parsedCommitment;
  const goalReply=unscopedOwnerTurn&&isGoalConversationTurn(message,previousAssistant?.goalCheckin);
@@ -481,6 +484,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    :'The owner wants to review a commitment tied to one selected private Gmail message. The original task and exact link stay with the handler.',true)
   :calendarCancellation
   ?await routeWorkspace(['review_calendar_cancellation'],'The owner wants to review cancellation of an existing Google Calendar event. The original request and exact target stay with the resolver.',true)
+  :linkedCapture&&!decisionWatchRequest&&!privateHandoff
+  ?await routeWorkspace([...new Set<WorkspaceTaskTool>(['review_linked_commitment','continue_workspace_chat',...workspaceCandidates])],linkedCapture.request,true)
   :await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
  const workspaceSelection=workspaceChoice?.tool==='continue_workspace_chat'?null:workspaceChoice;
  if(workspaceSelection?.tool==='clarify_request'&&documentCapture?.mode!=='body')return workspaceClarification(workspaceSelection,workspaceCandidates);
@@ -583,8 +588,41 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    details,reason:'commitment_capture',guard:contactGuard,contextMessageRefs,sourceRevisions:[],anchor:false,modelAccounting,
    conflict:'That commitment review or chat changed before I could save it. Check the latest review.'});
  };
- if(workspaceSelection?.tool==='review_document_commitment'&&documentCapture&&documentCaptureApi){
-  const {provider,id,label,mode}=documentCapture;
+ const linkedChoice=workspaceSelection?.tool==='review_linked_commitment'?workspaceSelection.arguments:null;
+ let linkedTarget:NonNullable<typeof linkedCapture>['targets'][number]|undefined;
+ let linkedStated:ReturnType<typeof commitmentFromModel>|undefined;
+ if(linkedChoice&&linkedCapture&&linkedCaptureApi){
+  const {request,targets}=linkedCapture;
+  const {mode,task,person,deadlineDay,reminderDay,reminderTime,timeZone,reminderRequested}=linkedChoice;
+  if(targets.length!==1)return handleCommitment({kind:'reply',summary:'Which one should I use? Send me one direct source link'});
+  if(!linkedCaptureApi.linkedCommitmentConsent(request,mode))return handleCommitment({kind:'reply',summary:'What should I remember from that link?'});
+  const target=targets[0];
+  if(!target.id)return handleCommitment({kind:'reply',summary:'Send a direct '+linkedCaptureApi.linkedCommitmentLabels[target.provider]+' link from your connected account'});
+  if(mode==='extract'&&([task,person,deadlineDay,reminderDay,reminderTime,timeZone].some(value=>value!==null)||reminderRequested!==false))
+   return handleCommitment({kind:'reply',summary:'Want me to find the task in the source, or use one you give me?'});
+  if(mode==='stated'){
+   const ownerText=request.replace(/\[(?:Gmail|Notion|Drive) link\]|\[link\]/g,' ');
+   linkedStated=commitmentFromModel(ownerText,linkedChoice,commitmentOptions);
+   if(linkedStated.kind!=='reply'||!linkedStated.draft)return handleCommitment(linkedStated);
+  }
+  if(options.telegramCommitmentPair){
+   const pair=options.telegramCommitmentPair,current=await settings(owner);
+   if(current.telegramChatId!==pair.chatId||current.telegramUserId!==pair.userId)
+    throw new HttpError(409,'The linked Telegram chat changed.');
+  }
+  linkedTarget=target;
+ }
+ const preferredDocument=linkedTarget&&linkedTarget.provider!=='gmail'?{
+  provider:linkedTarget.provider,id:linkedTarget.id,
+  label:linkedCaptureApi!.linkedCommitmentLabels[linkedTarget.provider],mode:linkedChoice?.mode==='extract'?'body' as const:'typed' as const,
+  capture:'',
+ }:workspaceSelection?.tool==='review_document_commitment'?documentCapture:null;
+ const preferredGmail=linkedTarget?.provider==='gmail'?{
+  id:linkedTarget.id,mode:linkedChoice?.mode==='extract'?'body' as const:'metadata' as const,capture:'',
+ }:workspaceSelection?.tool==='review_gmail_commitment'?gmailCapture:null;
+ if(preferredDocument){
+  const documentCaptureApi=await import('./commitment-document-source');
+  const {provider,id,label,mode}=preferredDocument;
   if(!id)return handleCommitment({kind:'reply',closed:mode==='body',summary:'Send a direct '+label+' link from a source you’ve added'});
   if(mode==='body'){
    const evidence=await latency.measure('document_retrieval',()=>documentCaptureApi.readCommitmentDocument(owner,provider,id,undefined,'body'));
@@ -596,13 +634,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(drafted.kind!=='reply'||!('draft' in drafted)||!drafted.draft)return handleCommitment({kind:'reply',closed:true,summary:drafted.kind==='reply'?drafted.summary:'Review an exact commitment first'},accounting);
    return handleCommitment({...drafted,draft:{...drafted.draft,documentSource:evidence.source}},accounting,evidence);
   }
-  const drafted=commitmentFromTurn(documentCapture.capture,undefined,commitmentOptions);
+  const drafted=linkedStated??commitmentFromTurn(preferredDocument.capture,undefined,commitmentOptions);
   if(drafted?.kind!=='reply'||!drafted.draft)return handleCommitment(drafted??{kind:'reply',summary:'What should I remember from that document?'});
   const evidence=await documentCaptureApi.readCommitmentDocument(owner,provider,id);
   if(!evidence)return handleCommitment({kind:'reply',summary:'I couldn’t verify that '+label+' document in your connected sources'});
   return handleCommitment({...drafted,draft:{...drafted.draft,documentSource:evidence.source}},undefined,evidence);
  }
- if(workspaceSelection?.tool==='review_gmail_commitment'&&gmailCapture&&gmailCaptureApi){
+ if(preferredGmail){
+  const gmailCapture=preferredGmail,gmailCaptureApi=await import('./gmail-commitment-source');
   if(!gmailCapture.id)return handleCommitment({kind:'reply',summary:'Send a direct Gmail message link from the connected account',...(gmailCapture.mode==='body'?{closed:true}:{})});
   if(gmailCapture.mode==='body'){
    const evidence=await latency.measure('gmail_retrieval',()=>gmailCaptureApi.readGmailCommitmentSource(owner,gmailCapture.id!,undefined,'body'));
@@ -614,7 +653,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(drafted.kind!=='reply'||!('draft' in drafted)||!drafted.draft)return handleCommitment({kind:'reply',closed:true,summary:drafted.kind==='reply'?drafted.summary:'Review an exact commitment first'},accounting);
    return handleCommitment({...drafted,draft:{...drafted.draft,gmailSource:evidence.source}},accounting);
   }
-  const drafted=commitmentFromTurn(gmailCapture.capture,undefined,commitmentOptions);
+  const drafted=linkedStated??commitmentFromTurn(gmailCapture.capture,undefined,commitmentOptions);
   if(drafted?.kind!=='reply'||!drafted.draft)return handleCommitment(drafted??{kind:'reply',summary:'What should I remember from that message?'});
   const evidence=await gmailCaptureApi.readGmailCommitmentSource(owner,gmailCapture.id);
   if(!evidence)return handleCommitment({kind:'reply',summary:'I couldn’t verify that Gmail message. Check the link and connected account'});

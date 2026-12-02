@@ -708,6 +708,14 @@ Status: implemented and verified with fixtures only (synthetic JPEG and PNG byte
 | Telegram adapter | After the receipt commits, authenticate the original owner, exact linked action and current scope before and after inspecting its destination. Bind the existing challenge to that receipt, pairing, payload and exact message. | The signed test changes the link after the card was sent. The old button is refused. |
 | Action store | On a tap, revalidate the scope. Check its authority inside the existing approval and execution writes. Keep the ordinary revision, destination, validity, lease and receipt checks. | The Calendar fixture changes the link while the provider duplicate check is outstanding. The send is fenced. Opening a fresh review and tapping it twice yields one independently verified provider write. |
 
+### Review a linked commitment in ordinary language
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Link intake and turn router | Expose a typed stated or extract operation for one exact direct link. The selector has only current owner wording and redacted link labels. A quote, refusal, invalid target or multiple candidate links cannot authorize extraction. | Signed Telegram tests use informal requests and inspect scoped model inputs. A fabricated field, negated request, quotation or competing links make no provider read. An unrelated message returns to normal chat. |
+| Existing provider adapters | A stated task uses literal owner fields and metadata only. An extraction uses the current authorized body and existing bounded interpretation. Saving still rechecks the original proof. | Signed Gmail, Notion and Drive cases test both modes, revocation or source changes, original evidence, and separate exact Calendar approval and readback. |
+| Telegram source sharing | Requesting use of a source is separate from asking to see a source link. | The signed Gmail case uses the provided message as evidence, then requests its exact link in a later status question. |
+
 ### Draft the commitment from a selected owner email
 
 | Component | Contract | Verification |

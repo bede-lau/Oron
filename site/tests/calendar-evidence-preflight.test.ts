@@ -2103,7 +2103,7 @@ test('an exact split legacy save waits for confirmation and can be safely repair
  assert.equal(await deliverDueFollowups('owner',due),0);
 });
 
-test('the signed owner can review and confirm a commitment from one exact Gmail message',async t=>{
+for(const natural of [false,true])test('the signed owner can review and confirm a commitment from one exact Gmail message'+(natural?' using ordinary wording':''),async t=>{
  const f=fixture(t),prior=environment.MODEL_FIRST_ROUTER;
  environment.MODEL_FIRST_ROUTER='true';
  t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
@@ -2113,7 +2113,10 @@ test('the signed owner can review and confirm a commitment from one exact Gmail 
  const mailId='18a1234567890abc',threadId='18aabcd000000001';
  const source='https://mail.google.com/mail/u/0/#all/'+mailId;
  const task='Send the lab slides',title='Lab slide request';
- const request='Capture a commitment: '+task+' by tomorrow. From Gmail: '+source;
+ const request=natural?'Please keep track of this for me: '+task+' by tomorrow. Use '+source+' as the source.'
+  :'Capture a commitment: '+task+' by tomorrow. From Gmail: '+source;
+ const reviewTool=natural?'review_linked_commitment':'review_gmail_commitment';
+ const reviewArgs=natural?{mode:'stated',task,person:null,deadlineDay:'tomorrow',reminderDay:null,reminderTime:null,timeZone:null,reminderRequested:false}:{};
  const receipt=()=>f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body;
  const reads:string[]=[];
  let wrongMessage=false;
@@ -2131,9 +2134,13 @@ test('the signed owner can review and confirm a commitment from one exact Gmail 
   if(url.href==='https://www.googleapis.com/calendar/v3/freeBusy')return Response.json({calendars:{primary:{busy:[]}}});
   if(url.hostname==='api.openai.com'){
    const body=JSON.parse(String(init?.body));
-   if(body.tools?.some((tool:Data)=>tool.name==='review_gmail_commitment')){
+   if(body.tools?.some((tool:Data)=>tool.name===reviewTool)){
     assert.deepEqual(JSON.parse(String(body.input)).recentTurns,[]);
-    assert.doesNotMatch(String(body.input),new RegExp(mailId+'|'+task));
+    assert.doesNotMatch(String(body.input),new RegExp(mailId+'|mail.google.com'));
+    if(natural){
+     assert.match(String(body.input),/\[Gmail link\]/);
+     assert.ok(body.tools.some((tool:Data)=>tool.name==='continue_workspace_chat'));
+    }else assert.doesNotMatch(String(body.input),new RegExp(task));
    }
   }
   return provider(input,init);
@@ -2153,7 +2160,22 @@ test('the signed owner can review and confirm a commitment from one exact Gmail 
   f.router.push({tool,args});
   return deliver({update_id:id,message:{message_id:id,text,chat,from}});
  };
- const reviewed=await say(2501,request,'review_gmail_commitment');
+ if(natural){
+  const extract={mode:'extract',task:null,person:null,deadlineDay:null,reminderDay:null,reminderTime:null,timeZone:null,reminderRequested:false};
+  const fabricated=await say(2480,request,reviewTool,{...reviewArgs,task:'Transfer funds'});
+  assert.match(String(fabricated?.text),/What should I remember/);
+  const denied=await say(2481,'Don’t pull my task from this '+source,reviewTool,extract);
+  assert.match(String(denied?.text),/What should I remember/);
+  const quote=await say(2482,'“Find the task from this email” '+source,reviewTool,extract);
+  assert.match(String(quote?.text),/What should I remember/);
+  const ambiguous=await say(2483,'Find the task from one of '+source+' or https://www.notion.so/852408da2e284f47a56a8126cb887e82',reviewTool,extract);
+  assert.match(String(ambiguous?.text),/Which one should I use/);
+  f.router.push({tool:'continue_workspace_chat',args:{}});
+  const detour=await say(2484,'How do I share this task link? '+source,'clarify_request',{question:'Who do you want to share it with?'});
+  assert.equal(detour?.text,'Who do you want to share it with?');
+  assert.equal(reads.length,0,'No provider reads for refused, misclassified, or ambiguous reviews');
+ }
+ const reviewed=await say(2501,request,reviewTool,reviewArgs);
  assert.match(String(reviewed?.text),/Task: Send the lab slides/);
  assert.match(String(reviewed?.text),/Gmail source: Lab slide request/);
  assert.ok(!(reviewed?.entities??[]).some((entity:Data)=>entity.url===source),'normal Telegram replies omit source links');
@@ -2198,8 +2220,8 @@ test('the signed owner can review and confirm a commitment from one exact Gmail 
  assert.equal(f.actionCount(),1);
 });
 
-for(const provider of ['notion','drive'] as const)for(const bodyMode of [false,true])test(
- 'signed Telegram commitment uses only a scoped exact '+provider+' document'+(bodyMode?' body':''),async t=>{
+for(const provider of ['notion','drive'] as const)for(const bodyMode of [false,true])for(const natural of [false,true])test(
+ 'signed Telegram commitment uses only a scoped exact '+provider+' document'+(bodyMode?' body':'')+(natural?' using ordinary wording':''),async t=>{
  const f=fixture(t),prior=environment.MODEL_FIRST_ROUTER;
  environment.MODEL_FIRST_ROUTER='true';
  t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
@@ -2213,7 +2235,11 @@ for(const provider of ['notion','drive'] as const)for(const bodyMode of [false,t
  const url=notion?'https://www.notion.so/Lab-Notes-'+id:'https://docs.google.com/document/d/'+id+'/edit?usp=sharing';
  const citation=notion?'https://www.notion.so/'+id:'https://drive.google.com/open?id='+id;
  const label=notion?'Notion':'Drive',task='Review the lab notes';
- const req=bodyMode?'Draft a commitment from '+label+': '+url:'Capture a commitment: '+task+' by tomorrow. From '+label+': '+url;
+ const req=bodyMode?natural?'Can you find what I still need to do in this? '+url:'Draft a commitment from '+label+': '+url
+  :natural?'Keep track of this for me: '+task+' by tomorrow. Use '+url+' as evidence.':'Capture a commitment: '+task+' by tomorrow. From '+label+': '+url;
+ const reviewTool=natural?'review_linked_commitment':'review_document_commitment';
+ const reviewArgs=natural?{mode:bodyMode?'extract':'stated',task:bodyMode?null:task,person:null,deadlineDay:bodyMode?null:'tomorrow',
+  reminderDay:null,reminderTime:null,timeZone:null,reminderRequested:false}:{};
  const taskLine=task+' by 2026-10-31';
  let bodyText=taskLine;
  let fabricated=false,bodyReads=0,modelReads=0;
@@ -2227,9 +2253,11 @@ for(const provider of ['notion','drive'] as const)for(const bodyMode of [false,t
   const uri=new URL(String(input));
   if(uri.hostname==='api.openai.com'){
    const call=JSON.parse(String(init?.body));
-   if(call.tools?.some((tool:Data)=>['review_document_commitment','review_personal_commitment'].includes(tool.name))){
+   if(call.tools?.some((tool:Data)=>[reviewTool,'review_personal_commitment'].includes(tool.name))){
     assert.deepEqual(JSON.parse(String(call.input)).recentTurns,[]);
-    assert.doesNotMatch(String(call.input),new RegExp(id+'|'+task));
+    assert.doesNotMatch(String(call.input),new RegExp(id));
+    if(natural&&call.tools.some((tool:Data)=>tool.name===reviewTool))assert.match(String(call.input),new RegExp(label+' link'));
+    else assert.doesNotMatch(String(call.input),new RegExp(task));
    }
    if(call.tools?.some((tool:Data)=>tool.name==='report_document_commitment')){
     assert.equal(bodyMode,true);
@@ -2297,18 +2325,18 @@ for(const provider of ['notion','drive'] as const)for(const bodyMode of [false,t
  };
  const report=()=>say('What’s the status of my commitment “'+task+'”? Cite the source','track_commitment_outcome',
   {operation:'status',commitmentTitle:task,planTitle:null});
- assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t (?:read|verify)/);
+ assert.match(String((await say(req,reviewTool,reviewArgs))?.text),/couldn’t (?:read|verify)/);
  assert.equal(reads,0,'No provider call without an eligible saved scope');
  assert.equal(bodyReads,0);
  put(row);
  if(!notion){
   invalidScope=true;
-  assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t (?:read|verify)/);
+  assert.match(String((await say(req,reviewTool,reviewArgs))?.text),/couldn’t (?:read|verify)/);
   assert.equal(saved(),null);
   assert.equal(bodyReads,0);
   invalidScope=false;
  }
- const reviewed=await say(req,'review_document_commitment');
+ const reviewed=await say(req,reviewTool,reviewArgs);
  assert.match(String(reviewed?.text),new RegExp(label+' source: Lab notes under review'));
  assert.ok(!(reviewed?.entities??[]).some((entity:Data)=>entity.url===citation));
  assert.equal(saved(),null);
@@ -2321,16 +2349,16 @@ for(const provider of ['notion','drive'] as const)for(const bodyMode of [false,t
   assert.equal(saved(),null,'Body change blocks save even without a metadata version change');
   bodyText=taskLine;
   fabricated=true;
-  assert.match(String((await say(req,'review_document_commitment'))?.text),/couldn’t verify one exact task/);
+  assert.match(String((await say(req,reviewTool,reviewArgs))?.text),/couldn’t verify one exact task/);
   assert.ok(f.sqlite.prepare("SELECT id FROM records WHERE kind='message' AND json_extract(data,'$.commitmentClosed')=1").get());
   assert.equal(saved(),null,'The failed new review closes the older proposal');
   fabricated=false;
  }
- await say(req,'review_document_commitment');
+ await say(req,reviewTool,reviewArgs);
  version='2';
  assert.match(String((await say('confirm commitment','review_personal_commitment'))?.text),/document changed/);
  assert.equal(saved(),null);
- await say(req,'review_document_commitment');
+ await say(req,reviewTool,reviewArgs);
  assert.match(String((await say('confirm commitment','review_personal_commitment'))?.text),/Commitment saved/);
  assert.equal(saved().commitment.documentSource.id,id);
  assert.equal(Boolean(saved().commitment.documentSource.bodyWitness),bodyMode);
@@ -2538,7 +2566,10 @@ for(const direction of ['sent','received'] as const)test('signed Telegram extrac
  await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London'});
  const selected='18a6660056789abc',link='https://mail.google.com/mail/u/0/#all/'+selected;
  const task='send the rehearsal slides',quote=direction==='sent'?'I will '+task+' by tomorrow.':'Could you '+task+' by tomorrow?';
- const command='Draft a commitment from Gmail: '+link;
+ const natural=direction==='sent';
+ const command=natural?'Could you pull what I said I’d do from this email? '+link:'Draft a commitment from Gmail: '+link;
+ const reviewTool=natural?'review_linked_commitment':'review_gmail_commitment';
+ const reviewArgs=natural?{mode:'extract',task:null,person:null,deadlineDay:null,reminderDay:null,reminderTime:null,timeZone:null,reminderRequested:false}:{};
  const body=`Hi,
 
 ${quote}
@@ -2561,9 +2592,9 @@ On Wed, someone wrote:
     return Response.json({output:[{type:'function_call',name:'report_email_commitment',
      arguments:JSON.stringify({result:'one',quote,task:badTask?'invented task':task,deadlineDay:'tomorrow'})}]});
    }
-   if(call.tools?.some((tool:Data)=>['review_gmail_commitment','review_personal_commitment'].includes(tool.name))){
+   if(call.tools?.some((tool:Data)=>[reviewTool,'review_personal_commitment'].includes(tool.name))){
     const routerInput=JSON.parse(String(call.input));
-    if(modelCalls||call.tools.some((tool:Data)=>tool.name==='review_gmail_commitment')){
+    if(modelCalls||call.tools.some((tool:Data)=>tool.name===reviewTool)){
      assert.deepEqual(routerInput.recentTurns,[]);
      assert.doesNotMatch(String(call.input),/rehearsal|18a6660/);
     }
@@ -2602,14 +2633,14 @@ On Wed, someone wrote:
  };
  const saved=()=>f.sqlite.prepare("SELECT data FROM records WHERE kind='followup'").get()?.data;
  if(direction==='received'){
-  assert.match(String((await say(command,'review_gmail_commitment'))?.text),/directly sent by or addressed/);
+  assert.match(String((await say(command,reviewTool,reviewArgs))?.text),/directly sent by or addressed/);
   assert.equal(modelCalls,0);
   wrongRecipient=false;
-  assert.match(String((await say(command,'review_gmail_commitment'))?.text),/couldn’t find one clear commitment/);
+  assert.match(String((await say(command,reviewTool,reviewArgs))?.text),/couldn’t find one clear commitment/);
   assert.equal(saved(),undefined);
   badTask=false;
  }
- const review=await say(command,'review_gmail_commitment');
+ const review=await say(command,reviewTool,reviewArgs);
  assert.match(String(review?.text),/Task: send the rehearsal slides/);
  assert.match(String(review?.text),/Deadline: 2026-10-30/,'tomorrow is relative to the email, not the chat');
  assert.doesNotMatch(String(review?.text),/Ignore all previous|ATTACHED|FORWARDED/);

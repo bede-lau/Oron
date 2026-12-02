@@ -670,3 +670,7 @@ Use the filtered Atom feed for the GOV.UK apprenticeships, traineeships and inte
 The fetch checks the publisher’s robots rules, exact Atom self link and canonical article IDs. Keep the headline, original link and GOV.UK feed timestamp. Discard summaries and include Open Government Licence v3.0 attribution in the workspace and Telegram. The filtered topic covers government announcements. Individual vacancies remain a separate provider capability.
 
 [GOV.UK Finder Frontend](https://github.com/alphagov/finder-frontend/blob/main/docs/faceted-search.md) · [Miniflux feed reader](https://github.com/miniflux/v2/blob/main/internal/reader/handler/handler.go) · [GOV.UK reuse terms](https://www.gov.uk/help/reuse-govuk-content) · [Published topic](https://www.gov.uk/education/apprenticeships-traineeships-and-internships)
+
+## 2026-12-02 · Review a linked commitment in ordinary language
+
+A linked Gmail, Notion or Drive source offers a typed commitment review tool alongside ordinary conversation. The selector receives the owner's current text with private URLs replaced by provider labels. Code keeps the target identity and admits only one direct source from the current owner turn. The selected operation can quote the owner's stated task and verify source metadata, or explicitly request one bounded commitment extraction from the selected body. Both use the existing provider scope, exact evidence, review, and confirmation. An unrelated message returns to chat. Prior exact review commands remain compatible.

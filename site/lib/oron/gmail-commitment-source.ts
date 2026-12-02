@@ -17,7 +17,7 @@ export type GmailCommitmentSource = {
 
 const safeId = /^[A-Za-z0-9_-]{1,200}$/;
 
-function directGmailMessageId(value:string) {
+export function directGmailMessageId(value:string) {
   try {
     const link = new URL(value.replace(/[.,!?]+$/, ''));
     if (link.origin === 'https://mail.google.com' && !link.username && !link.password && !link.search
