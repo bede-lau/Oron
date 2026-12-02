@@ -591,3 +591,7 @@ Restore is a private CLI, not an HTTP route. A route would add an authenticated 
 After independent review of c94e1a3: certification is fenced on lease expiry in the certifying statement, and archive row chunks and object bodies are validated before the first write and again at use.
 
 `@libsql/client` 0.18.0 moved to dependencies and `@vercel/blob` 2.9.0 was added, both exact. Only `lib/host/vercel/hosted-connect.ts` imports them, and only the Vercel build reaches that file.
+
+## 2026-12-02 · A verified restore is a database and object store pair
+
+Independent review of 8a8f8c4 found that the gate certified the database only, so a verified database with another Blob token would open. Bind the pair with a store-backed marker rather than a provider identity: Blob exposes no store identity through the calls the port uses, and a marker is checkable by the same code on any store. The marker carries a per-restore random identity, so two restores of the same digest are distinct pairs. It is written before certification so that the only partial state is "marker, not certified", which is closed and retried safely. A marker that exists but does not match (including a damaged one) is never replaced automatically; an operator must remove it after confirming which restore owns the store. `assertRestoreVerified` changed from `(db, digest)` to `({ db, bucket }, digest)` so no caller can check half a pair.

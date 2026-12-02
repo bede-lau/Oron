@@ -55,3 +55,9 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - Added tests/persistence-hosted.test.ts (config, gate, workflow, file archive, CLI refusals). First run pending.
 - persistence-hosted 5/5; vercel-host-contract 11/11 after wrapping driver TypeError/RangeError (store-error.ts): the application had answered 400 with driver text for an unreachable store. Docs updated. Full verification pending.
 - Phase 3 final evidence on Node v24.23.0 (all exit 0, local only): tsc; lint 0 errors; test:backend 3614 tests, 3596 pass, 0 fail, 18 skipped (opt-in live); Sites build; workerd checks 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel; next start e2e 3/3. Hosted evidence: none.
+
+## Pair binding (after independent review of 8a8f8c4)
+
+- The gate proved the database only. rehearsal.ts now writes a per-restore pair marker to the object store (reserved prefix `.oron-migration/`) before certification and every gate (runtime, hostedStatus, CLI) requires it. gate.ts hides the reserved prefix from the application. Tests pending.
+- tests/persistence-pair.test.ts 4/4. Mutation check: with the marker comparison removed from assertRestoreVerified the pair tests fail; restored. Docs updated. Full verification pending.
+- Pair binding final evidence on Node v24.23.0 (all exit 0, local only): tsc; lint 0 errors; test:backend 3618 tests, 3600 pass, 0 fail, 18 skipped; Sites build; workerd 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel; next start e2e 3/3. Hosted evidence: none.

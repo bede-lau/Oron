@@ -3,7 +3,7 @@
  *
  *   synthetic-export --archive DIR             write an invented data set to a new archive directory; no network
  *   restore --archive DIR --digest HEX [--init-schema]   restore and verify into the configured hosted store
- *   status --digest HEX                        report whether a host configured with this digest would open the store
+ *   status --digest HEX                        report whether a host with this digest would open this database and Blob store pair
  *
  * `restore` and `status` need ORON_PERSISTENCE_SCOPE=hosted-synthetic and the three store settings. Tokens are
  * read from the environment only and are never printed. This CLI has no source other than the invented data set.
@@ -53,7 +53,7 @@ async function main() {
     return { command, verified: result.report.ok, ...result.summary, schemaCreated: result.schemaCreated, findings: result.report.findings, notPreserved: result.report.notPreserved.length };
   }
   if (command === "status") {
-    const status = await hostedStatus((await hostedStores()).db, digestArgument(values.digest));
+    const status = await hostedStatus(await hostedStores(), digestArgument(values.digest));
     if (!status.bindable) process.exitCode = 3;
     return { command, ...status };
   }

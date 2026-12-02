@@ -67,10 +67,10 @@ test('export reads bounded pages and produces row and object manifests with dige
 
 test('restore then verification reproduces every row and object, is idempotent, and protects a verified target', async () => {
   const { archive, now, manifest, digest } = await exported(5), to = await target();
-  await assert.rejects(assertRestoreVerified(to.db, digest), fails('not_verified'));
+  await assert.rejects(assertRestoreVerified(to, digest), fails('not_verified'));
   const first = await restoreSnapshot({ ...to, archive, manifest, expectedDigest: digest, now, leaseMs: 1000 });
   assert.deepEqual([first.rowsWritten, first.rowsSkipped, first.objectsWritten, first.objectsSkipped], [29, 0, 3, 0]);
-  await assert.rejects(assertRestoreVerified(to.db, digest), fails('not_verified'), 'restored is not yet verified');
+  await assert.rejects(assertRestoreVerified(to, digest), fails('not_verified'), 'restored is not yet verified');
   await assert.rejects(restoreSnapshot({ ...to, archive, manifest, expectedDigest: digest, now }), fails('restore_in_progress'));
 
   // A rerun after the lease lapses writes nothing.
@@ -82,11 +82,11 @@ test('restore then verification reproduces every row and object, is idempotent, 
   const strict = await verifyRestore({ ...to, manifest, expectedDigest: digest, token: second.token, now });
   assert.equal(strict.ok, false, 'a metadata field the store dropped is reported, not ignored');
   assert.deepEqual(strict.notPreserved.map(item => item.key), [captureA, captureB, attachmentA], 'the store derives its own disposition for every object');
-  await assert.rejects(assertRestoreVerified(to.db, digest), fails('not_verified'));
+  await assert.rejects(assertRestoreVerified(to, digest), fails('not_verified'));
   const report = await verifyRestore({ ...to, manifest, expectedDigest: digest, token: second.token, now, accept: ['contentDisposition'] });
   assert.deepEqual([report.ok, report.findings, report.rows, report.objects], [true, [], 29, 3]);
-  await assertRestoreVerified(to.db, digest);
-  await assert.rejects(assertRestoreVerified(to.db, 'f'.repeat(64)), fails('not_verified'));
+  await assertRestoreVerified(to, digest);
+  await assert.rejects(assertRestoreVerified(to, 'f'.repeat(64)), fails('not_verified'));
 
   assert.equal(await to.db.prepare('SELECT CAST(attempts AS TEXT) AS attempts FROM telegram_updates WHERE id=8').first('attempts'), '9007199254740993');
   assert.equal(await to.db.prepare("SELECT data ->> '$.text' AS text FROM records WHERE owner=? AND id='message-004'").bind(A).first('text'), 'synthetic 4 "quoted" é');
@@ -166,7 +166,7 @@ test('a failed batch leaves no partial chunk, and the restore resumes to the sam
   } }) as D1Database;
   await assert.rejects(restoreSnapshot({ ...to, db: flaky, archive, manifest, expectedDigest: digest, now, leaseMs: 1000 }), fails('batch_failed'));
   assert.equal(await appRows(to.db), 2 + 10, 'the keys chunk and two record chunks, and nothing of the failed chunk');
-  await assert.rejects(assertRestoreVerified(to.db, digest), fails('not_verified'));
+  await assert.rejects(assertRestoreVerified(to, digest), fails('not_verified'));
   now.advance(2000);
   const resumed = await restoreSnapshot({ ...to, archive, manifest, expectedDigest: digest, now });
   assert.deepEqual([resumed.rowsWritten, resumed.rowsSkipped, resumed.objectsWritten], [17, 12, 3]);
@@ -187,7 +187,7 @@ test('a missing object fails closed in the archive, in the target and in a recor
   const report = await verifyRestore({ ...to, manifest, expectedDigest: digest, token: done.token, now, accept: ['contentDisposition'] });
   assert.equal(report.ok, false);
   assert.deepEqual(report.findings.map(item => item.code).sort(), ['missing_object', 'missing_object'], 'the object itself and the record that refers to it');
-  await assert.rejects(assertRestoreVerified(to.db, digest), fails('not_verified'));
+  await assert.rejects(assertRestoreVerified(to, digest), fails('not_verified'));
 
   const dangling = await source();
   await dangling.bucket.delete(captureB);
@@ -219,7 +219,7 @@ test('a cross-owner link, a conflicting target and an altered target are refused
   assert.equal(report.ok, false);
   assert.ok(report.findings.some(item => item.code === 'cross_owner_link' && item.detail.includes('source-b')));
   assert.ok(report.findings.some(item => item.code === 'digest_mismatch' && item.detail.startsWith('table records')));
-  await assert.rejects(assertRestoreVerified(to.db, digest), fails('not_verified'));
+  await assert.rejects(assertRestoreVerified(to, digest), fails('not_verified'));
   now.advance(2000);
   await assert.rejects(restoreSnapshot({ ...to, archive, manifest, expectedDigest: digest, now }), fails('conflict'), 'a differing row is never overwritten');
 });
@@ -268,7 +268,7 @@ test('a lease that expires while verification scans does not certify the target,
   await assert.rejects(verifyRestore({ ...to, db: slow, manifest, expectedDigest: digest, token: done.token, now, accept: ['contentDisposition'] }), fails('stale_lease'));
   assert.ok(scans >= 2);
   assert.equal(JSON.parse(String(await to.db.prepare('SELECT value FROM keys WHERE key=?').bind(RESTORE_STATE_KEY).first('value'))).status, 'restoring');
-  await assert.rejects(assertRestoreVerified(to.db, digest), fails('not_verified'));
+  await assert.rejects(assertRestoreVerified(to, digest), fails('not_verified'));
   // A fresh lease over the same, unchanged target then verifies.
   const again = await restoreSnapshot({ ...to, archive, manifest, expectedDigest: digest, now, leaseMs: 60_000 });
   assert.deepEqual([again.rowsWritten, again.objectsWritten], [0, 0]);
@@ -294,6 +294,6 @@ test('a row chunk replaced after the first check is refused at use, and its rows
     assert.equal(await appRows(to.db), 2 + 15, 'the chunks before it, and nothing of the replaced chunk');
     assert.equal(await to.db.prepare("SELECT COUNT(*) AS total FROM records WHERE id='message-999-unexpected'").first('total'), 0);
     assert.equal(to.fake.blobs.size, 0);
-    await assert.rejects(assertRestoreVerified(to.db, one.digest), fails('not_verified'));
+    await assert.rejects(assertRestoreVerified(to, one.digest), fails('not_verified'));
   }
 });

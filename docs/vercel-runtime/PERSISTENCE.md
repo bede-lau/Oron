@@ -99,3 +99,6 @@ Integration blockers:
 5. **Gate cost.** A failed check is retried on every call, and each host process checks once after it passes. A store altered after certification is not re-verified by the host.
 6. **The gate rejects non-synthetic identities by design.** The real migration needs a different, reviewed gate and a secure identity link; this mode cannot be reused for it.
 7. **Per-function limits.** The 4.5 MB request limit and function duration apply to this mode as to the fixture; chat uploads above the limit are not staged.
+
+8. **Pair marker on hosted Blob is untested.** The marker key `.oron-migration/restore-pair.json` relies on a leading `.` being an accepted pathname and on an uncached read immediately after the write. A damaged marker needs manual removal before a rerun.
+9. **The existing empty private Preview Blob store** can be the target once the database exists; until then nothing can be restored or certified, because certification needs both stores.

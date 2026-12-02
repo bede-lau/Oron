@@ -44,11 +44,11 @@ export async function restoreHostedSynthetic(input: Stores & { archive: Archive;
   return { summary, report, schemaCreated };
 }
 
-/** Whether a host configured with this digest would open the store. */
-export async function hostedStatus(db: D1Database, expectedDigest: string): Promise<{ bindable: boolean; reason?: string }> {
+/** Whether a host configured with this digest and this pair of stores would open them. The same check the host runs. */
+export async function hostedStatus(stores: Stores, expectedDigest: string): Promise<{ bindable: boolean; reason?: string }> {
   try {
-    await assertRestoreVerified(db, expectedDigest);
-    await assertSyntheticStore(db);
+    await assertRestoreVerified(stores, expectedDigest);
+    await assertSyntheticStore(stores.db);
     return { bindable: true };
   } catch (error) {
     if (error instanceof MigrationError) return { bindable: false, reason: error.message };

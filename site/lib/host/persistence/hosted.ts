@@ -4,7 +4,7 @@
  * Every missing or malformed setting closes the store. There is no default and no other store to fall back to.
  */
 import { createGate, gatedD1, gatedR2 } from "./gate";
-import { MigrationError, assertRestoreVerified } from "./rehearsal";
+import { MigrationError, RESERVED_OBJECT_PREFIX, assertRestoreVerified } from "./rehearsal";
 
 export const HOSTED_SYNTHETIC_MODE = "hosted-synthetic";
 /** Owners and students in a hosted synthetic store all carry this prefix; the preview identity issues no other. */
@@ -45,12 +45,12 @@ export async function assertSyntheticStore(db: D1Database) {
 
 /**
  * The bindings a host may expose for a hosted synthetic store. Each call first requires a verified restore of
- * exactly the configured manifest digest, and a synthetic-only store.
+ * exactly the configured manifest digest, this object store's marker for that same restore, and a synthetic-only store.
  */
 export function gatedHostedStores(stores: { db: D1Database; bucket: R2Bucket }, manifestDigest: string): { DB: D1Database; BUCKET: R2Bucket } {
   const gate = createGate(async () => {
-    await assertRestoreVerified(stores.db, manifestDigest);
+    await assertRestoreVerified(stores, manifestDigest);
     await assertSyntheticStore(stores.db);
   });
-  return { DB: gatedD1(stores.db, gate), BUCKET: gatedR2(stores.bucket, gate) };
+  return { DB: gatedD1(stores.db, gate), BUCKET: gatedR2(stores.bucket, gate, RESERVED_OBJECT_PREFIX) };
 }

@@ -566,3 +566,11 @@ Status: **implemented**, **verified offline only**. No database or Blob store ha
 - Incomplete settings leave `DB` and `BUCKET` absent. An unreachable or unverified store is an error. Neither case selects the fixture, Sites or a file. Identity is unchanged: the signed synthetic preview session only.
 - `lib/host/persistence/store-error.ts` turns a driver `TypeError` or `RangeError` into a plain error, so the application reports a failure instead of a bad request carrying driver text.
 - Operator path: `npm run persistence -- synthetic-export | restore | status` (`scripts/persistence-cli.ts`, `lib/host/persistence/workflow.ts`). The durable archive is one operator-chosen directory (`file-archive.ts`), which no host composition imports. The CLI has no source other than an invented data set, refuses production, and requires `ORON_PERSISTENCE_SCOPE=hosted-synthetic`.
+
+### Pair binding (database and object store)
+
+A verified restore is a pair. Each restore record carries a `pair` identity chosen at the first claim and kept across lease takeovers. At certification, under the lease, `verifyRestore` writes a marker `{ version, manifest, epoch, pair }` to the object store at `.oron-migration/restore-pair.json`, reads it back, and only then runs the expiry-fenced certifying statement. `assertRestoreVerified({ db, bucket }, digest)` is the single check used by the runtime gate, `hostedStatus` and the CLI: the database is verified for that digest and the object store's marker equals that database's record. An absent, unreadable or different marker is `pair_mismatch` and the pair stays closed.
+
+- The prefix `.oron-migration/` is reserved: it is skipped by export, by the empty-target check and by verification, and the gated bucket refuses the application any read, write, delete or listing of it. The restore record stays under `migration:` in `keys`, which is also outside the export.
+- An object store that already carries a marker is never restored into by another database (`target_not_empty` for a fresh database, `pair_mismatch` for a resumed one), and a marker is never overwritten.
+- Failure order: a marker without certification is closed and is completed by a rerun with the same marker; certification without a marker cannot happen.

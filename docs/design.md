@@ -694,3 +694,8 @@ Lifecycle: `synthetic-export` writes an invented data set to a new archive direc
 | Composition: closed without settings, error when unreachable, never the fixture; production closed | verified (local, real route handlers and `next start`) | `tests/vercel-host-contract.test.ts`, `tests/vercel-next-start.e2e.mjs` |
 | `@vercel/blob` calls match the port | type-checked only | `lib/host/vercel/hosted-connect.ts` under `tsc` |
 | Any call to a hosted Turso database or Blob store, including the CLI `restore` and `status` against one | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
+
+| Pair binding: empty store, store verified with another database for the same digest, removed or altered marker all closed; verified pairs read and write normally | verified (local, two in-memory databases, separate fake Blob ports) | `tests/persistence-pair.test.ts` |
+| Marker outside export, comparison and the application namespace; bound store never restored into; marker never overwritten | verified (local) | `tests/persistence-pair.test.ts` |
+| Unavailable, lost or partial marker write, and lease expiry after the marker write, never certify; rerun completes the same pair | verified (local) | `tests/persistence-pair.test.ts` |
+| Marker write and uncached read-back on a hosted private Blob store | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |

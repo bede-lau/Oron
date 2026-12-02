@@ -55,10 +55,20 @@ export function gatedD1(database: D1Database, gate: Gate): D1Database {
   return gated as unknown as D1Database;
 }
 
-export function gatedR2(bucket: R2Bucket, gate: Gate): R2Bucket {
-  const call = <K extends "put" | "get" | "head" | "delete" | "list">(name: K) => async (...args: unknown[]) => {
+/** `reserved` is a key prefix the application can neither read, write, delete nor list. */
+export function gatedR2(bucket: R2Bucket, gate: Gate, reserved: string): R2Bucket {
+  const allowed = (key: unknown) => { for (const item of Array.isArray(key) ? key : [key]) if (typeof item !== "string" || item.startsWith(reserved)) throw new Error("That object key is not available."); };
+  const keyed = <K extends "put" | "get" | "head" | "delete">(name: K) => async (key: unknown, ...rest: unknown[]) => {
+    allowed(key);
     await gate();
-    return (bucket[name] as (...values: unknown[]) => unknown)(...args);
+    return (bucket[name] as (...values: unknown[]) => unknown)(key, ...rest);
   };
-  return { put: call("put"), get: call("get"), head: call("head"), delete: call("delete"), list: call("list") } as unknown as R2Bucket;
+  return {
+    put: keyed("put"), get: keyed("get"), head: keyed("head"), delete: keyed("delete"),
+    async list(options?: R2ListOptions) {
+      await gate();
+      const page = await bucket.list(options);
+      return { ...page, objects: page.objects.filter(item => !item.key.startsWith(reserved)) };
+    },
+  } as unknown as R2Bucket;
 }

@@ -101,17 +101,17 @@ test('the gate keeps every D1 and R2 call closed until a verified restore of the
   await assert.rejects(gated.DB.batch([to.db.prepare('SELECT 1')]), /prepared by this database/);
   await gated.BUCKET.put(`captures/${SYNTHETIC_OWNER}/after-gate`, 'ok');
   assert.equal(await (await gated.BUCKET.get(`captures/${SYNTHETIC_OWNER}/after-gate`))!.text(), 'ok');
-  assert.deepEqual(await hostedStatus(to.db, digest), { bindable: true });
+  assert.deepEqual(await hostedStatus(to, digest), { bindable: true });
 
   // Another digest, or a verified store that holds a non-synthetic identity, stays closed.
   await closed(gatedHostedStores(to, 'b'.repeat(64)));
-  assert.equal((await hostedStatus(to.db, 'b'.repeat(64))).bindable, false);
+  assert.equal((await hostedStatus(to, 'b'.repeat(64))).bindable, false);
   await to.db.prepare('INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind('real', 'user-real-account', 'note', '{}', 1, 1).run();
   await closed(gatedHostedStores(to, digest));
   await to.db.prepare("DELETE FROM records WHERE id='real'").run();
   await to.db.prepare("UPDATE keys SET value='user-real-account' WHERE key='owner'").run();
   await closed(gatedHostedStores(to, digest));
-  assert.equal((await hostedStatus(to.db, digest)).bindable, false);
+  assert.equal((await hostedStatus(to, digest)).bindable, false);
   // A database with no schema at all is closed with the driver's error, never opened.
   await assert.rejects(gatedHostedStores(emptyTarget(), digest).DB.prepare('SELECT 1').first());
 });
@@ -154,7 +154,7 @@ test('the private CLI writes a durable archive offline, and that archive restore
   const to = emptyTarget();
   const restored = await restoreHostedSynthetic({ ...to, archive, manifest, expectedDigest: summary.manifestDigest, now: Date.now, schema: SCHEMA });
   assert.deepEqual([restored.report.ok, restored.summary.rowsWritten, restored.summary.objectsWritten], [true, 15, 2]);
-  assert.deepEqual(await hostedStatus(to.db, summary.manifestDigest), { bindable: true });
+  assert.deepEqual(await hostedStatus(to, summary.manifestDigest), { bindable: true });
   assert.equal(JSON.parse(String(await to.db.prepare('SELECT value FROM keys WHERE key=?').bind(RESTORE_STATE_KEY).first('value'))).status, 'verified');
 
   // One object body altered on disk after the export.
