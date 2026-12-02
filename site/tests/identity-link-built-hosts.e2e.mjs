@@ -42,9 +42,20 @@ async function run(t, args, env, port) {
 // One connection per request, and an unanswered request is sent again (three tries): in this harness local
 // wrangler leaves some requests unanswered in the first seconds after it reports ready. The cause was not
 // established; the same requests sent ten seconds after start were all answered. Only a timeout is retried.
+//
+// Local wrangler's dev proxy (not the Worker) also answers some POSTs with its own 503, whose body is exactly
+// WRANGLER_PROXY_RESTART, when its forward to the Worker fails; it retries only GET and HEAD itself. Measured on
+// this build: about a third of POSTs under `wrangler dev`, none in 450 POSTs to the same compiled Worker under
+// Miniflare directly (docs/vercel-runtime/CANDIDATE.md). Only that exact answer is sent again (three tries); the
+// application's own 503 has another body and fails the test.
+const WRANGLER_PROXY_RESTART = "Your worker restarted mid-request. Please try sending the request again. Only GET or HEAD requests are retried automatically.";
+export const proxyRetries = { count: 0 };
 async function send(origin, method, step, headers) {
   for (let attempt = 1; ; attempt += 1) {
-    try { return await once(origin, method, step, headers); } catch (error) { if (attempt === 3 || !/timed out$/.test(error.message)) throw error; }
+    let response;
+    try { response = await once(origin, method, step, headers); } catch (error) { if (attempt === 3 || !/timed out$/.test(error.message)) throw error; continue; }
+    if (response.status === 503 && response.text === WRANGLER_PROXY_RESTART && attempt < 3) { proxyRetries.count += 1; continue; }
+    return response;
   }
 }
 function once(origin, method, step, headers) {
@@ -60,7 +71,7 @@ function once(origin, method, step, headers) {
 async function allNotFound(origin, headers) {
   for (const [method, step] of STEPS) {
     const response = await send(origin, method, step, headers);
-    assert.equal(response.status, 404, `${method} ${step}`);
+    assert.equal(response.status, 404, `${method} ${step}: ${response.status} ${response.text.slice(0, 200)}`);
     assert.equal(response.headers["cache-control"], "private, no-store", `${method} ${step}`);
     assert.equal(response.headers["referrer-policy"], "no-referrer", `${method} ${step}`);
     assert.equal(response.headers["set-cookie"], undefined, `${method} ${step}`);
@@ -85,4 +96,5 @@ test("compiled Sites Worker (local wrangler): account-link steps are not found w
   await allNotFound(origin, {});
   // With the identity headers the Sites platform would inject for a signed-in owner.
   await allNotFound(origin, { "oai-authenticated-user-id": "synthetic-sites-owner", "oai-authenticated-user-email": "synthetic-sites-owner@sites.invalid" });
+  t.diagnostic(`wrangler dev proxy 503 answers sent again: ${proxyRetries.count}`);
 });
