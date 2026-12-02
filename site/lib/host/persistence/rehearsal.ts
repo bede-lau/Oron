@@ -202,6 +202,15 @@ async function requireManifest(manifest: Manifest, expectedDigest: string) {
   if (manifest.version !== 1 || await manifestDigest(manifest) !== expectedDigest) throw new MigrationError("digest_mismatch", "The manifest is not the one the operator approved.");
 }
 
+/** One archived object body, proven to be the manifest's: present, from this export, and of the recorded size and digest. */
+async function archivedObject(archive: Archive, manifest: Manifest, item: ObjectEntry): Promise<Uint8Array> {
+  const stored = await archive.readObject(item.key);
+  if (!stored) throw new MigrationError("missing_object", `Object ${item.key} is missing from the archive.`);
+  if (stored.epoch !== manifest.epoch) throw new MigrationError("mixed_epochs", `Object ${item.key} belongs to another export.`);
+  if (stored.bytes.byteLength !== item.size || await sha256(stored.bytes) !== item.sha256) throw new MigrationError("digest_mismatch", `Object ${item.key} does not match the manifest.`);
+  return stored.bytes;
+}
+
 export type RestoreSummary = { token: string; rowsWritten: number; rowsSkipped: number; objectsWritten: number; objectsSkipped: number };
 /**
  * Writes an approved export into an empty target, or resumes the same restore. An existing row or object that
@@ -219,6 +228,7 @@ export async function restoreSnapshot(input: Stores & { archive: Archive; manife
     if (await chunkDigest(table.name, table.columns, chunk.rows) !== table.chunks[index]) throw new MigrationError("digest_mismatch", `Chunk ${table.name}/${index} does not match the manifest.`);
   }
   if (await objectsDigest(manifest.objects.items) !== manifest.objects.digest || manifest.objects.count !== manifest.objects.items.length) throw new MigrationError("digest_mismatch", "The object list does not match the manifest.");
+  for (const item of manifest.objects.items) await archivedObject(archive, manifest, item);
 
   const token = crypto.randomUUID(), started = now();
   const next: RestoreState = { epoch: manifest.epoch, manifest: input.expectedDigest, token, expiresAt: started + leaseMs, status: "restoring" };
@@ -270,11 +280,9 @@ export async function restoreSnapshot(input: Stores & { archive: Archive; manife
       summary.objectsSkipped += 1;
       continue;
     }
-    const stored = await archive.readObject(item.key);
-    if (!stored) throw new MigrationError("missing_object", `Object ${item.key} is missing from the archive.`);
-    if (stored.epoch !== manifest.epoch) throw new MigrationError("mixed_epochs", `Object ${item.key} belongs to another export.`);
-    if (stored.bytes.byteLength !== item.size || await sha256(stored.bytes) !== item.sha256) throw new MigrationError("digest_mismatch", `Object ${item.key} does not match the manifest.`);
-    await bucket.put(item.key, stored.bytes, { httpMetadata: { ...(item.contentType ? { contentType: item.contentType } : {}), ...(item.contentDisposition ? { contentDisposition: item.contentDisposition } : {}) } });
+    // Checked before the first write above, and again here: these are the bytes actually written.
+    const stored = await archivedObject(archive, manifest, item);
+    await bucket.put(item.key, stored, { httpMetadata: { ...(item.contentType ? { contentType: item.contentType } : {}), ...(item.contentDisposition ? { contentDisposition: item.contentDisposition } : {}) } });
     summary.objectsWritten += 1;
   }
   return summary;
@@ -316,7 +324,9 @@ export async function verifyRestore(input: Stores & { manifest: Manifest; expect
   findings.push(...await linkFindings(db, present, manifest.pageSize));
   if (!findings.length) {
     const verified: RestoreState = { ...held.state, status: "verified" };
-    const marked = await db.prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?").bind(JSON.stringify(verified), now(), RESTORE_STATE_KEY, held.raw).run();
+    // The scans above take time. The same statement that certifies the target also requires the lease to be unexpired now.
+    const finished = now();
+    const marked = await db.prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)>?").bind(JSON.stringify(verified), finished, RESTORE_STATE_KEY, held.raw, finished).run();
     if (!marked.meta.changes) throw new MigrationError("stale_lease", "This restore lease is no longer current.");
   }
   return { ok: !findings.length, findings, notPreserved, rows, objects: present.size };

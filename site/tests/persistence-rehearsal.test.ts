@@ -116,7 +116,13 @@ test('mixed epochs are refused: a chunk or object from another export, and a tar
   await assert.rejects(restoreSnapshot({ ...to, archive: mixed, manifest: one.manifest, expectedDigest: one.digest, now: one.now }), fails('mixed_epochs'));
   assert.equal(await to.db.prepare('SELECT COUNT(*) AS total FROM keys').first('total'), 0);
   const mixedObjects: Archive = { ...one.archive, readObject: key => (key === captureB ? two.archive : one.archive).readObject(key) };
-  await assert.rejects(restoreSnapshot({ ...to, archive: mixedObjects, manifest: one.manifest, expectedDigest: one.digest, now: one.now, leaseMs: 1000 }), fails('mixed_epochs'));
+  await assert.rejects(restoreSnapshot({ ...to, archive: mixedObjects, manifest: one.manifest, expectedDigest: one.digest, now: one.now }), fails('mixed_epochs'));
+  assert.equal(await to.db.prepare('SELECT COUNT(*) AS total FROM keys').first('total'), 0, 'an object from another export stops the restore before any row, object or restore record is written');
+  assert.equal(to.fake.blobs.size, 0);
+  // An object that changes epoch after the first check is caught again at the moment of use.
+  let objectReads = 0;
+  const late: Archive = { ...one.archive, readObject: key => (key === captureB && (objectReads += 1) > 1 ? two.archive : one.archive).readObject(key) };
+  await assert.rejects(restoreSnapshot({ ...to, archive: late, manifest: one.manifest, expectedDigest: one.digest, now: one.now, leaseMs: 1000 }), fails('mixed_epochs'));
   assert.equal(await to.bucket.get(captureB), null);
   one.now.advance(2000);
   await assert.rejects(restoreSnapshot({ ...to, archive: two.archive, manifest: two.manifest, expectedDigest: two.digest, now: one.now }), fails('mixed_epochs'));
@@ -170,8 +176,12 @@ test('a failed batch leaves no partial chunk, and the restore resumes to the sam
 test('a missing object fails closed in the archive, in the target and in a record link', async () => {
   const { archive, now, manifest, digest } = await exported(5), to = await target();
   const gap: Archive = { ...archive, readObject: async key => (key === captureB ? null : archive.readObject(key)) };
-  await assert.rejects(restoreSnapshot({ ...to, archive: gap, manifest, expectedDigest: digest, now, leaseMs: 1000 }), fails('missing_object'));
-  now.advance(2000);
+  await assert.rejects(restoreSnapshot({ ...to, archive: gap, manifest, expectedDigest: digest, now }), fails('missing_object'));
+  const short: Archive = { ...archive, readObject: async key => { const item = await archive.readObject(key); return item && key === attachmentA ? { ...item, bytes: item.bytes.slice(0, 2) } : item; } };
+  await assert.rejects(restoreSnapshot({ ...to, archive: short, manifest, expectedDigest: digest, now }), fails('digest_mismatch'));
+  assert.equal(await to.db.prepare('SELECT COUNT(*) AS total FROM keys').first('total'), 0, 'missing or short object bytes stop the restore before any row, object or restore record is written');
+  assert.equal(await appRows(to.db), 0);
+  assert.equal(to.fake.blobs.size, 0);
   const done = await restoreSnapshot({ ...to, archive, manifest, expectedDigest: digest, now });
   await to.bucket.delete(captureA);
   const report = await verifyRestore({ ...to, manifest, expectedDigest: digest, token: done.token, now, accept: ['contentDisposition'] });
@@ -243,4 +253,24 @@ test('a lease replaced between batches makes the next batch roll back inside the
   await assert.rejects(restoreSnapshot({ ...to, archive: slow, manifest, expectedDigest: digest, now }), fails('stale_lease'));
   assert.equal(stolen, true);
   assert.equal(await appRows(to.db), 2 + 10, 'the batch that carried the replaced lease wrote nothing');
+});
+
+test('a lease that expires while verification scans does not certify the target, with no competing runner', async () => {
+  const { archive, now, manifest, digest } = await exported(5), to = await target();
+  const done = await restoreSnapshot({ ...to, archive, manifest, expectedDigest: digest, now, leaseMs: 1000 });
+  // Time passes inside the scans: the lease is valid when verification starts and expired when it would certify.
+  let scans = 0;
+  const slow = new Proxy(to.db, { get(db, property) {
+    const value = Reflect.get(db, property);
+    if (property !== 'prepare') return typeof value === 'function' ? value.bind(db) : value;
+    return (sql: string) => { if (/FROM "records"/.test(sql) && (scans += 1) === 2) now.advance(1500); return db.prepare(sql); };
+  } }) as D1Database;
+  await assert.rejects(verifyRestore({ ...to, db: slow, manifest, expectedDigest: digest, token: done.token, now, accept: ['contentDisposition'] }), fails('stale_lease'));
+  assert.ok(scans >= 2);
+  assert.equal(JSON.parse(String(await to.db.prepare('SELECT value FROM keys WHERE key=?').bind(RESTORE_STATE_KEY).first('value'))).status, 'restoring');
+  await assert.rejects(assertRestoreVerified(to.db, digest), fails('not_verified'));
+  // A fresh lease over the same, unchanged target then verifies.
+  const again = await restoreSnapshot({ ...to, archive, manifest, expectedDigest: digest, now, leaseMs: 60_000 });
+  assert.deepEqual([again.rowsWritten, again.objectsWritten], [0, 0]);
+  assert.equal((await verifyRestore({ ...to, manifest, expectedDigest: digest, token: again.token, now, accept: ['contentDisposition'] })).ok, true);
 });

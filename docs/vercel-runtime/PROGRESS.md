@@ -41,3 +41,8 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - Rehearsal tests: first run failed in the test source (node:sqlite fixture cannot report a rowid above 2^53; the large integer moved to a non-key column), second run 8/9 (Blob derives a disposition for every object, expectation corrected). Rerun pending.
 - persistence-rehearsal.test.ts 10/10, persistence-contract.test.ts 5/5. Docs updated (architecture, design, decisions, MIGRATION gate 2). Full verification pending.
 - Phase 2 final evidence on Node v24.23.0 (all exit 0): tsc; lint 0 errors; test:backend 3606 tests, 3588 pass, 0 fail, 18 skipped (opt-in live); Sites build; workerd checks 64 tests, 54 pass, 0 fail, 10 skipped (opt-in live); build:vercel; next start e2e 2/2. Not verified: hosted Turso, hosted Blob, Node 22.13.
+
+## Phase 2 review fixes (after independent review of c94e1a3)
+
+- rehearsal.ts: the certifying UPDATE in verifyRestore now also requires an unexpired lease at that instant; archive object bodies are validated (presence, epoch, size, digest) before the first mutation and again at use. Tests added: clock advance during scans with no competing runner, mixed object epoch no-write, missing and short object bytes no-write, late epoch change at use. Run pending.
+- Review fixes verified: persistence-rehearsal 11/11, persistence-contract 5/5, tsc 0, eslint 0. Mutation check: with the expiry clause removed from the certifying UPDATE, the clock-advance test fails; restored, it passes.
