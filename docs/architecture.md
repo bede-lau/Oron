@@ -558,3 +558,7 @@ The provider verbs book, reserve, register, enrol, RSVP, sign up and tickets ask
 ## Resume a linked approval from the commitment inventory
 
 A private owner can reopen a linked pending action by its commitment number. The shared outcome reader resolves the exact direct action or the single waiting workflow step. The committed reply keeps the original confirmation, binding instruction, action ID and payload fingerprint. Telegram rechecks the receipt, same owner pairing and target before creating its existing one-use approval card. When tapped, the ordinary approval and execution claims also check the scoped commitment authority. The original provider action, duplicate guard and independent readback remain authoritative.
+
+## Owner drafts from the selected Gmail body
+
+A typed owner request with a direct message link can open one Gmail inline plain-text body and use the existing interpretation model to propose a literal task. The private workspace selector sees neither the link nor email. The extractor receives only the bounded unquoted text and mail direction. Attachments, forwarded parts, quoted replies and signatures never enter its input. The result has no tools other than reporting a candidate. The existing atomic commitment confirmation reopens the exact message and verifies its text digest against the review.
