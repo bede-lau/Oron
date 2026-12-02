@@ -13,7 +13,13 @@ import { RESERVED_OBJECT_PREFIX, MigrationError, SNAPSHOT_MAX_PAGE, SNAPSHOT_TAB
 import { constantTimeEqual, frame, operatorKeys, questionContext, sealAnswer, sha256Hex } from "./operator-crypto";
 
 type Stores = { db: D1Database; bucket: R2Bucket };
-export const OPERATOR_LIMITS = { bodyChars: 4096, skewMs: 300_000, grantWindowSeconds: 86_400, rowsPerRequest: 100, rowBytes: 768 * 1024, objectBytes: 1024 * 1024, keysPerRequest: 500, subPage: 25 } as const;
+/**
+ * Hard limits, in bytes on the wire. `rowBytes` bounds the UTF-8 size of the rows in one answer, `responseBytes`
+ * any sealed answer. A row that cannot fit is read through `cell` ranges instead.
+ */
+export const OPERATOR_LIMITS = { bodyBytes: 4096, skewMs: 300_000, grantWindowSeconds: 86_400, rowsPerRequest: 100, rowBytes: 768 * 1024, cellBytes: 256 * 1024, objectBytes: 1024 * 1024, responseBytes: 1024 * 1024 + 64 * 1024, keysPerRequest: 500 } as const;
+/** A request can be replayed only while its timestamp is inside the skew, so its marker matters for twice the skew after it was accepted. */
+export const NONCE_RETENTION_MS = 2 * OPERATOR_LIMITS.skewMs + 1000;
 export const OPERATOR_NONCE_PREFIX = "migration:operator-nonce:";
 const NONCE_END = "migration:operator-nonce;";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -69,7 +75,29 @@ async function quiescent(stores: Stores, epoch: unknown) {
   const number = integer(epoch, 1, Number.MAX_SAFE_INTEGER, "epoch"), status = await freezeStatus(stores.db);
   if (!status.freeze || status.freeze.epoch !== number) throw new Refused(409, "The source is not frozen in this epoch.");
   if (status.freeze.status !== "drained" || status.admissions.length) throw new Refused(409, "The source has not drained.");
-  return { epoch: number, digest: status.freeze.digest ?? "" };
+  return { epoch: number, digest: status.freeze.digest ?? "", startedAt: status.freeze.startedAt };
+}
+
+const utf8 = new TextEncoder();
+const EPOCH_READS = new Set(["seal", "schema", "pulse", "rows", "cell", "objects", "object"]);
+/** Reads at most `limit` bytes of the request body. A longer body is refused without being buffered. */
+async function boundedText(request: Request, limit: number): Promise<string | null> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null && !(Number(declared) <= limit)) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader(), parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) { await reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let position = 0;
+  for (const part of parts) { bytes.set(part, position); position += part.byteLength; }
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return null; }
 }
 
 type Answer = { header: unknown; body?: Uint8Array };
@@ -102,6 +130,9 @@ async function answer(stores: Stores, body: Record<string, unknown>, now: number
       // The proof that brackets an export: still this epoch, still drained, still nothing admitted, digest unchanged.
       const held = await quiescent(stores, body.epoch);
       if (await boundedSourceDigest(stores, now) !== held.digest) throw new Refused(409, "The source changed after it drained.");
+      // The scan takes time. The answer stands only if the same freeze is still held, drained and unadmitted now.
+      const still = await quiescent(stores, body.epoch);
+      if (still.digest !== held.digest || still.startedAt !== held.startedAt) throw new Refused(409, "The source is not frozen in this epoch.");
       return { header: { epoch: held.epoch, digest: held.digest, unchanged: true } };
     }
     case "schema": {
@@ -119,16 +150,37 @@ async function answer(stores: Stores, body: Record<string, unknown>, now: number
       if (typeof body.table !== "string" || !SNAPSHOT_TABLES.includes(body.table)) throw new Refused(400, "Name a known table.");
       if (body.after !== null && typeof body.after !== "string") throw new Refused(400, "Pass the cursor as text or null.");
       const wanted = Math.min(integer(body.limit, 1, SNAPSHOT_MAX_PAGE, "limit"), OPERATOR_LIMITS.rowsPerRequest), columns = await snapshotReads.columns(db, body.table);
+      const start = body.after as string | null;
+      // Sizes first, computed by the database, so only rows whose stored bytes fit are ever read.
+      const probe = await snapshotReads.sizes(db, body.table, columns, start, wanted);
+      let take = 0, stored = 0;
+      while (take < probe.length && stored + probe[take].bytes <= OPERATOR_LIMITS.rowBytes) { stored += probe[take].bytes; take += 1; }
+      const page = take ? await snapshotReads.page(db, body.table, columns, start, take) : [];
+      // Then the encoded size, in UTF-8 bytes as sent: escaping can make a row larger on the wire than in the store.
       const rows: EncodedRow[] = [];
-      let after = body.after as string | null, size = 0, exhausted = false;
-      // Small steps, so one request never holds more than the byte bound plus one step.
-      while (rows.length < wanted && size < OPERATOR_LIMITS.rowBytes) {
-        const step = Math.min(OPERATOR_LIMITS.subPage, wanted - rows.length), page = await snapshotReads.page(db, body.table, columns, after, step);
-        for (const row of page) { rows.push(row); size += JSON.stringify(row).length; }
-        if (page.length) after = snapshotReads.lastKey(body.table, columns, page[page.length - 1]);
-        if (page.length < step) { exhausted = true; break; }
+      let wire = 2, after = start;
+      for (const [index, row] of page.entries()) {
+        const pk = snapshotReads.lastKey(body.table, columns, row);
+        if (pk !== probe[index].pk) throw new Refused(409, "The source changed while it was read.");
+        const size = utf8.encode(JSON.stringify(row)).byteLength + 1;
+        if (wire + size > OPERATOR_LIMITS.rowBytes) break;
+        wire += size; rows.push(row); after = pk;
       }
-      return { header: { rows, exhausted, after } };
+      if (!rows.length && probe.length) {
+        // The next row cannot fit in one answer. Its shape is returned and its values are read through `cell`.
+        const cells = await snapshotReads.shape(db, body.table, columns, probe[0].pk);
+        if (!cells) throw new Refused(409, "The source changed while it was read.");
+        return { header: { rows, exhausted: false, after, oversized: { pk: probe[0].pk, cells } } };
+      }
+      return { header: { rows, exhausted: rows.length === probe.length && probe.length < wanted, after } };
+    }
+    case "cell": {
+      await quiescent(stores, body.epoch);
+      if (typeof body.table !== "string" || !SNAPSHOT_TABLES.includes(body.table)) throw new Refused(400, "Name a known table.");
+      if (typeof body.pk !== "string" || !body.pk || body.pk.length > 1024 || typeof body.column !== "string" || body.column.length > 64) throw new Refused(400, "Name the row and column.");
+      const bytes = await snapshotReads.cell(db, body.table, body.column, body.pk, integer(body.offset, 0, Number.MAX_SAFE_INTEGER, "offset"), integer(body.length, 1, OPERATOR_LIMITS.cellBytes, "length"));
+      if (!bytes) throw new Refused(409, "The source changed while it was read.");
+      return { header: { bytes: bytes.byteLength }, body: bytes };
     }
     case "objects": {
       await quiescent(stores, body.epoch);
@@ -149,9 +201,11 @@ async function answer(stores: Stores, body: Record<string, unknown>, now: number
       return { header: meta, body: new Uint8Array(await object.arrayBuffer()) };
     }
     case "teardown": {
-      // Removes this surface's own records. The freeze and its admissions are not touched here.
-      const removed = await db.prepare("DELETE FROM keys WHERE key>=? AND key<?").bind(OPERATOR_NONCE_PREFIX, NONCE_END).run();
-      return { header: { removed: removed.meta.changes } };
+      // Removes only replay markers no request can match any more. A fresh marker stays, so a captured request
+      // cannot be replayed after a teardown. The freeze and its admissions are not touched here.
+      const removed = await db.prepare("DELETE FROM keys WHERE key>=? AND key<? AND updated_at<?").bind(OPERATOR_NONCE_PREFIX, NONCE_END, now - NONCE_RETENTION_MS).run();
+      const remaining = await db.prepare("SELECT COUNT(*) AS total FROM keys WHERE key>=? AND key<?").bind(OPERATOR_NONCE_PREFIX, NONCE_END).first<number>("total");
+      return { header: { removed: removed.meta.changes, remaining: Number(remaining) } };
     }
     default: throw new Refused(400, "Unknown operation.");
   }
@@ -164,8 +218,8 @@ export async function operatorRequest(request: Request, input: { stores: Stores;
     const presented = /^Oron-Operator ([A-Za-z0-9_-]{43,128})$/.exec(request.headers.get("authorization") ?? "")?.[1];
     // One answer for a missing, expired or wrong grant.
     if (!grant || !presented || !constantTimeEqual(await sha256Hex(presented), grant.hash)) return refuse(403, "Not authorized.");
-    const text = await request.text();
-    if (text.length > OPERATOR_LIMITS.bodyChars) return refuse(413, "The request is too large.");
+    const text = await boundedText(request, OPERATOR_LIMITS.bodyBytes);
+    if (text === null) return refuse(413, "The request is too large.");
     let body: Record<string, unknown>;
     try { body = JSON.parse(text) as Record<string, unknown>; } catch { return refuse(400, "The request could not be read."); }
     if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.op !== "string") return refuse(400, "The request could not be read.");
@@ -174,7 +228,10 @@ export async function operatorRequest(request: Request, input: { stores: Stores;
     const fresh = await input.stores.db.prepare("INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)").bind(OPERATOR_NONCE_PREFIX + body.nonce, body.op, now).run();
     if (!fresh.meta.changes) return refuse(409, "This request was already used.");
     const result = await answer(input.stores, body, now);
+    // A read is answered only if the freeze it was read under is still held once the read is complete.
+    if (EPOCH_READS.has(body.op)) await quiescent(input.stores, body.epoch);
     const sealed = await sealAnswer(await operatorKeys(presented), questionContext(body), frame(result.header, result.body));
+    if (sealed.byteLength > OPERATOR_LIMITS.responseBytes) return refuse(500, "The operation failed.");
     return new Response(sealed, { status: 200, headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
   } catch (error) {
     if (error instanceof Refused) return refuse(error.status, error.message);

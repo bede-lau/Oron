@@ -15,7 +15,8 @@ export class OperatorError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.name = "OperatorError"; this.status = status; }
 }
-const OBJECT_RANGE = 1024 * 1024, ROWS = 100;
+const OBJECT_RANGE = 1024 * 1024, CELL_RANGE = 256 * 1024, ROWS = 100;
+type Oversized = { pk: string; cells: Array<{ type: string; bytes: number }> };
 
 export function createOperatorClient(input: { send: OperatorSend; secret: string; now: () => number }) {
   const keys = operatorKeys(input.secret);
@@ -38,14 +39,35 @@ export function createOperatorClient(input: { send: OperatorSend; secret: string
     return {
       schemaDigest: async () => (await readSchema()).digest,
       columns: async table => (await readSchema()).columns[table],
-      async page(table, _columns, after, limit) {
+      async page(table, columns, after, limit) {
         const rows: EncodedRow[] = [];
         let cursor = after;
         while (rows.length < limit) {
-          const part = await header<{ rows: EncodedRow[]; exhausted: boolean; after: string | null }>("rows", { epoch, table, after: cursor, limit: Math.min(ROWS, limit - rows.length) });
+          const part = await header<{ rows: EncodedRow[]; exhausted: boolean; after: string | null; oversized?: Oversized }>("rows", { epoch, table, after: cursor, limit: Math.min(ROWS, limit - rows.length) });
           rows.push(...part.rows);
-          if (part.exhausted || !part.rows.length) break;
           cursor = part.after;
+          if (part.oversized) {
+            // A row too large for one answer: each value is read in byte ranges and reassembled exactly.
+            const { pk, cells } = part.oversized, row: EncodedRow = [];
+            if (cells.length !== columns.length) throw new OperatorError(409, "The source changed while it was read.");
+            for (const [index, cell] of cells.entries()) {
+              if (cell.type === "null") { row.push(["null"]); continue; }
+              if (cell.type !== "integer" && cell.type !== "text") throw new OperatorError(409, "A value of an unsupported type cannot be exported exactly.");
+              const bytes = new Uint8Array(cell.bytes);
+              let offset = 0;
+              while (offset < cell.bytes) {
+                const range = await ask<{ bytes: number }>("cell", { epoch, table, pk, column: columns[index], offset, length: Math.min(CELL_RANGE, cell.bytes - offset) });
+                if (!range.body.byteLength || offset + range.body.byteLength > cell.bytes) throw new OperatorError(409, "The source changed while it was read.");
+                bytes.set(range.body, offset);
+                offset += range.body.byteLength;
+              }
+              row.push([cell.type, new TextDecoder("utf-8", { fatal: true }).decode(bytes)]);
+            }
+            rows.push(row);
+            cursor = pk;
+            continue;
+          }
+          if (part.exhausted || !part.rows.length) break;
         }
         return rows;
       },
@@ -89,7 +111,7 @@ export function createOperatorClient(input: { send: OperatorSend; secret: string
     seal: (epoch: number) => header<{ epoch: number; digest: string; unchanged: true }>("seal", { epoch }),
     thaw: (epoch: number) => header<{ epoch: number; frozen: false }>("thaw", { epoch }),
     releaseAdmission: (id: string, processConfirmedStopped: boolean) => header<{ removed: boolean }>("release-admission", { id, processConfirmedStopped }),
-    teardown: () => header<{ removed: number }>("teardown"),
+    teardown: () => header<{ removed: number; remaining: number }>("teardown"),
     source,
     ask,
   };

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFence, fencedD1 } from '../lib/host/cutover/fence';
-import { OPERATOR_LIMITS, OPERATOR_NONCE_PREFIX, operatorRequest, readOperatorGrant } from '../lib/host/cutover/operator';
+import { NONCE_RETENTION_MS, OPERATOR_LIMITS, OPERATOR_NONCE_PREFIX, operatorRequest, readOperatorGrant } from '../lib/host/cutover/operator';
 import { OperatorError, createOperatorClient } from '../lib/host/cutover/operator-client';
 import { sha256Hex } from '../lib/host/cutover/operator-crypto';
 import { createMemoryArchive, exportSnapshot, manifestDigest, restoreSnapshot, verifyRestore } from '../lib/host/persistence/rehearsal';
@@ -143,9 +143,118 @@ test('a frozen source is exported completely through bounded sealed requests: th
   // The surface's own records are in no export, and teardown removes them.
   assert.ok(Number(await host.stores.db.prepare('SELECT COUNT(*) AS total FROM keys WHERE key LIKE ?').bind(OPERATOR_NONCE_PREFIX + '%').first('total')) > 20);
   assert.equal(Number(await target.db.prepare("SELECT COUNT(*) AS total FROM keys WHERE key LIKE 'migration:operator%'").first('total')), 0);
+  // Fresh markers survive a teardown; they go once no request could match them any more.
+  const kept = await host.client.teardown();
+  assert.equal(kept.removed, 0);
+  assert.ok(kept.remaining > 20);
+  host.tick(NONCE_RETENTION_MS + 1);
   const removed = await host.client.teardown();
   assert.ok(removed.removed > 20);
-  assert.equal(Number(await host.stores.db.prepare('SELECT COUNT(*) AS total FROM keys WHERE key LIKE ?').bind(OPERATOR_NONCE_PREFIX + '%').first('total')), 0);
+  assert.equal(removed.remaining, 1, 'only the teardown request itself is still fresh');
+});
+
+test('teardown never reopens a replay: a captured request stays refused after a teardown, across a grant rotation, and only ages out with its own timestamp', async () => {
+  const host = await sourceHost();
+  const authorization = 'Oron-Operator ' + SECRET;
+  const captured = JSON.stringify({ op: 'status', nonce: crypto.randomUUID(), issuedAt: host.now() });
+  assert.equal((await host.send({ authorization, body: captured })).status, 200);
+  assert.deepEqual(await host.client.teardown(), { removed: 0, remaining: 2 });
+  assert.equal((await host.send({ authorization, body: captured })).status, 409, 'replayed straight after the teardown');
+  // A rotated grant for the same secret, and one for a new secret.
+  host.tick(60_000);
+  host.setGrant(await grantFor(SECRET, host.now() / 1000 - 5, host.now() / 1000 + 600));
+  await host.client.teardown();
+  assert.equal((await host.send({ authorization, body: captured })).status, 409, 'replayed under the rotated grant');
+  host.setGrant(await grantFor('rotated-synthetic-operator-secret-0123456789abcdefgh', host.now() / 1000 - 5, host.now() / 1000 + 600));
+  assert.equal((await host.send({ authorization, body: captured })).status, 403, 'the old secret under a new grant');
+  host.setGrant(await grantFor(SECRET, host.now() / 1000 - 5, host.now() / 1000 + 3600));
+  // At the last moment the timestamp is still acceptable the marker is still there.
+  host.tick(OPERATOR_LIMITS.skewMs - 60_000);
+  await host.client.teardown();
+  assert.equal((await host.send({ authorization, body: captured })).status, 409, 'replayed at the edge of the skew');
+  // Once the marker is prunable the request is refused as stale instead.
+  host.tick(NONCE_RETENTION_MS);
+  assert.ok((await host.client.teardown()).removed >= 1);
+  assert.equal((await host.send({ authorization, body: captured })).status, 400);
+});
+
+test('hard wire bounds: multi-byte, escaped and oversized rows are exported exactly with every answer inside the byte limits; the request body is read bounded', async () => {
+  const host = await sourceHost();
+  const insert = (id: string, data: string) => host.stores.db.prepare('INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind(id, SYNTHETIC_OWNER, 'note', data, 1, 1).run();
+  const base64 = Buffer.from(new Uint8Array(900 * 1024).map((_, index) => (index * 13 + 5) % 256)).toString('base64');
+  await insert('synthetic-wide-a-base64', base64);                                  // larger than one answer as stored
+  await insert('synthetic-wide-b-escaped', '\u0001"\\'.repeat(100 * 1024));           // 300 KiB stored, about 1 MiB once escaped
+  await insert('synthetic-wide-c-emoji', '\u{1F9EA}'.repeat(300 * 1024));           // 1.2 MiB of four-byte characters, half that in characters
+  for (let index = 0; index < 8; index += 1) await insert(`synthetic-wide-d-${index}`, '\u00e9'.repeat(100 * 1024)); // 200 KiB each as bytes, 100k characters
+  const epoch = await drained(host);
+  const local = await exportSnapshot({ ...host.stores, archive: createMemoryArchive(), now: host.now, epoch: 'synthetic-export-epoch' });
+  host.wire.length = 0;
+  const archive = createMemoryArchive();
+  const remote = await exportSnapshot({ source: host.client.source(epoch), archive, now: host.now, epoch: 'synthetic-export-epoch' });
+  assert.deepEqual(shape(remote), shape(local));
+  const ops = host.wire.map(item => ({ op: (JSON.parse(item.request) as { op: string }).op, bytes: item.bytes.byteLength }));
+  assert.ok(ops.some(item => item.op === 'cell'), 'the oversized rows went through the ranged path');
+  for (const item of ops) assert.ok(item.bytes <= OPERATOR_LIMITS.responseBytes, `${item.op} answered ${item.bytes} bytes`);
+  // The row answers hold the documented bound exactly: rows as UTF-8 plus the frame and seal.
+  for (const item of ops.filter(entry => entry.op === 'rows')) assert.ok(item.bytes <= OPERATOR_LIMITS.rowBytes + 512, `rows answered ${item.bytes} bytes`);
+  for (const item of ops.filter(entry => entry.op === 'cell')) assert.ok(item.bytes <= OPERATOR_LIMITS.cellBytes + 512);
+  // Reversible: the restored values are the stored ones.
+  const target = { db: createFixtureD1(FIXTURE_SCHEMA, () => {}), bucket: createFixtureR2() }, expectedDigest = await manifestDigest(remote);
+  const restored = await restoreSnapshot({ ...target, archive, manifest: remote, expectedDigest, now: host.now });
+  assert.equal((await verifyRestore({ ...target, manifest: remote, expectedDigest, token: restored.token, now: host.now })).ok, true);
+  assert.equal(await target.db.prepare("SELECT data FROM records WHERE id='synthetic-wide-a-base64'").first('data'), base64);
+  assert.equal(await target.db.prepare("SELECT data FROM records WHERE id='synthetic-wide-b-escaped'").first('data'), '\u0001"\\'.repeat(100 * 1024));
+  assert.equal(await target.db.prepare("SELECT data FROM records WHERE id='synthetic-wide-c-emoji'").first('data'), '\u{1F9EA}'.repeat(300 * 1024));
+  // A cell range is itself bounded.
+  await assert.rejects(host.client.ask('cell', { epoch, table: 'records', pk: 'synthetic-wide-a-base64', column: 'data', offset: 0, length: OPERATOR_LIMITS.cellBytes + 1 }), refused(400));
+  await assert.rejects(host.client.ask('cell', { epoch, table: 'records', pk: 'synthetic-wide-a-base64', column: 'no_such_column', offset: 0, length: 10 }), refused(409));
+
+  // The request body: bytes, not characters, and never buffered past the limit.
+  const authorization = 'Oron-Operator ' + SECRET, url = 'https://sites-fixture.example.test/api/operator-cutover';
+  const padded = (pad: string) => JSON.stringify({ op: 'status', nonce: crypto.randomUUID(), issuedAt: host.now(), pad });
+  assert.equal((await host.send({ authorization, body: padded('\u00e9'.repeat(1900)) })).status, 200, '3.9 KiB of two-byte characters');
+  assert.equal((await host.send({ authorization, body: padded('\u00e9'.repeat(2100)) })).status, 413, '2100 characters but more than 4096 bytes');
+  let pulled = 0, cancelled = false;
+  const endless = new ReadableStream<Uint8Array>({ pull(controller) { pulled += 1; controller.enqueue(new Uint8Array(1024).fill(32)); }, cancel() { cancelled = true; } }, { highWaterMark: 0 });
+  const streamed = await operatorRequest(new Request(url, { method: 'POST', headers: { authorization }, body: endless, duplex: 'half' } as RequestInit), { stores: host.stores, grant: await grantFor(), now: host.now });
+  assert.equal(streamed.status, 413);
+  assert.ok(cancelled && pulled <= 8, `an endless body was abandoned after ${pulled} KiB`);
+  const lying = await operatorRequest(new Request(url, { method: 'POST', headers: { authorization, 'content-length': '999999' }, body: padded('') }), { stores: host.stores, grant: await grantFor(), now: host.now });
+  assert.equal(lying.status, 413);
+});
+
+test('a seal or a read that overlaps a thaw is refused: the freeze is checked again once the scan is complete', async () => {
+  const host = await sourceHost();
+  const ask = async (stores: typeof host.stores, question: Record<string, unknown>) => operatorRequest(new Request('https://sites-fixture.example.test/api/operator-cutover', { method: 'POST', headers: { authorization: 'Oron-Operator ' + SECRET }, body: JSON.stringify({ ...question, nonce: crypto.randomUUID(), issuedAt: host.now() }) }), { stores, grant: await grantFor(), now: host.now });
+  /** The same stores, with `during` run once in the middle of the next object listing: after the first check, before the answer. */
+  const overlapping = (during: () => Promise<void>) => {
+    let fired = false;
+    const bucket = new Proxy(host.stores.bucket, { get(target, property) {
+      const value = Reflect.get(target, property);
+      if (property !== 'list') return typeof value === 'function' ? value.bind(target) : value;
+      return async (...args: unknown[]) => { const page = await (value as (...input: unknown[]) => Promise<unknown>).apply(target, args); if (!fired) { fired = true; await during(); } return page; };
+    } });
+    return { db: host.stores.db, bucket };
+  };
+  let epoch = await drained(host);
+  assert.equal((await ask(host.stores, { op: 'seal', epoch })).status, 200);
+  // Thawed during the scan: nothing changed, and the seal still must not say the source is held.
+  const thawed = await ask(overlapping(async () => { await host.client.thaw(epoch); }), { op: 'seal', epoch });
+  assert.equal(thawed.status, 409);
+  assert.deepEqual(await thawed.json(), { error: 'The source is not frozen in this epoch.' });
+  // Thawed and frozen again during the scan: a different freeze, even if drained.
+  epoch = await drained(host);
+  let next = 0;
+  const refrozen = await ask(overlapping(async () => { await host.client.thaw(epoch); next = await drained(host); }), { op: 'seal', epoch });
+  assert.equal(refrozen.status, 409);
+  assert.equal((await ask(host.stores, { op: 'seal', epoch: next })).status, 200);
+  // A listing that overlaps a thaw is not answered either.
+  const listed = await ask(overlapping(async () => { await host.client.thaw(next); }), { op: 'objects', epoch: next, cursor: null });
+  assert.equal(listed.status, 409);
+  // A writer admitted during the scan (the freeze was replaced by a running source and back) is seen as well.
+  epoch = await drained(host);
+  const admitted = await ask(overlapping(async () => { await host.stores.db.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('migration:admission:11111111-1111-4111-8111-111111111111', '{"instance":"synthetic","kind":"http","admittedAt":1}', 1).run(); }), { op: 'seal', epoch });
+  assert.equal(admitted.status, 409);
 });
 
 test('a lost answer is retried harmlessly; a sealed answer opens only for its own question and secret; the surface writes nothing to the console', async t => {
