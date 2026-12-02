@@ -208,7 +208,7 @@ test('proofs: absent, bearer only, wrong, moved, expired and replayed requests a
   const sentHeaders = captured!.init.headers as Record<string, string>;
   assert.deepEqual(Object.keys(sentHeaders).sort(), ['authorization', 'content-type', 'x-oron-nonce', 'x-oron-timestamp'], 'no Sites bearer is sent in signed mode');
   assert.equal(captured!.url, `${SITE}/api/service/inbox/events`);
-  const resend = (headers: Record<string, string>, body = captured!.init.body as Buffer, path = '/api/service/inbox/events') => fetch(origin + path, { method: 'POST', headers, body });
+  const resend = (headers: Record<string, string>, body = captured!.init.body as Buffer, path = '/api/service/inbox/events') => fetch(origin + path, { method: 'POST', headers, body: body as unknown as BodyInit });
   const refused = async (response: Response, label: string) => { assert.equal(response.status, 401, label); assert.equal(response.headers.get('x-oron-inbox-receipt'), null, `${label}: no receipt`); };
   // Replay of the exact intercepted request. The signature is valid, so this refusal is receipted.
   const replay = await resend(sentHeaders);
@@ -253,9 +253,9 @@ test('receipts: the bridge uses an answer only when its receipt verifies', async
   assert.ok(await serviceRequest({ ...bridge, endpoint: 'outbox', body: outbox }));
   const unreceipted = (promise: Promise<unknown>) => promise.then(() => 'accepted', error => (error as { unreceipted?: boolean }).unreceipted === true ? 'unreceipted' : 'other');
   assert.equal(await unreceipted(serviceRequest({ ...bridge, endpoint: 'outbox', body: outbox, fetchImpl: altered((response, body) => new Response(Buffer.from(body.toString().replace('{', '{ ')), { status: response.status, headers: response.headers })) })), 'unreceipted', 'altered body');
-  assert.equal(await unreceipted(serviceRequest({ ...bridge, endpoint: 'outbox', body: outbox, fetchImpl: altered((response, body) => { const headers = new Headers(response.headers); headers.delete('x-oron-inbox-receipt'); return new Response(body, { status: response.status, headers }); }) })), 'unreceipted', 'no receipt');
-  assert.equal(await unreceipted(serviceRequest({ ...bridge, endpoint: 'outbox', body: outbox, fetchImpl: altered((response, body) => new Response(body, { status: 200, headers: response.headers })) })), 'accepted');
-  assert.equal(await unreceipted(serviceRequest({ ...bridge, endpoint: 'outbox', body: { ...outbox, generation: 'stale' }, fetchImpl: altered((response, body) => new Response(body, { status: 200, headers: response.headers })) })), 'unreceipted', 'a refusal presented as success');
+  assert.equal(await unreceipted(serviceRequest({ ...bridge, endpoint: 'outbox', body: outbox, fetchImpl: altered((response, body) => { const headers = new Headers(response.headers); headers.delete('x-oron-inbox-receipt'); return new Response(body as unknown as BodyInit, { status: response.status, headers }); }) })), 'unreceipted', 'no receipt');
+  assert.equal(await unreceipted(serviceRequest({ ...bridge, endpoint: 'outbox', body: outbox, fetchImpl: altered((response, body) => new Response(body as unknown as BodyInit, { status: 200, headers: response.headers })) })), 'accepted');
+  assert.equal(await unreceipted(serviceRequest({ ...bridge, endpoint: 'outbox', body: { ...outbox, generation: 'stale' }, fetchImpl: altered((response, body) => new Response(body as unknown as BodyInit, { status: 200, headers: response.headers })) })), 'unreceipted', 'a refusal presented as success');
   assert.equal(await unreceipted(serviceRequest({ ...bridge, endpoint: 'outbox', body: outbox, fetchImpl: (async () => Response.json({ items: [] })) as unknown as typeof fetch })), 'unreceipted', 'an answer from something that is not the ingress');
   // A receipt from one request does not verify for another.
   const a = signedJson('outbox', outbox), b = signedJson('outbox', outbox);
