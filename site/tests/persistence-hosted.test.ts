@@ -176,6 +176,13 @@ test('the private CLI refuses a hosted command without the synthetic scope, agai
     [['status', '--digest', digest], { ...settings, ORON_PERSISTENCE_SCOPE: 'hosted-synthetic', [HOSTED_ENV.databaseUrl]: 'file:local.db' }, /must be a libsql:\/\/ or https:\/\/ URL/],
     [['status', '--digest', 'short'], { ...settings, ORON_PERSISTENCE_SCOPE: 'hosted-synthetic' }, /--digest/],
     [['restore', '--digest', digest], { ...settings, ORON_PERSISTENCE_SCOPE: 'hosted-synthetic' }, /--archive/],
+    [['freeze', '--token-file', '/nonexistent/token'], settings, /ORON_PERSISTENCE_SCOPE=hosted-synthetic/],
+    [['freeze', '--token-file', '/nonexistent/token'], { ...settings, ORON_PERSISTENCE_SCOPE: 'hosted-synthetic', VERCEL_ENV: 'production' }, /does not run against production/],
+    [['freeze'], { ...settings, ORON_PERSISTENCE_SCOPE: 'hosted-synthetic' }, /--token-file/],
+    [['freeze', '--token-file', '/nonexistent/token', '--drain-seconds', '0'], { ...settings, ORON_PERSISTENCE_SCOPE: 'hosted-synthetic' }, /--drain-seconds/],
+    [['freeze-status'], settings, /ORON_PERSISTENCE_SCOPE=hosted-synthetic/],
+    [['thaw'], { ...settings, ORON_PERSISTENCE_SCOPE: 'hosted-synthetic' }, /--token-file/],
+    [['release-admission'], { ...settings, ORON_PERSISTENCE_SCOPE: 'hosted-synthetic' }, /--id/],
     [['copy-production'], settings, /Commands:/],
   ];
   for (const [args, env, message] of cases) {

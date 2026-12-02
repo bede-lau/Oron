@@ -20,7 +20,7 @@ import { PREVIEW_LIMITS, PREVIEW_OWNER_ID, PREVIEW_SESSION_COOKIE, previewSecret
 export const HOST_KIND = "vercel" as const;
 export const FIXTURE_STORAGE_MODE = "synthetic-fixture";
 /** Non-secret settings the preview may read. Credentials, signing secrets and the token key are never exposed. */
-export const PREVIEW_ENV_ALLOW_LIST = ["SITE_ORIGIN"] as const;
+export const PREVIEW_ENV_ALLOW_LIST = ["SITE_ORIGIN", "ORON_CUTOVER_FENCE"] as const;
 
 type Fixture = { DB: D1Database; BUCKET: R2Bucket };
 const FIXTURE_SLOT = Symbol.for("oron.host.vercel.fixture");

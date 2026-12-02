@@ -106,3 +106,14 @@ Integration blockers:
 ## Transient transport state (added on `codex/oron-vercel-attachments`)
 
 Staged chat attachments are rows (`records.kind = 'chat-upload-staging'`) and objects (`chat-upload-staging/`) that exist only while a browser assembles one message. They are not part of a snapshot. `exportSnapshot` refuses a source that holds any (`transient_state`), before it reads a table. Under the write freeze, `purgeTransientState` (`site/lib/host/persistence/transient.ts`) deletes them and returns a proof of two consecutive empty reads; keep that proof with the manifest. Sites never creates this state, so an export from Sites is unaffected. Details: [ATTACHMENTS.md](ATTACHMENTS.md).
+||||||| 1089982
+
+## Write freeze: unresolved gates
+
+1. **No control path for the Sites source.** The CLI reaches the hosted synthetic store only. How an operator starts and ends a freeze on the Sites database (it must not be a public route) is undecided.
+2. **Not exercised in a compiled host.** The fence is verified through the real route modules in process, not inside the compiled Worker or `next start`, because those harnesses have no private way to start a freeze.
+3. **Provider calls are not fenced.** Only storage writes are. Every entrypoint tested writes before it calls a provider; that is not proven for all routes.
+4. **Pages.** A page that writes while rendering (the first-owner link, workspace state) shows an error during a freeze.
+5. **Digest cost.** The source digest runs a full in-memory export. Real data needs the streaming form.
+6. **Cost when on.** Each writing request adds two statements (admit, release). Not measured on D1.
+7. **Admission with an unknown outcome.** If the admit statement's response is lost, the row may remain; the drain then fails closed and needs `release-admission`.

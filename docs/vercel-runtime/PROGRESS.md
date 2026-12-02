@@ -131,3 +131,14 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - Also: remove trailing blank lines in the two Markdown files `git diff --check` reports.
 - Milestone 2 broad suite on f95391e is running in ~/repos/.oron-wt-m2 (log /tmp/backend-m2.log).
 - Milestone 2 broad suite on f95391e: exit 0, tests 3639,pass 3621,fail 0,skipped 18,. Trailing blank lines removed from decisions.md and PERSISTENCE.md.
+||||||| 1089982
+
+## Cutover write freeze (branch codex/oron-vercel-write-freeze, from 1089982)
+
+- Design: admission rows and one freeze row in `keys` under `migration:`; admit is `INSERT ... WHERE NOT EXISTS(freeze)`. Fence at the storage binding (lib/host/cutover/fence.ts) so no route needs classifying; request scope via AsyncLocalStorage; 503 + Retry-After when a scope's write was refused; callbacks admitted first and get 503 without Retry-After. No expiry anywhere; drain timeout marks the freeze failed and it stays frozen.
+- Saved: lib/host/cutover/{admission,fence,runtime}.ts; store.ts db()/runtime() go through the fence when ORON_CUTOVER_FENCE=synthetic; route.ts and mcp/route.ts exports wrapped; 8 waitUntil call sites pass handOff(work). Tests, CLI and docs pending.
+- tests/cutover-freeze.test.ts 10/10 (admission, multi-instance drain, hand-off, stream, crash, unknown outcome, cancel and epochs, digests). Scope is held past the response only for event streams. Entrypoint tests, CLI, docs pending.
+- tests/cutover-entrypoints.test.ts 6/6 through the real API and MCP routes (fence off, scheduler, Telegram, HTTP, MCP, Google callback expiry). Audit so far during a freeze: GET /api/state 503 (writes lazily), metrics, privacy-revision, export, failover, goals 200; MCP oron_status and oron_refresh_memory 200, run_updates, check_goals, check_watches 503. Still to do: confirm why oron_refresh_memory and GET /api/state behave that way, page and server-action entrypoints, CLI, docs, full checks.
+- CLI freeze commands and refusal cases added; store-access structural test added; architecture, design, decisions and PERSISTENCE gates written. Full verification pending.
+- First full run: backend 3636/3618 pass/0 fail, both builds and next start e2e passed, but all 54 compiled Worker checks failed: fence.ts generated a random instance id at module load, which workerd forbids. Now chosen on first use. Rerunning.
+- Checkpoint evidence after the fix, Node v24.23.0, all exit 0, fixture only: tsc; lint 0 errors; test:backend 3636 tests, 3618 pass, 0 fail, 18 skipped; Sites build; workerd 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel; next start e2e 3/3. Known gap at this checkpoint (review): provider calls before the first storage write are not admitted, and handOff receives an already-started promise. Next: admission before mutating provider dispatch; handOff takes a factory.

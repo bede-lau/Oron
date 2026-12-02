@@ -1,3 +1,4 @@
+import { handOff } from '../host/cutover/runtime';
 import {NotionClient,GoogleClient,ProviderApiError,type SourceDocument} from './providers';
 import {googleToken} from './google';
 import {GitHubClient,validateRepo} from './github';
@@ -121,7 +122,7 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
    // Backfill can recover ordinary enqueue failures without failing a committed sync.
    try{await (await import('./auto-memory')).enqueueMemorySource(owner,current.id);}catch(error){if(isOverloadError(error))throw error;/* scheduled backfill retries eligible anchors */}
   }else{
-   const enqueue=import('./auto-memory').then(async({enqueueMemorySource,refreshAutoMemory})=>{await enqueueMemorySource(owner,current.id);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(enqueue);}catch{void enqueue;}
+   const enqueue=import('./auto-memory').then(async({enqueueMemorySource,refreshAutoMemory})=>{await enqueueMemorySource(owner,current.id);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(handOff(enqueue));}catch{void enqueue;}
   }
   // Only changed content is an event: an unchanged scheduled sync must not churn digests or cancel in-flight analysts.
   if(String(current.content??'')!==content){try{const {recordEvent}=await import('./events');await recordEvent(owner,{type:'source.revision.changed',key:`${source.id}:${revision}`,note:'content changed'});}catch(error){if(isOverloadError(error))throw error;/* ordinary telemetry failure never blocks a refresh */}}

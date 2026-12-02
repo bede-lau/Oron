@@ -1,3 +1,4 @@
+import { handOff } from '../host/cutover/runtime';
 import { db, get, put, remove, runtime, seal, unseal, settings, type Data } from './store';
 import { normalizeInboxEvent, inboxHash } from './inbox';
 import type { InboxEvent } from './inbox-types';
@@ -736,7 +737,7 @@ export async function requestWhatsAppAdvisoryLookup(owner: string, ownerText: st
     await db().prepare("UPDATE records SET data=json_set(data,'$.sourceRecordId',?,'$.sourceRevision',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='queued' AND json_extract(data,'$.accountGeneration')=?")
       .bind(evidence.id, evidence.revision, Date.now(), owner, KIND, id, existing.accountGeneration).run();
     const work = processWhatsAppAdvisory(owner, id).catch(() => undefined);
-    try { const workers = await import('cloudflare:workers'); workers.waitUntil(work); }
+    try { const workers = await import('cloudflare:workers'); workers.waitUntil(handOff(work)); }
     catch { await work; }
     return { handled: true, message: 'I found the retained WhatsApp message and started the private invitation check. I’ll send you the result here.' };
   }

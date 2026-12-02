@@ -1,3 +1,4 @@
+import { handOff } from "../host/cutover/runtime";
 import type { ChatGPTUser } from "@/app/chatgpt-auth";
 import { conversationStore, PRIVACY_REVISION_KIND, privacyRevisionId } from "./conversations";
 import { db, get, list, listSourceMetadata, runtime, settings } from "./store";
@@ -15,7 +16,7 @@ import { googleTasksScope } from "./google";
 
 function scheduleAttachmentCleanup(owner: string) {
   const cleanup = drainChatAttachmentCleanups(owner).catch(() => console.error("Attachment cleanup retry failed"));
-  try { waitUntil(cleanup); } catch { void cleanup; }
+  try { waitUntil(handOff(cleanup)); } catch { void cleanup; }
 }
 
 /** The request-safe, owner-scoped payload shared by SSR and GET /api/state. */

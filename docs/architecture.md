@@ -369,7 +369,6 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 - The inner loop continues with `previous_response_id`, so requests are sent with `store: true`. OpenAI therefore retains the task instruction, the model's actions and the screenshots of the public store pages as stored response state under its own retention policy. Oron keeps no screenshots: they are held in memory for one turn and never written to a store or log. This is one reason nothing private may enter the VM.
 - The executor service keeps jobs and leases in memory and is single-instance: run one process. Jobs are lost on restart; sandboxes are not, so the service reconciles against the provider on start and every minute, and the provider TTL is the backstop. Stored jobs are capped (200) and finished jobs are dropped after 24 hours; a job whose sandbox is not confirmed removed is kept until it is. A request key names one task; reuse for a different task is refused.
 
-
 ## Tracked Telegram calendar commitments
 
 An ordinary owner commitment can start in typed, unscoped chat in Telegram or on the web. The shared model router selects `capture_personal_commitment` and proposes literal fields from that turn. The handler checks those fields, resolves a single local day and one-off reminder time, and uses the existing private review in chat. An exact confirmation can resume the latest review after a detour. The follow-up write checks that the review still exists, matches the proposal, and is current. It records that review message as evidence. A reminder is optional and delivery leaves the commitment unfinished. The provider-backed invitation path below uses its own evidence and approval rules.
@@ -596,3 +595,38 @@ Status: **implemented** on `codex/oron-vercel-attachments`, **verified locally**
 | Limits | 5 files, 4 MiB each, 6 MiB combined (`lib/oron/attachment-types.ts`) | the same constants, checked at open, at send and by the chat handler |
 
 Module boundaries: `lib/oron/chat-upload-staging.ts` owns staging records (`records.kind = 'chat-upload-staging'`) and objects (`chat-upload-staging/{owner}/{reference}/`) through the existing `db()` and `BUCKET` ports. `app/api/chat-uploads/[[...path]]/route.ts` owns HTTP and depends on the chat route only through its exported `POST` handler, which it calls with the rebuilt multipart request. The chat handler, `auth.ts`, `attachments.ts` and the host composition do not know staging exists. The full contract is in [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md).
+||||||| 1089982
+
+## Cutover write freeze (synthetic, off by default)
+
+Intended use: stop every writer on the source, prove it has stopped, then export. Implemented and verified on fixture stores only. Nothing here runs unless `ORON_CUTOVER_FENCE` is exactly `synthetic`; with it absent, `db()`, `runtime()`, the route exports and `handOff` return what they were given.
+
+**Contract** (`site/lib/host/cutover/`)
+
+| Module | Owns |
+| --- | --- |
+| `admission.ts` | The durable records and their state machine. No host, no environment. |
+| `fence.ts` | Storage bindings that require an admission to write, and the request scope. |
+| `runtime.ts` | Binding the fence to the host: `hostDatabase`, `hostEnvironment`, `fencedApi`, `fencedMcp`, `handOff`. |
+
+**Records**, all in `keys` under `migration:` (outside the application namespace and the export):
+
+- `migration:admission:<id>`: one row per admitted writer, with its instance and kind. No expiry, no heartbeat.
+- `migration:freeze`: `{ epoch, status: draining | drained | failed, deadline, digest }` plus the operator's token.
+- `migration:freeze-epoch`: the last epoch used. Each freeze takes the next one in the same batch that creates it.
+
+**Fencing.** Admission is one statement: `INSERT ... SELECT ... WHERE NOT EXISTS (freeze row)`. The freeze is one insert into the same table. The database serialises them, so a writer is either a row the drain can see or is refused. This holds for any number of host instances on one database.
+
+**Where the fence sits.** At the storage bindings, not per route. `db()` and `runtime().BUCKET` in `lib/oron/store.ts` are the only places the application reaches storage (a test asserts this), and with the fence on both return fenced bindings: a single plain `SELECT`, `get`, `head` and `list` pass; every other statement, any batch containing one, `exec`, `put` and `delete` first require an admission. A route is therefore open during a freeze exactly when it does not write, whatever its method.
+
+**Request scope.** `fencedApi` and `fencedMcp` run the handler in an `AsyncLocalStorage` scope. The first write takes one admission for the request; it is released when the handler returns (for an event stream, when the body ends). If any write in the scope was refused, even one the handler caught, the answer is replaced by 503 with `Retry-After: 30`, so a request that could not write never reports success. Authentication is the handler's own and runs first: an unauthenticated scheduler or Telegram call is still 401, and an authenticated one is refused at its first write, which is the scheduler nonce or the Telegram update insert, before any lock or update is consumed.
+
+**Background work.** Each `waitUntil` call site passes `handOff(work)`. It adds a holder to the scope synchronously, before the request returns, takes the admission if the request had not yet written, marks the row `background`, and releases when the work settles. Work outside any scope writes under an admission of its own per operation.
+
+**Provider callbacks.** A `GET .../callback` is admitted before the handler runs. During a freeze it gets 503 with no `Retry-After` and a page asking the user to start again: no provider code is spent and the pending state is not consumed. Nothing retries a provider redirect, and none is promised. After a thaw the pending state follows its existing rules unchanged (Google: ten minutes from start, single use).
+
+**Drain.** `awaitDrain` polls the admission rows. Zero rows: it records the source digest and marks the freeze `drained`. Deadline reached with rows left: it marks the freeze `failed`; the source stays frozen and no row is removed. A process that crashed holding an admission is never assumed stopped; only `removeAdmission` with an operator's attestation removes its row. `confirmQuiescent` proves, at the moment of the call, the epoch, the drained status, zero admissions and an unchanged digest.
+
+**Control.** No route starts, ends or reports a freeze. The controls are library functions and the private CLI (`freeze`, `freeze-status`, `thaw`, `release-admission`), which reaches the hosted synthetic store only.
+
+**Limits.** The fence stops storage writes, not provider calls: a handler that calls a provider before its first write would make that call during a freeze. A page that writes while rendering shows an error during a freeze rather than a 503. A write through a raw binding bypasses the fence; `confirmQuiescent` detects the resulting change.
