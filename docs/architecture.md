@@ -517,3 +517,7 @@ The saved commitment can show its original message alongside a separately verifi
 ### Private student merchant requests
 
 The signed student workspace hosts editable drafts for four merchant requests. One sealed review binds the current grant, exact fields and target version. A conditional insert or update saves the encrypted draft. A status check can return the receipt after an interruption. Copy uses the exact saved version. A separately reviewed follow-up binds the current draft version and saves one workspace-only task through the student commitment store. The student makes the call or sends the message through their own provider.
+
+### Exact group meeting details
+
+The group proposal carries the selected format and optional meeting details. The selected format is separate from a member’s preference. A change to the time, format or place creates a new proposal ID, clears votes and invalidates old approvals for an unstarted Calendar copy. A private calendar export and reviewed Google event name the same agreed place. A provider receipt must match the reviewed location. Telegram uses a generic notice scoped to the current proposal.

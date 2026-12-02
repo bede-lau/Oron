@@ -643,3 +643,11 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 | Editable | Choose one request kind, own merchant, optional literal email and exact message text. Provide category-specific guidance outside the draft body. | Signed browser edits two independent student sessions and validates the complete review. |
 | Reviewed or saved | Encrypt one exact approved version. An intervening draft change invalidates an unused edit review. A repeat returns the exact saved receipt. | Signed route tests cover stale review, peer access and duplicate confirmation. Browser simulates a response lost after persistence. |
 | Copy and follow up | Copy uses the latest verified version. An optional exact follow-up goes to the private workspace. | Compiled fixture verifies changed-draft refusal, a single task and zero outbound fetches. |
+
+## Group plan format and place
+
+| State | Contract | Verification |
+| --- | --- | --- |
+| Proposal | The proposer submits a time inside the current shared availability, plus the format and its displayed place. Older time-only plans remain readable and show their missing format. | Signed two-member browser displays the exact new proposal and separate personal preferences. |
+| Changed proposal | A change to time, format or place creates a new plan ID and clears its votes. Each vote applies only to the displayed current proposal. | Test a format or place change without moving the time and refuse a delayed vote for the old proposal. |
+| Calendar review and receipt | After agreement, the group record and its revision authorize a private calendar review carrying the same displayed location. The Google readback must return that exact location. | Compiled fixture refuses a wrong provider location and verifies only the matching record. |

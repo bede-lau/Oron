@@ -19,9 +19,9 @@ type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availabil
   | { operation:"set-plan-notices"; enabled:boolean }
   | { operation:"clear-plan-notices" }
   | { operation:"set-telegram-notices"; enabled:boolean; binding?:string }
-  | { operation:"reschedule-plan"; planId:string;start:number;end:number }
+  | { operation:"reschedule-plan"; planId:string;start:number;end:number;format?:PlanFormat;place?:string }
   | { operation: "share-availability"; start: number; end: number }
-  | { operation: "propose-plan"; title: string; start: number; end: number }
+  | { operation: "propose-plan"; title: string; start: number; end: number;format:PlanFormat;place?:string }
   | { operation: "accept-plan" | "unavailable-plan" | "withdraw-plan" | "withdraw-plan-vote" | "export-plan"; planId: string }
   | GroupTaskOperation
   | { operation: "invite" | "revoke"; participant: string };
@@ -29,6 +29,7 @@ const deliveryText={queued:'Telegram queued',deferred:'Waiting for your delivery
 const noticeText={
   proposed:"A member proposed a plan.",
   "time-changed":"The proposer changed the time. Review the new time before accepting again.",
+  "details-changed":"The proposer changed plan details. Review the current plan before accepting again.",
   accepted:"A member accepted the plan.",
   agreed:"Everyone agreed to the plan.",
   "vote-withdrawn":"A member withdrew their acceptance.",
@@ -40,6 +41,14 @@ const formatLabels = {
   "in-person": "In person",
   either: "Either works",
 } satisfies Record<MeetingFormat, string>;
+type PlanFormat=Exclude<MeetingFormat,'either'>;
+const planFormatLabels={online:'Online','in-person':'In person'} satisfies Record<PlanFormat,string>;
+type PlanDetails={format?:PlanFormat;place?:string};
+function planDetails(plan:unknown):PlanDetails{
+ if(!plan||typeof plan!=='object')return {};
+ const value=plan as Record<string,unknown>,format=value.format;
+ return {...(format==='online'||format==='in-person'?{format}:{}),...(typeof value.place==='string'?{place:value.place}:{})};
+}
 type Closed = { access: "left" | "declined" };
 const selfMembership = (input: Operation | undefined) => input?.operation === "join" || input?.operation === "decline" || input?.operation === "leave";
 function closed(value: unknown): value is Closed {
@@ -118,6 +127,8 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [calendarBusy, setCalendarBusy] = useState(false);
+  const [proposalFormat,setProposalFormat]=useState<PlanFormat|''>('');
+  const [rescheduleFormat,setRescheduleFormat]=useState<{planId:string;format:PlanFormat|''}|null>(null);
   const [membershipRecovery, setMembershipRecovery] = useState(false);
   const pending = useRef(false);
   const path = `${api}/${encodeURIComponent(initial.id)}`;
@@ -195,6 +206,14 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
         } catch {
           setError("The group changed. Refresh the group before choosing a window to withdraw.");
         }
+      } else if (reason instanceof GroupRequestError && reason.status===409 && input && ['propose-plan','reschedule-plan','accept-plan','unavailable-plan','withdraw-plan','withdraw-plan-vote'].includes(input.operation)) {
+        try {
+          const latest=await requestGroup<GroupView>(path);
+          if(requestVersion.current===currentRequest && "title" in latest)setView(latest);
+          setError("The plan changed. Current details are refreshed. Review them before responding.");
+        } catch {
+          setError("The plan changed. Refresh the group before responding.");
+        }
       } else setError(reason instanceof Error ? reason.message : "I couldn’t refresh the group.");
       return false;
     } finally {
@@ -266,6 +285,9 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   const myFormat = view && view.access !== "invited"
     ? view.members.find(member => member.actor === actor)?.meetingFormat
     : undefined;
+  const currentPlan=view && view.access!=="invited"?view.plan:null;
+  const currentPlanDetails=planDetails(currentPlan);
+  const formatMatchesPreference=!!currentPlanDetails.format&&!!myFormat&&(myFormat==='either'||myFormat===currentPlanDetails.format);
 
   async function proposePlan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -274,8 +296,13 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     const start = Date.parse(String(values.get("start")) + "Z");
     const end = Date.parse(String(values.get("end")) + "Z");
     const current=view && view.access!=="invited"?view.plan:null;
-    const operation:Operation=current?{operation:"reschedule-plan",planId:current.id,start,end}:{operation:"propose-plan",title:String(values.get("title")??""),start,end};
-    if(await change(operation))form.reset();
+    const selected=values.get("format"),format=selected==='online'||selected==='in-person'?selected:undefined;
+    const place=String(values.get("place")??"").trim();
+    if(!current&&!format){setError('Choose whether this plan is online or in person.');return;}
+    if(format==='in-person'&&!place){setError('Add the place for an in-person plan.');return;}
+    const details=format?{format,...(current?{place}:{...(place?{place}:{})})}:{};
+    const operation:Operation=current?{operation:"reschedule-plan",planId:current.id,start,end,...details}:{operation:"propose-plan",title:String(values.get("title")??""),start,end,format:format!,...(place?{place}:{})};
+    if(await change(operation)){form.reset();setProposalFormat('');}
   }
 
   async function reviewInMyCalendar() {
@@ -428,15 +455,20 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
         {view.plan ? <div className="space-y-2">
           <p className="break-words font-medium">{view.plan.title}</p>
           <p className="text-sm">{timeRange(view.plan)}</p>
+          {currentPlanDetails.format?<><p className="text-sm">Meeting format · {planFormatLabels[currentPlanDetails.format]}</p>{currentPlanDetails.place&&<p className="text-sm">{currentPlanDetails.format==='in-person'?'Place':'Online platform or detail'} · {currentPlanDetails.place}</p>}</>:<p className="text-sm">Meeting format was not recorded for this older plan.</p>}
+          {currentPlanDetails.format&&<p className="text-sm">{!myFormat?'You have not shared a meeting preference.':formatMatchesPreference?'This format matches your shared preference.':'This plan does not match your shared preference. You can still choose your response.'}</p>}
           <p className="text-sm">{view.plan.agreed ? "Everyone accepted." : `${view.plan.acceptedBy.length} of ${view.members.filter(member => member.state === "joined").length} members accepted.`}</p>
           {!view.plan.agreed&&<p className="text-sm">{view.plan.unavailableCount} unavailable · {view.plan.awaitingCount} awaiting a response</p>}
           <p className="text-sm">Your response · {view.plan.myResponse==="accepted"?"Accepted":view.plan.myResponse==="unavailable"?"Can’t make this time":"No response yet"}</p>
           {view.plan.proposer===actor && <details key={view.plan.id} className="text-sm">
-            <summary>Change proposed time</summary>
+            <summary>Change proposal</summary>
             <form className="mt-2 flex flex-wrap items-end gap-3" onSubmit={event=>void proposePlan(event)}>
-              <label>New start (UTC)<input className={inputClass+" block"} type="datetime-local" name="start" defaultValue={new Date(view.plan.start).toISOString().slice(0,16)} required/></label>
-              <label>New end (UTC)<input className={inputClass+" block"} type="datetime-local" name="end" defaultValue={new Date(view.plan.end).toISOString().slice(0,16)} required/></label>
-              <Button type="submit" disabled={busy}>Propose changed time</Button>
+              <label>New start (UTC)<input className={inputClass+" block"} type="datetime-local" name="start" step={1} defaultValue={new Date(view.plan.start).toISOString().slice(0,19)} required/></label>
+              <label>New end (UTC)<input className={inputClass+" block"} type="datetime-local" name="end" step={1} defaultValue={new Date(view.plan.end).toISOString().slice(0,19)} required/></label>
+              <label>Meeting format<select className={inputClass+" block"} name="format" defaultValue={currentPlanDetails.format??''} disabled={busy} onChange={event=>setRescheduleFormat({planId:view.plan!.id,format:event.target.value==='online'||event.target.value==='in-person'?event.target.value:''})}><option value="">Keep recorded format</option><option value="online">Online</option><option value="in-person">In person</option></select></label>
+              <label>{((rescheduleFormat?.planId===view.plan.id?rescheduleFormat.format:'')||currentPlanDetails.format)==='in-person'?'Place':'Online platform or detail (optional)'}<input className={inputClass+" block"} name="place" maxLength={120} defaultValue={currentPlanDetails.place??''} required={((rescheduleFormat?.planId===view.plan.id?rescheduleFormat.format:'')||currentPlanDetails.format)==='in-person'} disabled={busy}/></label>
+              <p className="basis-full text-sm">Changing meeting details creates a fresh proposal, so everyone responds again.</p>
+              <Button type="submit" disabled={busy}>Review updated proposal</Button>
             </form>
           </details>}
           <div className="flex flex-wrap gap-2">
@@ -459,6 +491,8 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
           <div className="flex flex-wrap items-end gap-3">
             <label className="text-sm">Plan start (UTC)<input className={inputClass + " block"} type="datetime-local" name="start" required /></label>
             <label className="text-sm">Plan end (UTC)<input className={inputClass + " block"} type="datetime-local" name="end" required /></label>
+            <label className="text-sm">Meeting format<select className={inputClass + " block"} name="format" required value={proposalFormat} disabled={busy} onChange={event=>setProposalFormat(event.target.value==='online'||event.target.value==='in-person'?event.target.value:'')}><option value="" disabled>Choose a format</option><option value="online">Online</option><option value="in-person">In person</option></select></label>
+            <label className="text-sm">{proposalFormat==='in-person'?'Place':'Online platform or detail (optional)'}<input className={inputClass + " block"} name="place" maxLength={120} required={proposalFormat==='in-person'} disabled={busy}/></label>
             <Button type="submit" disabled={busy}>Propose a plan</Button>
           </div>
         </form> : <p className="text-sm">Share an overlapping time to propose a plan.</p>}
