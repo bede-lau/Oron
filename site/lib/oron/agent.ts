@@ -256,7 +256,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const lumaSignupRequest=!!options.turn&&lumaSignupApi?.offersLumaSignup(message)===true;
  const gmailCaptureApi=commitmentTurn&&modelFirst&&options.turn
   &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
-  &&/from gmail:/i.test(message)?await import('./gmail-commitment-source'):null;
+  &&/from (?:this )?gmail(?: message)?\s*:/i.test(message)?await import('./gmail-commitment-source'):null;
  const gmailCapture=gmailCaptureApi?.gmailCommitmentRequest(message);
  const documentCaptureApi=commitmentTurn&&modelFirst&&options.turn
   &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
@@ -475,24 +475,28 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Neutral private-operation prompts never offer this handoff.
  if(groceryAdmission==='continue'&&!privateHandoff&&!calendarCancellation)
   workspaceCandidates.push('continue_workspace_chat');
- const boundDocumentReview=!!commitment&&!!commitmentAnchor?.commitmentProposal?.documentSource;
+ const boundPrivateSourceReview=!!commitment&&!!(commitmentAnchor?.commitmentProposal?.documentSource
+  ||commitmentAnchor?.commitmentProposal?.gmailSource?.bodyWitness);
  const workspaceChoice=ownedEventContinuation?null:inventoryRequest
   ?await routeWorkspace(['read_owner_commitments'],'The owner wants to read their private commitment inventory, see one listed item, or reopen its linked review. The original text and saved commitments stay with the handler.',true)
   :documentCapture
   ?await routeWorkspace(['review_document_commitment'],'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
-  :boundDocumentReview
-  ?await routeWorkspace(['review_personal_commitment'],'The owner is continuing an active private document commitment review. The current text and reviewed fields stay with the handler.',true)
+  :boundPrivateSourceReview
+  ?await routeWorkspace(['review_personal_commitment'],'The owner is continuing an active commitment review from a private source. The current text and reviewed fields stay with the handler.',true)
   :gmailCapture
-  ?await routeWorkspace(['review_gmail_commitment'],'The owner wants to review a commitment tied to one selected private Gmail message. The original task and exact link stay with the handler.',true)
+  ?await routeWorkspace(['review_gmail_commitment'],gmailCapture.mode==='body'
+   ?'The owner wants to identify one commitment in a selected private Gmail message. Only the private reader can open it.'
+   :'The owner wants to review a commitment tied to one selected private Gmail message. The original task and exact link stay with the handler.',true)
   :calendarCancellation
   ?await routeWorkspace(['review_calendar_cancellation'],'The owner wants to review cancellation of an existing Google Calendar event. The original request and exact target stay with the resolver.',true)
   :await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
  const workspaceSelection=workspaceChoice?.tool==='continue_workspace_chat'?null:workspaceChoice;
  if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
  if(documentCapture&&workspaceSelection?.tool!=='review_document_commitment'
-   ||boundDocumentReview&&workspaceSelection?.tool!=='review_personal_commitment'){
+   ||gmailCapture?.mode==='body'&&workspaceSelection?.tool!=='review_gmail_commitment'
+   ||boundPrivateSourceReview&&workspaceSelection?.tool!=='review_personal_commitment'){
   return saveDeterministicAnswer({reply:{summary:'I couldn’t open that commitment review. Try again',sections:[],sources:[],followUp:null},
-   completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'commitment_document_route_unavailable',sourceRevisions:[],anchor:false});
+   completion:{status:'needs_input',checks:[],limitations:[]},details:gmailCapture?.mode==='body'?{commitmentClosed:true}:{},reason:'commitment_document_route_unavailable',sourceRevisions:[],anchor:false});
  }
  if(workspaceSelection?.tool==='review_calendar_cancellation'&&calendarCancellation&&options.turn){
   const result=await prepareCalendarCancellation(owner,message,ownerTimeZone);
@@ -596,8 +600,18 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return handleCommitment({...drafted,draft:{...drafted.draft,documentSource:evidence.source}},undefined,evidence);
  }
  if(workspaceSelection?.tool==='review_gmail_commitment'&&gmailCapture&&gmailCaptureApi){
+  if(!gmailCapture.id)return handleCommitment({kind:'reply',summary:'Send a direct Gmail message link from the connected account',...(gmailCapture.mode==='body'?{closed:true}:{})});
+  if(gmailCapture.mode==='body'){
+   const evidence=await latency.measure('gmail_retrieval',()=>gmailCaptureApi.readGmailCommitmentSource(owner,gmailCapture.id!,undefined,'body'));
+   if(!evidence?.selectedBody)return handleCommitment({kind:'reply',closed:true,summary:'I couldn’t read a plain-text message directly sent by or addressed to your Gmail account. You can type the task instead'});
+   const {draftSelectedEmailCommitment}=await import('./gmail-commitment-extraction');
+   const result=await latency.measure('document_retrieval',()=>draftSelectedEmailCommitment(evidence.selectedBody!,{timeZone:ownerTimeZone,telegramReady}));
+   const accounting='model' in result&&result.model?{stages:[modelStageReceipt('email_commitment_extraction',result.model,'completed',{usage:result.usage})]}:undefined;
+   const drafted=result.transition;
+   if(drafted.kind!=='reply'||!('draft' in drafted)||!drafted.draft)return handleCommitment({kind:'reply',closed:true,summary:drafted.kind==='reply'?drafted.summary:'Review an exact commitment first'},accounting);
+   return handleCommitment({...drafted,draft:{...drafted.draft,gmailSource:evidence.source}},accounting);
+  }
   const drafted=commitmentFromTurn(gmailCapture.capture,undefined,commitmentOptions);
-  if(!gmailCapture.id)return handleCommitment({kind:'reply',summary:'Send a direct Gmail message link from the connected account'});
   if(drafted?.kind!=='reply'||!drafted.draft)return handleCommitment(drafted??{kind:'reply',summary:'What should I remember from that message?'});
   const evidence=await gmailCaptureApi.readGmailCommitmentSource(owner,gmailCapture.id);
   if(!evidence)return handleCommitment({kind:'reply',summary:'I couldn’t verify that Gmail message. Check the link and connected account'});

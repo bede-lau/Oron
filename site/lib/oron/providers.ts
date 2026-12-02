@@ -1,3 +1,4 @@
+import { gmailInlineBody } from './gmail-inline-body';
 import type {Data} from './store';
 export interface SourceDocument {
   id: string;
@@ -959,6 +960,17 @@ export class GoogleClient extends ReadOnlyProvider {
       throw new TypeError("Gmail message IDs must contain between 1 and 8 safe IDs.");
     }
     return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, false, true));
+  }
+
+  /** Reads one selected message's inline body and identity without attachment or thread requests. */
+  async readGmailInlineMessage(id: string) {
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new TypeError('Invalid Gmail message ID.');
+    const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}`);
+    url.searchParams.set('format','full');
+    url.searchParams.set('fields','id,threadId,internalDate,labelIds,payload');
+    const message=await this.requestJson(url,this.accessToken);
+    if (message.id!==id) throw new ProviderApiError('Google','Gmail returned a different message than the requested ID.',502);
+    return {message,body:gmailInlineBody(message.payload)};
   }
 
   /** Read only selected headers and IDs in one known Gmail message or thread. */
