@@ -152,6 +152,28 @@ export async function serviceRequest({ origin, token, endpoint, body, fetchImpl 
   return response.status === 204 ? {} : response.json();
 }
 
+/**
+ * Sends one incoming event. An event with an image goes as one multipart request with the image as raw bytes
+ * (`image-event`), which stays under a 4.5 MB host request cap; the JSON form with base64 does not for an image
+ * over about 3.3 MB. Every answer of that route carries `X-Oron-Inbox-Image-Event`. A server without the route
+ * answers from its general handler without that header (400, 404, 405 or 415): it gets the original JSON
+ * `events` request instead.
+ */
+export async function eventRequest({ origin, token, body, fetchImpl = fetch, timeoutSignal = (milliseconds) => AbortSignal.timeout(milliseconds) }) {
+  const inline = () => serviceRequest({ origin, token, endpoint: 'events', body, fetchImpl, timeoutSignal });
+  if (!body?.image || typeof body.image.data !== 'string' || !body.image.data) return inline();
+  const base = validateSiteOrigin(origin);
+  if (typeof token !== 'string' || !token.trim()) throw new Error('ORON_SERVICE_TOKEN is required');
+  const { data, ...image } = body.image;
+  const form = new FormData();
+  form.set('event', JSON.stringify({ ...body, image }));
+  form.set('image', new Blob([Buffer.from(data, 'base64')], { type: 'application/octet-stream' }), 'image');
+  const response = await fetchImpl(`${base}/api/service/inbox/image-event`, { method: 'POST', redirect: 'error', signal: timeoutSignal(45_000), headers: { 'OAI-Sites-Authorization': `Bearer ${token}` }, body: form });
+  if (!response.headers?.get?.('x-oron-inbox-image-event') && [400, 404, 405, 415].includes(response.status)) { await response.body?.cancel?.().catch(() => undefined); return inline(); }
+  if (!response.ok) { const error = new Error(`Service request failed (${response.status})`); error.status = response.status; throw error; }
+  return response.status === 204 ? {} : response.json();
+}
+
 export function validateDelivery(delivery, accountId, selfJids = [accountId]) {
   const chatId = normalizeJid(delivery?.chatId);
   if (!delivery || delivery.provider !== 'whatsapp' || delivery.accountId !== accountId || !chatId || selfJids.map(normalizeJid).includes(chatId) || !/^[a-zA-Z0-9_-]{1,160}$/.test(delivery.id ?? '') || typeof delivery.token !== 'string' || !delivery.token || typeof delivery.text !== 'string' || !delivery.text.trim() || delivery.text.length > MAX_TEXT_CHARS) {

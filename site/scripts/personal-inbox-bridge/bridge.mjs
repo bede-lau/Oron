@@ -4,7 +4,7 @@ import { stdin, stdout } from 'node:process';
 import path from 'node:path';
 import { chmod, mkdir, readdir, lstat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { LocalSpool, bindInstallationAccount, loadInstallationState, serviceRequest, validatePrivateJid, validateSiteOrigin, unwrapMessage, MAX_IMAGE_BYTES } from './core.mjs';
+import { LocalSpool, bindInstallationAccount, loadInstallationState, eventRequest, serviceRequest, validatePrivateJid, validateSiteOrigin, unwrapMessage, MAX_IMAGE_BYTES } from './core.mjs';
 import { BridgeRuntime } from './runtime.mjs';
 import { createConnectionLifecycle, formatDisconnectDiagnostic } from './connection.mjs';
 
@@ -91,7 +91,7 @@ async function run() {
   let closing = false;
   let lifecycle;
   let socketOpenedAt = null;
-  const req = (endpoint, body) => serviceRequest({ origin: config.origin, token: config.token, endpoint, body });
+  const req = (endpoint, body) => endpoint === 'events' ? eventRequest({ origin: config.origin, token: config.token, body }) : serviceRequest({ origin: config.origin, token: config.token, endpoint, body });
   const receiveOnly = receiveOnlyRequested();
   const runtime = new BridgeRuntime({ spool, request: req, sendMessage: (...args) => sock.sendMessage(...args), sessionId: installation.sessionId, receiveOnly });
   let classMonitor = null, classBrowser = null, classRefreshTimer = null, refreshingClassWindow = false, classConnection = 0, classReady = false;
