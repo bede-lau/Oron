@@ -523,3 +523,7 @@ The signed student workspace hosts editable drafts for four merchant requests. O
 The owner can attach a selected Notion page or supported Drive file to a typed commitment in Telegram or web chat. The private model selector receives a description of the operation. The adapter registry resolves the exact provider ID, checks the saved app scope and fetches only metadata. Notion requires the selected page to be imported and eligible. Drive checks the saved type and optional folder against the selected file. The task and due date come from the owner.
 
 The shared confirmation transaction checks the current source and connection, the version observed during review and the exact chat review. Status still works after a source changes or loses access. The original citation drops from fresh status replies when it cannot be verified. Action approval and provider readback follow their existing separate lifecycle.
+
+### Exact group meeting details
+
+The group proposal carries the selected format and optional meeting details. The selected format is separate from a member’s preference. A change to the time, format or place creates a new proposal ID, clears votes and invalidates old approvals for an unstarted Calendar copy. A private calendar export and reviewed Google event name the same agreed place. A provider receipt must match the reviewed location. Telegram uses a generic notice scoped to the current proposal.

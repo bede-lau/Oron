@@ -47,7 +47,7 @@ test('an unanimously agreed group plan opens an exact private review and preserv
  await change('student-b',{operation:'join'});
  const day=new Date(Date.now()+3*86_400_000).toISOString().slice(0,10),start=Date.parse(day+'T16:00:00Z'),end=Date.parse(day+'T18:00:00Z');
  assert.equal((await change('student-a',{operation:'share-availability',start,end})).status,200);assert.equal((await change('student-b',{operation:'share-availability',start,end})).status,200);
- assert.equal((await change('student-a',{operation:'propose-plan',title:'Physics problem session',start:start+15*60_000,end:start+75*60_000})).status,200);
+ assert.equal((await change('student-a',{operation:'propose-plan',title:'Physics problem session',start:start+15*60_000,end:start+75*60_000,format:'in-person',place:'Library Room 2'})).status,200);
  assert.equal((await change('student-a',{operation:'accept-plan',planId:(await(await f.request('student-a','/api/group-coordination/'+group.id)).json()).plan.id})).status,200);
  assert.equal((await change('student-b',{operation:'accept-plan',planId:(await(await f.request('student-b','/api/group-coordination/'+group.id)).json()).plan.id})).status,200);
  const read=await f.status('student-a');
@@ -69,6 +69,7 @@ test('an unanimously agreed group plan opens an exact private review and preserv
  await page.waitForURL('**/#student-google-calendar');
  const review=page.getByRole('region',{name:'Create a Google Calendar event'});
  await review.getByText('Physics problem session',{exact:true}).waitFor();
+ await review.getByText('In person · Library Room 2',{exact:true}).waitFor();
  await review.getByText(day+' '+ '16:15:00 to '+day+' 17:15:00 · UTC',{exact:true}).waitFor();
  await review.getByText(/Private visibility · No guests or alerts/).waitFor();
  await review.getByText('Private copy of an agreed group plan',{exact:true}).waitFor();
@@ -87,6 +88,7 @@ test('an unanimously agreed group plan opens an exact private review and preserv
  await review.getByRole('button',{name:'Confirm and create event'}).waitFor();f.loseInsert(true);f.hideRead(true);
  await review.getByRole('button',{name:'Confirm and create event'}).click();await review.getByText(/Creation is unverified/).waitFor();
  assert.equal(f.inserts.length,1,'the explicit create request reaches only the synthetic provider');
+ assert.equal(f.inserts[0].body.location,'In person · Library Room 2');
  await page.goto(origin+'/group/'+group.id);await page.getByRole('button',{name:'Review a private copy in Google Calendar'}).click();
  await page.getByRole('status').filter({hasText:'already have an event review in progress'}).waitFor();
  assert.equal(calls.filter(x=>x.operation==='review-group-plan').length,1,'checking state is never replaced by another group draft');

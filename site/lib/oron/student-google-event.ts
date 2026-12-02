@@ -94,7 +94,7 @@ export async function reviewGroupPlan(g:StudentGrant,readVersion:unknown,version
  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['group-plan',g.scope,plan.id,plan.planId]))));
  const stable=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
  const source={id:plan.id,revision:plan.revision,planId:plan.planId,digest:await hash(plan.raw)};
- const d:EventData={source,fields:{title:plan.title,location:'',start:start.slice(0,19),end:end.slice(0,19),zone:'UTC'},start,end,id:stable,marker:stable};
+ const d:EventData={source,fields:{title:plan.title,location:plan.location,start:start.slice(0,19),end:end.slice(0,19),zone:'UTC'},start,end,id:stable,marker:stable};
  const next=await transition(g,s,readVersion,'review',d,Date.now()+10*minute);
  return view(next,d);
 }
