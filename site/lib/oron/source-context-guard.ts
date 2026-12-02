@@ -9,14 +9,10 @@ export type SourceContextReference = {kind: string; id: string};
 export function sourceContextGuard(owner: string, references: readonly SourceContextReference[], now: number) {
   if (!references.length) return {sql: '', bindings: [] as (string | number)[]};
 
-  return {
-    sql: `AND NOT EXISTS (
-      WITH RECURSIVE contexts(owner,kind,id,data) AS (
-        SELECT ?,json_extract(ref.value,'$.kind'),json_extract(ref.value,'$.id'),record.data
-        FROM json_each(?) ref
-        LEFT JOIN records record ON record.owner=?
-          AND record.kind=json_extract(ref.value,'$.kind')
-          AND record.id=json_extract(ref.value,'$.id')
+  // Recursion can only expand these root kinds. Keeping the message-only
+  // path flat lets D1 compose it atomically with an exact action proof.
+  const expands=references.some(ref=>['memory','wiki-page','task-outcome','task-capture'].includes(ref.kind));
+  const expandAncestors=expands?`
         UNION
         SELECT parent.owner,CASE field.key
             WHEN 'memoryIds' THEN 'memory' WHEN 'memoryId' THEN 'memory' WHEN 'approvedMemoryId' THEN 'memory'
@@ -38,7 +34,17 @@ export function sourceContextGuard(owner: string, references: readonly SourceCon
           AND field.key IN ('memoryIds','memoryId','approvedMemoryId','wikiIds','pageId','outcomeIds','outcomeId','taskCaptureId')
           AND ((field.key IN ('memoryIds','wikiIds','outcomeIds') AND field.type='array')
             OR (field.key IN ('memoryId','approvedMemoryId','pageId','outcomeId','taskCaptureId') AND field.type IN ('text','integer')))
-          AND reference.type NOT IN ('array','object','null')
+          AND reference.type NOT IN ('array','object','null')`:'';
+
+  return {
+    sql: `AND NOT EXISTS (
+      WITH RECURSIVE contexts(owner,kind,id,data) AS (
+        SELECT ?,json_extract(ref.value,'$.kind'),json_extract(ref.value,'$.id'),record.data
+        FROM json_each(?) ref
+        LEFT JOIN records record ON record.owner=?
+          AND record.kind=json_extract(ref.value,'$.kind')
+          AND record.id=json_extract(ref.value,'$.id')
+        ${expandAncestors}
       ), source_refs(owner,id,revision,expires_at,source_ref) AS (
         SELECT context.owner,source.value,NULL,NULL,NULL
         FROM contexts context CROSS JOIN json_each(context.data,'$.sourceIds') source

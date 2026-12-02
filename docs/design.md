@@ -709,6 +709,14 @@ Status: implemented and verified with fixtures only (synthetic JPEG and PNG byte
 | Telegram adapter | After the receipt commits, authenticate the original owner, exact linked action and current scope before and after inspecting its destination. Bind the existing challenge to that receipt, pairing, payload and exact message. | The signed test changes the link after the card was sent. The old button is refused. |
 | Action store | On a tap, revalidate the scope. Check its authority inside the existing approval and execution writes. Keep the ordinary revision, destination, validity, lease and receipt checks. | The Calendar fixture changes the link while the provider duplicate check is outstanding. The send is fenced. Opening a fresh review and tapping it twice yields one independently verified provider write. |
 
+### Bind a direct action from another owner chat
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Direct outcome resolver | A durable typed owner turn must name the confirmed commitment and one positive exact condition for a direct action reviewed in this chat. Matching titles in the current chat get priority. An ambiguous owner-wide match requires disambiguation. | Signed Telegram tasks reject duplicate commitments and invented Calendar titles. A commitment saved from the exact Gmail message can link to a separately reviewed Telegram Calendar draft. |
+| Binding and approval | The current acknowledgement and original commitment revision commit together. A temporary D1 claim evaluates the exact compound proof within that transaction. For a cross-chat link each proof retains its own starting conversation. The existing one-use approval checks that linkage and the exact action at execution time. | Removing the commitment’s original conversation after reopening its scoped approval blocks the old button. A valid replay writes one event. |
+| Settlement and observation | Readback and notifications reuse both scopes and the original paired chat. The owner can stop or restart a direct watch in its linked action chat. | Signed fixtures recover a lost Calendar result with readback only and quote both exact sources on request. A paired Task watch ignores mismatched provider records, supports stopping, and completes once the original account reports success. |
+
 ### Review a linked commitment in ordinary language
 
 | Component | Contract | Verification |

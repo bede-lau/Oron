@@ -2595,6 +2595,124 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
  assert.equal(f.inserted.length,1);
 });
 
+for(const forgetOrigin of [false,true])test('signed Telegram links a Calendar review to a commitment saved in another chat'+(forgetOrigin?' and fences a forgotten origin':''),async t=>{
+ const f=fixture(t),prior=environment.MODEL_FIRST_ROUTER;
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
+ await keySet('owner','owner');
+ await f.connect();
+ await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London',
+  quietHours:{start:'00:00',end:'00:00'}});
+ const {db}=await import('../lib/oron/store.ts');
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const {executeTurn,turnAskOptions,turnFingerprint}=await import('../lib/oron/turns.ts');
+ const origin='cross-commitment-web',chats=conversationStore(db());
+ await chats.create('owner',origin);
+ const mailId='18a2224900000001',source='https://mail.google.com/mail/u/0/#all/'+mailId;
+ const task='Send the workshop slides',title='Cross-chat workshop handoff';
+ const previousFetch=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname.endsWith('/messages/'+mailId)){
+   assert.equal(url.searchParams.get('format'),'metadata');
+   return Response.json({id:mailId,threadId:'18aa00000001111',internalDate:String(NOW-1000),labelIds:['INBOX'],
+    payload:{headers:[{name:'Subject',value:'Exact workshop request'}]}});
+  }
+  if(url.href==='https://www.googleapis.com/calendar/v3/freeBusy')return Response.json({calendars:{primary:{busy:[]}}});
+  return previousFetch(input,init);
+ };
+ let seq=7100;
+ const web=async(text:string,tool:string)=>{
+  f.router.push({tool,args:{}});
+  return executeTurn({owner:'owner',conversationId:origin,key:'web-cross-'+ ++seq,channel:'web',
+   requestHash:await turnFingerprint({text,seq})},
+   turn=>ask('owner',text,false,undefined,origin,turnAskOptions('owner',turn,{ownerWebChat:true})));
+ };
+ await web('Capture a commitment: '+task+' by tomorrow. From Gmail: '+source,'review_gmail_commitment');
+ await web('confirm commitment','review_personal_commitment');
+
+ const chat={id:123,type:'private'},from={id:456};
+ const deliver=async(update:Data)=>{
+  const jobs:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+   body:JSON.stringify(update),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(response.status,200,await response.text());
+  return f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body;
+ };
+ const say=async(text:string,tool:string,args:Data)=>{
+  const id=++seq;
+  f.router.push({tool,args});
+  return deliver({update_id:id,message:{message_id:id,text,chat,from}});
+ };
+ const record=()=>JSON.parse(String(f.sqlite.prepare("SELECT data FROM records WHERE kind='followup' AND json_extract(data,'$.title')=?").get(task)?.data));
+ const booking='Add a Calendar event called “'+title+'” on 31 October 2026 from 7 pm to 7:15 pm London time.';
+ await say(booking,'prepare_calendar_booking',{request:booking,contextMode:'new_event',title,date:'2026-10-31',
+  startTime:'19:00',endTime:'19:15',durationMinutes:null,timeZone:'Europe/London',location:null,description:null,venueSearchQuery:null});
+ const [action]=await ownerActions().list('owner');
+ assert.ok(action&&action.conversationId!==origin);
+ const link='Mark my commitment “'+task+'” done once the Calendar event “'+title+'” is verified as added.';
+ const args={operation:'link',commitmentTitle:task,calendarEventTitle:title,planTitle:null};
+ if(!forgetOrigin){
+  const duplicate={...record(),commitment:{...record().commitment,confirmationMessageId:'duplicate-cross-confirm'}};
+  const put=(id:string,kind:string,data:Data)=>f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)')
+   .run(id,'owner',kind,JSON.stringify(data),NOW,NOW);
+  put('duplicate-cross','followup',duplicate);
+  put('duplicate-cross-confirm','message',{role:'assistant',conversationId:origin,commitmentId:'duplicate-cross'});
+  assert.match(String((await say(link,'track_commitment_outcome',args))?.text),/more than one commitment/);
+  assert.equal(record().commitment.completionPlan,undefined);
+  await db().prepare("DELETE FROM records WHERE id IN ('duplicate-cross','duplicate-cross-confirm')").run();
+  const wrong=await say(link,'track_commitment_outcome',{...args,calendarEventTitle:'Different Calendar event'});
+  assert.match(String(wrong?.text),/Which Calendar draft/);
+  assert.equal(record().commitment.completionPlan,undefined);
+ }
+ const linked=await say(link,'track_commitment_outcome',args);
+ assert.match(String(linked?.text),/mark it done once/);
+ const binding=record().commitment.completionPlan;
+ assert.equal(binding.actionId,action.id);
+ assert.equal(binding.actionScope.conversationId,action.conversationId);
+ assert.equal(binding.instructionConversationId,action.conversationId);
+ assert.deepEqual(binding.recoveryTelegram,{chatId:'123',userId:'456'});
+ assert.ok(binding.actionScope.commitmentMessageIds.includes(record().commitment.confirmationMessageId));
+ assert.equal(record().status,'active');
+ assert.equal(f.inserted.length,0);
+ await say('Open the approval for “'+task+'”','read_owner_commitments',{operation:'named_review',position:null,title:task});
+ const review=f.telegram.filter(call=>call.method==='editMessageReplyMarkup'&&call.body.reply_markup?.inline_keyboard?.[0]?.[0]?.text==='Approve & run').at(-1)?.body;
+ assert.ok(review);
+ const approval={update_id:++seq,callback_query:{id:String(seq),from,message:{message_id:review.message_id,chat},
+  data:review.reply_markup.inline_keyboard[0][0].callback_data}};
+
+ if(forgetOrigin){
+  await db().prepare('DELETE FROM records WHERE owner=? AND kind=? AND id=?').bind('owner','conversation',origin).run();
+  await deliver(approval);
+  assert.equal(f.inserted.length,0);
+  assert.equal(record().status,'active');
+  assert.match(String(f.telegram.filter(call=>call.method==='answerCallbackQuery').at(-1)?.body.text),/review changed/i);
+  return;
+ }
+ f.loseWriteResponse=true;
+ await deliver(approval);
+ await deliver(approval);
+ assert.equal(f.inserted.length,1);
+ assert.equal((await ownerActions().get('owner',action.id)).status,'unknown');
+ assert.equal(record().status,'active');
+ t.mock.timers.setTime(NOW+16*60_000);
+ await tickScheduled('owner',Date.now());
+ await tickScheduled('owner',Date.now());
+ const settled=await ownerActions().get('owner',action.id);
+ assert.equal(settled.receipt?.externalId,f.inserted[0].id);
+ assert.equal(settled.receipt?.verified,true);
+ assert.equal(record().status,'completed');
+ assert.equal(record().commitment.completionPlan.state,'verified');
+ assert.equal(f.inserted.length,1,'scheduled outcome recovery must use readback only');
+ const report=await say('How’s “'+task+'” going? Cite the source','read_owner_commitments',{operation:'named_status',position:null,title:task});
+ assert.match(String(report?.text),/verified/i);
+ assert.deepEqual(new Set(report?.entities?.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url)),
+  new Set([source,'https://calendar.google.com/event?eid='+f.inserted[0].id]));
+});
+
 for(const direction of ['sent','received'] as const)test('signed Telegram extracts only a literal task from one selected Gmail body ('+direction+')',async t=>{
  const f=fixture(t),prior=environment.MODEL_FIRST_ROUTER;
  environment.MODEL_FIRST_ROUTER='true';

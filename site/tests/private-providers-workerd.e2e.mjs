@@ -773,3 +773,91 @@ test('compiled grocery recipe preview reads a real Hodmedod’s article without 
  assert.equal((await f.api(a,grocery)).review,null);
  assert.deepEqual(f.unexpected,[]);
 });
+
+test('compiled Telegram action can finish a commitment saved in a separate private chat',{timeout:30_000},async t=>{
+ const eventsPath='/calendar/v3/calendars/primary/events',mailId='synthetic-gmail-source';
+ const router=(name,args)=>Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
+ const task='Send the fixture workshop slides',title='Workshop handoff',date=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+ const booking='Add the Calendar event “'+title+'” on '+date+' from 7 pm to 7:15 pm UTC.';
+ const link='Mark my commitment “'+task+'” done once the Calendar event “'+title+'” is verified as added.';
+ const calls=[],writes=[],receipts=[],routes=[];
+ const wire=await openWorker(t,async (request,url)=>{
+  if(url.origin==='https://api.openai.com'){
+   const body=await request.json(),msg=JSON.parse(body.input).message;
+   routes.push(msg);
+   if(msg===booking)return router('prepare_calendar_booking',{request:booking,contextMode:'new_event',title,date,startTime:'19:00',endTime:'19:15',durationMinutes:null,timeZone:'UTC',location:null,description:null,colour:null,meet:null,noTitle:null,venueSearchQuery:null});
+   if(msg===link)return router('track_commitment_outcome',{operation:'link',commitmentTitle:task,calendarEventTitle:title,planTitle:null});
+   return router('read_owner_commitments',{operation:msg.startsWith('Open')?'named_review':'named_status',position:null,title:task});
+  }
+  if(url.origin==='https://api.telegram.org'){
+   const method=url.pathname.split('/').at(-1);
+   if(method==='getWebhookInfo')return Response.json({ok:true,result:{url:webhook}});
+   calls.push({method,...await request.json()});
+   return Response.json({ok:true,result:{message_id:44000+calls.length}});
+  }
+  if(url.hostname==='www.googleapis.com'){
+   if(url.pathname===eventsPath&&request.method==='POST'){
+    writes.push(await request.json());
+    return Response.json({id:writes[0].id});
+   }
+   if(writes.length&&url.pathname===eventsPath+'/'+writes[0].id){
+    receipts.push(url.pathname);
+    return Response.json({...writes[0],status:'confirmed',htmlLink:'https://calendar.google.com/event?eid='+writes[0].id});
+   }
+   if(url.pathname.endsWith('/freeBusy'))return Response.json({calendars:{primary:{busy:[]}}});
+   if(url.pathname.includes('/calendar/v3/'))return Response.json({items:[]});
+  }
+  if(url.hostname==='gmail.googleapis.com'){
+   assert.equal(request.method,'GET');
+   if(url.pathname.endsWith('/profile'))return Response.json({emailAddress:'fixture@example.invalid'});
+   if(url.pathname==='/gmail/v1/users/me/messages')return Response.json({messages:[]});
+  }
+  if(url.hostname==='tasks.googleapis.com')return Response.json({items:[]});
+ });
+ const enc=new TextEncoder(),iv=crypto.getRandomValues(new Uint8Array(12));
+ const key=await crypto.subtle.importKey('raw',Buffer.alloc(32,28),{name:'AES-GCM'},false,['encrypt']);
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(owner)},key,enc.encode('synthetic-calendar-credential'));
+ const googleAccessToken=Buffer.from(iv).toString('base64')+'.'+Buffer.from(cipher).toString('base64');
+ const connectionFingerprint=Buffer.from(await crypto.subtle.digest('SHA-256',
+  enc.encode(['oron-workflow-connection',owner,'googleAccessToken',googleAccessToken].join(String.fromCharCode(0))))).toString('hex');
+ await wire.db.prepare('UPDATE keys SET value=? WHERE key=?').bind(JSON.stringify({
+  telegramTransport:'webhook',telegramWebhookUrl:webhook,telegramChatId:'901',telegramUserId:'901',timeZone:'UTC',
+  quietHours:{start:'00:00',end:'00:00'},googleAccessToken,
+  googleConnectionId:'fixture-calendar-cross-chat',googleExpires:Date.now()+3600000,
+  googleScopes:['https://www.googleapis.com/auth/calendar.events','https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/gmail.readonly'],
+ }),'settings:'+owner).run();
+ const now=Date.now()-5000,origin='cross-from-web',dest='cross-telegram';
+ const put=(id,kind,data)=>wire.db.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').bind(id,owner,kind,JSON.stringify(data),now,now).run();
+ await wire.db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('default-conversation:'+owner,dest,now).run();
+ await put(origin,'conversation',{title:'Private commitment',messageCount:1});
+ await put(dest,'conversation',{title:'Telegram',messageCount:0});
+ await put('origin-confirmation','message',{conversationId:origin,role:'assistant',content:{summary:'Commitment saved'},commitmentId:'fixture-commitment'});
+ await put('fixture-commitment','followup',{title:task,status:'active',commitment:{confirmationMessageId:'origin-confirmation',conversationId:origin,timeZone:'UTC',
+  gmailSource:{id:mailId,title:'Fixture Gmail source',witness:'fixture-committed-witness',
+   connection:{provider:'google',field:'googleAccessToken',fingerprint:connectionFingerprint}}}});
+ const commitment=async()=>JSON.parse((await wire.db.prepare("SELECT data FROM records WHERE owner=? AND id='fixture-commitment'").bind(owner).first()).data);
+ await wire.hook(wire.update(901,{text:booking}));
+ await wire.hook(wire.update(901,{text:link}));
+ assert.equal(writes.length,0);
+ const binding=(await commitment()).commitment.completionPlan;
+ assert.equal(binding.actionScope.conversationId,dest);
+ assert.deepEqual(binding.actionScope.commitmentMessageIds,['origin-confirmation']);
+ assert.equal(binding.instructionConversationId,dest);
+ await wire.hook(wire.update(901,{text:'Open the approval for “'+task+'”'}));
+ const card=calls.findLast(item=>item.method==='editMessageReplyMarkup');
+ assert.equal(card?.reply_markup.inline_keyboard[0][0].text,'Approve & run');
+ const approval={update_id:49009,callback_query:{id:'cross-approval',from:{id:901},message:{message_id:card.message_id,chat:{id:901,type:'private'}},data:card.reply_markup.inline_keyboard[0][0].callback_data}};
+ await wire.hook(approval);
+ await wire.hook(approval);
+ assert.equal(writes.length,1);
+ assert.equal(receipts.length,1);
+ assert.equal((await commitment()).status,'completed');
+ await wire.hook(wire.update(901,{text:'How’s “'+task+'” going? Cite the source'}));
+ const notice=calls.findLast(item=>item.method==='sendMessage');
+ assert.match(notice.text,/verified/);
+ assert.deepEqual(new Set(notice.entities.filter(e=>e.type==='text_link').map(e=>e.url)),
+  new Set(['https://mail.google.com/mail/u/0/#all/'+mailId,'https://calendar.google.com/event?eid='+writes[0].id]));
+ assert.equal((await wire.db.prepare("SELECT count(*) AS n FROM records WHERE kind='commitment-proof'").first()).n,0);
+ assert.equal(routes.length,4);
+ assert.deepEqual(wire.unexpected,[]);
+});

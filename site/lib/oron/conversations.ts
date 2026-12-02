@@ -205,7 +205,14 @@ export function conversationStore(database: D1Database) {
     const completionPlan=details.commitmentCompletionPlan as CompletionBinding|undefined;
     if(completionPlan&&(!commitment||!turn||!['active','snoozed'].includes(commitment.status)))return null;
     const commitmentProof=details.commitmentProofGuard as {sql:string;bindings:(string|number)[]}|undefined;
-    const commitmentGuard=commitmentSnapshotGuard(owner,id,commitment);
+    // Keep the nested action proof in its own statement under D1's expression limit.
+    // The claim lives and is consumed within the same transactional batch as the reply.
+    const proofClaimId=commitmentProof?.sql.trim()?`commitment-proof-${assistantId}`:null;
+    const proofClaimSql=proofClaimId?` AND EXISTS (SELECT 1 FROM records proof WHERE proof.owner=? AND proof.kind='commitment-proof' AND proof.id=?)`:'';
+    const commitmentOrigin=commitment?.originConversationId??id;
+    if(commitmentOrigin!==id&&(!completionPlan||!('actionScope' in completionPlan)||completionPlan.actionScope?.conversationId!==id
+      ||(!completionPlan.stopTracking&&!proofClaimId)))return null;
+    const commitmentGuard=commitmentSnapshotGuard(owner,commitmentOrigin,commitment);
     const lumaChange=details.lumaSignupChange as LumaSignupChange|undefined;
     const lumaGuard=details.lumaSignupGuard as SignupGuard|undefined;
     if(lumaChange&&(!turn||!lumaGuard))return null;
@@ -254,10 +261,10 @@ export function conversationStore(database: D1Database) {
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind='action' AND a.id=json_extract(ref.value,'$.id') AND json_extract(a.data,'$.revision')=json_extract(ref.value,'$.revision') AND json_extract(a.data,'$.status')=json_extract(ref.value,'$.status')))
-      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}${runGuard}${pairGuard}${captureGuard.sql}${commitmentGuard.sql}${commitmentProof?.sql??''}${lumaGuard?.sql??''}`;
+      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}${runGuard}${pairGuard}${captureGuard.sql}${commitmentGuard.sql}${proofClaimSql}${lumaGuard?.sql??''}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,id,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(commitmentProof?.bindings??[]),...(lumaGuard?.bindings??[])];
+    const provenanceBindings=[sourceRevisions,owner,now,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,id,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(proofClaimId?[owner,proofClaimId]:[]),...(lumaGuard?.bindings??[])];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];
@@ -270,7 +277,11 @@ export function conversationStore(database: D1Database) {
         AND COALESCE((SELECT h.id FROM records h WHERE h.owner=? AND h.kind='message' AND json_extract(h.data,'$.conversationId')=? ORDER BY h.created_at DESC,h.id DESC LIMIT 1),'')=?
         AND NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind='message' AND json_extract(a.data,'$.role')='assistant' AND json_extract(a.data,'$.workflowRequestId')=?)
       ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind='workflow-commit'`).bind(commitId,owner,nonce,id,now,now,owner,id,...provenanceBindings,owner,id,commit.expectedHead??'',owner,commit.requestId)]:[];
+    const proofClaim=proofClaimId&&commitmentProof?[database.prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
+      SELECT ?,?,'commitment-proof','{}',?,? WHERE 1=1 ${commitmentProof.sql}`)
+      .bind(proofClaimId,owner,now,now,...commitmentProof.bindings)]:[];
     const results = await database.batch([
+      ...proofClaim,
       ...claim,
       database.prepare(`UPDATE records SET data=json_set(data,'$.title',CASE WHEN json_extract(data,'$.title')='New chat' THEN ? ELSE json_extract(data,'$.title') END,
         '$.preview',?,'$.messageCount',COALESCE(json_extract(data,'$.messageCount'),0)+2),updated_at=MAX(updated_at+2,?) WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
@@ -283,14 +294,15 @@ export function conversationStore(database: D1Database) {
         WHERE owner=? AND kind='${TURN_KIND}' AND id=? AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.fence')=?
         AND COALESCE(json_extract(data,'$.leaseUntil'),0)>? AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='message' AND m.id=?)`).bind(assistantId,userId,now,now,owner,turn.id,id,turn.fence,now,owner,assistantId)]:[]),
       ...(capture?[commitCapturedFollowup(database,owner,id,capture,assistantId,now)]:[]),
-      ...(completionPlan&&commitment?[attachCompletionPlan(database,owner,commitment,completionPlan,assistantId,now)]:[]),
+      ...(completionPlan&&commitment?[attachCompletionPlan(database,owner,commitment,completionPlan,assistantId,now,id)]:[]),
       ...(lumaChange?[signupChangeStatement(database,owner,lumaChange,assistantId,now)]:[]),
       ...(workflowStop?[stopWorkflowStatement(database,owner,id,workflowStop,assistantId,now)]:[]),
       // Same transaction: our claim never outlives this batch (no stuck claim). After a committed pair,
       // the saved answer itself blocks every later claim for this request.
       ...(commit?[database.prepare(`DELETE FROM records WHERE owner=? AND kind='workflow-commit' AND id=? AND json_extract(data,'$.nonce')=?`).bind(owner,commitId,nonce)]:[]),
+      ...(proofClaimId?[database.prepare("DELETE FROM records WHERE owner=? AND kind='commitment-proof' AND id=?").bind(owner,proofClaimId)]:[]),
     ]);
-    if (!results[claim.length].meta.changes) return null; // Deletion during a model call cannot recreate a chat.
+    if (!results[proofClaim.length+claim.length].meta.changes) return null; // Deletion during a model call cannot recreate a chat.
     if(details.privateCalculation!==true&&details.generatedPrompt!==true&&details.deferMemoryJob!==true&&!prompt.startsWith('/'))try{const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');if(await enqueueMemoryAnchor(owner,'message',userId)){const work=refreshAutoMemory(owner,{limit:1,budgetMs:15000}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}}}catch{/* Backfill retries if queueing is unavailable. */}
     const [conversation, saved] = await Promise.all([
       get(owner, id),
