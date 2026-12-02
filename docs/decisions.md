@@ -584,3 +584,14 @@ Rallly surfaces location and date options before confirming a poll. Cal.com incl
 Use the same confirmed commitment records across the owner's chats. Register one read-only model tool to show unfinished commitments in deadline order, and to reopen a numbered item from the latest list. A short-lived list binds positions to saved commitment and confirmation IDs. An unrelated turn can intervene. The selected item uses its originating conversation to validate the existing outcome, source evidence and action receipts. Keep pending drafts, messages from other owners, and unconfirmed rows outside the inventory.
 
 Listing and reopening use the existing turn, pairing and provenance fences. Numbered selections carry no authority to approve, link, stop or change a commitment, including when the selected commitment belongs to this chat. Existing named write paths keep their original conversation bindings. The selector receives a neutral request and sees no commitment titles, sources or previous messages.
+
+
+
+
+## 2026-12-02 · Accept private Telegram images as evidence for the sourced Calendar review
+
+The shipped Telegram handler dropped photos, so "Can you schedule this" reached the model with nothing attached, and the web review rejected the same phrase beside an upload. A new adapter (`telegram-images.ts`) records a minimal reference per owner image and binds one image to a turn by caption, explicit reply, or a single recent captionless image. `handleUpdate` and `enqueueUpdate` changed only to admit the image and to pass the stored upload to the existing `ask` call; the webhook registration, relay, model routing and provider permissions are unchanged. Contract changes: `requestsAttachmentEvent` accepts the exact deictic schedule command, the attachment extraction schema gains `offersBooking`, and `ask` answers a booking or registration request beside an upload with a stated limit. Typed text adopts an image only inside five minutes and only when exactly one is waiting, because a wrong picture is worse than one question. A booking is never answered with a calendar copy, and a slot on offer asks which outcome is wanted, because an image holds no verified provider link.
+
+## 2026-12-02 · Image reference insert is conditional on the claim
+
+A forget could land between an update's processing claim and its reference insert, and the unconditional insert then registered the forgotten photo at the new privacy revision. The insert now checks the claim, the admitted revision and the pairing in SQL, and finishing only advances the matching claim. The retire statement follows the source fence of the revision bump it accompanies, an upload is removed before an unlinked turn is retired, and a store without the Telegram table skips the retire statement.
