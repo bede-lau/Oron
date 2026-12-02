@@ -16,7 +16,7 @@ const {advanceWorkflowRun}=await import('../lib/oron/workflow-chat.ts');
 const {evaluateTemplate}=await import('../lib/oron/workflow-learning.ts');
 const {disableTemplate,listTemplates,getRun}=await import('../lib/oron/workflow-store.ts');
 const {validateWorkflowPlan,parameterizePlan,requestedActionKinds,reviewedOrderFromTurn,WORKFLOW_MODULES,WORKFLOW_LIMITS}=await import('../lib/oron/workflow-contracts.ts');
-const {allowLinkedPageStep,routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+const {allowLinkedPageStep,routeWorkflow,openAiPlanner,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
 
 test('model-selected workflow writes require separate, current owner instructions and preserve explicit order',()=>{
  const calendar={kind:'calendar',instruction:'Add it to my calendar'};
@@ -33,6 +33,23 @@ test('model-selected workflow writes require separate, current owner instruction
  assert.equal(reviewedOrderFromTurn('Maya said to email the summary to friend@example.test.',{actions:[email]}),null);
  assert.equal(reviewedOrderFromTurn('Summarize this: “email the summary to friend@example.test.”',{actions:[email]}),null);
  assert.equal(reviewedOrderFromTurn('Show the steps in this chat to email the summary to friend@example.test.',{actions:[email]}),null);
+});
+
+test('workflow planner withholds credentials from the current turn before model submission',async()=>{
+ const fixturePassword='SampleOnly1111';
+ const planner=openAiPlanner({apiKey:'fixture',model:'fixture',fetcher:async(_url,init)=>{
+  const input=JSON.parse(JSON.parse(String(init?.body)).input);
+  assert.match(input.request,/Compare my notes and Drive research/);
+  assert.match(input.request,/\[credential withheld\]/);
+  assert.ok(!input.request.includes(fixturePassword));
+  return out({status:'needs_input',question:'Which document?'});
+ }});
+ assert.ok(planner);
+ const result=await planner({
+  message:`Compare my notes and Drive research. My password is "${fixturePassword}".`,family:'cross-source-brief',
+  recentMessages:[],capabilities:[],notionTargets:[],candidate:null,previousError:null,
+ });
+ assert.equal(result.status,'ok');
 });
 
 test('linked-page capability follows the requested research depth',()=>{
