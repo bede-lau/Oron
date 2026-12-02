@@ -133,6 +133,8 @@ export async function completeSignIn(db: LinkStore, settings: OidcSettings, deps
   if (claims.azp !== undefined && claims.azp !== config.clientId) return fail('invalid_token');
   if (typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > OIDC_LIMITS.maxIdChars) return fail('invalid_token');
   if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) return fail('invalid_token');
+  // jose does not refuse an issue time in the future on its own.
+  if (typeof claims.iat !== 'number' || claims.iat * 1000 > now + (config.clockSkewMs ?? 0)) return fail('invalid_token');
   return { ok: true, identity: { issuer: config.issuer, audience: config.clientId, subject: claims.sub }, tokenExpiresAt: claims.exp * 1000, returnTo: row.returnTo, attemptId: id };
 }
 
