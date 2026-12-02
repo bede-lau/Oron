@@ -226,6 +226,43 @@ test('students use independent Chromium sessions to propose, agree, download a p
   assert.deepEqual(errors, []);
 });
 
+test('a reviewed group ownership handoff is explicit, cancellable, and recovers a lost acceptance without replaying it', {timeout:45_000}, async t=>{
+ const f=await studentTelegramFixture();t.after(f.close);f.allow(['sam','mira']);f.allowGoals([]);f.allowDelivery([]);
+ Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify(['sam','mira']),STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'[]'});
+ const request=(actor,id,body)=>f.request(actor,'/api/group-coordination'+(id?'/'+id:''),body?'POST':'GET',body);
+ const initialResponse=await request('sam','',{title:'Ownership handoff study group'});assert.equal(initialResponse.status,201);const initial=await initialResponse.json();
+ let ownerResponse=await request('sam',initial.id);assert.equal(ownerResponse.status,200);let owner=await ownerResponse.json();const invite=await request('sam',initial.id,{operation:'invite',participant:'mira',revision:owner.revision});assert.equal(invite.status,200);
+ let invitedResponse=await request('mira',initial.id);assert.equal(invitedResponse.status,200);let invited=await invitedResponse.json();const join=await request('mira',initial.id,{operation:'join',revision:invited.revision});assert.equal(join.status,200);
+ // Seed a current plan using signed routes; handoff must preserve it and its responses.
+ const start=Math.ceil((Date.now()+2*86_400_000)/60_000)*60_000,end=start+3_600_000;
+ ownerResponse=await request('sam',initial.id);assert.equal(ownerResponse.status,200);owner=await ownerResponse.json();assert.equal((await request('sam',initial.id,{operation:'share-availability',start,end,revision:owner.revision})).status,200);
+ let memberResponse=await request('mira',initial.id);assert.equal(memberResponse.status,200);let member=await memberResponse.json();assert.equal((await request('mira',initial.id,{operation:'share-availability',start,end,revision:member.revision})).status,200);
+ ownerResponse=await request('sam',initial.id);assert.equal(ownerResponse.status,200);owner=await ownerResponse.json();const proposed=await request('sam',initial.id,{operation:'propose-plan',title:'Keep the existing plan',start,end,format:'online',revision:owner.revision});assert.equal(proposed.status,200);assert.equal((await proposed.json()).plan.title,'Keep the existing plan');
+ const entry='/group-ownership-handoff.js';
+ const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{name:'group-ownership-handoff-entry',resolveId(id){if(id===entry)return '\0group-ownership-handoff-entry';},load(id){if(id==='\0group-ownership-handoff-entry')return `import React from 'react';import {createRoot} from 'react-dom/client';import {GroupBoard} from '/app/group-coordination/group-board.tsx';const actor=document.body.dataset.actor;const initial=await(await fetch('/api/group-coordination/${initial.id}')).json();createRoot(document.getElementById('root')).render(React.createElement(GroupBoard,{initial,actor}));`;}}],build:{write:false,minify:false,rollupOptions:{input:entry}}});
+ const output=Array.isArray(bundle)?bundle[0].output:bundle.output,script=output.find(chunk=>chunk.type==='chunk'&&chunk.isEntry).code;
+ const browser=await browserLibrary.chromium.launch({headless:true});t.after(()=>browser.close());const errors=[],writes=[];
+ async function open(actor){
+  const context=await browser.newContext(),page=await context.newPage();page.setDefaultTimeout(7000);let loseAccept=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('**/group-handoff-test',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><body data-actor="${actor}"><div id="root"></div><script type="module" src="${entry}"></script></body>`}));
+  await page.route('**'+entry,route=>route.fulfill({contentType:'application/javascript',body:script}));
+  await page.route('**/api/group-coordination/*',async route=>{const req=route.request(),body=req.method()==='POST'?req.postDataJSON():undefined;if(body)writes.push({actor,operation:body.operation});const response=await request(actor,initial.id,body);if(body?.operation==='accept-ownership'&&loseAccept){loseAccept=false;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Synthetic lost acknowledgement"}'});}await route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
+  await page.goto('http://group.example.test/group-handoff-test');await page.getByRole('heading',{name:'Ownership handoff study group'}).waitFor();return {page,lose:()=>{loseAccept=true;}};
+ }
+ const sam=await open('sam'),mira=await open('mira');
+ const access=sam.page.getByRole('region',{name:'Group access'});await access.getByLabel('Joined member').selectOption('mira');await access.getByRole('button',{name:'Review ownership handoff'}).click();
+ await sam.page.waitForTimeout(100);assert.match(await access.innerText(),/Offer ownership to\s+mira/);const review=access.locator('[aria-label="Review ownership handoff"]');await review.getByRole('button',{name:'Offer ownership handoff'}).click();await sam.page.getByRole('region',{name:'Ownership handoff'}).getByText(/Awaiting an explicit answer from mira/).waitFor();
+ await mira.page.getByRole('button',{name:'Refresh group'}).click();await mira.page.getByRole('region',{name:'Ownership handoff'}).getByRole('button',{name:'Decline ownership handoff'}).click();await mira.page.getByText('Ownership handoff cancelled.').waitFor();
+ await sam.page.getByRole('button',{name:'Refresh group'}).click();await access.getByRole('button',{name:'Review ownership handoff'}).waitFor();
+ await access.getByLabel('Joined member').selectOption('mira');await access.getByRole('button',{name:'Review ownership handoff'}).click();await access.getByRole('button',{name:'Offer ownership handoff'}).click();
+ await mira.page.getByRole('button',{name:'Refresh group'}).click();const handoff=mira.page.getByRole('region',{name:'Ownership handoff'});mira.lose();await handoff.getByRole('button',{name:'Accept group ownership'}).click();await mira.page.getByRole('status').getByText('You now own this group. The former owner remains a member.').waitFor();
+ assert.equal(writes.filter(item=>item.actor==='mira'&&item.operation==='accept-ownership').length,1,'a lost acknowledgement must not replay acceptance');
+ await mira.page.getByRole('button',{name:'Refresh group'}).click();await mira.page.getByRole('region',{name:'Group access'}).waitFor();await mira.page.getByText('Keep the existing plan',{exact:true}).waitFor();
+ await sam.page.getByRole('button',{name:'Refresh group'}).click();await sam.page.getByRole('button',{name:'Leave group'}).waitFor();assert.equal(await sam.page.getByRole('region',{name:'Group access'}).count(),0,'former owner remains a member but loses owner controls');await sam.page.getByText('Keep the existing plan',{exact:true}).waitFor();
+ assert.deepEqual(errors,[]);
+});
+
 test('ambiguous group membership writes stay closed until a signed status read resolves access', {timeout:45_000}, async t => {
   const f=await studentTelegramFixture();t.after(f.close);
   f.allow(['sam','mira','lee']);f.allowGoals([]);f.allowDelivery([]);

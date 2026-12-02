@@ -390,3 +390,87 @@ test('a withdrawal targets a displayed merged window and races the exact board r
  const results=await Promise.all([call('sam',whole,base),call('sam',whole,base)]);assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
  assert.deepEqual((await call('sam')).view.members.find((m:Data)=>m.actor==='sam').availability,[]);
 });
+
+test('group ownership offers are private, explicit, revision-bound and cancellable by either participant',async t=>{
+ const f=groupPlanFixture();t.after(f.close);let id='',revision='';
+ const request=(actor:string,body?:Data,at=revision)=>f.request(actor,id,body?{...body,revision:at}:undefined);
+ const call=async(actor:string,body?:Data,status=200,at=revision)=>{
+  const response=await request(actor,body,at),view=await response.json() as Data;assert.equal(response.status,status,JSON.stringify(view));
+  if(response.ok&&view.revision)revision=view.revision;return view;
+ };
+ id=(await call('sam',{title:'Ownership review'},201)).id as string;
+ for(const participant of ['mira','jay','member'])await call('sam',{operation:'invite',participant});
+ await call('mira',{operation:'join'});await call('jay',{operation:'join'});
+ await call('sam',{operation:'offer-ownership',participant:'sam'},400);
+ await call('sam',{operation:'offer-ownership',participant:'member'},400);
+ await call('jay',{operation:'offer-ownership',participant:'mira'},403);
+ const initialRevision=revision;
+ const beforeOffer=Date.now(),offered=await call('sam',{operation:'offer-ownership',participant:'mira'}),afterOffer=Date.now();
+ const handoff=offered.ownerHandoff as Data;assert.equal(handoff.from,'sam');assert.equal(handoff.to,'mira');assert.ok(handoff.expiresAt>=beforeOffer+24*60*60_000&&handoff.expiresAt<=afterOffer+24*60*60_000);
+ await call('sam',{operation:'accept-ownership',handoffId:handoff.id},403);
+ await call('sam',{operation:'offer-ownership',participant:'jay'},409);
+ const read=async(actor:string)=>await (await request(actor)).json() as Data;
+ const ownerView=await read('sam'),successorView=await read('mira'),thirdView=await read('jay'),inviteeView=await read('member');
+ assert.deepEqual(ownerView.ownerHandoff,handoff);assert.deepEqual(successorView.ownerHandoff,handoff);
+ assert.equal(thirdView.ownerHandoff,undefined);assert.equal(inviteeView.ownerHandoff,undefined);
+ await call('jay',{operation:'accept-ownership',handoffId:handoff.id},404);
+ await call('jay',{operation:'set-meeting-format',format:'online'});
+ await call('mira',{operation:'accept-ownership',handoffId:handoff.id},409,initialRevision);
+ const currentOffer=(await read('sam')).ownerHandoff as Data;assert.equal(currentOffer.id,handoff.id);
+ await call('mira',{operation:'cancel-ownership',handoffId:handoff.id});
+ assert.equal((await read('sam')).ownerHandoff,undefined);
+ const second=await call('sam',{operation:'offer-ownership',participant:'mira'}),secondId=(second.ownerHandoff as Data).id as string;
+ await call('sam',{operation:'cancel-ownership',handoffId:secondId});
+ assert.equal((await read('mira')).ownerHandoff,undefined);
+});
+
+test('expired ownership offers cannot be accepted and a departing successor loses the pending offer',async t=>{
+ const f=groupPlanFixture();t.after(f.close);let id='',revision='';
+ const request=(actor:string,body?:Data,at=revision)=>f.request(actor,id,body?{...body,revision:at}:undefined);
+ const call=async(actor:string,body?:Data,status=200,at=revision)=>{
+  const response=await request(actor,body,at),view=await response.json() as Data;assert.equal(response.status,status,JSON.stringify(view));
+  if(response.ok&&view.revision)revision=view.revision;return view;
+ };
+ id=(await call('sam',{title:'Ownership expiry'},201)).id as string;
+ await call('sam',{operation:'invite',participant:'mira'});await call('mira',{operation:'join'});
+ const first=await call('sam',{operation:'offer-ownership',participant:'mira'}),firstId=(first.ownerHandoff as Data).id as string,expiresAt=(first.ownerHandoff as Data).expiresAt as number;
+ t.mock.method(Date,'now',()=>expiresAt+1);
+ await call('mira',{operation:'accept-ownership',handoffId:firstId},404);
+ assert.equal((await (await request('sam')).json() as Data).ownerHandoff,undefined);
+ const second=await call('sam',{operation:'offer-ownership',participant:'mira'}),secondId=(second.ownerHandoff as Data).id as string;
+ t.mock.restoreAll();
+ await call('mira',{operation:'leave'});
+ assert.equal((await (await request('sam')).json() as Data).ownerHandoff,undefined);
+ await call('mira',{operation:'accept-ownership',handoffId:secondId},404);
+});
+
+test('accepted ownership transfer preserves the group plan and tasks, then former owner can leave',async t=>{
+ const f=groupPlanFixture();t.after(f.close);let id='',revision='';
+ const request=(actor:string,body?:Data,at=revision)=>f.request(actor,id,body?{...body,revision:at}:undefined);
+ const call=async(actor:string,body?:Data,status=200,at=revision)=>{
+  const response=await request(actor,body,at),view=await response.json() as Data;assert.equal(response.status,status,JSON.stringify(view));
+  if(response.ok&&view.revision)revision=view.revision;return view;
+ };
+ id=(await call('sam',{title:'Preserved group data'},201)).id as string;
+ for(const participant of ['mira','jay']){await call('sam',{operation:'invite',participant});await call(participant,{operation:'join'});}
+ const start=Math.ceil((Date.now()+86_400_000)/60_000)*60_000,end=start+3_600_000;
+ for(const actor of ['sam','mira','jay'])await call(actor,{operation:'share-availability',start,end});
+ const plan=(await call('sam',{operation:'propose-plan',title:'Study session',start,end})).plan as Data;
+ for(const actor of ['sam','mira','jay'])await call(actor,{operation:'accept-plan',planId:plan.id});
+ const task=(await call('sam',{operation:'add-task',title:'Bring the notes'})).tasks as Data[];
+ const taskId=task[0]!.id;
+ const offered=await call('sam',{operation:'offer-ownership',participant:'mira'}),handoff=(offered.ownerHandoff as Data);
+ const oldRevision=revision;
+ await call('mira',{operation:'accept-ownership',handoffId:handoff.id});
+ const nextOwner=await call('mira');assert.equal(nextOwner.access,'owner');assert.equal(nextOwner.ownerHandoff,undefined);
+ assert.equal((nextOwner.plan as Data).id,plan.id);assert.equal((nextOwner.plan as Data).agreed,true);
+ assert.equal((nextOwner.tasks as Data[]).find(item=>item.id===taskId)?.title,'Bring the notes');
+ const oldOwner=await call('sam');assert.equal(oldOwner.access,'member');assert.equal((oldOwner.plan as Data).id,plan.id);
+ await call('mira',{operation:'invite',participant:'member'});
+ await call('sam',{operation:'invite',participant:'member'},403);
+ await call('sam',{operation:'leave'});
+ await call('sam',undefined,404);
+ await call('jay',{operation:'accept-ownership',handoffId:handoff.id},404);
+ await call('mira',{operation:'accept-ownership',handoffId:handoff.id},409,oldRevision);
+ const preserved=await call('mira');assert.equal(preserved.plan,null);assert.equal((preserved.tasks as Data[]).length,1);
+});
