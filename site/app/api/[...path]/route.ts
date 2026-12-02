@@ -471,7 +471,12 @@ async function handle(request:Request){
    const ledger=await import('@/lib/oron/spending-ledger');
    const {scope}=access.grant;
    let report;
-   if(path[2]==='subscriptions'){
+   if(path[2]==='budgets'){
+    const budgets=await import('@/lib/oron/student-monthly-budget');
+    if(method==='GET')report=await budgets.studentMonthlyBudgets(access.grant,new URL(request.url).searchParams.get('month'));
+    else if(method==='POST')report=await budgets.studentMonthlyBudgetAction(access.grant,await jsonBody(request));
+    else throw new HttpError(405,'Use the private monthly budget controls.');
+   }else if(path[2]==='subscriptions'){
     const subscriptions=await import('@/lib/oron/student-subscriptions');
     if(method==='GET')report=await subscriptions.studentSubscriptions(access.grant,new URL(request.url).searchParams.get('month'));
     else if(method==='POST'){

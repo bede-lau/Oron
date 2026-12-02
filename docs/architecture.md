@@ -184,7 +184,9 @@ Private Telegram can create the same review from a directly typed public-topic c
 
 ## Manual budget period
 
-The private ledger exposes the same reviewed entry list. A selected calendar month filters that list by the date the student entered. The browser derives totals by currency through the existing integer-minor-unit helpers, and the limit and set-aside fields are local to the active comparison. Entry review, storage and delivery keep using the existing actor-scoped route.
+The private ledger filters manual entries by the date the student entered. The owner calculator keeps its fields in the open view. An enrolled student can load private targets for one selected month and choose a currency and optional expense category. Comparisons use integer minor units and present recorded expenses, estimates and an optional set-aside separately. The selected month has its own loading, retry and current states.
+
+A target can be absent, current or awaiting an exact save or removal review. Confirmation checks the student grant, target revision and the encrypted storage revision. A stale review returns to the current target and requires a fresh decision. After an uncertain response, a read-only status check can recover the exact receipt or show that the review is still ready. Removing a target leaves a short-lived replay fence and preserves ledger entries. [Student targets](../site/lib/oron/student-monthly-budget.ts) · [Ledger panel](../site/app/student-monthly-budget.tsx)
 
 ## Provider-side Inbox search
 

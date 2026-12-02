@@ -5,6 +5,7 @@ import type {LedgerCurrency,LedgerEntry,LedgerReview,SpendingLedger} from '@/lib
 import {request} from './oron-shared';
 import StudentBillReminders from './student-bill-reminders';
 import StudentSubscriptions from './student-subscriptions';
+import StudentMonthlyBudget from './student-monthly-budget';
 import {ledgerCurrencyTotals,ledgerExpenseCategories,parseLedgerMinor,type CurrencyTotals} from '@/lib/oron/spending-ledger-summary';
 import type {CsvExpenseDraft,CsvExpenseRow} from '@/lib/oron/spending-ledger-csv';
 
@@ -172,6 +173,7 @@ function LedgerPanel({endpoint,telegram}:{endpoint:LedgerEndpoint;telegram:boole
         <strong>{t.currency}</strong> · Recorded expenses {amount(t.recordedExpense,t.currency,ledger)}, income {amount(t.recordedIncome,t.currency,ledger)}. Estimated expenses {amount(t.estimatedExpense,t.currency,ledger)}, income {amount(t.estimatedIncome,t.currency,ledger)}.
       </li>)}</ul></section>}
       {month&&<MonthlyExpenseLimit key={month} ledger={ledger} totals={totals}/>}
+      {endpoint==='/api/student-workspace/spending-ledger'&&month&&<StudentMonthlyBudget key={'monthly-budget-'+month} month={month} currencies={ledger.currencies} entries={allEntries}/>}
       {categories.length>0 && <section aria-label="Expenses by category"><h4>Expenses by category</h4>
         <ul>{categories.map(total=><li key={JSON.stringify([total.currency,total.category])}>
           <strong>{total.category||'Uncategorized'}</strong> · Recorded {amount(total.recordedExpense,total.currency,ledger)}, estimated {amount(total.estimatedExpense,total.currency,ledger)}.
