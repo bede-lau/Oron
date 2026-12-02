@@ -23,7 +23,7 @@ export async function chrome(t: TestContext, port: number, hosts: string[]) {
   const profile = mkdtempSync(join(tmpdir(), 'oron-e2e-chrome-'));
   const child = spawn(CHROME!, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions',
     // The certificate is this test's own, and the three names exist only here. Everything else resolves nowhere.
-    '--ignore-certificate-errors', `--host-resolver-rules=${hosts.map(name => `MAP ${name}:443 127.0.0.1:${port}`).join(', ')}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`,
+    '--ignore-certificate-errors', `--host-resolver-rules=${hosts.map(name => name.includes(':') ? `MAP ${name} 127.0.0.1:${name.split(':')[1]}` : `MAP ${name}:443 127.0.0.1:${port}`).join(', ')}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`,
     ...(process.env.ORON_E2E_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []), 'about:blank'], { stdio: 'ignore' });
   t.after(async () => { child.kill('SIGTERM'); await new Promise(resolve => { if (child.exitCode !== null) return resolve(null); child.once('exit', resolve); setTimeout(() => child.kill('SIGKILL'), 3000).unref(); }); rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); });
   const portFile = join(profile, 'DevToolsActivePort'), deadline = Date.now() + 20_000;

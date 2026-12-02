@@ -126,7 +126,7 @@ var body=JSON.stringify({challenge:claims.challenge,csrfToken:token,proof:proof}
 proof=null;token=null;
 fetch('${LINK_PATHS.confirm}',{method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',headers:{'content-type':'application/json'},body:body})
 .then(function(response){return response.json();})
-.then(function(result){status.textContent=result&&result.ok?'Linked. This sign-in now opens Oron account '+result.account.userId+' ('+result.account.role+').':'Not linked ('+String(result&&result.reason)+'). Start again from this site.';})
+.then(function(result){status.textContent=result&&result.ok?'Linked. This sign-in now opens Oron account '+result.account.userId+' ('+result.account.role+').':'Not linked ('+String(result&&result.reason||'unavailable, try again shortly')+'). Start again from this site.';})
 .catch(function(){status.textContent='Not linked. Start again from this site.';});
 });
 })();`;
@@ -142,7 +142,7 @@ button.disabled=true;
 fetch('${LINK_PATHS.begin}',{method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',headers:{'content-type':'application/json'},body:'{}'})
 .then(function(response){return response.json();})
 .then(function(started){
-if(!started||!started.ok){status.textContent='Link not started ('+String(started&&started.reason)+').';return;}
+if(!started||!started.ok){status.textContent='Link not started ('+String(started&&started.reason||'unavailable, try again shortly')+').';return;}
 document.getElementById('code').textContent=started.code;
 document.getElementById('approve-new-tab').href=started.approveUrl;
 document.getElementById('approve-same-tab').href=started.approveUrl;
@@ -163,7 +163,7 @@ var input=new URLSearchParams(hash.slice(1));
 function post(path,body){return fetch(path,{method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(function(response){return response.json();});}
 if(!input.get('challenge')){status.textContent='Nothing to approve. Start from the new site.';return;}
 post('${LINK_PATHS.prepare}',{challenge:input.get('challenge'),target:input.get('target'),binding:input.get('binding')}).then(function(prepared){
-if(!prepared||!prepared.ok){status.textContent=prepared&&prepared.reason==='not_signed_in'?'Sign in to Oron here first, then start again from the new site.':'This link cannot be approved ('+String(prepared&&prepared.reason)+').';return;}
+if(!prepared||!prepared.ok){status.textContent=prepared&&prepared.reason==='not_signed_in'?'Sign in to Oron here first, then start again from the new site.':'This link cannot be approved ('+String(prepared&&prepared.reason||'unavailable, try again shortly')+').';return;}
 document.getElementById('account').textContent=prepared.account.userId+' ('+prepared.account.role+')'+(prepared.account.label?', shown as '+prepared.account.label:'');
 document.getElementById('target').textContent=prepared.target.origin;
 form.hidden=false;
