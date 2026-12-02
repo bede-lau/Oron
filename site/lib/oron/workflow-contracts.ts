@@ -163,6 +163,38 @@ export function requestedActionKinds(message: string): ActionKind[] {
   return [...new Set(requestedActionClauses(message).map(clause => clause.kind))].sort();
 }
 
+/** Parse the router's ordered request against this owner turn, before any provider call. */
+export function reviewedOrderFromTurn(message: string, args: Record<string, unknown>): ActionKind[] | null {
+  if (!exactKeys(args, ['actions']) || !Array.isArray(args.actions) || args.actions.length > WORKFLOW_LIMITS.maxActions) return null;
+  const masked = stripQuotedData(message);
+  const spans = [...masked.matchAll(/\S[\s\S]*?(?=$|(?<=[.!?;])\s+|\s+but\s+)/gi)];
+  const seen: Array<[number, number]> = [];
+  const order: ActionKind[] = [];
+  for (const action of args.actions) {
+    if (!isObject(action) || !exactKeys(action, ['kind', 'instruction']) ||
+      !['email', 'calendar', 'task', 'notion'].includes(String(action.kind)) || typeof action.instruction !== 'string') return null;
+    const instruction = action.instruction.trim();
+    if (instruction.length < 3 || instruction.length > 240) return null;
+    const start = message.indexOf(instruction);
+    const end = start + instruction.length;
+    const sentence = spans.find(span => span.index <= start && span.index + span[0].length >= end);
+    if (!sentence || !/^[\p{L}\p{N}]/u.test(masked.slice(start, end)) || NOT_POSITIVE.test(sentence[0]) ||
+      REPORTED.test(sentence[0]) || seen.some(([a, b]) => start < b && a < end)) return null;
+    seen.push([start, end]);
+    order.push(action.kind as ActionKind);
+  }
+  // The recognizer can spot an explicit kind/order mismatch, but does not supply actions itself.
+  let next = 0;
+  for (const { kind } of requestedActionClauses(message)) {
+    const index = order.indexOf(kind, next);
+    if (index < 0) return null;
+    next = index + 1;
+  }
+  // Chat-only instructions never authorize an external action.
+  if (order.length && /\b(?:in (?:this|the) chat|as an explanation|without sending (?:an? )?(?:external )?(?:email|e-mail))\b/i.test(masked)) return null;
+  return order;
+}
+
 export type ValidationContext = {
   message: string; selectedSourceIds: string[] | null; availableCapabilities: ReadonlySet<string>;
   notionTargets: ReadonlyArray<{ title: string; pageId: string }>; requestedActions: readonly ActionKind[];

@@ -420,7 +420,7 @@ A quoted start-only request retains a typed event for an explicit title and end-
 
 ## Resume a cross-app plan in Telegram
 
-For an explicit sequence of writes, the model can select the reviewed-workflow tool before single-action preparation. The validator requires every requested write in order and links each later write to its predecessor. An exact Calendar request supplies its own title, local interval and visibility through a request-backed step. This step can verify a shared am or pm in written or spoken time ranges within the same half-day. It preserves explicit private visibility when the request includes a “no-guests” modifier. Source-dependent Calendar requests keep the existing evidence extraction step.
+The shared turn router can choose a durable workflow for a multi-step owner request, alongside a direct reply or one ordinary tool. The workflow selection names the supported writes in order with a literal directive from the current message for each. The validator rejects ungrounded or unsupported writes, checks explicitly recognized order and binds each later write to its predecessor. Read-only plans use an empty order. Under model-first routing, a different tool selection cannot start workflow planning. A workflow selected during a Calendar dialogue can preserve the waiting event.
 
 The workflow checks the connected account's required action permissions before asking the planner for a graph. The runner owns verification of each approved action. A planner request for a separate verifier gets bounded feedback to use the action's existing provider readback.
 
