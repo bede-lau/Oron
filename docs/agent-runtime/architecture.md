@@ -12,4 +12,6 @@ The Site authenticates the owner, bounds the input and signs a request for the r
 | Site provider operations | Perform authenticated reads, prepare reviews and dispatch approved writes | Reuse the existing integration operation registry |
 | Sandbox lifecycle | Close a fresh browser on task completion or abort | Inject an isolated Playwright launcher |
 
+An exact Gmail commitment review uses the signed interpretation route with `email_commitment_extraction`. The Site reads one authorized message and prepares bounded evidence. Railway transports the strict interpretation request, and the Site validates the returned task and retains approval authority. New Site interpretation roles require an earlier compatible relay rollout.
+
 Deploy the new service with the Site transport disabled, run an owned fixture, then enable the signed endpoint per environment. Real provider writes continue to use the Site's proven approval and idempotency paths while qualification proceeds.
