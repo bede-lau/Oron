@@ -1144,7 +1144,7 @@ test('Telegram apprenticeship news watch requires the exact GOV.UK source and ex
  assert.equal(await studentWatchChat(workspace.grant,binding,1,'what apprenticeship jobs are open?'),null);
  assert.equal(await studentWatchChat(workspace.grant,binding,2,'watch apprenticeships'),null);
  const prompt=await studentWatchChat(workspace.grant,binding,3,'watch GOV.UK apprenticeship news every 6 hours and alert me here');
- assert.ok(prompt);assert.match(prompt,/GOV\.UK apprenticeship news \(https:\/\/www\.gov\.uk\/government\/organisations\/department-for-education\/news\.atom\)/);
+ assert.ok(prompt);assert.match(prompt,/GOV\.UK apprenticeship news \(https:\/\/www\.gov\.uk\/search\/news-and-communications\.atom\?topic=aaeb7f58-d410-4c42-8775-05b0bdeceeea\)/);
  assert.match(prompt,/Send one change alert to this private chat/);assert.match(prompt,/Reply “confirm watch [a-f0-9]{8}”/);assert.deepEqual(await f.list(a),[]);
  const code=/confirm watch ([a-f0-9]{8})/.exec(prompt)?.[1];assert.ok(code);
  const confirmation=await studentWatchChat(workspace.grant,binding,4,'confirm watch '+code);assert.match(confirmation??'',/^Watching GOV\.UK apprenticeship news every 6 hours/);
