@@ -16,8 +16,9 @@ const requestHeaders = new AsyncLocalStorage<Headers>();
 (globalThis as unknown as { __oronStagingHeaders: AsyncLocalStorage<Headers> }).__oronStagingHeaders = requestHeaders;
 const composition = new URL('../lib/host/vercel/composition.ts', import.meta.url).href;
 // The preview composition exposes no model credential. The test host adds a synthetic one so a turn can
-// reach the stubbed model and be saved; nothing else about the composition changes.
-const testHost = `data:text/javascript,export * from ${JSON.stringify(composition)};import {env as base} from ${JSON.stringify(composition)};const extra={OPENAI_API_KEY:'synthetic-model-key',MODEL_FIRST_ROUTER:'false'};export const env=new Proxy(base,{get:(t,n)=>n in extra?extra[n]:t[n],has:(t,n)=>n in extra||n in t,set:()=>false});`;
+// reach the stubbed model and be saved, and the provisional freeze reader (lib/host/write-freeze.ts) so a
+// freeze can be simulated; nothing else about the composition changes.
+const testHost = `data:text/javascript,export * from ${JSON.stringify(composition)};import {env as base} from ${JSON.stringify(composition)};export const writesFrozen=()=>globalThis.__oronStagingFrozen===true;const extra={OPENAI_API_KEY:'synthetic-model-key',MODEL_FIRST_ROUTER:'false'};export const env=new Proxy(base,{get:(t,n)=>n in extra?extra[n]:t[n],has:(t,n)=>n in extra||n in t,set:()=>false});`;
 registerHooks({ resolve(specifier, context, nextResolve) {
   if (specifier === 'cloudflare:workers') return { url: testHost, shortCircuit: true };
   if (specifier === 'next/headers') return { url: 'data:text/javascript,export const headers=async()=>globalThis.__oronStagingHeaders.getStore()??new Headers();', shortCircuit: true };
@@ -581,4 +582,74 @@ test('a discarded message and a deleted conversation end their staged files at o
   assert.deepEqual(await stagedKeys(), []);
   assert.deepEqual(await sessions(), []);
   assert.equal((await open(crypto.randomUUID(), doomed, files)).status, 410, 'nothing is staged for a deleted conversation');
+});
+
+// --- Freeze and persistence alignment -------------------------------------------------------------------------
+const freeze = (frozen: boolean) => { (globalThis as unknown as { __oronStagingFrozen?: boolean }).__oronStagingFrozen = frozen; };
+
+test('under a write freeze staging admits nothing and cleans nothing; staged state is refused by the export and purged with proof', async t => {
+  await reset();
+  t.after(() => freeze(false));
+  const transient = await import('../lib/host/persistence/transient');
+  const { exportSnapshot, createMemoryArchive, MigrationError } = await import('../lib/host/persistence/rehearsal');
+  assert.deepEqual([...transient.TRANSIENT_RECORD_KINDS], [staging.CHAT_UPLOAD_KIND]);
+  assert.deepEqual([...transient.TRANSIENT_OBJECT_PREFIXES], [staging.CHAT_UPLOAD_OBJECT_PREFIX]);
+  const stores = { db: workers.env.DB, bucket: workers.env.BUCKET };
+  const files = [synthetic('a.png', 'image/png', MiB), synthetic('b.pdf', 'application/pdf', MiB)], conversationId = await conversation(), requestId = crypto.randomUUID();
+  const { reference } = await (await open(requestId, conversationId, files)).json() as { reference: string };
+  assert.equal((await part(reference, 0, files[0].file)).status, 200);
+  // A second session with no object yet: a row alone must not pass as a durable record either.
+  await open(crypto.randomUUID(), conversationId, files);
+  const expired = await staging.openChatUpload(OWNER, { requestId: crypto.randomUUID(), conversationId, files: manifest(files) }, Date.now() - staging.CHAT_UPLOAD_TTL_MS - 1000);
+  assert.deepEqual(await transient.transientState(stores), { rows: 3, objects: 1 });
+  const exporting = () => exportSnapshot({ ...stores, archive: createMemoryArchive(), now: Date.now });
+  await assert.rejects(exporting(), (error: unknown) => error instanceof MigrationError && error.code === 'transient_state');
+  await assert.rejects(transient.purgeTransientState({ ...stores, frozen: () => false, now: Date.now }), (error: unknown) => (error as { code?: string }).code === 'not_frozen');
+  assert.deepEqual(await transient.transientState(stores), { rows: 3, objects: 1 }, 'nothing is purged without the freeze');
+
+  freeze(true);
+  const before = { rows: await sessions(), keys: await stagedKeys() };
+  model.calls = 0;
+  const refused = [
+    await open(crypto.randomUUID(), conversationId, files), await open(requestId, conversationId, files), await part(reference, 1, files[1].file),
+    await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x' }),
+    await http(`/api/chat-uploads/${reference}`, { method: 'DELETE' }), await http(`/api/chat-uploads/request/${requestId}`, { method: 'DELETE' }),
+  ];
+  for (const response of refused) {
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('retry-after'), '30');
+    assert.equal((await response.json() as { status: string }).status, 'writes_frozen');
+  }
+  assert.equal((await http('/api/chat-uploads')).status, 200, 'the read stays available');
+  assert.deepEqual(await staging.sweepChatUploads(OWNER), { removed: 0, failed: 0, frozen: true });
+  await assert.rejects(staging.closeChatUpload(OWNER, expired.reference), staging.ChatUploadFrozenError);
+  assert.deepEqual({ rows: await sessions(), keys: await stagedKeys() }, before, 'frozen: no row or object changed, the expired session included');
+  assert.equal(model.calls, 0);
+  await assert.rejects(submitNativeTurn({ requestId, text: 'x', web: false, files: files.map(({ file, name }) => ({ file, name })), privacyRevision: await revision() }, conversationId, http), (error: Error) => /read-only/.test(error.message));
+
+  // A purge that cannot reach empty (a writer or a failing store) is an error, never a proof.
+  const bucket = workers.env.BUCKET as unknown as { delete: (keys: string | string[]) => Promise<void> }, remove = bucket.delete;
+  bucket.delete = async () => undefined;
+  try { await assert.rejects(transient.purgeTransientState({ ...stores, frozen: () => true, now: Date.now }), (error: unknown) => (error as { code?: string }).code === 'transient_state'); } finally { bucket.delete = remove; }
+  let asked = 0;
+  await assert.rejects(transient.purgeTransientState({ ...stores, frozen: () => (asked += 1) === 1, now: Date.now }), (error: unknown) => (error as { code?: string }).code === 'not_frozen', 'the freeze must hold to the end');
+  // That second attempt did empty the stores, but an emptied store is not a proof unless the freeze held throughout.
+  assert.deepEqual(await transient.transientState(stores), { rows: 0, objects: 0 });
+  await reset(); freeze(false);
+  const again = await (await open(requestId, conversationId, files)).json() as { reference: string };
+  assert.equal((await part(again.reference, 0, files[0].file)).status, 200);
+  freeze(true);
+  const proof = await transient.purgeTransientState({ ...stores, frozen: () => true, now: () => 1234 });
+  assert.deepEqual(proof, { purgedRows: 1, purgedObjects: 1, remaining: { rows: 0, objects: 0 }, checks: 2, checkedAt: 1234 });
+  assert.deepEqual(await sessions(), []);
+  assert.deepEqual(await stagedKeys(), []);
+  await exporting().then(() => undefined, (error: unknown) => assert.notEqual((error as { code?: string }).code, 'transient_state'));
+
+  // After the freeze the interrupted message is staged again from the browser's own files and saved.
+  freeze(false);
+  seen.length = 0; model.calls = 0;
+  const result = await submitNativeTurn({ requestId, text: 'Read these', web: false, files: files.map(({ file, name }) => ({ file, name })), privacyRevision: await revision() }, conversationId, http) as unknown as { status: string; attachments: unknown[] };
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.attachments.length, 2);
+  assert.equal(seen.filter(entry => /\/[0-9a-f]{32}\/[01]$/.test(entry.path) && entry.status === 200).length, 2, 'both files uploaded again');
 });

@@ -2,10 +2,12 @@
  * Export, protected restore and restore verification between two stores that speak the D1 and R2 contracts.
  * Design and limits: docs/vercel-runtime/PERSISTENCE.md. It has only ever run on synthetic data.
  */
+import { transientState } from "./transient";
+
 export type MigrationErrorCode =
   | "unsupported_value" | "unknown_table" | "schema_mismatch" | "source_changed" | "digest_mismatch" | "mixed_epochs"
   | "target_not_empty" | "restore_in_progress" | "already_verified" | "stale_lease" | "batch_failed" | "conflict"
-  | "missing_object" | "cross_owner_link" | "unclassified_object" | "not_verified" | "pair_mismatch";
+  | "missing_object" | "cross_owner_link" | "unclassified_object" | "not_verified" | "pair_mismatch" | "transient_state";
 export class MigrationError extends Error {
   readonly code: MigrationErrorCode;
   constructor(code: MigrationErrorCode, message: string, options?: { cause?: unknown }) {
@@ -167,6 +169,9 @@ const pageSizeOf = (value: number | undefined) => { const size = value ?? DEFAUL
 export async function exportSnapshot(input: Stores & { archive: Archive; now: () => number; pageSize?: number; epoch?: string }): Promise<Manifest> {
   const { db, bucket, archive } = input, pageSize = pageSizeOf(input.pageSize), epoch = input.epoch ?? crypto.randomUUID();
   const schema = await schemaDigest(db), before = await pulse(db);
+  // Staged uploads are not durable records: a source that holds any is refused, never exported or skipped.
+  const transient = await transientState({ db, bucket });
+  if (transient.rows || transient.objects) throw new MigrationError("transient_state", `The source holds transient transport state (${transient.rows} rows, ${transient.objects} objects). Freeze writes, purge it, then export.`);
   const tables: TableManifest[] = [];
   for (const table of TABLES) tables.push(await scanTable(db, table, pageSize, (rows, index) => archive.writeChunk({ epoch, table: table.name, index, rows })));
   const listed = await listKeys(bucket), items: ObjectEntry[] = [];

@@ -17,8 +17,9 @@
 import { POST as chatRoute } from "@/app/api/[...path]/route";
 import { HttpError, jsonBody, ownerUser } from "@/lib/oron/auth";
 import { chatUploadTransport } from "@/lib/host/request-limits";
+import { hostWritesFrozen } from "@/lib/host/write-freeze";
 import { MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES } from "@/lib/oron/attachment-types";
-import { ChatUploadGoneError, MAX_CHAT_UPLOAD_PART_REQUEST_BYTES, closeChatUpload, closeChatUploadsFor, openChatUpload, readChatUpload, storeChatUploadPart, sweepChatUploads } from "@/lib/oron/chat-upload-staging";
+import { ChatUploadFrozenError, ChatUploadGoneError, MAX_CHAT_UPLOAD_PART_REQUEST_BYTES, closeChatUpload, closeChatUploadsFor, openChatUpload, readChatUpload, storeChatUploadPart, sweepChatUploads } from "@/lib/oron/chat-upload-staging";
 import { TurnPrivacyChangedError } from "@/lib/oron/turns";
 
 export const dynamic = "force-dynamic";
@@ -92,6 +93,8 @@ async function handle(request: Request) {
     const transport = chatUploadTransport();
     if (method === "GET" && !path.length) return json({ transport, maxFiles: MAX_CHAT_ATTACHMENTS, maxFileBytes: MAX_CHAT_ATTACHMENT_BYTES, maxTotalBytes: MAX_CHAT_ATTACHMENT_TOTAL_BYTES });
     if (transport !== "staged") throw new HttpError(404, "That page was not found.");
+    // Every route below writes (rows, objects, a turn, or cleanup): none of it runs while the host is frozen.
+    if (await hostWritesFrozen()) throw new ChatUploadFrozenError();
     // A part upload is the only multipart request here; everything else is JSON, checked by ownerUser above.
     if (part && !(request.headers.get("content-type") ?? "").includes("multipart/form-data")) throw new HttpError(415, "Upload the file as form data.");
     if (method === "POST" && !path.length) return json(await openChatUpload(owner, await jsonBody(request)), 201);
@@ -102,6 +105,7 @@ async function handle(request: Request) {
     throw new HttpError(404, "That page was not found.");
   } catch (error) {
     if (error instanceof ChatUploadGoneError) return json({ error: error.message, status: error.code }, 410);
+    if (error instanceof ChatUploadFrozenError) { const response = json({ error: error.message, status: error.code }, 503); response.headers.set("Retry-After", "30"); return response; }
     if (error instanceof HttpError) return json({ error: error.message }, error.status >= 400 && error.status <= 599 ? error.status : 502);
     if (error instanceof TypeError || error instanceof RangeError) return json({ error: error.message }, 400);
     console.error("Oron chat upload request failed", error instanceof Error ? error.name : "unknown");

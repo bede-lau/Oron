@@ -108,3 +108,12 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - build:vercel exit 1 on a test type (sessions() lacked privacyRevision); fixed, rebuild pending.
 - e2e 2/2 after rebuild (forget, discard and 20-open burst over HTTP under next start). ATTACHMENTS.md updated for the review fixes.
 - Milestone 1 evidence (Node v24.23.0, local): tsc exit 0; scoped eslint exit 0; staging, transport, conversation-turns, outbox and host-contract tests 111/111; build:vercel exit 0; Sites build exit 0; vercel-chat-uploads e2e 2/2. Broad offline suite runs on the pushed commit in a detached worktree.
+- Milestone 1 pushed as ff450dc. Milestone 2 plan: lib/host/write-freeze.ts (provisional seam, no freeze module is published), staging writes and housekeeping refuse while frozen, lib/host/persistence/transient.ts (export refuses staging rows and objects; purge with proof). write-freeze.ts written (untested).
+- chat-upload-staging.ts: refuses writes and skips housekeeping while the host is frozen (untested).
+- route: every staging write answers 503 writes_frozen with Retry-After while the host is frozen (untested).
+- lib/host/persistence/transient.ts written (untested).
+- rehearsal.ts: exportSnapshot refuses a source with transient state (new code transient_state) (untested).
+- chat-upload-staging.test.ts: freeze, export refusal and purge proof case added (first run pending).
+- Milestone 1 broad offline suite on ff450dc (detached worktree, npm run test:backend): exit 0, 3638 tests, 3620 pass, 0 fail, 18 skipped (opt-in live).
+- Freeze case 17/17 on first run; mutation checks (sweep ignoring the freeze, export not checking transient state) each fail it; restored. staging + persistence-* + host-contract 55/55. Docs updated (ATTACHMENTS, PERSISTENCE, decisions).
+- Milestone 2 evidence (Node v24.23.0, local): scoped eslint exit 0; build:vercel exit 0; Sites build exit 0; e2e (vercel-chat-uploads, vercel-next-start) 5/5; tsc exit 0 with the git-ignored .next/types removed (the Sites build run after build:vercel rewrites .next/types/routes.d.ts, and tsc then exits 2 on .next/types/validator.ts only). Broad suite runs on the pushed commit.
