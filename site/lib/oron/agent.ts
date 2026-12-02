@@ -32,7 +32,7 @@ import {redactContextRecord,redactCredentials,redactModelContext,redactTurnConte
 import {readGmailBrief,searchGmailHistory,gmailHistoryConnectionGuard,assertGmailHistoryConnection,type GmailHistorySearch} from './gmail-history';
 import {ORON_PERSONA,ORON_PUNCTUATION_GUIDE} from './persona';
 import {asModelContent,loadModelAttachment,type ModelAttachment} from './attachments';
-import {calendarPageRequest,readCalendarPage,readSelectedEventSource,extractAttachmentEvent,requestsAttachmentEvent,type AttachmentEventReview} from './attachment-calendar';
+import {attachmentBookingIntent,calendarPageRequest,readCalendarPage,readSelectedEventSource,extractAttachmentEvent,requestsAttachmentEvent,type AttachmentEventReview} from './attachment-calendar';
 import {MAX_CHAT_HISTORY_ATTACHMENTS,MAX_CHAT_HISTORY_ATTACHMENT_BYTES,validateChatAttachments,validateChatAttachmentBytes} from './attachment-types';
 import type {OronAgentStage} from './agent-ui-contract';
 import {createLatencyTrace,synthesisReasoning,modelUsageCounters,addModelUsageCounters,modelCacheKey,directSourceServiceTier,modelServiceTierCounters} from './latency';
@@ -273,6 +273,15 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const calendarCancellation=unscopedOwnerTurn&&!!options.turn&&(options.ownerTelegramText||options.ownerWebChat)&&!options.voiceDerived&&isCalendarCancellationRequest(message);
  const labelSummary=unscopedOwnerTurn?/^(?:please\s+)?(?:check|show|summarize|summarise)(?: my| the)? gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!?]?$/i.exec(message.trim()):null;
  const hasEventReview=!!(matchingSourceScope&&!options.generatedPrompt&&(newUploadEvent||newPageUrl||selectedEventId||continuingUpload));
+ // A booking or registration asked for beside an upload has no reviewed hand-off: a file carries no verified
+ // provider link. Say so and ask intent. It is never answered with a calendar copy or a success claim.
+ if(attachments.length>0&&sourceIds===undefined&&!options.generatedPrompt&&!options.voiceDerived&&attachmentBookingIntent(message)==='external_booking'){
+  const again=options.telegramCommitmentPair?'reply to the image with “Schedule this”':'attach it again and ask me to add it to your calendar';
+  return saveDeterministicAnswer({reply:{summary:'I can’t book or register from an image or file, so nothing was booked',sections:[],sources:[],
+   followUp:`Want a calendar copy to review instead? If so, ${again}. For the actual booking, send me the event link`},
+   completion:{status:'needs_input',checks:[],limitations:['No reviewed booking or registration hand-off exists for an uploaded file.']},
+   details:{unscopedContext:true},reason:'attachment_booking_unsupported',uploadIds:attachments.map(file=>file.id),sourceRevisions:[],anchor:false});
+ }
  const publicOwnerTurn=unscopedOwnerTurn&&options.allowAutoWeb!==false;
  const lastWatchProposal=previousAssistant?.watchProposal as PublicWatchProposal|undefined;
  const watchOrigin=lastWatchProposal&&(typeof previousAssistant?.watchProposalMessageId==='string'

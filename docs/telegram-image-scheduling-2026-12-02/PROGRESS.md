@@ -1,0 +1,29 @@
+# Telegram image scheduling: progress checkpoint
+
+Branch `codex/oron-telegram-image-scheduling`, based on `origin/main` 87c8dfe6. Fixture evidence only.
+
+## Design (intended)
+
+- New adapter `site/lib/oron/telegram-images.ts`: image descriptor from a private message (`photo` sizes, or an image `document`), a pending reference record (`telegram-image-ref`, id `tgimg:<chat>:<message>`), eligibility, verified bounded download.
+- Reference fields: chat, user, message, update, file id, unique id, MIME, declared size, forwarded flag, privacy revision, `implicitUntil` (5 min, deictic follow-up), `expiresAt` (24 h, explicit reply), `claimedBy` update id.
+- Authority: only the owner's own caption, typed text or reply text is a command. Forwarded captions and image text are evidence only. A forwarded photo is stored as a reference, never run.
+- Flows in `telegram.ts` `handleUpdate`: (1) own photo + caption runs an image turn; (2) captionless photo stores a reference silently; (3) deictic scheduling or booking text with exactly one implicit reference runs an image turn, several ask which, none keeps the old no-image path; (4) reply to a photo uses its reference, or asks for a re-send when it is gone.
+- Image turn: skips Telegram task routing, re-checks pairing and privacy revision after download, stores bytes through `saveChatAttachments` inside `executeTurn`, calls `ask(..., attachments)`, deletes the upload on a definite failure, and sends a truthful notice for media, storage and provider errors.
+- `attachment-calendar.ts`: `requestsAttachmentEvent` also accepts the exact deictic schedule command ("Can you schedule this"); new `attachmentBookingIntent` separates a calendar copy from an external booking or registration.
+- `agent.ts`: an external booking or registration request with only an image states the limitation and asks intent. It never drafts a calendar copy in its place.
+- Tests: `site/tests/telegram-image-scheduling.test.ts` (webhook into the real `ask`) plus additions to the calendar attachment tests.
+
+## Checkpoints
+
+1. Design recorded. No source edit yet.
+2. Saved `site/lib/oron/telegram-images.ts` (new adapter: descriptor, reference store, claim, purge, verified download, notices). Depends on `attachmentBookingIntent`, not yet written. Not compiled yet.
+3. Saved `site/lib/oron/attachment-calendar.ts`: `requestsAttachmentEvent` accepts the deictic schedule command; added `attachmentBookingIntent`. Next: `agent.ts` external booking limitation.
+4. Saved `site/lib/oron/agent.ts`: external booking or registration beside an upload returns a deterministic limitation and asks intent (`attachment_booking_unsupported`), before any workspace routing. Next: wire `telegram.ts`.
+5. Saved `site/lib/oron/telegram.ts`: `handleUpdate` and `enqueueUpdate` admit a linked owner's image; image block (own caption, explicit reply via bound reference, single recent image for deictic text, album and problem notices); fence after download; upload stored inside `executeTurn`, removed on a definite failure; truthful failure notice; reply bound to the pair; `disconnectBot` purges references. Next: typecheck, then tests.
+6. Saved `site/tests/telegram-image-scheduling.test.ts` with the fixture (webhook into real `ask`, fake Telegram, model, Google, in-memory bucket) and the first test (caption, review, draft, approval). Not run yet.
+7. First fixture test passes (1/1). Saved `telegram-images.ts` again: a zero-byte provider file is reported as empty. Next: remaining webhook and normal-ask tests.
+8. Saved more tests in `telegram-image-scheduling.test.ts` (follow-up, no-image, expiry, several images, opaque and ambiguous, bad media, external booking, normal ask, missing permission probe). Running next.
+9. Saved test fix: the privacy check skips the zero-byte fixture file; permission probe prints to stderr. 9/10 passed before this fix.
+10. Saved remaining tests (permission trace assertions, retry and provider failure, re-link, privacy change, disconnect, mid-download re-link, forwarded and stranger, lost acknowledgement). Running next.
+11. Saved test fix (stranger reply needs a router fixture decision; lost acknowledgement asserts the existing "I’ll check and let you know"). 14/15 passed before this fix.
+12. All 15 fixture tests passed. Owner review note: a screenshot of an unbooked or optional provider slot with "Can you schedule this" must ask copy or booking first. Gap confirmed in source (the extraction had no such signal). Saved `attachment-calendar.ts` (`offersBooking` in the extraction schema and instruction; question before any payload for a deictic request) and one new test. Running next.
