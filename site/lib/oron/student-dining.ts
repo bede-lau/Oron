@@ -30,12 +30,15 @@ const changed=()=>new HttpError(409,'This restaurant selection expired or change
 const sourceUnavailable=()=>new HttpError(502,'The restaurant page could not be verified. Try again.');
 const normalize=(s:string)=>s.normalize('NFC').trim().toLocaleLowerCase('en-GB');
 const key=(g:StudentGrant)=>JSON.stringify(['student-dining-v1',g.scope,g.generation]);
-function venueView({bookingUrl:_,...venue}:Venue){return venue;}
+function venueView(venue:Venue){
+ const {id,name,city,area,address,timeZone,source,sourceUrl}=venue;
+ return {id,name,city,...(area?{area}:{}),address,timeZone,source,sourceUrl};
+}
 function publicCheeky(venue:CheekyVenue):Venue{
  const {id,name,city,address,timeZone,sourceUrl,bookingUrl}=venue;
  return {id,name,city,address,timeZone,source:'cheeky-table',sourceUrl,bookingUrl};
 }
-function publicOfficial({title:_,keywords:__,...venue}:Official){return venue;}
+function publicOfficial(venue:Official):Venue{return {...venueView(venue),bookingUrl:venue.bookingUrl};}
 const sealProof=(g:StudentGrant,data:Proof)=>seal(JSON.stringify(data),key(g));
 async function proof<T extends Proof['kind']>(g:StudentGrant,value:unknown,kind:T,allowExpired=false):Promise<Extract<Proof,{kind:T}>>{
  try{
