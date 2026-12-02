@@ -5,6 +5,7 @@ import {studentDeliveryBinding} from './student-telegram';
 import {studentGroupNoticeActors,studentWorkspace} from './student-workspace';
 import {calendarTimestamp,calendarText,calendarLines} from './calendar-file';
 import { HttpError } from './auth';
+import { containsCredential } from './credential-guard';
 import {hash} from './student-google-provider';
 import { db, put, type Data } from './store';
 
@@ -12,13 +13,13 @@ const KIND = 'coordination-group';
 const INVITE_TTL = 48 * 60 * 60_000;
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 type TimeWindow = { start: number; end: number };
-type NoticeKind='proposed'|'time-changed'|'accepted'|'agreed'|'vote-withdrawn'|'response-changed'|'withdrawn';
+type NoticeKind='proposed'|'time-changed'|'details-changed'|'accepted'|'agreed'|'vote-withdrawn'|'response-changed'|'withdrawn';
 type PlanNotice={id:string;kind:NoticeKind;at:number;planId?:string;superseded?:boolean};
 const GROUP_MEETING_FORMATS = ['online', 'in-person', 'either'] as const;
 export type MeetingFormat = typeof GROUP_MEETING_FORMATS[number];
 type Member = { meetingFormat?: MeetingFormat; telegram?:GroupChannel; notices?:PlanNotice[]; actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
 type PlanResponse='unanswered'|'accepted'|'unavailable';
-type Plan = TimeWindow & { id: string; title: string; proposer: string; acceptedBy: string[]; unavailableBy?:string[]; latestResponseNotice?:string };
+type Plan = TimeWindow & { id: string; title: string; format?:'online'|'in-person'; place?:string; proposer: string; acceptedBy: string[]; unavailableBy?:string[]; latestResponseNotice?:string };
 type VisiblePlan=Omit<Plan,'unavailableBy'|'latestResponseNotice'>&{agreed:boolean;myResponse:PlanResponse;unavailableCount:number;awaitingCount:number};
 type Group = { title: string; revision: string; members: Member[]; tasks: SharedTask[]; plan?: Plan };
 type Row = { id: string; owner: string; data: string };
@@ -92,14 +93,37 @@ function availableForPlan(windows: TimeWindow[], start: number, end: number) {
     windows.some(window => window.start <= start && end <= window.end);
 }
 
+function planDetails(body:Data,current?:Plan){
+ const hasFormat=Object.hasOwn(body,'format'),hasPlace=Object.hasOwn(body,'place');
+ if(!hasFormat&&!hasPlace)return {format:current?.format,place:current?.place};
+ if(hasPlace&&typeof body.place!=='string')throw new HttpError(400,'Enter plain meeting details up to 120 characters.');
+ const format=hasFormat?body.format:current?.format;
+ if(format!=='online'&&format!=='in-person')throw new HttpError(400,'Choose Online or In person for this plan.');
+ let place:string;
+ if(hasPlace){
+  const raw=body.place as string;
+  if(Array.from(raw).length>120||/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(raw))throw new HttpError(400,'Enter plain meeting details up to 120 characters.');
+  place=raw.trim();
+  if(containsCredential(place))throw new HttpError(400,'Remove account secrets from meeting details.');
+ }else if(current&&format===current.format)place=current.place??'';
+ else place='';
+ if(format==='in-person'&&!place)throw new HttpError(400,'Add the in-person place before proposing this plan.');
+ return {format,place};
+}
+function planLocation(plan:Plan){
+ if(plan.format==='in-person')return plan.place?`In person · ${plan.place}`:'In person';
+ if(plan.format==='online')return plan.place?`Online · ${plan.place}`:'Online';
+ return '';
+}
+
 function visiblePlan(group: Group, windows: TimeWindow[], actor:string):VisiblePlan|null {
   const plan = group.plan;
   if (!plan || !availableForPlan(windows, plan.start, plan.end)) return null;
-  const {id,title,start,end,proposer,acceptedBy}=plan;
+  const {id,title,start,end,format,place,proposer,acceptedBy}=plan;
   const joined=group.members.filter(member=>member.state==='joined');
   const unavailableCount=joined.filter(m=>plan.unavailableBy?.includes(m.actor)).length;
   const acceptedCount=joined.filter(m=>acceptedBy.includes(m.actor)).length;
-  return {id,title,start,end,proposer,acceptedBy,unavailableCount,awaitingCount:joined.length-acceptedCount-unavailableCount,
+  return {id,title,start,end,...(format?{format}:{}),...(place?{place}:{}),proposer,acceptedBy,unavailableCount,awaitingCount:joined.length-acceptedCount-unavailableCount,
     myResponse:acceptedBy.includes(actor)?'accepted':plan.unavailableBy?.includes(actor)?'unavailable':'unanswered',
     agreed:unavailableCount===0&&acceptedCount===joined.length};
 }
@@ -111,7 +135,10 @@ function planAction(group: Group, actor: string, body: Data, now: number) {
   if (body.operation === 'propose-plan' || body.operation === 'reschedule-plan') {
     const changing=body.operation==='reschedule-plan';
     if(changing && (!current || current.id!==body.planId || current.proposer!==actor))throw new HttpError(409,'Only the proposer can change the current plan time.');
-    if(changing && current!.start===body.start && current!.end===body.end)return;
+    const details=planDetails(body,changing?group.plan:undefined);
+    const sameDetails=changing&&details.format===current!.format&&(details.place??'')===(current!.place??'');
+    const timeChanged=changing&&(current!.start!==body.start||current!.end!==body.end);
+    if(changing && current!.start===body.start && current!.end===body.end && sameDetails)return;
     if (!changing && current) throw new HttpError(409, 'Withdraw the current plan before proposing another.');
     if (!availableForPlan(windows, body.start, body.end)) throw new HttpError(409, 'Choose a future time inside everyone’s shared availability.');
     const name = changing?current!.title:title(body.title, 100);
@@ -121,8 +148,8 @@ function planAction(group: Group, actor: string, body: Data, now: number) {
     if (body.start % 1000 !== 0 || body.end % 1000 !== 0 || new Date(body.end).getUTCFullYear() > 9999) {
       throw new HttpError(400, 'Choose calendar dates and times to the nearest second.');
     }
-    group.plan = {id: crypto.randomUUID(), title: name, start: body.start, end: body.end, proposer: actor, acceptedBy: []};
-    return changing?'time-changed' as const:'proposed' as const;
+    group.plan = {id: crypto.randomUUID(), title: name, start: body.start, end: body.end, ...details, proposer: actor, acceptedBy: []};
+    return changing?(timeChanged?'time-changed' as const:'details-changed' as const):'proposed' as const;
   }
   if (!current || current.id !== body.planId) throw new HttpError(409, 'This plan is no longer available. Refresh the board.');
   const plan = group.plan!;
@@ -157,9 +184,10 @@ function notifyMembers(group:Group,actor:string,kind:NoticeKind,now:number){
 }
 
 function calendarFile(plan: Plan, now: number) {
+  const location=planLocation(plan);
   return calendarLines(['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Oron//Group plans//EN','BEGIN:VEVENT',
     'UID:' + plan.id + '@oron','DTSTAMP:' + calendarTimestamp(now),'DTSTART:' + calendarTimestamp(plan.start),'DTEND:' + calendarTimestamp(plan.end),
-    'SUMMARY:' + calendarText(plan.title),'END:VEVENT','END:VCALENDAR']);
+    'SUMMARY:' + calendarText(plan.title),...(location?['LOCATION:'+calendarText(location)]:[]),'END:VEVENT','END:VCALENDAR']);
 }
 
 function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now: number): GroupView {
@@ -280,7 +308,7 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     member.availability=windows.filter((_,i)=>i!==index);
     if(previousPlan&&!availableForPlan(groupOverlap(group.members,now),previousPlan.start,previousPlan.end)){
       for(const recipient of group.members)for(const old of recipient.notices??[]){
-        if(old.kind==='proposed'||old.kind==='time-changed')old.superseded=true;
+        if(old.kind==='proposed'||old.kind==='time-changed'||old.kind==='details-changed')old.superseded=true;
       }
       delete group.plan;
     }
@@ -337,7 +365,7 @@ export async function agreedGroupCalendarSource(actor:string,id:unknown,revision
   if (membership(group,actor,now)!=='joined') throw unavailable();
   const plan=visiblePlan(group,groupOverlap(group.members,now),actor);
   if (pilotPaused(group) || group.revision!==revision || !plan?.agreed || plan.id!==planId || plan.start<=now) throw stale();
-  return {id:row.id,revision,planId,raw:row.data,title:plan.title,start:plan.start,end:plan.end};
+  return {id:row.id,revision,planId,raw:row.data,title:plan.title,location:planLocation(plan),start:plan.start,end:plan.end};
 }
 export function groupCalendarGuard(source:{id:string;raw:string}) {
   return {sql:" AND EXISTS (SELECT 1 FROM records WHERE id=? AND kind='coordination-group' AND data=?)",bindings:[source.id,source.raw]};

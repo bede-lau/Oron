@@ -652,6 +652,14 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 | Document adapters | The registry admits a supported provider. Read only the selected ID's metadata with the authorized connection and existing imported scope. Record a caption, exact ID and the reviewed version fingerprint. | No scope produces no provider request. A Drive file outside the selected folder yields no review. A modified Notion page or Drive file requires a new review. |
 | Confirmation and status | Use the existing atomic commitment capture. Confirmation independently rereads the selected version and passes its current scope and credential guards into the same transaction. A fresh status can cite the original evidence and an independent action receipt. | Signed Telegram confirmation keeps the exact deadline and original source. The Drive fixture approves one Calendar write, reads back the exact event and completes the linked task. Revocation hides the original citation and avoids further provider calls. |
 
+## Group plan format and place
+
+| State | Contract | Verification |
+| --- | --- | --- |
+| Proposal | The proposer submits a time inside the current shared availability, plus the format and its displayed place. Older time-only plans remain readable and show their missing format. | Signed two-member browser displays the exact new proposal and separate personal preferences. |
+| Changed proposal | A change to time, format or place creates a new plan ID and clears its votes. Each vote applies only to the displayed current proposal. | Test a format or place change without moving the time and refuse a delayed vote for the old proposal. |
+| Calendar review and receipt | After agreement, the group record and its revision authorize a private calendar review carrying the same displayed location. The Google readback must return that exact location. | Compiled fixture refuses a wrong provider location and verifies only the matching record. |
+
 ### Owner inventory and cross-chat commitment status
 
 | Component | Contract | Verification |
