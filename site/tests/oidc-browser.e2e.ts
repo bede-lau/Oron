@@ -62,6 +62,7 @@ const configured: Record<string, string> = {
 };
 function configure(changes: Record<string, string | undefined> = {}) {
   for (const name of Object.keys(configured)) delete process.env[name];
+  delete process.env.ORON_CUTOVER_FENCE;
   for (const [name, value] of Object.entries({ ...configured, ...changes })) if (value !== undefined) process.env[name] = value;
 }
 configure();
@@ -412,4 +413,41 @@ test('browser: without an explicit, valid configuration there is no sign-in and 
   // Back to the valid configuration: the earlier session and link work again, unchanged.
   configure();
   assert.equal((await seen(browser)).userId, OWNER);
+});
+
+test('browser: with the cutover fence on and the host frozen, the provider redirect is refused before any exchange and nothing is saved; after the thaw the same redirect signs in', { skip }, async t => {
+  const person = await open(t), browser = await person('frozen');
+  configure({ ORON_CUTOVER_FENCE: 'synthetic' });
+  // Running with the fence on: sign-in works and every admission is released.
+  await signIn(browser, 'synthetic-subject-owner');
+  assert.equal((await rows('migration:admission:')).length, 0);
+  // A second sign-in is approved at the issuer, then the host is frozen before the redirect arrives.
+  const late = await person('late');
+  await late.goto(`${NEW}/host-auth/signin?return_to=${encodeURIComponent('/__whoami')}`);
+  await at(late, IDP, '/authorize');
+  const before = { rows: (await rows('host-')).length, calls: world.hostFetches.length };
+  await nextDb().prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('migration:freeze', JSON.stringify({ epoch: 1, token: 'synthetic-freeze-token', status: 'draining', startedAt: Date.now(), deadline: Date.now() + 60_000 }), Date.now()).run();
+  await late.click('synthetic-subject-stranger');
+  await late.until(`location.origin === ${JSON.stringify(NEW)} && document.body && /paused/.test(document.body.innerText)`, 'the paused page');
+  await late.shot('paused');
+  const callback = await late.href();
+  assert.equal(world.seen.at(-1)!.status, 503);
+  assert.equal((await late.cookies(NEW)).some(c => c.name === SESSION), false);
+  // A new sign-in and a sign-out are refused as well; the session made before the freeze still reads.
+  const third = await person('third');
+  await third.goto(`${NEW}/host-auth/signin`);
+  assert.equal(world.seen.at(-1)!.status, 503);
+  assert.equal((await third.cookies(NEW)).length, 0);
+  await browser.goto(`${NEW}/host-auth/signout`);
+  await browser.click('signout');
+  await browser.until("/Not signed out/.test(document.getElementById('status').innerText)", 'the refusal');
+  assert.equal((await rows('host-session:id:')).length, 1);
+  assert.deepEqual({ rows: (await rows('host-')).length, calls: world.hostFetches.length }, before);
+  // Thaw: the same redirect, with its code unspent, completes.
+  await nextDb().prepare("DELETE FROM keys WHERE key='migration:freeze'").run();
+  await late.goto('about:blank'); await late.goto(callback);
+  await at(late, NEW, '/__whoami');
+  assert.equal((await rows('host-session:id:')).length, 2);
+  assert.equal(world.hostFetches.filter(call => call.startsWith('POST')).length, 2);
+  assert.equal((await rows('migration:admission:')).length, 0);
 });

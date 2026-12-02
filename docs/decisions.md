@@ -687,3 +687,10 @@ Review of af15686: a release, or a second run with the same operator token, coul
 ## 2026-12-02 · Trusted storage clients get a host-private transport
 
 Review of b966ac3: libSQL sends read-only SQL as `POST /v2/pipeline`, so a client resolving the wrapped global `fetch` would have its frozen reads, the freeze's own status reads and the restore-gate reads refused as provider mutations. The client is now given the host's transport explicitly when it is constructed. Chosen over marking reads as admitted inside the fence, because that would let a statement classifier decide what crosses the outbound fence; with a separate transport the outbound fence has no storage exception at all, and the storage fence alone decides writes. The transport module is importable only by the module that opens a hosted store.
+
+## 2026-12-02 · Host-local rows are outside the migration payload; sign-in and link writes are fenced
+
+Integration of persistence, freeze and OIDC/link (`docs/vercel-runtime/INTEGRATION.md`). Sign-in attempts, sessions and the account link's rows are facts about one host. Carrying them would move one host's sessions to another, and comparing them would fail a correct restore. `lib/host/host-local.ts` lists the key prefixes (`migration:`, `host-oidc:`, `host-session:`, `identity-link:`) and `persistence/rehearsal.ts` uses that list for the export, the empty-target check, the comparison and so the freeze digest. A new host-local namespace is added to the list, not to the export.
+
+The OIDC composition stores through `hostDatabase`, and `app/host-auth` and `app/account-link` run inside `fencedApi`. Consequence, accepted for now: nobody can sign in, sign out or link while a host is frozen; the provider's redirect is refused before the code is exchanged and can be repeated after a thaw while the attempt is unexpired.
+

@@ -58,6 +58,8 @@ Not edited: `lib/host/vercel/composition.ts`, `lib/host/persistence`, `lib/host/
 
 ## Flags for integration (open)
 
+Update: the first four flags (store, storage dialect, write freeze, parity digest) are addressed on `codex/oron-vercel-integration`; see `INTEGRATION.md`. The list below is as it stood on the OIDC branch.
+
 - **Store.** `auth()` uses the base root's `env.DB`. On this branch that is the synthetic fixture store: per instance, not durable. Sessions, attempts and link rows are lost on a cold start and not shared between instances. Nothing here has run on the persistence branch's durable binding.
 - **Storage dialect.** The cap and purges use `json_extract`, `INSERT ... SELECT ... WHERE (SELECT COUNT(*))`, and `DELETE ... WHERE key IN (SELECT ... LIMIT ?)` on `keys`. They pass on the fixture D1. They must be run on the durable adapter.
 - **Write freeze.** Sign-in, sign-out, linking and cleanup are writes to `keys`. Under the cutover fence they would be refused. Whether that is wanted is undecided.

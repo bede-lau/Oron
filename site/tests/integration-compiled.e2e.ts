@@ -113,7 +113,8 @@ async function world(t: TestContext) {
       for await (const chunk of incoming) chunks.push(chunk as Buffer);
       const body = Buffer.concat(chunks), headers: Record<string, string> = {};
       for (const [key, value] of Object.entries(incoming.headers)) if (typeof value === 'string' && !['host', 'connection', 'content-length', 'accept-encoding'].includes(key)) headers[key] = value;
-      let status = 404, out: Record<string, string | string[]> = {}, payload: Buffer = Buffer.from('Not found.');
+      const out: Record<string, string | string[]> = {};
+      let status = 404, payload: Buffer = Buffer.from('Not found.');
       if (name === names.next) {
         const answer = await main.send(method, path, headers, body.length ? body.toString() : undefined);
         status = answer.status; payload = answer.body;
