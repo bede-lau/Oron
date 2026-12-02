@@ -1,15 +1,16 @@
 import {db,get,type Data} from './store';
 import {HttpError} from './auth';
 import {classifyCheckinReply,SAFETY_REPLY,smallGoalStep} from './accountability';
-import {JOB_LIMITS,nextOccurrence,type GoalRunSourcePath,type GoalRunCredentialEvidence} from './jobs';
+import {JOB_LIMITS,type GoalRunSourcePath,type GoalRunCredentialEvidence} from './jobs';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
 import {studentDeliveryActors,studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin,type StudentDeliveryBinding} from './student-telegram';
 import {billMessage,billTimes} from './student-bill-reminders';
 import {agendaKind} from './student-daily-agenda';
 import {deliverDailyAgenda} from './student-daily-agenda-delivery';
 import {studentBillKind} from './spending-ledger';
-import {studentLedgerEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
+import {studentLedgerEnabled,studentStudyEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {changeStudyGoal,studyGoalView,type StudentNotification,type StudentStudyGoal} from './student-study-goals';
+import {nextStudentGoalOccurrence,previousStudentGoalOccurrence,workoutSessionAt} from './student-workout-routine';
 
 const KIND='student-study-goal';
 export const STUDENT_DELIVERY_LIMITS={perTick:4,candidates:12,retryMs:10*60_000} as const;
@@ -42,7 +43,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   const access=await studentWorkspace(scopes.get(candidate.owner)!);
   const binding=access.mode==='student'&&access.grant.scope===candidate.owner?await studentDeliveryBinding(access.grant):null;
   const pins=[row.id,candidate.owner,candidate.kind,row.version,schedule.dueAt,schedule.readyAt];
-  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion||(bill&&!studentLedgerEnabled(access.grant.actor)||(bill||candidate.kind===agendaKind)&&row.generation!==access.grant.generation)){
+  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion||(candidate.kind===KIND&&!studentStudyEnabled(access.grant.actor))||(bill&&!studentLedgerEnabled(access.grant.actor)||(bill||candidate.kind===agendaKind)&&row.generation!==access.grant.generation)){
    await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.enabled',json('false'),'$.telegram.dueAt',NULL,'$.telegram.readyAt',NULL)"+sameGoal).bind(...pins).run();
    continue;
   }
@@ -75,7 +76,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   }
   const guard={sql:channelGuard.sql+policy.guard.sql,bindings:[...channelGuard.bindings,...policy.guard.bindings]};
   if(goal.deferredFrom!==undefined&&goal.nextDueAt===schedule.dueAt){
-   const regular=nextOccurrence(goal.schedule,goal.timeZone,goal.deferredFrom);
+   const regular=nextStudentGoalOccurrence(goal.schedule,goal.timeZone,goal.deferredFrom);
    if(regular!==null&&regular<=now){
     // A long quiet window or outage can carry the exception into the next regular slot.
     await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.dueAt',?,'$.telegram.readyAt',?,'$.telegram.quietDueAt',NULL,'$.telegram.attempts',0)"+sameGoal+guard.sql)
@@ -95,8 +96,16 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
    report.deferred++;continue;
   }
   const graceStart=schedule.attempts>0?Math.max(eligibleFrom,Math.min(now,schedule.readyAt)):eligibleFrom;
-  const missed=now-graceStart>JOB_LIMITS.missedGraceMs;
-  const next=nextOccurrence(goal.schedule,goal.timeZone,now);
+  const workout=workoutSessionAt(goal.schedule,goal.timeZone,
+   goal.nextDueAt===schedule.dueAt?(goal.deferredFrom??schedule.dueAt):schedule.dueAt);
+  const isRoutine=goal.schedule.type==='routine';
+  const nextSlot=isRoutine?nextStudentGoalOccurrence(goal.schedule,goal.timeZone,schedule.dueAt):null;
+  const superseded=nextSlot!==null&&nextSlot<=now;
+  const missed=now-graceStart>JOB_LIMITS.missedGraceMs||superseded||(isRoutine&&!workout);
+  // A long quiet hold can overlap another slot. Leave the newest due slot for
+  // the next wake to assess on its own, including its own quiet-hours grace.
+  const latestDue=superseded?previousStudentGoalOccurrence(goal.schedule,goal.timeZone,now):null;
+  const next=latestDue??nextStudentGoalOccurrence(goal.schedule,goal.timeZone,now);
   const attemptId=crypto.randomUUID();
   const latest={attemptId,bindingVersion:binding.version,goalVersion:row.version,...(schedulerCredential&&sourcePath==='/api/scheduler/tick'?{schedulerCredential}:{}),scheduledFor:schedule.dueAt,at:now,status:missed?'missed':'uncertain',sourcePath};
   // Move past this occurrence before external I/O. A crash can leave uncertainty,
@@ -119,9 +128,9 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   const beforeSend=async()=>{
    const permitted=await db().prepare("SELECT 1 AS ok FROM records"+current+sendFence+guard.sql)
     .bind(...receiptPins,row.version,...guard.bindings).first();
-   if(bill&&!studentLedgerEnabled(grant.actor))return false;
+   if((bill&&!studentLedgerEnabled(grant.actor))||(candidate.kind===KIND&&!studentStudyEnabled(grant.actor)))return false;
    if(permitted){
-    if(bill&&studentQuietUntil(Date.now(),policy)!==null){preferenceChanged=true;return false;}
+    if((bill||isRoutine)&&studentQuietUntil(Date.now(),policy)!==null){preferenceChanged=true;return false;}
     handedOff=true;return true;
    }
    preferenceChanged=!!await db().prepare("SELECT 1 AS ok FROM records"+current+sendFence+channelGuard.sql)
@@ -133,7 +142,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   try{
    const text=bill?billMessage:goal.schedule.type==='once'
     ?'Reminder: '+goal.title+'\nReply “done” to record it or “dismiss” to close it.'
-    :'Study check-in: '+goal.title+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+(goal.stepOccurrence===schedule.dueAt?'\nReply “step done” or “defer this step” to record how it went.':'')+'\nYou can reply “I did half”, “I missed my study session”, or “one small next step?”. To change this check-in, reply “check in”, '+(goal.deferOccurrence===schedule.dueAt?'“defer 30 minutes”, ':'')+'“skip”, “pause”, or “stop”.';
+    :(workout?'Workout check-in: ':'Study check-in: ')+goal.title+(workout?'\nSession: '+workout:'')+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+(goal.stepOccurrence===schedule.dueAt?'\nReply “step done” or “defer this step” to record how it went.':'')+'\nYou can reply “I did half”, “I missed my '+(workout?'workout':'study session')+'”, or “one small next step?”. To change this check-in, reply “check in”, '+(goal.deferOccurrence===schedule.dueAt?'“defer 30 minutes”, ':'')+'“skip”, “pause”, or “stop”.';
    const sent=await sendStudentCheckin(grant,binding,text,beforeSend);
    messageId=sent.messageId;
   }catch(error){
@@ -177,6 +186,11 @@ const controlAnswers:Record<string,string>={
  completeStep:'Study step completed. Your next check-in stays on schedule.',
  deferStep:'Study step deferred. You can come back to it at your next check-in.',
 };
+const workoutAnswers:Record<string,string>={
+ stop:'This workout routine is stopped.',
+ completeStep:'Workout session completed. Your next check-in stays on schedule.',
+ deferStep:'Workout session deferred. You can come back to it at your next check-in.',
+};
 const oldReply='This reply does not match a current check-in. Open your workspace to choose a goal.';
 
 type Coaching = {text:string|null;beforeSend?:()=>Promise<boolean>};
@@ -206,7 +220,7 @@ function coachingText(goal:StudentStudyGoal,intent:NonNullable<ReturnType<typeof
  const lead=intent.kind==='partial'?(gentle?'The part you did counts. ':'You made progress. '):
   intent.kind==='missed-session'?(gentle?'Plans change. You can start again when you’re ready. ':'You can restart with one small action. '):
   intent.kind==='struggling'?(gentle?'You can take this at your own pace. ':'Take a moment to reset. '):'';
- const suggestion=smallGoalStep(goal,'area' in intent?intent.area:null);
+ const suggestion=goal.schedule.type==='routine'?goal.nextStep:smallGoalStep(goal,'area' in intent?intent.area:null);
  return lead+(gentle?'If it helps, try one small step: ':'One next step: ')+suggestion+'.';
 }
 export async function studentGoalDeliveryReply(grant:StudentGrant,binding:StudentDeliveryBinding,updateId:number,message:Data):Promise<string|Coaching|null>{
@@ -216,7 +230,7 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  const support=!op?supportiveIntent(message.text):null;
  if(!op&&!support)return null;
  const stale=support?noCoaching:oldReply;
- if(forwarded(message)||forwarded(parent))return stale;
+ if(!studentStudyEnabled(grant.actor)||forwarded(message)||forwarded(parent))return stale;
  if(!Number.isSafeInteger(updateId)||message.chat?.type!=='private'||String(message.chat.id)!==binding.chatId||
   message.from?.is_bot!==false||String(message.from.id)!==binding.userId||parent.chat?.type!=='private'||
   String(parent.chat.id)!==binding.chatId||parent.from?.is_bot!==true||String(parent.from.id)!==binding.botId||
@@ -229,7 +243,9 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  if(matches.length!==1)return stale;
  const goal=await get(grant.scope,KIND,matches[0].id), latest=(goal?.telegram as StudentNotification|undefined)?.latest;
  if(!goal||!latest)return stale;
- if(op&&latest.replyUpdateId===updateId&&latest.replyOperation===op)return controlAnswers[op];
+ const routineAnswer=op?workoutAnswers[op]:undefined;
+ const answer=routineAnswer&&(await studyGoalView(grant,goal,Date.now())).schedule.type==='routine'?routineAnswer:op?controlAnswers[op]:null;
+ if(op&&latest.replyUpdateId===updateId&&latest.replyOperation===op)return answer;
  if(latest.goalVersion!==goal.version)return stale;
  const stepAction=op==='completeStep'||op==='deferStep';
  const occurrenceScoped=support||op==='skip'||op==='check'||op==='defer'||stepAction;
@@ -239,7 +255,7 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  let expiresAt=Infinity;
  if(view&&view.schedule.type!=='once'){
   if(!Number.isSafeInteger(latest.scheduledFor))return stale;
-  expiresAt=nextOccurrence(view.schedule,view.timeZone,latest.scheduledFor)??0;
+  expiresAt=nextStudentGoalOccurrence(view.schedule,view.timeZone,latest.scheduledFor)??0;
  }
  const replyAt=Date.now();
  if(replyAt>=expiresAt)return stale;
@@ -270,5 +286,5 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
   if(error instanceof HttpError && [400,404,409].includes(error.status))return oldReply;
   throw error;
  }
- return controlAnswers[op];
+ return answer;
 }

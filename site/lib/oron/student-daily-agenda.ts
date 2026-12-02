@@ -1,10 +1,10 @@
 import {HttpError} from './auth';
-import {nextOccurrence} from './jobs';
 import {addLocalDays,localDateTime,validClockTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {db,keyGet,seal,unseal,type Data} from './store';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
 import {studentGoogleStatus,studentReadBinding} from './student-google-calendar';
 import {studyGoalView} from './student-study-goals';
+import {nextStudentGoalOccurrence} from './student-workout-routine';
 import {studentDeliveryBinding,studentDeliveryGuard,type StudentDeliveryBinding} from './student-telegram';
 import {studentGoogleEnabled,studentGrantCurrent,studentMutationGuard,studentTelegramEnabled,type StudentGrant} from './student-workspace';
 
@@ -47,7 +47,7 @@ export async function agendaCounts(g:StudentGrant,binding:StudentDeliveryBinding
  const start=zonedTimeToUtc(date,'00:00',config.timeZone),end=zonedTimeToUtc(addLocalDays(date,1),'00:00',config.timeZone);
  const rows=(await db().prepare('SELECT id,data'+goalSource).bind(g.scope,binding.version).all<{id:string;data:string}>()).results;
  if(rows.length>100)throw new HttpError(503,'The eligible agenda items could not be checked.');
- let goals=0,reminders=0;
+ let goals=0,reminders=0,routines=0;
  const revisions:string[][]=[];
  for(const item of rows){
   const data=JSON.parse(item.data);
@@ -55,13 +55,16 @@ export async function agendaCounts(g:StudentGrant,binding:StudentDeliveryBinding
   revisions.push([item.id,data.version]);
   const goal=await studyGoalView(g,{...data,id:item.id},now);
   if(goal.status!=='active'||goal.commitment||goal.workspaceOnly||goal.nextDueAt===null)continue;
-  const at=nextOccurrence(goal.schedule,goal.timeZone,Math.max(start-1,goal.nextDueAt-1));
+  const at=nextStudentGoalOccurrence(goal.schedule,goal.timeZone,Math.max(start-1,goal.nextDueAt-1));
   const includes=(n:number|null)=>n!==null&&n>=start&&n<end;
   if(!includes(at)&&!(goal.deferredFrom!==undefined&&includes(goal.nextDueAt)))continue;
-  if(goal.schedule.type==='once')reminders++;else goals++;
+  if(goal.schedule.type==='once')reminders++;
+  else if(goal.schedule.type==='routine')routines++;
+  else goals++;
  }
  const guard={sql:" AND (SELECT json_group_array(json_array(id,version)) FROM (SELECT id,json_extract(data,'$.version') AS version"+goalSource+'))=?',bindings:[g.scope,binding.version,JSON.stringify(revisions)]};
- return {count:goals+reminders,text:date+' · '+reminders+' '+(reminders===1?'reminder':'reminders')+' · '+goals+' '+(goals===1?'study goal':'study goals'),guard};
+ const workoutText=routines?' · '+routines+' '+(routines===1?'workout routine':'workout routines'):'';
+ return {count:goals+reminders+routines,text:date+' · '+reminders+' '+(reminders===1?'reminder':'reminders')+' · '+goals+' '+(goals===1?'study goal':'study goals')+workoutText,guard};
 }
 export async function dailyAgendaView(g:StudentGrant):Promise<AgendaView>{
  await allowed(g);const {current}=await agendaState(g),binding=await studentDeliveryBinding(g);

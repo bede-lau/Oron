@@ -194,3 +194,23 @@ test('spring gaps use the first valid minute; autumn repeats fire once per nomin
  assert.equal(new Date(nextAgenda(config,Date.parse('2027-10-30T20:00Z'))).toISOString(),'2027-10-31T01:30:00.000Z');
  assert.equal(new Date(nextAgenda({...config,time:'05:00'},Date.parse('2027-10-31T01:35Z'),'2027-10-31')).toISOString(),'2027-11-01T05:00:00.000Z');
 });
+
+test('signed daily agenda counts only enabled workout routines and withholds names',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ async function save(who:string,title:string,weekday:number,enabled:boolean){
+  const fields={title,nextStep:'Private preparation',timeZone:'Europe/London',tone:'gentle',
+   schedule:{type:'routine',slots:[{weekday,time:'18:00',label:'Private session'}]}};
+  const review=await ok<StudyGoalReview>(await f.request(who,study,'POST',{operation:'review',...fields}));
+  const plan=await ok<StudentStudyGoal>(await f.request(who,study,'POST',{operation:'confirm',token:review.token}));
+  if(enabled)await ok(await f.request(who,study,'POST',{operation:'enableTelegram',id:plan.id,version:plan.version}));
+ }
+ await save(a,'Campus routine',1,true);
+ await save(a,'Only on the web',1,false);
+ await save(a,'Different weekday',2,true);
+ await save(b,'Another student',1,true);
+ const review=await f.review(a,{time:'08:00'});
+ assert.equal(review.sample,'2027-01-18 · 0 reminders · 0 study goals · 1 workout routine');
+ await ok(await f.confirm(a,review.token));
+ f.set(iso('08:00'));await f.tick();await f.tick();
+ assert.deepEqual(f.sends,[{chatId:'101',text:review.sample}]);
+});
