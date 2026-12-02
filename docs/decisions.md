@@ -674,3 +674,10 @@ The fetch checks the publisher’s robots rules, exact Atom self link and canoni
 ## 2026-12-02 · Review a linked commitment in ordinary language
 
 A linked Gmail, Notion or Drive source offers a typed commitment review tool alongside ordinary conversation. The selector receives the owner's current text with private URLs replaced by provider labels. Code keeps the target identity and admits only one direct source from the current owner turn. The selected operation can quote the owner's stated task and verify source metadata, or explicitly request one bounded commitment extraction from the selected body. Both use the existing provider scope, exact evidence, review, and confirmation. An unrelated message returns to chat. Prior exact review commands remain compatible.
+
+
+## 2 December · Bind Telegram step edits to the original study alert
+
+Home Assistant gives each actionable notification a unique context for the run. Habitica keeps the next action and routine in an editable goal record. Oron combines exact alert identity with a versioned goal and a short, explicit review. Use the existing goal validator and receipt checks. A direct next-step edit updates the step without recalculating check-in dates or rewriting delivery history. The existing expiry segment retires unconfirmed draft tokens. Recent signed tests cover stale and forwarded replies and protect ordinary conversational setup.
+
+[Home Assistant actionable notifications](https://companion.home-assistant.io/docs/notifications/actionable-notifications/) · [Habitica repository](https://github.com/HabitRPG/habitica)

@@ -601,3 +601,8 @@ The signed grocery API gates one additional read-only operation. The recipe adap
 The fixed source is a student public watch. The source key resolves to one exact GOV.UK topic Atom URL in both review and execution. The existing watch grant, seal, scheduler claim, provider budget, quiet hours and delivery controls apply. The GOV.UK adapter checks robots and returns a bounded metadata snapshot only after verifying its canonical Atom self link and article IDs.
 
 The first successful check stores a silent baseline with the read boundary and seen IDs. Later checks accept only unseen IDs whose feed timestamp falls between that boundary and the check time. Known IDs stay silent even if GOV.UK edits their headline. A failed read retains the baseline. Eligible results enter the ordinary private workspace and optional notification queue. As with other feed watches, subscriber-level notification claims prevent a replay after an uncertain send.
+
+
+## Telegram next-step revision for student goals
+
+An exact private reply to a delivered check-in may open one sealed next-step review. It binds the student workspace, grant generation, goal version, Telegram binding, provider attempt and original occurrence. When the sender confirms on the original message, one conditional write updates only the sealed next step and record version. The existing Telegram row, quiet hours, cadence, prior outcomes and provider receipt remain intact. The same original message will have an older goal version after a successful change.

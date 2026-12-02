@@ -94,6 +94,12 @@ export async function studentGoalChat(grant: StudentGrant, binding: StudentDeliv
 }
 
 export async function purgeExpiredStudentGoalChats(now = Date.now()) {
-  const result = await db().prepare("DELETE FROM keys WHERE (key GLOB 'student-goal-chat:*' OR key GLOB 'student-reminder-chat:*') AND json_extract(value,'$.expires')<=?").bind(now).run();
-  return Number(result.meta.changes);
+  const results = await db().batch([
+    db().prepare("DELETE FROM keys WHERE (key GLOB 'student-goal-chat:*' OR key GLOB 'student-reminder-chat:*') AND json_extract(value,'$.expires')<=?").bind(now),
+    db().prepare(`UPDATE records SET data=json_set(data,'$.telegram.latest.nextStepReview',
+      json_object('updateId',json_extract(data,'$.telegram.latest.nextStepReview.updateId')))
+      WHERE kind='student-study-goal' AND json_valid(data) AND json_type(data,'$.telegram.latest.nextStepReview.token')='text'
+      AND json_extract(data,'$.telegram.latest.nextStepReview.expires')<=?`).bind(now),
+  ]);
+  return results.reduce((total,result)=>total+Number(result.meta.changes),0);
 }

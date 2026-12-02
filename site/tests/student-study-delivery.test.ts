@@ -168,6 +168,63 @@ function progressReply(f:Awaited<ReturnType<typeof setup>>,chat:number,id:number
  return {...input,message:{...input.message,reply_to_message:{message_id:parent,chat:{id:chat,type:'private'},from:{id:123456,is_bot:true}}}};
 }
 
+test('Telegram next-step review cancels, expires and commits once against the current private receipt',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ const goal=await f.save(a,'Algebra');assert.equal((await f.control(a,goal,'enableTelegram')).status,200);
+ f.set(due);assert.equal((await f.tick()).sent,1);
+ const [original]=await f.list(a),parent=original.telegram!.latest!.messageId!;
+ const say=(id:number,text:string,chat=101,ref=parent)=>f.hook(progressReply(f,chat,id,text,ref));
+ const newStep='Read two pages of the algebra notes';
+ const raw=()=>JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(goal.id)!.data));
+ const reviewFor=async(id:number,step:string)=>{
+  await say(id,'change my next step to '+step);
+  const review=f.sends.at(-1)!.text,code=review.match(/confirm next step ([a-f0-9]{8})/)?.[1];
+  assert.ok(code,review);assert.ok(review.includes(step));assert.ok(review.includes(original.nextStep));
+  return code;
+ };
+ const before=f.sends.length;
+ await say(97001,'change my next step to Does this look right?');
+ await say(97002,'change my next step to give up on everything');
+ assert.ok(f.sends.slice(before).every(s=>!s.text.includes('confirm next step')),'uncertain or distress text is not a mutable proposal');
+ const cancelCode=await reviewFor(97003,'Read four pages');
+ assert.deepEqual((await f.list(a))[0],original);
+ assert.doesNotMatch(JSON.stringify(raw()),/Read four pages/);
+ await say(97004,'cancel next step '+cancelCode);
+ assert.match(f.sends.at(-1)!.text,/Discarded/);
+ await say(97005,'confirm next step '+cancelCode);
+ assert.match(f.sends.at(-1)!.text,/no longer current/);
+
+ const expired=await reviewFor(97006,'Read six pages');
+ f.set(due+10*60_000+1);
+ const {purgeExpiredStudentGoalChats}=await import('../lib/oron/student-goal-chat.ts');
+ assert.equal(await purgeExpiredStudentGoalChats(Date.now()),1);
+ assert.deepEqual(raw().telegram.latest.nextStepReview,{updateId:97006});
+ await say(97007,'confirm next step '+expired);
+ assert.match(f.sends.at(-1)!.text,/no longer current/);
+
+ const code=await reviewFor(97008,newStep);
+ await say(97009,'confirm next step '+code,202);
+ await say(97010,'confirm next step '+code,101,parent+1);
+ const forwarded=progressReply(f,101,97011,'confirm next step '+code,parent);
+ await f.hook({...forwarded,message:{...forwarded.message,forward_origin:{type:'user'}}});
+ assert.deepEqual((await f.list(a))[0],original);
+ assert.ok(f.sends.filter(send=>send.chatId==='202').every(send=>!send.text.includes('Algebra')));
+ const previous=raw();
+ await Promise.all([say(97012,'confirm next step '+code),say(97013,'confirm next step '+code)]);
+ assert.equal(f.sends.filter(send=>send.text.startsWith('Saved your new next step.')).length,1);
+ const [saved]=await f.list(a),after=raw();
+ assert.notEqual(saved.version,original.version);
+ assert.deepEqual(saved,{...original,version:saved.version,nextStep:newStep});
+ const {nextStepReview,...previousReceipt}=previous.telegram.latest;
+ assert.equal(nextStepReview.code,code);
+ assert.deepEqual(after.telegram,{...previous.telegram,latest:previousReceipt});
+ assert.deepEqual(await f.list(b),[]);
+ f.set(due+86_400_000);
+ assert.equal((await f.tick()).sent,1);
+ assert.match(f.sends.at(-1)!.text,/Read two pages of the algebra notes/);
+ assert.equal(f.sends.at(-1)!.chatId,'101');
+});
+
 test('two students can ask for encouragement on their own signed recurring check-ins without recording progress',async t=>{
  const f=await setup(t);await f.link(a,101);await f.link(b,202);
  for(const [actor,title,tone] of [[a,'Private algebra revision','gentle'],[b,'Private workout','direct']]){

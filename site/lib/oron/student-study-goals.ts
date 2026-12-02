@@ -62,6 +62,27 @@ export async function studyGoalView(grant:StudentGrant,row:RecordItem,now:number
   ...(lastStepOutcome?{lastStepOutcome}:{}),...(schedule.type==='routine'&&workoutHistory?.length?{workoutHistory:workoutHistory.slice(-12)}:{}),...(commitment?{commitment:{...commitment},...(typeof row.gmailOrigin==='string'?{hasGmailSource:true as const}:{})}:{}),id:row.id,version:String(row.version),deferOccurrence:deferrableOccurrence(stored,now,window),stepOccurrence:stepOccurrence(stored,window),due:stored.nextDueAt!==null&&stored.nextDueAt<=now,
   ...(stored.workspaceOnly?{workspaceOnly:true}:{}),...(notification?{telegram:{enabled:notification.enabled,nextAt:notification.readyAt,latest:receipt}}:{})};
 }
+/** Validate and normalize a next-step-only edit against an existing goal's fields. */
+export function validateDeliveredStudentNextStep(goal:StudentStudyGoal,input:string):string{
+ const fields=validateStudentGoalFields({...goal,nextStep:input},goal.timeZone);
+ return fields.nextStep;
+}
+/** Apply a confirmed next-step edit to the exact delivered active study goal. */
+export async function reviseDeliveredStudentNextStep(grant:StudentGrant,target:ReminderTarget,nextStep:string,now:number,originGuard:ReturnType<typeof studentMutationGuard>):Promise<void>{
+ requireGoalAccess(grant);
+ if(!target||typeof target.id!=='string'||!target.id||typeof target.version!=='string'||!target.version)throw new HttpError(409,'That check-in changed. Review the next step again.');
+ const row=await get(grant.scope,KIND,target.id);
+ if(!row||row.version!==target.version)throw new HttpError(409,'That check-in changed. Review the next step again.');
+ const stored:Saved=JSON.parse(await unseal(String(row.payload),aad(grant,row.id)));
+ if(stored.status!=='active'||(stored.schedule.type!=='daily'&&stored.schedule.type!=='weekly'))throw new HttpError(409,'Choose an active daily or weekly study goal.');
+ const goal=await studyGoalView(grant,row,now);
+ const normalized=validateDeliveredStudentNextStep(goal,nextStep);
+ const revised:Saved={...stored,nextStep:normalized};
+ const version=crypto.randomUUID(),payload=await seal(JSON.stringify(revised),aad(grant,row.id)),guard=mutationGuard(grant);
+ const result=await db().prepare("UPDATE records SET data=json_remove(json_set(data,'$.version',?,'$.payload',?),'$.telegram.latest.nextStepReview'),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=?"+guard.sql+originGuard.sql)
+  .bind(version,payload,now,row.id,grant.scope,KIND,target.version,...guard.bindings,...originGuard.bindings).run();
+ if(result.meta.changes!==1)throw new HttpError(409,'That check-in changed. Review the next step again.');
+}
 export async function studentStudyGoals(grant:StudentGrant,now=Date.now()){
  requireGoalAccess(grant);
  const rows=await list(grant.scope,KIND,LIMIT);

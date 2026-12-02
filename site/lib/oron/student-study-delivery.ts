@@ -11,6 +11,7 @@ import {studentBillKind} from './spending-ledger';
 import {studentLedgerEnabled,studentStudyEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {changeStudyGoal,studyGoalView,type StudentNotification,type StudentStudyGoal} from './student-study-goals';
 import {nextStudentGoalOccurrence,previousStudentGoalOccurrence,workoutSessionAt} from './student-workout-routine';
+import {handleStudentNextStepReply,studentNextStepReplyIntent} from './student-goal-next-step';
 
 const KIND='student-study-goal';
 export const STUDENT_DELIVERY_LIMITS={perTick:4,candidates:12,retryMs:10*60_000} as const;
@@ -143,7 +144,9 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
    const text=bill?billMessage:goal.schedule.type==='once'
     ?'Reminder: '+goal.title+'\nReply “done” to record it or “dismiss” to close it.'
     :(workout?'Workout check-in: ':'Study check-in: ')+goal.title+(workout?'\nSession: '+workout:'')+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+(goal.stepOccurrence===schedule.dueAt?'\nReply “step done” or “defer this step” to record how it went.':'')+'\nYou can reply “I did half”, “I missed my '+(workout?'workout':'study session')+'”, or “one small next step?”. To change this check-in, reply “check in”, '+(goal.deferOccurrence===schedule.dueAt?'“defer 30 minutes”, ':'')+'“skip”, “pause”, or “stop”.';
-   const sent=await sendStudentCheckin(grant,binding,text,beforeSend);
+   const nextStepControl=!bill&&goal.schedule.type!=='once'&&goal.schedule.type!=='routine'
+    ?'\nTo update your plan, reply “change my next step to” followed by your new step.':'';
+   const sent=await sendStudentCheckin(grant,binding,text+nextStepControl,beforeSend);
    messageId=sent.messageId;
   }catch(error){
    if(!(error && typeof error==='object' && 'uncertain' in error && error.uncertain===false)){report.uncertain++;continue;}
@@ -193,7 +196,7 @@ const workoutAnswers:Record<string,string>={
 };
 const oldReply='This reply does not match a current check-in. Open your workspace to choose a goal.';
 
-type Coaching = {text:string|null;beforeSend?:()=>Promise<boolean>};
+type Coaching = {text:string|null;beforeSend?:()=>Promise<boolean>;disablePreview?:boolean};
 const noCoaching:Coaching={text:null};
 function forwarded(message:Data){
  return Boolean(message.forward_origin||message.forward_date||message.forward_from||message.forward_from_chat||message.forward_sender_name||message.is_automatic_forward||message.via_bot||message.sender_business_bot||message.external_reply);
@@ -224,11 +227,13 @@ function coachingText(goal:StudentStudyGoal,intent:NonNullable<ReturnType<typeof
  return lead+(gentle?'If it helps, try one small step: ':'One next step: ')+suggestion+'.';
 }
 export async function studentGoalDeliveryReply(grant:StudentGrant,binding:StudentDeliveryBinding,updateId:number,message:Data):Promise<string|Coaching|null>{
- const op=typeof message.text==='string'?replyChoices.get(message.text.toLowerCase().trim().replace(/[.!]$/,'')):null;
+ if(typeof message.text!=='string')return null;
+ const op=replyChoices.get(message.text.toLowerCase().trim().replace(/[.!]$/,''));
+ const revision=studentNextStepReplyIntent(message.text);
  const parent=message.reply_to_message;
- if(!parent || typeof message.text!=='string')return null;
- const support=!op?supportiveIntent(message.text):null;
- if(!op&&!support)return null;
+ if(!parent)return revision&&revision.kind!=='propose'?'Use Telegram’s Reply action on your current study check-in to confirm or cancel its next step.':null;
+ const support=!op&&!revision?supportiveIntent(message.text):null;
+ if(!op&&!support&&!revision)return null;
  const stale=support?noCoaching:oldReply;
  if(!studentStudyEnabled(grant.actor)||forwarded(message)||forwarded(parent))return stale;
  if(!Number.isSafeInteger(updateId)||message.chat?.type!=='private'||String(message.chat.id)!==binding.chatId||
@@ -248,7 +253,7 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  if(op&&latest.replyUpdateId===updateId&&latest.replyOperation===op)return answer;
  if(latest.goalVersion!==goal.version)return stale;
  const stepAction=op==='completeStep'||op==='deferStep';
- const occurrenceScoped=support||op==='skip'||op==='check'||op==='defer'||stepAction;
+ const occurrenceScoped=revision||support||op==='skip'||op==='check'||op==='defer'||stepAction;
  const view=occurrenceScoped?await studyGoalView(grant,goal,Date.now()):null;
  // A quiet-hours delivery may arrive long after its slot. The original cadence sets the
  // receipt deadline even when the scheduler has not yet replaced the previous receipt.
@@ -259,6 +264,13 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  }
  const replyAt=Date.now();
  if(replyAt>=expiresAt)return stale;
+ if(revision&&view){
+  if(!latest.attemptId||!Number.isSafeInteger(message.message_id)||message.message_id<=parent.message_id)return oldReply;
+  return handleStudentNextStepReply(grant,goal,view,revision,updateId,latest.attemptId,expiresAt,{
+   sql:receiptWhere+" AND json_extract(data,'$.telegram.latest.attemptId')=?"+channel.sql,
+   bindings:[...pins,latest.attemptId,...channel.bindings],
+  },replyAt);
+ }
  if(support&&view){
   if(!Number.isSafeInteger(message.message_id)||message.message_id<=parent.message_id||!latest.attemptId)return noCoaching;
   if(view.schedule.type==='once'||view.status!=='active'||!view.telegram?.enabled)return noCoaching;
