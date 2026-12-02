@@ -1,16 +1,86 @@
 # Vercel production composition (review branch)
 
-Status: **planned; nothing implemented yet.** Branch `codex/oron-vercel-production`, worktree `~/repos/Oron-production` (its `site/node_modules` is a symlink to the main checkout's), from the integration head. Synthetic fixtures only. No production binding, credential, network call or deployment.
+Status: **implemented and fixture-verified only.** Branch `codex/oron-vercel-production`, from the integration candidate. Nothing here has run against a hosted store, a real provider, a real credential or a deployment, and no production setting exists. The evidence section says exactly what ran.
 
-## Plan (agreed shape sent to the owner 2026-12-02)
+## What it is
 
-1. `site/lib/host/production/config.ts`: parse settings from a plain record. Open only when `VERCEL_ENV=production`, `ORON_HOST_MODE=production`, `ORON_PRODUCTION_STAGE` is `staged` or `active`, `ORON_PRODUCTION_HOST` equals `VERCEL_PROJECT_PRODUCTION_URL`, the four `ORON_PERSISTENCE_*` settings pass `readHostedConfig`, `ORON_PRODUCTION_OWNER` is set, OIDC and link settings parse (`oidcSettings`, `linkSettings`) and agree with the host origin. Returns problems by setting name only, never values.
-2. `site/lib/host/production/control.ts`: row `migration:activation` = `{ v, generation (manifest digest), pair, state: staged|active, epoch, changedAt }`. `stage`, `activate`, `deactivate` are single compare-and-swap statements; `activate` also requires `migration:restore` verified for the same digest and no `migration:freeze`; `deactivate` requires a drained freeze. `activationGuard(db)` wraps a D1 binding: every write first reads the row and is refused unless `active` for the configured digest. The guard sits under the cutover fence (`hostDatabase(guard(raw))`), so the read happens inside the admission.
-3. `site/lib/host/production/host.ts`: `createProductionHost({ env, connect })` returns the composition exports: `env` proxy (explicit allow-list of existing setting names; staged exposes only `SITE_ORIGIN`, enrollment lists and the forced fence; never `SITE_OWNER_PRIVATE`, `SERVICE_TICKS_ENABLED`, `AUTOMATION_SECRET`; `SCHEDULER_SECRET` is mapped from `ORON_VERCEL_SCHEDULER_RECEIVER_SECRET` and refused if equal to the sender key while the sender targets another origin), `hostAuth`, `identityLink`, `trustedIdentityHeaders`, `accessRoute`, `signedLaneOwner`, `waitUntil`, `HOST_KIND`. Stores: `connect(config)` then `createGate(assertRestoreVerified + owner equals ORON_PRODUCTION_OWNER + activation row generation equals digest)`, `gatedD1`/`gatedR2`. Staged: application `DB` is the activation guard (so writes are refused), `BUCKET` read-only; sign-in and link use `hostDatabase(gated raw)`.
-4. `site/lib/host/vercel/production-composition.ts`: `createProductionHost({ env: process.env, connect: connectHostedStores })`. `next.config.ts`: alias when `ORON_HOST_MODE=production`.
-5. `site/lib/host/service-owner.ts`: `signedLaneOwner(path)`: composition's resolver when it exports one, else `serviceOwner()`. Two call sites in `app/api/[...path]/route.ts` (scheduler tick, student topic watches).
-6. Tests `site/tests/production-composition.test.ts` (libSQL memory or file + fake Blob port through `connect`): configuration refusals, split-store mismatch, concurrent activation, owner and student through OIDC and link in staged then active, staged refuses application writes and exposes no provider setting, freeze/rollback order with a writer admitted before the freeze, scheduler lane owner only when active and only with the distinct key, legacy flags open nothing. Compiled negative: production-root build under `next start` with legacy flags set.
-7. Record owner steps that need authorization: provisioning stores, credentials and settings, provider registration, restore and activation runs, domain.
+A third composition root for the Vercel host, `site/lib/host/vercel/production-composition.ts`, selected at build time by `ORON_HOST_MODE=production` (`next.config.ts`). It is separate from the two preview roots (`composition.ts`, `oidc-composition.ts`): no fixture store, no preview session, no synthetic mode, and neither kind of root can stand in for the other. The root is a thin binding; the behaviour is in `site/lib/host/production/` (`config.ts`, `control.ts`, `host.ts`) and takes its settings and its store connector as arguments so it can be exercised with synthetic stores.
+
+It reuses, unchanged: the libSQL and private Blob factory (`vercel/hosted-connect.ts`) with the host-private transport, the restore-pair certification (`persistence/rehearsal.ts`, `persistence/gate.ts`), provider sign-in and the account link (`oidc/`, `identity-link/`), and the durable freeze (`cutover/`).
+
+## Closed by default
+
+The host is closed (no storage, no identity, sign-in and link routes not found, no setting readable) unless all of these hold:
+
+| Condition | Setting names (no values are recorded anywhere) |
+|---|---|
+| The deployment is the platform's production environment | `VERCEL_ENV` |
+| The build and the run both name this mode | `ORON_HOST_MODE` |
+| A stage is named: `staged` or `active` | `ORON_PRODUCTION_STAGE` |
+| The configured host name equals the project's production host | `ORON_PRODUCTION_HOST`, `VERCEL_PROJECT_PRODUCTION_URL` |
+| The request is addressed to that host name (identity and sign-in only) | request `Host` |
+| The owner the store must belong to is named | `ORON_PRODUCTION_OWNER` |
+| The store settings are valid | `ORON_PERSISTENCE_DATABASE_URL`, `ORON_PERSISTENCE_DATABASE_TOKEN`, `ORON_PERSISTENCE_BLOB_TOKEN`, `ORON_PERSISTENCE_MANIFEST_DIGEST` |
+| Sign-in settings are valid and for this origin | `ORON_OIDC_CONFIG`, optional `ORON_OIDC_CLIENT_SECRET` |
+| Link settings are valid and name this provider, client and origin | `ORON_IDENTITY_LINK_CONFIG`, `ORON_IDENTITY_LINK_KEYS`, `ORON_IDENTITY_LINK_TARGET` |
+| The scheduler receiver key, if set, is at least 32 characters and is not the key this deployment uses to sign for another host | `ORON_VERCEL_SCHEDULER_RECEIVER_SECRET`, `SCHEDULER_SECRET`, `ORON_VERCEL_SCHEDULER_TARGET` |
+
+With valid settings, every statement and object call still first passes one gate: the database and object store are the verified pair of exactly the approved export, the store's `owner` row equals the named owner, and the store carries an activation record for that export. A problem report names settings and never repeats a value.
+
+## Durable activation
+
+One host-local row, `migration:activation` (under `migration:`, so outside the export, comparison and freeze digest): the approved manifest digest, the restore pair, `staged` or `active`, and an epoch. Only operator functions write it (`stage`, `activate`, `deactivate` in `production/control.ts`); there is no HTTP route.
+
+- `stage`: requires the verified restore of that digest; refuses if a record exists.
+- `activate`: one conditional statement on the record as read, the verified restore of the same digest and pair, and no freeze row. Of concurrent runs one wins.
+- `deactivate`: one conditional statement that also requires a drained freeze with no admission left.
+- Rollback order: freeze, drain, `deactivate`, thaw. Each application write reads the record under the cutover fence, inside its admission, so a writer held by the freeze sees `staged` after the thaw.
+
+Application writes require both the deployment stage `active` and the store record `active` for the configured digest. Either one alone leaves writes closed.
+
+## Staged mode
+
+For operator and account-link checks before normal writes open. The application reads the restored data. Sign-in, session and account-link rows are written (they are host-local). Every other database write and every object write is refused. No provider credential and no scheduler key is readable, so nothing can be dispatched to a provider.
+
+## Service access
+
+- `SITE_OWNER_PRIVATE`, `SERVICE_TICKS_ENABLED` and `AUTOMATION_SECRET` are not readable on this host whatever the environment holds, so `serviceOwner()` answers 403 and `/api/service/*` and the `/mcp` service fallback stay closed.
+- The two signed scheduler lanes (`/api/scheduler/tick`, `/api/scheduler/student-topic-watches`) call `signedLaneOwner()` (`site/lib/host/service-owner.ts`) after their exact-path signature check. On Sites that is `serviceOwner()`, unchanged. On this host it is the store's canonical owner, only when the deployment and the store are both active and a receiver key is set.
+- The lanes verify with this host's own key, `ORON_VERCEL_SCHEDULER_RECEIVER_SECRET`, presented to the application as its scheduler key. The signature covers the path and not the origin, so the key must differ from the Sites key; the Sites key stays where it is for rollback. A deployment whose sender signs for this same origin may use one key for both.
+- Signed inbox ingress and Telegram ingress keep their own proofs and settings; this root does not pass their settings through yet (see gaps).
+- An active host passes through only the names in `PRODUCTION_ENV_CONTRACTS` and `PRODUCTION_ENROLLMENT_CONTRACTS` (`production/config.ts`). That list was written from the settings the application declares and has not been checked against the live Sites environment.
+
+## Shared modules touched
+
+- `site/lib/host/cutover/runtime.ts`: new `applicationDatabase(binding)`; a composition root may export `applicationDatabase` to place its write condition under the fence. Hosts that export none get `hostDatabase(binding)` as before.
+- `site/lib/oron/store.ts`: `db()` calls `applicationDatabase` instead of `hostDatabase` (one line).
+- `site/app/api/[...path]/route.ts`: the two signed lanes call `signedLaneOwner()` instead of `serviceOwner()`.
+- `site/next.config.ts`: the alias line.
+
+## Evidence
+
+EVIDENCE_PLACEHOLDER
+
+## Gaps and limits
+
+- Not run on a compiled host with real stores: the hosted connector, `after()` and `headers()` bindings in `vercel/production-composition.ts` are type-checked and built but exercised only in their closed state.
+- An application write on a staged store surfaces as a generic HTTP 500, not a 503 with a clear message.
+- The gate caches a pass for the life of the process (as the existing restore gate does). A store whose restore row is changed afterwards is noticed by `activate`, not by a running instance. The activation record itself is read on every write.
+- Signed inbox ingress, Telegram ingress and the Vercel wake-up scheduler read their own settings; this root does not expose them, so those lanes are closed on it. Opening each is a separate, reviewed change.
+- `/mcp` has no OAuth resource server yet (separate branch).
+- The scheduler sender on this host is not wired to the receiver key.
+- No per-client rate limit on sign-in; no provider logout, revocation route or unlink (as on the OIDC branch).
+- The Next version gate (advisories GHSA-2464-fhr4-w9xw and GHSA-vcvr-r3jv-pc5j) is open and belongs to its own review branch before any hosted promotion.
+
+## Needs the owner's authorization later (nothing here was done)
+
+1. Provision the production database and private Blob store, and enter the four persistence settings.
+2. Choose and register the identity provider and client with the production redirect address; enter the sign-in and link settings; enter the link signing key on Sites.
+3. Enter `ORON_PRODUCTION_HOST`, `ORON_PRODUCTION_OWNER`, `ORON_PRODUCTION_STAGE=staged`, and build with `ORON_HOST_MODE=production`.
+4. Freeze Sites, export, restore into the production pair, verify, and run `stage` for that digest.
+5. Link the owner and each student while staged and check their IDs.
+6. Generate the receiver key, run `activate`, set the stage to `active`, redeploy, and point the domain.
+7. Rollback at any point after 6: freeze, drain, `deactivate`, thaw, and return traffic to Sites.
 
 ## Checkpoints
 
@@ -19,3 +89,4 @@ Status: **planned; nothing implemented yet.** Branch `codex/oron-vercel-producti
 - 2: wrote `production/config.ts` and `production/host.ts` (`createProductionHost(ports)`). Not type-checked, untested. Known open point in `host.ts`: `env` is read synchronously by the application but the stores open asynchronously; `prime()` must have run for the request first (identity lookup does it). A request that reads `env.DB` before any identity call sees it closed; decide whether to prime in the route wrappers or make the gate carry the opening. Next: tsc in the worktree, `service-owner.ts`, `production-composition.ts`, `next.config.ts`, tests.
 - 3: type check passes (`npx tsc --noEmit -p .` exit 0). Design change from the plan: `env.DB` is the gated store (unguarded, so fence rows and sign-in/link rows can be written while staged); application writes get the activation guard through a new optional composition export `applicationDatabase(binding)`, called by `lib/host/cutover/runtime.ts` `applicationDatabase` and used by `lib/oron/store.ts` `db()` (one-line edits to two shared modules; hosts without the export behave as before). Object writes are guarded by `guardedBucket`. Config parsing is synchronous; link settings are checked asynchronously inside the gate. Added `lib/host/service-owner.ts` (`signedLaneOwner`), two call sites in `app/api/[...path]/route.ts`, `lib/host/vercel/production-composition.ts`, alias in `next.config.ts`. Untested. Next: `tests/production-composition.test.ts`, compiled negatives, docs (architecture, design, decisions).
 - 4: `site/tests/production-composition.test.ts` written: 5 of 5 pass (`node --experimental-loader ./tests/node-loader.mjs --test tests/production-composition.test.ts`); scoped eslint clean. Covers configuration refusals, split store and owner mismatch, concurrent activation, owner and student link while staged then active, freeze/deactivate/thaw, and the real API route's signed lane and `/api/service/*` with the Sites flags set. Known limits found: an application write on a staged store surfaces as HTTP 500 (generic), not 503; the binding file `vercel/production-composition.ts` itself is not loaded by the unit test. Not yet done: tsc after the test, compiled production-root build with negative cases, regression of the existing suites with the `store.ts`/`runtime.ts`/route edits, docs (architecture, design, decisions, owner steps), push.
+- 5: PRODUCTION.md rewritten as the contract; architecture.md, design.md and decisions.md appended. Full check run started in the worktree (status in /tmp/p.status, logs /tmp/p-*.log): tsc, lint, backend, Sites build, Vercel build, OIDC build, production-root build. Remaining: read results, compiled closed-state probe of the production build with legacy flags, fill the Evidence section (placeholder still present), push.

@@ -857,3 +857,17 @@ Lifecycle: signed `start` commits a new generation, token and owner in one contr
 | Signed promotion to a second and third deployment, routing refusals, stale promotions refused, rollback | verified |
 | Entries off by default, admin signature bound to the action path, preview deployments excluded | verified |
 | Hosted queue delays, billing per wake, consumer privacy, deployment pinning, production-host routing, cron slots, store atomicity under real concurrency | not verified (needs a private hosted qualification) |
+
+### Vercel production composition: lifecycle and verification (fixtures only)
+
+Lifecycle of a production store: restored and verified (existing rehearsal) → `stage` (activation record `staged`) → owner and students sign in and link; application writes refused → `activate` (compare-and-swap; requires the verified restore and no freeze) → normal writes behind the fence → rollback: freeze, drain, `deactivate`, thaw.
+
+| Behaviour | Verified by | Level |
+|---|---|---|
+| Absent or invalid setting, other deployment, other host name: closed, no store connected | `tests/production-composition.test.ts` | real modules, synthetic stores |
+| Split pair, other export, other owner, never staged: refused before any statement | same | same |
+| Concurrent activation, frozen store, stale epoch, drained-freeze deactivation | same | same |
+| Owner and student link while staged, IDs preserved after activation and rollback | same | real OIDC and link modules, synthetic issuer |
+| Signed lane owner only when active and only with the host's own key; Sites flags open nothing | same | real API route module |
+| Production-root build closed with every legacy flag set | see PRODUCTION.md evidence | compiled Next, no stores |
+| Hosted stores, real provider, real deployment | not verified | needs owner authorization |
