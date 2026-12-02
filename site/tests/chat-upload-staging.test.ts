@@ -16,9 +16,9 @@ const requestHeaders = new AsyncLocalStorage<Headers>();
 (globalThis as unknown as { __oronStagingHeaders: AsyncLocalStorage<Headers> }).__oronStagingHeaders = requestHeaders;
 const composition = new URL('../lib/host/vercel/composition.ts', import.meta.url).href;
 // The preview composition exposes no model credential. The test host adds a synthetic one so a turn can
-// reach the stubbed model and be saved, and the provisional freeze reader (lib/host/write-freeze.ts) so a
-// freeze can be simulated; nothing else about the composition changes.
-const testHost = `data:text/javascript,export * from ${JSON.stringify(composition)};import {env as base} from ${JSON.stringify(composition)};export const writesFrozen=()=>globalThis.__oronStagingFrozen===true;const extra={OPENAI_API_KEY:'synthetic-model-key',MODEL_FIRST_ROUTER:'false'};export const env=new Proxy(base,{get:(t,n)=>n in extra?extra[n]:t[n],has:(t,n)=>n in extra||n in t,set:()=>false});`;
+// reach the stubbed model and be saved, and turns the cutover write fence on (ORON_CUTOVER_FENCE, the freeze
+// workstream's own switch) so every write here runs under its durable admission; nothing else changes.
+const testHost = `data:text/javascript,export * from ${JSON.stringify(composition)};import {env as base} from ${JSON.stringify(composition)};const extra={OPENAI_API_KEY:'synthetic-model-key',MODEL_FIRST_ROUTER:'false',ORON_CUTOVER_FENCE:'synthetic'};export const env=new Proxy(base,{get:(t,n)=>n in extra?extra[n]:t[n],has:(t,n)=>n in extra||n in t,set:()=>false});`;
 registerHooks({ resolve(specifier, context, nextResolve) {
   if (specifier === 'cloudflare:workers') return { url: testHost, shortCircuit: true };
   if (specifier === 'next/headers') return { url: 'data:text/javascript,export const headers=async()=>globalThis.__oronStagingHeaders.getStore()??new Headers();', shortCircuit: true };
@@ -584,72 +584,106 @@ test('a discarded message and a deleted conversation end their staged files at o
   assert.equal((await open(crypto.randomUUID(), doomed, files)).status, 410, 'nothing is staged for a deleted conversation');
 });
 
-// --- Freeze and persistence alignment -------------------------------------------------------------------------
-const freeze = (frozen: boolean) => { (globalThis as unknown as { __oronStagingFrozen?: boolean }).__oronStagingFrozen = frozen; };
-
-test('under a write freeze staging admits nothing and cleans nothing; staged state is refused by the export and purged with proof', async t => {
+// --- The durable cutover freeze (lib/host/cutover, merged from codex/oron-vercel-write-freeze) ----------------
+// `workers.env.DB` and `.BUCKET` are the raw bindings, as an operator holds them; the application sees the fenced ones.
+test('staging joins durable admission: an in-flight upload holds the drain, a frozen source refuses every staging write, and the purge is bound to one drained epoch', async t => {
   await reset();
-  t.after(() => freeze(false));
+  const cutover = await import('../lib/host/cutover/admission');
   const transient = await import('../lib/host/persistence/transient');
   const { exportSnapshot, createMemoryArchive, MigrationError } = await import('../lib/host/persistence/rehearsal');
   assert.deepEqual([...transient.TRANSIENT_RECORD_KINDS], [staging.CHAT_UPLOAD_KIND]);
   assert.deepEqual([...transient.TRANSIENT_OBJECT_PREFIXES], [staging.CHAT_UPLOAD_OBJECT_PREFIX]);
-  const stores = { db: workers.env.DB, bucket: workers.env.BUCKET };
+  const stores = { db: workers.env.DB, bucket: workers.env.BUCKET }, db = stores.db;
+  let held: { epoch: number; token: string } | null = null;
+  t.after(async () => { if (held) await cutover.thaw(db, held).catch(() => undefined); });
+  const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected;
+  const purge = (freeze: { epoch: number; token: string }, enabled = true) => transient.purgeTransientState({ ...stores, enabled, epoch: freeze.epoch, token: freeze.token, now: () => 1234 });
   const files = [synthetic('a.png', 'image/png', MiB), synthetic('b.pdf', 'application/pdf', MiB)], conversationId = await conversation(), requestId = crypto.randomUUID();
   const { reference } = await (await open(requestId, conversationId, files)).json() as { reference: string };
   assert.equal((await part(reference, 0, files[0].file)).status, 200);
-  // A second session with no object yet: a row alone must not pass as a durable record either.
-  await open(crypto.randomUUID(), conversationId, files);
-  const expired = await staging.openChatUpload(OWNER, { requestId: crypto.randomUUID(), conversationId, files: manifest(files) }, Date.now() - staging.CHAT_UPLOAD_TTL_MS - 1000);
-  assert.deepEqual(await transient.transientState(stores), { rows: 3, objects: 1 });
-  const exporting = () => exportSnapshot({ ...stores, archive: createMemoryArchive(), now: Date.now });
-  await assert.rejects(exporting(), (error: unknown) => error instanceof MigrationError && error.code === 'transient_state');
-  await assert.rejects(transient.purgeTransientState({ ...stores, frozen: () => false, now: Date.now }), (error: unknown) => (error as { code?: string }).code === 'not_frozen');
-  assert.deepEqual(await transient.transientState(stores), { rows: 3, objects: 1 }, 'nothing is purged without the freeze');
+  const empty = await (await open(crypto.randomUUID(), conversationId, files)).json() as { reference: string }; // a row with no object
+  // A complete session, ready to send.
+  const ready = [synthetic('c.png', 'image/png', 2048)], readyId = crypto.randomUUID();
+  const complete = await (await open(readyId, conversationId, ready)).json() as { reference: string };
+  assert.equal((await part(complete.reference, 0, ready[0].file)).status, 200);
+  assert.deepEqual(await cutover.listAdmissions(db), [], 'every finished request released its admission');
+  assert.deepEqual(await transient.transientState(stores), { rows: 3, objects: 2 });
+  await assert.rejects(exportSnapshot({ ...stores, archive: createMemoryArchive(), now: Date.now }), (error: unknown) => error instanceof MigrationError && error.code === 'transient_state');
+  await assert.rejects(purge({ epoch: 1, token: 'none' }, false), code('disabled'));
+  await assert.rejects(purge({ epoch: 1, token: 'none' }), code('not_frozen'));
 
-  freeze(true);
-  const before = { rows: await sessions(), keys: await stagedKeys() };
+  // An upload is in flight (its object is being written) when the freeze begins.
+  let release = () => {}; const paused = new Promise<void>(resolve => { release = resolve; });
+  let reached = () => {}; const atPut = new Promise<void>(resolve => { reached = resolve; });
+  const bucket = workers.env.BUCKET as unknown as { put: (...args: unknown[]) => Promise<unknown>; delete: (keys: string | string[]) => Promise<void> }, put = bucket.put, remove = bucket.delete;
+  bucket.put = async (...args: unknown[]) => { bucket.put = put; reached(); await paused; return put.apply(bucket, args); };
+  const inFlight = part(reference, 1, files[1].file);
+  await atPut;
+  const admitted = await cutover.listAdmissions(db);
+  assert.equal(admitted.length, 1, 'the upload took its durable admission before its object write');
+  assert.equal(admitted[0].kind, 'http');
+  const freeze = held = await cutover.beginFreeze(db, { now: Date.now(), drainMs: 60_000 });
+  // Frozen: nothing new is admitted, by the fence, before any staging I/O.
   model.calls = 0;
-  const refused = [
-    await open(crypto.randomUUID(), conversationId, files), await open(requestId, conversationId, files), await part(reference, 1, files[1].file),
-    await jsonPost(`/api/chat-uploads/${reference}/send`, { requestId, conversationId, message: 'x' }),
+  const before = { rows: await sessions(), keys: await stagedKeys() };
+  for (const response of [
+    await open(crypto.randomUUID(), conversationId, files), await part(empty.reference, 0, files[0].file),
+    await jsonPost(`/api/chat-uploads/${complete.reference}/send`, { requestId: readyId, conversationId, message: 'x' }),
     await http(`/api/chat-uploads/${reference}`, { method: 'DELETE' }), await http(`/api/chat-uploads/request/${requestId}`, { method: 'DELETE' }),
-  ];
-  for (const response of refused) {
-    assert.equal(response.status, 503);
-    assert.equal(response.headers.get('retry-after'), '30');
-    assert.equal((await response.json() as { status: string }).status, 'writes_frozen');
-  }
+  ]) { assert.equal(response.status, 503); assert.equal(response.headers.get('retry-after'), '30'); }
   assert.equal((await http('/api/chat-uploads')).status, 200, 'the read stays available');
-  assert.deepEqual(await staging.sweepChatUploads(OWNER), { removed: 0, failed: 0, frozen: true });
-  await assert.rejects(staging.closeChatUpload(OWNER, expired.reference), staging.ChatUploadFrozenError);
-  assert.deepEqual({ rows: await sessions(), keys: await stagedKeys() }, before, 'frozen: no row or object changed, the expired session included');
+  assert.equal((await part(reference, 0, synthetic('a.png', 'image/png', MiB, 5).file)).status, 409, 'a request that writes nothing is answered as usual');
+  await assert.rejects(staging.sweepChatUploads(OWNER, Date.now() + staging.CHAT_UPLOAD_TTL_MS + 1), cutover.isFreezeRefusal, 'housekeeping outside a request is refused too, not counted as a cleanup failure');
+  assert.deepEqual({ rows: await sessions(), keys: await stagedKeys() }, before);
   assert.equal(model.calls, 0);
-  await assert.rejects(submitNativeTurn({ requestId, text: 'x', web: false, files: files.map(({ file, name }) => ({ file, name })), privacyRevision: await revision() }, conversationId, http), (error: Error) => /read-only/.test(error.message));
+  // The drain sees the upload and waits; the purge refuses while a writer is admitted.
+  await assert.rejects(purge(freeze), code('not_drained'));
+  let polls = 0;
+  const drain = cutover.awaitDrain(stores, { token: freeze.token, now: Date.now, sleep: async () => { polls += 1; if (polls === 2) release(); await new Promise(resolve => setTimeout(resolve, 5)); } });
+  const drained = drain.then(() => 'drained', error => (error as { code?: string }).code);
+  assert.equal((await inFlight).status, 200, 'the admitted upload finishes under its admission');
+  // No writer is left, but the staged state is not exportable: the drain fails closed instead of recording a digest.
+  assert.equal(await drained, 'transient_state');
+  assert.ok(polls >= 2, 'the drain waited for the upload');
+  assert.deepEqual(await cutover.listAdmissions(db), []);
+  assert.deepEqual(await transient.transientState(stores), { rows: 3, objects: 3 });
 
-  // A purge that cannot reach empty (a writer or a failing store) is an error, never a proof.
-  const bucket = workers.env.BUCKET as unknown as { delete: (keys: string | string[]) => Promise<void> }, remove = bucket.delete;
-  bucket.delete = async () => undefined;
-  try { await assert.rejects(transient.purgeTransientState({ ...stores, frozen: () => true, now: Date.now }), (error: unknown) => (error as { code?: string }).code === 'transient_state'); } finally { bucket.delete = remove; }
-  let asked = 0;
-  await assert.rejects(transient.purgeTransientState({ ...stores, frozen: () => (asked += 1) === 1, now: Date.now }), (error: unknown) => (error as { code?: string }).code === 'not_frozen', 'the freeze must hold to the end');
-  // That second attempt did empty the stores, but an emptied store is not a proof unless the freeze held throughout.
-  assert.deepEqual(await transient.transientState(stores), { rows: 0, objects: 0 });
-  await reset(); freeze(false);
-  const again = await (await open(requestId, conversationId, files)).json() as { reference: string };
-  assert.equal((await part(again.reference, 0, files[0].file)).status, 200);
-  freeze(true);
-  const proof = await transient.purgeTransientState({ ...stores, frozen: () => true, now: () => 1234 });
-  assert.deepEqual(proof, { purgedRows: 1, purgedObjects: 1, remaining: { rows: 0, objects: 0 }, checks: 2, checkedAt: 1234 });
-  assert.deepEqual(await sessions(), []);
-  assert.deepEqual(await stagedKeys(), []);
-  await exporting().then(() => undefined, (error: unknown) => assert.notEqual((error as { code?: string }).code, 'transient_state'));
+  // Thaw and refreeze while the purge is deleting: the old epoch's purge stops and records no proof.
+  let second: { epoch: number; token: string } | null = null;
+  bucket.delete = async keys => { bucket.delete = remove; await remove.call(bucket, keys); await cutover.thaw(db, freeze); second = held = await cutover.beginFreeze(db, { now: Date.now(), drainMs: 60_000 }); };
+  await assert.rejects(purge(freeze), code('epoch_changed'));
+  bucket.delete = remove;
+  assert.equal(await transient.transientPurgeProof(db), null);
+  assert.equal((await transient.transientState(stores)).rows, 3, 'rows are deleted only by the statement that checks the epoch');
+  assert.ok(second && second.epoch === freeze.epoch + 1);
+  await assert.rejects(purge(freeze), code('epoch_changed'), 'the spent epoch is refused outright');
+  await assert.rejects(purge({ epoch: second!.epoch, token: freeze.token }), code('epoch_changed'), 'and so is the right epoch with the wrong token');
+  // A thaw between the row delete and the proof: no proof.
+  await workers.env.BUCKET.put(`${staging.CHAT_UPLOAD_OBJECT_PREFIX}${encodeURIComponent(OWNER)}/${'d'.repeat(32)}/0-${'a'.repeat(64)}`, new Uint8Array([1]));
+  let third: { epoch: number; token: string } | null = null;
+  const restore = interleave(t, /INSERT INTO keys[\s\S]*transient|SELECT \?,\?,\? WHERE EXISTS/, 'before', async () => { await cutover.thaw(db, second!); third = held = await cutover.beginFreeze(db, { now: Date.now(), drainMs: 60_000 }); });
+  await assert.rejects(purge(second!), code('epoch_changed'));
+  restore();
+  assert.ok(third);
+  assert.equal(await transient.transientPurgeProof(db), null);
 
-  // After the freeze the interrupted message is staged again from the browser's own files and saved.
-  freeze(false);
+  // One stable, drained epoch: the purge completes and its proof is bound to that epoch.
+  await workers.env.BUCKET.put(`${staging.CHAT_UPLOAD_OBJECT_PREFIX}${encodeURIComponent(OWNER)}/${'c'.repeat(32)}/0-${'a'.repeat(64)}`, new Uint8Array([1]));
+  const proof = await purge(third!);
+  assert.deepEqual(proof, { epoch: third!.epoch, purgedRows: 0, purgedObjects: 1, remaining: { rows: 0, objects: 0 }, checks: 2, checkedAt: 1234 });
+  assert.deepEqual(await transient.transientPurgeProof(db), proof);
+  const quiet = await cutover.awaitDrain(stores, { token: third!.token, now: Date.now, sleep: async () => undefined });
+  assert.equal(quiet.epoch, third!.epoch, 'with the transient state gone the drain records its digest');
+  await cutover.confirmQuiescent(stores, { epoch: quiet.epoch, now: Date.now() });
+  // The proof does not outlive its epoch.
+  await cutover.thaw(db, third!); held = null;
+  assert.equal(await transient.transientPurgeProof(db), null);
+
+  // After the thaw the interrupted message is staged again from the browser's own files and saved.
   seen.length = 0; model.calls = 0;
   const result = await submitNativeTurn({ requestId, text: 'Read these', web: false, files: files.map(({ file, name }) => ({ file, name })), privacyRevision: await revision() }, conversationId, http) as unknown as { status: string; attachments: unknown[] };
   assert.equal(result.status, 'succeeded');
   assert.equal(result.attachments.length, 2);
   assert.equal(seen.filter(entry => /\/[0-9a-f]{32}\/[01]$/.test(entry.path) && entry.status === 200).length, 2, 'both files uploaded again');
+  assert.deepEqual(await cutover.listAdmissions(db), []);
 });

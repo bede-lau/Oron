@@ -11,13 +11,18 @@
  * the same statement. A forget, a conversation deletion or a discard therefore ends it at once; its bytes are
  * never accepted under a newer revision. Teardown is idempotent, and `sweepChatUploads` removes ended
  * sessions and objects with no session.
+ *
+ * Every write here goes through `db()` and `runtime().BUCKET`, which are the cutover write fence's bindings
+ * (lib/host/cutover) when it is on: each insert, update, delete and object write holds a durable admission
+ * before it reaches the store, and a frozen source refuses it. A refusal is never treated as a cleanup
+ * failure; it is rethrown so the request answers 503 and nothing is written.
  */
 import { HttpError } from "./auth";
 import { db, runtime } from "./store";
 import { MAX_CHAT_ATTACHMENT_BYTES, chatAttachmentMimeType, validateChatAttachmentBytes, validateChatAttachments } from "./attachment-types";
 import { bytesFingerprint } from "./turns";
 import { TURN_KIND, currentPrivacyRevisionSql, turnRecordId } from "./turn-guard";
-import { hostWritesFrozen } from "@/lib/host/write-freeze";
+import { isFreezeRefusal } from "@/lib/host/cutover/admission";
 
 export const CHAT_UPLOAD_KIND = "chat-upload-staging";
 export const CHAT_UPLOAD_OBJECT_PREFIX = "chat-upload-staging/";
@@ -50,12 +55,6 @@ const liveSql = (row: string) => `json_extract(${row}.data,'$.expiresAt')>?
 export class ChatUploadGoneError extends HttpError {
   constructor() { super(410, "These attachments are no longer staged. Send the message again.", "staging_expired"); }
 }
-
-export class ChatUploadFrozenError extends HttpError {
-  constructor() { super(503, "Oron is briefly read-only. Try again shortly.", "writes_frozen"); }
-}
-/** Staging is transient state: while the host freezes writes it admits nothing and cleans nothing. */
-async function assertWritable() { if (await hostWritesFrozen()) throw new ChatUploadFrozenError(); }
 
 function bucket() {
   const store = runtime().BUCKET;
@@ -112,8 +111,6 @@ async function teardown(owner: string, id: string, ref: string) {
  */
 export async function sweepChatUploads(owner: string, now = Date.now()) {
   let removed = 0, failed = 0;
-  // Housekeeping is a write. Under a freeze the rows and objects stay exactly as they are for the purge.
-  if (await hostWritesFrozen()) return { removed, failed, frozen: true };
   const expired = (await db().prepare(`SELECT id,data FROM records WHERE owner=? AND kind=? AND NOT COALESCE((${liveSql("records")}),0) ORDER BY created_at ASC LIMIT ?`).bind(owner, CHAT_UPLOAD_KIND, now, SWEEP_LIMIT).all<Row>()).results || [];
   for (const row of expired) {
     const ref = parse(row)?.ref;
@@ -121,7 +118,7 @@ export async function sweepChatUploads(owner: string, now = Date.now()) {
       if (ref) await teardown(owner, row.id, ref);
       else await db().prepare("DELETE FROM records WHERE id=? AND owner=? AND kind=?").bind(row.id, owner, CHAT_UPLOAD_KIND).run();
       removed += 1;
-    } catch { failed += 1; }
+    } catch (error) { if (isFreezeRefusal(error)) throw error; failed += 1; }
   }
   try {
     const store = runtime().BUCKET;
@@ -133,7 +130,7 @@ export async function sweepChatUploads(owner: string, now = Date.now()) {
         if (orphans.length) { await store.delete(orphans); removed += orphans.length; }
       }
     }
-  } catch { failed += 1; }
+  } catch (error) { if (isFreezeRefusal(error)) throw error; failed += 1; }
   if (failed) console.error("Chat upload staging cleanup failed");
   return { removed, failed };
 }
@@ -160,7 +157,6 @@ export async function openChatUpload(owner: string, input: { requestId?: unknown
   if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) throw new HttpError(400, "Invalid request ID.");
   if (typeof conversationId !== "string" || !conversationId || conversationId.length > 200) throw new HttpError(400, "Choose a conversation before sending.");
   const files = manifest(input.files);
-  await assertWritable();
   bucket();
   await sweepChatUploads(owner, now);
   const id = await recordId(owner, requestId);
@@ -195,7 +191,6 @@ export async function openChatUpload(owner: string, input: { requestId?: unknown
 
 /** Stores one file of an open session after checking its exact size and format against the declared entry. */
 export async function storeChatUploadPart(owner: string, reference: unknown, indexInput: unknown, file: File, now = Date.now()): Promise<ChatUploadStatus> {
-  await assertWritable();
   const { id, session } = await byReference(owner, reference, now);
   const index = typeof indexInput === "string" && /^[0-4]$/.test(indexInput) ? Number(indexInput) : -1;
   const declared = session.files[index];
@@ -250,12 +245,11 @@ export async function readChatUpload(owner: string, reference: unknown, bound: {
 /** Ends a session (after a saved answer, or on discard): it expires at once, then its objects and row go. */
 export async function closeChatUpload(owner: string, reference: unknown, now = Date.now()) {
   if (typeof reference !== "string" || !REFERENCE.test(reference)) return false;
-  await assertWritable();
   const row = await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.ref')=?").bind(owner, CHAT_UPLOAD_KIND, reference).first<Row>();
   if (!row) return false;
   // Expire first, in one statement: a concurrent send or upload is refused even if the deletes below fail.
   await db().prepare("UPDATE records SET data=json_set(data,'$.expiresAt',0),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.ref')=?").bind(now, row.id, owner, CHAT_UPLOAD_KIND, reference).run();
-  try { await teardown(owner, row.id, reference); } catch { console.error("Chat upload staging cleanup failed"); }
+  try { await teardown(owner, row.id, reference); } catch (error) { if (isFreezeRefusal(error)) throw error; console.error("Chat upload staging cleanup failed"); }
   return true;
 }
 
@@ -266,7 +260,6 @@ export async function closeChatUpload(owner: string, reference: unknown, now = D
 export async function closeChatUploadsFor(owner: string, match: { requestId?: string; conversationId?: string }, now = Date.now()) {
   const field = match.requestId !== undefined ? "requestId" : "conversationId", value = match.requestId ?? match.conversationId;
   if (typeof value !== "string" || !value || value.length > 200) return 0;
-  await assertWritable();
   const rows = (await db().prepare(`SELECT json_extract(data,'$.ref') AS ref FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.${field}')=? LIMIT ?`).bind(owner, CHAT_UPLOAD_KIND, value, MAX_CHAT_UPLOAD_SESSIONS + SWEEP_LIMIT).all<{ ref: string | null }>()).results || [];
   let closed = 0;
   for (const row of rows) if (await closeChatUpload(owner, row.ref, now)) closed += 1;

@@ -17,9 +17,10 @@
 import { POST as chatRoute } from "@/app/api/[...path]/route";
 import { HttpError, jsonBody, ownerUser } from "@/lib/oron/auth";
 import { chatUploadTransport } from "@/lib/host/request-limits";
-import { hostWritesFrozen } from "@/lib/host/write-freeze";
+import { isFreezeRefusal } from "@/lib/host/cutover/admission";
+import { fencedApi } from "@/lib/host/cutover/runtime";
 import { MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES } from "@/lib/oron/attachment-types";
-import { ChatUploadFrozenError, ChatUploadGoneError, MAX_CHAT_UPLOAD_PART_REQUEST_BYTES, closeChatUpload, closeChatUploadsFor, openChatUpload, readChatUpload, storeChatUploadPart, sweepChatUploads } from "@/lib/oron/chat-upload-staging";
+import { ChatUploadGoneError, MAX_CHAT_UPLOAD_PART_REQUEST_BYTES, closeChatUpload, closeChatUploadsFor, openChatUpload, readChatUpload, storeChatUploadPart, sweepChatUploads } from "@/lib/oron/chat-upload-staging";
 import { TurnPrivacyChangedError } from "@/lib/oron/turns";
 
 export const dynamic = "force-dynamic";
@@ -79,7 +80,7 @@ async function send(request: Request, owner: string, reference: string) {
   // with the same request ID, so their files stay until the session expires.
   if (response.ok) {
     const saved = await response.clone().json().catch(() => null) as { status?: unknown } | null;
-    if (saved?.status === "succeeded") await closeChatUpload(owner, reference).catch(() => console.error("Chat upload staging cleanup failed"));
+    if (saved?.status === "succeeded") await closeChatUpload(owner, reference).catch(error => { if (isFreezeRefusal(error)) throw error; console.error("Chat upload staging cleanup failed"); });
   }
   return response;
 }
@@ -93,8 +94,6 @@ async function handle(request: Request) {
     const transport = chatUploadTransport();
     if (method === "GET" && !path.length) return json({ transport, maxFiles: MAX_CHAT_ATTACHMENTS, maxFileBytes: MAX_CHAT_ATTACHMENT_BYTES, maxTotalBytes: MAX_CHAT_ATTACHMENT_TOTAL_BYTES });
     if (transport !== "staged") throw new HttpError(404, "That page was not found.");
-    // Every route below writes (rows, objects, a turn, or cleanup): none of it runs while the host is frozen.
-    if (await hostWritesFrozen()) throw new ChatUploadFrozenError();
     // A part upload is the only multipart request here; everything else is JSON, checked by ownerUser above.
     if (part && !(request.headers.get("content-type") ?? "").includes("multipart/form-data")) throw new HttpError(415, "Upload the file as form data.");
     if (method === "POST" && !path.length) return json(await openChatUpload(owner, await jsonBody(request)), 201);
@@ -105,11 +104,15 @@ async function handle(request: Request) {
     throw new HttpError(404, "That page was not found.");
   } catch (error) {
     if (error instanceof ChatUploadGoneError) return json({ error: error.message, status: error.code }, 410);
-    if (error instanceof ChatUploadFrozenError) { const response = json({ error: error.message, status: error.code }, 503); response.headers.set("Retry-After", "30"); return response; }
+    // A write refused by the cutover freeze: the fence wrapper below turns the request into its 503.
+    if (isFreezeRefusal(error)) throw error;
     if (error instanceof HttpError) return json({ error: error.message }, error.status >= 400 && error.status <= 599 ? error.status : 502);
     if (error instanceof TypeError || error instanceof RangeError) return json({ error: error.message }, 400);
     console.error("Oron chat upload request failed", error instanceof Error ? error.name : "unknown");
     return json({ error: "Something went wrong. Please try again." }, 500);
   }
 }
-export const GET = handle; export const POST = handle; export const DELETE = handle;
+// One durable admission per request, taken before its first write reaches a store and held until the response
+// is complete (lib/host/cutover). With the cutover write fence off (the default) this is `handle` itself.
+const fenced = fencedApi(handle);
+export const GET = fenced; export const POST = fenced; export const DELETE = fenced;
