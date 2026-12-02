@@ -707,7 +707,9 @@ Intended replacement for the Railway wake-up sender; implemented and fixture-ver
 
 Contract: [vercel-runtime/PRODUCTION.md](vercel-runtime/PRODUCTION.md). A third composition root, `site/lib/host/vercel/production-composition.ts`, selected at build by `ORON_HOST_MODE=production`, binds `site/lib/host/production/host.ts` to the process environment and the hosted store connector. It is closed unless the deployment, host name, owner, store pair, approved export, sign-in and link settings all check out, and it exposes only an explicit list of existing setting names.
 
-Two optional composition exports extend the host contract; a host that exports neither (Sites, the preview roots) behaves as before:
+Optional composition exports extend the host contract; a host that exports neither (Sites, the preview roots) behaves as before:
 
 - `applicationDatabase(binding)`: a write condition placed under the cutover fence. `lib/host/cutover/runtime.ts` `applicationDatabase` applies it and `lib/oron/store.ts` `db()` uses that. The production host uses it to refuse application writes unless the store's durable `migration:activation` record is `active` for the configured export.
+- `outboundCondition(input, init)`: checked by the cutover fence after the admission is held and before a mutating outbound request is dispatched (`cutover/fence.ts` `outbound`). The production host uses it to refuse application provider mutations unless the store is active, allowing only its own sign-in code exchange.
+- `prepareRequest()`: run by `fencedApi` and `fencedMcp` before the handler. The production host reads the activation record there so provider settings close as soon as a store is deactivated.
 - `signedLaneOwner()`: the owner for the two HMAC-signed scheduler lanes, reached through `lib/host/service-owner.ts` only after the exact-path signature check. `serviceOwner()` and the Sites service flags are not consulted on a host that exports it, and remain the only path for `/api/service/*` and the `/mcp` service fallback, which such a host therefore leaves closed.

@@ -860,7 +860,7 @@ Lifecycle: signed `start` commits a new generation, token and owner in one contr
 
 ### Vercel production composition: lifecycle and verification (fixtures only)
 
-Lifecycle of a production store: restored and verified (existing rehearsal) → `stage` (activation record `staged`) → owner and students sign in and link; application writes refused → `activate` (compare-and-swap; requires the verified restore and no freeze) → normal writes behind the fence → rollback: freeze, drain, `deactivate`, thaw.
+Lifecycle of a production store: restored and verified (existing rehearsal) → `stage` (activation record `staged`) → owner and students sign in and link; application writes refused → `activate` (compare-and-swap; requires the verified restore and no freeze) → normal writes behind the fence → rollback: freeze, drain, `deactivate`, then the store stays frozen until reverse reconciliation into Sites is verified and the single Telegram webhook is repointed; it is not thawed to return traffic.
 
 | Behaviour | Verified by | Level |
 |---|---|---|
@@ -869,5 +869,7 @@ Lifecycle of a production store: restored and verified (existing rehearsal) → 
 | Concurrent activation, frozen store, stale epoch, drained-freeze deactivation | same | same |
 | Owner and student link while staged, IDs preserved after activation and rollback | same | real OIDC and link modules, synthetic issuer |
 | Signed lane owner only when active and only with the host's own key; Sites flags open nothing | same | real API route module |
+| Provider mutation refused unless the store is active; sign-in code exchange still allowed | same | real fence and host, synthetic provider |
+| Zero provider effects after freeze, deactivate and thaw on a deployment still configured active | `tests/production-compiled.e2e.ts` | compiled Next, test-only fixture root, local stores, recorded provider |
 | Production-root build closed with every legacy flag set | see PRODUCTION.md evidence | compiled Next, no stores |
 | Hosted stores, real provider, real deployment | not verified | needs owner authorization |

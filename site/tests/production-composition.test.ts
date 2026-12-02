@@ -351,7 +351,7 @@ test('staged then active: owner and student link to their existing IDs while sta
   // An application provider mutation, sent the way the application sends them: the global fetch, inside a fenced
   // request, before any storage write (this is what disconnecting Telegram does first).
   const effects = () => outbound.filter(line => line.includes(PROVIDER)).length;
-  const mutate = (address = `${PROVIDER}/bot/deleteWebhook`) => cutover.fencedApi(async () => { await fetch(address, { method: 'POST', body: '{}' }); return Response.json({ ok: true }); })(new Request(`${NEW}/api/integrations/disconnect`, { method: 'POST' }));
+  const mutate = (address = `${PROVIDER}/bot/deleteWebhook`) => cutover.fencedApi(async (request: Request) => { await fetch(address, { method: 'POST', body: request.method }); return Response.json({ ok: true }); })(new Request(`${NEW}/api/integrations/disconnect`, { method: 'POST' }));
   assert.equal((await mutate()).status, 200);
   assert.equal(effects(), 1, 'active: the provider is reached');
   const freeze = await beginFreeze(stores.db, { now: Date.now(), drainMs: 60_000 });

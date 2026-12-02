@@ -34,13 +34,32 @@ One host-local row, `migration:activation` (under `migration:`, so outside the e
 - `stage`: requires the verified restore of that digest; refuses if a record exists.
 - `activate`: one conditional statement on the record as read, the verified restore of the same digest and pair, and no freeze row. Of concurrent runs one wins.
 - `deactivate`: one conditional statement that also requires a drained freeze with no admission left.
-- Rollback order: freeze, drain, `deactivate`, thaw. Each application write reads the record under the cutover fence, inside its admission, so a writer held by the freeze sees `staged` after the thaw.
+- Each application write and each application provider mutation reads the record under the cutover fence, inside its admission, so a writer held by a freeze sees `staged` if the store was deactivated meanwhile.
+
+### Rollback to Sites
+
+1. Freeze the Vercel store and wait for the drain.
+2. `deactivate`.
+3. **Leave the Vercel store frozen and deactivated.** It is not thawed as part of returning traffic to Sites.
+4. Reconcile the Vercel store's changes back into Sites (reverse reconciliation) and verify the result. The reverse-restore prototype 1e3a33c is not accepted for this (unresolved stale object-call race); this step has no accepted implementation yet.
+5. Repoint the single Telegram webhook to Sites and confirm Telegram reports that address. Exactly one host is the webhook target at any time.
+6. Return traffic to Sites.
+
+A later thaw of the Vercel store is a separate operator decision (for example before restoring a new generation into it). If it is thawed while deactivated, the host stays closed for application writes and for provider mutations (below); that is a second barrier, not the procedure.
 
 Application writes require both the deployment stage `active` and the store record `active` for the configured digest. Either one alone leaves writes closed.
 
-## Staged mode
+## Staged mode, and any store that is not active
 
-For operator and account-link checks before normal writes open. The application reads the restored data. Sign-in, session and account-link rows are written (they are host-local). Every other database write and every object write is refused. No provider credential and no scheduler key is readable, so nothing can be dispatched to a provider.
+For operator and account-link checks before normal writes open, and the state a deactivated store returns to.
+
+- The application reads the restored data.
+- Sign-in, session and account-link rows are written (they are host-local). The sign-in flow's code exchange, a POST to exactly the configured token endpoint made by the host's own flow, is the one provider request allowed.
+- Every other database write and every object write is refused.
+- **Every other mutating outbound request (any method but GET and HEAD) is refused before it is dispatched**, by the same admission that guards writes (`outboundCondition`, checked in `cutover/fence.ts` `outbound` after the admission is held). This holds on a deployment still configured `active` whose store was deactivated, and covers credentials stored in the restored data as well as settings. A request that tried one answers 503.
+- No provider setting and no scheduler key is readable: settings are exposed only when the deployment is `active` and the store was `active` when the request began (`prepareRequest`) or at its last write.
+- Storage clients use the host-private transport and are not affected.
+- Not covered: a provider call that changes something through a GET. The fence has always let GET and HEAD through.
 
 ## Service access
 
@@ -52,10 +71,11 @@ For operator and account-link checks before normal writes open. The application 
 
 ## Shared modules touched
 
-- `site/lib/host/cutover/runtime.ts`: new `applicationDatabase(binding)`; a composition root may export `applicationDatabase` to place its write condition under the fence. Hosts that export none get `hostDatabase(binding)` as before.
+- `site/lib/host/cutover/runtime.ts`: new `applicationDatabase(binding)`; a composition root may export `applicationDatabase` to place its write condition under the fence, `outboundCondition` to add a condition on mutating outbound requests, and `prepareRequest` to run before an API or MCP handler. Hosts that export none behave as before.
+- `site/lib/host/cutover/fence.ts`: `outbound(dispatch, condition?)`; the optional condition runs after the admission is held and a refusal marks the request refused.
 - `site/lib/oron/store.ts`: `db()` calls `applicationDatabase` instead of `hostDatabase` (one line).
 - `site/app/api/[...path]/route.ts`: the two signed lanes call `signedLaneOwner()` instead of `serviceOwner()`.
-- `site/next.config.ts`: the alias line.
+- `site/next.config.ts`: the alias line. It also knows a test-only value, `ORON_HOST_MODE=production-fixture`, which off the platform builds `site/tests/fixtures/production-fixture-root.ts` (the production host over a local libSQL file and directory) and on the platform builds the real production root.
 
 ## Evidence
 
@@ -82,7 +102,8 @@ All on Node v24.23.0 in `site/`, synthetic values only, no network beyond loopba
 ## Gaps and limits
 
 - Not run on a compiled host with real stores: the hosted connector, `after()` and `headers()` bindings in `vercel/production-composition.ts` are type-checked and built but exercised only in their closed state.
-- An application write on a staged store surfaces as a generic HTTP 500, not a 503 with a clear message.
+- An application write on a staged store surfaces as a generic HTTP 500, not a 503 with a clear message (a refused provider mutation does answer 503).
+- Reverse reconciliation from Vercel back to Sites has no accepted implementation; rollback after real writes on Vercel is therefore not yet executable end to end.
 - The gate caches a pass for the life of the process (as the existing restore gate does). A store whose restore row is changed afterwards is noticed by `activate`, not by a running instance. The activation record itself is read on every write.
 - Signed inbox ingress, Telegram ingress and the Vercel wake-up scheduler read their own settings; this root does not expose them, so those lanes are closed on it. Opening each is a separate, reviewed change.
 - `/mcp` has no OAuth resource server yet (separate branch).
@@ -98,7 +119,7 @@ All on Node v24.23.0 in `site/`, synthetic values only, no network beyond loopba
 4. Freeze Sites, export, restore into the production pair, verify, and run `stage` for that digest.
 5. Link the owner and each student while staged and check their IDs.
 6. Generate the receiver key, run `activate`, set the stage to `active`, redeploy, and point the domain.
-7. Rollback at any point after 6: freeze, drain, `deactivate`, thaw, and return traffic to Sites.
+7. Rollback at any point after 6: the "Rollback to Sites" order above. Vercel stays frozen and deactivated until reverse reconciliation is verified and the single webhook is repointed.
 
 ## Checkpoints
 
