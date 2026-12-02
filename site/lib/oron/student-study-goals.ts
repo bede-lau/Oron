@@ -10,6 +10,7 @@ const KIND='student-study-goal';
 const LIMIT=100;
 type Fields=StudentGoalFields;
 export type ReminderTarget={id:string;version:string};
+type GoalReplyGuard={sql:string;bindings:(string|number|null)[]};
 type PrivateCommitment={person:string|null;deadline?:CommitmentTime;followUp?:CommitmentTime|null};
 type Proposal={workspaceOnly?:boolean;id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
 type DeadlineSource={name:string;fingerprint:string;sheet:string;row:number};
@@ -68,7 +69,7 @@ export function validateDeliveredStudentNextStep(goal:StudentStudyGoal,input:str
  return fields.nextStep;
 }
 /** Apply a confirmed next-step edit to the exact delivered active study goal. */
-export async function reviseDeliveredStudentNextStep(grant:StudentGrant,target:ReminderTarget,nextStep:string,now:number,originGuard:ReturnType<typeof studentMutationGuard>):Promise<void>{
+export async function reviseDeliveredStudentNextStep(grant:StudentGrant,target:ReminderTarget,nextStep:string,now:number,originGuard:GoalReplyGuard):Promise<void>{
  requireGoalAccess(grant);
  if(!target||typeof target.id!=='string'||!target.id||typeof target.version!=='string'||!target.version)throw new HttpError(409,'That check-in changed. Review the next step again.');
  const row=await get(grant.scope,KIND,target.id);
@@ -279,7 +280,7 @@ export async function settleGoalAchievement(g:StudentGrant,input:Data){
  return studyGoalView(g,current,Date.now());
 }
 
-type ReplyFence={sql:string;bindings:(string|number|null)[];updateId:number;markReply?:boolean};
+type ReplyFence=GoalReplyGuard&{updateId:number;markReply?:boolean};
 export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),replyFence?:ReplyFence){
  requireGoalAccess(grant);
  if(typeof input.id!=='string'||typeof input.version!=='string')throw new HttpError(400,'Choose a current study goal.');
