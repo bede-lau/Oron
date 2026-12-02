@@ -56,4 +56,10 @@ export const driveCommitmentDocument: CommitmentDocumentAdapter = {
     assertOperation('drive.read', {kind:'read', provider:'drive'});
     return new GoogleClient(token,{signal,timeoutMs:5000,maxResponseBytes:128_000}).readDriveMetadata(id);
   },
+  async readBody(owner, id, observation, signal, fingerprint) {
+    const token = await googleToken(owner, signal);
+    if ((await connection(owner))?.fingerprint !== fingerprint) return null;
+    assertOperation('drive.read', {kind:'read', provider:'drive'});
+    return new GoogleClient(token,{signal,timeoutMs:5000,maxResponseBytes:8192}).readDriveCommitmentText(id,observation.mimeType);
+  },
 };

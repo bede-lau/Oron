@@ -260,7 +260,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const gmailCapture=gmailCaptureApi?.gmailCommitmentRequest(message);
  const documentCaptureApi=commitmentTurn&&modelFirst&&options.turn
   &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
-  &&/from (?:notion|(?:google )?drive):/i.test(message)?await import('./commitment-document-source'):null;
+  &&/from (?:this )?(?:notion|(?:google )?drive)(?: (?:page|file|document))?\s*:/i.test(message)?await import('./commitment-document-source'):null;
  const documentCapture=documentCaptureApi?.documentCommitmentRequest(message);
 
  const lastCommitmentTurn=unscopedOwnerTurn?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&
@@ -480,7 +480,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const workspaceChoice=ownedEventContinuation?null:inventoryRequest
   ?await routeWorkspace(['read_owner_commitments'],'The owner wants to read their private commitment inventory, see one listed item, or reopen its linked review. The original text and saved commitments stay with the handler.',true)
   :documentCapture
-  ?await routeWorkspace(['review_document_commitment'],'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
+  ?await routeWorkspace(['review_document_commitment'],documentCapture.mode==='body'
+   ?'The owner asks to identify one commitment inside a selected private Notion or Drive document. Only the private handler can open it.'
+   :'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
   :boundPrivateSourceReview
   ?await routeWorkspace(['review_personal_commitment'],'The owner is continuing an active commitment review from a private source. The current text and reviewed fields stay with the handler.',true)
   :gmailCapture
@@ -491,12 +493,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   ?await routeWorkspace(['review_calendar_cancellation'],'The owner wants to review cancellation of an existing Google Calendar event. The original request and exact target stay with the resolver.',true)
   :await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
  const workspaceSelection=workspaceChoice?.tool==='continue_workspace_chat'?null:workspaceChoice;
- if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
+ if(workspaceSelection?.tool==='clarify_request'&&documentCapture?.mode!=='body')return workspaceClarification(workspaceSelection,workspaceCandidates);
  if(documentCapture&&workspaceSelection?.tool!=='review_document_commitment'
    ||gmailCapture?.mode==='body'&&workspaceSelection?.tool!=='review_gmail_commitment'
    ||boundPrivateSourceReview&&workspaceSelection?.tool!=='review_personal_commitment'){
   return saveDeterministicAnswer({reply:{summary:'I couldn’t open that commitment review. Try again',sections:[],sources:[],followUp:null},
-   completion:{status:'needs_input',checks:[],limitations:[]},details:gmailCapture?.mode==='body'?{commitmentClosed:true}:{},reason:'commitment_document_route_unavailable',sourceRevisions:[],anchor:false});
+   completion:{status:'needs_input',checks:[],limitations:[]},details:gmailCapture?.mode==='body'||documentCapture?.mode==='body'
+    ?{commitmentClosed:true}:{},reason:'commitment_document_route_unavailable',sourceRevisions:[],anchor:false});
  }
  if(workspaceSelection?.tool==='review_calendar_cancellation'&&calendarCancellation&&options.turn){
   const result=await prepareCalendarCancellation(owner,message,ownerTimeZone);
@@ -591,9 +594,19 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    conflict:'That commitment review or chat changed before I could save it. Check the latest review.'});
  };
  if(workspaceSelection?.tool==='review_document_commitment'&&documentCapture&&documentCaptureApi){
-  const {capture,provider,id,label}=documentCapture;
-  if(!id)return handleCommitment({kind:'reply',summary:'Send a direct '+label+' link from a source you’ve added'});
-  const drafted=commitmentFromTurn(capture,undefined,commitmentOptions);
+  const {provider,id,label,mode}=documentCapture;
+  if(!id)return handleCommitment({kind:'reply',closed:mode==='body',summary:'Send a direct '+label+' link from a source you’ve added'});
+  if(mode==='body'){
+   const evidence=await latency.measure('document_retrieval',()=>documentCaptureApi.readCommitmentDocument(owner,provider,id,undefined,'body'));
+   if(!evidence?.body)return handleCommitment({kind:'reply',closed:true,summary:'I couldn’t read that '+label+' document in your connected sources. You can type the task instead'});
+   const {draftSelectedDocumentCommitment}=await import('./document-commitment-extraction');
+   const result=await latency.measure('document_retrieval',()=>draftSelectedDocumentCommitment(evidence.body!,{timeZone:ownerTimeZone,telegramReady}));
+   const accounting='model' in result&&result.model?{stages:[modelStageReceipt('document_commitment_extraction',result.model,'completed',{usage:result.usage})]}:undefined;
+   const drafted=result.transition;
+   if(drafted.kind!=='reply'||!('draft' in drafted)||!drafted.draft)return handleCommitment({kind:'reply',closed:true,summary:drafted.kind==='reply'?drafted.summary:'Review an exact commitment first'},accounting);
+   return handleCommitment({...drafted,draft:{...drafted.draft,documentSource:evidence.source}},accounting,evidence);
+  }
+  const drafted=commitmentFromTurn(documentCapture.capture,undefined,commitmentOptions);
   if(drafted?.kind!=='reply'||!drafted.draft)return handleCommitment(drafted??{kind:'reply',summary:'What should I remember from that document?'});
   const evidence=await documentCaptureApi.readCommitmentDocument(owner,provider,id);
   if(!evidence)return handleCommitment({kind:'reply',summary:'I couldn’t verify that '+label+' document in your connected sources'});
