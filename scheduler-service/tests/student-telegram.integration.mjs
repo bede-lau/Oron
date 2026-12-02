@@ -37,7 +37,16 @@ test('unattended service timer sends each due student goal and one opted-in grou
   }
   await fixture.link('student-a', 101);
   await fixture.link('student-b', 202);
+  const preferencesPath='/api/student-workspace/notification-preferences';
+  const initialPreferences=await (await fixture.request('student-a',preferencesPath)).json();
+  const quietHours={start:'22:00',end:'07:00'};
+  const preferenceWrite=await fixture.request('student-a',preferencesPath,'POST',{
+    ...initialPreferences,timeZone:'Europe/London',quietHours,
+  });
+  assert.equal(preferenceWrite.status,200);
+  const savedPreferences=await preferenceWrite.json();
   const algebra = await createGoal('student-a', 'Private algebra', true);
+  const nextStepGoal = await createGoal('student-a', 'Private next-step review', true);
   const history = await createGoal('student-b', 'Private history', true);
   await createGoal('student-a', 'Web only biology', false);
   Object.assign(env,{GROUP_COORDINATION_PREVIEW:'pilot',GROUP_COORDINATION_PILOT_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'["student-b"]'});
@@ -97,8 +106,10 @@ test('unattended service timer sends each due student goal and one opted-in grou
   const member=await (await fixture.request('student-b',board)).json();
   assert.equal(member.notices[0].delivery,'sent');
   const goalSends=fixture.sends.filter(send=>!groupAlerts.includes(send));
-  assert.deepEqual(goalSends.map(send => send.chatId).sort(), ['101', '202']);
-  assert.match(goalSends.find(send => send.chatId === '101').text, /Private algebra/);
+  assert.deepEqual(goalSends.map(send => send.chatId).sort(), ['101', '101', '202']);
+  assert.match(goalSends.find(send => send.chatId === '101'&&send.text.includes('Private algebra')).text, /Private algebra/);
+  const nextStepAlert=goalSends.find(send=>send.chatId==='101'&&send.text.includes('Private next-step review'));
+  assert.ok(nextStepAlert);
   assert.match(goalSends.find(send => send.chatId === '202').text, /Private history/);
   assert.doesNotMatch(JSON.stringify(fixture.sends), /Web only biology/);
   for (const [student, id] of [['student-a', algebra], ['student-b', history]]) {
@@ -113,6 +124,57 @@ test('unattended service timer sends each due student goal and one opted-in grou
     assert.equal(evidence.caller.automationId, 'student-timer-fixture');
     assert.match(evidence.requestNonce, /^[a-f0-9]{32}$/);
   }
+  const readGoal=async actor=>(await goalApi(actor)).goals.find(goal=>goal.id===nextStepGoal);
+  const beforeReview=await readGoal('student-a');
+  assert.equal(beforeReview.telegram.latest.status,'sent');
+  const alertMessageId=beforeReview.telegram.latest.messageId;
+  const botParent={message_id:alertMessageId,chat:{id:101,type:'private'},from:{id:123456,is_bot:true}};
+  const replyTo=async(chat,text,parent,id,extra={})=>{
+    const update=fixture.update(chat,text,id);
+    update.message.reply_to_message=parent;
+    Object.assign(update.message,extra);
+    return fixture.hook(update);
+  };
+  const reviewUpdateId=69001;
+  assert.equal((await replyTo(101,'change my next step to Read two pages',botParent,reviewUpdateId)).status,200);
+  const reviewText=fixture.sends.at(-1).text;
+  assert.match(reviewText,/^Review your next step for “Private next-step review”/);
+  const confirmCode=/confirm next step ([a-f0-9]{8})/i.exec(reviewText)?.[1];
+  const cancelCode=/cancel next step ([a-f0-9]{8})/i.exec(reviewText)?.[1];
+  assert.ok(confirmCode,'the review provides a short confirmation code');
+  assert.equal(cancelCode,confirmCode,'confirm and cancel use the same review code');
+  const unchanged=await readGoal('student-a');
+  assert.equal(unchanged.nextStep,beforeReview.nextStep,'a proposal does not edit the saved step');
+  assert.equal(unchanged.version,beforeReview.version,'a proposal does not revise the goal');
+  assert.deepEqual(unchanged.schedule,beforeReview.schedule);
+  assert.equal(unchanged.tone,beforeReview.tone);
+  assert.equal(unchanged.nextDueAt,beforeReview.nextDueAt);
+  assert.deepEqual(unchanged.telegram.latest,beforeReview.telegram.latest);
+
+  const rejected=[
+    await replyTo(101,'confirm next step '+confirmCode,{...botParent,message_id:alertMessageId+700},69002),
+    await replyTo(101,'confirm next step '+confirmCode,botParent,69003,{forward_from:{id:101}}),
+    await replyTo(202,'confirm next step '+confirmCode,botParent,69004),
+    await replyTo(101,'confirm next step deadbeef',botParent,69005),
+  ];
+  assert.deepEqual(rejected.map(result=>result.status),[200,200,200,200]);
+  const afterRejected=await readGoal('student-a');
+  assert.equal(afterRejected.nextStep,beforeReview.nextStep);
+  assert.equal(afterRejected.version,beforeReview.version);
+  assert.deepEqual(afterRejected.telegram.latest,beforeReview.telegram.latest);
+
+  assert.equal((await replyTo(101,'confirm next step '+confirmCode,botParent,69006)).status,200);
+  assert.equal(fixture.sends.at(-1).chatId,'101');
+  assert.equal(fixture.sends.at(-1).text,'Saved your new next step. Your regular check-ins stay on schedule.');
+  const confirmed=await readGoal('student-a');
+  assert.equal(confirmed.nextStep,'Read two pages');
+  assert.notEqual(confirmed.version,beforeReview.version);
+  assert.deepEqual(confirmed.schedule,beforeReview.schedule);
+  assert.equal(confirmed.tone,beforeReview.tone);
+  assert.equal(confirmed.nextDueAt,beforeReview.nextDueAt);
+  assert.deepEqual(confirmed.telegram.latest,beforeReview.telegram.latest,'the delivered alert receipt remains attached to the edited goal');
+  assert.deepEqual((await fixture.request('student-a',preferencesPath).then(response=>response.json())).quietHours,quietHours);
+
   const due = Date.parse('2026-11-25T13:00:00Z');
   const replies = [
     {actor: 'student-a', chat: 101, goal: algebra, text: 'step done', status: 'completed'},

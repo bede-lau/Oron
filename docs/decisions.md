@@ -679,6 +679,12 @@ A linked Gmail, Notion or Drive source offers a typed commitment review tool alo
 
 The ordinary turn model can request a status or a pending approval for one exact commitment title supplied by the owner. Resolve the same confirmed owner records as the numbered inventory. Accept an exact unique title and ask when more than one record shares it. Read status and post the review in the current chat while keeping the originating message, provider, commitment revision and action identity bound to the receipt. Reuse the existing one-use scoped Telegram challenge. Linking or stopping a commitment keeps its originating chat authority.
 
+## 2 December · Bind Telegram step edits to the original study alert
+
+Home Assistant gives each actionable notification a unique context for the run. Habitica keeps the next action and routine in an editable goal record. Oron combines exact alert identity with a versioned goal and a short, explicit review. Use the existing goal validator and receipt checks. A direct next-step edit updates the step without recalculating check-in dates or rewriting delivery history. The existing expiry segment retires unconfirmed draft tokens. Recent signed tests cover stale and forwarded replies and protect ordinary conversational setup.
+
+[Home Assistant actionable notifications](https://companion.home-assistant.io/docs/notifications/actionable-notifications/) · [Habitica repository](https://github.com/HabitRPG/habitica)
+
 ## 2026-12-02 · Track a reviewed action against a commitment from another chat
 
 A durable owner turn can bind one explicitly named direct action reviewed in the current chat to a unique confirmed commitment from another private chat. Retain the commitment's original conversation and its confirmation, and record the action conversation and its original review separately. The acknowledgement and binding share the existing guarded transaction. Provider verification and Telegram recovery check both lineages and the exact action payload. The binding cannot run the action. Existing same-chat records keep their original format. Whole-plan bindings keep their originating chat scope.

@@ -1,7 +1,7 @@
 import {accountabilityGoalInput, accountabilitySetupFromTurn, type AccountabilitySetupDraft} from './accountability-conversation';
 import {confirmStudyGoal, reviewStudyGoal} from './student-study-goals';
 import {studentDeliveryGuard, type StudentDeliveryBinding} from './student-telegram';
-import {studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentDeliveryActors,studentStudyEnabled,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {workoutSetupIntent,workoutSetupTurn,type WorkoutDraft} from './student-workout-chat';
 import {db, keyGet, seal, unseal} from './store';
 
@@ -93,7 +93,15 @@ export async function studentGoalChat(grant: StudentGrant, binding: StudentDeliv
   return stored ? turn.summary : conflict;
 }
 
-export async function purgeExpiredStudentGoalChats(now = Date.now()) {
-  const result = await db().prepare("DELETE FROM keys WHERE (key GLOB 'student-goal-chat:*' OR key GLOB 'student-reminder-chat:*') AND json_extract(value,'$.expires')<=?").bind(now).run();
-  return Number(result.meta.changes);
+export async function purgeExpiredStudentGoalChats(now = Date.now(), owner?:string) {
+  const database=db();
+  const statements=[database.prepare("DELETE FROM keys WHERE (key GLOB 'student-goal-chat:*' OR key GLOB 'student-reminder-chat:*') AND json_extract(value,'$.expires')<=?").bind(now)];
+  const scopes=owner?await Promise.all(studentDeliveryActors().filter(actor=>actor!==owner).map(actor=>studentWorkspaceScope(owner,actor))):[];
+  if(scopes.length)statements.push(database.prepare(`UPDATE records SET data=json_set(data,'$.telegram.latest.nextStepReview',
+      json_object('updateId',json_extract(data,'$.telegram.latest.nextStepReview.updateId')))
+      WHERE owner IN (${scopes.map(()=>'?').join(',')}) AND kind='student-study-goal' AND json_valid(data)
+      AND json_type(data,'$.telegram.latest.nextStepReview.token')='text'
+      AND json_extract(data,'$.telegram.latest.nextStepReview.expires')<=?`).bind(...scopes,now));
+  const results=await database.batch(statements);
+  return results.reduce((total,result)=>total+Number(result.meta.changes),0);
 }
