@@ -159,25 +159,33 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
     return { reply:reply(`I’ll stop checking for ${subject}. The commitment stays open`), snapshot, plan, provenance:{contextMessageRefs} };
   }
   if (args.operation === 'status') {
+    const gmailSource = item.commitment.gmailSource;
+    const gmail = gmailSource ? await import('./gmail-commitment-source') : null;
+    const sourceGuard = gmail && await gmail.gmailCommitmentGuard(owner, gmailSource);
+    const citation = gmail && sourceGuard ? gmail.gmailCommitmentCitation(gmailSource) : null;
+    const statusReply = (summary: string, sources: AssistantReply['sources'] = [], guard?: {sql:string;bindings:(string|number)[]}) => ({
+      reply: reply(summary, citation && !sources.some(source => source.url === citation.url) ? [...sources,citation] : sources),
+      proofGuard: guard && sourceGuard ? {sql:guard.sql+sourceGuard.sql,bindings:[...guard.bindings,...sourceGuard.bindings]} : guard || sourceGuard || undefined,
+    });
     if (attached?.state === 'stopped' && active(item)) {
       const subject = isDirectActionTarget(attached.target) ? directActionContract(attached.target).watchingFor : null;
-      return { reply:reply(`Still open. I stopped checking for ${subject ?? 'the result'}`), snapshot, provenance:{contextMessageRefs} };
+      return { ...statusReply(`Still open. I stopped checking for ${subject ?? 'the result'}`), snapshot, provenance:{contextMessageRefs} };
     }
     if (!attached || attached.commitmentTitle !== item.title || attached.state === 'unavailable') {
       const summary = item.status === 'completed' ? 'That commitment is marked done' : !active(item) ? 'That commitment is closed'
         : attached ? 'Still open. I couldn’t verify what was linked to this commitment' : 'That commitment is still open';
-      return { reply: reply(summary), snapshot, provenance: { contextMessageRefs } };
+      return { ...statusReply(summary), snapshot, provenance: { contextMessageRefs } };
     }
     if (attached.target !== undefined) {
       const result = isDirectActionTarget(attached.target) && await readDirectCompletion(owner,conversationId,item,attached);
-      if (!result) return { reply:reply(item.status === 'completed' ? 'That commitment is marked done'
+      if (!result) return { ...statusReply(item.status === 'completed' ? 'That commitment is marked done'
         : 'Still open. I couldn’t verify the linked action here'), snapshot, provenance:{contextMessageRefs} };
-      return { reply:reply(result.summary,result.sources), snapshot, proofGuard:result.proofGuard,
+      return { ...statusReply(result.summary,result.sources,result.proofGuard), snapshot,
         provenance:{contextMessageRefs:result.contextMessageRefs} };
     }
     const run = await currentRun(owner, conversationId, attached);
     const provenance = run && await runProvenance(owner, run, [...contextMessageRefs, ...attached.evidenceMessageIds.map(id => ({ id, conversationId })), { id: attached.instructionMessageId, conversationId }]);
-    if (!run || !provenance) return { reply: reply(item.status === 'completed' ? 'That commitment is marked done' : 'Still open. I couldn’t verify the linked plan here'), snapshot, provenance: { contextMessageRefs } };
+    if (!run || !provenance) return { ...statusReply(item.status === 'completed' ? 'That commitment is marked done' : 'Still open. I couldn’t verify the linked plan here'), snapshot, provenance: { contextMessageRefs } };
     const proof = item.status === 'completed' && attached.state === 'verified' ? await receiptProofs(owner, run) : null;
     const steps = active(item) ? await readWorkflowActionSteps(owner, run) : [];
     const currentActions = steps.flatMap(({ action }) => action ? [{ id:action.id, revision:action.revision, status:action.status }] : []);
@@ -191,7 +199,7 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
       : statuses.has('draft') ? 'Still open. The plan is waiting for your approval'
       : statuses.has('approved') ? 'Still open. The approved action hasn’t run yet'
       : 'Still open. I’ll check the linked plan before marking it done';
-    return { reply: reply(summary, proof?.map(({title, url}) => ({title, url}))), snapshot, provenance, run,
+    return { ...statusReply(summary, proof?.map(({title, url}) => ({title, url}))), snapshot, provenance, run,
       actions: proof ? proof.map(({id,revision}) => ({id,revision,status:'succeeded'})) : currentActions };
   }
   if (!active(item)) return { reply: reply('That commitment is already closed'), snapshot, provenance: { contextMessageRefs } };

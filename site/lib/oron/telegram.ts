@@ -1,4 +1,3 @@
-import { isCommitmentConfirmation } from './commitment-conversation';
 import { actionReviewUrl } from './action-review-link';
 import {directCompletionKinds} from './commitment-action-contract';
 import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
@@ -764,7 +763,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     const conversation=await conversationStore(db()).defaultConversation(owner);
     const boundWorkflowStop=!!(modelTasks&&askOptions.ownerTelegramText&&/\b(?:stop|cancel|abort)\b/i.test(prompt)
      &&(await import('./workflow-stop')).workflowStopRequest(prompt));
-    const boundControl=boundWorkflowStop||askOptions.ownerTelegramText&&isCommitmentConfirmation(prompt);
+    const boundControl=boundWorkflowStop||askOptions.ownerTelegramText&&/\bcommitment\b/i.test(prompt);
     const retireUnpairedControl=async()=>{
      if(!boundControl)return false;
      const current=await settings(owner),original=askOptions.telegramCommitmentPair;

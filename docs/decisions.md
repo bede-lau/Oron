@@ -554,3 +554,7 @@ Register an owner-only stop tool. The model selects the operation and sees a neu
 ## 2026-12-01 · Save a reviewed personal commitment with its confirmation
 
 Use the existing conversation transaction for an exact commitment review, its owner confirmation and the follow-up record. Recheck the reviewed bytes, expiry, prior review lineage, current turn and Telegram pair before writing. This replaces a separate follow-up insert that could survive a failed chat append. A previously split insert can be confirmed by retrying the same exact review. New reminders keep the verified pair when one exists at confirmation. A chat-derived reminder requires its committed confirmation before it can be delivered.
+
+## 2026-12-02 · Review an owner commitment from one exact Gmail message
+
+An explicit capture can attach the Gmail message link selected by the owner. A private workspace tool selects the operation without seeing the URL, prior messages or the task text. Code reads only metadata for the selected provider message and retains its exact ID, safe subject, observation fingerprint and current Gmail connection. The obligation and any deadline/reminder come from the owner's words. Confirmation rechecks the message and commits the same reviewed source with the existing atomic follow-up. A saved commitment can cite that original email while its Gmail access remains current.
