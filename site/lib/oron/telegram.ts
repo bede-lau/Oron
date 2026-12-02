@@ -19,6 +19,7 @@ import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate,matc
 import type {TelegramTaskTool} from './turn-router';
 import {deleteChatAttachments,queueChatAttachmentCleanup,saveChatAttachments,type ModelAttachment} from './attachments';
 import {adoptsRecentImage,claimedTelegramImage,claimTelegramImage,downloadTelegramImage,imageUpdateInFlight,purgeTelegramImageRefs,recentTelegramImages,rememberTelegramImage,scrubTelegramMediaPayloads,telegramImageNotice,telegramPrivacyRevision,telegramImageOf,telegramImageRefFor,TelegramImageError,TELEGRAM_IMAGE_ALBUM,TELEGRAM_IMAGE_ARRIVING,TELEGRAM_IMAGE_FAILED,TELEGRAM_IMAGE_RESEND,TELEGRAM_IMAGE_WHICH} from './telegram-images';
+import {InterpretationModelError} from './interpretation-model';
 export class TelegramDeliveryError extends HttpError {
  uncertain:boolean;
  /** Telegram's own error code, set only for its explicit refusal. */
@@ -904,6 +905,9 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       // Then retire, retry or tell the owner what happened.
       if(error instanceof TelegramImageRetired){imageFailure=TELEGRAM_IMAGE_RESEND;return null;}
       if(error instanceof TurnPrivacyChangedError){imageFailure=TELEGRAM_IMAGE_RESEND;return null;}
+      if(error instanceof InterpretationModelError&&error.role==='turn_router'){
+       imageFailure='I couldn’t handle that request just now. Reply to the image to try again';return null;
+      }
       const storage=error instanceof HttpError&&error.status===503&&/storage/i.test(error.message);
       const attempts=(await db().prepare('SELECT attempts FROM telegram_updates WHERE id=?').bind(update.update_id).first<{attempts:number}>())?.attempts||0;
       if(storage||error instanceof TypeError||error instanceof HttpError&&(error.status<500||error.status===502)||attempts>=3){imageFailure=storage?telegramImageNotice('storage'):TELEGRAM_IMAGE_FAILED;return null;}

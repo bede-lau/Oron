@@ -64,7 +64,7 @@ function fixture(t:Context,options:{google?:boolean}={}){
  t.after(()=>{globalThis.fetch=original;for(const restore of consoles)restore();delete environment.BUCKET;});
  const files=new Map<string,{unique:string;bytes:Uint8Array;path:string}>();
  const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[],getFile:0,downloads:0,getFileFails:false,rejectSends:0,onGetFile:undefined as undefined|(()=>void)};
- const model={routes:[] as {tools:string[];input:Data}[],extractions:[] as {types:string[];images:string[];request:Data}[],decisions:[] as {name:string;arguments:Data}[],events:[] as (Data|{status:number})[],other:0};
+ const model={routes:[] as {tools:string[];input:Data}[],extractions:[] as {types:string[];images:string[];request:Data}[],decisions:[] as {name:string;arguments:Data}[],events:[] as (Data|{status:number})[],routerUnavailable:false,other:0};
  const google={inserted:[] as Data[],writes:0,loseAcknowledgement:false,requests:[] as string[]};
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input)),method=init?.method||'GET';
@@ -95,7 +95,9 @@ function fixture(t:Context,options:{google?:boolean}={}){
    if(body?.tool_choice==='required'){
     const tools=(body.tools as Data[]).map(tool=>String(tool.name));
     model.routes.push({tools,input:JSON.parse(body.input)});
-    const decision=model.decisions.shift()??(tools.includes('review_sourced_calendar_event')?{name:'review_sourced_calendar_event',arguments:{}}:null);
+    if(model.routerUnavailable)return Response.json({}, {status:503});
+    const activeTool=tools.find(name=>name==='review_sourced_calendar_event'||name==='explain_attachment_booking_limit');
+    const decision=model.decisions.shift()??(activeTool?{name:activeTool,arguments:{}}:null);
     assert.ok(decision,'each router call needs a fixture decision: '+tools.join(','));
     assert.ok(tools.includes(decision.name),`router fixture ${decision.name} must be an offered tool`);
     return Response.json({output:[{type:'function_call',name:decision.name,arguments:JSON.stringify(decision.arguments)}],usage:{input_tokens:10,output_tokens:4}});
@@ -188,6 +190,7 @@ test('photo with the exact owner caption opens the sourced review with the real 
  assert.deepEqual(f.userMessages().at(-1)?.attachments?.map((file:Data)=>[file.mimeType,file.size]),[['image/jpeg',jpeg('caption').length]]);
  // Existing approval: an explicit draft request, then the Approve & run button.
  assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
+ assert.deepEqual(f.model.routes.at(-1)!.input,{message:'Prepare calendar draft',recentTurns:[],attachments:[]});
  assert.equal(f.count('action'),1);assert.equal(f.google.writes,0,'a draft is not a booking');
  const [draft]=await ownerActions().list('owner');
  assert.equal(draft.status,'draft');assert.equal(draft.payload.kind,'calendar');
@@ -348,7 +351,12 @@ test('a provider booking or registration is never replaced by a calendar copy or
   assert.match(f.lastSent(),/I can’t book or register from an image or file, so nothing was booked/);
   assert.match(f.lastSent(),/calendar copy/);assert.doesNotMatch(f.lastSent(),/^Booked|Draft’s ready|Check the event details/);
  }
- assert.equal(f.model.routes.length,0,'no tool is exposed for an unsupported booking');
+ assert.equal(f.model.routes.length,3);
+ for(const route of f.model.routes){
+  assert.deepEqual(reviewTools(route),['clarify_request','explain_attachment_booking_limit']);
+  assert.deepEqual(route.input.recentTurns,[]);
+  assert.deepEqual(route.input.attachments,[]);
+ }
  assert.equal(f.model.extractions.length,0);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
  // The owner then states the intent: only now is a calendar copy reviewed.
  const picture=f.photo('copy',{caption:'Book this'});
@@ -372,14 +380,15 @@ test('normal ask: the exact phrase with an image opens the review, a booking req
  assert.match(booking.reply.summary,/can’t book or register from an image or file, so nothing was booked/);
  assert.match(String(booking.reply.followUp),/attach it again and ask me to add it to your calendar/);
  assert.equal(booking.completion.status,'needs_input');
- assert.equal(f.model.routes.length,1);assert.equal(f.model.extractions.length,1);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+ assert.equal(f.model.routes.length,2);assert.equal(f.model.extractions.length,1);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
  // The two reproduced provider phrases: the provider verb wins over the event noun, the review tool is never offered.
  for(const [index,phrase] of ['Please book this appointment with the clinic in the poster','Book this class with the provider in the screenshot','Book the workshop','Enrol me in this class','Reserve this seminar','Reserve the court and put it on my calendar'].entries()){
   const refused=await ask('owner',phrase,false,undefined,undefined,{ownerWebChat:true},[{...file,id:'web-provider-'+index,url:'/api/attachments/web-provider-'+index}]);
   assert.match(refused.reply.summary,/can’t book or register from an image or file, so nothing was booked/,phrase);
   assert.deepEqual(refused.actionIds,[],phrase);
  }
- assert.equal(f.model.routes.length,1,'no router call, so review_sourced_calendar_event is unavailable');
+ assert.equal(f.model.routes.length,8);
+ assert.ok(f.model.routes.slice(1).every(route=>!route.tools.includes('review_sourced_calendar_event')),'a provider request cannot become a calendar copy');
  assert.equal(f.model.extractions.length,1);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);assert.deepEqual(f.google.requests,[]);
  // An explicit calendar destination still makes it a calendar copy.
  const explicitCopy=await ask('owner','Book this class to my calendar',false,undefined,undefined,{ownerWebChat:true},[{...file,id:'web-explicit',url:'/api/attachments/web-explicit'}]);
@@ -396,6 +405,29 @@ test('normal ask: the exact phrase with an image opens the review, a booking req
  for(const phrase of ['Book this','Register me for this','Sign me up for this','RSVP to this','Reserve a table here'])assert.equal(attachmentBookingIntent(phrase),'external_booking',phrase);
  for(const phrase of ['Book this to my calendar','Add this to my calendar',SCHEDULE])assert.equal(attachmentBookingIntent(phrase),'calendar_copy',phrase);
  for(const phrase of ['What is this?','Should I book this?','Do not book this','Summarise this'])assert.equal(attachmentBookingIntent(phrase),null,phrase);
+});
+
+test('a failed attachment selector sends a routing notice and allows a fresh explicit reply',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const photo=f.photo('route-later',{caption:'Book this'});
+ f.model.routerUnavailable=true;
+ assert.equal(await f.deliver(photo),200);
+ assert.match(f.lastSent(),/couldn’t handle that request.*Reply to the image/);
+ assert.ok(f.model.routes.length>0);
+ assert.equal(f.model.extractions.length,0);
+ assert.equal(f.objects.size,0,'a failed turn releases its temporary upload');
+ assert.equal(f.count('action'),0);
+ assert.deepEqual(f.google.requests,[]);
+ const sent=f.telegram.sent.length;
+ assert.equal(await f.deliver(photo),200);
+ assert.equal(f.telegram.sent.length,sent,'the same delivery cannot send another notice');
+ f.model.routerUnavailable=false;
+ assert.equal(await f.deliver(f.replyTo(photo,'Book this')),200);
+ assert.match(f.lastSent(),/nothing was booked/);
+ assert.deepEqual(reviewTools(f.model.routes.at(-1)!),['clarify_request','explain_attachment_booking_limit']);
+ assert.equal(f.model.extractions.length,0);
+ assert.equal(f.count('action'),0);
+ assert.deepEqual(f.google.requests,[]);
 });
 
 test('without Calendar permission the review is read-only and the draft step reports the missing connection',async t=>{
@@ -566,7 +598,7 @@ test('an unbooked provider slot stays unresolved until the explicit calendar-cop
  assert.match(f.lastSent(),/Check the event details from your upload/);
  assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
  assert.equal(f.count('action'),1);assert.equal(f.google.writes,0);
- assert.equal(f.model.routes.length,1,'only the first image turn used the router');
+ assert.equal(f.model.routes.length,8,'every review reply used the router before applying the existing copy check');
  // An explicit calendar instruction is not ambiguous, and neither is a dated invitation.
  f.model.events.push(SLOT);
  assert.equal(await f.deliver(f.photo('explicit',{caption:'Add this to my calendar'})),200);
@@ -577,13 +609,18 @@ test('an unbooked provider slot stays unresolved until the explicit calendar-cop
  assert.equal(f.count('action'),1);assert.equal(f.google.writes,0);
 });
 
-test('the displayed continuation commands reach the review even when the router would clarify; a stale review fails closed',async t=>{
+test('the router can pause exact Calendar review commands without mutating the review or reading the image',async t=>{
  const context=t as unknown as Context,f=fixture(context);await f.link();
  assert.equal(await f.deliver(f.photo('owned',{caption:SCHEDULE})),200);
  assert.equal(f.model.routes.length,1);
- // Every later router call is scripted to clarify. None may be made for the code-owned commands.
- const scripted=[clarify('What would you like me to prepare?'),clarify('What would you like me to prepare?'),clarify('What would you like me to prepare?')];
- f.model.decisions.push(...scripted);
+ const confirmDetail='Did you mean room 2?';
+ f.model.decisions.push(clarify(confirmDetail));
+ assert.equal(await f.deliver(f.text('Calendar detail: it is in room 2')),200);
+ assert.equal(f.lastSent(),confirmDetail);
+ assert.deepEqual(f.model.routes.at(-1)!.input.attachments,[]);
+ assert.deepEqual(f.model.routes.at(-1)!.input.recentTurns,[]);
+ assert.equal(f.model.extractions.length,1,'the clarification reads no attached bytes');
+ assert.equal(f.count('action'),0);
  assert.equal(await f.deliver(f.text('Calendar detail: it is in room 2')),200);
  assert.match(f.lastSent(),/Check the event details from your upload/);
  assert.deepEqual(f.model.extractions.at(-1)!.request.ownerCorrections,['it is in room 2']);
@@ -593,17 +630,19 @@ test('the displayed continuation commands reach the review even when the router 
  assert.equal((await ownerActions().list('owner'))[0].status,'draft');
  assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
  assert.equal(f.count('action'),1,'a repeat does not create a second draft');
+ f.model.decisions.push(clarify('Should I discard the draft?'));
+ assert.equal(await f.deliver(f.text('Cancel calendar draft')),200);
+ assert.equal(f.lastSent(),'Should I discard the draft?');
+ assert.equal((await ownerActions().list('owner'))[0].status,'draft');
  assert.equal(await f.deliver(f.text('Cancel calendar draft')),200);
  assert.equal((await ownerActions().list('owner'))[0].status,'cancelled');
- assert.equal(f.model.routes.length,1,'no router call for prepare, correction or cancel');
- assert.equal(f.model.decisions.length,scripted.length);assert.equal(f.google.writes,0);
- assert.doesNotMatch(f.telegram.sent.map(item=>item.text).join('\n'),/What would you like me to prepare/);
- // Stale review: once the review is past its expiry the words own nothing. They are an ordinary message again
- // (here the scripted router clarifies), and no draft is made from the old evidence.
+ assert.equal(f.model.routes.length,7,'a router selection is required for each control, including repeat preparation');
+ assert.equal(f.model.decisions.length,0);assert.equal(f.google.writes,0);
+ // The selected tool checks the original review expiry even when the syntax is valid.
  assert.equal(await f.deliver(f.photo('expiring',{caption:SCHEDULE})),200);
  context.mock.timers.setTime(NOW+16*60_000);
  assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
- assert.match(f.lastSent(),/This review expired|What would you like me to prepare\?/);
+ assert.match(f.lastSent(),/This review expired/);
  assert.doesNotMatch(f.lastSent(),/Calendar draft ready/);
  assert.equal(f.count('action'),1);assert.equal(f.google.writes,0);
 });
