@@ -13,11 +13,17 @@ const adapters: Record<CommitmentDocumentProvider, CommitmentDocumentAdapter> = 
 const providerName = (value: string): CommitmentDocumentProvider => value.toLowerCase() === 'notion' ? 'notion' : 'drive';
 
 export function documentCommitmentRequest(message: string) {
+  const body = /^(?:please\s+)?draft (?:a |my )?commitment from (?:this )?(notion|(?:google )?drive)(?: (?:page|file|document))?\s*:\s*<?([^\s<>]+)>?\s*$/i.exec(message.trim());
+  if (body) {
+    const provider = providerName(body[1]);
+    const adapter = adapters[provider];
+    return { mode:'body' as const, provider, id:adapter.idFromLink(body[2].replace(/[.,!?]+$/, '')), label:adapter.label };
+  }
   const match = /^(\s*(?:please\s+)?(?:capture|track|save|log|record) (?:a |an |this |my )?(?:unfinished )?commitment\s*[:–-][\s\S]*?)(?:[.;]\s*|\n\s*)from (notion|(?:google )?drive):\s*<?([^\s<>]+)>?\s*$/i.exec(message);
   if (!match) return null;
   const provider = providerName(match[2]);
   const id = adapters[provider].idFromLink(match[3].replace(/[.,!?]+$/, ''));
-  return { capture:match[1].trim(), provider, id, label:adapters[provider].label };
+  return { mode:'typed' as const, capture:match[1].trim(), provider, id, label:adapters[provider].label };
 }
 
 export function commitmentDocumentCitation(source: CommitmentDocumentSource) {
@@ -36,6 +42,7 @@ type ScopeRow = {id: string; snapshot: string; created_at: number; updated_at: n
 
 export async function readCommitmentDocument(
   owner: string, provider: CommitmentDocumentProvider, id: string, expected?: CommitmentDocumentSource,
+  mode: 'metadata' | 'body' = 'metadata',
 ) {
   const adapter = adapters[provider];
   if (!adapter) return null;
@@ -55,7 +62,8 @@ export async function readCommitmentDocument(
       return scope ? [{row,record,scope}] : [];
     });
     if (!choices.length) return null;
-    const observation = await adapter.read(owner,id,AbortSignal.timeout(6500),connection.fingerprint);
+    const signal = AbortSignal.timeout(6500);
+    const observation = await adapter.read(owner,id,signal,connection.fingerprint);
     if (!observation) return null;
     const anchor = choices.find(choice => adapter.scope(choice.record,id,observation) === choice.scope);
     if (!anchor || !isSourceEligible(anchor.record)) return null;
@@ -64,17 +72,32 @@ export async function readCommitmentDocument(
       .replace(/(?:https?:\/\/|www\.)\S+/gi,'').trim().slice(0,160) || adapter.label + ' document';
     const witness = await sha256Hex(JSON.stringify([id,title,observation.version]));
     if (expected && (expected.witness !== witness || expected.scope !== scope || expected.title !== title)) return null;
-    const current = await adapter.connection(owner);
-    if (!current || current.fingerprint !== connection.fingerprint) return null;
     const {row} = anchor;
     const expiry = anchor.record.expiresAt;
     const expiresAt = expiry ? (typeof expiry === 'number' ? expiry : Date.parse(String(expiry))) : 0;
-    const source: CommitmentDocumentSource = {provider,id,title,witness,connection:current.fingerprint,anchor:row.id,scope};
     const guard = {
-      sql: current.guard.sql + ` AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='source' AND id=? AND updated_at=?
+      sql: connection.guard.sql + ` AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='source' AND id=? AND updated_at=?
         AND ${scopeProjection}=? AND (?=0 OR ? > unixepoch('subsec')*1000))`,
-      bindings: [...current.guard.bindings,owner,row.id,row.updated_at,row.snapshot,expiresAt,expiresAt],
+      bindings: [...connection.guard.bindings,owner,row.id,row.updated_at,row.snapshot,expiresAt,expiresAt],
     };
-    return {source,guard};
+    const currentScope = () => db().prepare('SELECT 1 WHERE 1=1'+guard.sql).bind(...guard.bindings).first();
+    let body: string | undefined;
+    let bodyWitness: string | undefined;
+    if (mode === 'body' || expected?.bodyWitness) {
+      if (!await currentScope()) return null;
+      const text = await adapter.readBody(owner,id,observation,signal,connection.fingerprint);
+      if (!text?.trim() || new TextEncoder().encode(text).length > 6000) return null;
+      const after = await adapter.read(owner,id,signal,connection.fingerprint);
+      if (!after || after.version !== observation.version || after.title !== observation.title || after.mimeType !== observation.mimeType
+        || adapter.scope(anchor.record,id,after) !== anchor.scope) return null;
+      bodyWitness = await sha256Hex(text);
+      if (expected && expected.bodyWitness !== bodyWitness) return null;
+      if (!await currentScope()) return null;
+      if (mode === 'body') body = text;
+    }
+    const current = await adapter.connection(owner);
+    if (!current || current.fingerprint !== connection.fingerprint) return null;
+    const source: CommitmentDocumentSource = {provider,id,title,witness,connection:current.fingerprint,anchor:row.id,scope,...(bodyWitness?{bodyWitness}:{})};
+    return {source,guard,body};
   } catch { return null; }
 }
