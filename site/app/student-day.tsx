@@ -8,6 +8,7 @@ import StudentCommitmentRow from './student-commitment-row';
 import StudentCommitmentFields from './student-commitment-fields';
 import {startsStudentCommitment,type CommitmentFields} from '@/lib/oron/student-commitment-capture';
 import StudentCalendarImport from './student-calendar-import';
+import StudentPublicDeadline from './student-public-deadline';
 import StudentAgendaInbox from './student-agenda-inbox';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
@@ -166,6 +167,7 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
   {gmail&&<StudentAgendaInbox/>}
   {telegram&&<StudentDailyAgenda timeZone={zone} googleCalendar={googleCalendar}/>}
   <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
+  <StudentPublicDeadline onSaved={()=>{void read();}}/>
   {telegram&&<section aria-label="Telegram voice commitment" className="space-y-2">
    <p>In your linked Telegram chat, send “voice commitment” and then one voice note within 10 minutes. OpenAI transcribes it. Review and save it here.</p>
    <Button type="button" variant="outline" disabled={busy||voiceLoading||composerHasDraft} onClick={()=>void loadVoiceCommitment()}>{voiceLoading?'Loading voice transcript…':'Bring voice note into composer'}</Button>

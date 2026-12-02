@@ -4,14 +4,14 @@ import {nextStudentGoalOccurrence,previousStudentGoalOccurrence,validateStudentG
 import type {GoalRunSourcePath} from './jobs';
 import {db,get,list,seal,unseal,type Data,type RecordItem} from './store';
 import {studentCaptureEnabled,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
-import type {CommitmentTime} from './student-commitment-capture';
+import type {CommitmentTime,PublicDeadlineEvidence} from './student-commitment-capture';
 
 const KIND='student-study-goal';
 const LIMIT=100;
 type Fields=StudentGoalFields;
 export type ReminderTarget={id:string;version:string};
 type GoalReplyGuard={sql:string;bindings:(string|number|null)[]};
-type PrivateCommitment={person:string|null;deadline?:CommitmentTime;followUp?:CommitmentTime|null};
+type PrivateCommitment={person:string|null;deadline?:CommitmentTime;followUp?:CommitmentTime|null;source?:PublicDeadlineEvidence};
 type Proposal={workspaceOnly?:boolean;id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
 type DeadlineSource={name:string;fingerprint:string;sheet:string;row:number};
 export type StudentStepOutcome={status:'completed'|'deferred';scheduledFor:number;recordedAt:number};

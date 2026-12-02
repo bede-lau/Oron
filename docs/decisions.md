@@ -708,3 +708,9 @@ Extruct reads structured metadata from a selected document. Google’s event for
 ## 2026-12-02 · Track a whole plan against a commitment across private chats
 
 An authenticated owner can link a saved commitment to one explicitly named reviewed plan. A cross-chat link uses the exact quoted name for each item looked up outside the current chat. Retain the commitment, plan request and review, and link acknowledgement under their original conversations. Reuse the bound workflow and action store, including separate approvals, revision checks and provider readback. The acknowledgement and link commit together. Earlier same-chat bindings retain their existing representation and receipt checks.
+
+## 2 December · Save a selected public deadline as a private commitment
+
+Nextcloud Tasks models a task with its own due date. Oron uses the existing private commitment for that deadline and lets the student separately choose a follow-up. A selected public source supplies dated evidence, while the student supplies the task and approves the editable fields. Show the original evidence alongside any corrected dates. [Nextcloud Tasks](https://github.com/nextcloud/tasks)
+
+Read one supported HTTPS page after consent. Check robots, text size and response type, and keep separate publisher rows separate during extraction. A clock needs explicit time evidence. The same expiring, student-bound review controls save, replacement and discard. A saved item can appear in Your day without having a scheduled follow-up. Save the selected excerpt, source URL and checked time alongside the encrypted private commitment.
