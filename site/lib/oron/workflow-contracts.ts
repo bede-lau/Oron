@@ -4,6 +4,7 @@
  * Nothing here performs I/O; model output is untrusted until it passes here.
  */
 import { containsPrivateDetail } from './behavior-learning.ts';
+import type { SourceRevisionRef } from './source-revision-proof';
 
 export const WORKFLOW_LIMITS = {
   maxSteps: 12, maxInvocations: 24, maxPlanningCalls: 3, maxReplans: 2, maxActions: 3,
@@ -35,12 +36,13 @@ export type WorkflowPlan = {
 export type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'blocked' | 'awaiting_approval' | 'paused_unknown' | 'needs_input' | 'skipped';
 export type RunStatus = 'planned' | 'running' | 'needs_input' | 'awaiting_approval' | 'paused_unknown' | 'partial' | 'succeeded' | 'failed' | 'cancelled' | 'stale';
 export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = ['partial', 'succeeded', 'failed', 'cancelled', 'stale'];
-export type StepState = { status: StepStatus; attempts: number; output?: Record<string, unknown>; actionId?: string; detail?: string; verified?: boolean; evidenceWitness?: string };
+export type GmailReadSelection = { sourceId: string; messageIds: string[] };
+export type StepState = { status: StepStatus; attempts: number; output?: Record<string, unknown>; actionId?: string; detail?: string; verified?: boolean; evidenceWitness?: string; gmailRead?: GmailReadSelection };
 export type WorkflowLearningIdentity = { enabled: boolean; generation: number };
 export type WorkflowRun = {
   id: string; owner: string; conversationId: string; requestId: string; planRevision: number; planHash: string; plan: WorkflowPlan;
   privacyRevision: number; status: RunStatus; steps: Record<string, StepState>; actionIds: string[];
-  lineage: { sourceRevisions: Array<{ id: string; revision: string | number; expiresAt?: number | null }>; contextMessageRefs: Array<{ id: string; conversationId: string }>; selectedSourceIds: string[] | null;
+  lineage: { sourceRevisions: Array<SourceRevisionRef & { revision: string | number }>; contextMessageRefs: Array<{ id: string; conversationId: string }>; selectedSourceIds: string[] | null;
     /** Exact reviewed-memory and wiki revisions reached through recalled history (raw evidence snapshots are never persisted). */
     memoryRevisions?: Array<{ id: string; updatedAt: number }>; wikiRevisions?: Array<{ id: string; updatedAt: number }>;
     /** Content-free identities of the provider connections fresh reads actually used. */

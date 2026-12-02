@@ -8,6 +8,7 @@ import {get,runtime,settings,type Data,type RecordItem} from './store';
 import type {GoogleConnectionGuard} from './conversations';
 import {createLatencyTrace,type LatencyPhase} from './latency';
 import {stripDirectAnswerFormat} from './direct-source-reply';
+import {GMAIL_PROOF_CONTENT_CHARS,gmailDocumentDigest} from './source-revision-proof';
 
 const MAX_QUERIES=2;
 const MAX_MESSAGES=8;
@@ -24,6 +25,7 @@ export type GmailHistoryDocument={
  updatedAt?:string;
  capturedAt:string;
  partial:boolean;
+ workflowEvidenceDigest?:string;
 };
 
 type Anchor={sourceId:string;revision:string|number;connectionFingerprint:string};
@@ -41,6 +43,8 @@ export type GmailHistoryOptions={
  sourceIds?:string[];
  /** Exact IDs from citations in the same conversation; bypasses query planning and search. */
  messageIds?:string[];
+ /** Also compare the bounded provider result with the current authorized import. */
+ workflowEvidence?:boolean;
  /** Explicit rejected labels from the current user correction, never from source text. */
  excludeTerms?:string[];
  /** Test and internal escape hatch for a previously validated Gmail query. */
@@ -382,18 +386,19 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
   const signal=upstream?AbortSignal.any([abort.signal,upstream]):abort.signal;
   return fetch(input,{...init,signal});
  }) as typeof fetch;
- const client=(options.createClient??((accessToken:string,timeoutMs:number)=>new GoogleClient(accessToken,{maxContentChars:MAX_DOCUMENT_CHARS,timeoutMs,fetcher:providerFetcher})))(token,Math.max(100,Math.min(10_000,SEARCH_TIMEOUT_MS-(now()-started))));
+ const client=(options.createClient??((accessToken:string,timeoutMs:number)=>new GoogleClient(accessToken,{maxContentChars:options.workflowEvidence?GMAIL_PROOF_CONTENT_CHARS:MAX_DOCUMENT_CHARS,timeoutMs,fetcher:providerFetcher})))(token,Math.max(100,Math.min(10_000,SEARCH_TIMEOUT_MS-(now()-started))));
  const documents:GmailHistoryDocument[]=[];
  const seen=new Set<string>();
  let total=0;
  let usedQuery:string|undefined;
- const appendDocuments=(matches:SourceDocument[])=>{
+ const appendDocuments=async(matches:SourceDocument[])=>{
   for(const document of matches){
    if(documents.length>=MAX_MESSAGES||total>=MAX_TOTAL_CHARS)break;
    if(seen.has(document.id))continue;
    seen.add(document.id);
    const prepared=documentFrom(sourceId,document,MAX_TOTAL_CHARS-total);
    if(!prepared)continue;
+   if(options.workflowEvidence)prepared.workflowEvidenceDigest=await gmailDocumentDigest(document);
    documents.push(prepared);total+=prepared.content.length;
   }
  };
@@ -410,7 +415,7 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
   }
   const returned=new Set(matches.map(document=>String((document.metadata as Data).messageId||document.id.replace(/^gmail:/,''))));
   if(matches.length!==exactMessageIds!.length||exactMessageIds!.some(id=>!returned.has(id))){abort.abort();return unavailable(sourceId,'The referenced Gmail messages could not be read. Try again from the original answer.');}
-  appendDocuments(matches);
+  await appendDocuments(matches);
  }else for(const query of queries){
   const remaining=SEARCH_TIMEOUT_MS-(now()-started);
   if(remaining<=0)return unavailable(sourceId,'Gmail search timed out. Try again shortly.');
@@ -428,8 +433,8 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
    if(dated.some(item=>!item.day)){abort.abort();return unavailable(sourceId,'The matching Gmail message has no verifiable sent date.');}
    const selected=dated.filter(item=>item.day===subjectQuery.day).map(item=>item.document);
    if(selected.length>1){abort.abort();return unavailable(sourceId,'Multiple messages have the requested subject and sent date.');}
-   appendDocuments(selected);
-  }else appendDocuments(exactSubject);
+   await appendDocuments(selected);
+  }else await appendDocuments(exactSubject);
   // A second query is a fallback only; do not broaden a successful search.
   if(documents.length)break;
   if(subjectQuery&&queries.length===1){

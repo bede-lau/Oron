@@ -634,3 +634,7 @@ Treat a document's provider retrieval timestamp as a record of the fetch. Omit t
 ## 2026-12-02 · Return a verified stand-alone action to its Telegram commitment
 
 Extend the existing action-keyed scheduler to a verified web effect when the original commitment was already linked by the owner. Validate the exact review and its receipt before delivery. Reuse the original Telegram pair, quiet hours, and a bounded execution marker for one notice. An explicit Telegram status check which verifies the same web execution shares that claim, and observing an eventual recipient reply or task completion keeps its own finish condition. A new link to an already executed action supports status without a new proactive notice.
+
+## 2026-12-02 · Track the exact Gmail evidence used by a workflow
+
+A whole-inbox revision can advance when an unrelated email arrives. A workflow may use a document-level fence when its live Gmail response matches every corresponding message in the current authorized import. Source sync records bounded message digests, and the workflow persists only the applicable digests and stable import grant. Owner, source access, connection, expiry and privacy fences still apply. A changed or removed message fails even if a revision was reused. A live result outside the current import and existing coarse references retain their snapshot fence. When resuming a verified Gmail read, fetch its saved message IDs in order rather than repeating the original query. Shared predicates cover workflow reads and atomic write and receipt checks.
