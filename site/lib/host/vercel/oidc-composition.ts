@@ -21,6 +21,7 @@ import { linkSettings } from "../oidc/link-settings";
 import { linkedIdentityHeaders, type NewHostRuntime } from "../identity-link/http";
 import { resolveLinkedAccount } from "../identity-link/new-host";
 import { storeAccountDirectory } from "../identity-link/sites";
+import { hostDatabase } from "../cutover/runtime";
 
 export * from "./composition";
 
@@ -52,8 +53,10 @@ const deps = { fetch: (input: string, init: RequestInit) => fetch(input, init), 
 
 function auth(): HostAuthRuntime | null {
   if (!hostAuthEnabled()) return null;
-  const parsed = oidcSettings(settings()), store = base.env.DB;
-  return parsed && store ? { settings: parsed, store, deps } : null;
+  const parsed = oidcSettings(settings()), raw = base.env.DB;
+  // The same binding the application stores through: the configured store (fixture or hosted, behind its restore
+  // gate), and behind the cutover write fence when that is on. Sign-in and link rows are never written around it.
+  return parsed && raw ? { settings: parsed, store: hostDatabase(raw), deps } : null;
 }
 
 /** The sign-in runtime for `app/host-auth`, or null (404). */

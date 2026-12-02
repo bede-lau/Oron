@@ -38,13 +38,15 @@ export function createMemoryArchive(): Archive {
   };
 }
 
+import { HOST_LOCAL_KEY_FILTER } from "../host-local";
 export const RESTORE_STATE_KEY = "migration:restore";
 /** Objects under this prefix belong to the migration, not the application: never exported, compared or served. */
 export const RESERVED_OBJECT_PREFIX = ".oron-migration/";
 /** Created, if absent, in the object store before any application row or object is written. It binds that store to one database's restore. */
 export const PAIR_MARKER_KEY = `${RESERVED_OBJECT_PREFIX}restore-pair.json`;
 const TABLES = [
-  { name: "keys", pk: "key", integerPk: false, filter: " AND \"key\" NOT LIKE 'migration:%'" },
+  // Host-local rows (the migration's own, sign-in sessions, the account link) are not payload: lib/host/host-local.ts.
+  { name: "keys", pk: "key", integerPk: false, filter: HOST_LOCAL_KEY_FILTER },
   { name: "records", pk: "id", integerPk: false, filter: "" },
   { name: "telegram_updates", pk: "id", integerPk: true, filter: "" },
 ] as const;
