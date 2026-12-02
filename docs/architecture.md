@@ -531,3 +531,7 @@ The group proposal carries the selected format and optional meeting details. The
 ## Owner commitment inventory across private chats
 
 The owner can list confirmed unfinished commitments across their private conversations. The inventory reader bounds each page, orders explicit deadlines first and stores short-lived positions against confirmed record IDs. A selected item uses its original conversation and the same outcome reader as named status. The read transaction rechecks the selected commitment, evidence and Telegram pairing. The page and its selection grant no write rights.
+
+## Resume a linked approval from the commitment inventory
+
+A private owner can reopen a linked pending action by its commitment number. The shared outcome reader resolves the exact direct action or the single waiting workflow step. The committed reply keeps the original confirmation, binding instruction, action ID and payload fingerprint. Telegram rechecks the receipt, same owner pairing and target before creating its existing one-use approval card. When tapped, the ordinary approval and execution claims also check the scoped commitment authority. The original provider action, duplicate guard and independent readback remain authoritative.

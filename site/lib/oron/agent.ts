@@ -464,7 +464,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   workspaceCandidates.push('continue_workspace_chat');
  const boundDocumentReview=!!commitment&&!!commitmentAnchor?.commitmentProposal?.documentSource;
  const workspaceChoice=inventoryRequest
-  ?await routeWorkspace(['read_owner_commitments'],'The owner wants to read their private commitment inventory or reopen one listed item. The original text and saved commitments stay with the handler.',true)
+  ?await routeWorkspace(['read_owner_commitments'],'The owner wants to read their private commitment inventory, see one listed item, or reopen its linked review. The original text and saved commitments stay with the handler.',true)
   :documentCapture
   ?await routeWorkspace(['review_document_commitment'],'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
   :boundDocumentReview
@@ -1011,7 +1011,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if('view' in result&&result.view)details.ownerCommitmentInventory=result.view;
   if('guard' in result)details.commitmentProofGuard=result.guard;
   if('actions' in result)details.actionGuards=result.actions;
-  return saveDeterministicAnswer({reply:result.reply,completion:{status:'evidence_ready',checks:[],limitations:[]},
+  const review='review' in result?result.review:undefined;
+  if(review)details.commitmentReviewRef=review;
+  return saveDeterministicAnswer({reply:result.reply,actionIds:review?[review.actionId]:[],completion:{status:'evidence_ready',checks:[],limitations:[]},
    details,reason:'owner_commitments',sourceRevisions:[],...provenance,
    contextMessageRefs,anchor:false,conflict:'A commitment changed while I was checking. Ask me again'});
  }

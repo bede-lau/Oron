@@ -1653,6 +1653,11 @@ test('Telegram closes a captured commitment only after both separately approved 
  await say(797,link);
  const armed=await readCommitment();
  assert.equal(armed.commitment.completionPlan.runId,runId);
+ const {resolveCommitmentReview}=await import('../lib/oron/commitment-review.ts');
+ const pending=await resolveCommitmentReview('owner',armed,armed.commitment.confirmationMessageId,Date.now()+60_000);
+ assert.equal(pending?.ref.actionId,draft.id,'inventory reopening resolves the exact current workflow step');
+ assert.equal(pending?.action.workflowRunId,runId);
+ assert.deepEqual([calendar.length,tasks.length],[0,0],'resolving the existing approval does not execute a draft');
  assert.equal(armed.commitment.completionPlan.state,'tracking');
  assert.notEqual(armed.commitment.completionPlan.instructionMessageId,contextualLink.instructionMessageId,'the latest explicit binding owns the finish condition');
  assert.match(lastReply(),/once I’ve verified the whole plan/);
