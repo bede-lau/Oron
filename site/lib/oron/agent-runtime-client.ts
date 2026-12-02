@@ -1,11 +1,13 @@
 const encoder = new TextEncoder();
 
-type Config = { endpoint: URL; secret: string };
+type Config = { endpoint: URL; secret: string; host?: 'railway' | 'vercel' };
 type RuntimeEnv = {
  ORON_AGENT_RUNTIME_URL?: unknown;
  ORON_AGENT_RUNTIME_SECRET?: unknown;
  ORON_AGENT_RUNTIME_WEBSITE_ORIGINS?: unknown;
  ORON_AGENT_RUNTIME_TRANSFER?: unknown;
+ ORON_AGENT_RUNTIME_HOST?: unknown;
+ ORON_AGENT_RUNTIME_VERCEL_ORIGIN?: unknown;
 };
 
 export function agentRuntimeConfig(env: RuntimeEnv): Config | null {
@@ -16,12 +18,44 @@ export function agentRuntimeConfig(env: RuntimeEnv): Config | null {
  const endpoint = new URL(value);
  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.port ||
      endpoint.pathname !== '/' || endpoint.search || endpoint.hash) throw new Error('Invalid agent runtime origin');
- return {endpoint, secret:env.ORON_AGENT_RUNTIME_SECRET};
+ return {endpoint, secret:env.ORON_AGENT_RUNTIME_SECRET, host:approvedRuntimeHost(env, endpoint)};
+}
+
+const bareOrigin = (value: unknown) => {
+ if (typeof value !== 'string') return null;
+ let url: URL;
+ try { url = new URL(value); } catch { return null; }
+ return url.protocol === 'https:' && !url.username && !url.password && !url.port && value === url.origin ? url : null;
+};
+const onRailway = (url: URL) => /(^|\.)railway\.app$/.test(url.hostname);
+const onVercel = (url: URL) => /(^|\.)vercel\.app$/.test(url.hostname);
+
+/**
+ * The signature covers the path, not the origin, so the destination is fixed by configuration before
+ * anything is signed. Without ORON_AGENT_RUNTIME_HOST the runtime is the existing Railway service and the
+ * destination may not be a Vercel one. With ORON_AGENT_RUNTIME_HOST=vercel the destination must equal the
+ * one origin approved in ORON_AGENT_RUNTIME_VERCEL_ORIGIN, which may not be a Railway host. Any mismatch
+ * (a half-applied cutover or rollback) throws here, before a request is built.
+ */
+function approvedRuntimeHost(env: RuntimeEnv, endpoint: URL): 'railway' | 'vercel' {
+ const mode = env.ORON_AGENT_RUNTIME_HOST, declared = env.ORON_AGENT_RUNTIME_VERCEL_ORIGIN;
+ const approved = declared === undefined || declared === '' ? null : bareOrigin(declared);
+ if (declared !== undefined && declared !== '' && (!approved || onRailway(approved))) throw new Error('Invalid approved Vercel runtime origin');
+ if (mode === undefined || mode === '') {
+  if (onVercel(endpoint) || approved?.origin === endpoint.origin) throw new Error('The agent runtime origin is a Vercel origin but Vercel mode is not set');
+  if (env.ORON_AGENT_RUNTIME_TRANSFER === 'parts') throw new Error('Part transfer needs the Vercel agent runtime');
+  return 'railway';
+ }
+ if (mode !== 'vercel') throw new Error('Unknown agent runtime host');
+ if (!approved || approved.origin !== endpoint.origin) throw new Error('The agent runtime origin is not the approved Vercel origin');
+ return 'vercel';
 }
 
 type RuntimePath = '/v1/interpretation' | '/v1/website' | '/v1/openai' | `/v1/openai/parts/${string}` | `/v1/openai/commit/${string}`;
 
 export async function sendAgentRuntime(config: Config, path: RuntimePath, body: string | Uint8Array<ArrayBuffer>, signal: AbortSignal) {
+ const target = new URL(path, config.endpoint);
+ if (target.origin !== config.endpoint.origin || target.pathname !== path) throw new Error('The agent runtime destination changed');
  const timestamp = String(Date.now());
  const nonce = crypto.randomUUID();
  const key = await crypto.subtle.importKey('raw', encoder.encode(config.secret), {name:'HMAC',hash:'SHA-256'}, false, ['sign']);
@@ -32,7 +66,7 @@ export async function sendAgentRuntime(config: Config, path: RuntimePath, body: 
  message.set(prefix); message.set(payload, prefix.byteLength);
  const signature = await crypto.subtle.sign('HMAC',key,message);
  const hex = Array.from(new Uint8Array(signature), byte=>byte.toString(16).padStart(2,'0')).join('');
- const response = await fetch(new URL(path,config.endpoint),{
+ const response = await fetch(target,{
   method:'POST',redirect:'manual',body,signal,
   headers:{'Content-Type':typeof body === 'string' ? 'application/json' : 'application/octet-stream','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,'x-oron-signature':hex},
  });
@@ -43,7 +77,7 @@ export async function sendAgentRuntime(config: Config, path: RuntimePath, body: 
  return response;
 }
 
-/** Off unless the runtime host cannot accept the relay bound in one request (Vercel accepts 4.5 MB). */
+/** Off unless the runtime host cannot accept the relay bound in one request (Vercel accepts 4.5 MB). Valid only in Vercel mode. */
 export const AGENT_RUNTIME_PART_BYTES = 3 * 1024 * 1024;
 export const agentRuntimeUsesParts = (env: RuntimeEnv) => env.ORON_AGENT_RUNTIME_TRANSFER === 'parts';
 

@@ -35,3 +35,7 @@ Extract signature, policy, relay and public-address rules from the Railway serve
 ## 9. Transfer admission, encryption at rest, independent cleanup and deadlines
 
 Review of the Vercel candidate. Part admission and both byte bounds are one conditional insert, because a separate read let two instances overrun the cap. Parts are stored under AES-256-GCM with a scoped key derived per transfer, bound to transfer, index and size. A cron-authorized bounded cleanup removes expired rows without request traffic. One abort signal per request bounds the body read, store calls, provider dispatch and response reads. The Railway and Vercel runtimes must hold different signing secrets, because the signature binds the path and not the origin; the Vercel composition stays closed otherwise. Fixture evidence only.
+
+## 10. Approved runtime destination on the Site, and the Sandbox SDK as installed
+
+The Site refuses to sign unless the runtime origin matches its mode: the existing Railway destination by default, or the single origin approved for Vercel mode. Part transfer is valid only in Vercel mode. The Sandbox adapter was checked against the installed SDK with intercepted requests: `stop` returns before the sandbox has stopped, so the adapter polls for the end state, and the guest command now carries the SDK's in-sandbox timeout. `@vercel/oidc` is overridden to 4.0.9 under `@vercel/sandbox` to remove a vulnerable zod copy. Nothing was run against the hosted service.

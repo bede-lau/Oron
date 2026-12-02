@@ -7,7 +7,7 @@
   },
   "scripts": {
     "start": "node index.mjs",
-    "test": "node --test"
+    "test": "node --test *.test.mjs"
   },
   "dependencies": {
     "playwright": "1.65.1"

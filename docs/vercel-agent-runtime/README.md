@@ -97,6 +97,35 @@ Evaluated and implemented behind a gate; **not proven**, because a hosted sandbo
 
 The gate is two settings, both required: `ORON_AGENT_RUNTIME_BROWSER=vercel-sandbox` and `ORON_AGENT_RUNTIME_SANDBOX_SNAPSHOT`. Without them a registered origin returns `422` and API readers still work.
 
+## Installed Sandbox SDK contract
+
+`@vercel/sandbox` 5.0.0 is pinned (5.1.0 is the current release; it changes one unrelated dependency and has the same `@vercel/oidc` pin). `vercel/tests/sandbox-contract.test.mjs` drives the adapter through the real installed SDK with every HTTP request intercepted and synthetic credentials. No sandbox is created. The answers are synthetic but pass the SDK's own response validators.
+
+| Assumption | Status |
+| --- | --- |
+| `Sandbox.create` accepts a snapshot source, `timeout`, `resources.vcpus`, `persistent: false`, `tags`, `networkPolicy`, `signal` | matches installed types; request observed: `POST /v3/sandboxes` with those fields and no `env` |
+| Egress policy shape: `allow: { host: [ {match.method, transform}, {response: 403} ] }`, `subnets.deny` | accepted by the installed client-side validator and sent unchanged; a rule with both `transform` and `response` is refused before any request |
+| One tag scopes the candidate's sandboxes; `Sandbox.list({ tags })` filters by it | matches installed types (one tag filter only); request observed: `GET /v2/sandboxes?project=...&tags=oron:agent-runtime-browser` |
+| Listed items carry `name`, numeric `createdAt`, `status` | matches the installed response validator |
+| `Sandbox.get({ name, resume: false })` does not resume | request observed with `resume=false`; behaviour of the service not verified |
+| `stop()` confirms the sandbox stopped | **did not match**: the installed SDK sends one `POST .../sessions/<id>/stop` and returns the session as answered, which may be `stopping`. The adapter now polls `Sandbox.get` until the status leaves `stopping`, bounded by the cleanup signal, and reports failure otherwise. Reconciliation also covers sandboxes listed as `stopping` |
+| `runCommand({ cmd, args, signal })` bounds the guest | **incomplete**: a signal only abandons the call. The installed SDK has `timeoutMs`, enforced in the sandbox; the adapter now sends it (`timeout: 18000` observed) |
+| `writeFiles` and `stdout()` | match installed types; requests observed |
+| Authentication by the function's OIDC identity | installed code path read, not exercised (the test passes a synthetic token) |
+| The network policy is enforced by the provider, private ranges are unreachable, GET/HEAD matching works on TLS traffic | documentation only |
+| Tags, list filtering and stop behave as the validators imply on the service | documentation only |
+| Snapshot contents and start time | documentation only |
+
+## Site destination approval
+
+The signature binds the path, not the origin, so the Site fixes the destination before it signs.
+
+- Without `ORON_AGENT_RUNTIME_HOST` the runtime is the existing Railway service, exactly as before. The destination may not be a `vercel.app` host or the declared Vercel origin, and part transfer is refused.
+- With `ORON_AGENT_RUNTIME_HOST=vercel`, `ORON_AGENT_RUNTIME_URL` must equal the one origin in `ORON_AGENT_RUNTIME_VERCEL_ORIGIN`, which must be a bare `https` origin and not a `railway.app` host.
+- Any mismatch throws in `agentRuntimeConfig`, before a body is built or signed. Interpretation, relay and website calls all pass through it.
+
+Cutover is four Site values changed together: URL, secret (the new Vercel one), `ORON_AGENT_RUNTIME_HOST=vercel` with the approved origin, and `ORON_AGENT_RUNTIME_TRANSFER=parts`. Rollback restores the Railway URL and secret and removes the host and transfer settings. A half-applied change in either direction sends nothing.
+
 ## Settings (all absent by default; absent or invalid means every path returns 404)
 
 | Setting | Meaning |
@@ -112,7 +141,8 @@ The gate is two settings, both required: `ORON_AGENT_RUNTIME_BROWSER=vercel-sand
 | `ORON_AGENT_RUNTIME_FIXTURE_STORE`, `ORON_AGENT_RUNTIME_FIXTURE=local-only` | disposable SQLite; refused on Vercel |
 | `ORON_PLAYWRIGHT_ORIGINS` | registered browser origins |
 | `ORON_AGENT_RUNTIME_BROWSER`, `ORON_AGENT_RUNTIME_SANDBOX_SNAPSHOT` | browser gate |
-| Site: `ORON_AGENT_RUNTIME_TRANSFER=parts` | send large relay envelopes in parts |
+| Site: `ORON_AGENT_RUNTIME_TRANSFER=parts` | send large relay envelopes in parts; Vercel mode only |
+| Site: `ORON_AGENT_RUNTIME_HOST=vercel`, `ORON_AGENT_RUNTIME_VERCEL_ORIGIN` | Vercel mode and its one approved destination |
 
 ## Verification (fixtures only)
 
@@ -122,7 +152,8 @@ Stubbed OpenAI and public sites, synthetic payloads and keys, disposable SQLite 
 | --- | --- |
 | `agent-runtime-service`: `npm ci && npm test` | the 10 original Railway tests unchanged, plus 25 for the web handler: concurrent distinct parts at the global and per-transfer bounds, encryption at rest and its bindings, cleanup with no traffic, deadline on a stalled body, slow claim, slow commit, late provider and stalled stream, distinct-origin secrets, replay across two instances and a cold start, concurrent claims, tampered, stale and unsigned requests, store failure, retention and bounded sweep, interpretation and relay policy, fixed destination, streaming, cancellation, part transfers (races, conflicts, expiry, capacity), Node and web responses compared, sandbox egress policy, no credentials in the guest, cleanup and reconciliation, version pin, website rules, closed-by-default composition, browser gate |
 | `agent-runtime-service/vercel`: `npm ci --ignore-scripts && npm run build && node --test tests/compiled.e2e.mjs` | the compiled Next route under two `next start` processes sharing one SQLite file: closed by default, replay across processes, ten four-way races on one nonce, true streaming, cancellation reaching the provider stub, a 9 MiB envelope in parts across both processes with a commit race, API reader, browser gate closed, ciphertext in the store file, 40 distinct parts offered across both processes stopping at 64 MiB, the cleanup route's bearer check and removal of expired parts with no signed traffic |
-| `site`: `tests/agent-runtime-parts.test.ts`, `tests/interpretation-model.test.ts`, `npm run test:backend`, `tsc`, `npm run build` | the Site caller against the real web handler, and no regression |
+| `agent-runtime-service/vercel`: `npm test` | the adapter through the installed Sandbox SDK with intercepted requests: create, write, run, stop with polling, list by tag, stop of a listed sandbox, a refused malformed rule, a stop that never completes |
+| `site`: `tests/agent-runtime-parts.test.ts`, `tests/interpretation-model.test.ts`, `npm run test:backend`, `tsc`, `npm run build` | the Site caller against the real web handler; wrong origins, half-applied cutover and rollback refused with nothing signed or sent; complete cutover and rollback; and no regression |
 
 Counts for the last run are in [PROGRESS.md](PROGRESS.md).
 
@@ -132,9 +163,9 @@ Counts for the last run are in [PROGRESS.md](PROGRESS.md).
 2. Vercel ingress and streaming on a private preview: 4.5 MB enforcement against 3 MiB and 4,000,000-byte parts, event-stream flush, and that a caller disconnect aborts the function's upstream request.
 3. Function duration: the relay allows 120 s; the route asks for 300 s, the Hobby maximum.
 4. Vercel Sandbox: that `@vercel/sandbox` 5.0.0 accepts the drafted network policy, tags, `list` and `stop` calls (the adapter in `vercel/lib/sandbox.mjs` is written from the documentation and has never run against the service); that the policy really blocks other hosts and private ranges; a snapshot holding `playwright-core` 1.65.1 and its Chromium; cold-start time inside the 22 s website budget; a scheduled reconciliation. Hobby allows 5 CPU-hours, 5,000 creations and 10 concurrent sandboxes a month.
-5. `npm audit` reports a high-severity zod advisory inside `@vercel/oidc`, pulled in by `@vercel/sandbox`; the offered fix is a downgrade to 3.6.1.
+5. Dependency override: `@vercel/sandbox` 5.0.0 and 5.1.0 pin `@vercel/oidc` 4.0.0, whose `@vercel/cli-config` 0.3.1 carries zod 4.1.11 (GHSA-mrhx-c7xc-m3w5, fixed in zod 4.6.6). No Sandbox release carries the fix, so `package.json` overrides that one dependency to `@vercel/oidc` 4.0.9 (same 4.0 line, already in the tree through `@vercel/drives`); `npm audit` reports 0. The override is not a vendor-supported combination: token retrieval through 4.0.9 has to be confirmed on a deployment, and the override removed once Sandbox pins a fixed version.
 6. Vercel project settings: root `agent-runtime-service/vercel` with files outside the root included, private environment values, deployment protection that still lets the Site's signed calls through.
-7. Cutover: set `ORON_AGENT_RUNTIME_URL` and `ORON_AGENT_RUNTIME_TRANSFER=parts` on the Site together; unset both to return to Railway. The two runtimes do not share nonces, which is safe because a request is signed for one path and sent to one origin, and the Vercel runtime refuses to open with the declared Railway secret. Generate a new secret for Vercel and give the Site that secret with the Vercel URL in one change.
+7. Cutover and rollback as described under Site destination approval. The two runtimes do not share nonces, which is safe because a request is signed for one path and sent to one origin, and the Vercel runtime refuses to open with the declared Railway secret. Generate a new secret for Vercel and give the Site that secret with the Vercel URL in one change.
 8. Cleanup schedule: that Vercel accepts the 24 cron entries, sends `CRON_SECRET` as the bearer, and when it fires them; cron runs only on production deployments. An existing database created from `b7d6682` needs its `runtime_transfer_parts` table dropped, since the columns changed.
 9. Single-statement admission on hosted libSQL under real concurrency (the fixture uses SQLite, in one process and across two).
 10. Comparison with what Railway actually runs, once its deployed commit is known.

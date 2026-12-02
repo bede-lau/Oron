@@ -17,5 +17,10 @@
     "next": "16.4.6",
     "react": "19.2.6",
     "react-dom": "19.2.6"
+  },
+  "overrides": {
+    "@vercel/sandbox": {
+      "@vercel/oidc": "4.0.9"
+    }
   }
 }

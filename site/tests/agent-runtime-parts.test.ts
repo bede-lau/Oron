@@ -51,8 +51,8 @@ test('a relay request above one Vercel request reaches OpenAI unchanged through 
 
  assert.equal((await send(large)).status,200);                    // default: one request, as on Railway
  assert.deepEqual(hops.map(hop=>hop.path),['/v1/openai']);
- hops.length=0;environment.ORON_AGENT_RUNTIME_TRANSFER='parts';
- t.after(()=>{delete environment.ORON_AGENT_RUNTIME_TRANSFER;});
+ hops.length=0;Object.assign(environment,{ORON_AGENT_RUNTIME_TRANSFER:'parts',ORON_AGENT_RUNTIME_HOST:'vercel',ORON_AGENT_RUNTIME_VERCEL_ORIGIN:'https://runtime.example.com'});
+ t.after(()=>{for(const name of ['ORON_AGENT_RUNTIME_TRANSFER','ORON_AGENT_RUNTIME_HOST','ORON_AGENT_RUNTIME_VERCEL_ORIGIN'])delete environment[name];});
  assert.equal((await send(small)).status,200);                    // small requests are unchanged
  assert.deepEqual(hops.map(hop=>hop.path),['/v1/openai']);
  hops.length=0;
@@ -66,4 +66,58 @@ test('a relay request above one Vercel request reaches OpenAI unchanged through 
  assert.equal(provider[2].body,large);
  await assert.rejects(send(JSON.stringify({input:'A'.repeat(16*1024*1024)})),/size limit/);
  assert.equal(provider.length,3);
+});
+
+test('the runtime destination is approved before anything is signed: wrong origin, cutover and rollback',async t=>{
+ const original=globalThis.fetch,saved={...environment};
+ const sent:Array<{origin:string;path:string;signature:string|null;body:string}>=[];
+ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const url=new URL(String(input));
+  sent.push({origin:url.origin,path:url.pathname,signature:new Headers(init?.headers).get('x-oron-signature'),body:String(init?.body)});
+  return Response.json({id:'resp_fixture'});
+ }) as typeof fetch;
+ const set=(values:Record<string,string|undefined>)=>{for(const [name,value] of Object.entries(values)){if(value===undefined)delete environment[name];else environment[name]=value;}};
+ t.after(()=>{globalThis.fetch=original;for(const name of Object.keys(environment))delete environment[name];Object.assign(environment,saved);});
+ const privateText='owner private text '+crypto.randomUUID();
+ const send=()=>fetchOpenAI('https://api.openai.com/v1/responses',{method:'POST',body:JSON.stringify({model:'fixture',input:privateText}),headers:{'Content-Type':'application/json'}});
+ const railway='https://oron-agent-runtime.up.railway.app',vercel='https://oron-agent-runtime.vercel.app',custom='https://runtime.oron.example';
+ const railwaySecret='railway-fixture-signing-secret-32-bytes',vercelSecret='vercel-fixture-signing-secret-32-bytes!';
+ const refused=async(pattern:RegExp)=>{const before=sent.length;await assert.rejects(send(),pattern);assert.equal(sent.length,before,'nothing was signed or sent');};
+ const delivered=async(origin:string)=>{const before=sent.length;assert.equal((await send()).status,200);assert.equal(sent.length,before+1);assert.equal(sent.at(-1)!.origin,origin);assert.match(sent.at(-1)!.signature??'',/^[a-f0-9]{64}$/);};
+
+ // Direct Railway, as today: no new setting is needed.
+ set({ORON_AGENT_RUNTIME_URL:railway,ORON_AGENT_RUNTIME_SECRET:railwaySecret,ORON_AGENT_RUNTIME_HOST:undefined,ORON_AGENT_RUNTIME_VERCEL_ORIGIN:undefined,ORON_AGENT_RUNTIME_TRANSFER:undefined});
+ await delivered(railway);
+ set({ORON_AGENT_RUNTIME_URL:'https://runtime.example.com'});await delivered('https://runtime.example.com'); // an existing custom host keeps working
+ // Parts are a Vercel-only path.
+ set({ORON_AGENT_RUNTIME_URL:railway,ORON_AGENT_RUNTIME_TRANSFER:'parts'});await refused(/Part transfer needs the Vercel agent runtime/);
+ set({ORON_AGENT_RUNTIME_TRANSFER:undefined});
+
+ // Half-applied cutover: the URL moved to Vercel but the mode was not set.
+ set({ORON_AGENT_RUNTIME_URL:vercel});await refused(/Vercel mode is not set/);
+ set({ORON_AGENT_RUNTIME_URL:custom,ORON_AGENT_RUNTIME_VERCEL_ORIGIN:custom});await refused(/Vercel mode is not set/);
+ // Half-applied cutover: the mode was set but the URL still names Railway, or no origin was approved.
+ set({ORON_AGENT_RUNTIME_URL:railway,ORON_AGENT_RUNTIME_HOST:'vercel',ORON_AGENT_RUNTIME_VERCEL_ORIGIN:vercel});await refused(/not the approved Vercel origin/);
+ set({ORON_AGENT_RUNTIME_URL:vercel,ORON_AGENT_RUNTIME_VERCEL_ORIGIN:undefined});await refused(/not the approved Vercel origin/);
+ // Wrong origins in Vercel mode: another deployment, a look-alike, a Railway host approved by mistake, a path or port.
+ set({ORON_AGENT_RUNTIME_VERCEL_ORIGIN:vercel});
+ for(const wrong of ['https://oron-agent-runtime-git-preview.vercel.app','https://oron-agent-runtime.vercel.app.evil.example','https://evil.example']){set({ORON_AGENT_RUNTIME_URL:wrong});await refused(/not the approved Vercel origin/);}
+ set({ORON_AGENT_RUNTIME_URL:railway,ORON_AGENT_RUNTIME_VERCEL_ORIGIN:railway});await refused(/Invalid approved Vercel runtime origin/);
+ for(const invalid of [vercel+'/',vercel+':8443',vercel+'/v1','http://oron-agent-runtime.vercel.app','vercel']){set({ORON_AGENT_RUNTIME_URL:vercel,ORON_AGENT_RUNTIME_VERCEL_ORIGIN:invalid});await refused(/Invalid approved Vercel runtime origin/);}
+ set({ORON_AGENT_RUNTIME_VERCEL_ORIGIN:vercel,ORON_AGENT_RUNTIME_HOST:'railway'});await refused(/Unknown agent runtime host/);
+
+ // Complete cutover, then complete rollback.
+ set({ORON_AGENT_RUNTIME_URL:vercel,ORON_AGENT_RUNTIME_SECRET:vercelSecret,ORON_AGENT_RUNTIME_HOST:'vercel',ORON_AGENT_RUNTIME_VERCEL_ORIGIN:vercel,ORON_AGENT_RUNTIME_TRANSFER:'parts'});
+ await delivered(vercel);
+ // Half-applied rollback: the URL went back to Railway while Vercel mode stayed.
+ set({ORON_AGENT_RUNTIME_URL:railway});await refused(/not the approved Vercel origin/);
+ set({ORON_AGENT_RUNTIME_HOST:undefined});await refused(/Part transfer needs the Vercel agent runtime/);
+ set({ORON_AGENT_RUNTIME_TRANSFER:undefined,ORON_AGENT_RUNTIME_SECRET:railwaySecret});
+ await delivered(railway); // the approved Vercel origin may stay declared after a rollback
+
+ // Only the two approved destinations ever received a signed request, and no refusal carried the text anywhere.
+ assert.deepEqual([...new Set(sent.map(call=>call.origin))].sort(),['https://runtime.example.com',railway,vercel].sort());
+ assert.equal(sent.filter(call=>call.body.includes(privateText)).length,sent.length);
+ // The signatures differ per runtime: a request captured for one secret does not verify under the other.
+ assert.notEqual(sent[0].signature,sent.at(-2)!.signature);
 });
