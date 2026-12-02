@@ -1,4 +1,4 @@
-import { agentRuntimeConfig, sendAgentRuntime } from './agent-runtime-client';
+import { AGENT_RUNTIME_PART_BYTES, agentRuntimeConfig, agentRuntimeUsesParts, sendAgentRuntime, sendAgentRuntimeInParts } from './agent-runtime-client';
 import { runtime } from './store';
 
 const openAIOrigin = 'https://api.openai.com';
@@ -42,6 +42,8 @@ export async function fetchOpenAI(input: string | URL, init: RequestInit = {}) {
     path: target.pathname + target.search, method: init.method ?? 'GET', contentType, body,
     accept: headers.get('accept') ?? undefined, idempotencyKey: headers.get('idempotency-key') ?? undefined,
   });
-  if (new TextEncoder().encode(envelope).byteLength > requestLimit) throw new Error('OpenAI runtime request exceeds the size limit');
+  const bytes = new TextEncoder().encode(envelope);
+  if (bytes.byteLength > requestLimit) throw new Error('OpenAI runtime request exceeds the size limit');
+  if (bytes.byteLength > AGENT_RUNTIME_PART_BYTES && agentRuntimeUsesParts(runtime())) return sendAgentRuntimeInParts(config, bytes, signal);
   return sendAgentRuntime(config, '/v1/openai', envelope, signal);
 }
