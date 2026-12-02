@@ -658,3 +658,7 @@ The chat router owns whether an eligible owner turn starts a workflow. The same 
 ## 2026-12-02 · Let the router distinguish a Calendar continuation from a separate turn
 
 An unresolved event stays available to the router until it expires or closes. A selected reply or read pauses that event, including an informal request without a question mark. A Calendar selection can use the owner's literal title as supplied, including punctuation. A title-only turn cannot contribute dates, times, notes or a venue. An explicit new event cannot inherit old fields, and a public detour must use only words from the current turn. Calendar creation still requires exact review and approval. The legacy route keeps its separate text-based behavior.
+
+## 2026-12-02 · Let ordinary conversation navigate saved commitments
+
+Register the existing owner commitment inventory in the ordinary model tool catalog, with a typed operation and a literal list position. The router sees whether a current list and another page exist. It receives no inventory rows or outcome text in routing history. The handler keeps the latest page as the only authority for a position, including across unrelated turns. An expired, fenced or missing page cannot expose an earlier page. The handler still resolves the exact commitment confirmation and independently checks its linked action. Telegram uses committed review metadata to bind the original scoped approval. No provider operation or approval authority changes.

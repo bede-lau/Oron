@@ -2382,15 +2382,20 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
  await chats.create('owner',origin);
  const mailId='18a3210567890abc',source='https://mail.google.com/mail/u/0/#all/'+mailId;
  const task='Send the rehearsal slides',display='31 Oct 2026';
+ let testingInventory=false;
  const wire=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input));
   if(url.hostname==='api.openai.com'){
    const payload=JSON.parse(String(init?.body));
-   if(payload.tools?.some((tool:Data)=>tool.name==='read_owner_commitments')){
+   if(testingInventory&&payload.tools?.some((tool:Data)=>tool.name==='read_owner_commitments')
+     &&!JSON.parse(payload.input).message.startsWith('Mark my commitment')){
     const parsed=JSON.parse(payload.input);
-    assert.deepEqual(parsed.recentTurns,[]);
-    assert.doesNotMatch(parsed.message,/Send the rehearsal|fixture-web-origin|Backlog item|commitment 1/);
+    assert.ok(payload.tools.some((tool:Data)=>tool.name==='reply_directly'),'Inventory is available alongside ordinary chat');
+    assert.ok(payload.tools.some((tool:Data)=>tool.name==='search_personal_sources'),'Inventory is available alongside normal source reads');
+    assert.equal(typeof parsed.commitmentInventory.pageAvailable,'boolean');
+    assert.doesNotMatch(JSON.stringify(parsed),/Send the rehearsal|fixture-web-origin|Backlog item|Other owner secret|18a3210567890abc/);
+    assert.ok(parsed.recentTurns.every((turn:Data)=>!turn.text.includes('Here’s the linked review')));
    }
   }
   if(url.hostname==='gmail.googleapis.com'&&url.pathname.endsWith('/messages/'+mailId)){
@@ -2442,22 +2447,32 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
   assert.equal(reply.status,200,await reply.text());
   return f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body;
  };
- const telegram=async(text:string)=>{
+ const telegram=async(text:string,op:'list'|'more'|'status'|'review'|'chat',position:number|null=null)=>{
+  t.mock.timers.tick(1);
   const id=++seq;
-  f.router.push({tool:'read_owner_commitments',args:{}});
+  f.router.push(op==='chat'?{tool:'reply_directly',args:{reply:'hey'}}:{tool:'read_owner_commitments',args:{operation:op,position}});
   return deliver({update_id:id,message:{message_id:id,text,chat,from}});
  };
- const listed=await telegram('What have I promised to do?');
+ testingInventory=true;
+ const listed=await telegram('What do I still owe people?', 'list');
  assert.match(String(listed?.text),new RegExp('1\\. '+task+' · due '+display));
  assert.match(String(listed?.text),/Backlog item 5/);
  assert.doesNotMatch(String(listed?.text),/Backlog item 6|Unconfirmed commitment|Other owner secret|calendar.google|mail.google/);
- const selectedBefore=await telegram('show commitment 1');
+ assert.match(String((await telegram('hey','chat'))?.text),/^hey$/i);
+ const second=await telegram('How’s the second one looking?', 'status',2);
+ assert.match(String(second?.text),/Backlog item 1/);
+ const invented=await telegram('How’s the second one looking?', 'review',1);
+ assert.match(String(invented?.text),/Which numbered commitment/);
+ assert.ok(!f.telegram.some(call=>call.method==='editMessageReplyMarkup'),'A model cannot change the position and send a card');
+ const ambiguous=await telegram('Open the first or second one', 'status',2);
+ assert.match(String(ambiguous?.text),/Which numbered commitment/);
+ const selectedBefore=await telegram('show commitment 1','status',1);
  assert.match(String(selectedBefore?.text),/still open/i);
  assert.ok(!(selectedBefore?.entities??[]).some((entity:Data)=>entity.url===source));
  assert.equal(f.inserted.length,0);
  const [action]=await ownerActions().list('owner');
  assert.equal(action.status,'draft');
- const reopen=()=>telegram('reopen approval for commitment 1');
+ const reopen=()=>telegram('Can you bring up the approval for the first one again?', 'review',1);
  const card=()=>f.telegram.filter(call=>call.method==='editMessageReplyMarkup'
   && call.body.reply_markup?.inline_keyboard?.[0]?.[0]?.text==='Approve & run').at(-1)?.body;
  const approve=(review:Data)=>({update_id:++seq,callback_query:{id:String(seq),from,
@@ -2490,20 +2505,28 @@ test('owner Telegram inventory reopens an exact linked approval from another cha
  const executed=await ownerActions().get('owner',action.id);
  assert.equal(executed.status,'succeeded');
  assert.equal(f.actionCount(),1);
- const selectedAfter=await telegram('show commitment 1 and cite its source');
+ const selectedAfter=await telegram('show commitment 1 and cite its source','status',1);
  assert.match(String(selectedAfter?.text),new RegExp(task));
  assert.match(String(selectedAfter?.text),/verified/i);
  assert.deepEqual(new Set(selectedAfter?.entities?.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url)),
   new Set([source,'https://calendar.google.com/event?eid='+f.inserted[0].id]));
  assert.equal(f.inserted.length,1);
- const next=await telegram('more commitments');
+ const next=await telegram('Can I see the next page?', 'more');
  assert.match(String(next?.text),/1\. Backlog item 6/);
  assert.match(String(next?.text),/2\. Backlog item 7/);
  assert.doesNotMatch(String(next?.text),/Backlog item 5|Other owner secret/);
  await db().prepare("DELETE FROM records WHERE id='confirmation-backlog-6'").run();
- const stale=await telegram('show commitment 1');
+ const stale=await telegram('show commitment 1','status',1);
  assert.match(String(stale?.text),/fresh list/);
  assert.doesNotMatch(String(stale?.text),/Backlog item 6|Backlog item 7/);
+ const retiredPage=f.sqlite.prepare(`SELECT id FROM records WHERE kind='message'
+  AND json_type(data,'$.ownerCommitmentInventory')='object' ORDER BY created_at DESC LIMIT 1`).get()!.id as string;
+ write('retired-inventory-page','owner','forget-tombstone',{targetKind:'message',targetId:retiredPage},Date.now());
+ const retired=await telegram('check number two', 'status',2);
+ assert.match(String(retired?.text),/what commitments are open first/);
+ assert.doesNotMatch(String(retired?.text),/Backlog item|Rehearsal/);
+ assert.equal(f.router.length,0);
+ assert.equal(f.inserted.length,1);
 });
 
 for(const direction of ['sent','received'] as const)test('signed Telegram extracts only a literal task from one selected Gmail body ('+direction+')',async t=>{

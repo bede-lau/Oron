@@ -236,10 +236,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const priorAdmin=adminStatus?[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&(turn as Data).lifeAdminAction&&(adminStatus==='latest'||(turn as Data).lifeAdminAction.kind===adminStatus)) as Data|undefined:undefined;
  const admin=adminApi?.lifeAdminRequest(message,previousAssistant?.lifeAdminPending,ownerTimeZone,telegramReady);
  const commitmentTurn=unscopedOwnerTurn&&!options.voiceDerived;
- const inventoryApi=commitmentTurn&&modelFirst&&options.turn
-  &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
-  &&/\b(?:commitments?|promise[ds]?)\b/i.test(message)?await import('./commitment-inventory'):null;
- const inventoryRequest=inventoryApi?.commitmentInventoryRequest(message);
+ const inventoryAllowed=commitmentTurn&&modelFirst&&!!options.turn
+  &&(options.ownerWebChat||!!(options.ownerTelegramText&&options.telegramCommitmentPair));
+ // A retired latest page must not expose positional choices from an older page.
+ const inventoryMarker=inventoryAllowed?(earlyThread?.messages as Data[]|undefined)
+  ?.findLast(turn=>turn.role==='assistant'&&turn.ownerCommitmentInventory):undefined;
+ const inventoryView=inventoryMarker&&!earlyFenced.has(inventoryMarker.id)
+  ?(await import('./commitment-inventory')).currentCommitmentInventory(inventoryMarker.ownerCommitmentInventory):null;
  const commitmentOutcomeApi=commitmentTurn&&modelFirst&&/\bcommitment\b/i.test(message)?await import('./commitment-outcome'):null;
  const privateCommitmentWatch=commitmentOutcomeApi?.asksToObserveCommitment(message)===true;
  const decisionWatchModule=commitmentTurn&&modelFirst&&options.turn
@@ -466,9 +469,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   workspaceCandidates.push('continue_workspace_chat');
  const boundPrivateSourceReview=!!commitment&&!!(commitmentAnchor?.commitmentProposal?.documentSource
   ||commitmentAnchor?.commitmentProposal?.gmailSource?.bodyWitness);
- const workspaceChoice=ownedEventContinuation?null:inventoryRequest
-  ?await routeWorkspace(['read_owner_commitments'],'The owner wants to read their private commitment inventory, see one listed item, or reopen its linked review. The original text and saved commitments stay with the handler.',true)
-  :documentCapture
+ const workspaceChoice=ownedEventContinuation?null:documentCapture
   ?await routeWorkspace(['review_document_commitment'],documentCapture.mode==='body'
    ?'The owner asks to identify one commitment inside a selected private Notion or Drive document. Only the private handler can open it.'
    :'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
@@ -1024,28 +1025,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   hasAttachments:attachments.length>0,continuation:false,controlIntent:false,generatedPrompt:options.generatedPrompt===true,linkedResearch:wantsLinkedResearch(message),
  });
  const routeInput={message:redactCredentials(message),priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null,allowInvitationBooking:!!invitationTurn,invitationBooking,
-  allowWorkflowProgress:commitmentTurn,allowWorkflowPlanning,allowCommitmentCapture:commitmentTurn,allowLumaSignup:lumaSignupRequest};
- if(inventoryRequest&&inventoryApi){
-  const previous=inventoryRequest.operation!=='list'
-   ?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&turn.ownerCommitmentInventory):undefined;
-  const result=workspaceSelection?.tool==='read_owner_commitments'
-   ?await inventoryApi.commitmentInventoryForTurn(owner,inventoryRequest,previous?.ownerCommitmentInventory)
-   :{reply:{summary:'I couldn’t open your commitments. Try again',sections:[],sources:[],followUp:null}};
-  const eventAnchor=eventChain?.turnId??initialVenueAnchor?.turnId;
-  if(eventAnchor)pausedEventMarker={v:1,eventTurnId:eventAnchor};
-  const details:Data={commitmentSourcePair:options.telegramCommitmentPair};
-  const provenance='provenance' in result?result.provenance:undefined;
-  const contextMessageRefs=[...(provenance?.contextMessageRefs??[])];
-  if(previous&&provenance)contextMessageRefs.push({id:previous.id,conversationId:conversation.id});
-  if('view' in result&&result.view)details.ownerCommitmentInventory=result.view;
-  if('guard' in result)details.commitmentProofGuard=result.guard;
-  if('actions' in result)details.actionGuards=result.actions;
-  const review='review' in result?result.review:undefined;
-  if(review)details.commitmentReviewRef=review;
-  return saveDeterministicAnswer({reply:result.reply,actionIds:review?[review.actionId]:[],completion:{status:'evidence_ready',checks:[],limitations:[]},
-   details,reason:'owner_commitments',sourceRevisions:[],...provenance,
-   contextMessageRefs,anchor:false,conflict:'A commitment changed while I was checking. Ask me again'});
- }
+  allowWorkflowProgress:commitmentTurn,allowWorkflowPlanning,allowCommitmentCapture:commitmentTurn,allowLumaSignup:lumaSignupRequest,
+  commitmentInventory:inventoryAllowed?{pageAvailable:!!inventoryView?.slots.length,hasMore:!!inventoryView?.next}:undefined};
  // A pending public-location consent is an information boundary. Independent
  // searches are parsed from this human turn alone, before the router or any
  // private-context retrieval can see the pending event or venue state.
@@ -1462,6 +1443,27 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    details:{workflowRunId:progress.runGuard?.id,workflowProgressGuard:progress.runGuard,actionGuards:progress.actions},reason:'workflow_progress',
    sourceRevisions:[],...progress.provenance,actionIds:progress.actionIds,anchor:false,modelAccounting:{stages:dispatchReceipts},
    conflict:'That plan changed while I was checking. Try again'});
+ }
+ if(dispatch?.tool==='read_owner_commitments'){
+  const inventoryApi=await import('./commitment-inventory');
+  const request=inventoryApi.commitmentInventoryRequest(message,dispatch.arguments);
+  if(!request)return saveCalendarRoutingNotice('Which numbered commitment should I check?', 'commitment_position_unclear');
+  const previous=request.operation!=='list'&&inventoryView?inventoryMarker:undefined;
+  const result=await inventoryApi.commitmentInventoryForTurn(owner,request,previous?inventoryView:null);
+  const eventAnchor=eventChain?.turnId??initialVenueAnchor?.turnId;
+  if(eventAnchor)pausedEventMarker={v:1,eventTurnId:eventAnchor};
+  const details:Data={commitmentInventoryReply:true,commitmentSourcePair:options.telegramCommitmentPair};
+  const provenance='provenance' in result?result.provenance:undefined;
+  const contextMessageRefs=[...(provenance?.contextMessageRefs??[])];
+  if(previous&&provenance)contextMessageRefs.push({id:previous.id,conversationId:conversation.id});
+  if('view' in result&&result.view)details.ownerCommitmentInventory=result.view;
+  if('guard' in result)details.commitmentProofGuard=result.guard;
+  if('actions' in result)details.actionGuards=result.actions;
+  const review='review' in result?result.review:undefined;
+  if(review)details.commitmentReviewRef=review;
+  return saveDeterministicAnswer({reply:result.reply,actionIds:review?[review.actionId]:[],completion:{status:'evidence_ready',checks:[],limitations:[]},
+   details,reason:'owner_commitments',sourceRevisions:[],...provenance,
+   contextMessageRefs,anchor:false,modelAccounting:{stages:dispatchReceipts},conflict:'A commitment changed while I was checking. Ask me again'});
  }
  if(dispatch?.tool==='capture_personal_commitment'){
   const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
