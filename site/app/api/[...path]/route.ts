@@ -215,6 +215,14 @@ async function handle(request:Request){
    else if(method==='POST'){
     const b=await jsonBody(request);
     if(b?.operation==='review')result=await events.reviewEvent(g,b.readVersion,b.version,b.fields);
+    else if(b?.operation==='reviewMove'){
+     if(Object.keys(b).some(key=>!['operation','readVersion','version','start','end','zone'].includes(key)))throw new HttpError(400,'Review the recorded event with its new start and end time.');
+     result=await events.reviewMove(g,b.readVersion,b.version,{start:b.start,end:b.end,zone:b.zone});
+    }
+    else if(b?.operation==='move'){
+     if(Object.keys(b).some(key=>!['operation','version'].includes(key)))throw new HttpError(400,'Confirm the exact event move already reviewed.');
+     result=await events.resolveEvent(g,b.operation,b.version);
+    }
     else if(b?.operation==='review-capture'){
      if(Object.keys(b).some(k=>!['operation','token','readVersion','version'].includes(k)))throw new HttpError(400,'Review the selected capture without additional event fields.');
      result=await events.reviewCapture(g,b.readVersion,b.version,b.token);

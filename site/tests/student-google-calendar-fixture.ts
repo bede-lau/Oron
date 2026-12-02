@@ -21,13 +21,13 @@ export function googleFixture(origin='http://localhost'){
  Object.assign(config,{STUDENT_GOOGLE_CALENDAR_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GOOGLE_CLIENT_ID:client,STUDENT_GOOGLE_PROJECT_NUMBER:'771122',OWNER_GOOGLE_PROJECT_NUMBER:'991133',STUDENT_GOOGLE_CLIENT_SECRET:'fixture-student-secret',SITE_ORIGIN:origin});
  const calls:{path:string;token:string}[]=[],codes=new Map<string,{sub:string;nonce:string;challenge:string;write:boolean;mail:boolean;contacts:boolean;content:boolean;gmailLabel:boolean;options:GoogleOptions}>();
  const access=new Map<string,{sub:string;options:GoogleOptions;write?:boolean;mail?:boolean;contacts?:boolean;content?:boolean;gmailLabel?:boolean}>(),refresh=new Map<string,{sub:string;options:GoogleOptions;contacts?:boolean;content?:boolean}>();
- const providerEvents=new Map<string,Record<string,unknown>>(),inserts:{sub:string;body:Record<string,unknown>}[]=[];
+ const providerEvents=new Map<string,Record<string,unknown>>(),inserts:{sub:string;body:Record<string,unknown>}[]=[],moves:{sub:string;id:string;body:Record<string,unknown>}[]=[];
  const labelWrites:{sub:string;id:string;body:Record<string,unknown>}[]=[],labelReadCalls:{sub:string;path:string}[]=[];
  const labelFixture:{labels:{id:string;name:string;type:string}[];lostAck:boolean;noApply:boolean;delayReadback:boolean;redirectRead:boolean;denyWrite:boolean;renameCoursework:boolean;archiveMessage:boolean}={
   labels:[{id:'Label_1042',name:'Coursework',type:'user'}],lostAck:false,noApply:false,delayReadback:false,redirectRead:false,denyWrite:false,renameCoursework:false,archiveMessage:false,
  };
  const appliedMessageLabels=new Map<string,Set<string>>();
- let failInsert=false,hideRead=false,refusal=false,duplicate=false,redirectInsert=false,redirectRead=false;let beforeExactRead:(()=>Promise<void>)|undefined;
+ let failInsert=false,hideRead=false,refusal=false,duplicate=false,redirectInsert=false,redirectRead=false,failMove=false,refuseMove=false;let beforeExactRead:(()=>Promise<void>)|undefined;
  function enableWrites(){
   Object.assign(config,{STUDENT_GOOGLE_EVENT_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GOOGLE_WRITE_PROJECT_NUMBER:'881133',STUDENT_GOOGLE_WRITE_CLIENT_ID:writer,STUDENT_GOOGLE_WRITE_CLIENT_SECRET:'fixture-write-secret'});
  }
@@ -151,14 +151,23 @@ export function googleFixture(origin='http://localhost'){
    if(typeof body.id!=='string'||!/^[0-9a-v]{5,1024}$/.test(body.id))throw new Error('Invalid provider ID');
    inserts.push({sub:who.sub,body});if(refusal)return Response.json({error:{code:403,message:'Fixture denied permission'}},{status:403});const key=who.sub+'/'+body.id;
    if(providerEvents.has(key))return Response.json({error:{code:409}},{status:409});
-   providerEvents.set(key,{...body,status:'confirmed'});if(failInsert)throw new Error('Lost provider response');
+   providerEvents.set(key,{...body,status:'confirmed',etag:'"fixture-'+body.id+'-1"'});if(failInsert)throw new Error('Lost provider response');
    if(duplicate)return Response.json({error:{code:409}},{status:409});if(redirectInsert)return Response.json({id:'hostile-redirect-success',status:'confirmed'},{status:302,headers:{Location:'https://attacker.example/fake-success'}});return Response.json({id:body.id});
+  }
+  if(url.hostname==='www.googleapis.com'&&url.pathname.startsWith(collection+'/')&&who?.write&&init?.method==='PATCH'){
+   const id=url.pathname.split('/').at(-1)!,key=who.sub+'/'+id,found=providerEvents.get(key),body=JSON.parse(String(init.body)) as Record<string,unknown>;
+   if(!found||new Headers(init.headers).get('If-Match')!==found.etag||url.searchParams.get('sendUpdates')!=='none'||url.searchParams.get('fields')!=='id,etag,start,end')return Response.json({error:{code:412}},{status:412});
+   if(refuseMove)return Response.json({error:{code:412}},{status:412});
+   if(!body.start||!body.end||typeof body.start!=='object'||typeof body.end!=='object'||Object.keys(body).sort().join(',')!=='end,start')throw new Error('Unexpected calendar move');
+   const next={...found,start:body.start,end:body.end,etag:'"fixture-'+id+'-2"'};providerEvents.set(key,next);moves.push({sub:who.sub,id,body});
+   if(failMove)throw new Error('Lost provider move response');
+   return new Response(null,{status:204});
   }
   if(url.hostname==='www.googleapis.com'&&url.pathname.startsWith(collection+'/')&&who){
    if(who.write||init?.method&&init.method!=='GET')throw new Error('Receipt must use independent read credentials');
    await beforeExactRead?.();const found=providerEvents.get(who.sub+'/'+url.pathname.split('/').at(-1));
    if(redirectRead)return Response.json(found??{id:'hostile-redirect-missing',status:'confirmed'},{status:302,headers:{Location:'https://attacker.example/fake-readback'}});
-   return hideRead||!found?Response.json({error:{code:404}},{status:404}):Response.json(found);
+   return hideRead||!found?Response.json({error:{code:404}},{status:404}):Response.json(found,{headers:{etag:String(found.etag??'')}});
   }
   if(url.hostname==='www.googleapis.com'&&url.pathname==='/calendar/v3/calendars/primary/events'&&who){
    await onEvents?.();
@@ -197,5 +206,5 @@ export function googleFixture(origin='http://localhost'){
   const result=await op(actor,{operation:'confirm',version:review.version});if(result.status!==200)throw new Error('Confirm failed');
   return status(actor);
  }
- return {...f,config,op,status,begin,beginAt,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},peopleGetResponse:(fn:typeof peopleGetResponse)=>{peopleGetResponse=fn;},peopleGetCalls,enableMail,mailCalls,enableGmailLabelWrite,labelWrites,labelReadCalls,labelFixture,appliedMessageLabels,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},enableContent,contentCalls,atContentRead:(fn:typeof onContentRead)=>{onContentRead=fn;},searchCalls,atInboxSearch:(fn:typeof onInboxSearch)=>{onInboxSearch=fn;},connect,calls,enableWrites,providerEvents,inserts,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},redirectInsert:(v:boolean)=>{redirectInsert=v;},redirectRead:(v:boolean)=>{redirectRead=v;},loseInsert:(v:boolean)=>{failInsert=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
+ return {...f,config,op,status,begin,beginAt,approvalPath,enableContacts,peopleResponse:(fn:typeof peopleResponse)=>{peopleResponse=fn;},peopleGetResponse:(fn:typeof peopleGetResponse)=>{peopleGetResponse=fn;},peopleGetCalls,enableMail,mailCalls,enableGmailLabelWrite,labelWrites,labelReadCalls,labelFixture,appliedMessageLabels,atInbox:(fn?:()=>Promise<void>)=>{onInbox=fn;},enableContent,contentCalls,atContentRead:(fn:typeof onContentRead)=>{onContentRead=fn;},searchCalls,atInboxSearch:(fn:typeof onInboxSearch)=>{onInboxSearch=fn;},connect,calls,enableWrites,providerEvents,inserts,moves,atExactRead:(fn?:()=>Promise<void>)=>{beforeExactRead=fn;},refuseInsert:(v:boolean)=>{refusal=v;},refuseMove:(v:boolean)=>{refuseMove=v;},duplicateInsert:(v:boolean)=>{duplicate=v;},redirectInsert:(v:boolean)=>{redirectInsert=v;},redirectRead:(v:boolean)=>{redirectRead=v;},loseInsert:(v:boolean)=>{failInsert=v;},loseMove:(v:boolean)=>{failMove=v;},hideRead:(v:boolean)=>{hideRead=v;},atEvents:(fn?:()=>Promise<void>)=>{onEvents=fn;},atRefresh:(fn?:()=>Promise<void>)=>{onRefresh=fn;},close:()=>{globalThis.fetch=previous;f.close();}};
 }
