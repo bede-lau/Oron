@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FreezeError, awaitDrain, beginFreeze, thaw } from '../lib/host/cutover/admission';
 import { MigrationError, createMemoryArchive, exportSnapshot, manifestDigest, restoreSnapshot, verifyRestore, type Manifest } from '../lib/host/persistence/rehearsal';
-import { applyDelta, buildDelta, deltaDigest, holdSource, holdStatus, hostLocalBackup, invertDelta, releaseTarget, summarize, verifyReverse, type Delta } from '../lib/host/persistence/reverse';
+import { applyDelta, buildDelta, deltaDigest, holdSource, holdStatus, hostLocalBackup, invertDelta, openObjectOperations, settleObjectOperation, releaseTarget, summarize, verifyReverse, type Delta } from '../lib/host/persistence/reverse';
 import { SYNTHETIC_OWNER, SYNTHETIC_STUDENT, seedSyntheticDataset } from '../lib/host/persistence/synthetic-dataset';
 import { createFixtureD1 } from '../lib/host/vercel/fixture-d1';
 import { createFixtureR2 } from '../lib/host/vercel/fixture-r2';
@@ -336,4 +336,119 @@ test('host-local sign-in rows are backed up apart and never carried; a store tha
   const again = await cutOver();
   await again.sites.db.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('identity-link:issued:synthetic-late','{}',1)").run();
   await assert.rejects(again.apply(), fails('quarantined'));
+});
+
+/** A store whose next `method` call on `key` waits for `release` before it reaches the store. */
+function pausing(bucket: R2Bucket, method: 'put' | 'delete', key: string) {
+  let release = () => {}, reached = () => {}, used = false;
+  const gate = new Promise<void>(resolve => { release = resolve; }), arrived = new Promise<void>(resolve => { reached = resolve; });
+  const paused = patched(bucket, method, original => async (...args) => { if (args[0] === key && !used) { used = true; reached(); await gate; } return original(...args); });
+  return { bucket: paused, release, arrived };
+}
+const LEASE = 5 * 60_000 + 1;
+
+test('a put that outlives its lease blocks takeover, verification, release, thaw and the inverse until it returns', async () => {
+  const run = await cutOver();
+  await run.hold();
+  const slow = pausing(run.sites.bucket, 'put', CAPTURE);
+  const first = run.apply({ db: run.sites.db, bucket: slow.bucket });
+  let firstError: unknown = null;
+  first.catch(error => { firstError = error; });
+  await slow.arrived;
+  const [open] = await openObjectOperations(run.sites.db);
+  assert.equal(open.op, 'put');
+  assert.doesNotMatch(JSON.stringify(open), /captures\/|synthetic-source|vercel-preview-synthetic/, 'the open call names its object by hash only');
+  // The executor is paused past its lease. Nothing else may act on the store.
+  clock += LEASE;
+  await assert.rejects(run.apply(), fails('object_unsettled'));
+  await assert.rejects(run.verify('any-token'), fails('object_unsettled'));
+  await assert.rejects(releaseTarget({ target: run.sites, source: run.vercel, expectedDigest: run.expectedDigest, delta: run.delta, baseline: run.baseline, now }), fails('object_unsettled'));
+  await assert.rejects(thaw(run.sites.db, { token: run.sitesFreeze.token }), fails('held'));
+  const inverse = invertDelta(run.delta, run.generations);
+  await assert.rejects(applyDelta({ ...run.sites, delta: inverse, expectedDigest: await deltaDigest(inverse), baseline: run.current, current: run.baseline, now }), fails('object_unsettled'));
+  // Even with the hold row removed by hand the freeze does not lift while the call is open.
+  const hold = await run.sites.db.prepare("SELECT value FROM keys WHERE key='migration:hold'").first<string>('value');
+  await run.sites.db.prepare("DELETE FROM keys WHERE key='migration:hold'").run();
+  await assert.rejects(thaw(run.sites.db, { token: run.sitesFreeze.token }), fails('held'));
+  await assert.rejects(run.apply(), fails('object_unsettled'));
+  await run.sites.db.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('migration:hold',?,1)").bind(hold).run();
+  // Not closable without the attestation.
+  await assert.rejects(settleObjectOperation({ ...run.sites, delta: run.delta, expectedDigest: run.expectedDigest, id: open.id, executorConfirmedStopped: false, now }), fails('object_unsettled'));
+  assert.equal(await (await run.sites.bucket.get(CAPTURE))!.text(), 'Synthetic capture text for a restore rehearsal.', 'the paused put has not landed');
+
+  // The call returns: the old run records the outcome, closes its call, and can do nothing further.
+  slow.release();
+  await first.catch(() => {});
+  fails('stale_lease')(firstError);
+  assert.equal(await (await run.sites.bucket.get(CAPTURE))!.text(), 'Capture text replaced after the cutover.');
+  assert.deepEqual(await openObjectOperations(run.sites.db), []);
+  const second = await run.apply();
+  assert.deepEqual([second.objectsWritten, second.objectsAlready], [0, 2], 'the late put is found applied, not repeated');
+  assert.deepEqual(await run.verify(second.token), { ok: true });
+});
+
+test('a delete that outlives its lease: closed only by an attested, reconciled operator step; a second run then completes', async () => {
+  const run = await cutOver();
+  await run.hold();
+  const slow = pausing(run.sites.bucket, 'delete', ATTACHMENT);
+  const first = run.apply({ db: run.sites.db, bucket: slow.bucket });
+  first.catch(() => {});
+  await slow.arrived;
+  const [open] = await openObjectOperations(run.sites.db);
+  assert.equal(open.op, 'delete');
+  const settle = (overrides: Partial<Parameters<typeof settleObjectOperation>[0]> = {}) => settleObjectOperation({ ...run.sites, delta: run.delta, expectedDigest: run.expectedDigest, id: open.id, executorConfirmedStopped: true, now, ...overrides });
+  // While the lease is current the run is presumed alive, whatever is attested.
+  await assert.rejects(settle(), fails('restore_in_progress'));
+  clock += LEASE;
+  await assert.rejects(run.apply(), fails('object_unsettled'));
+  await assert.rejects(settle({ executorConfirmedStopped: false }), fails('object_unsettled'));
+  await assert.rejects(settle({ expectedDigest: 'f'.repeat(64) }), fails('digest_mismatch'));
+  // A stored object that is neither image is not reconciled.
+  await run.sites.bucket.put(ATTACHMENT, 'unexpected bytes', { httpMetadata: { contentType: 'application/octet-stream' } });
+  await assert.rejects(settle(), fails('conflict'));
+  assert.equal((await openObjectOperations(run.sites.db)).length, 1);
+  await run.sites.bucket.put(ATTACHMENT, new Uint8Array([83, 89, 78, 84, 72, 0, 255]), { httpMetadata: { contentType: 'application/octet-stream' } });
+  assert.deepEqual(await settle(), { settled: true, outcome: 'not_applied' });
+  assert.deepEqual(await settle(), { settled: false });
+  const second = await run.apply();
+  assert.equal(second.objectsDeleted, 1);
+  assert.deepEqual(await run.verify(second.token), { ok: true });
+  assert.equal(await run.sites.bucket.get(ATTACHMENT), null);
+  // The old executor was attested stopped. If it was not, its late delete is idempotent here, and it cannot go on.
+  slow.release();
+  await assert.rejects(first, fails('stale_lease'));
+  assert.equal(await state(run.sites), await state(run.vercel));
+});
+
+test('a paused create is written create-only: after an attested close and an inverse, the late call cannot replace what is there', async () => {
+  const run = await cutOver();
+  await run.hold();
+  const slow = pausing(run.sites.bucket, 'put', ADDED);
+  const first = run.apply({ db: run.sites.db, bucket: slow.bucket });
+  first.catch(() => {});
+  await slow.arrived;
+  const [open] = await openObjectOperations(run.sites.db);
+  clock += LEASE;
+  assert.deepEqual(await settleObjectOperation({ ...run.sites, delta: run.delta, expectedDigest: run.expectedDigest, id: open.id, executorConfirmedStopped: true, now }), { settled: true, outcome: 'not_applied' });
+  const second = await run.apply();
+  await run.verify(second.token);
+  // A new writer puts other bytes at that key (here: by hand, standing for any later accepted write).
+  await run.sites.bucket.put(ADDED, 'Written by a later writer.', { httpMetadata: { contentType: 'text/plain' } });
+  slow.release();
+  await first.catch(() => {});
+  assert.equal(await (await run.sites.bucket.get(ADDED))!.text(), 'Written by a later writer.', 'the late create-only put was refused by the store');
+});
+
+test('a call that fails and returns is closed by its own run; one that returns to an unknown object stays open', async () => {
+  const run = await cutOver();
+  const failing = patched(run.sites.bucket, 'put', () => async () => { throw new Error('synthetic object store failure'); });
+  await assert.rejects(run.apply({ db: run.sites.db, bucket: failing }), /synthetic object store failure/);
+  assert.deepEqual(await openObjectOperations(run.sites.db), [], 'the call returned with no effect and is closed');
+  clock += LEASE;
+  // The call lands something else (a torn write): its row stays, and blocks.
+  const torn = patched(run.sites.bucket, 'put', original => async (...args) => original(args[0], 'torn', {}));
+  await assert.rejects(run.apply({ db: run.sites.db, bucket: torn }), fails('object_unsettled'));
+  assert.equal((await openObjectOperations(run.sites.db)).length, 1);
+  clock += LEASE;
+  await assert.rejects(run.apply(), fails('object_unsettled'));
 });

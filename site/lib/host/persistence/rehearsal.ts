@@ -3,6 +3,7 @@
  * Design and limits: docs/vercel-runtime/PERSISTENCE.md. It has only ever run on synthetic data.
  */
 export type MigrationErrorCode =
+  | "object_unsettled"
   | "unsupported_value" | "unknown_table" | "schema_mismatch" | "source_changed" | "digest_mismatch" | "mixed_epochs"
   | "target_not_empty" | "restore_in_progress" | "already_verified" | "stale_lease" | "batch_failed" | "conflict"
   | "missing_object" | "cross_owner_link" | "unclassified_object" | "not_verified" | "pair_mismatch" | "not_frozen" | "quarantined";

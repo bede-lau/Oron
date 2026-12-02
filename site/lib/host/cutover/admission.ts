@@ -18,6 +18,8 @@ export const FREEZE_EPOCH_KEY = "migration:freeze-epoch";
 export const ADMISSION_PREFIX = "migration:admission:";
 /** While this row exists the freeze cannot be thawed. Written and removed by persistence/reverse.ts only. */
 export const HOLD_KEY = "migration:hold";
+/** One row per object store call a recovery has issued and not yet seen settle. */
+export const OBJECT_OP_PREFIX = "migration:object-op:";
 const ADMISSION_END = "migration:admission;";
 
 export type FreezeCode = "frozen" | "already_frozen" | "not_frozen" | "stale_freeze" | "drain_timeout" | "not_drained" | "source_changed" | "not_attested" | "held";
@@ -185,8 +187,8 @@ export async function confirmQuiescent(stores: Stores, input: { epoch: number; n
 /** Ends the freeze, including one that is still draining or has failed. Writers are admitted again; the epoch is spent. */
 export async function thaw(db: D1Database, input: { token: string }) {
   // A recovery hold keeps this writer closed whatever the freeze token: it is lifted only by the recovery's own checks.
-  const result = await db.prepare("DELETE FROM keys WHERE key=? AND json_extract(value,'$.token')=? AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)").bind(FREEZE_KEY, input.token, HOLD_KEY).run();
-  if (!result.meta.changes && await db.prepare("SELECT 1 AS held FROM keys WHERE key=?").bind(HOLD_KEY).first()) throw new FreezeError("held", "A recovery hold keeps this writer closed.");
+  const result = await db.prepare("DELETE FROM keys WHERE key=? AND json_extract(value,'$.token')=? AND NOT EXISTS (SELECT 1 FROM keys WHERE key=? OR (key>=? AND key<?))").bind(FREEZE_KEY, input.token, HOLD_KEY, OBJECT_OP_PREFIX, OBJECT_OP_PREFIX.slice(0, -1) + ";").run();
+  if (!result.meta.changes && await db.prepare("SELECT 1 AS held FROM keys WHERE key=? OR (key>=? AND key<?)").bind(HOLD_KEY, OBJECT_OP_PREFIX, OBJECT_OP_PREFIX.slice(0, -1) + ";").first()) throw new FreezeError("held", "A recovery hold keeps this writer closed.");
   if (!result.meta.changes) throw new FreezeError("stale_freeze", "This freeze is no longer current.");
 }
 

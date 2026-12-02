@@ -5,7 +5,7 @@
  * Design, limits and operator prerequisites: docs/vercel-runtime/ROLLBACK.md. It has only ever run on fixtures.
  * It performs no outbound request and writes nothing to the console.
  */
-import { ADMISSION_PREFIX, FREEZE_KEY, HOLD_KEY, confirmQuiescent, freezeStatus, type SourceDigest } from "../cutover/admission";
+import { ADMISSION_PREFIX, FREEZE_KEY, HOLD_KEY, OBJECT_OP_PREFIX, confirmQuiescent, freezeStatus, type SourceDigest } from "../cutover/admission";
 import { MigrationError, assertRestoreVerified, exportSnapshot, manifestDigest, rehearsalInternals, type Archive, type EncodedRow, type Manifest, type ObjectEntry, type SnapshotTable } from "./rehearsal";
 
 const { TABLES, sha256, quote, pkOf, readPage, columnsOf, schemaDigest, listKeys, describeObject, archivedChunk, archivedObject, objectOwner } = rehearsalInternals;
@@ -248,6 +248,45 @@ async function divergence(stores: Stores, delta: Delta, baseline: Side): Promise
   return { conflicts, pendingRows, pendingObjects };
 }
 
+const OP_END = OBJECT_OP_PREFIX.slice(0, -1) + ";", NO_OPEN_OP = "NOT EXISTS (SELECT 1 FROM keys WHERE key>=? AND key<?)";
+/**
+ * An object store call a recovery issued and has not seen settle. The object store has no transaction with the
+ * database and no lease, so a call that is in flight when its executor is paused can land at any later time.
+ * While a row exists nothing else may take over, verify, release or thaw. The row names the item by hash only.
+ */
+export type ObjectOperation = { id: string; token: string; delta: string; op: "put" | "delete"; item: string; openedAt: number };
+export async function openObjectOperations(db: D1Database): Promise<ObjectOperation[]> {
+  const rows = await db.prepare("SELECT key,value FROM keys WHERE key>=? AND key<? ORDER BY key").bind(OBJECT_OP_PREFIX, OP_END).all<{ key: string; value: string }>();
+  return rows.results.map(row => ({ id: row.key.slice(OBJECT_OP_PREFIX.length), ...JSON.parse(row.value) as Omit<ObjectOperation, "id"> }));
+}
+const unsettled = () => new MigrationError("object_unsettled", "An object store call of an earlier recovery run has not settled. Nothing proceeds until it returns, or an operator confirms that run has stopped and the stored outcome is reconciled.");
+async function requireSettled(db: D1Database) {
+  if (await db.prepare("SELECT 1 AS open FROM keys WHERE key>=? AND key<? LIMIT 1").bind(OBJECT_OP_PREFIX, OP_END).first()) throw unsettled();
+}
+/**
+ * The operator's way past a call whose executor died or hung. It needs the attestation that the executor has
+ * stopped, an expired lease, and a stored outcome that is exactly the before or the after image. Anything else
+ * stays closed for a manual repair. An executor that was attested stopped and is not can still write later;
+ * that is what the attestation is for, as with a crashed writer's admission.
+ */
+export async function settleObjectOperation(input: Stores & { delta: Delta; expectedDigest: string; id: string; executorConfirmedStopped: boolean; now: () => number }) {
+  const { db, bucket, delta } = input;
+  if (await deltaDigest(delta) !== input.expectedDigest) throw new MigrationError("digest_mismatch", "The delta is not the one the operator approved.");
+  if (input.executorConfirmedStopped !== true) throw new MigrationError("object_unsettled", "An open object store call is only closed for an executor an operator confirms has stopped.");
+  const key = OBJECT_OP_PREFIX + input.id, raw = await db.prepare("SELECT value FROM keys WHERE key=?").bind(key).first<string>("value");
+  if (!raw) return { settled: false as const };
+  const operation = JSON.parse(raw) as Omit<ObjectOperation, "id">, held = await readHold(db);
+  if (!held || held.hold.role !== "target" || held.hold.delta !== input.expectedDigest || operation.delta !== input.expectedDigest) throw new MigrationError("mixed_epochs", "This store holds another recovery.");
+  if (held.hold.token === operation.token && held.hold.status === "applying" && held.hold.expiresAt > input.now()) throw new MigrationError("restore_in_progress", "The run that issued this call still holds its lease.");
+  let item: ObjectChange | null = null;
+  for (const candidate of delta.objects) if (await short(candidate.key) === operation.item) item = candidate;
+  if (!item) throw new MigrationError("conflict", "The open call names no object of this delta.");
+  const actual = (await describeObject(bucket, item.key))?.entry ?? null;
+  const outcome = sameObject(actual, item.after) ? "applied" as const : sameObject(actual, item.before) ? "not_applied" as const : null;
+  if (!outcome) throw new MigrationError("conflict", "The stored object is neither the before nor the after image. Repair it by hand before closing the call.");
+  const closed = await db.prepare("DELETE FROM keys WHERE key=? AND value=?").bind(key, raw).run();
+  return { settled: Boolean(closed.meta.changes), outcome };
+}
 export type ReverseSummary = { token: string; rowsWritten: number; rowsAlready: number; objectsWritten: number; objectsDeleted: number; objectsAlready: number };
 const ROWS_PER_BATCH = 20;
 /**
@@ -267,10 +306,11 @@ export async function applyDelta(input: Stores & { delta: Delta; expectedDigest:
   for (const item of delta.objects) if (item.after) await archivedObject(current.archive, current.manifest, item.after);
   for (const table of delta.tables) for (const change of table.changes) if (table.name === "keys" && change.pk.startsWith("migration:")) throw new MigrationError("conflict", "A migration control row is in the delta.");
 
+  await requireSettled(db);
   const token = crypto.randomUUID(), started = now(), held = await readHold(db);
   const next: Hold = { role: "target", delta: input.expectedDigest, from: delta.from, to: delta.to, epoch, token, expiresAt: started + leaseMs, status: "applying" };
   if (!held) {
-    const claimed = await db.prepare("INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)").bind(HOLD_KEY, JSON.stringify(next), started).run();
+    const claimed = await db.prepare(`INSERT OR IGNORE INTO keys (key,value,updated_at) SELECT ?,?,? WHERE ${NO_OPEN_OP}`).bind(HOLD_KEY, JSON.stringify(next), started, OBJECT_OP_PREFIX, OP_END).run();
     if (!claimed.meta.changes) throw new MigrationError("restore_in_progress", "Another recovery claimed this store first.");
   } else {
     const hold = held.hold;
@@ -279,7 +319,8 @@ export async function applyDelta(input: Stores & { delta: Delta; expectedDigest:
     if (hold.delta !== input.expectedDigest && !(hold.status === "verified" && hold.to === delta.from)) throw new MigrationError("mixed_epochs", "This store holds another recovery.");
     if (hold.delta === input.expectedDigest && hold.status === "verified") throw new MigrationError("already_verified", "This recovery is verified. It is not applied again.");
     if (hold.status === "applying" && hold.expiresAt > started) throw new MigrationError("restore_in_progress", "Another recovery run holds the lease.");
-    const claimed = await db.prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?").bind(JSON.stringify(next), started, HOLD_KEY, held.raw).run();
+    const claimed = await db.prepare(`UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND ${NO_OPEN_OP}`).bind(JSON.stringify(next), started, HOLD_KEY, held.raw, OBJECT_OP_PREFIX, OP_END).run();
+    if (!claimed.meta.changes) await requireSettled(db);
     if (!claimed.meta.changes) throw new MigrationError("restore_in_progress", "Another recovery claimed this store first.");
   }
   const quarantine = async (conflicts: Conflict[]) => {
@@ -301,11 +342,35 @@ export async function applyDelta(input: Stores & { delta: Delta; expectedDigest:
     if (sameObject(actual, item.before)) return "before" as const;
     throw await quarantine([{ where: "objects", item: await short(item.key), found: !actual ? "removed" : "changed" }]);
   };
+  /**
+   * One object store call. Its row is written in the statement that proves this lease current, the store frozen
+   * and no other call open, before the call is issued. It is removed only once the call has returned and the
+   * stored outcome has been read back, whatever the lease is by then: that the call returned is a fact.
+   */
+  const objectCall = async (item: ObjectChange, op: "put" | "delete", call: () => Promise<unknown>) => {
+    const id = crypto.randomUUID(), key = OBJECT_OP_PREFIX + id, opened = now();
+    const value = JSON.stringify({ token, delta: input.expectedDigest, op, item: await short(item.key), openedAt: opened } satisfies Omit<ObjectOperation, "id">);
+    const admitted = await db.prepare(`INSERT INTO keys (key,value,updated_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.token')=? AND json_extract(value,'$.status')='applying' AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)>?) AND EXISTS (SELECT 1 FROM keys WHERE key=? AND CAST(json_extract(value,'$.epoch') AS INTEGER)=? AND json_extract(value,'$.status')='drained') AND NOT EXISTS (SELECT 1 FROM keys WHERE key>=? AND key<?) AND ${NO_OPEN_OP}`)
+      .bind(key, value, opened, HOLD_KEY, token, opened, FREEZE_KEY, epoch, ADMISSION_PREFIX, ADMISSION_PREFIX.slice(0, -1) + ";", OBJECT_OP_PREFIX, OP_END).run();
+    if (!admitted.meta.changes) { await requireLease(db, token, now()); await requireFrozen(db, epoch); throw unsettled(); }
+    let failure: unknown = null;
+    try { await call(); } catch (error) { failure = error; }
+    // The call has returned. Read what is stored; only a known outcome closes the row.
+    const actual = (await describeObject(bucket, item.key))?.entry ?? null, applied = sameObject(actual, item.after);
+    if (!applied && !sameObject(actual, item.before)) throw new MigrationError("object_unsettled", "An object store call returned and the stored object is neither image. The call stays open for an operator.", { cause: failure });
+    await db.prepare("DELETE FROM keys WHERE key=? AND value=?").bind(key, value).run();
+    if (failure) throw failure;
+    // A run that outlived its lease reports that, even when its last call landed.
+    await requireLease(db, token, now());
+    if (!applied) throw new MigrationError("batch_failed", "An object store call returned without effect. Run the recovery again.");
+  };
   // Added and replaced objects first, so no restored row points at missing bytes.
   for (const item of delta.objects) {
     if (!item.after) continue;
     if (await objectAt(item) === "after") { summary.objectsAlready += 1; continue; }
-    await bucket.put(item.key, await archivedObject(current.archive, current.manifest, item.after), metadata(item.after));
+    const bytes = await archivedObject(current.archive, current.manifest, item.after), options = metadata(item.after);
+    // An added object is written create-only, so a late call can never replace what a later run put there.
+    await objectCall(item, "put", () => bucket.put(item.key, bytes, item.before ? options : { ...options, onlyIf: { etagDoesNotMatch: "*" } }));
     summary.objectsWritten += 1;
   }
   for (const entry of delta.tables) {
@@ -333,7 +398,7 @@ export async function applyDelta(input: Stores & { delta: Delta; expectedDigest:
   for (const item of delta.objects) {
     if (item.after) continue;
     if (await objectAt(item) === "after") { summary.objectsAlready += 1; continue; }
-    await bucket.delete(item.key);
+    await objectCall(item, "delete", () => bucket.delete(item.key));
     summary.objectsDeleted += 1;
   }
   return summary;
@@ -343,12 +408,14 @@ export async function applyDelta(input: Stores & { delta: Delta; expectedDigest:
 export async function verifyReverse(input: Stores & { delta: Delta; expectedDigest: string; baseline: Side; current: Manifest; token: string; now: () => number }) {
   const { db, bucket, delta, now } = input;
   if (await deltaDigest(delta) !== input.expectedDigest || await manifestDigest(input.current) !== delta.to) throw new MigrationError("digest_mismatch", "The delta is not the one the operator approved.");
+  await requireSettled(db);
   const held = await requireLease(db, input.token, now());
   if (held.hold.delta !== input.expectedDigest || held.hold.status !== "applying") throw new MigrationError("mixed_epochs", "This store holds another recovery.");
   await requireFrozen(db, delta.generations.target.epoch);
   await requireRecovered({ db, bucket }, delta, input.baseline, "The receiving store does not equal the baseline with the delta applied.");
   const finished = now();
-  const marked = await db.prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)>?").bind(JSON.stringify({ ...held.hold, status: "verified" } satisfies Hold), finished, HOLD_KEY, held.raw, finished).run();
+  const marked = await db.prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)>? AND " + NO_OPEN_OP).bind(JSON.stringify({ ...held.hold, status: "verified" } satisfies Hold), finished, HOLD_KEY, held.raw, finished, OBJECT_OP_PREFIX, OP_END).run();
+  if (!marked.meta.changes) await requireSettled(db);
   if (!marked.meta.changes) throw new MigrationError("stale_lease", "This recovery lease is no longer current.");
   return { ok: true as const };
 }
@@ -360,13 +427,15 @@ export async function verifyReverse(input: Stores & { delta: Delta; expectedDige
  */
 export async function releaseTarget(input: { target: Stores; source: Stores; expectedDigest: string; delta: Delta; baseline: Side; now: () => number; digest?: SourceDigest }) {
   if (await deltaDigest(input.delta) !== input.expectedDigest) throw new MigrationError("digest_mismatch", "The delta is not the one the operator approved.");
+  await requireSettled(input.target.db);
   const target = await readHold(input.target.db), source = await readHold(input.source.db);
   if (!target || target.hold.role !== "target" || target.hold.delta !== input.expectedDigest || target.hold.status !== "verified") throw new MigrationError("not_verified", "The receiving store has no verified recovery of this delta.");
   if (!source || source.hold.role !== "source" || source.hold.delta !== input.expectedDigest) throw new MigrationError("not_verified", "The store that took over is not held for this delta.");
   try { await confirmQuiescent(input.source, { epoch: input.delta.generations.source.epoch, now: input.now(), digest: input.digest }); }
   catch (error) { throw new MigrationError("source_changed", "The store that took over is no longer frozen and unchanged.", { cause: error }); }
   await requireRecovered(input.target, input.delta, input.baseline, "The receiving store changed after it was verified.");
-  const released = await input.target.db.prepare("DELETE FROM keys WHERE key=? AND value=?").bind(HOLD_KEY, target.raw).run();
+  const released = await input.target.db.prepare("DELETE FROM keys WHERE key=? AND value=? AND " + NO_OPEN_OP).bind(HOLD_KEY, target.raw, OBJECT_OP_PREFIX, OP_END).run();
+  if (!released.meta.changes) await requireSettled(input.target.db);
   if (!released.meta.changes) throw new MigrationError("stale_lease", "The receiving store's hold changed.");
   return { released: true as const };
 }

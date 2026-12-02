@@ -755,6 +755,6 @@ Freeze and drain both stores, export the store that took over, build the delta a
 | Crash, failed batch, failed object write, lease expiry, stale holder | verified (fixture) | same |
 | Row changed between scan and write fails its batch | verified (fixture) | same |
 | Inverse returns the store to the baseline | verified (fixture) | same |
+| Put or delete paused past its lease blocks takeover, verify, release, thaw and inverse; attested reconciled close; late create refused | verified (fixture) | same |
 | Host-local sign-in rows backed up apart and never carried; `contentDisposition` kept | verified (fixture) | same |
 | Hosted or live stores, production sizes, a Sites write path | not verified | [vercel-runtime/ROLLBACK.md](vercel-runtime/ROLLBACK.md) |
-

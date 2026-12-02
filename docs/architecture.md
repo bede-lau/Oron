@@ -647,8 +647,8 @@ A route is therefore open during a freeze exactly when it neither writes storage
 - *Delta.* `buildDelta({ baseline, current, generations, notKept? })` returns the changed keys between two proven archives with before and after images, bound to both manifest digests and the frozen generation of each store. `invertDelta` reverses it.
 - *Hold.* `migration:hold` in `keys`: `{ role: source | target, delta, status, token, expiresAt }`. `thaw` refuses while it exists. `holdSource` holds the store that took over; `releaseTarget` is the only removal, and only for the receiving store.
 - *Apply.* `applyDelta` scans the receiving store against baseline plus delta, quarantines on any divergence before writing, then writes under a lease with a generation guard per batch and a base guard per change.
+- *Object calls.* `migration:object-op:<id>` in `keys`: `{ token, delta, op, item (hash), openedAt }`, written before each put or delete and removed after the outcome is read back. Open rows block takeover, verify, release and `thaw`. `settleObjectOperation` is the attested operator close.
 - *Verify.* `verifyReverse` requires the store to equal the baseline with the delta applied.
 - *Not carried.* `keys` under `identity-link:` (returned by `hostLocalBackup`) and, when declared, a `contentDisposition` the other store cannot keep. Counts and a digest are in `delta.notCarried`.
 
 Details and limits: [vercel-runtime/ROLLBACK.md](vercel-runtime/ROLLBACK.md).
-

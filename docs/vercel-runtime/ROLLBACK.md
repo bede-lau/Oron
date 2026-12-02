@@ -15,6 +15,8 @@ A delta, not a second restore.
 3. **Hold** (`holdSource`, and the claim inside `applyDelta`). One `migration:hold` row per store. `thaw` refuses while it exists. The Vercel store's hold is never lifted by this module.
 4. **Divergence scan.** Before the first write the whole receiving store is compared: a key the delta changes must hold its before or after image, every other key must equal the baseline, and nothing extra may exist. Any other state is a conflict: the hold becomes `quarantined` and nothing is written. Conflicts are stored as table, a 16 hex character hash of the key, and `changed | added | removed`; no key, account or value.
 5. **Apply.** Object writes first, then rows in batches of 20, then object deletions. Every batch carries a generation guard (this lease is current, the store is frozen and drained in the delta's epoch, no writer admitted) and one base guard per change (the row still equals its before or after image). A failed guard rolls back the whole batch.
+   **Object calls.** The object store has no transaction with the database and no lease, so a call in flight when its executor is paused can land at any later time. Each put or delete first writes a `migration:object-op:` row, in the one statement that proves the lease current, the store frozen and no other call open. The row is removed only after the call has returned and the stored object has been read back as the before or the after image. While a row exists, a takeover, `verifyReverse`, `releaseTarget`, an inverse and `thaw` are all refused (`object_unsettled`), whatever the lease. An added object is written create-only, so a late call cannot replace later bytes. The row names its object by hash only.
+   **Operator close** (`settleObjectOperation`). For an executor that died or hung: needs the attestation that it has stopped, an expired lease, and a stored object that is exactly the before or after image. Anything else stays closed for a manual repair.
 6. **Verify** (`verifyReverse`). The store holds exactly the baseline with every change applied and passes the owner link check; the hold becomes `verified` under the lease.
 7. **Release** (`releaseTarget`). Requires the receiving store verified and unchanged, and the Vercel store still held for the same delta, frozen and unchanged. Only then is the receiving store's hold removed. Thawing it stays a separate operator step.
 
@@ -46,6 +48,8 @@ Recorded in `delta.notCarried` as counts and a digest.
 | Row changes between scan and write | Its batch fails; the divergent value is kept; the rerun quarantines |
 | Freeze lost or writer admitted mid-run | Next batch fails (`not_frozen`) |
 | Stale lease holder | Cannot write or verify |
+| Object call outlives its lease | Everything else is refused until it returns, or an operator attests the executor stopped and the outcome is reconciled |
+| Object call returns to an object that is neither image | The call stays open; manual repair, then the operator close |
 | Quarantine | Stays closed until an operator resolves each divergence by hand, then the same delta applies |
 
 ## Other strategies
@@ -73,5 +77,6 @@ node --experimental-loader ./tests/node-loader.mjs --test tests/persistence-reve
 ## Not verified
 
 - Any hosted or live store, real sizes, and platform limits. The divergence scan reads every row and object of the receiving store.
-- R2 and Blob have no transaction with the database. Object writes are guarded by a check before each write, not atomically.
+- An executor that an operator attests stopped, and is not, can still land a replace or a delete later. Only create is conditional: the adapters support create-if-absent and no other condition, and R2 has no conditional delete. A late delete of a key a later run wrote again is the remaining exposure.
+- Whether a hosted store can apply a call after reporting it failed is not known; the fixture cannot.
 - Download parity after a recovery is argued from the existing Blob adapter test, not exercised through the route after a reverse run.
