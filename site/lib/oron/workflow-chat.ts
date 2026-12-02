@@ -16,6 +16,7 @@ import type { AssistantReply } from './format';
 import { isSourceEligible, provenanceIds, rankKnowledgeRecords, scopeKnowledgeContext } from './knowledge';
 import { loadChatSources } from './retrieval';
 import { searchGmailHistory, assertGmailHistoryConnection } from './gmail-history';
+import { sourceRevisionMatches } from './source-revision-proof';
 import { searchLiveDrive, assertLiveDriveConnection } from './live-drive';
 import { loadSourceDocuments } from './source-documents';
 import { sourceCitationUrl } from './source-links';
@@ -29,7 +30,7 @@ import { reconcileReplayFeedback } from './replay-feedback';
 import type { TurnFence } from './turn-guard';
 import { WORKFLOW_LIMITS, WORKFLOW_MODULES, explicitPublicQuery, instantiateTemplate, planHash, publicQueryProblem, requestedActionKinds, sha256Hex, TERMINAL_RUN_STATUSES, validateWorkflowPlan, type ActionKind, type ValidationContext, type WorkflowPlan, type WorkflowRun } from './workflow-contracts';
 import { allowLinkedPageStep, detectFamily, openAiPlanner, planWithModel, routeWorkflow, workflowEligible, type Planner, type RouteCandidate } from './workflow-planner';
-import { executeRun, type EvidenceDoc, type ModelRequest, type WorkflowAdapters } from './workflow-runner';
+import { executeRun, type EvidenceDoc, type ModelRequest, type SourceRef, type WorkflowAdapters } from './workflow-runner';
 import { cancelRun, claimPlanning, claimRun, conversationHead, conversationHeadGuard, createRun, markStale, currentLearningIdentity, currentPrivacyRevision, getRequest, getRun, listTemplates, ownWorkflowResponse, releasePlanning, reserveWorkflowRequest, resumableRuns, sameLearningIdentity, unfinalizedTerminalRuns, markLearningRecorded, runLiveGuard, runsLinkedToAction, saveRun, templateLifecycle, WorkflowLeaseLost, WorkflowRequestConflict, type WorkflowRequest } from './workflow-store';
 import { filterEligibleAutoMemories, autoMemorySnapshots } from './auto-memory';
 import { actionHash } from './actions-store';
@@ -74,17 +75,33 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
   const sources = async () => scopedSources(await (sourcesPromise ??= loadChatSources(owner)), context.selectedSourceIds);
   const actions = ownerActions();
   return {
-    gmailSearch: async query => {
+    gmailSearch: async (query, _signal, options) => {
+      const exact = options?.exact;
       // Capture the connection identity BEFORE the read and require it unchanged afterwards:
       // provenance is the identity the read actually used, never a later reconnection.
       const before = await googleConnection(owner);
       if (!before) return { status: 'unavailable', reason: 'Gmail is not connected.' };
       // The module is an explicit Gmail read; frame the slot so Gmail's own query planner runs.
-      const search = await searchGmailHistory(owner, /\b(?:gmail|inbox|e-?mails?)\b/i.test(query) ? query : `Search my Gmail for: ${query}`, await sources(), {});
+      const scoped = await sources();
+      const search = await searchGmailHistory(owner, /\b(?:gmail|inbox|e-?mails?)\b/i.test(query) ? query : `Search my Gmail for: ${query}`,
+        exact ? scoped.filter(source => source.id === exact.sourceId) : scoped,
+        { workflowEvidence: !options?.legacy, ...(exact ? { messageIds: exact.messageIds } : {}) });
       if (search.status !== 'searched') return { status: 'unavailable', reason: 'Gmail could not be searched with the current connection.' };
       await assertGmailHistoryConnection(owner, search);
       if ((await googleConnection(owner))?.ref.fingerprint !== before.ref.fingerprint) return { status: 'unavailable', reason: 'The Google connection changed during the read.' };
-      return { status: 'ok', connection: before.ref, documents: search.documents.map(doc => ({ id: doc.id, sourceId: doc.sourceId, title: doc.title, url: doc.url, content: doc.content, provider: 'gmail' })), sources: search.anchor ? [{ id: search.anchor.sourceId, revision: search.anchor.revision }] : await sourceRefs(owner, search.documents.map(doc => doc.sourceId)) };
+      const documents = search.documents.map(doc => ({ id: doc.id, sourceId: doc.sourceId, title: doc.title, url: doc.url, content: doc.content, provider: 'gmail' }));
+      if (!search.anchor) return { status: 'ok', connection: before.ref, documents, sources: await sourceRefs(owner, documents.map(doc => doc.sourceId)) };
+      const { sourceId, revision } = search.anchor;
+      const source = await get(owner, 'source', sourceId);
+      const ref: SourceRef = { id: sourceId, revision, expiresAt: source?.expiresAt ?? null };
+      if (!source || !isSourceEligible(source) || !sourceRevisionMatches(source, ref)) return { status: 'unavailable', reason: 'Gmail access changed during the read.' };
+      const ids = search.documents.map(doc => /^gmail:([A-Za-z0-9_-]{1,200})$/.exec(doc.id)?.[1] ?? '');
+      const gmailRead = !options?.legacy && ids.length && ids.every(Boolean) ? { sourceId, messageIds: ids } : undefined;
+      if (gmailRead && typeof source.gmailDocumentGrant === 'string' && search.documents.every(doc => doc.workflowEvidenceDigest)) {
+        const gmailProof = { grant: source.gmailDocumentGrant, documents: search.documents.map(doc => ({ id: doc.id, digest: doc.workflowEvidenceDigest! })) };
+        if (sourceRevisionMatches(source, { ...ref, gmailProof })) ref.gmailProof = gmailProof;
+      }
+      return { status: 'ok', connection: before.ref, documents, sources: [ref], gmailRead };
     },
     driveLookup: async name => {
       const before = await googleConnection(owner);
@@ -153,7 +170,7 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
       if (context.fence === undefined) throw new Error('A workflow action needs a live run lease.');
       // Original-identity guard: the draft (and its later approval) binds to the account the reads used.
       const lookupConnectionGuard = await connectionGuardFor(owner, run.lineage);
-      return actions.create(owner, payload, { workflowRunId: run.id, conversationId: context.conversationId, idempotencyKey, turn: context.turn ?? null, ...(lookupConnectionGuard ? { lookupConnectionGuard } : {}), sourceRevisions: run.lineage.sourceRevisions as Array<{ id: string; revision: number }>, memoryRevisions: run.lineage.memoryRevisions ?? [], wikiRevisions: run.lineage.wikiRevisions ?? [], contextMessageRefs: run.lineage.contextMessageRefs, extraGuard: runLiveGuard(owner, run.id, context.fence, context.headGuard) });
+      return actions.create(owner, payload, { workflowRunId: run.id, conversationId: context.conversationId, idempotencyKey, turn: context.turn ?? null, ...(lookupConnectionGuard ? { lookupConnectionGuard } : {}), sourceRevisions: run.lineage.sourceRevisions, memoryRevisions: run.lineage.memoryRevisions ?? [], wikiRevisions: run.lineage.wikiRevisions ?? [], contextMessageRefs: run.lineage.contextMessageRefs, extraGuard: runLiveGuard(owner, run.id, context.fence, context.headGuard) });
     },
     getAction: async id => { try { return await actions.get(owner, id); } catch { return null; } },
     findActionByKey: async (idempotencyKey, run) => { try { return await actions.get(owner, 'action-' + await actionHash({ owner, conversationId: run.conversationId, key: idempotencyKey })); } catch { return null; } },

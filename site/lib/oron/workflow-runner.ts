@@ -12,18 +12,18 @@ import { ActionError, normalizeAction } from './actions-store';
 import { IntegrationOperationError, operationForModule } from './integration-operations';
 import { ORON_PUNCTUATION_GUIDE, ORON_UNCERTAINTY_GUIDE } from './persona';
 import type { ActionPayload, ActionRecord } from './action-types';
-import { TERMINAL_RUN_STATUSES, WORKFLOW_LIMITS, WORKFLOW_MODULES, sha256Hex, type InputBinding, type RunStatus, type StepState, type WorkflowRun, type WorkflowStep } from './workflow-contracts';
+import { TERMINAL_RUN_STATUSES, WORKFLOW_LIMITS, WORKFLOW_MODULES, sha256Hex, type GmailReadSelection, type InputBinding, type RunStatus, type StepState, type WorkflowRun, type WorkflowStep } from './workflow-contracts';
 
 export type EvidenceDoc = { id: string; sourceId: string | null; title: string; url: string; content: string; provider: string };
-export type SourceRef = { id: string; revision: string | number; expiresAt?: number | null };
+export type SourceRef = WorkflowRun['lineage']['sourceRevisions'][number];
 /** `sources` are the exact parent source revisions behind the documents (durable run/action lineage). */
 /** Content-free identity of the provider connection a read actually used (never a token). */
 export type ConnectionRef = { provider: 'google'; field: 'googleRefreshToken' | 'googleAccessToken'; fingerprint: string };
-export type ReadResult = { status: 'ok'; documents: EvidenceDoc[]; sources?: SourceRef[]; connection?: ConnectionRef } | { status: 'unavailable'; reason: string };
+export type ReadResult = { status: 'ok'; documents: EvidenceDoc[]; sources?: SourceRef[]; connection?: ConnectionRef; gmailRead?: GmailReadSelection } | { status: 'unavailable'; reason: string };
 export type ModelRequest = { name: string; schema: Record<string, unknown>; instructions: string; input: unknown; maxOutputTokens: number; timeoutMs: number };
 export type WorkflowAdapters = {
   /** Read adapters receive the remaining tick deadline as an abort signal; the runner also enforces it. */
-  gmailSearch: (query: string, signal?: AbortSignal) => Promise<ReadResult>;
+  gmailSearch: (query: string, signal?: AbortSignal, options?: { exact?: GmailReadSelection; legacy?: boolean }) => Promise<ReadResult>;
   driveLookup: (name: string, signal?: AbortSignal) => Promise<ReadResult>;
   sourcesSearch: (query: string, signal?: AbortSignal) => Promise<ReadResult>;
   webResearch: (query: string, signal?: AbortSignal) => Promise<ReadResult>;
@@ -45,7 +45,7 @@ export type WorkflowAdapters = {
 };
 export type RunPersistence = { save: (run: WorkflowRun) => Promise<WorkflowRun> };
 
-type StepOutcome = { status: 'succeeded'; output: Record<string, unknown>; verified: boolean; documents?: EvidenceDoc[]; sources?: SourceRef[]; connection?: ConnectionRef }
+type StepOutcome = { status: 'succeeded'; output: Record<string, unknown>; verified: boolean; documents?: EvidenceDoc[]; sources?: SourceRef[]; connection?: ConnectionRef; gmailRead?: GmailReadSelection }
   | { status: 'failed' | 'needs_input' | 'paused_unknown'; detail: string; actionId?: string }
   | { status: 'awaiting_approval'; actionId: string; detail: string };
 
@@ -65,9 +65,25 @@ function evidenceWitness(runId: string, stepId: string, read: Extract<StepOutcom
   return sha256Hex(JSON.stringify([
     runId, stepId,
     read.documents?.map(({ id, sourceId, provider, title, url, content }) => [id, sourceId, provider, title, url, content]),
-    (read.sources ?? []).map(({ id, revision, expiresAt }) => [id, String(revision), expiresAt ?? null]),
+    (read.sources ?? []).map(({ id, revision, expiresAt, gmailProof }) => [id, gmailProof ?? String(revision), expiresAt ?? null]),
     read.connection ? [read.connection.provider, read.connection.field, read.connection.fingerprint] : null,
   ]));
+}
+
+function mergeSourceReads(previous: SourceRef, next: SourceRef): SourceRef | null {
+  const a = previous.gmailProof, b = next.gmailProof;
+  if (!a || !b) {
+    if (String(previous.revision) !== String(next.revision)) return null;
+    return a ? next : previous;
+  }
+  if (a.grant !== b.grant) return null;
+  const documents = new Map(a.documents.map(doc => [doc.id, doc]));
+  for (const doc of b.documents) {
+    const known = documents.get(doc.id);
+    if (known && known.digest !== doc.digest) return null;
+    documents.set(doc.id, doc);
+  }
+  return { ...previous, revision: next.revision, gmailProof: { grant: a.grant, documents: [...documents.values()] } };
 }
 
 const synthesisSchema = { type: 'object', additionalProperties: false, required: ['abstained', 'summary', 'points'], properties: {
@@ -206,10 +222,14 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
       if (result.status !== 'ok') throw new DefiniteModuleError(result.reason);
       const documents = result.documents.filter(doc => doc.url && doc.content.trim());
       if (!documents.length) return { status: 'failed', detail: `${label} found no matching evidence. ${noMatchHint}` };
-      return { status: 'succeeded', output: { evidence: refsOf(documents), count: documents.length }, verified: documents.every(doc => /^https:\/\//.test(doc.url) || doc.url.startsWith('/')), documents, sources: result.sources, connection: result.connection };
+      return { status: 'succeeded', output: { evidence: refsOf(documents), count: documents.length }, verified: documents.every(doc => /^https:\/\//.test(doc.url) || doc.url.startsWith('/')), documents, sources: result.sources, connection: result.connection, gmailRead: result.gmailRead };
     };
     switch (module) {
-      case 'gmail.search': return read(await bounded(signal => adapters.gmailSearch(input.text('query') || '', signal)), 'Gmail', 'Try the sender’s email address or a few words from the subject.');
+      case 'gmail.search': {
+        const state = run.steps[step.id];
+        const options = { exact: state?.gmailRead, legacy: !!state?.evidenceWitness && !state.gmailRead };
+        return read(await bounded(signal => adapters.gmailSearch(input.text('query') || '', signal, options)), 'Gmail', 'Try the sender’s email address or a few words from the subject.');
+      }
       case 'drive.lookup': return read(await bounded(signal => adapters.driveLookup(input.text('name') || '', signal)), 'Drive', 'Try the exact file title or select the document as a source.');
       case 'sources.search': return read(await bounded(signal => adapters.sourcesSearch(input.text('query') || '', signal)), 'Saved sources', 'Try a distinctive phrase from the document or select the source directly.');
       case 'web.research': return read(await bounded(signal => adapters.webResearch(input.text('query') || '', signal)), 'Web research', 'Try the official name and a public detail such as the year or location.');
@@ -311,13 +331,17 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
       Object.assign(current, { status: 'succeeded', output: outcome.output, verified: outcome.verified, detail: undefined });
       if (outcome.documents) {
         current.evidenceWitness = await evidenceWitness(run.id, step.id, outcome);
+        current.gmailRead = outcome.gmailRead;
         evidence.set(step.id, outcome.documents);
       }
       // Freshly retrieved evidence joins the durable lineage checked before later work, drafts and the answer.
       for (const ref of outcome.sources ?? []) {
-        const prior = run.lineage.sourceRevisions.find(item => item.id === ref.id);
-        if (prior && String(prior.revision) !== String(ref.revision)) { run.status = 'stale'; run.limitations = [...run.limitations, 'A source changed while the plan was running.']; return persistence.save(run); }
-        if (!prior) run.lineage = { ...run.lineage, sourceRevisions: [...run.lineage.sourceRevisions, { id: ref.id, revision: ref.revision, expiresAt: ref.expiresAt ?? null }] };
+        const index = run.lineage.sourceRevisions.findIndex(item => item.id === ref.id);
+        const prior = run.lineage.sourceRevisions[index];
+        const merged = prior ? mergeSourceReads(prior, ref) : ref;
+        if (!merged) { run.status = 'stale'; run.limitations = [...run.limitations, 'A source changed while the plan was running.']; return persistence.save(run); }
+        if (index === -1) run.lineage.sourceRevisions.push(merged);
+        else run.lineage.sourceRevisions[index] = merged;
       }
       if (outcome.connection) {
         const known = (run.lineage.connections ?? []).find(item => item.provider === outcome.connection!.provider);

@@ -1,3 +1,4 @@
+import {sourceRevisionSql} from './source-revision-proof';
 import { actionHash } from './actions-store';
 import type { ActionProviderReceipt } from './action-types';
 import { HttpError } from './auth';
@@ -336,7 +337,7 @@ export async function settleCommitmentOutcomes(owner: string, now = Date.now(), 
         AND json_extract(a.data,'$.receipt.url')=json_extract(r.value,'$.url')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM records s
         WHERE s.owner=records.owner AND s.kind='source' AND s.id=json_extract(r.value,'$.id')
-        AND CAST(COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at) AS TEXT)=CAST(json_extract(r.value,'$.revision') AS TEXT)
+        AND ${sourceRevisionSql('s','r.value',"json_extract(r.value,'$.revision')")}
         AND COALESCE(json_extract(r.value,'$.expiresAt'),?)>?))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM records m
         WHERE m.owner=records.owner AND m.kind=json_extract(r.value,'$.kind') AND m.id=json_extract(r.value,'$.id')

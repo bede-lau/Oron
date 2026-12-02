@@ -1,3 +1,4 @@
+import {sourceRevisionSql,type SourceRevisionRef} from './source-revision-proof';
 import { directActionContract, type DirectActionTarget } from './commitment-action-contract';
 import {contactInput} from './contact-create';
 import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOptions,AvailabilityCheck,EventIdentity,EvidenceRef} from './action-types';
@@ -37,10 +38,9 @@ export type AvailabilityRecheck={status:'free'}|{status:'busy';detail:string}|{s
 export type DuplicateRecheck={status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'ambiguous';detail:string;candidates:{id:string;url:string;title:string}[]}|{status:'unavailable';detail:string};
 export const DUPLICATE_IDENTITY_MESSAGE='An open draft or booked copy of this event already exists. Review that one instead of creating another.';
 const SUPERSEDED_MESSAGE='Superseded: its source context changed before approval, so a fresh identical draft replaced it.';
-type SourceRef={id:string;revision:number;fence?:'access'};
 /** Access-fenced refs (saved Calendar collections an explicit booking only needs access to) match by id; snapshot refs must match exactly. */
-function sameSourceRefs(left:SourceRef[]|undefined,right:SourceRef[]|undefined){
- const key=(ref:SourceRef)=>ref.fence==='access'?`${ref.id}:access`:`${ref.id}:${ref.revision}`;
+function sameSourceRefs(left:SourceRevisionRef[]|undefined,right:SourceRevisionRef[]|undefined){
+ const key=(ref:SourceRevisionRef)=>ref.gmailProof?[ref.id,ref.gmailProof]:[ref.id,ref.fence==='access'?'access':ref.revision];
  return JSON.stringify((left||[]).map(key))===JSON.stringify((right||[]).map(key));
 }
 export {reservationRecordId} from './calendar-reservations';
@@ -127,7 +127,7 @@ export function normalizeAction(value:unknown):ActionPayload{
  throw new ActionError(400,'Choose email, calendar, task, or Notion.');
 }
 export async function actionHash(value:unknown){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');}
-const provenanceGuard=`AND NOT EXISTS(SELECT 1 FROM json_each(?) ref LEFT JOIN records s ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id') WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale') OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten') OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?) OR (NOT (COALESCE(json_extract(ref.value,'$.fence'),'')='access' AND COALESCE(json_extract(s.data,'$.provider'),'')='calendar') AND COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt'))) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))`;
+const provenanceGuard=`AND NOT EXISTS(SELECT 1 FROM json_each(?) ref LEFT JOIN records s ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id') WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale') OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten') OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?) OR (json_extract(ref.value,'$.expiresAt') IS NOT NULL AND json_extract(ref.value,'$.expiresAt')<=?) OR NOT ${sourceRevisionSql('s','ref.value',"json_extract(ref.value,'$.revision')",true)}) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt'))) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))`;
 const INSPECTION_WINDOW_MS=10*60_000;
 export function actionsStore(database:D1Database,deps:ActionDependencies){
  const now=deps.now||Date.now;
@@ -137,7 +137,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
  const calendarSiblingRow=(owner:string,key:string,except='')=>database.prepare(`SELECT sibling.* FROM records sibling WHERE ${siblingPolicy} LIMIT 1`).bind(owner,except,key).first<Row>();
  /** Durable recalled-message lineage of a draft (validated, never trusted blindly). */
  const lineageOf=(a:ActionRecord):ContextMessageRef[]=>{const value=(a as ActionRecord&{contextMessageRefs?:unknown}).contextMessageRefs;return Array.isArray(value)?value.flatMap(ref=>ref&&typeof ref==='object'&&typeof (ref as ContextMessageRef).id==='string'&&typeof (ref as ContextMessageRef).conversationId==='string'?[{id:(ref as ContextMessageRef).id,conversationId:(ref as ContextMessageRef).conversationId}]:[]):[];};
- const guards=(a:ActionRecord,owner:string)=>[JSON.stringify(a.sourceRevisions||[]),owner,now(),JSON.stringify(a.memoryRevisions||[]),owner,JSON.stringify(a.wikiRevisions||[]),owner];
+ const guards=(a:ActionRecord,owner:string)=>[JSON.stringify(a.sourceRevisions||[]),owner,now(),now(),JSON.stringify(a.memoryRevisions||[]),owner,JSON.stringify(a.wikiRevisions||[]),owner];
  const contextReferences=(a:ActionRecord)=>{
   const extended=a as ActionRecord&{sourceIds?:unknown;memoryIds?:unknown;wikiIds?:unknown;outcomeIds?:unknown;taskCaptureId?:unknown};
   const ids=(value:unknown)=>Array.isArray(value)?value.filter((id):id is string=>typeof id==='string'):[];
@@ -291,7 +291,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(key===undefined)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
   if(!existing)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
   const saved=record(existing);
-  if(saved.conversationId!==recordContext.conversationId||JSON.stringify(saved.payload)!==JSON.stringify(normalized)||!sameSourceRefs(saved.sourceRevisions as SourceRef[]|undefined,recordContext.sourceRevisions as SourceRef[]|undefined)||JSON.stringify(saved.memoryRevisions||[])!==JSON.stringify(recordContext.memoryRevisions||[])||JSON.stringify(saved.wikiRevisions||[])!==JSON.stringify(recordContext.wikiRevisions||[]))throw new ActionError(409,'This deduplicated action key belongs to a different request.');
+  if(saved.conversationId!==recordContext.conversationId||JSON.stringify(saved.payload)!==JSON.stringify(normalized)||!sameSourceRefs(saved.sourceRevisions as SourceRevisionRef[]|undefined,recordContext.sourceRevisions as SourceRevisionRef[]|undefined)||JSON.stringify(saved.memoryRevisions||[])!==JSON.stringify(recordContext.memoryRevisions||[])||JSON.stringify(saved.wikiRevisions||[])!==JSON.stringify(recordContext.wikiRevisions||[]))throw new ActionError(409,'This deduplicated action key belongs to a different request.');
   if(saved.status==='cancelled')throw new ActionError(409,'This action was cancelled. Prepare a new action draft.');
   const existingRefs=contextReferences(saved),existingForgetGuard=forgottenContextGuard(owner,existingRefs),existingSourceGuard=sourceContextGuard(owner,existingRefs,now()),existingLineage=contextMessagesGuard(owner,lineageOf(saved)),existingEvidence=evidenceGuard(owner,(await memoryEvidenceChain(owner,saved)).snapshots);
   const validated=await database.prepare(`SELECT * FROM records WHERE owner=? AND kind='action' AND id=? ${provenanceGuard} ${existingForgetGuard.sql} ${existingSourceGuard.sql}${existingLineage.sql}${existingEvidence.sql}${connectionSql}`).bind(owner,id,...guards(saved,owner),...existingForgetGuard.bindings,...existingSourceGuard.bindings,...existingLineage.bindings,...existingEvidence.bindings,...connectionBindings).first<Row>();

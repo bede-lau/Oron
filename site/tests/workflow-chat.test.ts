@@ -1252,11 +1252,13 @@ test('empty public research suggests a better public query and leaves dependent 
  assert.deepEqual(result.actionIds,[]);
 });
 
-for (const mode of ['normal', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch'] as const) {
+for (const mode of ['normal', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch', 'unrelated inbox refresh', 'invitation changed on refresh', 'invitation removed on refresh'] as const) {
 test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (${mode})`, async t => {
  const viaWeb=mode.startsWith('web approval');
  const immediate=mode.startsWith('web approval verified immediately');
  const prearmed=mode.endsWith('prearmed watch');
+ const refreshCase=mode.endsWith('refresh');
+ let refresh=false;
  const start=Date.UTC(2031,3,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -1353,6 +1355,19 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
   if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/messages/sent-expo'){
    return Response.json({id:'sent-expo',labelIds:['SENT'],payload:mail[0]});
   }
+  if(refreshCase&&url.hostname==='gmail.googleapis.com'){
+   if(url.pathname.endsWith('/messages')&&url.searchParams.get('q')?.includes('in:inbox')){
+    const ids=!refresh?['expo1']:mode==='invitation removed on refresh'?['unrelated']:mode==='unrelated inbox refresh'?['unrelated','expo1']:['expo1'];
+    return Response.json({messages:ids.map(id=>({id}))});
+   }
+   if(url.pathname.endsWith('/messages/unrelated'))return Response.json({id:'unrelated',threadId:'new',internalDate:String(start),
+    payload:{mimeType:'text/plain',headers:[{name:'Subject',value:'Unrelated email'}],body:{data:Buffer.from('A different invitation.').toString('base64url')}}});
+   if(refresh&&mode==='invitation changed on refresh'&&url.pathname.endsWith('/messages/expo1')){
+    const original=await (await delegated(input,init)).json() as Data;
+    original.payload.body.data=Buffer.from('The Example Expo moved to another date.').toString('base64url');
+    return Response.json(original);
+   }
+  }
   return delegated(input,init);
  }) as typeof fetch;
  const deliver=async(update:Data)=>{
@@ -1368,6 +1383,8 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  const buttons=(label:string)=>telegram.filter(call=>call.method==='editMessageReplyMarkup'&&call.body.reply_markup.inline_keyboard[0][0].text===label);
  const callback=(id:number,card:Data)=>({update_id:id,callback_query:{id:String(id),from,message:{message_id:card.message_id,chat},data:card.reply_markup.inline_keyboard[0][0].callback_data}});
  const sendTexts=()=>telegram.filter(call=>call.method==='sendMessage').map(call=>String(call.body.text));
+ const {syncSource}=await import('../lib/oron/sources.ts');
+ const originalRevision=refreshCase?(await syncSource('owner','mail')).revision:null;
  await deliver({update_id:701,message:{message_id:701,chat,from,text:request}});
  assert.equal(routerCalls,1);
  const runId=f.rows('workflow-run')[0]?.id as string|undefined;
@@ -1376,6 +1393,22 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  assert.equal(buttons('Approve & run').length,1);
  assert.deepEqual([calendar.length,mail.length],[0,0]);
  const approval=callback(702,buttons('Approve & run')[0].body);
+ if(refreshCase){
+  const sourceRefs=(await getRun('owner',runId))?.lineage.sourceRevisions;
+  assert.deepEqual(sourceRefs?.[0].gmailProof?.documents.map(doc=>doc.id),['gmail:expo1']);
+  assert.deepEqual(f.rows('action')[0].sourceRevisions[0].gmailProof,sourceRefs?.[0].gmailProof);
+  refresh=true;
+  const currentRevision=(await syncSource('owner','mail')).revision;
+  assert.notEqual(currentRevision,originalRevision,'the collection really advanced');
+  if(mode!=='unrelated inbox refresh'){
+   await deliver(approval);
+   assert.deepEqual([calendar.length,mail.length],[0,0]);
+   assert.equal(f.rows('action').length,1,'the old review cannot authorize changed or removed evidence');
+   assert.equal((await chatModule.advanceWorkflowRun('owner',runId))?.status,'stale');
+   return;
+  }
+ }
+
  const stop=async(id:number,text='Stop this plan')=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
  if(mode==='Telegram stop before approval'||mode==='Telegram stop during relink'){
   if(mode==='Telegram stop before approval'){
