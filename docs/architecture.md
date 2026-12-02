@@ -570,3 +570,7 @@ A private owner can reopen a linked pending action by its commitment number. The
 ## Owner drafts from the selected Gmail body
 
 A typed owner request with a direct message link can open one Gmail inline plain-text body and use the existing interpretation model to propose a literal task. The private workspace selector sees neither the link nor email. The extractor receives only the bounded unquoted text and mail direction. Attachments, forwarded parts, quoted replies and signatures never enter its input. The result has no tools other than reporting a candidate. The existing atomic commitment confirmation reopens the exact message and verifies its text digest against the review.
+
+## Computer executor candidate for Vercel
+
+`computer-executor-vercel/` composes the existing service, orchestrator and adapters with `lib/durable-store.ts` (jobs, leases, replay claims, claims with generations, store clock), `lib/durable-orchestrator.ts` (the same orchestrator shape, with ownership of a run made durable), `lib/replay.ts` and `lib/binding.ts` (default closed). Stable modules are not edited. See `docs/vercel-runtime/COMPUTER-EXECUTOR.md`.
