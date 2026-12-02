@@ -643,3 +643,11 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 | Editable | Choose one request kind, own merchant, optional literal email and exact message text. Provide category-specific guidance outside the draft body. | Signed browser edits two independent student sessions and validates the complete review. |
 | Reviewed or saved | Encrypt one exact approved version. An intervening draft change invalidates an unused edit review. A repeat returns the exact saved receipt. | Signed route tests cover stale review, peer access and duplicate confirmation. Browser simulates a response lost after persistence. |
 | Copy and follow up | Copy uses the latest verified version. An optional exact follow-up goes to the private workspace. | Compiled fixture verifies changed-draft refusal, a single task and zero outbound fetches. |
+
+### Owner commitment with an exact Notion or Drive document
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Private model selector | Admit a typed capture with a named provider and direct link in owner web or paired Telegram. Select the document review tool with a neutral request. Continuing the typed review keeps previous turns, the supplied link and the task out of the selector. | Signed Telegram requests and confirmation assert the isolated model inputs. |
+| Document adapters | The registry admits a supported provider. Read only the selected ID's metadata with the authorized connection and existing imported scope. Record a caption, exact ID and the reviewed version fingerprint. | No scope produces no provider request. A Drive file outside the selected folder yields no review. A modified Notion page or Drive file requires a new review. |
+| Confirmation and status | Use the existing atomic commitment capture. Confirmation independently rereads the selected version and passes its current scope and credential guards into the same transaction. A fresh status can cite the original evidence and an independent action receipt. | Signed Telegram confirmation keeps the exact deadline and original source. The Drive fixture approves one Calendar write, reads back the exact event and completes the linked task. Revocation hides the original citation and avoids further provider calls. |

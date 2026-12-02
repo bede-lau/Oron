@@ -254,12 +254,16 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
   &&/from gmail:/i.test(message)?await import('./gmail-commitment-source'):null;
  const gmailCapture=gmailCaptureApi?.gmailCommitmentRequest(message);
+ const documentCaptureApi=commitmentTurn&&modelFirst&&options.turn
+  &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
+  &&/from (?:notion|(?:google )?drive):/i.test(message)?await import('./commitment-document-source'):null;
+ const documentCapture=documentCaptureApi?.documentCommitmentRequest(message);
 
  const lastCommitmentTurn=unscopedOwnerTurn?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&
   (turn.commitmentProposal||turn.commitmentClosed||turn.commitmentId)):undefined;
  const commitmentAnchor=lastCommitmentTurn?.commitmentProposal?lastCommitmentTurn:undefined;
  const commitmentOptions={timeZone,telegramReady,detached:!!commitmentAnchor&&commitmentAnchor.id!==previousAssistant?.id};
- const parsedCommitment=unscopedOwnerTurn&&!gmailCapture?commitmentFromTurn(message,commitmentAnchor?.commitmentProposal,commitmentOptions):null;
+ const parsedCommitment=unscopedOwnerTurn&&!gmailCapture&&!documentCapture?commitmentFromTurn(message,commitmentAnchor?.commitmentProposal,commitmentOptions):null;
  const untrustedCommitmentControl=options.voiceDerived||options.telegramCommitmentPair&&!options.ownerTelegramText;
  const commitment=untrustedCommitmentControl&&(parsedCommitment?.kind==='confirm'||parsedCommitment?.kind==='reply'&&parsedCommitment.closed)?null:parsedCommitment;
  const goalReply=unscopedOwnerTurn&&isGoalConversationTurn(message,previousAssistant?.goalCheckin);
@@ -454,13 +458,23 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Neutral private-operation prompts never offer this handoff.
  if(groceryAdmission==='continue'&&!privateHandoff&&!calendarCancellation)
   workspaceCandidates.push('continue_workspace_chat');
- const workspaceChoice=gmailCapture
+ const boundDocumentReview=!!commitment&&!!commitmentAnchor?.commitmentProposal?.documentSource;
+ const workspaceChoice=documentCapture
+  ?await routeWorkspace(['review_document_commitment'],'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
+  :boundDocumentReview
+  ?await routeWorkspace(['review_personal_commitment'],'The owner is continuing an active private document commitment review. The current text and reviewed fields stay with the handler.',true)
+  :gmailCapture
   ?await routeWorkspace(['review_gmail_commitment'],'The owner wants to review a commitment tied to one selected private Gmail message. The original task and exact link stay with the handler.',true)
   :calendarCancellation
   ?await routeWorkspace(['review_calendar_cancellation'],'The owner wants to review cancellation of an existing Google Calendar event. The original request and exact target stay with the resolver.',true)
   :await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
  const workspaceSelection=workspaceChoice?.tool==='continue_workspace_chat'?null:workspaceChoice;
  if(workspaceSelection?.tool==='clarify_request')return workspaceClarification(workspaceSelection,workspaceCandidates);
+ if(documentCapture&&workspaceSelection?.tool!=='review_document_commitment'
+   ||boundDocumentReview&&workspaceSelection?.tool!=='review_personal_commitment'){
+  return saveDeterministicAnswer({reply:{summary:'I couldn’t open that commitment review. Try again',sections:[],sources:[],followUp:null},
+   completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'commitment_document_route_unavailable',sourceRevisions:[],anchor:false});
+ }
  if(workspaceSelection?.tool==='review_calendar_cancellation'&&calendarCancellation&&options.turn){
   const result=await prepareCalendarCancellation(owner,message,ownerTimeZone);
   const action=result.payload&&result.guard?await ownerActions().create(owner,result.payload,{
@@ -482,7 +496,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
 
  const allowsWorkspace=(tool:WorkspaceTaskTool)=>!modelFirst||workspaceSelection?.tool===tool;
- const handleCommitment=async(transition:ReturnType<typeof commitmentFromModel>, modelAccounting?:Data)=>{
+ const handleCommitment=async(transition:ReturnType<typeof commitmentFromModel>, modelAccounting?:Data,
+  checkedDocument?:Awaited<ReturnType<typeof import('./commitment-document-source').readCommitmentDocument>>)=>{
   let summary:string;
   let contactGuard:GoogleConnectionGuard|undefined;
   const details:Data={};
@@ -491,13 +506,18 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const proof=source&&gmailApi&&(transition.kind==='confirm'
    ?(await gmailApi.readGmailCommitmentSource(owner,source.id,source))?.guard
    :await gmailApi.gmailCommitmentGuard(owner,source));
-  if(source&&!proof)return saveDeterministicAnswer({
-   reply:{summary:'I couldn’t verify that Gmail message. Check your connection or send the link again',sections:[],sources:[],followUp:null},
-   completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'gmail_commitment_source_unavailable',
+  const document=transition.draft?.documentSource;
+  const documentApi=document?(documentCaptureApi??await import('./commitment-document-source')):null;
+  const documentProof=document&&documentApi
+   ?(checkedDocument??await documentApi.readCommitmentDocument(owner,document.provider,document.id,document))?.guard:null;
+  if((source&&!proof)||(document&&!documentProof))return saveDeterministicAnswer({
+   reply:{summary:document?'That document changed or I can’t access it. Send its link again for a fresh review'
+    :'I couldn’t verify that Gmail message. Check your connection or send the link again',sections:[],sources:[],followUp:null},
+   completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'commitment_source_unavailable',
    sourceRevisions:[],anchor:false,modelAccounting,
   });
-  if(proof){
-   details.commitmentProofGuard=proof;
+  if(proof||documentProof){
+   details.commitmentProofGuard=proof??documentProof;
    details.commitmentSourcePair=options.telegramCommitmentPair;
   }
   const activeDraft=transition.draft;
@@ -536,12 +556,26 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(transition.draft)details.commitmentProposal=transition.draft;
    if(transition.closed)details.commitmentClosed=true;
   }
-  if(source&&transition.kind==='reply'&&transition.draft)summary+='\n\nGmail source: '+source.title;
-  return await saveDeterministicAnswer({reply:{summary,sections:[],sources:source&&gmailApi?[gmailApi.gmailCommitmentCitation(source)]:[],followUp:null},
+  if(transition.kind==='reply'&&transition.draft){
+   if(source)summary+='\n\nGmail source: '+source.title;
+   if(document&&documentApi)summary+='\n\n'+documentApi.commitmentDocumentLabel(document.provider)+' source: '+document.title;
+  }
+  const citations=document&&documentApi?[documentApi.commitmentDocumentCitation(document)]
+   :source&&gmailApi?[gmailApi.gmailCommitmentCitation(source)]:[];
+  return await saveDeterministicAnswer({reply:{summary,sections:[],sources:citations,followUp:null},
    completion:{status:transition.kind==='confirm'?'evidence_ready':'needs_input',checks:[],limitations:[]},
    details,reason:'commitment_capture',guard:contactGuard,contextMessageRefs,sourceRevisions:[],anchor:false,modelAccounting,
    conflict:'That commitment review or chat changed before I could save it. Check the latest review.'});
  };
+ if(workspaceSelection?.tool==='review_document_commitment'&&documentCapture&&documentCaptureApi){
+  const {capture,provider,id,label}=documentCapture;
+  if(!id)return handleCommitment({kind:'reply',summary:'Send a direct '+label+' link from a source you’ve added'});
+  const drafted=commitmentFromTurn(capture,undefined,commitmentOptions);
+  if(drafted?.kind!=='reply'||!drafted.draft)return handleCommitment(drafted??{kind:'reply',summary:'What should I remember from that document?'});
+  const evidence=await documentCaptureApi.readCommitmentDocument(owner,provider,id);
+  if(!evidence)return handleCommitment({kind:'reply',summary:'I couldn’t verify that '+label+' document in your connected sources'});
+  return handleCommitment({...drafted,draft:{...drafted.draft,documentSource:evidence.source}},undefined,evidence);
+ }
  if(workspaceSelection?.tool==='review_gmail_commitment'&&gmailCapture&&gmailCaptureApi){
   const drafted=commitmentFromTurn(gmailCapture.capture,undefined,commitmentOptions);
   if(!gmailCapture.id)return handleCommitment({kind:'reply',summary:'Send a direct Gmail message link from the connected account'});

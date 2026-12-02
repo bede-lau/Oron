@@ -161,8 +161,12 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   if (args.operation === 'status') {
     const gmailSource = item.commitment.gmailSource;
     const gmail = gmailSource ? await import('./gmail-commitment-source') : null;
-    const sourceGuard = gmail && await gmail.gmailCommitmentGuard(owner, gmailSource);
-    const citation = gmail && sourceGuard ? gmail.gmailCommitmentCitation(gmailSource) : null;
+    const documentSource = item.commitment.documentSource;
+    const document = documentSource ? await import('./commitment-document-source') : null;
+    const checked = document && await document.readCommitmentDocument(owner,documentSource.provider,documentSource.id,documentSource);
+    const sourceGuard = (checked && checked.guard) ?? (gmail && await gmail.gmailCommitmentGuard(owner,gmailSource));
+    const citation = checked && document ? document.commitmentDocumentCitation(checked.source)
+      : gmail && sourceGuard ? gmail.gmailCommitmentCitation(gmailSource) : null;
     const statusReply = (summary: string, sources: AssistantReply['sources'] = [], guard?: {sql:string;bindings:(string|number)[]}) => ({
       reply: reply(summary, citation && !sources.some(source => source.url === citation.url) ? [...sources,citation] : sources),
       proofGuard: guard && sourceGuard ? {sql:guard.sql+sourceGuard.sql,bindings:[...guard.bindings,...sourceGuard.bindings]} : guard || sourceGuard || undefined,

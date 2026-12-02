@@ -544,6 +544,15 @@ export class NotionClient extends ReadOnlyProvider {
       });
   }
 
+  /** Reads the identity and revision of a page without requesting its blocks. */
+  async readNotionPageMetadata(pageIdInput: string) {
+    const id = normalizeNotionId(pageIdInput);
+    const page = await this.requestJson(new URL(`https://api.notion.com/v1/pages/${id}`), this.token);
+    if (page.object !== "page" || page.id !== id || page.archived === true || page.in_trash === true
+      || typeof page.last_edited_time !== "string" || !Number.isFinite(Date.parse(page.last_edited_time))) return null;
+    return { title: notionTitle(page), version: page.last_edited_time };
+  }
+
   async readPage(pageIdInput: string): Promise<SourceDocument> {
     const pageId = normalizeNotionId(pageIdInput);
     let page:Data;
@@ -1215,6 +1224,20 @@ export class GoogleClient extends ReadOnlyProvider {
         };
       });
     return {documents, partial};
+  }
+
+  /** Reads just the fields needed to scope and bind one explicitly selected file. */
+  async readDriveMetadata(fileId: string) {
+    validateDriveId(fileId);
+    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`);
+    url.searchParams.set("fields", "id,name,mimeType,modifiedTime,parents,trashed,version");
+    const file = await this.requestJson(url, this.accessToken);
+    if (file.id !== fileId || file.trashed !== false || !SUPPORTED_DRIVE_TYPES.includes(file.mimeType)
+      || typeof file.name !== "string" || typeof file.version !== "string" || !/^\d{1,30}$/.test(file.version)
+      || typeof file.modifiedTime !== "string" || !Number.isFinite(Date.parse(file.modifiedTime))) return null;
+    const parents: string[] = file.parents === undefined ? [] : file.parents;
+    if (!Array.isArray(parents) || parents.some(id => typeof id !== "string" || !DRIVE_ID_RE.test(id))) return null;
+    return {title:file.name, version:file.version+":"+file.modifiedTime, mimeType:String(file.mimeType), parents};
   }
 
   async readDrive(fileId: string, mimeType = "text/plain"): Promise<SourceDocument> {
