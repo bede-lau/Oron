@@ -571,8 +571,11 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  }
  const finished=updated.status==='succeeded';
  const canCheck=watch.canCheckActionOutcome(updated);
- if(!canCheck||['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
- await sendActionOutcome(owner,updated,chatId,userId,token,armed&&canCheck);
+ const directWebOutcome=finished&&!workflowRunId&&updated.executionSurface==='web';
+ if(!canCheck||['failed','cancelled'].includes(updated.status)||(finished&&!workflowRunId&&!directWebOutcome))await watch.stopActionOutcomeWatch(owner,updated.id).catch(()=>{});
+ if(!directWebOutcome||await watch.claimDirectWebActionNotice(owner,updated,{chatId,userId}).catch(()=>false)){
+  await sendActionOutcome(owner,updated,chatId,userId,token,armed&&canCheck);
+ }
  if(!workflowRunId&&finished&&directCompletionKinds.has(updated.payload.kind)&&updated.receipt?.verified){
   await (await import('./commitment-action-outcome')).settleDirectCommitmentOutcomes(owner,Date.now(),updated.id).catch(()=>undefined);
  }

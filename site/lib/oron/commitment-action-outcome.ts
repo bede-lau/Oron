@@ -131,6 +131,7 @@ export async function linkedActionRecovery(owner: string, context: { id: string;
     return null;
   }
   return { action: evidence.action, hash: evidence.hash, guard: evidence.guard, contextMessageRefs:evidence.contextMessageRefs,
+    verifiedReceipt: evidence.verified, verifiedEffect: evidence.verified && !directActionContract(plan.target).observation,
     telegram: plan.recoveryTelegram ?? plan.observation?.telegram };
 }
 

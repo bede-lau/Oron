@@ -61,6 +61,15 @@ function boundedEvidence(documents: EvidenceDoc[]) {
 const refsOf = (documents: EvidenceDoc[]) => documents.slice(0, MAX_DOCS * 2).map(({ id, sourceId, title, url, provider }) => ({ id, sourceId, title: title.slice(0, 200), url, provider }));
 const normalizeSpace = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase();
 
+function evidenceWitness(runId: string, stepId: string, read: Extract<StepOutcome, { status: 'succeeded' }>) {
+  return sha256Hex(JSON.stringify([
+    runId, stepId,
+    read.documents?.map(({ id, sourceId, provider, title, url, content }) => [id, sourceId, provider, title, url, content]),
+    (read.sources ?? []).map(({ id, revision, expiresAt }) => [id, String(revision), expiresAt ?? null]),
+    read.connection ? [read.connection.provider, read.connection.field, read.connection.fingerprint] : null,
+  ]));
+}
+
 const synthesisSchema = { type: 'object', additionalProperties: false, required: ['abstained', 'summary', 'points'], properties: {
   abstained: { type: 'boolean' }, summary: { type: 'string', maxLength: 1200 },
   points: { type: 'array', maxItems: 6, items: { type: 'object', additionalProperties: false, required: ['text', 'evidenceIds'], properties: { text: { type: 'string', maxLength: 300 }, evidenceIds: { type: 'array', maxItems: 4, items: { type: 'string', maxLength: 240 } } } } },
@@ -138,9 +147,14 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
   const documentsFor = async (producer: WorkflowStep): Promise<EvidenceDoc[]> => {
     const cached = evidence.get(producer.id);
     if (cached) return cached;
-    // Evidence text is never persisted in the run: re-read it fresh before dependent work.
+    // Keep body text transient and require the exact original evidence on resume.
+    const original = run.steps[producer.id]?.evidenceWitness;
+    if (!original) throw new WorkflowEvidenceChanged('I can’t verify the original evidence for this plan. Ask again and I’ll check it fresh.');
     const outcome = await invoke(producer);
-    if (outcome.status !== 'succeeded' || !outcome.documents) throw new Error('Evidence could not be re-read.');
+    if (outcome.status !== 'succeeded' || !outcome.documents || !outcome.verified) throw new DefiniteModuleError('I couldn’t recheck the original evidence.');
+    if (await evidenceWitness(run.id, producer.id, outcome) !== original) {
+      throw new WorkflowEvidenceChanged('The evidence changed since this plan started. Ask again and I’ll check it fresh.');
+    }
     evidence.set(producer.id, outcome.documents);
     return outcome.documents;
   };
@@ -284,12 +298,21 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
         Object.assign(run.steps[step.id]!, { status: WORKFLOW_MODULES[step.module]!.sideEffect === 'external' ? 'running' : 'pending' });
         run = await persistence.save(run); break;
       }
+      if (error instanceof WorkflowEvidenceChanged) {
+        Object.assign(run.steps[step.id]!, { status: 'blocked', detail: error.message });
+        run.status = 'stale';
+        run.limitations = [...run.limitations, error.message];
+        return persistence.save(run);
+      }
       outcome = { status: 'failed', detail: error instanceof DefiniteModuleError ? error.message : 'The step could not be completed.' };
     }
     const current = run.steps[step.id]!;
     if (outcome.status === 'succeeded') {
       Object.assign(current, { status: 'succeeded', output: outcome.output, verified: outcome.verified, detail: undefined });
-      if (outcome.documents) evidence.set(step.id, outcome.documents);
+      if (outcome.documents) {
+        current.evidenceWitness = await evidenceWitness(run.id, step.id, outcome);
+        evidence.set(step.id, outcome.documents);
+      }
       // Freshly retrieved evidence joins the durable lineage checked before later work, drafts and the answer.
       for (const ref of outcome.sources ?? []) {
         const prior = run.lineage.sourceRevisions.find(item => item.id === ref.id);
@@ -313,6 +336,7 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
 
 class DefiniteModuleError extends Error {}
 class DeadlineReached extends Error {}
+class WorkflowEvidenceChanged extends Error {}
 
 /** Map a fresh saved action to step state. Unknown/executing never resend. */
 function actionState(action: ActionRecord | null, actionId: string): Partial<StepState> & { status: StepState['status'] } {

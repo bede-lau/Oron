@@ -765,3 +765,8 @@ The outbound fence now takes an optional host condition, checked after the admis
 ## 2026-12-02 · Next 16.4.6 and sharp 0.35.5 before any hosted promotion (review branch)
 
 `site` pinned `next` 16.3.4, which is inside the published affected ranges of GHSA-vcvr-r3jv-pc5j and GHSA-2464-fhr4-w9xw. The lowest 16.x version outside every published advisory range is 16.4.5; 16.4.6, the current stable release, is pinned, with `eslint-config-next` equal and the `sharp` override raised to 0.35.5. `vinext` stays at 1.0.0-beta.5, which targets Next 16.x and declares no narrower range; compatibility is established by building and testing both hosts. Reachability in Oron was not analysed and is not claimed. Details and evidence: [vercel-runtime/DEPENDENCIES.md](vercel-runtime/DEPENDENCIES.md).
+
+
+## 2026-12-02 · Return a verified stand-alone action to its Telegram commitment
+
+Extend the existing action-keyed scheduler to a verified web effect when the original commitment was already linked by the owner. Validate the exact review and its receipt before delivery. Reuse the original Telegram pair, quiet hours, and a bounded execution marker for one notice. An explicit Telegram status check which verifies the same web execution shares that claim, and observing an eventual recipient reply or task completion keeps its own finish condition. A new link to an already executed action supports status without a new proactive notice.

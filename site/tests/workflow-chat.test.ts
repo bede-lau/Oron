@@ -456,6 +456,52 @@ test('review 22: every invocation, retry and reread is durably reserved before d
  assert.equal(pending.steps.research.status,'pending');assert.equal(pending.budget.invocations,1,'the consumed invocation stays recorded');
 });
 
+test('interrupted Gmail plans only draft from the original verified evidence',async t=>{
+ const run=await plannedRun(t);
+ const source={id:'mail',revision:12};
+ const connection={provider:'google',field:'googleRefreshToken',fingerprint:'mailbox-a'};
+ const doc={id:'invite-a',sourceId:source.id,title:'Invitation',url:'https://mail.google.com/mail/u/0/#all/invite-a',content:'The fair opens 1 May.',provider:'gmail'};
+ run.plan={...run.plan,steps:[
+  {...run.plan.steps[0],module:'gmail.search'},
+  run.plan.steps[1],
+  {id:'send',module:'action.email',version:1,dependsOn:['answer'],inputs:[{name:'to',source:'literal',value:'a@example.test'},{name:'subject',source:'literal',value:'Fair'},{name:'body',source:'step',fromStep:'answer',field:'summary'}],required:true},
+ ]};
+ run.steps.send={status:'pending',attempts:0};
+ const reads=(message=doc,identity=connection)=>async()=>({status:'ok',documents:[message],sources:[source],connection:identity});
+ let clock=run.createdAt;
+ const initial=await runner.executeRun(run as never,baseAdapters({gmailSearch:reads(),now:()=>clock}),{save:async saved=>{
+  if(saved.steps.research?.status==='succeeded')clock=run.createdAt+101;
+  return structuredClone(saved);
+ }},{budgetMs:100});
+ assert.equal(initial.status,'running');
+ assert.equal(initial.steps.answer?.status,'pending');
+ assert.match(initial.steps.research?.evidenceWitness??'',/^[a-f0-9]{64}$/);
+ assert.ok(!JSON.stringify(initial).includes(doc.content),'the digest does not store the email body');
+
+ let reasoning=0,drafted=0;
+ const resume=(saved:typeof initial,gmailSearch=reads())=>runner.executeRun(saved,baseAdapters({gmailSearch,
+  model:async()=>{reasoning++;return {abstained:false,summary:'Opens 1 May.',points:[{text:'Opens 1 May.',evidenceIds:[doc.id]}]};},
+  createAction:async(payload:Data)=>{drafted++;assert.equal(payload.to,'a@example.test');assert.match(payload.body,/Opens 1 May/);return {id:'exact-draft',status:'draft',payload};},
+ }),memoryPersistence() as never);
+ for(const changed of [reads({...doc,content:'The fair opens 2 May.'}),reads({...doc,id:'invite-b'}),reads(doc,{...connection,fingerprint:'mailbox-b'})]){
+  const result=await resume(initial,changed);
+  assert.equal(result.status,'stale');
+  assert.equal(result.steps.answer?.status,'blocked');
+  assert.match(result.limitations.at(-1)??'',/evidence changed/i);
+ }
+ const legacy=structuredClone(initial);
+ delete legacy.steps.research?.evidenceWitness;
+ assert.equal((await resume(legacy)).status,'stale');
+ assert.equal(reasoning,0);
+ assert.equal(drafted,0);
+
+ const resumed=await resume(initial);
+ assert.equal(resumed.status,'awaiting_approval');
+ assert.deepEqual(resumed.actionIds,['exact-draft']);
+ assert.equal(reasoning,1);
+ assert.equal(drafted,1);
+});
+
 test('review 23: an interrupted running read step is re-executed; an interrupted action step recovers its draft by stable key',async t=>{
  const run=await plannedRun(t);run.steps.research={status:'running',attempts:1};
  let webCalls=0;const recovered=await runner.executeRun(run as never,baseAdapters({webResearch:async()=>{webCalls++;return {status:'ok',documents:[{id:'web-1',sourceId:null,title:'Fair',url:'https://example.org/fair',content:'x',provider:'web'}]};}}),memoryPersistence() as never);
@@ -2351,9 +2397,13 @@ test('Telegram follows the exact reviewed Google Task until the original account
  assert.doesNotMatch(last().text,/Sources/);
 });
 
-for(const scenario of ['Telegram','web','Telegram with a new pairing','web with a forgotten chat'] as const)
+for(const scenario of ['Telegram','web','Telegram with a new pairing','web with a forgotten chat',
+ 'web verified immediately','web verified during quiet hours','web verified before relink','web verified before forget',
+ 'web verified and claimed manually','web verified before the commitment was linked'] as const)
 test(`A reviewed Notion commitment keeps exact receipt and channel boundaries with ${scenario}`,async t=>{
  const viaWeb=scenario.startsWith('web');
+ const immediate=scenario.startsWith('web verified');
+ const lateLink=scenario.endsWith('was linked');
  const start=Date.UTC(2026,11,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -2468,10 +2518,12 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
  await say(1305,link.replace('is appended','is appended and approved by Maya'));
  await say(1306,link.replace('Project Notes','Different Page'));
  assert.equal(current().commitment.completionPlan,undefined);
- await say(1307,link);
- assert.match(last().text,/once I’ve verified the note on that Notion page/);
- assert.equal(current().commitment.completionPlan.actionId,action.id);
- assert.equal(current().commitment.completionPlan.target,'notion-append');
+ if(!lateLink){
+  await say(1307,link);
+  assert.match(last().text,/once I’ve verified the note on that Notion page/);
+  assert.equal(current().commitment.completionPlan.actionId,action.id);
+  assert.equal(current().commitment.completionPlan.target,'notion-append');
+ }
  writingSecond=true;
  await say(1320,secondDraft);
  assert.equal(f.rows('action').length,2,'the Telegram inbox can contain several reviewed notes on one page');
@@ -2481,9 +2533,11 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
  assert.match(last().text,/More than one reviewed note starts like that/);
  await say(1323,prefixLink('the dashboard ships'));
  assert.match(last().text,/couldn’t find a reviewed Notion note starting with that text/);
- await say(1324,prefixLink('The dashboard ships'));
- assert.equal(current().commitment.completionPlan.target,'notion-append-by-text');
- assert.equal(current().commitment.completionPlan.actionId,action.id);
+ if(!lateLink){
+  await say(1324,prefixLink('The dashboard ships'));
+  assert.equal(current().commitment.completionPlan.target,'notion-append-by-text');
+  assert.equal(current().commitment.completionPlan.actionId,action.id);
+ }
  const approvedNote=()=>f.rows('action').find(candidate=>candidate.id===action.id)!;
  assert.equal(writes.length,0);
  const approve={update_id:1308,callback_query:{id:'1308',from,message:{chat,message_id:approval.message_id},data:approval.reply_markup.inline_keyboard[0][0].callback_data}};
@@ -2491,6 +2545,8 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
   await deliver(approve);
   await deliver(approve);
  }else{
+  t.mock.timers.setTime(start+1000);
+  if(immediate)mode='verified';
   const {POST}=await import('../app/api/[...path]/route.ts');
   environment.webUser={userId:'owner'};
   t.after(()=>{delete environment.webUser;});
@@ -2500,13 +2556,53 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
   });
   const response=await POST(request);
   assert.equal(response.status,200,await response.clone().text());
-  assert.equal((await response.json() as {status:string}).status,'unknown');
+  assert.equal((await response.json() as {status:string}).status,immediate?'succeeded':'unknown');
   assert.equal(f.count('calendar-outcome-watch'),0,'the scheduled repair must discover a web approval without a Telegram callback');
+ }
+ const notices=()=>telegram.filter(call=>call.name==='sendMessage'&&call.body.text==='Saved');
+ if(immediate){
+  const quiet=scenario.endsWith('quiet hours'),relinked=scenario.endsWith('relink'),forgotten=scenario.endsWith('forget'),manual=scenario.endsWith('manually');
+  assert.deepEqual([writes.length,reads,approvedNote().status],[1,1,'succeeded']);
+  if(quiet)await saveSettings('owner',{...await settings('owner'),timeZone:'UTC',quietHours:{start:'12:00',end:'13:00'}});
+  if(relinked)await saveSettings('owner',{...await settings('owner'),telegramChatId:'789',telegramUserId:'987'});
+  if(forgotten){
+   const {db}=await import('../lib/oron/store.ts');
+   assert.ok(await conversationStore(db()).remove('owner',approvedNote().conversationId));
+  }
+  if(lateLink){
+   t.mock.timers.setTime(start+2000);
+   await say(1324,prefixLink('The dashboard ships'));
+   assert.equal(current().commitment.completionPlan.actionId,action.id);
+  }
+  if(manual){
+   const {claimDirectWebActionNotice}=await import('../lib/oron/action-outcome-watch.ts');
+   const {ownerActions}=await import('../lib/oron/actions.ts');
+   const saved=await ownerActions().get('owner',action.id);
+   const claim=()=>claimDirectWebActionNotice('owner',saved,{chatId:'123',userId:'456'});
+   assert.deepEqual((await Promise.all([claim(),claim()])).sort(),[false,true]);
+  }
+  assert.equal(notices().length,0);
+  await advance(2);
+  if(quiet){
+   assert.equal(current().status,'completed','a verified effect still settles during quiet hours');
+   assert.equal(notices().length,0);
+  }
+  if(relinked)await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456'});
+  await advance(64);
+  await advance(81);
+  assert.deepEqual([lists,reads,writes.length],[0,1,1],'scheduled notices do not reread verified evidence or replay the write');
+  assert.deepEqual(notices().map(call=>call.body.chat_id),forgotten||relinked||lateLink||manual?[]:['123']);
+  if(!forgotten){
+   assert.equal(current().status,'completed');
+   await say(1310,status+' Include exact sources.');
+   assert.match(last().text,/Done\. I verified the note in Notion/);
+   assert.deepEqual(last().entities.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url),[proofUrl]);
+  }
+  return;
  }
  assert.deepEqual([writes.length,reads,approvedNote().status],[1,1,'unknown']);
  await say(1309,status);
  assert.match(last().text,/Still open.*couldn’t confirm the Notion result/);
- const notices=()=>telegram.filter(call=>call.name==='sendMessage'&&call.body.text==='Saved');
  assert.equal(notices().length,0);
  await advance(14);
  assert.equal(lists,0,'allow time for the original execution to finish');

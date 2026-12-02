@@ -35,7 +35,7 @@ export type WorkflowPlan = {
 export type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'blocked' | 'awaiting_approval' | 'paused_unknown' | 'needs_input' | 'skipped';
 export type RunStatus = 'planned' | 'running' | 'needs_input' | 'awaiting_approval' | 'paused_unknown' | 'partial' | 'succeeded' | 'failed' | 'cancelled' | 'stale';
 export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = ['partial', 'succeeded', 'failed', 'cancelled', 'stale'];
-export type StepState = { status: StepStatus; attempts: number; output?: Record<string, unknown>; actionId?: string; detail?: string; verified?: boolean };
+export type StepState = { status: StepStatus; attempts: number; output?: Record<string, unknown>; actionId?: string; detail?: string; verified?: boolean; evidenceWitness?: string };
 export type WorkflowLearningIdentity = { enabled: boolean; generation: number };
 export type WorkflowRun = {
   id: string; owner: string; conversationId: string; requestId: string; planRevision: number; planHash: string; plan: WorkflowPlan;
