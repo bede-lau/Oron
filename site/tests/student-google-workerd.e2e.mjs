@@ -1475,7 +1475,7 @@ test('compiled student checks a canonical public Luma snapshot and separately ap
  await f.request(b,capture,{operation:'export',token:reopened.token,approved:true},409);
  const edited=await f.request(a,capture,{operation:'correct',token:reopened.token,fields:{...reopened.fields,location:'Lecture suite, Room 2'}});
  const exported=await f.request(a,capture,{operation:'export',token:edited.token,approved:true});
- assert.match(exported.file,/LOCATION:Lecture suite\\, Room 2/);
+ assert.match(exported,/LOCATION:Lecture suite\\, Room 2/);
  const readVersion=await f.connect(a,lanes.calendar);
  const review=await f.request(a,event,{operation:'review-capture',token:edited.token,readVersion,version:null});
  assert.equal(review.fields.location,'Lecture suite, Room 2');
