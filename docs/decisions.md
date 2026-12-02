@@ -631,6 +631,10 @@ Admission through the authenticated web action route records its surface in the 
 
 Treat a document's provider retrieval timestamp as a record of the fetch. Omit that single metadata field when testing snapshot equality. A successful identical refresh updates the sync timestamps without changing lineage. Changed text, provider timestamps, identity, coverage, other metadata and access still change or invalidate the snapshot. The signed scheduler refreshes evidence before it delivers action outcomes, so this distinction matters to an open workflow.
 
+## 2 December · Let a joined member accept group ownership
+
+GitLab promotes a successor before the former owner leaves. Nextcloud Deck updates board ownership in a transaction while keeping access to existing shared content. Oron gives the current owner a 24-hour offer to one joined member. Only that member can accept it, and either party can close the offer. Update ownership in the same revision check as the group state. Keep the existing tasks, plan and membership at handoff. The former owner can then leave through the ordinary member flow. A departure or revoked membership ends that candidate’s offer. [GitLab group ownership](https://github.com/gitlabhq/gitlabhq/blob/master/doc/user/group/manage.md) · [Nextcloud Deck transfer](https://github.com/nextcloud/deck/blob/main/lib/Service/BoardService.php)
+
 ## 2026-12-02 · Return a verified stand-alone action to its Telegram commitment
 
 Extend the existing action-keyed scheduler to a verified web effect when the original commitment was already linked by the owner. Validate the exact review and its receipt before delivery. Reuse the original Telegram pair, quiet hours, and a bounded execution marker for one notice. An explicit Telegram status check which verifies the same web execution shares that claim, and observing an eventual recipient reply or task completion keeps its own finish condition. A new link to an already executed action supports status without a new proactive notice.

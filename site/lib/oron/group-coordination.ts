@@ -11,6 +11,7 @@ import { db, put, type Data } from './store';
 
 const KIND = 'coordination-group';
 const INVITE_TTL = 48 * 60 * 60_000;
+const HANDOFF_TTL = 24 * 60 * 60_000;
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 type TimeWindow = { start: number; end: number };
 type NoticeKind='proposed'|'time-changed'|'details-changed'|'accepted'|'agreed'|'vote-withdrawn'|'response-changed'|'withdrawn';
@@ -21,12 +22,13 @@ type Member = { meetingFormat?: MeetingFormat; telegram?:GroupChannel; notices?:
 type PlanResponse='unanswered'|'accepted'|'unavailable';
 type Plan = TimeWindow & { id: string; title: string; format?:'online'|'in-person'; place?:string; proposer: string; acceptedBy: string[]; unavailableBy?:string[]; latestResponseNotice?:string };
 type VisiblePlan=Omit<Plan,'unavailableBy'|'latestResponseNotice'>&{agreed:boolean;myResponse:PlanResponse;unavailableCount:number;awaitingCount:number};
-type Group = { title: string; revision: string; members: Member[]; tasks: SharedTask[]; plan?: Plan };
+type OwnerHandoff = { id:string; from:string; to:string; expiresAt:number };
+type Group = { title: string; revision: string; members: Member[]; tasks: SharedTask[]; plan?: Plan; ownerHandoff?:OwnerHandoff };
 type Row = { id: string; owner: string; data: string };
 type GroupPreview = { id: string; title: string; revision: string };
 export type GroupView =
   | (GroupPreview & { access: 'invited'; expiresAt?: number })
-  | (GroupPreview & { access: 'owner' | 'member'; pilotPaused?:true; members: (Omit<Member,'notices'|'telegram'> & {pilotAdmissionEnded?:true})[]; tasks: SharedTask[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: VisiblePlan | null });
+  | (GroupPreview & { access: 'owner' | 'member'; pilotPaused?:true; members: (Omit<Member,'notices'|'telegram'> & {pilotAdmissionEnded?:true})[]; tasks: SharedTask[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: VisiblePlan | null; ownerHandoff?:OwnerHandoff });
 
 const unavailable = () => new HttpError(404,'Group or invitation not found.');
 const stale = () => new HttpError(409,'The group changed. Refresh it before trying again.');
@@ -41,6 +43,38 @@ const pilotPaused=(group:Group)=>group.members.some(member=>member.state==='join
 function membership(group: Group, actor: string, now: number): Member['state'] | undefined {
   const member = group.members.find(item=>item.actor===actor);
   return member?.state === 'invited' && (member.expiresAt ?? 0)<=now ? undefined : member?.state;
+}
+
+function activeHandoff(group:Group,owner:string,now:number):OwnerHandoff|undefined{
+ const handoff=group.ownerHandoff;
+ if(handoff&&handoff.from===owner&&handoff.expiresAt>now&&membership(group,handoff.to,now)==='joined')return handoff;
+}
+
+function ownershipChange(group:Group,owner:string,actor:string,body:Data,now:number):string{
+ const handoff=activeHandoff(group,owner,now);
+ const offer=body.operation==='offer-ownership';
+ const permitted=['operation','revision',offer?'participant':'handoffId'];
+ if(Object.keys(body).some(key=>!permitted.includes(key)))throw new HttpError(400,'Review the exact group ownership handoff.');
+ if(offer){
+  if(actor!==owner)throw new HttpError(403,'Only the group owner can offer ownership.');
+  const participant=body.participant;
+  if(!isGroupSubject(participant)||participant===owner||!groupPilotAllowed(participant)||membership(group,participant,now)!=='joined'){
+   throw new HttpError(400,'Choose another joined member.');
+  }
+  if(handoff)throw new HttpError(409,'Resolve the current ownership offer first.');
+  group.ownerHandoff={id:crypto.randomUUID(),from:owner,to:participant,expiresAt:now+HANDOFF_TTL};
+  return owner;
+ }
+ if(!handoff||handoff.id!==body.handoffId||(actor!==handoff.from&&actor!==handoff.to)){
+  throw new HttpError(404,'Ownership handoff not found.');
+ }
+ if(body.operation==='cancel-ownership'){
+  delete group.ownerHandoff;
+  return owner;
+ }
+ if(actor!==handoff.to)throw new HttpError(403,'Only the chosen member can accept ownership.');
+ delete group.ownerHandoff;
+ return actor;
 }
 
 async function loadGroup(id: string) {
@@ -211,7 +245,10 @@ function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now
   const overlap = groupOverlap(currentMembers, now);
   const plan=visiblePlan(group,overlap,actor);
   const notices=(personal.notices??[]).map(notice=>plan && notice.planId===plan.id ? {...notice,currentTime:{start:plan.start,end:plan.end}} : notice);
-  return {...basic,access:own?'owner':'member',members:currentMembers,tasks:group.tasks,overlap,noticesEnabled:!!personal.notices,telegramEligible:studentGroupNoticeActors().includes(actor),telegramEnabled:!!personal.telegram,notices,plan};
+  const handoff=activeHandoff(group,row.owner,now);
+  return {...basic,access:own?'owner':'member',members:currentMembers,tasks:group.tasks,overlap,noticesEnabled:!!personal.notices,telegramEligible:studentGroupNoticeActors().includes(actor),telegramEnabled:!!personal.telegram,notices,plan,
+   ...(handoff&&(actor===handoff.from||actor===handoff.to)?{ownerHandoff:handoff}:{}),
+  };
 }
 
 export async function createGroup(actor: string, body: Data, now = Date.now()) {
@@ -245,6 +282,7 @@ function setMember(group: Group, actor: string, state: Member['state'], expiresA
   if (index<0) group.members.push(next);
   else group.members[index]=next;
   if (state==='left'||state==='revoked') {
+    if(group.ownerHandoff?.to===actor)delete group.ownerHandoff;
     releaseMemberTasks(group.tasks,actor);
   }
 }
@@ -260,13 +298,16 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
   const op=body?.operation;
   if (state==='invited' && op!=='join' && op!=='decline') throw unavailable();
   if (body?.revision!==group.revision) throw stale();
-  if (pilotPaused(group) && op!=='revoke' && op!=='leave' && op!=='decline') {
+  if (pilotPaused(group) && op!=='revoke' && op!=='leave' && op!=='decline' && op!=='cancel-ownership') {
     throw new HttpError(409,'Group coordination is paused until the owner removes the account whose pilot access ended.');
   }
   const previousPlan=group.plan && group.plan.start>now?group.plan:undefined;
   let notice:NoticeKind|undefined;
+  let nextOwner=row.owner;
   let guard:{sql:string;bindings:(string|null)[]}={sql:'',bindings:[]};
-  if (op==='invite'||op==='revoke') {
+  if(op==='offer-ownership'||op==='accept-ownership'||op==='cancel-ownership'){
+    nextOwner=ownershipChange(group,row.owner,actor,body,now);
+  } else if (op==='invite'||op==='revoke') {
     if (!own) throw new HttpError(403,'Only the group owner can manage invitations.');
     const participant=body.participant;
     if (!isGroupSubject(participant)||participant===actor) throw new HttpError(400,'Choose a different participant account.');
@@ -287,7 +328,7 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     if (op === 'join') delete group.plan;
     setMember(group,actor,op==='join'?'joined':'declined');
   } else if (op==='leave') {
-    if (own) throw new HttpError(409,'The group owner must remain in this preview.');
+    if (own) throw new HttpError(409,'Hand ownership to another joined member before leaving.');
     delete group.plan;
     setMember(group,actor,'left');
   } else if (op === 'set-meeting-format') {
@@ -349,8 +390,12 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
   if(!notice && previousPlan && !group.plan)notice='withdrawn';
   const recipients=notice?notifyMembers(group,actor,notice,now):[];
   group.revision=crypto.randomUUID();
-  const write=db().prepare('UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND data=?'+guard.sql)
-    .bind(JSON.stringify(group),now,row.owner,KIND,row.id,row.data,...guard.bindings);
+  const data=JSON.stringify(group);
+  const condition=' WHERE owner=? AND kind=? AND id=? AND data=?'+guard.sql;
+  const expected=[row.owner,KIND,row.id,row.data,...guard.bindings];
+  const write=nextOwner===row.owner
+    ? db().prepare('UPDATE records SET data=?,updated_at=?'+condition).bind(data,now,...expected)
+    : db().prepare('UPDATE records SET data=?,owner=?,updated_at=?'+condition).bind(data,nextOwner,now,...expected);
   const result=recipients.length?(await db().batch([write,...recipients.map(r=>queueGroupNotice(row.id,group.revision,r.actor,r.channel,r.notice,now))]))[0]:await write.run();
   if (!result.meta.changes) throw stale();
   return op==='leave'||op==='decline' ? {id:row.id,revision:group.revision,access:op==='leave'?'left':'declined'} : await readGroup(actor,id,now);
