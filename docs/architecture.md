@@ -562,3 +562,114 @@ A private owner can reopen a linked pending action by its commitment number. The
 ## Owner drafts from the selected Gmail body
 
 A typed owner request with a direct message link can open one Gmail inline plain-text body and use the existing interpretation model to propose a literal task. The private workspace selector sees neither the link nor email. The extractor receives only the bounded unquoted text and mail direction. Attachments, forwarded parts, quoted replies and signatures never enter its input. The result has no tools other than reporting a candidate. The existing atomic commitment confirmation reopens the exact message and verifies its text digest against the review.
+
+## Host composition (Sites production, Vercel preview candidate)
+
+Status: **implemented** on `codex/oron-vercel-runtime`, **verified** with fixtures only. Sites is the only production host. Nothing here is deployed.
+
+Application modules depend on five host contracts and never on a host:
+
+| Contract | Sites composition | Vercel composition (`site/lib/host/vercel/composition.ts`) |
+| --- | --- | --- |
+| `cloudflare:workers` `env` | Platform bindings and private settings | A proxy exposing `DB`, `BUCKET` and the allow-listed `SITE_ORIGIN` only. Every other name, including every credential and signing secret, reads as absent |
+| D1 (`DB`) | Sites D1 | In-memory SQLite (`node:sqlite`) behind the same `prepare`, `bind`, `first`, `all`, `run`, `raw`, `batch`, `exec` and `withSession` shapes. `batch` is one `BEGIN IMMEDIATE` transaction; `meta.changes` reports the statement's own changes |
+| R2 (`BUCKET`) | Sites R2 | An in-memory object map with `put`, `get`, `head`, `delete` and `list` |
+| Trusted account identity | Platform-injected `oai-authenticated-user-*` request headers | A header set built only from a verified signed preview session cookie. Request headers are never copied |
+| Background work (`waitUntil`) | Worker `waitUntil` | Next.js `after` |
+| Request-scoped connector binding | `ctx.props.CONNECTORS` bound by the Sites worker | None is supplied; calls report `binding_unavailable` |
+
+The host is chosen at build time. `ORON_HOST=vercel` makes `next.config.ts` alias `cloudflare:workers` to the Vercel composition root; with it unset the config is empty and the Sites build (`vinext`) is unchanged. `lib/host/identity.ts` is the single identity seam: it uses the host's `trustedIdentityHeaders` and `accessRoute` when the composition exports them, and the request headers and a 404 otherwise.
+
+Rules for the Vercel composition:
+
+- Fixture storage exists only when `VERCEL_ENV` is `preview` and `ORON_VERCEL_STORAGE` is `synthetic-fixture`. In any other case `DB` and `BUCKET` are absent and the application answers with its existing unavailable errors. There is no network storage, no local file and no call to Sites.
+- An identity is a HS256 token signed with `ORON_PREVIEW_IDENTITY_SECRET` (32 characters or more, read only inside the composition root), with the fixed issuer and audience, a subject under `vercel-preview-synthetic:`, an email under `oron-preview.invalid` and a lifetime of at most 12 hours. Anything else is no identity. The fixture owner is the pinned subject `vercel-preview-synthetic:owner`; ownership is never derived from an email, and no Sites owner or student ID can be expressed.
+- The fixture database is per process and is lost on restart. It is not a store and must never hold real data.
+
+The remaining path to a real preview and to cutover is gated in [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md).
+
+## Persistence adapters and migration rehearsal (not bound to any host)
+
+Status: **implemented** on `codex/oron-vercel-persistence`, **verified offline** with synthetic data. No hosted database or object store has been used.
+
+- `site/lib/host/persistence/libsql-d1.ts` implements the D1 contract over a `SqlPort` (a libSQL primary). `batch` is one write transaction, `meta.changes` is per statement and counts returned rows for a write with `RETURNING`, and `withSession` is the same primary.
+- `site/lib/host/persistence/blob-r2.ts` implements the R2 methods Oron uses over a `BlobPort` (a private Blob store). Objects are private, keys are escaped reversibly, reads bypass the cache, pages are capped at 1000, and only `contentType` is kept.
+- `site/lib/host/persistence/rehearsal.ts` exports a store to row and object manifests with SHA-256 digests, restores it under a lease into an empty target, and verifies it. A composition may bind a restored store only after `assertRestoreVerified` passes for the approved manifest digest.
+
+Sites imports none of these modules. The Vercel composition binds the adapters only in the explicit `hosted-synthetic` mode described next; `synthetic-fixture` still serves the in-memory fixtures. Constraints, the choice and the gates are in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md).
+
+### Hosted synthetic mode (wired, never run against a hosted store)
+
+Status: **implemented**, **verified offline only**. No database or Blob store has been provisioned, and no credential exists.
+
+| Setting | Meaning |
+| --- | --- |
+| `ORON_VERCEL_STORAGE=hosted-synthetic` with `VERCEL_ENV=preview` | selects the mode; any other value or environment is closed |
+| `ORON_PERSISTENCE_DATABASE_URL` | `libsql://` or `https://` URL of a remote primary; no file, memory or replica URL, no credentials in the URL |
+| `ORON_PERSISTENCE_DATABASE_TOKEN`, `ORON_PERSISTENCE_BLOB_TOKEN` | one token per store, read only in the composition root, never readable through `env` |
+| `ORON_PERSISTENCE_MANIFEST_DIGEST` | the operator-approved manifest digest the store must hold a verified restore of |
+
+- `lib/host/persistence/hosted.ts` reads the settings and builds the gated bindings. `lib/host/persistence/gate.ts` puts one check in front of every D1 statement, batch and `exec`, and every R2 call: a verified restore of exactly that digest, and a store whose owner and record owners all carry the synthetic prefix. A failed check throws and is retried on the next call.
+- `lib/host/vercel/hosted-connect.ts` is the only module that opens a hosted store (`@libsql/client/web`, `@vercel/blob`).
+- Incomplete settings leave `DB` and `BUCKET` absent. An unreachable or unverified store is an error. Neither case selects the fixture, Sites or a file. Identity is unchanged: the signed synthetic preview session only.
+- `lib/host/persistence/store-error.ts` turns a driver `TypeError` or `RangeError` into a plain error, so the application reports a failure instead of a bad request carrying driver text.
+- Operator path: `npm run persistence -- synthetic-export | restore | status` (`scripts/persistence-cli.ts`, `lib/host/persistence/workflow.ts`). The durable archive is one operator-chosen directory (`file-archive.ts`), which no host composition imports. The CLI has no source other than an invented data set, refuses production, and requires `ORON_PERSISTENCE_SCOPE=hosted-synthetic`.
+
+### Pair binding (database and object store)
+
+A verified restore is a pair. Each restore record carries a `pair` identity chosen at the first claim and kept across lease takeovers. `restoreSnapshot` claims the database (the restore record), then claims the object store by creating the marker `{ version, manifest, epoch, pair }` at `.oron-migration/restore-pair.json` with the store's own create-if-absent write, before any application row or object. Whatever that write reports, the marker then in the store decides: this restore's own means claimed (including a lost response); another, or an unreadable one, is `pair_mismatch` and nothing is written. Claimed is not certified: `verifyRestore` confirms the claim and never writes the marker, then runs the expiry-fenced certifying statement. `assertRestoreVerified({ db, bucket }, digest)` is the single check used by the runtime gate, `hostedStatus` and the CLI.
+
+Conditional primitive per adapter, requested through the R2 contract as `put(key, body, { onlyIf: { etagDoesNotMatch: "*" } })`:
+
+| Store | Primitive | Evidence |
+| --- | --- | --- |
+| Blob adapter | `put` with `allowOverwrite: false`; a refusal rejects (the SDK does not name it) | fake port only; hosted behaviour unverified |
+| Preview fixture R2 | check and write with no await between; refusal returns `null` | verified in process |
+| Cloudflare R2 | native `onlyIf`; refusal returns `null` | not exercised by this branch |
+
+Both adapters reject every other condition instead of ignoring it. A store whose `put` ignores `onlyIf` cannot be detected by the caller and must not be used as a restore target.
+
+- The prefix `.oron-migration/` is reserved: it is skipped by export, by the empty-target check and by verification, and the gated bucket refuses the application any read, write, delete or listing of it. The restore record stays under `migration:` in `keys`, which is also outside the export.
+- An object store that already carries a marker is never restored into by another database (`target_not_empty` for a fresh database, `pair_mismatch` for a resumed one), and a marker is never overwritten.
+- Failure order: a claim without certification is closed and is completed by a rerun that keeps the same marker; certification without the claim cannot happen. No code path deletes or replaces a marker; removing one is an operator action.
+
+## Cutover write freeze (synthetic, off by default)
+
+Intended use: stop every writer on the source, prove it has stopped, then export. Implemented and verified on fixture stores only. Nothing here runs unless `ORON_CUTOVER_FENCE` is exactly `synthetic`; with it absent, `db()`, `runtime()`, the route exports and `handOff` return what they were given.
+
+**Contract** (`site/lib/host/cutover/`)
+
+| Module | Owns |
+| --- | --- |
+| `admission.ts` | The durable records and their state machine. No host, no environment. |
+| `fence.ts` | Storage bindings that require an admission to write, and the request scope. |
+| `runtime.ts` | Binding the fence to the host: `hostDatabase`, `hostEnvironment`, the outbound `fetch` wrapper, `fencedApi`, `fencedMcp`, `handOff`, `retainStarted`. |
+
+**Records**, all in `keys` under `migration:` (outside the application namespace and the export):
+
+- `migration:admission:<id>`: one row per admitted writer, with its instance and kind. No expiry, no heartbeat.
+- `migration:freeze`: `{ epoch, status: draining | drained | failed, deadline, digest }` plus the operator's token.
+- `migration:freeze-epoch`: the last epoch used. Each freeze takes the next one in the same batch that creates it.
+
+**Fencing.** Admission is one statement: `INSERT ... SELECT ... WHERE NOT EXISTS (freeze row)`. The freeze is one insert into the same table. The database serialises them, so a writer is either a row the drain can see or is refused. This holds for any number of host instances on one database.
+
+**Where the fence sits.** At two boundaries, not per route.
+
+- *Storage.* `db()` and `runtime().BUCKET` in `lib/oron/store.ts` are the only places the application reaches storage (a test asserts this), and with the fence on both return fenced bindings: a single plain `SELECT`, `get`, `head` and `list` pass; every other statement, any batch containing one, `exec`, `put` and `delete` first require an admission.
+- *Outbound.* Providers are called through the global `fetch` across the application. The first time the fence is found on, `runtime.ts` wraps it once: a request with any method but `GET` or `HEAD` is dispatched only after an admission is held; reads pass. The wrapper consults the fence on every call and passes straight through when it is off.
+
+A route is therefore open during a freeze exactly when it neither writes storage nor sends a mutating request, whatever its own method. Both fences take the admission before the write or dispatch happens.
+
+**Request scope.** `fencedApi` and `fencedMcp` run the handler in an `AsyncLocalStorage` scope. The first storage write or mutating dispatch takes one admission for the whole request, so a provider call and the receipt written after it sit under the same admission and the drain cannot complete between them. It is released when the handler returns (for an event stream, when the body ends). If anything in the scope was refused, even something the handler caught, the answer is replaced by 503 with `Retry-After: 30`, so a request that could not act never reports success. Authentication is the handler's own and runs first: an unauthenticated scheduler or Telegram call is still 401, and an authenticated one is refused at its first write, which is the scheduler nonce or the Telegram update insert, before any lock or update is consumed.
+
+**Entrypoints wired.** The API route and the MCP route (their exports), and on Sites the Worker entry `build/sites-worker.ts`, which answers `/api/telegram/webhook` itself without reaching the API route.
+
+**Background work.** A `waitUntil` call site passes `handOff(() => work())`. It adds a holder to the scope synchronously, before the request returns, takes the admission, and only then calls the factory; a refused admission rejects without calling it, so handed-off work never starts during a freeze. The row is marked `background` and released when the work settles. With no open scope the work gets a scope of its own. One interface can only pass a promise that is already running (the Telegram update context, used by the agent's post-answer work); it goes through `retainStarted`, which retains and admits it the same way, and whatever it did before that admission is bounded by the two fences above.
+
+**Provider callbacks.** A `GET .../callback` is admitted before the handler runs. During a freeze it gets 503 with no `Retry-After` and a page asking the user to start again: no provider code is spent and the pending state is not consumed. Nothing retries a provider redirect, and none is promised. After a thaw the pending state follows its existing rules unchanged (Google: ten minutes from start, single use).
+
+**Drain.** `awaitDrain` polls the admission rows. Zero rows: it records the source digest and marks the freeze `drained`. Deadline reached with rows left: it marks the freeze `failed`; the source stays frozen and no row is removed. A process that crashed holding an admission is never assumed stopped; only `removeAdmission` with an operator's attestation removes its row. `confirmQuiescent` proves, at the moment of the call, the epoch, the drained status, zero admissions and an unchanged digest.
+
+**Control.** No route starts, ends or reports a freeze. The controls are library functions and the private CLI (`freeze`, `freeze-status`, `thaw`, `release-admission`), which reaches the hosted synthetic store only.
+
+**Limits.** The outbound fence is the global `fetch`: a reference to `fetch` captured before the fence is first found on, or egress that is not `fetch`, is outside it (none exists in the application today). A provider call made with `GET` that changes something at the provider would pass. A page that writes while rendering shows an error during a freeze rather than a 503. A write through a raw binding bypasses the fence; `confirmQuiescent` detects the resulting change.

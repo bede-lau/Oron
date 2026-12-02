@@ -7,6 +7,7 @@ import {getChatGPTUser} from '@/app/chatgpt-auth';
 import {onboardingTools,noArguments,runOnboardingTool} from '@/lib/oron/mcp-operations';
 import {refreshPersonalMemory} from '@/lib/oron/personal-memory-updates';
 import {GOAL_RUN_SOURCE_PATHS} from '@/lib/oron/jobs';
+import {fencedMcp} from '@/lib/host/cutover/runtime';
 
 export const dynamic='force-dynamic';
 const tools=[
@@ -41,7 +42,7 @@ function goalTickReceipt(raw:string|null){
   return {startedAt:typeof receipt.startedAt==='number'&&Number.isFinite(receipt.startedAt)?receipt.startedAt:null,completedAt:typeof receipt.completedAt==='number'&&Number.isFinite(receipt.completedAt)?receipt.completedAt:null,due:count('due'),sent:count('sent'),failed:count('failed'),uncertain:count('uncertain'),skipped:count('skipped'),deferred:count('deferred'),error:typeof receipt.error==='string'?receipt.error.slice(0,240):null};
  }catch{return null;}
 }
-export async function POST(request:Request){
+async function handle(request:Request){
  let rpc:{jsonrpc?:string;method?:string;id?:string|number|null;params?:{name?:string;arguments?:unknown}}|undefined;
  const response=(value:unknown,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
  try{
@@ -73,3 +74,5 @@ export async function POST(request:Request){
   return response({jsonrpc:'2.0',id:rpc.id??null,result});
  }catch(error){return response({jsonrpc:'2.0',id:rpc?.id??null,error:{code:error instanceof HttpError?-32000:-32602,message:error instanceof HttpError?error.message:'Invalid request.'}},error instanceof HttpError?error.status:400);}
 }
+// With the cutover write fence off (the default) this is `handle` itself.
+export const POST=fencedMcp(handle);

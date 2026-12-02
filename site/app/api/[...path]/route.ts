@@ -1,4 +1,5 @@
 import type {StudentGrant} from '@/lib/oron/student-workspace';
+import {fencedApi,handOff,retainStarted} from '@/lib/host/cutover/runtime';
 import {conversationStore,PRIVACY_REVISION_KIND,privacyRevisionId} from '@/lib/oron/conversations';
 import {inspectContinuation} from '@/lib/oron/continuation';
 import {loadWorkspaceState} from '@/lib/oron/workspace';
@@ -178,7 +179,7 @@ async function handle(request:Request){
   }
   if(path.join('/')==='telegram/webhook'){
    const workers=await import('cloudflare:workers');
-   return await webhookRequest(request,{waitUntil:promise=>workers.waitUntil(promise)});
+   return await webhookRequest(request,{waitUntil:promise=>workers.waitUntil(retainStarted(promise))});
   }
   if(path[0]==='automation'&&method==='POST'){
    if(!constantTimeEqual(request.headers.get('Authorization')||'',`Bearer ${runtime().AUTOMATION_SECRET||'unset'}`)||!runtime().AUTOMATION_SECRET)throw new HttpError(401,'Unauthorized');
@@ -1239,7 +1240,7 @@ async function handle(request:Request){
   }
   if(path[0]==='memory'){
    if(path[1]==='learning'&&method==='GET')return json(await memoryLearningStatus(owner));
-   if(path[1]==='learning'&&method==='POST'){const b=await jsonBody(request);if(typeof b.enabled!=='boolean')throw new HttpError(400,'Choose whether learning is enabled.');const status=await setMemoryLearning(owner,b.enabled,user.fullName);if(b.enabled){const work=refreshAutoMemory(owner,{limit:1,budgetMs:15000}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}}return json(status);}
+   if(path[1]==='learning'&&method==='POST'){const b=await jsonBody(request);if(typeof b.enabled!=='boolean')throw new HttpError(400,'Choose whether learning is enabled.');const status=await setMemoryLearning(owner,b.enabled,user.fullName);if(b.enabled){const work=handOff(()=>refreshAutoMemory(owner,{limit:1,budgetMs:15000})).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}}return json(status);}
    if(path[1]==='learn'&&method==='POST'){const b=await jsonBody(request);if(b.limit!==undefined&&(typeof b.limit!=='number'||!Number.isInteger(b.limit)||b.limit<1||b.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');if(!(await memoryLearningStatus(owner)).enabled)throw new HttpError(409,'Memory learning is disabled.');return json(await refreshAutoMemory(owner,{limit:b.limit}));}
    if(path[1]==='conflicts'&&path[2]&&path[3]==='resolve'&&method==='POST'){const b=await jsonBody(request);if(b.decision!=='keep'&&b.decision!=='accept')throw new HttpError(400,'Choose keep or accept.');return json(await resolveMemoryConflict(owner,path[2],b.decision));}
    if(method==='POST'){
@@ -1338,7 +1339,7 @@ async function handle(request:Request){
     if(path[2]==='inspect')return json(await actions.inspect(owner,path[1],b.revision));
     // After an owner-approved action changes state, only its linked workflow's read/draft
     // advancement resumes (best-effort); this never approves or executes another action.
-    const resumeLinked=async<T>(result:T)=>{const work=import('@/lib/oron/workflow-chat').then(m=>m.resumeRunsForAction(owner,path[1])).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}return result;};
+    const resumeLinked=async<T>(result:T)=>{const work=handOff(()=>import('@/lib/oron/workflow-chat').then(m=>m.resumeRunsForAction(owner,path[1]))).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}return result;};
     if(path[2]==='confirm')return json(await resumeLinked(await actions.confirmAndExecute(owner,path[1],b.revision)));
     if(path[2]==='approve')return json(await actions.approve(owner,path[1],b.revision));
     if(path[2]==='execute')return json(await resumeLinked(await actions.execute(owner,path[1],b.revision)));
@@ -1393,4 +1394,6 @@ async function handle(request:Request){
   console.error('Oron request failed',error instanceof Error?error.name:'unknown',diagnostic,...(databaseReason?[databaseReason]:[]));return json({error:'Something went wrong. Please try again.'},500);
  }
 }
-export const GET=handle;export const POST=handle;export const DELETE=handle;export const PATCH=handle;
+// With the cutover write fence off (the default) this is `handle` itself.
+const fenced=fencedApi(handle);
+export const GET=fenced;export const POST=fenced;export const DELETE=fenced;export const PATCH=fenced;

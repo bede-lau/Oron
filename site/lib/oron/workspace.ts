@@ -1,3 +1,4 @@
+import { handOff } from "../host/cutover/runtime";
 import type { ChatGPTUser } from "@/app/chatgpt-auth";
 import { conversationStore, PRIVACY_REVISION_KIND, privacyRevisionId } from "./conversations";
 import { db, get, list, listSourceMetadata, runtime, settings } from "./store";
@@ -14,7 +15,7 @@ import { googleConnectionView } from "./google-connection";
 import { googleTasksScope } from "./google";
 
 function scheduleAttachmentCleanup(owner: string) {
-  const cleanup = drainChatAttachmentCleanups(owner).catch(() => console.error("Attachment cleanup retry failed"));
+  const cleanup = handOff(() => drainChatAttachmentCleanups(owner)).catch(() => console.error("Attachment cleanup retry failed"));
   try { waitUntil(cleanup); } catch { void cleanup; }
 }
 

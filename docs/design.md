@@ -702,3 +702,92 @@ Status: implemented and verified with fixtures only (synthetic JPEG and PNG byte
 | Gmail adapter | Only read the exact linked message under the current owner scope. Share the inline MIME decoder with the student flow. Require Gmail's Sent label or a single direct recipient matching the connected mailbox. | Paired Telegram fixtures reopen a sent promise and a directly addressed request. A different recipient yields no model call. Attachments and forwarded content are excluded. |
 | Candidate interpreter | The separate bounded call receives current plain text and direction only. Accept one literal task from a current sentence with an explicit promise or request. Interpret relative deadlines from the email date in the owner zone. | The fixture rejects an invented task, omits a forwarded injection from the prompt and verifies the exact date after a day has elapsed. |
 | Review and confirmation | Save the task only after the owner confirms and Oron rereads the same body. Keep the message reference and digest. Show source links in Telegram when requested. | The signed case rejects a changed body before confirmation, saves once after a valid recheck and keeps the exact source link. The metadata-only flow still passes. |
+
+## Vercel preview candidate (fixture only)
+
+Lifecycle of a preview request:
+
+1. An operator mints a synthetic session with `site/scripts/vercel-preview-identity.mjs` and posts it in the form at `/signin-with-chatgpt` (rewritten to `/host-access/signin`). The token is verified, then stored as the `__Host-oron-preview-session` cookie (HttpOnly, Secure, SameSite=Lax). A cross-origin post is refused.
+2. Each request reads the cookie, verifies it again and builds the trusted identity headers. Exactly one cookie of that name must be present.
+3. Existing owner pinning, scope checks, write-origin checks, leases and compare-and-swap run unchanged against the fixture D1 and R2.
+4. Signed scheduler ticks, automation drains, provider webhooks, OAuth token sealing and connector calls are rejected, because their secrets and bindings are not readable on this host.
+
+Limits: token at most 2048 characters, session at most 12 hours, secret at least 32 characters.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Client `oai-authenticated-user-*` headers ignored on Vercel, on `/api`, `/mcp` and pages | verified (fixture) | `tests/vercel-host-contract.test.ts`, `tests/vercel-next-start.e2e.mjs` |
+| Forged, unsigned, expired, over-lifetime, wrong issuer or audience, non-namespaced and duplicate sessions rejected | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Same email with a different subject is not the owner; first-owner bootstrap flag unreadable | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Storage and sign-in closed outside an explicit preview fixture deployment | verified (fixture) | both files above |
+| Atomic batch rollback, compare-and-swap `meta.changes`, single-winner insert, scheduler tick lock | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| R2 put, get, list paging, delete, per-identity prefixes through the store | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Scheduler, automation, Telegram webhook and token sealing reject without readable secrets | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Connector binding unavailable; background work handed to `after` | verified (fixture) | `tests/vercel-host-contract.test.ts` |
+| Embedded fixture schema equals `drizzle/*.sql` | verified | `tests/vercel-host-contract.test.ts` |
+| Sites identity path and absence of the access route | verified (fixture) | `tests/host-identity-sites.test.ts` |
+| Native build serves the above over HTTP under `next start` | verified (local, fixture) | `tests/vercel-next-start.e2e.mjs` |
+| Deployment on Vercel, Vercel Deployment Protection, real storage, providers, scheduler, webhooks, MCP auth, 6 MiB uploads | intended, gated | [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md) |
+
+None of these rows is live-cloud or signed-in evidence.
+
+## Persistence adapters and migration rehearsal (offline)
+
+Lifecycle: export (read only, bounded pages, quiet-source check, link check) produces a manifest; the operator approves its digest; restore claims the target with a lease, checks every archive part, then writes chunk by chunk in guarded atomic batches and object by object; verification recomputes the target manifests and link checks, then marks the target verified. Limits: 200 rows per chunk by default (500 at most), 1000 objects per listing page, restore lease 5 minutes by default.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Atomic batch, per-statement changes, compare-and-swap, single winner, `RETURNING` changes, on the libSQL engine and the preview fixture | verified (in-memory engine) | `tests/persistence-contract.test.ts` |
+| Integers beyond 2^53 refused on read, carried exactly by export | verified (in-memory engine) | both persistence test files |
+| Private objects, exact keys, overwrite, uncached reads, bounded pages, batch delete | verified (fake Blob port) | `tests/persistence-contract.test.ts` |
+| Store captures, chat attachments, owner isolation and the scheduler tick lock on the adapters | verified (in-memory engine, fake Blob port) | `tests/persistence-contract.test.ts` |
+| Row and object manifests with digests; restore, rerun and verification | verified (synthetic) | `tests/persistence-rehearsal.test.ts` |
+| Refusals: unapproved manifest, altered archive, mixed epochs, stale or replaced lease, failed batch, missing object, cross-owner link, occupied or altered target, writer during export, unknown table, schema drift, inexact value | verified (synthetic) | `tests/persistence-rehearsal.test.ts` |
+| Hosted Turso and hosted Blob behaviour, limits and latency | intended, gated | [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
+| Export from Sites D1 and R2 | intended, gated | [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md) |
+
+### Hosted synthetic mode
+
+Lifecycle: `synthetic-export` writes an invented data set to a new archive directory and prints its manifest digest; `restore` checks the archive is synthetic, optionally creates the schema on a database with no tables, restores under a lease, verifies and certifies in the same process; the operator sets `ORON_PERSISTENCE_MANIFEST_DIGEST` on the preview; each host process then passes the gate on its first storage call. Rollback is switching `ORON_VERCEL_STORAGE` back to `synthetic-fixture` or removing it.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Settings parsing; unsafe URL forms and missing values close the store | verified (local) | `tests/persistence-hosted.test.ts` |
+| Gate closes every D1 and R2 call until verified; opens after; closed for another digest or a non-synthetic identity | verified (local, in-memory engine, fake Blob port) | `tests/persistence-hosted.test.ts` |
+| Restore validates row chunks and object bodies before the first write and again at use; certification is fenced on lease expiry | verified (local) | `tests/persistence-rehearsal.test.ts` |
+| Directory archive written by the CLI restores and verifies; an altered file writes nothing | verified (local) | `tests/persistence-hosted.test.ts` |
+| CLI refusals: no scope, production, incomplete settings; no token or store address printed | verified (local) | `tests/persistence-hosted.test.ts` |
+| Composition: closed without settings, error when unreachable, never the fixture; production closed | verified (local, real route handlers and `next start`) | `tests/vercel-host-contract.test.ts`, `tests/vercel-next-start.e2e.mjs` |
+| `@vercel/blob` calls match the port | type-checked only | `lib/host/vercel/hosted-connect.ts` under `tsc` |
+| Any call to a hosted Turso database or Blob store, including the CLI `restore` and `status` against one | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
+
+| Pair binding: empty store, store verified with another database for the same digest, removed or altered marker all closed; verified pairs read and write normally | verified (local, two in-memory databases, separate fake Blob ports) | `tests/persistence-pair.test.ts` |
+| Marker outside export, comparison and the application namespace; bound store never restored into; marker never overwritten | verified (local) | `tests/persistence-pair.test.ts` |
+| Unavailable, lost or partial marker write, and lease expiry after the marker write, never certify; rerun completes the same pair | verified (local) | `tests/persistence-pair.test.ts` |
+| Marker write and uncached read-back on a hosted private Blob store | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
+| Two databases racing into one empty object store: one claim wins, the loser writes no application row or object and can never take or certify the store, the winner certifies | verified (local, controlled interleaving, fake Blob port) | `tests/persistence-pair.test.ts` |
+| Claim unavailable, silently dropped, lost response, damaged marker; retry keeps the pair; certification never writes the marker | verified (local) | `tests/persistence-pair.test.ts` |
+| Create-if-absent and ordinary overwrite on the Blob adapter and the fixture; other conditions refused | verified (local) | `tests/persistence-contract.test.ts` |
+| `allowOverwrite: false` is atomic and refuses an existing pathname on hosted Blob | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
+
+### Cutover write freeze: lifecycle and verification
+
+Lifecycle: running, then `beginFreeze` (draining), then `drained` or `failed`. `extendDrain` returns a failed freeze to draining in the same epoch. `thaw` ends any of them and spends the epoch.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Admission and freeze fenced in one database; late writes refused on every instance; reads open | verified (fixture) | `tests/cutover-freeze.test.ts` |
+| Per-instance admission counts; drain completes only after the last admitted writer releases | verified (fixture, two fences on one database) | `tests/cutover-freeze.test.ts` |
+| Background work tracked at hand-off; drain timeout fails closed; crashed writer never assumed stopped | verified (fixture) | `tests/cutover-freeze.test.ts` |
+| Cancel, repeat epochs, stale token and epoch refused; repeated exports give the same digests | verified (fixture) | `tests/cutover-freeze.test.ts` |
+| Scheduler and Telegram: 401 unauthenticated, 503 with Retry-After authenticated, nothing consumed, accepted after thaw | verified (fixture, real API route) | `tests/cutover-entrypoints.test.ts` |
+| HTTP and MCP: writes 503, reads open, fence off unchanged | verified (fixture, real routes) | `tests/cutover-entrypoints.test.ts` |
+| Google callback refused before the provider call; existing ten-minute expiry unchanged | verified (fixture, stubbed provider) | `tests/cutover-entrypoints.test.ts` |
+| Mutating outbound requests dispatched only under an admission; zero dispatch during a freeze; reads pass | verified (fixture, intercepted provider) | `tests/cutover-freeze.test.ts`, `tests/cutover-entrypoints.test.ts` |
+| Handed-off work starts only after admission, never during a freeze; drain waits for an admitted operation that is mid provider call | verified (fixture) | `tests/cutover-freeze.test.ts` |
+| Fence inside the compiled Sites Worker on its D1 binding: 401 unchanged, 503 with Retry-After, zero mutating dispatch, nothing written, thaw resumes; fence off inert | verified (compiled Worker in Miniflare, freeze row set through the test's database handle) | `tests/cutover-fence-workerd.e2e.mjs` |
+| Fence on under `next start`, no freeze: reads and writes admitted and served | verified (compiled Next, fixture) | `tests/vercel-next-start.e2e.mjs` |
+| A freeze under `next start` | not run | the fixture database lives inside the server process and there is no private way to freeze it |
+| Fence on Sites D1 and R2, and on hosted Turso and Blob | not run | needs a provisioned synthetic store |
+
+Read audit during a freeze, on the synthetic owner with nothing configured (a route is refused when it actually writes, so a configured account can differ): `GET /api/state` 503 (it writes on read); `GET /api/metrics`, `/api/privacy-revision`, `/api/export`, `/api/failover`, `/api/goals` 200. MCP: `initialize`, `tools/list`, `oron_status` 200; `oron_run_updates`, `oron_check_goals`, `oron_check_watches` 503; `oron_refresh_memory` 200 only because memory learning is off for that owner, and it takes a lock when on.

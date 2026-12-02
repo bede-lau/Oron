@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { wrapD1, d1DiagnosticActive } from './d1-diagnostic';
+import { hostDatabase, hostEnvironment } from '../host/cutover/runtime';
 export type OronEnv = Cloudflare.Env & {
   ORON_AGENT_RUNTIME_URL?:string;ORON_AGENT_RUNTIME_SECRET?:string;ORON_AGENT_RUNTIME_WEBSITE_ORIGINS?:string;
   OPENAI_API_KEY?:string;TOKEN_ENCRYPTION_KEY?:string;AUTOMATION_SECRET?:string;
@@ -10,16 +11,17 @@ export type OronEnv = Cloudflare.Env & {
   GENERATION_FALLBACK_USE_PRIMARY_KEY?:string;GENERATION_FALLBACK_API_KEY?:string;GENERATION_FALLBACK_BASE_URL?:string;GENERATION_FALLBACK_MODEL?:string;GENERATION_FALLBACK_USD_PER_MILLION_OUTPUT?:string;
   MODEL_FIRST_ROUTER?:string;ORON_WORKFLOWS_ENABLED?:string;
   GROUP_COORDINATION_PREVIEW?:string;GROUP_COORDINATION_PILOT_PARTICIPANTS?:string;
-  TELEGRAM_BOT_TOKEN?:string;TELEGRAM_RICH_REPLIES?:string;SERVICE_TICKS_ENABLED?:string;SCHEDULER_SECRET?:string;D1_QUERY_DIAGNOSTIC?:string;D1_QUERY_DIAGNOSTIC_UNTIL?:string;
+  TELEGRAM_BOT_TOKEN?:string;TELEGRAM_RICH_REPLIES?:string;SERVICE_TICKS_ENABLED?:string;SCHEDULER_SECRET?:string;ORON_CUTOVER_FENCE?:string;D1_QUERY_DIAGNOSTIC?:string;D1_QUERY_DIAGNOSTIC_UNTIL?:string;
   STUDENT_TOPIC_WATCHES_ENABLED?:string;YOUTUBE_DATA_API_KEY?:string;SEC_CONTACT_EMAIL?:string;STUDENT_SEC_FILINGS_PARTICIPANTS?:string;
   STUDENT_APPOINTMENT_PARTICIPANTS?:string;STUDENT_APPOINTMENT_SANDBOX?:string;APPOINTMENT_SANDBOX?:string;
   STUDENT_CONTACTS_PARTICIPANTS?:string;STUDENT_CONTACTS_PROJECT_NUMBER?:string;STUDENT_CONTACTS_CLIENT_ID?:string;STUDENT_CONTACTS_CLIENT_SECRET?:string;
   GOOGLE_CLIENT_ID?:string;GOOGLE_CLIENT_SECRET?:string;
   COMPUTER_EXECUTOR?:string;COMPUTER_EXECUTOR_URL?:string;COMPUTER_EXECUTOR_SECRET?:string;
 };
-export const runtime=()=>env as OronEnv;
+// With the cutover write fence on (ORON_CUTOVER_FENCE), the object and database bindings are the fenced ones; otherwise these are the bindings themselves.
+export const runtime=()=>hostEnvironment() as OronEnv;
 // Opt-in per-isolate query-family diagnostic (D1_QUERY_DIAGNOSTIC='on'): a cached pass-through proxy; otherwise the binding itself.
-export function db(){if(!env.DB)throw new Error('Storage is not ready.');return d1DiagnosticActive(env as OronEnv)?wrapD1(env.DB):env.DB;}
+export function db(){if(!env.DB)throw new Error('Storage is not ready.');return hostDatabase(d1DiagnosticActive(env as OronEnv)?wrapD1(env.DB):env.DB);}
 // JSON records and provider responses have heterogeneous schemas; callers validate fields at their boundary.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Data=Record<string,any>;
