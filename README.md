@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="Next.js" src="https://img.shields.io/badge/Next.js-16.3.4-111?style=flat-square&logo=nextdotjs&logoColor=white"/>
+  <img alt="Next.js" src="https://img.shields.io/badge/Next.js-16.4.6-111?style=flat-square&logo=nextdotjs&logoColor=white"/>
   <img alt="React" src="https://img.shields.io/badge/React-19.2-111?style=flat-square&logo=react&logoColor=white"/>
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-111?style=flat-square&logo=typescript&logoColor=white"/>
   <img alt="Tailwind CSS" src="https://img.shields.io/badge/Tailwind-4.2-111?style=flat-square&logo=tailwindcss&logoColor=white"/>
