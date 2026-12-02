@@ -297,3 +297,6 @@ The local F01 qualification passed 3,660 backend checks (19 opt-in cases skipped
 
 
 **2 December · F08 shared task handoff.** An authorized task owner can include a short plain-text note when marking the task done. Joined members can read it without a new notification. The author can withdraw the note, and leaving or removal clears the former member’s note and attribution while the task remains complete. Signed and browser fixtures exercise the group path. Group pilot settings and real-member acceptance remain separate.
+
+
+**2 December · F03 public Luma calendar intake.** Student Calendar capture accepts public Luma listings and equivalent legacy links. It shows a source link and checked time, then the student can correct fields, download a calendar file or separately approve a private Google Calendar write. A real public LSE workshop exposed the published time and venue. Signed fixtures verify no read without consent, rejection of private and changed reviews, cross-student isolation, approved export, and independent provider readback. Real student Google approval and broader public page coverage remain open.
