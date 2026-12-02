@@ -550,6 +550,8 @@ The group proposal carries the selected format and optional meeting details. The
 
 The owner can list confirmed unfinished commitments across their private conversations. The inventory reader bounds each page, orders explicit deadlines first and stores short-lived positions against confirmed record IDs. A selected item uses its original conversation and the same outcome reader as named status. The read transaction rechecks the selected commitment, evidence and Telegram pairing. The page and its selection grant no write rights.
 
+The ordinary turn router offers one typed inventory tool for listing, paging, status and reopening a linked review. Routing sees whether the latest page is available, whether it has another page and a placeholder for prior inventory replies. Slots and their saved commitment text stay with the reader. Status and reopening require one literal position in the current owner message. The handler uses only the latest visible unexpired page. Telegram renders a scoped approval from the exact committed assistant message and binds delivery to the originating chat pair.
+
 
 
 
