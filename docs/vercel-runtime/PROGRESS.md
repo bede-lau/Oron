@@ -117,3 +117,17 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - Milestone 1 broad offline suite on ff450dc (detached worktree, npm run test:backend): exit 0, 3638 tests, 3620 pass, 0 fail, 18 skipped (opt-in live).
 - Freeze case 17/17 on first run; mutation checks (sweep ignoring the freeze, export not checking transient state) each fail it; restored. staging + persistence-* + host-contract 55/55. Docs updated (ATTACHMENTS, PERSISTENCE, decisions).
 - Milestone 2 evidence (Node v24.23.0, local): scoped eslint exit 0; build:vercel exit 0; Sites build exit 0; e2e (vercel-chat-uploads, vercel-next-start) 5/5; tsc exit 0 with the git-ignored .next/types removed (the Sites build run after build:vercel rewrites .next/types/routes.d.ts, and tsc then exits 2 on .next/types/validator.ts only). Broad suite runs on the pushed commit.
+
+## Review of f95391e (owner, 08:12): join the durable freeze, epoch-bound purge
+
+- Findings read from `origin/codex/oron-vercel-write-freeze` afa943d (not modified): the freeze fences `db()` and `runtime().BUCKET` (`lib/host/cutover/fence.ts`, `runtime.ts`); every write takes a durable admission row (`migration:admission:*` in `keys`) in the statement that checks `migration:freeze`; `fencedApi(handle)` gives a request one scope and answers 503 if any write inside was refused; freeze state is `{ epoch, token, status }`, an epoch is never reused after a thaw; `awaitDrain` and `confirmQuiescent` call `exportSnapshot` for the digest.
+- Consequence: staging already writes only through `db()` and `runtime().BUCKET`, so it joins durable admission once the branches are combined. My `lib/host/write-freeze.ts` boolean is fixture evidence only and is to be removed.
+- Plan (in order):
+  1. Merge afa943d into this branch (real merge, both sides kept; their branch untouched). Delete `lib/host/write-freeze.ts`, `ChatUploadFrozenError`, `assertWritable` and the preflight in the route. Export the staging route through `fencedApi(handle)`.
+  2. Sweep: a refused write must not be swallowed as an ordinary failure; rethrow `isFreezeRefusal` errors.
+  3. `purgeTransientState`: default-disabled (`enabled: true` required, CLI only, no route); bound to an operator-held `{ epoch, token }`; every delete statement conditional on that freeze row and on zero admissions; refuses an epoch or token change; writes an epoch-bound proof row `migration:transient-purge`; the proof is void after any thaw because the epoch is spent. Note for the freeze agent: `awaitDrain` will fail closed with `transient_state` until the purge has run, and a thaw-blocking hold would need a change in its branch.
+  4. Tests (synthetic): in-flight part upload vs drain (admission row visible, drain waits, purge refused while admitted); thaw and refreeze during the purge (refused, no proof); frozen staging routes answer 503 from the fence; purge disabled by default.
+  5. Then payload parity: inbox image event (new static routes `/api/service/inbox/image` and `/api/service/inbox/staged-events`, in-process call to the unchanged events handler, Sites answers 404 so the bridge falls back to inline JSON) and streamed Markdown and wiki exports.
+- Also: remove trailing blank lines in the two Markdown files `git diff --check` reports.
+- Milestone 2 broad suite on f95391e is running in ~/repos/.oron-wt-m2 (log /tmp/backend-m2.log).
+- Milestone 2 broad suite on f95391e: exit 0, tests 3639,pass 3621,fail 0,skipped 18,. Trailing blank lines removed from decisions.md and PERSISTENCE.md.
