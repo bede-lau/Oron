@@ -659,3 +659,11 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 | Proposal | The proposer submits a time inside the current shared availability, plus the format and its displayed place. Older time-only plans remain readable and show their missing format. | Signed two-member browser displays the exact new proposal and separate personal preferences. |
 | Changed proposal | A change to time, format or place creates a new plan ID and clears its votes. Each vote applies only to the displayed current proposal. | Test a format or place change without moving the time and refuse a delayed vote for the old proposal. |
 | Calendar review and receipt | After agreement, the group record and its revision authorize a private calendar review carrying the same displayed location. The Google readback must return that exact location. | Compiled fixture refuses a wrong provider location and verifies only the matching record. |
+
+### Owner inventory and cross-chat commitment status
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Private selector | A typed owner web or paired Telegram request admits the read tool. The selector receives the operation description with empty history. Reads require a genuine owner turn. | Signed Telegram requests inspect model input and record ownership. |
+| Inventory and selection | List six confirmed active or snoozed records in deadline order and paginate from a stable cursor. Keep positions in the current chat for 15 minutes. The confirmed record and originating conversation must still exist. | The signed fixture lists one page, reads a selected record after another turn, pages forward and rejects a removed confirmation. It excludes another owner and an unconfirmed record. |
+| Verified outcome | Resolve the current status against the exact stored origin and reuse its action receipt and source checks. Bind the reply to the current record, earlier list and paired Telegram identity. | An owner web turn saves a Gmail-sourced task and drafts Calendar. Telegram opens it while waiting, then shows independently verified completion and both exact sources when requested. The fixture sees one provider write after approval. |
