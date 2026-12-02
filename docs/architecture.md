@@ -539,3 +539,13 @@ Rules for the Vercel composition:
 
 The remaining path to a real preview and to cutover is gated in [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md).
 ||||||| 79b8346
+
+## Persistence adapters and migration rehearsal (not bound to any host)
+
+Status: **implemented** on `codex/oron-vercel-persistence`, **verified offline** with synthetic data. No hosted database or object store has been used.
+
+- `site/lib/host/persistence/libsql-d1.ts` implements the D1 contract over a `SqlPort` (a libSQL primary). `batch` is one write transaction, `meta.changes` is per statement and counts returned rows for a write with `RETURNING`, and `withSession` is the same primary.
+- `site/lib/host/persistence/blob-r2.ts` implements the R2 methods Oron uses over a `BlobPort` (a private Blob store). Objects are private, keys are escaped reversibly, reads bypass the cache, pages are capped at 1000, and only `contentType` is kept.
+- `site/lib/host/persistence/rehearsal.ts` exports a store to row and object manifests with SHA-256 digests, restores it under a lease into an empty target, and verifies it. A composition may bind a restored store only after `assertRestoreVerified` passes for the approved manifest digest.
+
+Neither composition root imports these modules. The Vercel composition still serves the in-memory fixtures and Sites is unchanged. Constraints, the choice and the gates are in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md).

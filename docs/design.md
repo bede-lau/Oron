@@ -664,3 +664,18 @@ Limits: token at most 2048 characters, session at most 12 hours, secret at least
 
 None of these rows is live-cloud or signed-in evidence.
 ||||||| 79b8346
+
+## Persistence adapters and migration rehearsal (offline)
+
+Lifecycle: export (read only, bounded pages, quiet-source check, link check) produces a manifest; the operator approves its digest; restore claims the target with a lease, checks every archive part, then writes chunk by chunk in guarded atomic batches and object by object; verification recomputes the target manifests and link checks, then marks the target verified. Limits: 200 rows per chunk by default (500 at most), 1000 objects per listing page, restore lease 5 minutes by default.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Atomic batch, per-statement changes, compare-and-swap, single winner, `RETURNING` changes, on the libSQL engine and the preview fixture | verified (in-memory engine) | `tests/persistence-contract.test.ts` |
+| Integers beyond 2^53 refused on read, carried exactly by export | verified (in-memory engine) | both persistence test files |
+| Private objects, exact keys, overwrite, uncached reads, bounded pages, batch delete | verified (fake Blob port) | `tests/persistence-contract.test.ts` |
+| Store captures, chat attachments, owner isolation and the scheduler tick lock on the adapters | verified (in-memory engine, fake Blob port) | `tests/persistence-contract.test.ts` |
+| Row and object manifests with digests; restore, rerun and verification | verified (synthetic) | `tests/persistence-rehearsal.test.ts` |
+| Refusals: unapproved manifest, altered archive, mixed epochs, stale or replaced lease, failed batch, missing object, cross-owner link, occupied or altered target, writer during export, unknown table, schema drift, inexact value | verified (synthetic) | `tests/persistence-rehearsal.test.ts` |
+| Hosted Turso and hosted Blob behaviour, limits and latency | intended, gated | [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
+| Export from Sites D1 and R2 | intended, gated | [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md) |

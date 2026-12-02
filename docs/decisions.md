@@ -573,3 +573,11 @@ Storage on Vercel is fixture only: an in-memory SQLite database behind the D1 co
 
 Native Next.js build was chosen on evidence: with next 16.3.4 from the lockfile, the unmodified application compiles and type checks under `next build` (Turbopack), failing only at the unresolved `cloudflare:workers` module. Node 22.13 or later (the `engines` floor) provides `node:sqlite` without a flag. Everything beyond the fixture candidate is gated and listed in docs/vercel-runtime/MIGRATION.md.
 ||||||| 79b8346
+
+## 2026-12-02 · Persistence adapters for the Vercel host, and a rehearsed restore
+
+Use a libSQL primary behind the D1 contract and a private Blob store behind the R2 contract, each through a narrow port, after recording what breaks parity (docs/vercel-runtime/PERSISTENCE.md). Three constraints are enforced in the adapters instead of being left to callers: a write with `RETURNING` reports its returned rows as changes, because the driver reports none; integers beyond 2^53 fail instead of rounding; reads never use a replica or a cache, because leases and compare-and-swap need read-your-writes. Blob keeps `contentType` only, so `contentDisposition` is reported as not preserved; Oron already derives download headers from the attachment record. No stable contract changed, and no composition root binds the adapters yet: that needs a provisioned store, owner-supplied credentials and the same contract suite passing against the hosted services.
+
+Migration is a rehearsed, fenced procedure rather than a copy. An export carries an epoch and digests for every row chunk and object. A restore needs the operator-approved manifest digest, an empty target or the same unfinished restore, and a lease that every batch checks inside its own transaction. A differing row or object is never overwritten, a verified target is never restored again, and a store counts as usable only after verification of rows, objects and owner links. The link check is strict: a record that names a missing object stops an export. Production data may contain such records, so a real run may need a reviewed allowance; none exists yet.
+
+`@libsql/client` 0.18.0 is a development dependency for the contract suite only. `@vercel/blob` is not installed; its adapter is tested against an in-memory port that encodes the documented behaviour, which is fixture evidence.

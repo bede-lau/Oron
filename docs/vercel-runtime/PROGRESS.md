@@ -34,3 +34,10 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - Phase 1 milestone 78fe62c stays on codex/oron-vercel-runtime, untouched. This branch starts from it plus a merge of main 700be46 (includes 87c8dfe). Conflicts were append-only doc sections; both sides kept.
 - Merged tree verified on Node v24.23.0: lint exit 0; test:backend 3591 tests, 3573 pass, 0 fail, 18 skipped; Sites build exit 0; workerd checks 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel exit 0; next start e2e 2/2; tsc exit 0 after the fresh build (one earlier tsc run exited 2 on a stale git-ignored .next/types from the pre-merge build).
 - Probed @libsql/client 0.18.0 (:memory:) and read @vercel/blob 2.9.0 types in a scratch directory outside the repo. Findings go to PERSISTENCE.md before any adapter code.
+- Added devDependency @libsql/client 0.18.0 (exact) and lib/host/persistence/libsql-d1.ts, blob-r2.ts (one command). Tests pending.
+- Added lib/host/persistence/rehearsal.ts (export, protected restore, verification). Tests pending.
+- Added tests/vercel-blob-port-fake.ts and tests/persistence-contract.test.ts. First run pending.
+- persistence-contract.test.ts 5/5 on first run. Added tests/persistence-rehearsal.test.ts; first run pending.
+- Rehearsal tests: first run failed in the test source (node:sqlite fixture cannot report a rowid above 2^53; the large integer moved to a non-key column), second run 8/9 (Blob derives a disposition for every object, expectation corrected). Rerun pending.
+- persistence-rehearsal.test.ts 10/10, persistence-contract.test.ts 5/5. Docs updated (architecture, design, decisions, MIGRATION gate 2). Full verification pending.
+- Phase 2 final evidence on Node v24.23.0 (all exit 0): tsc; lint 0 errors; test:backend 3606 tests, 3588 pass, 0 fail, 18 skipped (opt-in live); Sites build; workerd checks 64 tests, 54 pass, 0 fail, 10 skipped (opt-in live); build:vercel; next start e2e 2/2. Not verified: hosted Turso, hosted Blob, Node 22.13.
