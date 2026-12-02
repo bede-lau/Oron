@@ -21,16 +21,27 @@ const day = new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'n
 const dateStr = (value:string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) ? day.format(new Date(value)) : '';
 const titleOf = (title:unknown) => redactCredentials(String(title ?? '')).replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/\s+/g,' ').trim().slice(0,240) || 'Untitled commitment';
 
-export function commitmentInventoryRequest(message:string):Request|null {
-  const text = message.trim().replace(/[.!?]+$/, '');
-  const review = /^(?:(?:please|can you|could you) )?(?:reopen|open|show|bring up)(?: me)? (?:the )?(?:(?:pending|linked) )?(?:approval|review|draft) (?:for|on) (?:my )?commitment (?:#\s*)?([1-6])$/i.exec(text);
-  if (review) return {operation:'review',position:Number(review[1])};
-  const detail = /^(?:(?:please )?(?:show|check|open)(?: me)? (?:the )?(?:status (?:of|for) )?|what(?:’s|'s| is) the status (?:of|for) |status (?:of|for) )?(?:my )?commitment (?:#\s*)?([1-6])(?:[,.]? (?:and )?(?:cite|with|show|include)(?: me)? (?:its |the )?sources?)?$/i.exec(text);
-  if (detail) return {operation:'status',position:Number(detail[1])};
-  if (/^(?:(?:show|list)(?: me)? )?(?:more|next) (?:open )?commitments$/i.test(text)) return {operation:'more'};
-  if (/^(?:please )?(?:(?:show|list|check|tell me)(?: me)? (?:all )?(?:my |the )?(?:open |unfinished |pending |outstanding |saved )?commitments|(?:what|which) (?:are )?(?:my )?(?:open |unfinished |pending |outstanding )?commitments(?: (?:are )?(?:still )?(?:open|unfinished|pending|outstanding))?|what (?:did|have) i promise(?:d)? to do|what commitments do i (?:still )?have|do i have (?:any )?(?:open |unfinished |pending |outstanding )?commitments)$/i.test(text))
-    return {operation:'list'};
-  return null;
+const ordinalPositions:Record<string,number> = { first:1, second:2, third:3, fourth:4, fifth:5, sixth:6 };
+const cardinalPositions:Record<string,number> = { one:1, two:2, three:3, four:4, five:5, six:6 };
+
+export function commitmentInventoryRequest(message:string, args:Record<string,unknown>):Request|null {
+  const {operation,position}=args;
+  if (operation==='list'||operation==='more') return position===null?{operation}:null;
+  if ((operation!=='status'&&operation!=='review')||typeof position!=='number'
+    ||!Number.isInteger(position)||position<1||position>pageSize) return null;
+  const text=message.toLowerCase();
+  const matches=new Set([
+    ...Array.from(text.matchAll(/\b(\d+)(?:st|nd|rd|th)?\b/g),match=>Number(match[1])),
+    ...Array.from(text.matchAll(/\b(first|second|third|fourth|fifth|sixth)\b/g),match=>ordinalPositions[match[1]]),
+    ...Array.from(text.matchAll(/\b(?:number|item|commitment)\s+(one|two|three|four|five|six)\b/g),match=>cardinalPositions[match[1]]),
+  ]);
+  return matches.size===1&&matches.has(position)?{operation,position}:null;
+}
+
+export function currentCommitmentInventory(value:unknown, now=Date.now()):View|null {
+  if (!value||typeof value!=='object') return null;
+  const view=value as View;
+  return Number.isFinite(view.expiresAt)&&view.expiresAt>now&&Array.isArray(view.slots)?view:null;
 }
 
 const confirmed = `FROM records f
@@ -67,7 +78,7 @@ function originRunGuard(owner:string,run:{id:string;conversationId:string;status
 }
 
 export async function commitmentInventoryForTurn(owner:string, request:Request, previous?:View|null) {
-  const now=Date.now(), view=previous && Number.isFinite(previous.expiresAt) && previous.expiresAt > now ? previous:null;
+  const now=Date.now(), view=currentCommitmentInventory(previous,now);
   if (request.operation === 'status' || request.operation === 'review') {
     const slot=view?.slots?.[request.position-1];
     if (!slot) return {reply:response('Ask me what commitments are open first')};

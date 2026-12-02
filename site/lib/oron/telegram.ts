@@ -873,13 +873,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     // Completed and replayed outcomes both carry the original user-message ID, so
     // deferred memory learning is released exactly once, after confirmed delivery.
     const conversation=await conversationStore(db()).defaultConversation(owner);
-    const boundWorkflowStop=!!(modelTasks&&askOptions.ownerTelegramText&&/\b(?:stop|cancel|abort)\b/i.test(prompt)
-     &&(await import('./workflow-stop')).workflowStopRequest(prompt));
-    const inventoryRequest=modelTasks&&askOptions.ownerTelegramText&&/\b(?:commitments?|promise[ds]?)\b/i.test(prompt)
-     ?(await import('./commitment-inventory')).commitmentInventoryRequest(prompt):null;
-    const boundControl=boundWorkflowStop||!!inventoryRequest||askOptions.ownerTelegramText&&/\bcommitment\b/i.test(prompt);
-    const retireUnpairedControl=async()=>{
-     if(!boundControl&&!imageTurn)return false;
+    const retireUnpairedTurn=async()=>{
      const current=await settings(owner),original=askOptions.telegramCommitmentPair;
      if(current.telegramChatId===original.chatId&&current.telegramUserId===original.userId)return false;
      await db().prepare("UPDATE telegram_updates SET status='done',updated_at=? WHERE id=? AND status='processing' AND reply=?")
@@ -905,7 +899,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       if(uploads.length){try{await deleteChatAttachments(owner,uploads,conversation.id);}catch{await queueChatAttachmentCleanup(owner,conversation.id,uploads.map(file=>file.id)).catch(()=>undefined);}}
       uploads=[];
      }
-     if(await retireUnpairedControl())return null;
+     if(await retireUnpairedTurn())return null;
      if(imageTurn&&!(error instanceof TurnUncertainError)){
       // Then retire, retry or tell the owner what happened.
       if(error instanceof TelegramImageRetired){imageFailure=TELEGRAM_IMAGE_RESEND;return null;}
@@ -922,28 +916,27 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
      await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
      return;
     }
-    if(!outcome||await retireUnpairedControl())return;
+    if(!outcome||await retireUnpairedTurn())return;
     const {reply,actionIds=[],userId,assistantId}=telegramTurnReply(outcome);askMs=elapsedMs(askStarted,monotonicNow());
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
     const sendStarted=monotonicNow();
-    const watchRequest=/\bdecision\b/i.test(prompt)&&(await import('./decision-watch')).decisionWatchDirective(prompt);
-    const bindGeneralReply=boundControl||!!imageTurn||!!watchRequest||!!(task&&'continueChat' in task);
-    await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true,
-     ...(bindGeneralReply?{binding:askOptions.telegramCommitmentPair}:{})});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}
-    if(inventoryRequest?.operation==='review'){
-     if(assistantId&&actionIds.length===1){
+    await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true,binding:askOptions.telegramCommitmentPair});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}
+    if(assistantId&&actionIds.length){
+     const saved=await get(owner,'message',assistantId);
+     // The committed response, rather than the wording of the incoming text, identifies a scoped approval.
+     // A missing response cannot be used to issue an ordinary unscoped button.
+     if(saved?.commitmentInventoryReply||saved?.commitmentReviewRef){
       const presentingMessage={id:assistantId,conversationId:conversation.id};
-      const saved=await get(owner,'message',assistantId);
-      const ref=(await import('./commitment-review')).readCommitmentReviewRef(saved?.commitmentReviewRef);
-      if(ref&&ref.actionId===actionIds[0])await sendActionReview(owner,ref.actionId,String(message.chat.id),String(message.from.id),token,{
+      const ref=(await import('./commitment-review')).readCommitmentReviewRef(saved.commitmentReviewRef);
+      if(ref&&actionIds.length===1&&ref.actionId===actionIds[0])await sendActionReview(owner,ref.actionId,pair.chatId,pair.userId,token,{
        pendingOnly:true,checkPair:true,commitmentReview:{ref,presentingMessage},
       });
-      else await sendPlainText(owner,'That review changed. Ask me to reopen it again',askOptions.telegramCommitmentPair);
-     }
-    }else for(const actionId of new Set(actionIds))
-     await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true,checkPair:bindGeneralReply});
+      else await sendPlainText(owner,'That review changed. Ask me to reopen it again',pair);
+     }else if(saved)for(const actionId of new Set(actionIds))
+      await sendActionReview(owner,actionId,pair.chatId,pair.userId,token,{pendingOnly:true,checkPair:true});
+    }
     sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
