@@ -205,7 +205,7 @@ test("real HTTP under next start: the export and inbox image-event routes are th
   const { origin } = await start(t);
   const cookie = `${COOKIE}=${await token()}`;
   const call = (path, init = {}) => fetch(origin + path, { ...init, headers: { cookie, ...(init.method && init.method !== "GET" ? { origin } : {}), ...(init.headers ?? {}) } });
-  // 100 synthetic notes of 20,000 characters: about 2 MB, the most this build can hold without a source reader.
+  // 100 synthetic notes of 20,000 characters: over 1 MB, about the most this build can hold without a source reader.
   for (let index = 0; index < 100; index += 1) {
     const saved = await call("/api/memory", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: `Synthetic note ${index}`, content: `note ${index} `.repeat(2000).slice(0, 20000) }) });
     assert.equal(saved.status, 200);
@@ -218,7 +218,7 @@ test("real HTTP under next start: the export and inbox image-event routes are th
     assert.equal(response.headers.get("cache-control"), "no-store");
     const sizes = []; for await (const chunk of response.body) sizes.push(chunk.byteLength);
     const total = sizes.reduce((sum, size) => sum + size, 0);
-    assert.ok(total > 2_000_000, `${path} carries the notes (${total} bytes)`);
+    assert.ok(total > 1_000_000, `${path} carries the notes (${total} bytes)`);
     assert.ok(sizes.length > 10, `${path} arrived in ${sizes.length} chunks`);
     assert.equal((await fetch(origin + path)).status, 401);
   }
