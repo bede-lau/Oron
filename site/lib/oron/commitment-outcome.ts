@@ -3,7 +3,7 @@ import type { ActionProviderReceipt } from './action-types';
 import { HttpError } from './auth';
 import { autoMemorySnapshots } from './auto-memory';
 import { confirmedCommitments, type CommitmentReplyPair, type CompletionPlan, type SavedCompletionPlan, type SavedCompletionBinding } from './commitment-outcome-store';
-import { bindDirectCompletion, readDirectCompletion } from './commitment-action-outcome';
+import { bindDirectCompletion, linkedActionRecovery, readDirectCompletion } from './commitment-action-outcome';
 import { directActionContract, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
 import { redactCredentials } from './credential-guard';
 import { evidenceAnchorScopeSql } from './evidence-anchor-sql';
@@ -131,6 +131,86 @@ async function runProvenance(owner: string, run: WorkflowRun, contextMessageRefs
     contextMessageRefs: [...contextMessageRefs, ...run.lineage.contextMessageRefs] };
 }
 
+/** Expose one existing pending approval from the saved outcome binding. */
+export async function pendingCommitmentAction(owner:string, item:RecordItem, confirmationId:string) {
+  const plan = item.commitment?.completionPlan as SavedCompletionBinding | undefined;
+  const conversationId = item.commitment?.conversationId;
+  if (!active(item) || !plan || plan.state !== 'tracking' || item.title !== plan.commitmentTitle
+    || typeof conversationId !== 'string' || typeof plan.instructionMessageId !== 'string') return null;
+  if (isDirectActionTarget(plan.target)) {
+    const proof = await linkedActionRecovery(owner,{id:item.id,instructionId:plan.instructionMessageId},Date.now());
+    if (!proof || !['draft','approved'].includes(proof.action.status)) return null;
+    return {action:proof.action, directGuard:proof.guard, provenance:{contextMessageRefs:proof.contextMessageRefs}, instructionId:plan.instructionMessageId};
+  }
+  if (plan.target !== undefined) return null;
+  const run = await currentRun(owner,conversationId,plan);
+  if (!run || run.status !== 'awaiting_approval') return null;
+  const states = await readWorkflowActionSteps(owner,run);
+  const awaiting = states.filter(({state})=>state.status === 'awaiting_approval');
+  if (awaiting.length !== 1 || states.some(({action,state})=>['unknown','executing'].includes(action?.status ?? '') || state.status === 'paused_unknown')) return null;
+  const action = awaiting[0]?.action;
+  if (!action || !['draft','approved'].includes(action.status)) return null;
+  const ids = [...new Set([confirmationId,item.commitment.reviewMessageId,plan.instructionMessageId,...plan.evidenceMessageIds]
+    .filter((id):id is string=>typeof id==='string'))];
+  const provenance = await runProvenance(owner,run,ids.map(id=>({id,conversationId})));
+  return provenance ? {action,run,provenance,instructionId:plan.instructionMessageId} : null;
+}
+
+/** Read a confirmed commitment in its original chat without changing it. */
+export async function readSavedCommitmentOutcome(owner: string, conversationId: string,
+  {item, confirmationId}: Awaited<ReturnType<typeof confirmedCommitments>>[number]) {
+  const snapshot = { id: item.id, updatedAt: item.updatedAt, status: String(item.status) };
+  const ids = [confirmationId, item.commitment.reviewMessageId].filter((id): id is string => typeof id === 'string');
+  const contextMessageRefs = ids.map(id => ({ id, conversationId }));
+  const attached = item.commitment.completionPlan as SavedCompletionBinding | undefined;
+  const gmailSource = item.commitment.gmailSource;
+  const gmail = gmailSource ? await import('./gmail-commitment-source') : null;
+  const documentSource = item.commitment.documentSource;
+  const document = documentSource ? await import('./commitment-document-source') : null;
+  const checked = document && await document.readCommitmentDocument(owner,documentSource.provider,documentSource.id,documentSource);
+  const sourceGuard = (checked && checked.guard) ?? (gmail && await gmail.gmailCommitmentGuard(owner,gmailSource));
+  const citation = checked && document ? document.commitmentDocumentCitation(checked.source)
+    : gmail && sourceGuard ? gmail.gmailCommitmentCitation(gmailSource) : null;
+  const statusReply = (summary: string, sources: AssistantReply['sources'] = [], guard?: {sql:string;bindings:(string|number)[]}) => ({
+    reply: reply(summary, citation && !sources.some(source => source.url === citation.url) ? [...sources,citation] : sources),
+    proofGuard: guard && sourceGuard ? {sql:guard.sql+sourceGuard.sql,bindings:[...guard.bindings,...sourceGuard.bindings]} : guard || sourceGuard || undefined,
+  });
+  if (attached?.state === 'stopped' && active(item)) {
+    const subject = isDirectActionTarget(attached.target) ? directActionContract(attached.target).watchingFor : null;
+    return { ...statusReply(`Still open. I stopped checking for ${subject ?? 'the result'}`), snapshot, provenance:{contextMessageRefs} };
+  }
+  if (!attached || attached.commitmentTitle !== item.title || attached.state === 'unavailable') {
+    const summary = item.status === 'completed' ? 'That commitment is marked done' : !active(item) ? 'That commitment is closed'
+      : attached ? 'Still open. I couldn’t verify what was linked to this commitment' : 'That commitment is still open';
+    return { ...statusReply(summary), snapshot, provenance: { contextMessageRefs } };
+  }
+  if (attached.target !== undefined) {
+    const result = isDirectActionTarget(attached.target) && await readDirectCompletion(owner,conversationId,item,attached);
+    if (!result) return { ...statusReply(item.status === 'completed' ? 'That commitment is marked done'
+      : 'Still open. I couldn’t verify the linked action here'), snapshot, provenance:{contextMessageRefs} };
+    return { ...statusReply(result.summary,result.sources,result.proofGuard), snapshot,
+      provenance:{contextMessageRefs:result.contextMessageRefs} };
+  }
+  const run = await currentRun(owner, conversationId, attached);
+  const provenance = run && await runProvenance(owner, run, [...contextMessageRefs, ...attached.evidenceMessageIds.map(id => ({ id, conversationId })), { id: attached.instructionMessageId, conversationId }]);
+  if (!run || !provenance) return { ...statusReply(item.status === 'completed' ? 'That commitment is marked done' : 'Still open. I couldn’t verify the linked plan here'), snapshot, provenance: { contextMessageRefs } };
+  const proof = item.status === 'completed' && attached.state === 'verified' ? await receiptProofs(owner, run) : null;
+  const steps = active(item) ? await readWorkflowActionSteps(owner, run) : [];
+  const currentActions = steps.flatMap(({ action }) => action ? [{ id:action.id, revision:action.revision, status:action.status }] : []);
+  const statuses = new Set(currentActions.map(action => action.status));
+  const summary = proof ? 'Done. I verified the linked plan'
+    : item.status === 'completed' ? 'That commitment is marked done'
+    : !active(item) ? 'That commitment is closed'
+    : statuses.has('cancelled') || statuses.has('failed') || ['cancelled', 'stale', 'partial', 'failed'].includes(run.status)
+      ? 'Still open. The plan stopped before I could verify it'
+    : statuses.has('unknown') || statuses.has('executing') ? 'Still open. I couldn’t confirm the provider result yet'
+    : statuses.has('draft') ? 'Still open. The plan is waiting for your approval'
+    : statuses.has('approved') ? 'Still open. The approved action hasn’t run yet'
+    : 'Still open. I’ll check the linked plan before marking it done';
+  return { ...statusReply(summary, proof?.map(({title, url}) => ({title, url}))), snapshot, provenance, run,
+    actions: proof ? proof.map(({id,revision}) => ({id,revision,status:'succeeded'})) : currentActions };
+}
+
 export async function commitmentOutcomeForTurn(owner: string, conversationId: string, message: string, args: Data, durable: boolean, telegram?: CommitmentReplyPair) {
   if (args.operation !== 'link' && args.operation !== 'status' && args.operation !== 'stop') return { reply: reply('Which saved commitment should I check?') };
   const title = namedTitle(message, 'commitment', args.commitmentTitle);
@@ -138,6 +218,7 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const found = await confirmedCommitments(owner, conversationId, title);
   if (!found.length) return { reply: reply('I couldn’t find that saved commitment in this chat') };
   if (found.length !== 1) return { reply: reply('I found more than one commitment with that title') };
+  if (args.operation === 'status') return readSavedCommitmentOutcome(owner,conversationId,found[0]);
   const { item, confirmationId } = found[0];
   const snapshot = { id: item.id, updatedAt: item.updatedAt, status: String(item.status) };
   const captureIds = [confirmationId, item.commitment.reviewMessageId].filter((id): id is string => typeof id === 'string');
@@ -157,50 +238,6 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
     const plan = { ...saved, stopTracking:true as const };
     const subject = directActionContract(attached.target).watchingFor ?? 'the result';
     return { reply:reply(`I’ll stop checking for ${subject}. The commitment stays open`), snapshot, plan, provenance:{contextMessageRefs} };
-  }
-  if (args.operation === 'status') {
-    const gmailSource = item.commitment.gmailSource;
-    const gmail = gmailSource ? await import('./gmail-commitment-source') : null;
-    const sourceGuard = gmail && await gmail.gmailCommitmentGuard(owner, gmailSource);
-    const citation = gmail && sourceGuard ? gmail.gmailCommitmentCitation(gmailSource) : null;
-    const statusReply = (summary: string, sources: AssistantReply['sources'] = [], guard?: {sql:string;bindings:(string|number)[]}) => ({
-      reply: reply(summary, citation && !sources.some(source => source.url === citation.url) ? [...sources,citation] : sources),
-      proofGuard: guard && sourceGuard ? {sql:guard.sql+sourceGuard.sql,bindings:[...guard.bindings,...sourceGuard.bindings]} : guard || sourceGuard || undefined,
-    });
-    if (attached?.state === 'stopped' && active(item)) {
-      const subject = isDirectActionTarget(attached.target) ? directActionContract(attached.target).watchingFor : null;
-      return { ...statusReply(`Still open. I stopped checking for ${subject ?? 'the result'}`), snapshot, provenance:{contextMessageRefs} };
-    }
-    if (!attached || attached.commitmentTitle !== item.title || attached.state === 'unavailable') {
-      const summary = item.status === 'completed' ? 'That commitment is marked done' : !active(item) ? 'That commitment is closed'
-        : attached ? 'Still open. I couldn’t verify what was linked to this commitment' : 'That commitment is still open';
-      return { ...statusReply(summary), snapshot, provenance: { contextMessageRefs } };
-    }
-    if (attached.target !== undefined) {
-      const result = isDirectActionTarget(attached.target) && await readDirectCompletion(owner,conversationId,item,attached);
-      if (!result) return { ...statusReply(item.status === 'completed' ? 'That commitment is marked done'
-        : 'Still open. I couldn’t verify the linked action here'), snapshot, provenance:{contextMessageRefs} };
-      return { ...statusReply(result.summary,result.sources,result.proofGuard), snapshot,
-        provenance:{contextMessageRefs:result.contextMessageRefs} };
-    }
-    const run = await currentRun(owner, conversationId, attached);
-    const provenance = run && await runProvenance(owner, run, [...contextMessageRefs, ...attached.evidenceMessageIds.map(id => ({ id, conversationId })), { id: attached.instructionMessageId, conversationId }]);
-    if (!run || !provenance) return { ...statusReply(item.status === 'completed' ? 'That commitment is marked done' : 'Still open. I couldn’t verify the linked plan here'), snapshot, provenance: { contextMessageRefs } };
-    const proof = item.status === 'completed' && attached.state === 'verified' ? await receiptProofs(owner, run) : null;
-    const steps = active(item) ? await readWorkflowActionSteps(owner, run) : [];
-    const currentActions = steps.flatMap(({ action }) => action ? [{ id:action.id, revision:action.revision, status:action.status }] : []);
-    const statuses = new Set(currentActions.map(action => action.status));
-    const summary = proof ? 'Done. I verified the linked plan'
-      : item.status === 'completed' ? 'That commitment is marked done'
-      : !active(item) ? 'That commitment is closed'
-      : statuses.has('cancelled') || statuses.has('failed') || ['cancelled', 'stale', 'partial', 'failed'].includes(run.status)
-        ? 'Still open. The plan stopped before I could verify it'
-      : statuses.has('unknown') || statuses.has('executing') ? 'Still open. I couldn’t confirm the provider result yet'
-      : statuses.has('draft') ? 'Still open. The plan is waiting for your approval'
-      : statuses.has('approved') ? 'Still open. The approved action hasn’t run yet'
-      : 'Still open. I’ll check the linked plan before marking it done';
-    return { ...statusReply(summary, proof?.map(({title, url}) => ({title, url}))), snapshot, provenance, run,
-      actions: proof ? proof.map(({id,revision}) => ({id,revision,status:'succeeded'})) : currentActions };
   }
   if (!active(item)) return { reply: reply('That commitment is already closed'), snapshot, provenance: { contextMessageRefs } };
   const targets = directActionTargets.filter(target => args[directActionContract(target).argument] != null);

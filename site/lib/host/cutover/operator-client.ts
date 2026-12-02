@@ -72,6 +72,7 @@ export function createOperatorClient(input: { send: OperatorSend; secret: string
         return rows;
       },
       pulse: async () => (await header<{ pulse: string }>("pulse", { epoch })).pulse,
+      transient: () => header<{ rows: number; objects: number }>("transient", { epoch }),
       async objectKeys() {
         const found: Array<{ key: string; size: number }> = [];
         let cursor: string | null = null;

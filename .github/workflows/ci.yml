@@ -68,3 +68,6 @@ jobs:
       - name: Telegram relay tests
         working-directory: telegram-relay
         run: node --test tests/*.test.mjs
+      - name: Signed agent runtime tests
+        working-directory: agent-runtime-service
+        run: npm ci --ignore-scripts && npm test

@@ -184,7 +184,9 @@ Private Telegram can create the same review from a directly typed public-topic c
 
 ## Manual budget period
 
-The private ledger exposes the same reviewed entry list. A selected calendar month filters that list by the date the student entered. The browser derives totals by currency through the existing integer-minor-unit helpers, and the limit and set-aside fields are local to the active comparison. Entry review, storage and delivery keep using the existing actor-scoped route.
+The private ledger filters manual entries by the date the student entered. The owner calculator keeps its fields in the open view. An enrolled student can load private targets for one selected month and choose a currency and optional expense category. Comparisons use integer minor units and present recorded expenses, estimates and an optional set-aside separately. The selected month has its own loading, retry and current states.
+
+A target can be absent, current or awaiting an exact save or removal review. Confirmation checks the student grant, target revision and the encrypted storage revision. A stale review returns to the current target and requires a fresh decision. After an uncertain response, a read-only status check can recover the exact receipt or show that the review is still ready. Removing a target leaves a short-lived replay fence and preserves ledger entries. [Student targets](../site/lib/oron/student-monthly-budget.ts) · [Ledger panel](../site/app/student-monthly-budget.tsx)
 
 ## Provider-side Inbox search
 
@@ -369,7 +371,6 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 - The inner loop continues with `previous_response_id`, so requests are sent with `store: true`. OpenAI therefore retains the task instruction, the model's actions and the screenshots of the public store pages as stored response state under its own retention policy. Oron keeps no screenshots: they are held in memory for one turn and never written to a store or log. This is one reason nothing private may enter the VM.
 - The executor service keeps jobs and leases in memory and is single-instance: run one process. Jobs are lost on restart; sandboxes are not, so the service reconciles against the provider on start and every minute, and the provider TTL is the backstop. Stored jobs are capped (200) and finished jobs are dropped after 24 hours; a job whose sandbox is not confirmed removed is kept until it is. A request key names one task; reuse for a different task is refused.
 
-
 ## Tracked Telegram calendar commitments
 
 An ordinary owner commitment can start in typed, unscoped chat in Telegram or on the web. The shared model router selects `capture_personal_commitment` and proposes literal fields from that turn. The handler checks those fields, resolves a single local day and one-off reminder time, and uses the existing private review in chat. An exact confirmation can resume the latest review after a detour. The follow-up write checks that the review still exists, matches the proposal, and is current. It records that review message as evidence. A reminder is optional and delivery leaves the commitment unfinished. The provider-backed invitation path below uses its own evidence and approval rules.
@@ -417,6 +418,10 @@ For an explicit sequence of writes, the model can select the reviewed-workflow t
 The workflow checks the connected account's required action permissions before asking the planner for a graph. The runner owns verification of each approved action. A planner request for a separate verifier gets bounded feedback to use the action's existing provider readback.
 
 A workflow-created draft stores its run ID. The action store enforces that the same run and step are active when it claims the exact approved write. The shared Telegram watch follows the saved action receipt and delegates readback to its provider adapter. A verified result advances the existing workflow under its own lease. Each subsequent write gets a fresh review in the original chat. The workflow and action stores remain authoritative for progress and receipts.
+
+An interactive web execution records its surface inside the approval claim. Scheduled workflow receipt discovery uses that marker to find a verified web action for an exact Telegram-origin plan, even if the web response and draft preparation already finished. It uses the existing dependency and lineage checks and never rereads an already verified provider receipt. The same action-keyed watch retains a content-free completion marker until the execution falls out of discovery, including when a Telegram callback armed the watch before the web claim.
+
+Source refresh tracks observation time separately from revision identity. The source store compares provider metadata without its retrieval time and fingerprints the ordered imported bodies, including text beyond the aggregate preview. Stable refreshes preserve the source revision and index. A real body or metadata change advances the revision, and revocation discards the stored fingerprint.
 
 A progress tool can recall a committed plan after intervening turns. Resolve the current owner and conversation, check the original response plus active evidence, then read the current action status and provider receipts. Reopen only its existing pending review. Commit the progress reply against the same plan, evidence and action revisions so an intervening cancellation or privacy change cannot save an outdated answer.
 
@@ -514,6 +519,57 @@ A typed owner capture can specify one direct Gmail message link. The workspace s
 
 The saved commitment can show its original message alongside a separately verified action receipt. A request for status checks the current Gmail scope before rendering the original citation. On Telegram, links appear on request.
 
+### Private student merchant requests
+
+The signed student workspace hosts editable drafts for four merchant requests. One sealed review binds the current grant, exact fields and target version. A conditional insert or update saves the encrypted draft. A status check can return the receipt after an interruption. Copy uses the exact saved version. A separately reviewed follow-up binds the current draft version and saves one workspace-only task through the student commitment store. The student makes the call or sends the message through their own provider.
+
+## Exact Notion and Drive evidence for owner commitments
+
+The document adapter can read an authorized body on explicit request. The review binds the selected capability, provider version, canonical source ID and a digest of the bounded text. Notion reads one page's top-level text and unchecked tasks. Drive reads one Google Docs export or approved plain-text or Markdown file. The interpreter sees eligible lines only. The Site verifies a literal task and deadline and confirms source access before committing the existing private capture.
+
+The owner can attach a selected Notion page or supported Drive file to a typed commitment in Telegram or web chat. The private model selector receives a description of the operation. The adapter registry resolves the exact provider ID, checks the saved app scope and fetches only metadata. Notion requires the selected page to be imported and eligible. Drive checks the saved type and optional folder against the selected file. The task and due date come from the owner.
+
+The shared confirmation transaction checks the current source and connection, the version observed during review and the exact chat review. Status still works after a source changes or loses access. The original citation drops from fresh status replies when it cannot be verified. Action approval and provider readback follow their existing separate lifecycle.
+
+### Exact group meeting details
+
+The group proposal carries the selected format and optional meeting details. The selected format is separate from a member’s preference. A change to the time, format or place creates a new proposal ID, clears votes and invalidates old approvals for an unstarted Calendar copy. A private calendar export and reviewed Google event name the same agreed place. A provider receipt must match the reviewed location. Telegram uses a generic notice scoped to the current proposal.
+
+## Owner commitment inventory across private chats
+
+The owner can list confirmed unfinished commitments across their private conversations. The inventory reader bounds each page, orders explicit deadlines first and stores short-lived positions against confirmed record IDs. A selected item uses its original conversation and the same outcome reader as named status. The read transaction rechecks the selected commitment, evidence and Telegram pairing. The page and its selection grant no write rights.
+
+
+
+
+## Private Telegram images as turn evidence
+
+`site/lib/oron/telegram-images.ts` is the image intake adapter for the linked owner's private chat. It reads a photo (largest size within the limit) or an image document (JPEG, PNG, WebP, GIF, 4 MB), and keeps a `telegram-image-ref` record per image message: chat, user, message and update IDs, the Telegram file identity, MIME, declared size, forwarded and album flags, the privacy revision, a five-minute adoption window, a 24-hour retention and the update that claimed it. It stores no bytes and no provider file path. The existing durable webhook (`telegram_updates` insert, claim, retry) admits the update; nothing new is registered with Telegram.
+
+Authority is the owner's own words only. A caption on the owner's own photo, typed text, or a reply to an image can start a turn. A forwarded caption, a forwarded text and anything written inside the picture are evidence. Three bindings attach an image to a turn:
+
+| Binding | Rule |
+| --- | --- |
+| Caption | The owner's own, unforwarded caption on one image. An album caption asks which image. |
+| Explicit reply | The reply names the image. It is used through its reference while the reference matches the current chat, user and privacy revision, for 24 hours. A missing reference asks for a re-send. |
+| Recent image | Typed text adopts an image only when it is a schedule or booking request that points at media (a bare "this", "that" or "it", or "the screenshot") and exactly one eligible image is waiting. Eligible means the owner's own captionless, unforwarded, non-album image (`implicit`), inside its five-minute window, earlier than the text and unclaimed. A request with its own subject ("Schedule a call with Ada tomorrow") never adopts. Several ask which. An image update still in flight asks for a reply. None, expired or already used leaves the turn with no upload and no download. Any use, explicit or adopted, claims the image. |
+
+An image turn skips Telegram task dispatch. The bytes are downloaded with a bounded, identity-checked read, checked against their type signature, then the chat and privacy revision are checked again. Inside the durable turn the image is saved with `saveChatAttachments` and passed to `ask` as an ordinary upload, so the sourced Calendar review (`review_sourced_calendar_event`) reads it as `input_image` and the existing draft, approval and read-back apply unchanged. A definite failed attempt deletes its upload (or queues the existing cleanup record). The reply and any review card are bound to the original pair. Disconnecting Telegram deletes every reference; a new image purges expired references and those of a former chat.
+
+Retry and lifetime. The request hash is keyed by the image message, and a turn the update already committed is found before any image is resolved, so a rejected send is retried from the saved receipt even when the file or its reference is gone. The turn is admitted through `executeTurn` at the privacy revision the image arrived under. The pairing, the reference and the update claim are checked after the download and again inside the turn before anything is stored. A `telegram_updates` row that names Telegram files keeps its payload only while unfinished and for at most one hour; after that the row stays as a dedupe tombstone with no payload and is never run. The reference insert is one conditional statement: it writes only while the update still holds its processing claim (update id and claim id), the privacy revision equals the one read when the update was claimed, and the chat is still the linked one. Finishing an image update advances only that claim or the notice it delivered, so a tombstone written by a forget is never advanced. Every privacy-revision bump (forget, chat deletion) also retires, in the same batch, each unfinished update that names a Telegram file: status `failed`, payload removed, so a webhook retry or drain cannot re-read a forgotten photo at the new revision. The fence is checked before the download, after it, and again after the attachment is stored (the upload is removed when it fails). Typed text asks for a reply whenever an earlier image update from the chat is unfinished, before any older image is considered. References are deleted by the scheduler tick (`telegram-image-purge`), by every privacy-revision bump (forget, chat deletion), on disconnect and on a later image.
+
+The provider verbs book, reserve, register, enrol, RSVP, sign up and tickets ask for the provider's outcome. They are a calendar request only with an explicit calendar destination ("to my calendar") in the same instruction; "Reserve the court and put it on my calendar" still asks for the booking. A verified calendar copy whose evidence is only uploaded files replies "Added to your calendar" (`actionStatusReply`); other verified calendar receipts keep "Booked". "Prepare calendar draft", "Cancel calendar draft" and "Calendar detail: ..." are code-owned commands of an active review: `ask` sends them to the review handler with no router call (typed owner turns only), and the handler still checks expiry, the original upload and the connection. A slot only on offer sets `bookingIntent: 'unresolved'` on the stored review. Only the latest correction "calendar copy" resolves it; a review stored without the field behaves as before.
+
+`attachmentBookingIntent` in `attachment-calendar.ts` separates a calendar copy from a provider booking or registration. Beside an upload, a booking or registration request has no reviewed hand-off, so `ask` states that and asks intent before any routing; it never drafts a calendar copy in its place. The extraction also reports `offersBooking`: for "schedule this" beside a slot that is only on offer, the review asks copy or booking before a payload exists.
+
+## Resume a linked approval from the commitment inventory
+
+A private owner can reopen a linked pending action by its commitment number. The shared outcome reader resolves the exact direct action or the single waiting workflow step. The committed reply keeps the original confirmation, binding instruction, action ID and payload fingerprint. Telegram rechecks the receipt, same owner pairing and target before creating its existing one-use approval card. When tapped, the ordinary approval and execution claims also check the scoped commitment authority. The original provider action, duplicate guard and independent readback remain authoritative.
+
+## Owner drafts from the selected Gmail body
+
+A typed owner request with a direct message link can open one Gmail inline plain-text body and use the existing interpretation model to propose a literal task. The private workspace selector sees neither the link nor email. The extractor receives only the bounded unquoted text and mail direction. Attachments, forwarded parts, quoted replies and signatures never enter its input. The result has no tools other than reporting a candidate. The existing atomic commitment confirmation reopens the exact message and verifies its text digest against the review.
+
 ## Host composition (Sites production, Vercel preview candidate)
 
 Status: **implemented** on `codex/oron-vercel-runtime`, **verified** with fixtures only. Sites is the only production host. Nothing here is deployed.
@@ -538,7 +594,6 @@ Rules for the Vercel composition:
 - The fixture database is per process and is lost on restart. It is not a store and must never hold real data.
 
 The remaining path to a real preview and to cutover is gated in [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md).
-||||||| 79b8346
 
 ## Persistence adapters and migration rehearsal (not bound to any host)
 
@@ -585,6 +640,22 @@ Both adapters reject every other condition instead of ignoring it. A store whose
 - An object store that already carries a marker is never restored into by another database (`target_not_empty` for a fresh database, `pair_mismatch` for a resumed one), and a marker is never overwritten.
 - Failure order: a claim without certification is closed and is completed by a rerun that keeps the same marker; certification without the claim cannot happen. No code path deletes or replaces a marker; removing one is an operator action.
 
+## Request size seam (chat attachments on a host with a smaller body cap)
+
+Status: **implemented** on `codex/oron-vercel-attachments`, **verified locally** with fixtures. Sites is unchanged. Nothing is deployed.
+
+| Contract | Sites | Vercel |
+|---|---|---|
+| Chat attachment transport (`site/lib/host/request-limits.ts`) | `multipart`: one request to `/api/chat` | `staged`: one request per file to `/api/chat-uploads`, then `send` |
+| Who decides | the composition root (`HOST_KIND`), never a request value | same |
+| Limits | 5 files, 4 MiB each, 6 MiB combined (`lib/oron/attachment-types.ts`) | the same constants, checked at open, at send and by the chat handler |
+
+Module boundaries: `lib/oron/chat-upload-staging.ts` owns staging records (`records.kind = 'chat-upload-staging'`) and objects (`chat-upload-staging/{owner}/{reference}/`) through the existing `db()` and `BUCKET` ports. `app/api/chat-uploads/[[...path]]/route.ts` owns HTTP and depends on the chat route only through its exported `POST` handler, which it calls with the rebuilt multipart request. The chat handler, `auth.ts`, `attachments.ts` and the host composition do not know staging exists. The full contract is in [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md).
+
+## Response size seam and the inbox image event (hosts with a 4.5 MB body cap)
+
+`lib/host/response-stream.ts` is the response-side twin of `lib/host/request-limits.ts`: it reads the host kind from the composition root and sends a finished download as a stream of bounded chunks on the Vercel host, unchanged on Sites. `app/api/export/route.ts` and `app/api/wiki/export/route.ts` use it around the existing handler, which they call in process. `app/api/service/inbox/image-event/route.ts` accepts one inbox event with its image as raw multipart bytes, rebuilds the JSON event and calls the existing `events` handler in process, under `fencedApi`. None of the three owns policy, storage or identity: each is transport only. Caller authentication for the inbox bridge is per host: the Sites edge bearer plus `serviceOwner()` on Sites, and on the Vercel host only `lib/host/vercel/inbox-ingress.ts`, a default-off HMAC ingress for inbox operations with an explicitly configured owner that must equal the store's owner, one configured HTTPS origin compared with the routed `Host`, a proof bound to that origin, path, operation and body, a one-use nonce claimed inside the write admission, and a receipt on every answer. `app/api/service/inbox/[...operation]/route.ts` selects between them by host kind, so the private-Site flags cannot open the inbox on Vercel. The Telegram webhook follows the same split: `app/api/telegram/webhook/route.ts` hands to the existing handler on Sites (behind the relay Site), and on the Vercel host runs `lib/host/vercel/telegram-ingress.ts`, the relay's checks in process (default off, canonical origin, secret, 150,000 byte JSON bound) ahead of the write admission and the shared `acceptTelegramUpdate`. Contract and cutover: `docs/vercel-runtime/WEBHOOKS.md`. Contract and evidence: [docs/vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md).
+
 ## Cutover write freeze (synthetic, off by default)
 
 Intended use: stop every writer on the source, prove it has stopped, then export. Implemented and verified on fixture stores only. Nothing here runs unless `ORON_CUTOVER_FENCE` is exactly `synthetic`; with it absent, `db()`, `runtime()`, the route exports and `handOff` return what they were given.
@@ -627,6 +698,11 @@ A route is therefore open during a freeze exactly when it neither writes storage
 **Control.** No route starts, ends or reports a freeze. The controls are library functions and the private CLI (`freeze`, `freeze-status`, `thaw`, `release-admission`), which reaches the hosted synthetic store only.
 
 **Limits.** The outbound fence is the global `fetch`: a reference to `fetch` captured before the fence is first found on, or egress that is not `fetch`, is outside it (none exists in the application today). A provider call made with `GET` that changes something at the provider would pass, and a provider read sent as `POST` is refused (MCP `oron_status` reads Telegram webhook status that way and answers 503 during a freeze). A page that writes while rendering shows an error during a freeze rather than a 503. A write through a raw binding bypasses the fence; `confirmQuiescent` detects the resulting change.
+
+## Vercel Queue wake-up candidate (not live)
+
+Intended replacement for the Railway wake-up sender; implemented and fixture-verified, not deployed. `site/lib/host/scheduler/contract.ts` holds the ports: `SchedulerSql` (single statements on `keys`, judged by `meta.changes`), `WakePublisher` (one delayed message; a rejection means "unknown, publish again") and the message `{v, kind?, generation, seq, dueAt, token}`. `engine.ts` owns every decision. The control row is the only commit point: `start` (never started, stopped, or a restart by the owner), `promote` (moves an active chain to this deployment from a named generation) and `stop` are each one compare-and-swap against the exact value observed, with no re-read. Chain rows are keyed by generation and rebuilt from the control row; each chain write and each lane admission is one statement fenced on the exact control value the caller read. `handle` claims a sequence number and records the successor in the same write, publishes it, then admits each due lane under its own lease. A watchdog chain and the pacemaker repair each other, and `recover` repairs only the chain of the deployment the control row names; it never starts, restarts or moves it. `sender.ts` signs with the Site's `signSchedulerRequest` and sends only to the exact configured origin with redirects refused. `vercel-queue.ts` is the only module that imports the queue SDK and is loaded lazily. `http.ts` is the composition root for three entries that answer 404 unless switched on: the queue consumer, a signed admin entry (`start`, `promote/<deployment>/<generation>`, `stop`, `repair`, `recover`, `health`) and the repair-only cron sweep. `start` and `promote` also require the request to be addressed to the production host, and a promotion to have reached the deployment it names. Receivers and the Railway service are unchanged.
+
 
 
 ## Sites operator snapshot and controls (synthetic, off by default)

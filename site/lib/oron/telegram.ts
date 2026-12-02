@@ -1,6 +1,7 @@
+import * as hostModule from 'cloudflare:workers';
 import { actionReviewUrl } from './action-review-link';
 import {directCompletionKinds} from './commitment-action-contract';
-import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
+import {db,get,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
 import {ask} from './agent';
 import {renderTelegramVisual,splitTelegram,TELEGRAM_CAPTION_UNITS} from './format';
 import type {TelegramRichMessage} from './telegram-rich';
@@ -8,7 +9,7 @@ import {renderRichReply} from './telegram-rich-layouts';
 import {visualPreference} from './venue-cards';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
-import {executeTurn,turnAskOptions,turnFingerprint,TURN_LIMITS,type TurnOutcome} from './turns';
+import {executeTurn,readTurn,turnAskOptions,turnFingerprint,turnRecordId,TurnPrivacyChangedError,TurnUncertainError,TURN_LIMITS,type TurnOutcome} from './turns';
 import {ownerActions} from './actions';
 import {ActionError,actionHash} from './actions-store';
 import {actionStatusReply} from './action-replies';
@@ -17,6 +18,8 @@ import type {OutcomeReviewButton,OutcomeReviewDelivery} from './action-outcome-w
 import {calendarColorLabel} from './calendar-colors';
 import {isWhatsAppAdvisoryLookupCandidate,isWhatsAppMeetingBookingCandidate,matchTelegramReviewCommand} from './telegram-natural-language';
 import type {TelegramTaskTool} from './turn-router';
+import {deleteChatAttachments,queueChatAttachmentCleanup,saveChatAttachments,type ModelAttachment} from './attachments';
+import {adoptsRecentImage,claimedTelegramImage,claimTelegramImage,downloadTelegramImage,imageUpdateInFlight,purgeTelegramImageRefs,recentTelegramImages,rememberTelegramImage,scrubTelegramMediaPayloads,telegramImageNotice,telegramPrivacyRevision,telegramImageOf,telegramImageRefFor,TelegramImageError,TELEGRAM_IMAGE_ALBUM,TELEGRAM_IMAGE_ARRIVING,TELEGRAM_IMAGE_FAILED,TELEGRAM_IMAGE_RESEND,TELEGRAM_IMAGE_WHICH} from './telegram-images';
 export class TelegramDeliveryError extends HttpError {
  uncertain:boolean;
  /** Telegram's own error code, set only for its explicit refusal. */
@@ -153,13 +156,21 @@ export async function disconnectBot(owner:string){
  const saved=await settings(owner);
  if(saved.telegramToken||runtime().TELEGRAM_BOT_TOKEN)await removeWebhook(owner);
  for(const key of ['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl'])delete saved[key];
+ await purgeTelegramImageRefs(owner,null).catch(()=>undefined);
  await saveSettings(owner,saved);
 }
+const directTelegramIngressHost=()=>(hostModule as unknown as {HOST_KIND?:unknown}).HOST_KIND==='vercel';
 function configuredWebhookUrl(required=false){
  const raw=runtime().TELEGRAM_WEBHOOK_URL?.trim()||'';
  const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
  if(!raw||!secret){if(required)throw new HttpError(503,'Instant Telegram replies need the relay configuration.');return null;}
  let url:URL;try{url=new URL(raw);}catch{if(required)throw new HttpError(503,'Instant Telegram replies need a valid relay URL.');return null;}
+ // The Vercel host receives Telegram itself: the only destination it may register is its own canonical webhook.
+ if(directTelegramIngressHost()){
+  let own='';try{const site=new URL(runtime().SITE_ORIGIN||'');if(site.protocol==='https:'&&site.pathname==='/'&&!site.search&&!site.hash&&!site.username&&!site.password)own=site.origin+'/api/telegram/webhook';}catch{own='';}
+  if(!own||raw!==own){if(required)throw new HttpError(503,'Instant Telegram replies need this deployment\'s own webhook URL.');return null;}
+  return own;
+ }
  if(url.protocol!=='https:'||!url.hostname.endsWith('.chatgpt.site')||url.hostname==='chatgpt.site'||url.port||url.username||url.password||url.pathname!=='/api/telegram/webhook'||url.search||url.hash){if(required)throw new HttpError(503,'Instant Telegram replies need a valid relay URL.');return null;}
  return url.href;
 }
@@ -269,7 +280,11 @@ if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.'
 // A link word the owner is declining ("no meeting links", "without any sources") is not a request for links.
 function asksForSourceLinks(text:string){return /\b(?:sources?|citations?|cite|links?)\b/i.test(text.replace(/\b(?:no|without|skip|don(?:'|’)?t\s+(?:send|include|add|show|give|want|need))\s+(?:(?!(?:sources?|citations?|links?|but|and|then|plus|with|include|add|show|give|send|cite)\b)[\p{L}'’-]+\s+){0,3}(?:sources?|citations?|links?)\b/giu,' '));}
 type TelegramActionTarget=NonNullable<ActionRecord['target']>;
-type TelegramActionChallenge={kind:'confirm'|'reconcile';owner:string;actionId:string;revision:number;payloadHash:string;targetHash:string;chatId:string;userId:string;messageId:number;expiresAt:number};
+type ScopedCommitmentReview={
+ ref:import('./commitment-review').CommitmentReviewRef;
+ presentingMessage:import('./turn-guard').ContextMessageRef;
+};
+type TelegramActionChallenge={commitmentReview?:ScopedCommitmentReview;kind:'confirm'|'reconcile';owner:string;actionId:string;revision:number;payloadHash:string;targetHash:string;chatId:string;userId:string;messageId:number;expiresAt:number};
 const challengePrefix='telegram-action-challenge:';
 const actionChallengeLifetimeMs=10*60*1000;
 const actionCallbackPattern=/^oa:([a-f0-9]{48})$/;
@@ -315,10 +330,10 @@ function actionKindLabel(payload:ActionPayload){return payload.kind==='contact'?
 function actionTargetLine(target:TelegramActionTarget){
  return `Verified ${target.type==='account'?'account':'destination'}: ${target.title}${target.id!==target.title?`\nID: ${target.id}`:''}`;
 }
-async function makeActionChallenge(owner:string,action:ActionRecord,target:TelegramActionTarget,chatId:string,userId:string,messageId:number,kind:TelegramActionChallenge['kind']){
+async function makeActionChallenge(owner:string,action:ActionRecord,target:TelegramActionTarget,chatId:string,userId:string,messageId:number,kind:TelegramActionChallenge['kind'],commitmentReview?:ScopedCommitmentReview){
  await db().prepare("DELETE FROM keys WHERE key LIKE ? AND json_valid(value) AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)<=?").bind(challengePrefix+'%',Date.now()).run();
  const challengeId=Array.from(crypto.getRandomValues(new Uint8Array(24)),byte=>byte.toString(16).padStart(2,'0')).join('');
- const challenge:TelegramActionChallenge={kind,owner,actionId:action.id,revision:action.revision,payloadHash:await actionHash(action.payload),targetHash:await actionHash(target),chatId,userId,messageId,expiresAt:Date.now()+actionChallengeLifetimeMs};
+ const challenge:TelegramActionChallenge={kind,owner,actionId:action.id,revision:action.revision,payloadHash:await actionHash(action.payload),targetHash:await actionHash(target),chatId,userId,messageId,expiresAt:Date.now()+actionChallengeLifetimeMs,...(commitmentReview?{commitmentReview}:{})};
  const value=JSON.stringify(challenge),stored=await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(challengePrefix+challengeId,value,Date.now()).run();
  if(!stored.meta.changes)throw new HttpError(503,'A Telegram review could not be prepared.');
  return {callbackData:`oa:${challengeId}`,value,expiresAt:challenge.expiresAt};
@@ -332,7 +347,7 @@ async function sendActionText(token:string,chatId:string,text:string){
 async function attachActionButton(token:string,chatId:string,messageId:number,callbackData:string,label:string){
  await call(token,'editMessageReplyMarkup',{chat_id:chatId,message_id:messageId,reply_markup:{inline_keyboard:[[{text:label,callback_data:callbackData}]]}});
 }
-async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string,options:{pendingOnly?:boolean;checkPair?:boolean;saveButton?:(button:OutcomeReviewButton)=>Promise<boolean>}={}){
+async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string,options:{pendingOnly?:boolean;checkPair?:boolean;commitmentReview?:ScopedCommitmentReview;saveButton?:(button:OutcomeReviewButton)=>Promise<boolean>}={}){
  let action:ActionRecord;
  try{action=await ownerActions().get(owner,actionId);}catch(error){
   if(options.saveButton&&!(error instanceof ActionError&&error.status===404))throw error;
@@ -343,6 +358,16 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
   const current=await settings(owner);
   if(chatId!==current.telegramChatId||userId!==current.telegramUserId)return;
  }
+ const scope=options.commitmentReview;
+ const verifyScope=scope?(await import('./commitment-review')).currentCommitmentReview:null;
+ const scopeIsCurrent=async()=>{
+  if(!scope||!verifyScope)return true;
+  const proof=await verifyScope(owner,scope.ref,{chatId,userId},scope.presentingMessage);
+  if(proof?.action.id===action.id&&proof.action.revision===action.revision)return true;
+  await sendPlainText(owner,'That review changed. Ask me to reopen it again',{chatId,userId});
+  return false;
+ };
+ if(scope&&!await scopeIsCurrent())return;
  // Status replies keep action IDs for the web receipt, not a second Telegram message.
  if(options.pendingOnly&&!['draft','approved'].includes(action.status))return;
  const handoff=actionReviewUrl(action.id);
@@ -355,11 +380,12 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
   const current=await settings(owner);
   if(chatId!==current.telegramChatId||userId!==current.telegramUserId)return;
  }
+ if(scope&&!await scopeIsCurrent())return;
  const text=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'||action.payload.kind==='calendar-cancel'
   ?renderTelegramCalendarReview(action.payload)+(action.inviteCommitment||action.whatsAppMeeting?'\nOn your primary calendar':'')+(action.whatsAppMeeting?.kind==='owner_supplied'?'\nSource: text you provided, unverified against WhatsApp':'')+(action.availabilityCheck?.allowOverlap?'\n\nYou said this time can overlap other events.':'')
   :`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
- const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
+ const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm',scope);
  if(options.saveButton){await options.saveButton({messageId,callbackData:challenge.callbackData,expiresAt:challenge.expiresAt});return;}
  await attachActionButton(token,chatId,messageId,challenge.callbackData,action.payload.kind==='calendar-cancel'?'Approve cancellation':'Approve & run');
 }
@@ -514,6 +540,15 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  // A still-current exact approval is a reviewable state too (inspection no longer clears it); execution re-validates it.
  const stateMatches=challenge.kind==='confirm'?action.status==='draft'||action.status==='approved':action.status==='unknown'||action.status==='executing';
  if(!exact||!stateMatches){await answerActionCallback(token,query.id,'That review expired or changed. Send /review for a fresh one.');return 'done' as const;}
+ let authority:import('./actions-store').ActionReviewAuthority|undefined;
+ if(challenge.commitmentReview){
+  const {ref,presentingMessage}=challenge.commitmentReview;
+  const scoped=await (await import('./commitment-review')).currentCommitmentReview(owner,ref,{chatId,userId},presentingMessage);
+  if(challenge.kind!=='confirm'||!scoped||scoped.action.id!==action.id||scoped.action.revision!==action.revision){
+   await answerActionCallback(token,query.id,'That commitment review changed. Ask me to reopen it again');return 'done' as const;
+  }
+  authority=scoped.authority;
+ }
  const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(challengeKey,raw).run();
  if(!consumed.meta.changes){await answerActionCallback(token,query.id,'That review was already used. Check the action in Oron.');return 'done' as const;}
  const started=await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(`action ${challenge.kind}: ${challenge.actionId}`,'sending',Date.now(),updateId,'processing',claimId).run();
@@ -526,7 +561,7 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  const watch=await import('./action-outcome-watch');
  const armed=challenge.kind==='confirm'&&await watch.armActionOutcomeWatch(owner,action,{chatId,userId},workflowRunId).catch(()=>false);
  let updated:ActionRecord;
- try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
+ try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision,authority):await ownerActions().reconcile(owner,action.id);}
  catch(error){
   try{updated=await ownerActions().get(owner,action.id);}catch{await sendActionText(token,chatId,'I couldn’t confirm the result. Check the action in Oron.');return 'sending' as const;}
   if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){
@@ -559,10 +594,12 @@ function sourceContactName(text:string){
  const contextual=text.match(/\b(?:from|about|regarding)\s+([\p{L}][\p{L}'’-]{1,30}(?:\s+[\p{L}][\p{L}'’-]{1,30})?)(?=\s+(?:on|in|and|who|sent|WhatsApp|the|to|for)\b|[,.!?]|$)/iu)?.[1];
  return (contextual||possessive)?.trim()||null;
 }
+/** The pairing, privacy revision or update claim changed while an image turn was starting: stop without storing or replying. */
+class TelegramImageRetired extends Error {}
 class TelegramTurnState extends Error {busy:boolean;constructor(busy:boolean){super(busy?'Conversation busy.':'Turn outcome unavailable.');this.busy=busy;}}
-function telegramTurnReply(outcome:TurnOutcome<{reply:unknown;actionIds?:string[];userId?:string}>):{reply:unknown;actionIds?:string[];userId?:string}{
- if(outcome.kind==='completed')return {reply:outcome.result.reply,actionIds:outcome.result.actionIds,userId:outcome.result.userId};
- if(outcome.kind==='replayed')return {reply:outcome.receipt.reply,actionIds:outcome.receipt.actionIds,userId:outcome.receipt.userMessageId};
+function telegramTurnReply(outcome:TurnOutcome<{id?:string;reply:unknown;actionIds?:string[];userId?:string}>):{reply:unknown;actionIds?:string[];userId?:string;assistantId?:string}{
+ if(outcome.kind==='completed')return {reply:outcome.result.reply,actionIds:outcome.result.actionIds,userId:outcome.result.userId,assistantId:outcome.result.id};
+ if(outcome.kind==='replayed')return {reply:outcome.receipt.reply,actionIds:outcome.receipt.actionIds,userId:outcome.receipt.userMessageId,assistantId:outcome.receipt.messageId};
  if(outcome.kind==='queued'||outcome.kind==='pending')throw new TelegramTurnState(true);
  // A cancelled (deleted chat) or expired queue position is terminal: never re-run or reorder it.
  if(outcome.kind==='failed')throw outcome.errorCode==='queue_expired'||outcome.errorCode==='conversation_deleted'?new TelegramTurnState(false):new HttpError(503,'The earlier attempt did not complete.');
@@ -576,15 +613,20 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  if(await inbox.handleInboxTelegramUpdate(owner,update))return;
  const message=update.message,privateCallback=privateCallbackUpdate(update),callback=callbackUpdate(update);
  const replyTo=Number(message?.reply_to_message?.message_id);
- if(!privateCallback&&(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||(typeof message.text!=='string'&&!voiceOf(message)&&!Number.isSafeInteger(replyTo))))return;
+ if(!privateCallback&&(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||(typeof message.text!=='string'&&!voiceOf(message)&&!telegramImageOf(message)&&!Number.isSafeInteger(replyTo))))return;
  let voiceDerived=false;
  let receiveMs=0,claimMs=0,askMs=0,sendMs=0,deliveredAt:number|undefined,deliveredReply=false;
  await enqueueUpdate(update);
+ // A stored update that names Telegram files is retried only while fresh, and loses its payload once finished.
+ const mediaBearing=!privateCallback&&!!(telegramImageOf(message)||telegramImageOf(message?.reply_to_message));
+ if(mediaBearing)await scrubTelegramMediaPayloads(Date.now(),update.update_id);
  receiveMs=elapsedMs(receivedAt,monotonicNow());
  const claimId=crypto.randomUUID();
  const claimStarted=monotonicNow();
  const claim=await db().prepare('UPDATE telegram_updates SET status=?,reply=?,attempts=attempts+1,updated_at=? WHERE id=? AND attempts<3 AND (status=? OR (status=? AND updated_at<?))').bind('processing',claimId,Date.now(),update.update_id,'pending','processing',Date.now()-180000).run();if(!claim.meta.changes)return;
  claimMs=elapsedMs(claimStarted,monotonicNow());
+ // The privacy revision this media update is admitted under; a later forget can never be adopted by it.
+ const admittedRevision=mediaBearing?await telegramPrivacyRevision(owner):0;
  let deliveryStarted=false,actionCallbackStarted=false,replyDelivered=false;
  const beginDelivery=async(reply:string)=>!!(await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(reply,'sending',Date.now(),update.update_id,'processing',claimId).run()).meta.changes;
  try{
@@ -595,7 +637,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   const forwarded=!!(message?.forward_origin||message?.forward_from||message?.forward_from_chat||message?.forward_sender_name||message?.forward_date||message?.is_automatic_forward);
   const pair={chatId:String(s.telegramChatId),userId:String(s.telegramUserId)};
   const inboxEdit=pairedMessage&&!forwarded?await inbox.inboxEditPrompt(owner,pair,replyTo):null;
-  if(!privateCallback&&typeof message?.text!=='string'&&(inboxEdit||!voiceOf(message))){
+  if(!privateCallback&&typeof message?.text!=='string'&&(inboxEdit||!voiceOf(message)&&!(pairedMessage&&telegramImageOf(message)))){
    if(inboxEdit&&await beginDelivery('Inbox edit text required')){
     deliveryStarted=true;
     await sendPlainText(owner,'Send the complete reply as text under 3,000 characters',pair);
@@ -603,13 +645,88 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
    return;
   }
+  // Image evidence. Only the linked owner's own caption, typed text or reply text is a command; a forwarded
+  // caption and anything written inside the picture never are. The bytes join the turn as an ordinary upload.
+  let imageTurn:{messageId:number;privacyRevision?:number}|null=null,imageFile:File|null=null;
+  let imageFence:()=>Promise<boolean>=async()=>true;
+  if(pairedMessage){
+   const finishImage=async(notice?:string)=>{
+    if(notice){if(!await beginDelivery('Telegram image notice'))return;deliveryStarted=true;await sendPlainText(owner,notice,pair);}
+    // Only this claim, or the notice it just delivered, is finished: a row a forget retired stays retired.
+    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,notice?'sending':'processing',notice?'Telegram image notice':claimId).run();
+   };
+   const own=typeof message.text==='string'?null:telegramImageOf(message),messageId=Number(message.message_id);
+   // Step 1: which image message, if any, this update names. Nothing is downloaded yet.
+   let bound=0,command='',explicit=false;
+   if(own){
+    if('problem' in own){await finishImage(telegramImageNotice(own.problem));return;}
+    const album=message.media_group_id!==undefined;
+    const caption=typeof message.caption==='string'?message.caption.trim():'';
+    await rememberTelegramImage(owner,{...pair,messageId,updateId:update.update_id,image:own.image,forwarded,album,captioned:!!caption,claimId,privacyRevision:admittedRevision});
+    if(forwarded||!caption||caption.startsWith('/')){await finishImage();return;}
+    if(album){await finishImage(TELEGRAM_IMAGE_ALBUM);return;}
+    bound=messageId;command=caption;explicit=true;
+   }else if(typeof message.text==='string'&&!forwarded&&!message.text.startsWith('/')&&!inboxEdit){
+    const replied=message.reply_to_message as Data|undefined;
+    const repliedImage=Number.isSafeInteger(replyTo)&&String(replied?.from?.id)===pair.userId&&!replied?.from?.is_bot?telegramImageOf(replied):null;
+    if(repliedImage){
+     // An explicit reply names its image. It is used only through the reference bound to this chat and privacy revision.
+     if('problem' in repliedImage){await finishImage(telegramImageNotice(repliedImage.problem));return;}
+     bound=replyTo;command=message.text;explicit=true;
+    }else if(!Number.isSafeInteger(replyTo)&&adoptsRecentImage(message.text)){
+     // Typed text that points at media adopts an image only when exactly one eligible standalone image is waiting.
+     const mine=await claimedTelegramImage(owner,update.update_id);
+     if(mine)bound=mine.messageId;
+     else{
+      // An earlier image update that is still being handled cannot be judged, even beside an older eligible image:
+      // ask first, never guess and never answer as if there were none.
+      if(await imageUpdateInFlight(pair.chatId,update.update_id)){await finishImage(TELEGRAM_IMAGE_ARRIVING);return;}
+      const recent=await recentTelegramImages(owner,pair,{beforeMessageId:messageId,updateId:update.update_id});
+      if(recent.length>1){await finishImage(TELEGRAM_IMAGE_WHICH);return;}
+      if(recent.length===1&&await claimTelegramImage(owner,recent[0].id,update.update_id))bound=recent[0].messageId;
+     }
+     if(bound)command=message.text;
+    }
+   }
+   if(bound){
+    imageTurn={messageId:bound};
+    // Step 2: a turn this update already committed is replayed from its receipt (after a rejected send), so the
+    // image is not resolved or downloaded again and a since-expired file cannot turn a saved review into a failure.
+    const committed=(await readTurn(owner,turnRecordId(owner,`telegram:${token.split(':')[0]}:${update.update_id}`)))?.status==='succeeded';
+    if(!committed){
+     const ref=await telegramImageRefFor(owner,pair,bound);
+     if(!ref){await finishImage(TELEGRAM_IMAGE_RESEND);return;}
+     // Consumed on use: an image named explicitly is not left for a later bare request to adopt.
+     if(explicit)await claimTelegramImage(owner,ref.id,update.update_id);
+     imageTurn.privacyRevision=ref.privacyRevision;
+     // Pair, privacy revision (through the reference) and this update's claim must all still hold.
+     imageFence=async()=>{
+      const current=await settings(owner);
+      return current.telegramChatId===pair.chatId&&current.telegramUserId===pair.userId&&!!await telegramImageRefFor(owner,pair,bound)
+       &&!!await db().prepare('SELECT 1 AS held FROM telegram_updates WHERE id=? AND status=? AND reply=?').bind(update.update_id,'processing',claimId).first();
+     };
+     // Nothing is fetched for an update a forget or re-link already retired.
+     if(!await imageFence()){await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,'processing',claimId).run();return;}
+     try{imageFile=await downloadTelegramImage(ref,bound,{getFile:id=>call(token,'getFile',{file_id:id}) as Promise<Data>,download:(path,limit)=>downloadTelegramFile(token,path,limit)});}
+     catch(error){if(!(error instanceof TelegramImageError))throw error;await finishImage(telegramImageNotice(error.problem));return;}
+     if(!await imageFence()){
+      // Same chat, so only the privacy revision or the reference changed: say the image is gone. A re-link gets nothing.
+      const current=await settings(owner);
+      if(current.telegramChatId===pair.chatId&&current.telegramUserId===pair.userId){await finishImage(TELEGRAM_IMAGE_RESEND);return;}
+      await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,'processing',claimId).run();
+      return;
+     }
+    }
+    message.text=command;
+   }
+  }
   const taskStarted=monotonicNow();
-  const task=modelTasks&&pairedText?await (await import('./telegram-task-routing')).routeOwnerTelegramTask(owner,{
+  const task=modelTasks&&pairedText&&!imageTurn?await (await import('./telegram-task-routing')).routeOwnerTelegramTask(owner,{
    text:message.text,replyTo,chatId:pair.chatId,userId:pair.userId,timeZone:s.timeZone,forwarded,inboxEditAvailable:!!inboxEdit,
   }):null;
   if(task)askMs=elapsedMs(taskStarted,monotonicNow());
   const selectedTask=task&&'tool' in task?task.tool:null;
-  const allows=(tool:TelegramTaskTool)=>!modelTasks||selectedTask===tool;
+  const allows=(tool:TelegramTaskTool)=>!imageTurn&&(!modelTasks||selectedTask===tool);
   const taskNotice=task&&'notice' in task?task.notice:modelTasks&&pairedText&&forwarded&&!selectedTask
    ?'Tell me what to do with the forwarded message, or reply to the prompt that asked for it':null;
   if(task||taskNotice){
@@ -719,7 +836,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(!await beginDelivery('dining reply'))return;deliveryStarted=true;
     await (await import('./telegram-dining')).replyTelegramDining(await telegramDiningDeps(token,owner),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
    }
-   else if(!voiceDerived&&(selectedTask==='start_dining_lookup'||!modelTasks&&(diningFirst=await diningRequestFor(message.text)))){
+   else if(!voiceDerived&&!imageTurn&&(selectedTask==='start_dining_lookup'||!modelTasks&&(diningFirst=await diningRequestFor(message.text)))){
     if(!await beginDelivery('dining request'))return;deliveryStarted=true;
     const started=await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,owner,diningFirst??undefined),owner,String(message.chat.id),String(message.from.id),message.text);
     if(!started)await sendActionText(token,String(message.chat.id),'Which restaurant should I check for a table?');
@@ -763,9 +880,11 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     const conversation=await conversationStore(db()).defaultConversation(owner);
     const boundWorkflowStop=!!(modelTasks&&askOptions.ownerTelegramText&&/\b(?:stop|cancel|abort)\b/i.test(prompt)
      &&(await import('./workflow-stop')).workflowStopRequest(prompt));
-    const boundControl=boundWorkflowStop||askOptions.ownerTelegramText&&/\bcommitment\b/i.test(prompt);
+    const inventoryRequest=modelTasks&&askOptions.ownerTelegramText&&/\b(?:commitments?|promise[ds]?)\b/i.test(prompt)
+     ?(await import('./commitment-inventory')).commitmentInventoryRequest(prompt):null;
+    const boundControl=boundWorkflowStop||!!inventoryRequest||askOptions.ownerTelegramText&&/\bcommitment\b/i.test(prompt);
     const retireUnpairedControl=async()=>{
-     if(!boundControl)return false;
+     if(!boundControl&&!imageTurn)return false;
      const current=await settings(owner),original=askOptions.telegramCommitmentPair;
      if(current.telegramChatId===original.chatId&&current.telegramUserId===original.userId)return false;
      await db().prepare("UPDATE telegram_updates SET status='done',updated_at=? WHERE id=? AND status='processing' AND reply=?")
@@ -773,20 +892,64 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
      return true;
     };
     const stopTyping=typingWhileSlow(token,String(message.chat.id));
-    const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions))).catch(async error=>{
+    let uploads:ModelAttachment[]=[],imageFailure:string|null=null;
+    const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt,...(imageTurn?{image:{messageId:imageTurn.messageId}}:{})}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs,
+      // The turn is admitted only at the privacy revision the image arrived under.
+      ...(imageTurn?.privacyRevision!==undefined?{privacyRevision:imageTurn.privacyRevision}:{})},
+     // The image is stored only once this update owns its turn, as on the web, and only while its fences hold.
+     turn=>imageTurn?(async()=>{
+      if(!imageFile)throw new HttpError(409,'The image is no longer available.');
+      if(!await imageFence())throw new TelegramImageRetired();
+      uploads=await saveChatAttachments(owner,conversation.id,[imageFile]);
+      // A forget or re-link while the bytes were being stored: no model call, and the catch below removes this upload.
+      if(!await imageFence())throw new TelegramImageRetired();
+      return ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions),uploads);
+     })():ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions))).catch(async error=>{
+     // A definite no-commit: remove this attempt's upload first, also when the chat was unlinked meanwhile.
+     if(imageTurn&&!(error instanceof TurnUncertainError)){
+      if(uploads.length){try{await deleteChatAttachments(owner,uploads,conversation.id);}catch{await queueChatAttachmentCleanup(owner,conversation.id,uploads.map(file=>file.id)).catch(()=>undefined);}}
+      uploads=[];
+     }
      if(await retireUnpairedControl())return null;
+     if(imageTurn&&!(error instanceof TurnUncertainError)){
+      // Then retire, retry or tell the owner what happened.
+      if(error instanceof TelegramImageRetired){imageFailure=TELEGRAM_IMAGE_RESEND;return null;}
+      if(error instanceof TurnPrivacyChangedError){imageFailure=TELEGRAM_IMAGE_RESEND;return null;}
+      const storage=error instanceof HttpError&&error.status===503&&/storage/i.test(error.message);
+      const attempts=(await db().prepare('SELECT attempts FROM telegram_updates WHERE id=?').bind(update.update_id).first<{attempts:number}>())?.attempts||0;
+      if(storage||error instanceof TypeError||error instanceof HttpError&&(error.status<500||error.status===502)||attempts>=3){imageFailure=storage?telegramImageNotice('storage'):TELEGRAM_IMAGE_FAILED;return null;}
+     }
      throw error;
     }).finally(stopTyping);
+    if(imageFailure){
+     if(!await beginDelivery('Telegram image failure'))return;deliveryStarted=true;
+     await sendPlainText(owner,imageFailure,askOptions.telegramCommitmentPair);
+     await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
+     return;
+    }
     if(!outcome||await retireUnpairedControl())return;
-    const {reply,actionIds=[],userId}=telegramTurnReply(outcome);askMs=elapsedMs(askStarted,monotonicNow());
+    const {reply,actionIds=[],userId,assistantId}=telegramTurnReply(outcome);askMs=elapsedMs(askStarted,monotonicNow());
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
     const sendStarted=monotonicNow();
     const watchRequest=/\bdecision\b/i.test(prompt)&&(await import('./decision-watch')).decisionWatchDirective(prompt);
-    const bindGeneralReply=boundControl||!!watchRequest||!!(task&&'continueChat' in task);
+    const bindGeneralReply=boundControl||!!imageTurn||!!watchRequest||!!(task&&'continueChat' in task);
     await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true,
-     ...(bindGeneralReply?{binding:askOptions.telegramCommitmentPair}:{})});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true,checkPair:bindGeneralReply});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
+     ...(bindGeneralReply?{binding:askOptions.telegramCommitmentPair}:{})});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}
+    if(inventoryRequest?.operation==='review'){
+     if(assistantId&&actionIds.length===1){
+      const presentingMessage={id:assistantId,conversationId:conversation.id};
+      const saved=await get(owner,'message',assistantId);
+      const ref=(await import('./commitment-review')).readCommitmentReviewRef(saved?.commitmentReviewRef);
+      if(ref&&ref.actionId===actionIds[0])await sendActionReview(owner,ref.actionId,String(message.chat.id),String(message.from.id),token,{
+       pendingOnly:true,checkPair:true,commitmentReview:{ref,presentingMessage},
+      });
+      else await sendPlainText(owner,'That review changed. Ask me to reopen it again',askOptions.telegramCommitmentPair);
+     }
+    }else for(const actionId of new Set(actionIds))
+     await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true,checkPair:bindGeneralReply});
+    sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){
@@ -810,6 +973,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    const status=(current?.attempts||0)>=3?'failed':'pending';
    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(status,Date.now(),update.update_id,'processing',claimId).run();
   }
+ }finally{
+  if(mediaBearing)await scrubTelegramMediaPayloads(Date.now(),update.update_id).catch(()=>undefined);
  }
 }
 export async function pollBot(owner:string){
@@ -854,13 +1019,14 @@ export async function enqueueUpdate(update:unknown){
   if(String(callback.message.chat.id)!==cfg.telegramChatId||String(callback.from.id)!==cfg.telegramUserId)return;
   await db().prepare('INSERT OR IGNORE INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').bind(update.update_id,'pending',JSON.stringify(update),Date.now()).run();return;
  }
- if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||(typeof message.text!=='string'&&!voiceOf(message)))return;
+ if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||(typeof message.text!=='string'&&!voiceOf(message)&&!telegramImageOf(message)))return;
  const isLinked=String(message.chat.id)===cfg.telegramChatId&&String(message.from.id)===cfg.telegramUserId;
  if(!isLinked&&typeof message.text!=='string')return;
  if(!isLinked){const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;if(!message.text.startsWith('/start ')||!link||link.expiresAt<=Date.now()||!constantTimeEqual(message.text.slice(7).trim(),link.code))return;}
  await db().prepare('INSERT OR IGNORE INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').bind(update.update_id,'pending',JSON.stringify(update),Date.now()).run();
 }
 export async function drainTelegram(){
+ await scrubTelegramMediaPayloads().catch(()=>undefined);
  await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE status=? AND updated_at<?').bind('uncertain',Date.now(),'sending',Date.now()-180000).run();
  const jobs=await db().prepare('SELECT payload FROM telegram_updates WHERE attempts<3 AND (status=? OR (status=? AND updated_at<?)) ORDER BY id LIMIT 5').bind('pending','processing',Date.now()-180000).all<{payload:string}>();
  for(const job of jobs.results||[])if(job.payload)await handleUpdate(JSON.parse(job.payload));
@@ -871,7 +1037,12 @@ export async function webhookRequest(request:Request,ctx:{waitUntil(p:Promise<un
  const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
  if(!secret||!constantTimeEqual(request.headers.get('X-Telegram-Bot-Api-Secret-Token')||'',secret))return new Response('Unauthorized',{status:401});
  try{
-  const update=await jsonBody(request);
+  return await acceptTelegramUpdate(await jsonBody(request),ctx);
+ }catch(e){return Response.json({error:e instanceof HttpError?e.message:'Unable to accept update.'},{status:e instanceof HttpError?e.status:500});}
+}
+/** One update from a caller that has already presented Telegram's secret. Shared by every host's webhook ingress. */
+export async function acceptTelegramUpdate(update:unknown,ctx:{waitUntil(p:Promise<unknown>):void}){
+ try{
   if(!isTelegramUpdate(update))throw new HttpError(400,'Invalid Telegram update.');
   if(await (await import('./student-telegram')).studentTelegramUpdate(update))return Response.json({ok:true});
   // Telegram retries only non-2xx responses. Process this update before acknowledging it;

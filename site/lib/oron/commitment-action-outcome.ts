@@ -130,7 +130,7 @@ export async function linkedActionRecovery(owner: string, context: { id: string;
     }
     return null;
   }
-  return { action: evidence.action, hash: evidence.hash, guard: evidence.guard,
+  return { action: evidence.action, hash: evidence.hash, guard: evidence.guard, contextMessageRefs:evidence.contextMessageRefs,
     telegram: plan.recoveryTelegram ?? plan.observation?.telegram };
 }
 

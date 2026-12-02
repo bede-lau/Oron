@@ -31,6 +31,7 @@ function evidenceGuard(owner:string,snapshots?:EvidenceSnapshot[]){
 }
 export class ActionError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 export type ActionConnection={fingerprint:string;accountId?:string;guards:{path:string;value:string}[];target?:{id:string;title:string;url:string;type:'page'|'account'}};
+export type ActionReviewAuthority={sql:string;bindings:(string|number)[];expiresAt:number};
 export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;recheckAvailability?:(owner:string,payload:ActionPayload,check:AvailabilityCheck)=>Promise<AvailabilityRecheck>;now?:()=>number;executionGuard?:(owner:string,action:ActionRecord)=>Promise<{sql:string;bindings:(string|number)[]}|undefined>;recheckDuplicate?:(owner:string,payload:ActionPayload,identity:EventIdentity)=>Promise<DuplicateRecheck>};
 export type AvailabilityRecheck={status:'free'}|{status:'busy';detail:string}|{status:'unavailable';detail:string};
 export type DuplicateRecheck={status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'ambiguous';detail:string;candidates:{id:string;url:string;title:string}[]}|{status:'unavailable';detail:string};
@@ -407,7 +408,10 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   }
   return update(owner,old,{...data,...(identity?{eventIdentity:identity}:{}),payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash,connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);
  }
- async function execute(owner:string,id:string,v:unknown){
+ const reviewAuthorityGuard=(authority?:ActionReviewAuthority)=>authority&&({
+  sql:authority.sql+' AND ? > ?',bindings:[...authority.bindings,authority.expiresAt,now()],
+ });
+ async function execute(owner:string,id:string,v:unknown,authority?:ActionReviewAuthority,surface?:'web'){
   const old=await row(owner,id),a=record(old),payload=normalizeAction(a.payload);revision(a,v);
   if(a.status!=='approved'||!a.approval||a.approval.expiresAt<=now()||a.approval.hash!==await actionHash(payload))throw new ActionError(409,'A current approval of this exact action is required.');
   const connection=await bindLookupConnection(owner,a,await deps.connection(owner,a.payload));if(connection.fingerprint!==a.approval.connectionHash||(a.approval.accountId!==undefined&&connection.accountId!==a.approval.accountId)||a.payload.kind==='task'&&!a.approval.accountId||JSON.stringify(connection.target)!==JSON.stringify(a.approval.target))throw new ActionError(409,'The connected account changed. Review and approve again.');
@@ -417,7 +421,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(identity&&payload.kind==='calendar'&&deps.recheckDuplicate){
    const duplicate=await deps.recheckDuplicate(owner,payload,identity);
    if(duplicate.status==='unavailable')throw new ActionError(409,duplicate.detail);
-   if(duplicate.status==='existing'){await update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,error:duplicate.detail,duplicateOf:duplicate.event,revision:a.revision+1},connection,true);return get(owner,id);}
+   if(duplicate.status==='existing'){await update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,error:duplicate.detail,duplicateOf:duplicate.event,revision:a.revision+1},connection,true,true,undefined,reviewAuthorityGuard(authority));return get(owner,id);}
    if(duplicate.status==='ambiguous')throw new ActionError(409,duplicate.detail);
   }
   // An availability-backed booking re-reads its current exact interval right before the
@@ -425,7 +429,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(a.availabilityCheck&&deps.recheckAvailability&&payload.kind==='calendar'){
    const recheck=await deps.recheckAvailability(owner,payload,a.availabilityCheck);
    if(recheck.status==='unavailable')throw new ActionError(409,recheck.detail);
-   if(recheck.status==='busy'){await update(owner,old,{...JSON.parse(old.data),status:'failed',error:recheck.detail,revision:a.revision+1},connection,true);return get(owner,id);}
+   if(recheck.status==='busy'){await update(owner,old,{...JSON.parse(old.data),status:'failed',error:recheck.detail,revision:a.revision+1},connection,true,true,undefined,reviewAuthorityGuard(authority));return get(owner,id);}
   }
   const executionGuard=await deps.executionGuard?.(owner,a);
   const calendarGuard=identity&&payload.kind==='calendar'?calendarReservationGuard(owner,identity.key,id):undefined;
@@ -434,7 +438,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   // it binds the exact approved payload hash, target calendar and connection identity.
   if(identity&&payload.kind==='calendar'){
    const claim=await reserveCalendarIdentity(database,owner,{identityKey:identity.key,source:identity.source,actionId:id,payloadHash:a.approval.hash,calendarId:payload.calendarId,connectionHash:a.approval.connectionHash,accountId:a.approval.accountId,createdAt:now()});
-   if(claim.status==='held'){await update(owner,old,{...JSON.parse(old.data),status:'failed',approval:undefined,error:'Another approved copy of this event was already being added to your calendar, so this one was not sent. Check that event before trying again.',revision:a.revision+1},connection,true);return get(owner,id);}
+   if(claim.status==='held'){await update(owner,old,{...JSON.parse(old.data),status:'failed',approval:undefined,error:'Another approved copy of this event was already being added to your calendar, so this one was not sent. Check that event before trying again.',revision:a.revision+1},connection,true,true,undefined,reviewAuthorityGuard(authority));return get(owner,id);}
    if(claim.status!=='claimed')throw new ActionError(409,'This event’s reservation belongs to a different approved payload or connection. Review a fresh draft.');
    executionId=claim.executionId;
   }
@@ -446,7 +450,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
     ((json_extract(peer.data,'$.status') IN ('unknown','executing') OR (json_extract(peer.data,'$.status')='succeeded' AND peer.updated_at>?)) AND
       (json_extract(peer.data,'$.contactNameKey')=? OR json_extract(peer.data,'$.contactEmailKey')=?))))`,
     bindings:[owner,id,connection.accountId??'',now()-120_000,now()-600_000,contactKeys.contactNameKey,contactKeys.contactEmailKey]}:undefined;
-  const claimed=await update(owner,old,{...JSON.parse(old.data),...contactKeys,status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true,true,undefined,{sql:(contactGuard?.sql??'')+(executionGuard?.sql??'')+(calendarGuard?.sql??''),bindings:[...(contactGuard?.bindings??[]),...(executionGuard?.bindings??[]),...(calendarGuard?.bindings??[])]}).catch(async error=>{
+  const reviewGuard=reviewAuthorityGuard(authority);
+  const claimed=await update(owner,old,{...JSON.parse(old.data),...contactKeys,status:'executing',executionId,executionStartedAt:now(),executionSurface:surface,revision:a.revision+1},connection,true,true,undefined,{sql:(contactGuard?.sql??'')+(executionGuard?.sql??'')+(calendarGuard?.sql??'')+(reviewGuard?.sql??''),bindings:[...(contactGuard?.bindings??[]),...(executionGuard?.bindings??[]),...(calendarGuard?.bindings??[]),...(reviewGuard?.bindings??[])]}).catch(async error=>{
    if(calendarGuard&&identity&&error instanceof ActionError)await releaseUnclaimedCalendarIdentity(database,owner,identity.key,id);
    if(contactGuard && !await database.prepare('SELECT 1 AS available WHERE 1=1'+contactGuard.sql).bind(...contactGuard.bindings).first()){
     throw new ActionError(409,'Another contact creation is in progress, or a matching name or email was already submitted. Check its status before trying again.');
@@ -463,7 +468,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(status==='failed'&&identity)await database.prepare("DELETE FROM records WHERE owner=? AND kind='calendar-reservation' AND id=? AND json_extract(data,'$.actionId')=?").bind(owner,reservationRecordId(owner,identity.key),id).run();
   return get(owner,id);
  }
- async function confirmAndExecute(owner:string,id:string,v:unknown){
+ async function confirmAndExecute(owner:string,id:string,v:unknown,authority?:ActionReviewAuthority,surface?:'web'){
   const old=await row(owner,id),a=record(old);
   // A repeated chat click after completion is read-only and returns the saved proof.
   if(a.status==='succeeded'&&a.receipt?.verified)return a;
@@ -476,12 +481,12 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   let approved:ActionRecord;
   if(a.status==='draft'){
    const next={...data,payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash:await actionHash(payload),connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60_000}};
-   approved=await update(owner,old,next,connection);
+   approved=await update(owner,old,next,connection,false,true,undefined,reviewAuthorityGuard(authority));
   }else{
    if(!a.approval||a.approval.expiresAt<=now()||a.approval.hash!==await actionHash(payload)||a.approval.connectionHash!==connection.fingerprint||(a.approval.accountId!==undefined&&a.approval.accountId!==connection.accountId)||payload.kind==='task'&&!a.approval.accountId||JSON.stringify(a.approval.target)!==JSON.stringify(connection.target))throw new ActionError(409,'The approval expired or the connected account changed. Review this action again.');
    approved=a;
   }
-  return execute(owner,id,approved.revision);
+  return execute(owner,id,approved.revision,authority,surface);
  }
  async function reconcile(owner:string,id:string,externalId?:unknown){const old=await row(owner,id),a=record(old);if(!['executing','unknown'].includes(a.status)||!a.executionId)return a;const connection=await deps.connection(owner,a.payload),accountMatches=a.approval?.accountId===undefined||connection.accountId===a.approval.accountId;if(!accountMatches||connection.fingerprint!==a.approval?.connectionHash&&(!connection.target||!a.approval?.target||connection.target.type!==a.approval.target.type||connection.target.id!==a.approval.target.id))throw new ActionError(409,'Reconnect the same account before checking this outcome.');let receipt:ActionProviderReceipt|null=null;let candidate=a.receipt;const manual=externalId!==undefined;if(manual){if(a.payload.kind!=='email'||typeof externalId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(externalId))throw new ActionError(400,'Use the exact Gmail message ID for this email.');candidate={provider:'gmail',externalId,url:'https://mail.google.com/mail/u/0/#all/'+encodeURIComponent(externalId),verified:false,detail:'Owner supplied message ID for read-only reconciliation.'};}const executionStartedAt=a.executionStartedAt||Math.max(a.createdAt,a.updatedAt-60000);try{receipt=await deps.reconcile(owner,a.payload,a.executionId,connection,{receipt:candidate,notBefore:executionStartedAt,manual});}catch{throw new ActionError(502,'The provider could not be checked. This action was not resent.');}const data={...JSON.parse(old.data),executionStartedAt,status:receipt?.verified?'succeeded':'unknown',receipt:receipt||a.receipt,error:receipt?.verified?undefined:'No verified result was found. This action will not be resent automatically.',revision:a.revision+1};return update(owner,old,data,connection,false,false);}
  async function cancel(owner:string,id:string,turn?:TurnFence|null,expectedRevision?:number){

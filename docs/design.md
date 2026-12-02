@@ -538,6 +538,8 @@ Pairing challenges and signed approval buttons retain their checked transport en
 | One Notion append | The owner quotes the page title and names one saved commitment in the same chat. Link only one committed review. For a page with multiple reviews, the owner can quote the exact beginning of the intended note. Keep the existing one-time approval. Verify the exact untrashed paragraph, reviewed parent page, marker and text. Recovery allows one match in the bounded listing and confirms it again by block ID. An older page-only receipt stays in history; commitment proof requires a verified block link. | The signed Telegram fixture exercises missing review, wrong title, an extra condition and two notes on the same page, and rejects an ambiguous or wrong-case opening. It verifies that approval is replay-safe, leaves the commitment open with a wrong parent, duplicate, or trashed block, then settles via read-only recovery. The block link appears only on request. |
 | Receipt recovery after web approval | A scheduled check admits a claimed, uncertain action only against an active, current commitment link. Use the same action-keyed lease as Telegram approvals and the existing provider readback. Reject a forgotten instruction or changed payload. Send at most one deferred notice to the originally paired chat after quiet hours when that pair remains current. | The Telegram fixture approves four variants through the signed bot webhook or authenticated web handler. Overlapping ticks recover the exact block once, a changed pair receives zero notices, quiet hours defer the original notice, and forgetting the conversation prevents later provider reads. |
 | Multi-step receipt recovery after web approval | Admit only an attempted action on a current committed workflow. Pin the immutable plan, step, exact action payload, provider execution and human review. Reuse the action lease and existing runner. Continue with the next review and retain its separate approval. Deliver only to the original authenticated pair, subject to quiet hours. | A signed Telegram Gmail → Calendar → Gmail fixture uses the owner web handler to approve the Calendar draft. Missing provider proof leaves the email unprepared. Readback permits one email draft. The next Telegram approval sends exactly once. Test concurrent run claims, cancellation on either surface, re-pairing, quiet-hours web progress and a legacy plan without a delivery pair. |
+| Immediate verified web approval | The authenticated execution claim records the web surface. A later tick discovers its verified result and reuses the same receipt, exact original plan, Telegram destination and review. A finished watch keeps only the execution identity and expiry for deduplication. | Signed workflow cases verify one Calendar readback, one next review after web success, no duplicate notice and no email until a separate approval. Exercise quiet hours, an existing armed Telegram watch, and replacement pairing. |
+| Source refresh and workflow lineage | An unchanged observation refreshes sync time and preserves the revision. Compare other metadata and all captured bodies, including text beyond the aggregate preview. Legacy long snapshots get one full comparison baseline. A revocation clears the fingerprint. | Source lifecycle tests cover a different retrieval time, a real metadata change and changed text past the preview. The compiled signed wake refreshes the same Gmail source before publishing a separate Telegram review. |
 | Gmail recipient reply | An explicit, same-chat request can watch the reply to one reviewed Gmail send. Gmail metadata must connect a later message from the approved recipient to the original execution Message-ID. The scheduled observer claims due work before reading and commits a reply ID against the exact action, instruction and connection. The owner can stop or relink without closing the commitment. One private Telegram notice waits for quiet hours to end and requires the original pairing. | The signed Telegram fixture rejects an agreement condition, excludes automatic, unrelated and discarded mail, retries a temporary provider failure, races overlapping ticks, stops and restarts a watch, delivers one notice, and supplies only the exact reply link when requested. |
 
 ### Exact owner Calendar questions and optional fields
@@ -636,6 +638,79 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 | Scoped selector and Gmail reader | A direct Gmail message link admits the private review tool. The model receives neither the task nor the link nor earlier chat. The reader requests only metadata for one exact message on the connected account. | The signed fixture checks the model input and exact Google API request. The wrong message ID cannot supply evidence. |
 | Commitment and outcome | The first review supplies a fingerprint. Confirmation rechecks that fingerprint, the Gmail connection and the Telegram pairing before the existing atomic capture. A provider action still needs its own approval, and status combines the independently verified receipt with the original citation. | The signed Telegram fixture runs capture, failed then successful confirmation, separate Calendar approval, independent readback and completion. It checks both links and suppresses the original Gmail link after revocation. |
 
+## Student merchant draft lifecycle
+
+| State | Contract | Verification |
+| --- | --- | --- |
+| Editable | Choose one request kind, own merchant, optional literal email and exact message text. Provide category-specific guidance outside the draft body. | Signed browser edits two independent student sessions and validates the complete review. |
+| Reviewed or saved | Encrypt one exact approved version. An intervening draft change invalidates an unused edit review. A repeat returns the exact saved receipt. | Signed route tests cover stale review, peer access and duplicate confirmation. Browser simulates a response lost after persistence. |
+| Copy and follow up | Copy uses the latest verified version. An optional exact follow-up goes to the private workspace. | Compiled fixture verifies changed-draft refusal, a single task and zero outbound fetches. |
+
+### Owner commitment with an exact Notion or Drive document
+
+| Document body flow | Contract and verification |
+| --- | --- |
+| Selected item | Verify the connected account and saved source scope before reading the selected body. Check permission and provider version again before sending candidate lines for interpretation. Signed Telegram fixtures exercise missing scope, wrong Drive folder and exclusion of foreign or completed Notion blocks. |
+| Proposal and confirmation | The handler accepts a literal unchecked item or first-person commitment. An explicit deadline must use YYYY-MM-DD. A wrong model span cannot replace the grounded task. Save requires a second owner message and an unchanged body digest. Signed tests exercise a changed body without a version change, a fabricated task and exact citation on request. |
+| Outcome | The saved task and exact source use the existing commitment and action registries. Signed Drive cases preserve separate Calendar approval and idempotent provider readback. Model deployment uses the signed service role with its own contract check. |
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Private model selector | Admit a typed capture with a named provider and direct link in owner web or paired Telegram. Select the document review tool with a neutral request. Continuing the typed review keeps previous turns, the supplied link and the task out of the selector. | Signed Telegram requests and confirmation assert the isolated model inputs. |
+| Document adapters | The registry admits a supported provider. Read only the selected ID's metadata with the authorized connection and existing imported scope. Record a caption, exact ID and the reviewed version fingerprint. | No scope produces no provider request. A Drive file outside the selected folder yields no review. A modified Notion page or Drive file requires a new review. |
+| Confirmation and status | Use the existing atomic commitment capture. Confirmation independently rereads the selected version and passes its current scope and credential guards into the same transaction. A fresh status can cite the original evidence and an independent action receipt. | Signed Telegram confirmation keeps the exact deadline and original source. The Drive fixture approves one Calendar write, reads back the exact event and completes the linked task. Revocation hides the original citation and avoids further provider calls. |
+
+## Group plan format and place
+
+| State | Contract | Verification |
+| --- | --- | --- |
+| Proposal | The proposer submits a time inside the current shared availability, plus the format and its displayed place. Older time-only plans remain readable and show their missing format. | Signed two-member browser displays the exact new proposal and separate personal preferences. |
+| Changed proposal | A change to time, format or place creates a new plan ID and clears its votes. Each vote applies only to the displayed current proposal. | Test a format or place change without moving the time and refuse a delayed vote for the old proposal. |
+| Calendar review and receipt | After agreement, the group record and its revision authorize a private calendar review carrying the same displayed location. The Google readback must return that exact location. | Compiled fixture refuses a wrong provider location and verifies only the matching record. |
+
+### Owner inventory and cross-chat commitment status
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Private selector | A typed owner web or paired Telegram request admits the read tool. The selector receives the operation description with empty history. Reads require a genuine owner turn. | Signed Telegram requests inspect model input and record ownership. |
+| Inventory and selection | List six confirmed active or snoozed records in deadline order and paginate from a stable cursor. Keep positions in the current chat for 15 minutes. The confirmed record and originating conversation must still exist. | The signed fixture lists one page, reads a selected record after another turn, pages forward and rejects a removed confirmation. It excludes another owner and an unconfirmed record. |
+| Verified outcome | Resolve the current status against the exact stored origin and reuse its action receipt and source checks. Bind the reply to the current record, earlier list and paired Telegram identity. | An owner web turn saves a Gmail-sourced task and drafts Calendar. Telegram opens it while waiting, then shows independently verified completion and both exact sources when requested. The fixture sees one provider write after approval. |
+
+
+
+
+### Schedule from a private Telegram image
+
+| Stage | Contract | Verification |
+| --- | --- | --- |
+| Admission | A linked owner's photo or image document enters the existing webhook queue. A stranger's image is not stored. A captionless or forwarded image is recorded as a reference and answered with nothing. | `site/tests/telegram-image-scheduling.test.ts` through `webhookRequest`: stranger, forwarded caption, forwarded text. |
+| Binding | Caption, explicit reply, or one recent captionless image for the exact deictic request. Several recent images, or an album caption, ask which. An expired window, a claimed image, a former chat or a changed privacy revision never supplies an image and is never downloaded. | Fixtures assert zero `getFile` calls, an empty router attachment list and no extraction for each stale case, and the exact bytes for the named image. |
+| Media | 4 MB, JPEG, PNG, WebP or GIF, signature checked. Empty, oversized, unsupported, mislabelled or undownloadable media gets one notice and reaches no model. | Fixture per case; a duplicate delivery sends no second notice. |
+| Turn | The image is stored inside the durable turn and passed to `ask`. The workspace router is offered `clarify_request` and `review_sourced_calendar_event` only. The extraction receives the bytes as `input_image`. No provider write happens in a review. | Fixture asserts the exact tool list, the base64 payload and zero non-GET Google requests. |
+| Intent | "Schedule this" with a dated invitation reviews a calendar copy. Book, register, sign up or tickets states that no booking was made and asks intent. A slot only on offer asks copy or booking before any draft. | Fixtures for each, through the webhook and through `ask` directly. |
+| Approval | Unchanged: "Prepare calendar draft", then Approve & run, then read-back. A lost acknowledgement stays `unknown` with "I’ll check and let you know" until `reconcile` reads the event back; a repeated tap does not write again. Without a Calendar grant the draft has no verified destination and no button. | Fixture: one POST across tap, repeated tap and reconcile; permission trace for the missing grant. |
+| Failure and cleanup | A storage error leaves the update pending for Telegram's retry. A reader error, or the third failed attempt, sends one notice and removes the upload. A re-link during download retires the turn. Disconnect removes all references. | Fixtures: 503 then 200 with one reply, deleted upload, mid-download re-link, disconnect. |
+
+| Review round on b53ccaef | Provider verbs need an explicit calendar destination. An unresolved slot intent survives every correction except the explicit "calendar copy". Displayed continuation commands bypass the router. Only standalone captionless own images are adoptable, and only by a media-pointing request. A committed turn replays before image resolution. Media payloads and references have bounded lives with tombstones. | Fixtures: both reproduced clinic and provider phrases through `ask` with no router call; booking and venue corrections stay unresolved; router scripted to clarify still yields one draft; "Schedule a call with Ada tomorrow" adopts nothing; rejected send then missing media replays the review; stale payload retired on redelivery and drain; privacy change during download. |
+
+Status: implemented and verified with fixtures only (synthetic JPEG and PNG bytes, fake Telegram, model and Google). No live Telegram, model or Calendar run was made. Not covered: a live model's reading of a real poster, PDF or other document types sent in Telegram, and albums as one multi-image review.
+
+### Reopen a linked review in Telegram
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Commitment reader | Accept an explicit numbered reopening from the latest unexpired view. Resolve the original instruction and one current action. A terminal action or ambiguous workflow yields no approval. | The signed case reopens an existing Calendar draft from another chat. The workflow case resolves just the current step, with zero provider writes during reopening. |
+| Telegram adapter | After the receipt commits, authenticate the original owner, exact linked action and current scope before and after inspecting its destination. Bind the existing challenge to that receipt, pairing, payload and exact message. | The signed test changes the link after the card was sent. The old button is refused. |
+| Action store | On a tap, revalidate the scope. Check its authority inside the existing approval and execution writes. Keep the ordinary revision, destination, validity, lease and receipt checks. | The Calendar fixture changes the link while the provider duplicate check is outstanding. The send is fenced. Opening a fresh review and tapping it twice yields one independently verified provider write. |
+
+### Draft the commitment from a selected owner email
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Gmail adapter | Only read the exact linked message under the current owner scope. Share the inline MIME decoder with the student flow. Require Gmail's Sent label or a single direct recipient matching the connected mailbox. | Paired Telegram fixtures reopen a sent promise and a directly addressed request. A different recipient yields no model call. Attachments and forwarded content are excluded. |
+| Candidate interpreter | The separate bounded call receives current plain text and direction only. Accept one literal task from a current sentence with an explicit promise or request. Interpret relative deadlines from the email date in the owner zone. | The fixture rejects an invented task, omits a forwarded injection from the prompt and verifies the exact date after a day has elapsed. |
+| Review and confirmation | Save the task only after the owner confirms and Oron rereads the same body. Keep the message reference and digest. Show source links in Telegram when requested. | The signed case rejects a changed body before confirmation, saves once after a valid recheck and keeps the exact source link. The metadata-only flow still passes. |
+
 ## Vercel preview candidate (fixture only)
 
 Lifecycle of a preview request:
@@ -663,7 +738,6 @@ Limits: token at most 2048 characters, session at most 12 hours, secret at least
 | Deployment on Vercel, Vercel Deployment Protection, real storage, providers, scheduler, webhooks, MCP auth, 6 MiB uploads | intended, gated | [vercel-runtime/MIGRATION.md](vercel-runtime/MIGRATION.md) |
 
 None of these rows is live-cloud or signed-in evidence.
-||||||| 79b8346
 
 ## Persistence adapters and migration rehearsal (offline)
 
@@ -704,6 +778,19 @@ Lifecycle: `synthetic-export` writes an invented data set to a new archive direc
 | Create-if-absent and ordinary overwrite on the Blob adapter and the fixture; other conditions refused | verified (local) | `tests/persistence-contract.test.ts` |
 | `allowOverwrite: false` is atomic and refuses an existing pathname on hosted Blob | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
 
+## Staged chat attachments (Vercel host)
+
+Lifecycle: the client asks `GET /api/chat-uploads` once per page. On `staged` it opens a session for the message's request ID and ordered files, uploads each missing file, then sends. A saved answer ends the session and deletes its objects. Any other outcome keeps it for 30 minutes so the same request ID can be sent again without uploading. Expired sessions and objects without a session are removed by the next staging request for that owner. At most 6 sessions per owner.
+
+| Behaviour | Status | Evidence |
+|---|---|---|
+| 6 MiB in five files: refused whole at 4.5 MB, saved and acknowledged staged, replayed once | verified (fixture stores, stubbed model, real HTTP) | `tests/chat-upload-staging.test.ts` |
+| Owner, origin, request ID, conversation, ordered bytes, limits, expiry, concurrency, bounded abandonment, cleanup retry | verified (fixture) | `tests/chat-upload-staging.test.ts` |
+| Compiled build under `next start` behind a 4.5 MB proxy, by HTTP and from the chat composer in Chrome | verified (local; ends at the model step, `503`, no model credential) | `tests/vercel-chat-uploads.e2e.mjs` |
+| Sites keeps the single multipart request | verified | `tests/chat-upload-transport-sites.test.ts`, compiled Worker under local wrangler |
+| Saved turn in the compiled Vercel build, the real platform cap, hosted stores | not run, gated | [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md) |
+| Inbox bridge image events, large exports | intended, not built | [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md) |
+
 ### Cutover write freeze: lifecycle and verification
 
 Lifecycle: running, then `beginFreeze` (draining), then `drained` or `failed`. `extendDrain` returns a failed freeze to draining in the same epoch. `thaw` ends any of them and spends the epoch.
@@ -728,6 +815,49 @@ Lifecycle: running, then `beginFreeze` (draining), then `drained` or `failed`. `
 | Fence on Sites D1 and R2, and on hosted Turso and Blob | not run | needs a provisioned synthetic store |
 
 Read audit during a freeze, on the synthetic owner with nothing configured (a route is refused when it actually writes, so a configured account can differ): `GET /api/state` 503 (it writes on read); `GET /api/metrics`, `/api/privacy-revision`, `/api/export`, `/api/failover`, `/api/goals` 200. MCP: `initialize`, `tools/list` 200; `oron_status` 503 (its Telegram status read is a POST); `oron_run_updates`, `oron_check_goals`, `oron_check_watches` 503; `oron_refresh_memory` 200 only because memory learning is off for that owner, and it takes a lock when on.
+
+## Inbox image event and export downloads on a capped host
+
+Lifecycle: the bridge spools an event as before. With an image it sends `image-event` (multipart, raw bytes); the route validates the shape and size, rebuilds the JSON event and hands it to the `events` handler, which owns every later step. A server without the route gets the JSON request. An export is built by the existing handler and, on the Vercel host only, sent in 64 KiB chunks.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| 4 MiB inbox image under a 4.5 MB cap, deduplication across both shapes, fallback, refusals, freeze | verified (fixture, real HTTP) | `tests/inbox-image-event.test.ts` |
+| Exports over 4.5 MB streamed byte-identical, unchanged on Sites | verified (fixture, real HTTP, simulated cap) | `tests/export-stream.test.ts` |
+| Either on the real platform | not run | needs a hosted preview |
+| Signed inbox ingress on the Vercel host: proofs, replay, freeze before consumption, receipts, default off, configured owner, Sites unchanged | verified (fixture, real HTTP, intercepted requests) | `tests/inbox-image-event.test.ts` |
+| Compiled build: exports over 4.5 MB streamed | verified (local `next start`) | `tests/vercel-chat-uploads.e2e.mjs` |
+
+Signed ingress order for one bridge request on the Vercel host: settings present (HTTPS origin), path and operation allowed, effective origin equals the configured origin, body read through its bound, signature, clock, write admission, configured owner equals the store's owner, nonce claim, inbox operation, receipt. A refusal at any step before the nonce claim consumes nothing.
+
+| Telegram webhook on the Vercel host equals the relay baseline per scenario; frozen source refuses before storing; default off; canonical origin; own-URL registration | verified (fixture, intercepted Bot API) | `tests/telegram-ingress.test.ts` |
+| Compiled build: Telegram gates and signed sidecar ingress | verified (local `next start`) | `tests/vercel-webhooks.e2e.mjs` |
+
+### Vercel Queue wake-up candidate (fixture-verified, not deployed)
+
+Lifecycle: signed `start` commits a new generation, token and owner in one control write; the pacemaker and watchdog chain rows follow from it and are rebuilt if missing → each delivered message is checked against the control row, claims its sequence number under the control fence, records and publishes its successor on the fixed grid → a pacemaker wake then admits each due lane under the same fence and a lease of the lane timeout plus 15 seconds → signed `stop` or an unset flag ends both chains within one period and reports requests still open. An expired lease is recorded as `failed:interrupted`. `Retry-After` on 429 or 503 and failure doubling follow the Railway rules. A wake not claimed within `max(interval, 60 s)` of its due time is republished by the watchdog; the cron sweep repairs when both chains are gone, on the owning deployment only. Promotion and rollback are a signed `promote/<deployment>/<generation>` that checks the production host and the deployment it reached, and applies only to the generation it names.
+
+| Case | Evidence (`site/tests/vercel-scheduler.test.ts`, fake time, disposable store, intercepted queue and HTTP) |
+| --- | --- |
+| 15 s to 1 h cadence, no drift, no burst after a late wake | verified |
+| Duplicate and concurrent delivery, lost publish response, rejected publish | verified |
+| Crash mid-request, lost wake, start that never published | verified |
+| Start killed after its control commit, at three points | verified |
+| Concurrent starts, repairs, recoveries and promotions | verified |
+| Stop or takeover while a wake is publishing, or just before its chain claim or lane admission | verified |
+| In-flight request reported by stop and takeover, awaited by the new owner, result kept | verified |
+| Concurrent generations, other deployment, stopped, forged and superseded wakes | verified |
+| 503 freeze, failure backoff cap, degraded body window, timeout | verified |
+| Student lane independence and its own signature | verified |
+| Durable health without credentials | verified |
+| Receipt by the Site verifier, legacy and v2, replay refused | verified |
+| Watchdog repairs a lost wake; pacemaker repairs a lost watchdog | verified |
+| Cron sweep: authentication, repair on the owner only, stale previous-deployment runs change nothing, stopped stays stopped | verified |
+| Sweep, promotion or restart suspended after its control read while a stop or a newer promotion wins | verified |
+| Signed promotion to a second and third deployment, routing refusals, stale promotions refused, rollback | verified |
+| Entries off by default, admin signature bound to the action path, preview deployments excluded | verified |
+| Hosted queue delays, billing per wake, consumer privacy, deployment pinning, production-host routing, cron slots, store atomicity under real concurrency | not verified (needs a private hosted qualification) |
+
 
 
 ### Sites operator snapshot: lifecycle and verification

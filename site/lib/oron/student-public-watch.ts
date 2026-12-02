@@ -1,6 +1,7 @@
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
-import {observeStudentFeed,studentBlogHome,studentChannelId,studentFeedCoverage,studentFeedLabel,studentFeedNames,studentFeedUrl,verifyStudentWordPress,type StudentFeedChange,type StudentFeedSource,type StudentWordPressBinding} from './student-watch-feeds';
+import {observeStudentFeed,studentBlogHome,studentChannelId,studentFeedCoverage,studentFeedLabel,studentFeedNames,studentFeedUrl,verifyStudentLemmy,verifyStudentWordPress,type StudentFeedChange,type StudentFeedSource,type StudentWordPressBinding} from './student-watch-feeds';
+import {studentLemmyUrl,type StudentLemmyBinding} from './student-lemmy-watch';
 import {concertFilterHash,concertPhrase,concertStillUpcoming,pendingConcerts,type ConcertListing} from './student-vortex-watch';
 import {priceTarget,ukShoeSize,verifiedTerms,type PriceTerms} from './retail-variants';
 import {premierLeagueTeam,observeStudentPremierLeague,observeStudentPremierLeagueFixtures,type PremierLeagueFixture} from './student-premier-league';
@@ -28,7 +29,7 @@ function receiptText(receipt:Transport){
  return receipt.status==='sent'?'Sent · Telegram message '+receipt.messageId:receipt.status==='not-sent'?'Not sent':'Uncertain';
 }
 export const studentWatchCoverage='Visible text at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com. Public HTTPS links without query parameters only.';
-type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string;priceFailures?:number;concertFailures?:number;fixtureFailures?:number;blogFailures?:number};
+type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string;priceFailures?:number;concertFailures?:number;fixtureFailures?:number;blogFailures?:number;lemmyFailures?:number};
 type WatchEnd={date:string;zone:string;at:number};
 type ReceiptView={at:number;zone:string;outcome:string};
 const beforeEndSql="(json_extract(data,'$.endAt') IS NULL OR json_extract(data,'$.endAt')>?)";
@@ -51,7 +52,7 @@ function validFootballTeam(team:FootballTeam|undefined){
  return !!team&&Number.isSafeInteger(team.id)&&team.id>0&&Number.isSafeInteger(team.season)&&team.season>=2000&&team.season<=2100&&
   typeof team.name==='string'&&team.name.trim()===team.name&&team.name.length>=2&&team.name.length<=90&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(team.name);
 }
-type Settings={query?:string;phrase?:string;end?:WatchEnd;url:string;hours:number;channel:string|null;source?:StudentFeedSource;terms?:PriceTerms;blog?:StudentWordPressBinding;football?:FootballTeam};
+type Settings={query?:string;phrase?:string;end?:WatchEnd;url:string;hours:number;channel:string|null;source?:StudentFeedSource;terms?:PriceTerms;blog?:StudentWordPressBinding;lemmy?:StudentLemmyBinding;football?:FootballTeam};
 type SavedSettings=Settings&{secBinding?:string};
 type Proposal=SavedSettings&{id:string;generation:string|null;expires:number;via:string|null};
 type Gate={sql:string;bindings:(string|number|null)[]};
@@ -66,10 +67,23 @@ function readFailureReason(error:unknown){
  if(message==='The site’s monitoring rules could not be checked.')return 'The publisher’s monitoring rules were unavailable.';
  if(message==='The public page is blocked by a verification challenge.')return 'The publisher requires browser verification.';
  if(blogIdentityChanged(error))return 'WordPress.com no longer matches the reviewed publisher.';
+ const lemmyStatus=/^Lemmy\.World could not read this public community \(HTTP ([1-5]\d{2})\)\.$/.exec(message);
+ if(lemmyStatus)return 'Lemmy.World returned HTTP '+lemmyStatus[1]+'.';
+ if(lemmyIdentityChanged(error))return 'Lemmy.World no longer matches the reviewed public community.';
  return 'The reader could not verify this source.';
 }
 function blogIdentityChanged(error:unknown){
  return error instanceof Error&&['The WordPress.com blog identity changed. Confirm a new watch.','The WordPress.com publisher address changed.'].includes(error.message);
+}
+function lemmyIdentityChanged(error:unknown){
+ return error instanceof Error&&['The exact Lemmy.World public community could not be verified.','The Lemmy community title changed. Review the source again.','Lemmy returned a post from a different or non-public community.'].includes(error.message);
+}
+function verifiedLemmy(settings:Settings){
+ if(settings.source!=='lemmy-community')return settings.lemmy===undefined;
+ const binding=settings.lemmy;
+ return !!binding&&Number.isSafeInteger(binding.id)&&binding.id>0&&typeof binding.title==='string'&&
+  binding.title===binding.title.trim()&&binding.title.length>0&&binding.title.length<=140&&
+  !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(binding.title)&&studentLemmyUrl(settings.url)===settings.url;
 }
 function verifiedBlog(settings:Settings){
  const blog=settings.blog;
@@ -94,7 +108,7 @@ function manualEligibleAt(row:RecordItem,hours:number){
  return Math.max(cooldown,retry??0);
 }
 type ReadHistory={failureReason:string|null;verifiedAt:number|null;failureAt:number|null;consecutiveFailures:number;checkingSince:number|null};
-export type StudentWatchView=ReadHistory&{query?:string;manualCheck?:ManualReceipt;manualEligibleAt?:number;phrase?:string;deliveryReceipt?:ReceiptView;previousReceipts?:ReceiptView[];end?:WatchEnd;terms?:PriceTerms;blog?:StudentWordPressBinding;football?:FootballTeam;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
+export type StudentWatchView=ReadHistory&{query?:string;manualCheck?:ManualReceipt;manualEligibleAt?:number;phrase?:string;deliveryReceipt?:ReceiptView;previousReceipts?:ReceiptView[];end?:WatchEnd;terms?:PriceTerms;blog?:StudentWordPressBinding;lemmy?:StudentLemmyBinding;football?:FootballTeam;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
 const aad=(g:StudentGrant)=>g.scope+':public-watch';
 const newsContext=(g:StudentGrant,id:string)=>aad(g)+id+':articles';
 async function newsOf(g:StudentGrant,id:string,sealed?:string):Promise<StudentFeedChange[]>{
@@ -123,12 +137,12 @@ async function configOf(g:StudentGrant,row:RecordItem):Promise<SavedSettings>{
  if((cfg.end?.at??null)!==(row.endAt??null))throw changed();
  if(cfg.source==='vortex-concerts'&&concertPhrase(cfg.phrase)!==cfg.phrase)throw changed();
  if(cfg.source==='retail-price'&&!verifiedTerms(cfg.terms))throw changed();
- if(!verifiedBlog(cfg))throw changed();
+ if(!verifiedBlog(cfg)||!verifiedLemmy(cfg))throw changed();
  if((!canonical&&!topic) || canonical!==cfg.url || !intervals(cfg.source).includes(cfg.hours) || !(cfg.channel===null||typeof cfg.channel==='string'))throw changed();
  return cfg;
 }
 const unavailable='Source unavailable; previous baseline retained';
-const verifiedOutcomes=new Set(['Baseline saved','No change','Tube line status changed','Price crossed your target','New channel uploads','New blog posts','New TechCrunch posts','New Google News results','New Premier League results','Premier League fixture updates','New SEC filings in the feed','New Vortex listings','New cited topic matches','Verified news changed','Visible text changed']);
+const verifiedOutcomes=new Set(['Baseline saved','No change','Tube line status changed','Price crossed your target','New channel uploads','New blog posts','New Lemmy posts','New TechCrunch posts','New Google News results','New Premier League results','Premier League fixture updates','New SEC filings in the feed','New Vortex listings','New cited topic matches','Verified news changed','Visible text changed']);
 function readHistory(row:RecordItem):ReadHistory{
  return {failureReason:row.failureReason??null,verifiedAt:row.verifiedAt??(verifiedOutcomes.has(row.outcome)?row.checkedAt:null),
   failureAt:row.failureAt??(row.outcome===unavailable?row.checkedAt:null),
@@ -149,14 +163,14 @@ async function view(g:StudentGrant,row:RecordItem,now=Date.now()):Promise<Studen
   const news=cfg.source===fixtureSource?evidence.filter(item=>item.kind==='FootballFixture'&&item.kickoffAt>now):evidence;
   if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding))return {...base,source:cfg.source,url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,status:base.status==='active'?'paused':base.status,outcome:secWatchChanged,nextAt:null,pending:null,news:[]};
   const manual=active?manualReceipt(row,now):undefined;
-  return {...base,...(manual?{manualCheck:manual}:{}),...(active&&row.status==='active'?{manualEligibleAt:manualEligibleAt(row,cfg.hours)}:{}),...(cfg.phrase&&active?{phrase:cfg.phrase}:{}),...(cfg.query&&active?{query:cfg.query}:{}),...(cfg.end?{end:cfg.end}:{}),...(cfg.terms?{terms:cfg.terms}:{}),...(cfg.blog?{blog:cfg.blog}:{}),...(cfg.football&&active?{football:cfg.football}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news}: {})};
+  return {...base,...(manual?{manualCheck:manual}:{}),...(active&&row.status==='active'?{manualEligibleAt:manualEligibleAt(row,cfg.hours)}:{}),...(cfg.phrase&&active?{phrase:cfg.phrase}:{}),...(cfg.query&&active?{query:cfg.query}:{}),...(cfg.end?{end:cfg.end}:{}),...(cfg.terms?{terms:cfg.terms}:{}),...(cfg.blog?{blog:cfg.blog}:{}),...(cfg.lemmy&&active?{lemmy:cfg.lemmy}:{}),...(cfg.football&&active?{football:cfg.football}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news}: {})};
  }catch{return {...base,url:'',hours:0,telegram:false,status:'unavailable',outcome:'Saved page settings could not be read.',pending:null,nextAt:null};}
 }
 export async function studentWatches(g:StudentGrant){
  await access(g);
  return Promise.all((await list(g.scope,KIND,50)).map(row=>view(g,row)));
 }
-type WatchDeleteReview={token:string;watch:Pick<StudentWatchView,'id'|'url'|'hours'|'telegram'|'status'>&Partial<Pick<StudentWatchView,'source'|'query'|'phrase'|'football'>>;expires:number};
+type WatchDeleteReview={token:string;watch:Pick<StudentWatchView,'id'|'url'|'hours'|'telegram'|'status'>&Partial<Pick<StudentWatchView,'source'|'query'|'phrase'|'football'|'lemmy'>>;expires:number};
 type WatchDeleteApproval={id:string;generation:string|null;rowGeneration:string|null;version:string;receipt:string;expires:number};
 export async function reviewDeleteStudentWatch(g:StudentGrant,input:Data,now=Date.now()):Promise<WatchDeleteReview>{
  await access(g);
@@ -166,7 +180,7 @@ export async function reviewDeleteStudentWatch(g:StudentGrant,input:Data,now=Dat
  if(inDelivery(row,now))throw new HttpError(409,'A watch alert is being sent. Refresh before removing it.');
  const current=await view(g,row,now),expires=now+deleteReviewMs;
  const approval:WatchDeleteApproval={id:row.id,generation:g.generation,rowGeneration:row.generation??null,version:row.version,receipt:crypto.randomUUID(),expires};
- const watch:WatchDeleteReview['watch']={id:row.id,url:current.url,hours:current.hours,telegram:current.telegram,status:current.status,...(current.source?{source:current.source}:{}),...(current.query?{query:current.query}:{}),...(current.phrase?{phrase:current.phrase}:{}),...(current.football?{football:current.football}:{})};
+ const watch:WatchDeleteReview['watch']={id:row.id,url:current.url,hours:current.hours,telegram:current.telegram,status:current.status,...(current.source?{source:current.source}:{}),...(current.query?{query:current.query}:{}),...(current.phrase?{phrase:current.phrase}:{}),...(current.lemmy?{lemmy:current.lemmy}:{}),...(current.football?{football:current.football}:{})};
  return {token:await seal(JSON.stringify(approval),aad(g)+':delete-review'),watch,expires};
 }
 export async function confirmDeleteStudentWatch(g:StudentGrant,input:Data,now=Date.now()):Promise<{status:'deleted';id:string}>{
@@ -228,6 +242,8 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  if(concert&&Object.keys(input).some(k=>!['operation','source','url','hours','telegram','endDate','endZone','phrase'].includes(k)))throw new HttpError(400,'Choose one venue watch and an optional title phrase.');
  if(!concert&&input.phrase!==undefined)throw new HttpError(400,'Title phrases apply only to Vortex Jazz Club listings.');
  if(input.source==='wordpress-posts'&&Object.keys(input).some(k=>!['operation','source','url','hours','telegram','endDate','endZone'].includes(k)))throw new HttpError(400,'Review one public WordPress.com blog.');
+ const lemmySource=input.source==='lemmy-community';
+ if(lemmySource&&Object.keys(input).some(k=>!['operation','source','url','hours','telegram','endDate','endZone'].includes(k)))throw new HttpError(400,'Review one exact public Lemmy.World community.');
  const techcrunch=input.source==='techcrunch-news';
  if(techcrunch&&Object.keys(input).some(k=>!['operation','source','hours','telegram','endDate','endZone'].includes(k)))throw new HttpError(400,'Review the official TechCrunch news feed.');
  const phrase=concert?concertPhrase(input.phrase):undefined;
@@ -250,6 +266,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
   if(!verified&&input.source==='sec-filings')throw new HttpError(400,'Choose Apple (AAPL) or Microsoft (MSFT).');
   if(!verified&&input.source==='retail-price')throw new HttpError(400,'Paste a SwiSh Basketball UK product link with its selected numeric variant.');
   if(!verified&&input.source==='wordpress-posts')throw new HttpError(400,'Enter a public HTTPS WordPress.com blog home page or feed link.');
+  if(!verified&&lemmySource)throw new HttpError(400,'Enter an exact public Lemmy.World community URL.');
   if(!verified&&techcrunch)throw new HttpError(400,'Choose the official TechCrunch news feed.');
   if(!verified&&input.source==='tfl-line')throw new HttpError(400,'Choose one exact London Underground line.');
   if(!verified)throw input.source==='youtube-uploads'?new HttpError(400,'Enter an exact YouTube channel ID starting with UC or its https://www.youtube.com/channel/ URL.'):supportError();
@@ -259,7 +276,12 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  const channel=input.telegram?await studentDeliveryBinding(g):null;
  if(input.telegram&&!channel)throw new HttpError(409,'Connect your private Telegram first, or choose workspace updates.');
  let terms:PriceTerms|undefined,priceAtReview='';
- let blog:StudentWordPressBinding|undefined;
+ let blog:StudentWordPressBinding|undefined,lemmy:StudentLemmyBinding|undefined;
+ if(lemmySource){
+  try{lemmy=await verifyStudentLemmy(g,url);}
+  catch{await access(g);throw new HttpError(409,'Lemmy.World could not verify this public community at the entered address.');}
+  if(!verifiedLemmy({source:'lemmy-community',url,lemmy,hours:input.hours,channel:null}))throw changed();
+ }
  if(input.source==='wordpress-posts'&&url!==studentBlogHome){
   try{blog=await verifyStudentWordPress(g,url);}
   catch{await access(g);throw new HttpError(409,'WordPress.com could not verify this public blog at the entered address.');}
@@ -271,7 +293,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
   terms={title:quote.title,productId:quote.productId,size:input.size,targetPence};
   priceAtReview=' '+priceDescription(terms)+'. '+(quote.available?'In stock at '+gbp(quote.pence)+' GBP':'This size is unavailable')+' at '+new Date(quote.observed).toISOString().slice(0,16).replace('T',' ')+' UTC.';
  }
- const cfg:Settings={url,...(topic||googleNews?{query:input.query.trim()}:{}),...(phrase?{phrase}:{}),...(end?{end}:{}),...(terms?{terms}:{}),...(blog?{blog}:{}),...(team?{football:team}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
+ const cfg:Settings={url,...(topic||googleNews?{query:input.query.trim()}:{}),...(phrase?{phrase}:{}),...(end?{end}:{}),...(terms?{terms}:{}),...(blog?{blog}:{}),...(lemmy?{lemmy}:{}),...(team?{football:team}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
  const proposal:Proposal={...cfg,...(sec?{secBinding:sec.binding}:{}),id:crypto.randomUUID(),generation:g.generation,via:via?.version??null,expires:now+600_000};
  return {...cfg,coverage:cfg.source?studentFeedCoverage[cfg.source]+priceAtReview:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
 }
@@ -279,7 +301,7 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  await access(g);let p:Proposal;
  try{if(typeof token!=='string'||token.length>8000)throw changed();p=JSON.parse(await unseal(token,aad(g)+':review'));}catch{throw changed();}
  if(p.source==='public-topic'&&!studentTopicWatchesEnabled())throw changed();
- if(!verifiedBlog(p)||(footballSource(p.source)?!validFootballTeam(p.football):p.football!==undefined))throw changed();
+ if(!verifiedBlog(p)||!verifiedLemmy(p)||(footballSource(p.source)?!validFootballTeam(p.football):p.football!==undefined))throw changed();
  if(p.generation!==g.generation||p.via!==(via?.version??null))throw changed();
  const sec=p.source==='sec-filings'?await savedSecWatchPermission(g,p.secBinding):null;
  if(p.source==='sec-filings'&&!sec)throw new HttpError(409,secWatchChanged);
@@ -297,7 +319,7 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  if(p.channel&&channel?.version!==p.channel)throw changed();
  const permission=gate(g,via??channel??undefined);
  if(reviewFence){permission.sql+=reviewFence.sql;permission.bindings.push(...reviewFence.bindings);}
- const cfg:SavedSettings={url:p.url,...(p.query?{query:p.query}:{}),...(p.phrase?{phrase:p.phrase}:{}),...(sec?{secBinding:sec.binding}:{}),...(p.end?{end:p.end}:{}),...(p.terms?{terms:p.terms}:{}),...(p.blog?{blog:p.blog}:{}),...(p.football?{football:p.football}:{}),hours:p.hours,channel:p.channel,...(p.source?{source:p.source}:{})};
+ const cfg:SavedSettings={url:p.url,...(p.query?{query:p.query}:{}),...(p.phrase?{phrase:p.phrase}:{}),...(sec?{secBinding:sec.binding}:{}),...(p.end?{end:p.end}:{}),...(p.terms?{terms:p.terms}:{}),...(p.blog?{blog:p.blog}:{}),...(p.lemmy?{lemmy:p.lemmy}:{}),...(p.football?{football:p.football}:{}),hours:p.hours,channel:p.channel,...(p.source?{source:p.source}:{})};
  const config=await seal(JSON.stringify(cfg),aad(g)+p.id);
  const sourceHash=p.source==='public-topic'?await digest(JSON.stringify([g.scope,p.source,p.query])):p.football?await digest(JSON.stringify([g.scope,p.source,p.football.season,p.football.id])):p.source==='vortex-concerts'?await concertFilterHash(g.scope,p.phrase):await digest(JSON.stringify(p.source?[g.scope,p.url,p.source]:[g.scope,p.url]));
  const data={config,sourceHash,...(p.source==='public-topic'?{lane:'public-topic'}:{}),...(p.end?{endAt:p.end.at}:{}),version:crypto.randomUUID(),generation:g.generation,status:'active',nextAt:now,baseline:null,outcome:'Awaiting first check',checkedAt:null,changedAt:null,alert:'None'};
@@ -438,7 +460,7 @@ type TickReport={checked:number;changes:number;sent:number;failed:number};
 async function pauseSecWatch(g:StudentGrant,row:RecordItem,now:number){
  await edit(g,row,{...dataOf(row),version:crypto.randomUUID(),status:'paused',nextAt:null,checkingSince:null,pending:null,baseline:null,news:undefined,outcome:secWatchChanged,alert:'Monitoring paused'},now);
 }
-async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:number,report:TickReport,priceObservation?:StudentFeedChange,upcomingVerified=false,blogVerified=false){
+async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:number,report:TickReport,priceObservation?:StudentFeedChange,upcomingVerified=false,publisherVerified=false){
  const pending=row.pending as PendingChange|null;
  if(!pending||hasEnded(row,Math.max(now,Date.now())))return;
  const sec=cfg.source==='sec-filings'?await savedSecWatchPermission(g,cfg.secBinding):null;
@@ -461,7 +483,7 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
   return;
  }
  // Pending changes for these sources require a verified read before release.
- if((cfg.source==='retail-price'&&!priceObservation)||((cfg.source==='vortex-concerts'||cfg.source===fixtureSource)&&!upcomingVerified)||(cfg.blog&&!blogVerified)){
+ if((cfg.source==='retail-price'&&!priceObservation)||((cfg.source==='vortex-concerts'||cfg.source===fixtureSource)&&!upcomingVerified)||((cfg.blog||cfg.lemmy)&&!publisherVerified)){
   await readWatch(g,row,cfg,now,report,{channel,policy:policy.guard});return;
  }
  // Claim before external I/O. An interrupted or ambiguous provider send cannot replay this group of changes.
@@ -472,7 +494,7 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
  try{
   const date=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:policy.timeZone}).format(pending.lastAt);
   const headlines=cfg.source?await newsOf(g,row.id,pending.news):[];
-  const text=cfg.football?footballName(cfg.source)+' · '+cfg.football.name+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+'\nData: OpenLigaDB · ODbL 1.0':cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='vortex-concerts'?(pending.count===1?'new listing':'new listings'):cfg.source==='sec-filings'?(pending.count===1?'filing new in the feed':'filings new in the feed'):cfg.source==='google-news'?(pending.count===1?'result':'results'):cfg.source==='wordpress-posts'||cfg.source==='techcrunch-news'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
+  const text=cfg.lemmy?'Lemmy.World · '+cfg.lemmy.title+'\n'+cfg.url+'\n'+pending.count+' '+(pending.count===1?'new post':'new posts')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n'):cfg.football?footballName(cfg.source)+' · '+cfg.football.name+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+'\nData: OpenLigaDB · ODbL 1.0':cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='vortex-concerts'?(pending.count===1?'new listing':'new listings'):cfg.source==='sec-filings'?(pending.count===1?'filing new in the feed':'filings new in the feed'):cfg.source==='google-news'?(pending.count===1?'result':'results'):cfg.source==='wordpress-posts'||cfg.source==='techcrunch-news'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
    (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
   const verified=priceObservation&&pending.lastAt<now?'\nVerified again · '+studentFeedLabel(priceObservation):'';
   const controls='\nReply to this alert: pause watch, snooze watch for 24 hours, or snooze watch for 7 days. Reply watch controls for more options';
@@ -549,7 +571,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
     :cfg.football?(cfg.source===fixtureSource
      ?await observeStudentPremierLeagueFixtures(g,cfg.football,previous,now,allowed,deliveryRecheck?Math.max(now,Date.now())-30_000:undefined)
      :await observeStudentPremierLeague(g,cfg.football,previous,now,allowed))
-    :await observeStudentFeed(g,cfg.source,cfg.url,previous,now,cfg.terms,cfg.secBinding,cfg.phrase,cfg.blog);
+    :await observeStudentFeed(g,cfg.source,cfg.url,previous,now,cfg.terms,cfg.secBinding,cfg.phrase,cfg.blog,cfg.lemmy);
    listings=result.listings;
    if(cfg.source==='retail-price'&&result.latest?.[0]?.kind!=='Observed')throw Error('Missing fresh variant observation.');
    observed=await seal(result.baseline,context);news=result.changes;latest=result.latest??news;suppressPending=!!result.suppressPending;
@@ -575,15 +597,16 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
    failed.manual={...manual,state:'unavailable',completedAt:ended,outcome:failed.outcome};
    await edit(g,claimed,failed,ended);report.failed++;return;
   }
-  if((cfg.source==='retail-price'||cfg.source==='vortex-concerts'||cfg.source===fixtureSource||cfg.blog)&&original.pending){
+  if((cfg.source==='retail-price'||cfg.source==='vortex-concerts'||cfg.source===fixtureSource||cfg.blog||cfg.lemmy)&&original.pending){
    const pending=original.pending;
    const concert=cfg.source==='vortex-concerts';
-   const failureField=cfg.blog?'blogFailures':concert?'concertFailures':cfg.source===fixtureSource?'fixtureFailures':'priceFailures';
+   const failureField=cfg.lemmy?'lemmyFailures':cfg.blog?'blogFailures':concert?'concertFailures':cfg.source===fixtureSource?'fixtureFailures':'priceFailures';
    const failures=(pending[failureField]??0)+(deliveryRecheck||pending.releaseAt<=now?1:0);
-   const changedPublisher=!!cfg.blog&&blogIdentityChanged(error);
+   const changedPublisher=(!!cfg.blog&&blogIdentityChanged(error))||(!!cfg.lemmy&&lemmyIdentityChanged(error));
    // Both scheduler deadlines must advance during an outage, including legacy overdue pending rows.
    failed.pending=failures>=3||changedPublisher?null:{...pending,[failureField]:failures,releaseAt:deliveryRecheck?retryAt:Math.max(retryAt,pending.releaseAt)};
-   failed.alert=cfg.blog?(changedPublisher?'Publisher changed; pending alert cleared':failed.pending?'Waiting to verify the blog publisher':'Blog alert expired after three unsuccessful release checks'):
+   failed.alert=cfg.lemmy?(changedPublisher?'Community changed; pending alert cleared':failed.pending?'Waiting to verify the public community':'Community alert expired after three unsuccessful release checks'):
+    cfg.blog?(changedPublisher?'Publisher changed; pending alert cleared':failed.pending?'Waiting to verify the blog publisher':'Blog alert expired after three unsuccessful release checks'):
     concert?(failed.pending?'Waiting for verified listings':'Listing alert expired after three unsuccessful release checks'):
     cfg.source===fixtureSource?(failed.pending?'Waiting to verify the fixture schedule':'Fixture alert expired after three unsuccessful release checks'):(failed.pending?'Waiting for a verified price':'Price alert expired after three unsuccessful release checks');
    if(!failed.pending)failed.nextAt=now+cfg.hours*3_600_000;
@@ -595,7 +618,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
  if(cfg.source==='public-topic'&&(!studentTopicWatchesEnabled()||!await studentGrantCurrent(g)||!studentTopicWatchesEnabled()))return;
  const different=news!==null?news.length>0:!!row.baseline&&row.baseline!==observed;
  const next={...reading,pending:suppressPending?null:original.pending,...(suppressPending&&original.pending?{alert:'Price condition no longer met'}:{}),version:crypto.randomUUID(),baseline:observed,checkingSince:null,verifiedAt:providerCheckedAt,consecutiveFailures:0,nextAt:deliveryRecheck?row.nextAt:now+cfg.hours*3_600_000,checkedAt:now,
-  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='public-topic'?'New cited topic matches':cfg.source===fixtureSource?'Premier League fixture updates':cfg.football?'New Premier League results':cfg.source==='vortex-concerts'?'New Vortex listings':cfg.source==='sec-filings'?'New SEC filings in the feed':cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':cfg.source==='techcrunch-news'?'New TechCrunch posts':cfg.source==='google-news'?'New Google News results':news?'Verified news changed':'Visible text changed'):'No change',...(latest&&(latest.length||fixtures)?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
+  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='public-topic'?'New cited topic matches':cfg.source===fixtureSource?'Premier League fixture updates':cfg.football?'New Premier League results':cfg.source==='vortex-concerts'?'New Vortex listings':cfg.source==='sec-filings'?'New SEC filings in the feed':cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':cfg.lemmy?'New Lemmy posts':cfg.source==='techcrunch-news'?'New TechCrunch posts':cfg.source==='google-news'?'New Google News results':news?'Verified news changed':'Visible text changed'):'No change',...(latest&&(latest.length||fixtures||cfg.lemmy)?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
  if(cfg.channel&&listings&&(different||original.pending)){
   const prior=await newsOf(g,row.id,original.pending?.news);
   const eligible=pendingConcerts([...(news??[]),...prior],listings).filter(item=>concertStillUpcoming(item,Math.max(now,Date.now())));
@@ -611,6 +634,11 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
   }).slice(0,3);
   next.pending=eligible.length?{count:eligible.length,news:await seal(JSON.stringify(eligible),newsContext(g,row.id)),firstAt:original.pending?.firstAt??now,lastAt:different?now:original.pending!.lastAt,releaseAt:now,zone:original.pending?.zone??'Europe/London',policyVersion:original.pending?.policyVersion??null}:null;
   next.alert=next.pending?'Pending':'No upcoming verified fixture to send';
+ }else if(cfg.channel&&cfg.lemmy&&(different||original.pending)){
+  const candidates=new Set([...(news??[]),...await newsOf(g,row.id,original.pending?.news)].map(item=>item.id));
+  const eligible=(latest??[]).filter(item=>item.kind==='LemmyPost'&&candidates.has(item.id)).slice(0,3);
+  next.pending=eligible.length?{count:eligible.length,news:await seal(JSON.stringify(eligible),newsContext(g,row.id)),firstAt:original.pending?.firstAt??now,lastAt:different?now:original.pending!.lastAt,releaseAt:now,zone:original.pending?.zone??'Europe/London',policyVersion:original.pending?.policyVersion??null}:null;
+  next.alert=next.pending?'Pending':'No verified recent community post to send';
  }else if(different&&cfg.channel){
   const priorNews=news?await newsOf(g,row.id,reading.pending?.news):[];
   const combined=[...(news??[]),...priorNews];
@@ -633,7 +661,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
  if(!await edit(g,claimed,next,now))return;
  if(manual)return;
  report.checked++;if(different)report.changes++;
- await dispatchPending(g,{...row,...next},cfg,now,report,cfg.source==='retail-price'?latest?.[0]:undefined,!!listings||!!fixtures&&providerCheckedAt>=Math.max(now,Date.now())-30_000,!!cfg.blog);
+ await dispatchPending(g,{...row,...next},cfg,now,report,cfg.source==='retail-price'?latest?.[0]:undefined,!!listings||!!fixtures&&providerCheckedAt>=Math.max(now,Date.now())-30_000,!!(cfg.blog||cfg.lemmy));
 }
 type CheckResult={kind:ManualReceipt['state']|'cooldown';watch:StudentWatchView;retryAt:number|null};
 export async function checkStudentWatchNow(g:StudentGrant,input:Data):Promise<CheckResult>{
@@ -749,7 +777,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
   try{
    const watch=await confirmStudentWatch(g,stored.token,binding,at,{sql:' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[key,fence]});
    if(searchReview)await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),Date.now(),key,fence,...guard.bindings).run();
-   return watch.status==='active'?(watch.football?'Watching '+footballName(watch.source)+' for '+watch.football.name+' every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.source==='public-topic'?'Watching public topic “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful search sets the baseline.':watch.source==='google-news'?'Watching Google News for “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':'Watching '+watch.url+'. The first successful read sets the baseline.'):'That watch is '+watch.status+'.';
+   return watch.status==='active'?(watch.lemmy?'Watching '+watch.lemmy.title+' on Lemmy.World every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.football?'Watching '+footballName(watch.source)+' for '+watch.football.name+' every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.source==='public-topic'?'Watching public topic “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful search sets the baseline.':watch.source==='google-news'?'Watching Google News for “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':'Watching '+watch.url+'. The first successful read sets the baseline.'):'That watch is '+watch.status+'.';
   }catch(error){
    if(searchReview)await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),Date.now(),key,fence,...guard.bindings).run();
    if(error instanceof HttpError&&error.status===409)return error.message;
@@ -761,8 +789,8 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  if(!capture&&!tube&&!deal&&!topic&&!google&&!football)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
  let review:StudentWatchReview;
  const target=topic?topic[1]:google?google[1]:football?football[1]:deal?deal[1]:tube?tube[1]:capture![1].replace(/^YouTube channel\s+/i,'');
- const wordpress=studentFeedUrl('wordpress-posts',target),techcrunch=studentFeedUrl('techcrunch-news',target);
- const source=topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:fixtures?fixtureSource:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
+ const wordpress=studentFeedUrl('wordpress-posts',target),techcrunch=studentFeedUrl('techcrunch-news',target),lemmy=studentLemmyUrl(target);
+ const source=topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:fixtures?fixtureSource:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:lemmy?{source:'lemmy-community',url:lemmy}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
   /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)?{source:'youtube-uploads',url:target}:{url:target};
  const named=google??football;
  const hours=topic?(topic[3]?24:/^(?:one|1)$/i.test(topic[2])?1:/^(?:six|6)$/i.test(topic[2])?6:24):named?Number(named[2]):deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
@@ -774,5 +802,5 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE COALESCE(json_extract(keys.value,'$.update'),-1)<? OR json_extract(keys.value,'$.binding') IS NOT ?`)
   .bind(key,stored,at,...guard.bindings,updateId,binding.version).run();
  if(!res.meta.changes)return 'A newer watch review is waiting.';
- return 'Review '+(review.football?footballName(review.source)+' for '+review.football.name+' ('+review.football.season+'/'+(review.football.season+1)+')':review.source==='public-topic'?'public topic “'+review.query+'”':review.source==='google-news'?'Google News query “'+review.query+'”':review.url)+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+(review.end?' Watch through '+review.end.date+' in '+review.end.zone+'. Checks and alerts stop at '+new Date(review.end.at).toISOString()+'.':'')+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
+ return 'Review '+(review.lemmy?review.lemmy.title+' on Lemmy.World ('+review.url+')':review.football?footballName(review.source)+' for '+review.football.name+' ('+review.football.season+'/'+(review.football.season+1)+')':review.source==='public-topic'?'public topic “'+review.query+'”':review.source==='google-news'?'Google News query “'+review.query+'”':review.url)+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+(review.end?' Watch through '+review.end.date+' in '+review.end.zone+'. Checks and alerts stop at '+new Date(review.end.at).toISOString()+'.':'')+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
 }

@@ -46,6 +46,31 @@ test("signed Terra relay preserves OpenAI function calls and rejects replay", as
   assert.equal((await fetch(base + path, params)).status, 401);
 });
 
+for (const [source, input] of [
+  ["email", JSON.stringify({ direction: "sent", email: "I will send the fixture outline tomorrow." })],
+  ["document", JSON.stringify({ lines: ["[ ] Send the fixture outline by 2026-12-10."] })],
+]) test(`a signed ${source} commitment extraction reaches Terra without changing its tool contract`, async (t) => {
+  const tool = { name: `report_${source}_commitment`, type: "function", strict: true,
+    parameters: { type: "object", properties: {}, additionalProperties: false, required: [] } };
+  const response = { ...terra.response, input, tools: [tool], tool_choice: "required" };
+  const output = [{ type: "function_call", name: tool.name, call_id: "fixture_email", arguments: "{}" }];
+  let received = 0;
+  const base = await service(t, { request: async (url, init) => {
+    assert.equal(String(url), "https://api.openai.com/v1/responses");
+    assert.deepEqual(JSON.parse(init.body), { ...response, store: false });
+    received++;
+    return ok({ output });
+  } });
+  const path = "/v1/interpretation";
+  const extract = (role) => fetch(base + path, signed(path, { role, response }));
+  assert.equal((await extract("unregistered_commitment_operation")).status, 400);
+  assert.equal(received, 0);
+  const result = await extract(`${source}_commitment_extraction`);
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).output, output);
+  assert.equal(received, 1);
+});
+
 test("the relay rejects unsigned, tampered, expired, alternate-model and built-in tool requests", async (t) => {
   const base = await service(t, { request: async () => assert.fail("unexpected model request") });
   const path = "/v1/interpretation";

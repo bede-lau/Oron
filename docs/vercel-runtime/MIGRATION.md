@@ -69,7 +69,11 @@ Update 2: a `hosted-synthetic` storage mode is wired behind a restore gate, with
 
 ### 10. Request size parity
 
-- Oron accepts 6 MiB of combined chat uploads. Vercel Functions accept request bodies up to 4.5 MB by default, so the current upload route would reject requests Sites accepts. Preserve the limit by authenticated direct-to-private-storage staging (short-lived, owner-scoped upload grants, size and type enforced at the store, the function receiving only object references) or by a verified supported host sizing. Not implemented here; the candidate must not be described as upload compatible.
+Update: chat attachments are staged per file on this host (`codex/oron-vercel-attachments`), verified locally only; the audit, contract, new write entry points and remaining work are in [ATTACHMENTS.md](ATTACHMENTS.md).
+
+- Oron accepts 6 MiB of combined chat uploads. Vercel Functions accept request bodies up to 4.5 MB by default, so the single multipart request Sites accepts is refused before the function runs. On this host the browser now sends each file (at most 4 MiB) in its own authenticated request and then the message with an opaque reference; the original limits, retries and replies are the existing chat handler's.
+- Still open: the inbox bridge image event (5.6 MB of JSON) and two export responses that can exceed the 4.5 MB response cap. The candidate must not be described as size compatible until those are closed and the chat path is repeated on a preview deployment.
+- Alternative the owner may choose instead: Vercel's 20 MiB request body beta (Fluid compute, Performance memory, `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1`). Not enabled; it is a plan and project decision.
 
 ### 11. Background work and durations
 

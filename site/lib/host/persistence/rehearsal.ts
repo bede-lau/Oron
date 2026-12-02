@@ -2,11 +2,13 @@
  * Export, protected restore and restore verification between two stores that speak the D1 and R2 contracts.
  * Design and limits: docs/vercel-runtime/PERSISTENCE.md. It has only ever run on synthetic data.
  */
+import { TRANSIENT_OBJECT_PREFIXES, TRANSIENT_RECORD_KINDS, transientState } from "./transient";
+
 export type MigrationErrorCode =
   | "object_unsettled"
   | "unsupported_value" | "unknown_table" | "schema_mismatch" | "source_changed" | "digest_mismatch" | "mixed_epochs"
   | "target_not_empty" | "restore_in_progress" | "already_verified" | "stale_lease" | "batch_failed" | "conflict"
-  | "missing_object" | "cross_owner_link" | "unclassified_object" | "not_verified" | "pair_mismatch" | "not_frozen" | "quarantined";
+  | "missing_object" | "cross_owner_link" | "unclassified_object" | "not_verified" | "pair_mismatch" | "not_frozen" | "quarantined" | "transient_state";
 export class MigrationError extends Error {
   readonly code: MigrationErrorCode;
   constructor(code: MigrationErrorCode, message: string, options?: { cause?: unknown }) {
@@ -40,14 +42,17 @@ export function createMemoryArchive(): Archive {
   };
 }
 
+import { HOST_LOCAL_KEY_FILTER } from "../host-local";
 export const RESTORE_STATE_KEY = "migration:restore";
 /** Objects under this prefix belong to the migration, not the application: never exported, compared or served. */
 export const RESERVED_OBJECT_PREFIX = ".oron-migration/";
 /** Created, if absent, in the object store before any application row or object is written. It binds that store to one database's restore. */
 export const PAIR_MARKER_KEY = `${RESERVED_OBJECT_PREFIX}restore-pair.json`;
 const TABLES = [
-  { name: "keys", pk: "key", integerPk: false, filter: " AND \"key\" NOT LIKE 'migration:%'" },
-  { name: "records", pk: "id", integerPk: false, filter: "" },
+  // Host-local rows (the migration's own, sign-in sessions, the account link) are not payload: lib/host/host-local.ts.
+  { name: "keys", pk: "key", integerPk: false, filter: HOST_LOCAL_KEY_FILTER },
+  // Transient transport rows are outside the export namespace, like `migration:` keys: never read, digested or archived.
+  { name: "records", pk: "id", integerPk: false, filter: ` AND "kind" NOT IN (${TRANSIENT_RECORD_KINDS.map(kind => `'${kind}'`).join(",")})` },
   { name: "telegram_updates", pk: "id", integerPk: true, filter: "" },
 ] as const;
 type Table = (typeof TABLES)[number];
@@ -100,6 +105,8 @@ export interface SnapshotSource {
   /** Exactly `limit` rows after `after` in primary-key order, or fewer only when the table is exhausted. */
   page(table: string, columns: string[], after: string | null, limit: number): Promise<EncodedRow[]>;
   pulse(): Promise<string>;
+  /** How much transient transport state the source holds. */
+  transient?(): Promise<{ rows: number; objects: number }>;
   /** Every application object key and size, sorted by key. Reserved migration objects are not listed. */
   objectKeys(): Promise<Array<{ key: string; size: number }>>;
   object(key: string): Promise<{ bytes: Uint8Array; contentType: string | null; contentDisposition: string | null } | null>;
@@ -148,6 +155,7 @@ export function localSnapshotSource(stores: Stores): SnapshotSource {
     columns: table => columnsOf(stores.db, tableNamed(table)),
     page: (table, columns, after, limit) => readPage(stores.db, tableNamed(table), columns, after, limit),
     pulse: () => pulse(stores.db),
+    transient: () => transientState(stores),
     objectKeys: () => listKeys(stores.bucket),
     async object(key) {
       const object = await stores.bucket.get(key);
@@ -174,7 +182,7 @@ async function listKeys(bucket: R2Bucket) {
   let cursor: string | undefined;
   do {
     const page: R2Objects = await bucket.list({ cursor, limit: OBJECT_PAGE });
-    for (const item of page.objects) if (!item.key.startsWith(RESERVED_OBJECT_PREFIX)) found.push({ key: item.key, size: item.size });
+    for (const item of page.objects) if (!item.key.startsWith(RESERVED_OBJECT_PREFIX) && !TRANSIENT_OBJECT_PREFIXES.some(prefix => item.key.startsWith(prefix))) found.push({ key: item.key, size: item.size });
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
   return found.sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
@@ -231,10 +239,19 @@ async function pulse(db: D1Database) {
 const pageSizeOf = (value: number | undefined) => { const size = value ?? DEFAULT_PAGE; if (!Number.isInteger(size) || size < 1 || size > MAX_PAGE) throw new RangeError("Page size must be 1 to 500."); return size; };
 
 /** Reads the source through bounded pages and writes chunks and objects to the archive. It never writes to the source. */
-export async function exportSnapshot(input: (Stores | { source: SnapshotSource }) & { archive: Archive; now: () => number; pageSize?: number; epoch?: string }): Promise<Manifest> {
+export async function exportSnapshot(input: (Stores | { source: SnapshotSource }) & { archive: Archive; now: () => number; pageSize?: number; epoch?: string; transient?: "refuse" | "exclude" }): Promise<Manifest> {
   const { archive } = input, pageSize = pageSizeOf(input.pageSize), epoch = input.epoch ?? crypto.randomUUID();
   const source = "source" in input ? input.source : localSnapshotSource(input);
   const schema = await source.schemaDigest(), before = await source.pulse();
+  // Staged uploads are not durable records and are never read into a snapshot. An export also refuses a source
+  // that still holds any. Only the freeze's digest of the durable state passes "exclude", so that a source can
+  // be recorded as drained before its transient state is purged and the purge does not change that digest.
+  // A source that cannot report its transient state is refused, not assumed clean.
+  if (input.transient !== "exclude") {
+    if (!source.transient) throw new MigrationError("transient_state", "The source cannot report its transient transport state.");
+    const transient = await source.transient();
+    if (transient.rows || transient.objects) throw new MigrationError("transient_state", `The source holds transient transport state (${transient.rows} rows, ${transient.objects} objects). Freeze writes, purge it, then export.`);
+  }
   const tables: TableManifest[] = [];
   for (const table of TABLES) tables.push(await scanTable(source, table, pageSize, (rows, index) => archive.writeChunk({ epoch, table: table.name, index, rows })));
   const listed = await source.objectKeys(), items: ObjectEntry[] = [];
@@ -345,6 +362,9 @@ export async function restoreSnapshot(input: Stores & { archive: Archive; manife
     if (marker) throw new MigrationError("target_not_empty", "The object store is already bound to another restore.");
     for (const table of TABLES) if (await db.prepare(`SELECT 1 AS found FROM ${quote(table.name)} WHERE 1=1${table.filter} LIMIT 1`).first()) throw new MigrationError("target_not_empty", `The target already holds ${table.name} rows and no restore record.`);
     if ((await listKeys(bucket)).length) throw new MigrationError("target_not_empty", "The target already holds objects and no restore record.");
+    // Transient rows and objects are outside those two reads; an empty target holds none of them either.
+    const stray = await transientState({ db, bucket });
+    if (stray.rows || stray.objects) throw new MigrationError("target_not_empty", "The target already holds transient transport state and no restore record.");
     const claimed = await db.prepare("INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)").bind(RESTORE_STATE_KEY, JSON.stringify(next), started).run();
     if (!claimed.meta.changes) throw new MigrationError("restore_in_progress", "Another restore claimed the target first.");
   } else {

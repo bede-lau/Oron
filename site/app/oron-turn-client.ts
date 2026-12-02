@@ -16,9 +16,67 @@ export type NativeTurnRequest = {
 /** Error codes whose same-key resend is safe and expected. */
 export const POLL_TURN_CODES = new Set(["attempt_queued", "attempt_pending"]);
 
+type UploadTransport = "multipart" | "staged";
+let knownUploadTransport: UploadTransport | null = null;
+
+/**
+ * Sites takes the files in one multipart request. A host with a smaller request body cap answers `staged`.
+ * Only a definite answer is remembered; an unreadable one falls back to the multipart request for this send.
+ */
+async function uploadTransport(fetchImpl: typeof fetch): Promise<UploadTransport> {
+  if (knownUploadTransport) return knownUploadTransport;
+  try {
+    const response = await fetchImpl("/api/chat-uploads");
+    const transport = response.ok ? (await response.json() as { transport?: unknown }).transport : response.status === 404 ? "multipart" : null;
+    if (transport === "staged" || transport === "multipart") knownUploadTransport = transport;
+    return transport === "staged" ? "staged" : "multipart";
+  } catch { return "multipart"; }
+}
+
+const interrupted = () => new OronRunError("Connection interrupted; Retry checks the saved result for this same message.", "connection_interrupted");
+async function stagingStep(fetchImpl: typeof fetch, url: string, init: RequestInit) {
+  let response: Response;
+  try { response = await fetchImpl(url, init); } catch { throw interrupted(); }
+  const data = await response.json().catch(() => ({})) as { reference?: string; uploaded?: boolean[]; error?: string; status?: string };
+  if (!response.ok) {
+    if (data.status === "staging_expired") return null;
+    throw new OronRunError(data.error || "The attachments could not be uploaded.", "attempt_unclassified");
+  }
+  return data;
+}
+
+/**
+ * One file per request, then the message with the opaque staging reference. The same request ID resumes its
+ * session, so a retry uploads only missing files; an expired session is staged again once.
+ */
+async function sendStaged(request: NativeTurnRequest, conversationId: string, payload: string, fetchImpl: typeof fetch): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    const opened = await stagingStep(fetchImpl, "/api/chat-uploads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestId: request.requestId, conversationId, files: request.files.map(({ file, name }) => ({ name, type: file.type, size: file.size })) }) });
+    const reference = opened?.reference;
+    if (!reference || !Array.isArray(opened.uploaded)) throw new OronRunError("The attachments could not be uploaded.", "attempt_unclassified");
+    let expired = false;
+    for (const [index, { file, name }] of request.files.entries()) {
+      if (opened.uploaded[index]) continue;
+      const body = new FormData();
+      body.set("file", file, name);
+      if (!await stagingStep(fetchImpl, `/api/chat-uploads/${reference}/${index}`, { method: "POST", body })) { expired = true; break; }
+    }
+    if (!expired) {
+      let response: Response;
+      try { response = await fetchImpl(`/api/chat-uploads/${reference}/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload }); } catch { throw interrupted(); }
+      if (response.status !== 410) return response;
+      const gone = await response.clone().json().catch(() => ({})) as { status?: string };
+      if (gone.status !== "staging_expired") return response;
+    }
+    if (attempt) throw new OronRunError("The attachments could not be uploaded. Send the message again.", "attempt_unclassified");
+  }
+}
+
 export async function submitNativeTurn(request: NativeTurnRequest, conversationId: string, fetchImpl: typeof fetch = fetch): Promise<ChatResult> {
-  let body: FormData | string = JSON.stringify({ message: request.text, web: request.web, ...(request.sourceIds ? { sourceIds: request.sourceIds } : {}), conversationId, requestId: request.requestId, privacyRevision: request.privacyRevision, ...(request.retry ? { retry: true } : {}) });
-  if (request.files.length) {
+  const payload = JSON.stringify({ message: request.text, web: request.web, ...(request.sourceIds ? { sourceIds: request.sourceIds } : {}), conversationId, requestId: request.requestId, privacyRevision: request.privacyRevision, ...(request.retry ? { retry: true } : {}) });
+  let body: FormData | string = payload;
+  const staged = request.files.length > 0 && await uploadTransport(fetchImpl) === "staged";
+  if (request.files.length && !staged) {
     body = new FormData();
     body.set("message", request.text);
     body.set("conversationId", conversationId);
@@ -30,10 +88,11 @@ export async function submitNativeTurn(request: NativeTurnRequest, conversationI
     for (const file of request.files) body.append("files", file.file, file.name);
   }
   let response: Response;
-  try {
+  if (staged) response = await sendStaged(request, conversationId, payload, fetchImpl);
+  else try {
     response = await fetchImpl("/api/chat", { method: "POST", body, ...(request.files.length ? {} : { headers: { "Content-Type": "application/json" } }) });
   } catch {
-    throw new OronRunError("Connection interrupted; Retry checks the saved result for this same message.", "connection_interrupted");
+    throw interrupted();
   }
   const data = await response.json().catch(() => ({})) as ChatResult & { status?: string; error?: string };
   if (response.status === 202) throw new OronRunError(data.status === "running" ? "This message is still running." : "An earlier message in this conversation is still running. This message is queued.", data.status === "running" ? "attempt_pending" : "attempt_queued");
@@ -59,6 +118,9 @@ export async function fetchTurnStatus(requestId: string, conversationId: string,
 export async function cancelRemoteTurn(requestId: string, conversationId: string, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; status?: string }> {
   try {
     const response = await fetchImpl(`/api/turns/${encodeURIComponent(requestId)}?conversationId=${encodeURIComponent(conversationId)}`, { method: "DELETE" });
+    // The cancelled turn already makes anything staged for it unusable on the server; this only removes the
+    // bytes sooner. Its outcome never changes the result of the discard.
+    if (response.ok && knownUploadTransport === "staged") void fetchImpl(`/api/chat-uploads/request/${encodeURIComponent(requestId)}`, { method: "DELETE" }).catch(() => undefined);
     if (!response.ok) return { ok: false };
     const status = (await response.json().catch(() => ({})) as { status?: unknown }).status;
     return typeof status === "string" ? { ok: true, status } : { ok: false };

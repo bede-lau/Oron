@@ -1,3 +1,4 @@
+import { gmailInlineBody } from './gmail-inline-body';
 import type {Data} from './store';
 export interface SourceDocument {
   id: string;
@@ -544,6 +545,34 @@ export class NotionClient extends ReadOnlyProvider {
       });
   }
 
+  /** Reads the identity and revision of a page without requesting its blocks. */
+  async readNotionPageMetadata(pageIdInput: string) {
+    const id = normalizeNotionId(pageIdInput);
+    const page = await this.requestJson(new URL(`https://api.notion.com/v1/pages/${id}`), this.token);
+    if (page.object !== "page" || page.id !== id || page.archived === true || page.in_trash === true
+      || typeof page.last_edited_time !== "string" || !Number.isFinite(Date.parse(page.last_edited_time))) return null;
+    return { title: notionTitle(page), version: page.last_edited_time };
+  }
+
+  /** Read only the selected page's first level, with no child or embed fetches. */
+  async readNotionCommitmentText(pageIdInput: string) {
+    const id = normalizeNotionId(pageIdInput);
+    const url = new URL(`https://api.notion.com/v1/blocks/${id}/children`);
+    url.searchParams.set("page_size", "100");
+    const result = await this.requestJson(url, this.token);
+    if (result.has_more !== false || !Array.isArray(result.results) || result.results.length > 100) return null;
+    return result.results.flatMap((value: unknown) => {
+      const block = plainObject(value);
+      if (block.object !== "block" || block.archived || block.in_trash) return [];
+      if (block.parent && (block.parent.type !== "page_id" || block.parent.page_id !== id)) return [];
+      const text = notionBlockText(block).trim();
+      if (!text) return [];
+      if (block.type === "to_do" && block.to_do?.checked === false && !/[\r\n]/.test(text)) return ["[ ] " + text];
+      if (block.type === "paragraph" || block.type === "bulleted_list_item" || block.type === "numbered_list_item") return [text];
+      return [];
+    }).join("\n");
+  }
+
   async readPage(pageIdInput: string): Promise<SourceDocument> {
     const pageId = normalizeNotionId(pageIdInput);
     let page:Data;
@@ -952,6 +981,17 @@ export class GoogleClient extends ReadOnlyProvider {
     return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, false, true));
   }
 
+  /** Reads one selected message's inline body and identity without attachment or thread requests. */
+  async readGmailInlineMessage(id: string) {
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new TypeError('Invalid Gmail message ID.');
+    const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}`);
+    url.searchParams.set('format','full');
+    url.searchParams.set('fields','id,threadId,internalDate,labelIds,payload');
+    const message=await this.requestJson(url,this.accessToken);
+    if (message.id!==id) throw new ProviderApiError('Google','Gmail returned a different message than the requested ID.',502);
+    return {message,body:gmailInlineBody(message.payload)};
+  }
+
   /** Read only selected headers and IDs in one known Gmail message or thread. */
   async readGmailHeaders(resource: 'messages' | 'threads', id: string, headers: readonly string[]): Promise<Data[]> {
     if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new TypeError('Invalid Gmail message or thread ID.');
@@ -1215,6 +1255,32 @@ export class GoogleClient extends ReadOnlyProvider {
         };
       });
     return {documents, partial};
+  }
+
+  /** Reads just the fields needed to scope and bind one explicitly selected file. */
+  async readDriveMetadata(fileId: string) {
+    validateDriveId(fileId);
+    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`);
+    url.searchParams.set("fields", "id,name,mimeType,modifiedTime,parents,trashed,version");
+    const file = await this.requestJson(url, this.accessToken);
+    if (file.id !== fileId || file.trashed !== false || !SUPPORTED_DRIVE_TYPES.includes(file.mimeType)
+      || typeof file.name !== "string" || typeof file.version !== "string" || !/^\d{1,30}$/.test(file.version)
+      || typeof file.modifiedTime !== "string" || !Number.isFinite(Date.parse(file.modifiedTime))) return null;
+    const parents: string[] = file.parents === undefined ? [] : file.parents;
+    if (!Array.isArray(parents) || parents.some(id => typeof id !== "string" || !DRIVE_ID_RE.test(id))) return null;
+    return {title:file.name, version:file.version+":"+file.modifiedTime, mimeType:String(file.mimeType), parents};
+  }
+
+  /** The commitment adapter verifies the approved file's metadata before and after this read. */
+  async readDriveCommitmentText(fileId: string, mimeType: string | undefined) {
+    validateDriveId(fileId);
+    const isDoc = mimeType === "application/vnd.google-apps.document";
+    if (!isDoc && mimeType !== "text/plain" && mimeType !== "text/markdown") return null;
+    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}${isDoc ? "/export" : ""}`);
+    url.searchParams.set(isDoc ? "mimeType" : "alt", isDoc ? "text/plain" : "media");
+    const {text, contentType} = await this.requestText(url, this.accessToken);
+    if (!/^(?:text\/(?:plain|markdown))(?:;|$)/i.test(contentType)) return null;
+    return text;
   }
 
   async readDrive(fileId: string, mimeType = "text/plain"): Promise<SourceDocument> {

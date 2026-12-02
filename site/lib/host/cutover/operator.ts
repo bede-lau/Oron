@@ -8,6 +8,7 @@
  * grant, refuses a replayed or stale request, binds every read to the drained freeze epoch, and answers only
  * in ciphertext. It logs nothing and never holds more than one bounded page or object range.
  */
+import { TRANSIENT_OBJECT_PREFIXES, transientState } from "../persistence/transient";
 import { FreezeError, beginFreeze, drainStep, freezeStatus, freezeToken, removeAdmission, thaw, type SourceDigest } from "./admission";
 import { RESERVED_OBJECT_PREFIX, MigrationError, SNAPSHOT_MAX_PAGE, SNAPSHOT_TABLES, snapshotReads, type EncodedRow } from "../persistence/rehearsal";
 import { constantTimeEqual, frame, operatorKeys, questionContext, sealAnswer, sha256Hex } from "./operator-crypto";
@@ -79,7 +80,7 @@ async function quiescent(stores: Stores, epoch: unknown) {
 }
 
 const utf8 = new TextEncoder();
-const EPOCH_READS = new Set(["seal", "schema", "pulse", "rows", "cell", "objects", "object"]);
+const EPOCH_READS = new Set(["seal", "schema", "pulse", "transient", "rows", "cell", "objects", "object"]);
 /** Reads at most `limit` bytes of the request body. A longer body is refused without being buffered. */
 async function boundedText(request: Request, limit: number): Promise<string | null> {
   const declared = request.headers.get("content-length");
@@ -141,6 +142,11 @@ async function answer(stores: Stores, body: Record<string, unknown>, now: number
       for (const table of SNAPSHOT_TABLES) columns[table] = await snapshotReads.columns(db, table);
       return { header: { digest: await snapshotReads.schemaDigest(db), columns } };
     }
+    case "transient": {
+      await quiescent(stores, body.epoch);
+      // Counts only: staged transport state is never exported, and an export refuses a source that holds any.
+      return { header: await transientState(stores) };
+    }
     case "pulse": {
       await quiescent(stores, body.epoch);
       return { header: { pulse: await snapshotReads.pulse(db) } };
@@ -186,7 +192,7 @@ async function answer(stores: Stores, body: Record<string, unknown>, now: number
       await quiescent(stores, body.epoch);
       if (body.cursor !== null && typeof body.cursor !== "string") throw new Refused(400, "Pass the cursor as text or null.");
       const page: R2Objects = await bucket.list({ cursor: body.cursor ?? undefined, limit: OPERATOR_LIMITS.keysPerRequest });
-      return { header: { items: page.objects.filter(item => !item.key.startsWith(RESERVED_OBJECT_PREFIX)).map(item => ({ key: item.key, size: item.size })), cursor: page.truncated ? page.cursor : null } };
+      return { header: { items: page.objects.filter(item => !item.key.startsWith(RESERVED_OBJECT_PREFIX) && !TRANSIENT_OBJECT_PREFIXES.some(prefix => item.key.startsWith(prefix))).map(item => ({ key: item.key, size: item.size })), cursor: page.truncated ? page.cursor : null } };
     }
     case "object": {
       await quiescent(stores, body.epoch);

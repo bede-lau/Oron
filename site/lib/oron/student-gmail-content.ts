@@ -1,4 +1,5 @@
 import {HttpError} from './auth';
+import {gmailInlineBody} from './gmail-inline-body';
 import {studentReadBinding,withStudentReadToken} from './student-google-calendar';
 import {parseGmailHeader,withSelectedGmailHeader} from './student-gmail';
 import {studentCaptureEnabled,studentGmailContentEnabled,studentGrantCurrent,studentStudyEnabled,type StudentGrant} from './student-workspace';
@@ -18,23 +19,10 @@ async function readJson(response:Response){
  try{const value:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));if(!value||typeof value!=='object'||Array.isArray(value))throw unavailable();return value as Record<string,unknown>;}catch{throw unavailable();}
 }
 function plain(payload:unknown):string{
- let count=0;
- function visit(value:unknown,depth:number):string|null{
-  if(!value||typeof value!=='object'||Array.isArray(value)||depth>8||++count>100)throw unavailable();
-  const part=value as Record<string,unknown>;
-  if(typeof part.filename==='string'&&part.filename)return null;
-  if(Array.isArray(part.headers)&&part.headers.some((h:unknown)=>{if(!h||typeof h!=='object')return false;const v=h as Record<string,unknown>;return typeof v.name==='string'&&v.name.toLowerCase()==='content-disposition'&&typeof v.value==='string'&&/^\s*attachment(?:\s*;|\s*$)/i.test(v.value);}))return null;
-  if(part.mimeType==='text/plain'){
-   const body=part.body as Record<string,unknown>|undefined;
-   if(!body||body.attachmentId!==undefined||typeof body.data!=='string'||body.data.length>140000||!/^[A-Za-z0-9_-]*={0,2}$/.test(body.data))return null;
-   try{const raw=atob(body.data.replace(/-/g,'+').replace(/_/g,'/'));if(raw.length>100000)throw unavailable();return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(raw,c=>c.charCodeAt(0)));}catch{throw unavailable();}
-  }
-  if(typeof part.mimeType!=='string'||!part.mimeType.startsWith('multipart/'))return null;
-  if(!Array.isArray(part.parts)||part.parts.length>100)throw unavailable();
-  for(const child of part.parts){const text=visit(child,depth+1);if(text!==null)return text;}
-  return null;
- }
- const text=visit(payload,0);if(text===null)throw new HttpError(422,'This message has no available plain-text body.');return text;
+ let text:string|null;
+ try{text=gmailInlineBody(payload);}catch{throw unavailable();}
+ if(text===null)throw new HttpError(422,'This message has no available plain-text body.');
+ return text;
 }
 export async function readStudentGmailContent(g:StudentGrant,version:unknown,metadataVersion:unknown,selection:unknown,consent:unknown){
  if(consent!=='read')throw new HttpError(400,'Choose to read this message.');
