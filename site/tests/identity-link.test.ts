@@ -83,7 +83,8 @@ async function begin(w: World, identity: VerifiedIdentity, targetId = 'new-host'
   return started as { ok: true } & LinkStart;
 }
 const requestOf = (started: LinkStart) => {
-  const params = new URL(started.approveUrl).searchParams;
+  const url = new URL(started.approveUrl), params = new URLSearchParams(url.hash.slice(1));
+  assert.equal(url.search, '');
   return { challengeId: params.get('challenge'), targetId: params.get('target'), binding: params.get('binding') };
 };
 async function ticket(w: World, userId: string | null, started: LinkStart, now = T0) {
@@ -427,7 +428,7 @@ test('requests: state changes need a same-origin POST, and the proof only travel
   const started = await begin(w, identity);
   // The address carries no code, verifier or form token.
   for (const secret of [started.code, started.verifier, started.csrfToken]) assert.equal(started.approveUrl.includes(secret), false);
-  assert.equal(started.approveUrl.startsWith(`${SITES}/account-link/approve?challenge=`), true);
+  assert.equal(started.approveUrl.startsWith(`${SITES}/account-link/approve#challenge=`), true);
   sitesSession(OWNER);
   for (const targetId of ['https://attacker.invalid/', 'unknown-host', '', null]) assert.equal(reason(await prepareApproval(w.sites, config, sitesLegacyPorts, { ...requestOf(started), targetId }, T0)), 'invalid_request');
   assert.equal(reason(await prepareApproval(w.sites, config, sitesLegacyPorts, { ...requestOf(started), challengeId: 'short' }, T0)), 'invalid_request');

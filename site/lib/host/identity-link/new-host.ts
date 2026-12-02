@@ -49,7 +49,8 @@ export async function beginLink(db: LinkStore, config: IdentityLinkConfig, input
   const binding = await sessionBinding(input.identity, verifier);
   const challenge: Challenge = { v: 1, state: 'pending', identity: await identityDigest(input.identity), binding, code: await codeDigest(challengeId, code), csrf: await digest('csrf', csrfToken), target: target.id, expiresAt };
   await db.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(storeKey('challenge', challengeId), JSON.stringify(challenge), now).run();
-  const approveUrl = `${config.legacyOrigin}${config.legacyApprovePath}?challenge=${challengeId}&target=${target.id}&binding=${binding}`;
+  // In the fragment, so the request to Sites, its logs and any referrer carry none of it.
+  const approveUrl = `${config.legacyOrigin}${config.legacyApprovePath}#challenge=${challengeId}&target=${target.id}&binding=${binding}`;
   return { ok: true, challengeId, code, verifier, csrfToken, approveUrl, expiresAt };
 }
 

@@ -3,7 +3,7 @@
  * receives a disposable proof for it. The account is derived here, from the platform identity and current
  * enrollment, on every call. No caller input names an account, and no redirect address comes from the caller.
  */
-import { changed, codeDigest, digest, failed, normalizeCode, randomToken, sameOriginPost, storeGet, storeKey, targetById, TOKEN, type Failed, type IdentityLinkConfig, type LegacyAccount, type LinkStore, type RequestFacts } from './contract';
+import { changed, codeDigest, digest, failed, normalizeCode, randomToken, sameOriginPost, storeGet, storeKey, targetById, TOKEN, type Failed, type IdentityLinkConfig, type LegacyAccount, type LinkStore, type LinkTarget, type RequestFacts } from './contract';
 import { signProof, type ProofSigner } from './proof';
 
 export type StudentGrantFacts = { actor: string; owner: string; scope: string; generation: string | null };
@@ -45,7 +45,7 @@ type Ticket = { v: 1; challengeId: string; target: string; binding: string; acco
  * The page built from this must ask for the confirmation code shown in the new host's tab and must not
  * display anything taken from the request address.
  */
-export async function prepareApproval(db: LinkStore, config: IdentityLinkConfig, ports: LegacyPorts, input: { challengeId: unknown; targetId: unknown; binding: unknown }, now: number): Promise<{ ok: true; csrfToken: string; role: LegacyAccount['role']; expiresAt: number } | Failed> {
+export async function prepareApproval(db: LinkStore, config: IdentityLinkConfig, ports: LegacyPorts, input: { challengeId: unknown; targetId: unknown; binding: unknown }, now: number): Promise<{ ok: true; csrfToken: string; userId: string; role: LegacyAccount['role']; target: LinkTarget; expiresAt: number } | Failed> {
   const target = targetById(config, input.targetId);
   if (typeof input.challengeId !== 'string' || !TOKEN.test(input.challengeId) || typeof input.binding !== 'string' || !TOKEN.test(input.binding) || !target) return failed('invalid_request');
   const derived = await deriveLegacyAccount(ports);
@@ -56,7 +56,7 @@ export async function prepareApproval(db: LinkStore, config: IdentityLinkConfig,
   const fence = accountFence(ports, derived.account);
   const write = await db.prepare(`INSERT INTO keys (key,value,updated_at) SELECT ?,?,? WHERE 1${fence.sql}`).bind(storeKey('ticket', await digest('ticket', csrfToken)), JSON.stringify(ticket), now, ...fence.bindings).run();
   if (!changed(write)) return failed('account_changed');
-  return { ok: true, csrfToken, role: derived.account.role, expiresAt };
+  return { ok: true, csrfToken, userId: derived.account.userId, role: derived.account.role, target, expiresAt };
 }
 
 /**
