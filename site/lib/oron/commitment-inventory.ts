@@ -2,9 +2,11 @@ import { readSavedCommitmentOutcome } from './commitment-outcome';
 import { commitmentSnapshotGuard } from './commitment-outcome-store';
 import { redactCredentials } from './credential-guard';
 import type { AssistantReply } from './format';
+import { forgottenContextGuard } from './private-context-guard';
 import { localDateTime } from './schedule-time';
 import { db, type RecordItem } from './store';
 import { currentPrivacyRevisionSql } from './turn-guard';
+import { stripQuotedData } from './workflow-contracts';
 
 const pageSize = 6;
 const draftTime = 15 * 60_000;
@@ -12,7 +14,8 @@ const defaultDeadline = '9999-12-31';
 type Slot = {id:string; confirmationId:string};
 type Cursor = {deadline:string; createdAt:number; id:string};
 type View = {slots:Slot[]; next:Cursor|null; expiresAt:number};
-type Request = {operation:'list'|'more'} | {operation:'status'|'review'; position:number};
+type Request = {operation:'list'|'more'} | {operation:'status'|'review'; position:number}
+  | {operation:'named_status'|'named_review'; title:string; currentChatOnly?:boolean};
 type Guard = {sql:string; bindings:(number|string)[]};
 type Row = {id:string; data:string; created_at:number; updated_at:number; conversation_id:string; confirmation_id:string; deadline:string};
 
@@ -24,8 +27,26 @@ const titleOf = (title:unknown) => redactCredentials(String(title ?? '')).replac
 const ordinalPositions:Record<string,number> = { first:1, second:2, third:3, fourth:4, fifth:5, sixth:6 };
 const cardinalPositions:Record<string,number> = { one:1, two:2, three:3, four:4, five:5, six:6 };
 
+function literalCommitmentTitle(message:string, value:unknown) {
+  if(typeof value!=='string'||!value.trim()||value.length>240||/[\r\n]/.test(value)||redactCredentials(value)!==value)return null;
+  const title=value.trim().normalize('NFC');
+  const quotes=[...message.matchAll(/(?<![\p{L}\p{N}])(?:“([^”\r\n]+)”|"([^"\r\n]+)"|‘([^’\r\n]+)’|'([^'\r\n]+)')(?![\p{L}\p{N}])/gu)]
+    .map(match=>match.slice(1).find(Boolean)!);
+  if(quotes.length)return quotes.length===1&&quotes[0].trim().normalize('NFC').toLowerCase()===title.toLowerCase()?quotes[0].trim():null;
+  const escaped=title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  return new RegExp(String.raw`(?<![\p{L}\p{N}])(${escaped})(?![\p{L}\p{N}])`,'iu').exec(message.normalize('NFC'))?.[1]??null;
+}
+
 export function commitmentInventoryRequest(message:string, args:Record<string,unknown>):Request|null {
   const {operation,position}=args;
+  if(operation==='named_status'||operation==='named_review'){
+    const title=literalCommitmentTitle(message,args.title);
+    if(!title||position!==null)return null;
+    const directive=stripQuotedData(message.normalize('NFC')).replace(title,' ');
+    if(operation==='named_review'&&(!/\b(?:approval|review|draft)\b/i.test(directive)
+      ||/\b(?:don['’]t|do not|never|instead of|unless|if)\b/i.test(directive)))return null;
+    return {operation,title,currentChatOnly:/\b(?:in|from) (?:this|the current) (?:chat|conversation)\b/i.test(directive)};
+  }
   if (operation==='list'||operation==='more') return position===null?{operation}:null;
   if ((operation!=='status'&&operation!=='review')||typeof position!=='number'
     ||!Number.isInteger(position)||position<1||position>pageSize) return null;
@@ -77,36 +98,56 @@ function originRunGuard(owner:string,run:{id:string;conversationId:string;status
   };
 }
 
-export async function commitmentInventoryForTurn(owner:string, request:Request, previous?:View|null) {
+async function readEntry(owner:string,row:Row,operation:'status'|'review',expiresAt:number) {
+  const match=readRow(row);
+  const refs=[match.confirmationId,match.item.commitment.reviewMessageId]
+    .filter((id):id is string=>typeof id==='string').map(id=>({kind:'message',id}));
+  const readGuard=forgottenContextGuard(owner,refs);
+  if(!await db().prepare('SELECT 1 WHERE 1=1 '+readGuard.sql).bind(...readGuard.bindings).first())
+    return {reply:response('That commitment is no longer available')};
+  if (operation==='review') {
+    const {resolveCommitmentReview}=await import('./commitment-review');
+    const pending=await resolveCommitmentReview(owner,match.item,match.confirmationId,expiresAt);
+    if (!pending) return {reply:response('That commitment has no review waiting for approval')};
+    const {action}=pending;
+    return {reply:response('Here’s the linked review'),review:pending.ref,guard:pending.guard,provenance:pending.provenance,
+      actions:[{id:action.id,revision:action.revision,status:action.status}]};
+  }
+  const result=await readSavedCommitmentOutcome(owner,row.conversation_id,match);
+  const due = dateStr(String(match.item.commitment.deadline ?? ''));
+  const reminder = typeof match.item.dueAt === 'number' && match.item.dueAt > 0 && Number.isFinite(match.item.dueAt)
+    ? localDateTime(match.item.dueAt,match.item.commitment.timeZone) : null;
+  const extra=due?[`Due ${due}`]:[];
+  if (reminder) extra.push(`Reminder ${dateStr(reminder.date)} at ${reminder.time}`);
+  const provenance=result.provenance;
+  return {
+    reply:{...result.reply,summary:titleOf(match.item.title)+'\n'+result.reply.summary+(extra.length?'\n'+extra.join('\n'):'')},
+    guard:joinGuards([commitmentSnapshotGuard(owner,row.conversation_id,result.snapshot),result.proofGuard,originRunGuard(owner,'run' in result?result.run:undefined)]),
+    actions:'actions' in result?result.actions:undefined,
+    provenance,
+  };
+}
+
+export async function commitmentInventoryForTurn(owner:string, request:Request, previous?:View|null, conversationId?:string) {
   const now=Date.now(), view=currentCommitmentInventory(previous,now);
-  if (request.operation === 'status' || request.operation === 'review') {
+  if (request.operation==='named_status'||request.operation==='named_review') {
+    if(request.currentChatOnly&&!conversationId)return {reply:response('I couldn’t find that commitment in this chat')};
+    const origin=request.currentChatOnly?conversationId??null:null;
+    const rows=await db().prepare(`SELECT f.id,f.data,f.created_at,f.updated_at,c.id AS conversation_id,m.id AS confirmation_id
+      ${confirmed} AND json_extract(f.data,'$.title')=? COLLATE NOCASE AND (? IS NULL OR c.id=?)
+      GROUP BY f.id ORDER BY f.id LIMIT 2`).bind(owner,request.title,origin,origin).all<Row>();
+    const matches=rows.results??[];
+    if(!matches.length)return {reply:response('I couldn’t find a saved commitment with that title')};
+    if(matches.length!==1)return {reply:response('More than one commitment has that title. Ask for your open commitments to pick the right one')};
+    return readEntry(owner,matches[0],request.operation==='named_review'?'review':'status',now+draftTime);
+  }
+  if (request.operation==='status'||request.operation==='review') {
     const slot=view?.slots?.[request.position-1];
-    if (!slot) return {reply:response('Ask me what commitments are open first')};
+    if(!view||!slot)return {reply:response('Ask me what commitments are open first')};
     const row=await db().prepare(`SELECT f.id,f.data,f.created_at,f.updated_at,c.id AS conversation_id,m.id AS confirmation_id
       ${confirmed} AND f.id=? AND m.id=?`).bind(owner,slot.id,slot.confirmationId).first<Row>();
-    if (!row) return {reply:response('I can’t find that saved commitment. Ask for a fresh list')};
-    const match=readRow(row);
-    if (request.operation === 'review' && view) {
-      const {resolveCommitmentReview}=await import('./commitment-review');
-      const pending=await resolveCommitmentReview(owner,match.item,match.confirmationId,view.expiresAt);
-      if (!pending) return {reply:response('That commitment has no review waiting for approval')};
-      const {action}=pending;
-      return {reply:response('Here’s the linked review'),review:pending.ref,guard:pending.guard,provenance:pending.provenance,
-        actions:[{id:action.id,revision:action.revision,status:action.status}]};
-    }
-    const result=await readSavedCommitmentOutcome(owner,row.conversation_id,match);
-    const due = dateStr(String(match.item.commitment.deadline ?? ''));
-    const reminder = typeof match.item.dueAt === 'number' && match.item.dueAt > 0 && Number.isFinite(match.item.dueAt)
-      ? localDateTime(match.item.dueAt,match.item.commitment.timeZone) : null;
-    const extra=due?[`Due ${due}`]:[];
-    if (reminder) extra.push(`Reminder ${dateStr(reminder.date)} at ${reminder.time}`);
-    const provenance=result.provenance;
-    return {
-      reply:{...result.reply,summary:titleOf(match.item.title)+'\n'+result.reply.summary+(extra.length?'\n'+extra.join('\n'):'')},
-      guard:joinGuards([commitmentSnapshotGuard(owner,row.conversation_id,result.snapshot),result.proofGuard,originRunGuard(owner,'run' in result?result.run:undefined)]),
-      actions:'actions' in result?result.actions:undefined,
-      provenance,
-    };
+    if(!row)return {reply:response('I can’t find that saved commitment. Ask for a fresh list')};
+    return readEntry(owner,row,request.operation,view.expiresAt);
   }
 
   const cursor=request.operation==='more'?view?.next:null;
