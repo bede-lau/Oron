@@ -742,3 +742,19 @@ Lifecycle: settings on, freeze, drain, seal, bounded sealed export, seal again, 
 | Deterministic sealed answers; lost answer and interrupted export harmless | verified (compiled Sites fixture) | same |
 | No plaintext identity or content on the wire or console | verified (fixture) | same |
 | Live Site, production sizes, platform limits | not verified, requires the owner | [vercel-runtime/SITES-OPERATOR.md](vercel-runtime/SITES-OPERATOR.md) |
+
+### Reverse recovery lifecycle
+
+Freeze and drain both stores, export the store that took over, build the delta against the cutover baseline, hold the store that took over, apply to the receiving store (scan, quarantine or write), verify, release, then thaw the receiving store. The store that took over stays held.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| Adds, updates and deletes of rows and objects returned; both writers closed until both verified | verified (fixture) | `tests/persistence-reverse.test.ts` |
+| Divergence quarantined with no write and no identifier in the record | verified (fixture) | same |
+| Unfrozen, re-frozen or admitted side, wrong digest or export refused | verified (fixture) | same |
+| Crash, failed batch, failed object write, lease expiry, stale holder | verified (fixture) | same |
+| Row changed between scan and write fails its batch | verified (fixture) | same |
+| Inverse returns the store to the baseline | verified (fixture) | same |
+| Host-local sign-in rows backed up apart and never carried; `contentDisposition` kept | verified (fixture) | same |
+| Hosted or live stores, production sizes, a Sites write path | not verified | [vercel-runtime/ROLLBACK.md](vercel-runtime/ROLLBACK.md) |
+

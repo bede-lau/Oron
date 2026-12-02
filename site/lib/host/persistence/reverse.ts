@@ -21,7 +21,27 @@ export type Delta = {
   generations: { source: { epoch: number; digest: string }; target: { epoch: number } };
   tables: Array<{ name: string; columns: string[]; changes: RowChange[] }>;
   objects: ObjectChange[];
+  /** What the delta deliberately does not carry. Counts and a digest only: no key, account or value. */
+  notCarried: {
+    /** Rows that belong to one host's sign-in and mean nothing on the other. Kept as a separate backup. */
+    hostLocal: { prefix: string; rows: number; digest: string };
+    /** Objects whose `contentDisposition` the store that took over cannot keep. */
+    contentDisposition: { kept: number; absent: number };
+  };
 };
+/**
+ * The identity link rows of the host that took over. They map that host's sign-in to an account and are not
+ * application data: the receiving host signs in natively and must not receive them, and a later cutover needs them back.
+ * The prefix is the one the identity link contract owns; this module only reads it.
+ */
+export const HOST_LOCAL_PREFIX = "identity-link:";
+const hostLocal = (table: string, pk: string) => table === "keys" && pk.startsWith(HOST_LOCAL_PREFIX);
+export type HostLocalBackup = { version: 1; prefix: string; of: string; columns: string[]; rows: EncodedRow[]; digest: string };
+/** The last known host-local rows of an export, proven against its manifest. Stored by the operator apart from the delta. */
+export async function hostLocalBackup(side: Side): Promise<HostLocalBackup> {
+  const keys = await archivedRows(side, "keys"), rows = [...keys.rows.entries()].filter(([pk]) => hostLocal("keys", pk)).sort(([left], [right]) => left < right ? -1 : 1).map(([, row]) => row);
+  return { version: 1, prefix: HOST_LOCAL_PREFIX, of: await manifestDigest(side.manifest), columns: keys.columns, rows, digest: await sha256(JSON.stringify([keys.columns, rows])) };
+}
 export const deltaDigest = (delta: Delta) => sha256(JSON.stringify(delta));
 export type DeltaSummary = { rows: { added: number; updated: number; deleted: number }; objects: { added: number; updated: number; deleted: number } };
 export function summarize(delta: Delta): DeltaSummary {
@@ -51,8 +71,8 @@ async function archivedRows(side: Side, name: string) {
  * Computes the changes between the immutable cutover baseline and a frozen export of the store that took over.
  * Both are read from their archives and proven against their manifests. Nothing is read from a live store.
  */
-export async function buildDelta(input: { baseline: Side; current: Side; generations: Delta["generations"] }): Promise<Delta> {
-  const { baseline, current } = input;
+export async function buildDelta(input: { baseline: Side; current: Side; generations: Delta["generations"]; /** Fields the store that took over does not keep. */ notKept?: Array<"contentDisposition"> }): Promise<Delta> {
+  const { baseline, current } = input, lossy = Boolean(input.notKept?.includes("contentDisposition")), disposition = { kept: 0, absent: 0 };
   if (baseline.manifest.schemaDigest !== current.manifest.schemaDigest) throw new MigrationError("schema_mismatch", "The two exports have different schemas. A reverse delta carries rows, not schema changes.");
   const tables: Delta["tables"] = [];
   for (const table of TABLES) {
@@ -61,6 +81,7 @@ export async function buildDelta(input: { baseline: Side; current: Side; generat
     const owner = before.columns.indexOf("owner"), changes: RowChange[] = [];
     for (const pk of [...new Set([...before.rows.keys(), ...after.rows.keys()])].sort()) {
       const was = before.rows.get(pk) ?? null, now = after.rows.get(pk) ?? null;
+      if (hostLocal(table.name, pk)) continue;
       if (same(was, now)) continue;
       if (table.name === "keys" && pk.startsWith("migration:")) throw new MigrationError("conflict", "A migration control row is in an export.");
       // A row keeps its account. A change of owner is never carried back as an update.
@@ -70,16 +91,23 @@ export async function buildDelta(input: { baseline: Side; current: Side; generat
     tables.push({ name: table.name, columns: before.columns, changes });
   }
   const was = new Map(baseline.manifest.objects.items.map(item => [item.key, item])), now = new Map(current.manifest.objects.items.map(item => [item.key, item]));
-  const objects: ObjectChange[] = [];
+  const objects: ObjectChange[] = [], local = await hostLocalBackup(current);
   for (const key of [...new Set([...was.keys(), ...now.keys()])].sort()) {
-    const before = was.get(key) ?? null, after = now.get(key) ?? null;
+    const before = was.get(key) ?? null, found = now.get(key) ?? null;
+    // A store that cannot keep the field reports none. The receiving store keeps the value it already has for
+    // that key; an object created after the cutover never had one there, and is counted.
+    let after = found;
+    if (lossy && found && found.contentDisposition === null) {
+      if (before?.contentDisposition) { after = { ...found, contentDisposition: before.contentDisposition }; disposition.kept += 1; }
+      else if (!before) disposition.absent += 1;
+    }
     if (sameObject(before, after)) continue;
     if (after && objectOwner(key) === null) throw new MigrationError("unclassified_object", "An object outside the known owner layout is in the export.");
     if (before) await archivedObject(baseline.archive, baseline.manifest, before);
     if (after) await archivedObject(current.archive, current.manifest, after);
     objects.push({ key, before, after });
   }
-  return { version: 1, from: await manifestDigest(baseline.manifest), to: await manifestDigest(current.manifest), schemaDigest: baseline.manifest.schemaDigest, generations: input.generations, tables, objects };
+  return { version: 1, from: await manifestDigest(baseline.manifest), to: await manifestDigest(current.manifest), schemaDigest: baseline.manifest.schemaDigest, generations: input.generations, tables, objects, notCarried: { hostLocal: { prefix: HOST_LOCAL_PREFIX, rows: local.rows.length, digest: local.digest }, contentDisposition: disposition } };
 }
 
 /** The same delta in the other direction: it returns a store at `to` to `from`, using the before images. */
@@ -174,6 +202,13 @@ async function requireFrozen(db: D1Database, epoch: number) {
 const short = async (value: string) => (await sha256(value)).slice(0, 16);
 
 /** Compares the receiving store with the baseline. Each item must be at the baseline, or at a change's after image. */
+/** The receiving store holds exactly the baseline with every change of the delta applied, and passes the owner link check. */
+async function requireRecovered(stores: Stores, delta: Delta, baseline: Side, message: string) {
+  if (await manifestDigest(baseline.manifest) !== delta.from) throw new MigrationError("digest_mismatch", "The baseline is not the one this delta was computed from.");
+  await exportSnapshot({ ...stores, archive: discard, now: () => 0, epoch: "recovered" });
+  const found = await divergence(stores, delta, baseline);
+  if (found.conflicts.length || found.pendingRows || found.pendingObjects) throw new MigrationError("digest_mismatch", message);
+}
 async function divergence(stores: Stores, delta: Delta, baseline: Side): Promise<{ conflicts: Conflict[]; pendingRows: number; pendingObjects: number }> {
   const conflicts: Conflict[] = [];
   let pendingRows = 0, pendingObjects = 0;
@@ -305,13 +340,13 @@ export async function applyDelta(input: Stores & { delta: Delta; expectedDigest:
 }
 
 /** Recomputes the receiving store and compares it with the export it should now equal. Only a clean result under the lease marks it verified. */
-export async function verifyReverse(input: Stores & { delta: Delta; expectedDigest: string; current: Manifest; token: string; now: () => number }) {
+export async function verifyReverse(input: Stores & { delta: Delta; expectedDigest: string; baseline: Side; current: Manifest; token: string; now: () => number }) {
   const { db, bucket, delta, now } = input;
   if (await deltaDigest(delta) !== input.expectedDigest || await manifestDigest(input.current) !== delta.to) throw new MigrationError("digest_mismatch", "The delta is not the one the operator approved.");
   const held = await requireLease(db, input.token, now());
   if (held.hold.delta !== input.expectedDigest || held.hold.status !== "applying") throw new MigrationError("mixed_epochs", "This store holds another recovery.");
   await requireFrozen(db, delta.generations.target.epoch);
-  await requireState({ db, bucket }, input.current, "digest_mismatch", "The receiving store does not equal the export it was recovered to.");
+  await requireRecovered({ db, bucket }, delta, input.baseline, "The receiving store does not equal the baseline with the delta applied.");
   const finished = now();
   const marked = await db.prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)>?").bind(JSON.stringify({ ...held.hold, status: "verified" } satisfies Hold), finished, HOLD_KEY, held.raw, finished).run();
   if (!marked.meta.changes) throw new MigrationError("stale_lease", "This recovery lease is no longer current.");
@@ -323,14 +358,14 @@ export async function verifyReverse(input: Stores & { delta: Delta; expectedDige
  * independently proven held for the same delta and still unchanged. That store's hold is never lifted here.
  * The receiving store stays frozen; thawing it is the operator's separate step.
  */
-export async function releaseTarget(input: { target: Stores; source: Stores; expectedDigest: string; delta: Delta; current: Manifest; now: () => number; digest?: SourceDigest }) {
+export async function releaseTarget(input: { target: Stores; source: Stores; expectedDigest: string; delta: Delta; baseline: Side; now: () => number; digest?: SourceDigest }) {
   if (await deltaDigest(input.delta) !== input.expectedDigest) throw new MigrationError("digest_mismatch", "The delta is not the one the operator approved.");
   const target = await readHold(input.target.db), source = await readHold(input.source.db);
   if (!target || target.hold.role !== "target" || target.hold.delta !== input.expectedDigest || target.hold.status !== "verified") throw new MigrationError("not_verified", "The receiving store has no verified recovery of this delta.");
   if (!source || source.hold.role !== "source" || source.hold.delta !== input.expectedDigest) throw new MigrationError("not_verified", "The store that took over is not held for this delta.");
   try { await confirmQuiescent(input.source, { epoch: input.delta.generations.source.epoch, now: input.now(), digest: input.digest }); }
   catch (error) { throw new MigrationError("source_changed", "The store that took over is no longer frozen and unchanged.", { cause: error }); }
-  await requireState(input.target, input.current, "digest_mismatch", "The receiving store changed after it was verified.");
+  await requireRecovered(input.target, input.delta, input.baseline, "The receiving store changed after it was verified.");
   const released = await input.target.db.prepare("DELETE FROM keys WHERE key=? AND value=?").bind(HOLD_KEY, target.raw).run();
   if (!released.meta.changes) throw new MigrationError("stale_lease", "The receiving store's hold changed.");
   return { released: true as const };

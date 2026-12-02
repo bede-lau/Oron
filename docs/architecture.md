@@ -639,3 +639,16 @@ A route is therefore open during a freeze exactly when it neither writes storage
 - *Bounds.* Row pages, object ranges, listings and bodies are capped; the host never assembles an export. `SnapshotSource` in `persistence/rehearsal.ts` lets `exportSnapshot` build the manifest outside the host.
 - *Privacy.* Answers are AES-256-GCM sealed to the grant secret and bound to the question, deterministic for an unchanged source. No plaintext data leaves the host and nothing is logged.
 - *Removal.* Unset the settings, delete the operator files and the route branch. See [vercel-runtime/SITES-OPERATOR.md](vercel-runtime/SITES-OPERATOR.md).
+
+## Reverse recovery (fixture only)
+
+**Contract** (`site/lib/host/persistence/reverse.ts`)
+
+- *Delta.* `buildDelta({ baseline, current, generations, notKept? })` returns the changed keys between two proven archives with before and after images, bound to both manifest digests and the frozen generation of each store. `invertDelta` reverses it.
+- *Hold.* `migration:hold` in `keys`: `{ role: source | target, delta, status, token, expiresAt }`. `thaw` refuses while it exists. `holdSource` holds the store that took over; `releaseTarget` is the only removal, and only for the receiving store.
+- *Apply.* `applyDelta` scans the receiving store against baseline plus delta, quarantines on any divergence before writing, then writes under a lease with a generation guard per batch and a base guard per change.
+- *Verify.* `verifyReverse` requires the store to equal the baseline with the delta applied.
+- *Not carried.* `keys` under `identity-link:` (returned by `hostLocalBackup`) and, when declared, a `contentDisposition` the other store cannot keep. Counts and a digest are in `delta.notCarried`.
+
+Details and limits: [vercel-runtime/ROLLBACK.md](vercel-runtime/ROLLBACK.md).
+
