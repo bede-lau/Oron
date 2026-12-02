@@ -32,6 +32,7 @@ async function openWorker(t,handle,allowCancellation=false){
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,28).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify({...bridge,...(allowCancellation?{allowCancellation:true}:{})}),
    STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_GROCERY_PARTICIPANTS:roster,
+   STUDENT_DINING_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
   async outboundService(req){
@@ -509,5 +510,125 @@ test('compiled voice transport separates one-use reminder consent from private c
  assert.deepEqual((await brief(b)).reminders,[]);
  assert.doesNotMatch(JSON.stringify(messages.slice(readyAt)),/Noor|poster|tomorrow|4pm/);
  assert.deepEqual(calls,['ogg','m4a','ogg']);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+const dining='/api/student-workspace/dining',cheeky='https://cheekytable.com';
+const dish='https://www.dishoom.com/borough/';
+
+test('compiled student dining verifies an exact live-shaped slot and saves one private follow-up',{timeout:35_000},async t=>{
+ const slug='fixture-study-kitchen',listPath='/api/agents/restaurants',name='Fixture Study Kitchen';
+ const location={slug,name,city:'London',address:'22 Fixture Street, London',timezone:'UTC',url:cheeky+'/'+slug,
+  bookingUrl:cheeky+'/'+slug+'/book',maxPartySize:8,maxAdvanceDays:20,bookingLeadMinutes:0,bookingNotice:null};
+ const calls=[];
+ let directory='ready',availability='ready';
+ const date=new Date(Date.now()+2*86400_000).toISOString().slice(0,10);
+ const reminderDate=new Date(Date.now()+86400_000).toISOString().slice(0,10);
+ const startTime=date+'T19:30:00Z';
+ const f=await openWorker(t,async(req,url)=>{
+  assert.equal(req.method,'GET');
+  assert.equal(req.headers.get('authorization'),null);
+  assert.equal(req.headers.get('cookie'),null);
+  assert.equal(req.headers.get('referer'),null);
+  calls.push(url.href);
+  if(url.href===dish)return new Response('<title>Indian Restaurant Borough | London Bridge | Dishoom</title>',{headers:{'content-type':'text/html; charset=utf-8'}});
+  assert.equal(url.origin,cheeky);
+  if(url.pathname===listPath){
+   assert.deepEqual(Object.fromEntries(url.searchParams),{city:'London',limit:'12'});
+   if(directory==='outage')return new Response(null,{status:503});
+   return Response.json({data:{restaurants:directory==='empty'?[]:[location],nextCursor:null}});
+  }
+  if(url.pathname===listPath+'/'+slug)return Response.json({data:location});
+  assert.equal(url.pathname,listPath+'/'+slug+'/availability');
+  assert.deepEqual(Object.fromEntries(url.searchParams),{date,partySize:'3'});
+  return Response.json({data:{restaurant:name,timezone:'UTC',date,partySize:3,isOpen:true,bookingMode:'human_confirmation_required',
+   notice:'Confirm terms in the venue booking form.',bookingUrl:location.bookingUrl,
+   checkedAt:new Date(Date.now()-(availability==='stale'?180000:0)).toISOString(),
+   slots:availability==='empty'?[]:[{time:'19:30',startTime,service:'Dinner'}]}});
+ });
+ const search={operation:'search',city:'London',query:''};
+ await f.api('outside-student',dining,search,404);
+ assert.deepEqual(calls,[]);
+ const result=await f.api(a,dining,search);
+ assert.equal(result.coverage,'complete');
+ const venue=result.venues.find(item=>item.name===name),official=result.venues.find(item=>item.name==='Dishoom Borough');
+ assert.ok(venue.token);assert.ok(official.token);
+ assert.equal(venue.bookingUrl,undefined);assert.equal(official.bookingUrl,undefined);
+ const check={operation:'check',token:venue.token,date,partySize:3,time:'19:30'};
+ await f.api(b,dining,check,409);
+ await f.api(a,dining,{...check,partySize:0},400);
+ assert.equal(calls.length,1);
+ const checked=await f.api(a,dining,check);
+ assert.equal(checked.kind,'availability');
+ assert.equal(checked.requestedTime,'19:30');
+ assert.equal(checked.bookingUrl,undefined);
+ assert.deepEqual(checked.slots,[{time:'19:30',startTime,service:'Dinner'}]);
+ const plan={operation:'review',token:checked.token,slot:startTime};
+ await f.api(b,dining,plan,409);
+ await f.api(a,dining,{...plan,slot:date+'T19:45:00Z'},409);
+ const handoff=await f.api(a,dining,plan);
+ assert.equal(handoff.selectedTime,'19:30');assert.equal(handoff.availability,'observed');
+ assert.equal(handoff.bookingUrl,location.bookingUrl);
+ assert.equal(calls.length,3,'review is a local operation');
+ const followUp={operation:'reviewFollowUp',token:handoff.token,date:reminderDate,time:'17:30',timeZone:'UTC'};
+ const pending=await f.api(a,dining,followUp),alternate=await f.api(a,dining,{...followUp,time:'18:30'});
+ assert.equal(pending.kind,'follow-up-review');assert.equal(pending.title,'Check my booking plan for '+name);
+ const day=actor=>f.api(actor,'/api/student-workspace/day?day=tomorrow&zone=UTC');
+ assert.deepEqual((await day(a)).commitments,[]);
+ const consent={operation:'confirmFollowUp',token:pending.token,approved:true};
+ await f.api(b,dining,consent,409);
+ const [saved,replayed]=await Promise.all([f.api(a,dining,consent),f.api(a,dining,consent)]);
+ assert.equal(saved.kind,'follow-up-saved');assert.deepEqual(replayed,saved);
+ assert.deepEqual(await f.api(a,dining,{operation:'followUpStatus',token:pending.token}),saved);
+ const existing=await f.api(a,dining,{...consent,token:alternate.token});
+ assert.equal(existing.kind,'follow-up-conflict');assert.deepEqual(existing.reminder,saved.reminder);
+ const today=await day(a);
+ assert.equal(today.commitments.length,1);
+ assert.equal(today.reminders.length,1);
+ assert.equal(today.reminders[0].telegram,false);
+ assert.deepEqual((await day(b)).commitments,[]);
+ const direct=await f.api(a,dining,{...check,token:official.token});
+ assert.equal(direct.kind,'direct');assert.deepEqual(direct.slots,[]);
+ const reviewedDirect=await f.api(a,dining,{operation:'review',token:direct.token,slot:null});
+ assert.equal(reviewedDirect.availability,'not-checked');assert.equal(reviewedDirect.bookingUrl,dish);
+ directory='outage';
+ const fallback=await f.api(b,dining,search);
+ assert.equal(fallback.coverage,'unavailable');
+ assert.ok(fallback.venues.every(item=>item.source==='restaurant-site'));
+ directory='ready';availability='empty';
+ const peer=await f.api(b,dining,search);
+ const peerCheck={...check,token:peer.venues.find(item=>item.name===name).token};
+ const noTimes=await f.api(b,dining,peerCheck);
+ assert.equal(noTimes.kind,'availability');assert.deepEqual(noTimes.slots,[]);
+ availability='stale';
+ await f.api(b,dining,peerCheck,502);
+ directory='empty';
+ const empty=await f.api(a,dining,{...search,query:'different venue'});
+ assert.deepEqual(empty.venues,[]);assert.equal(empty.coverage,'complete');
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled restaurant discovery verifies the real public directory and a curated official page',{
+ timeout:40_000,skip:process.env.ORON_VERIFY_DINING_LIVE!=='1',
+},async t=>{
+ const calls=[];
+ const f=await openWorker(t,async(req,url)=>{
+  assert.equal(req.method,'GET');
+  assert.equal(req.headers.get('authorization'),null);
+  assert.ok(url.href===dish||url.href===cheeky+'/api/agents/restaurants?city=London&limit=12');
+  const read=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(10_000),headers:{Accept:url.href===dish?'text/html':'application/json'}});
+  calls.push({url:url.href,status:read.status});
+  return read;
+ });
+ const listing=await f.api(a,dining,{operation:'search',city:'London',query:'Dishoom Borough'});
+ assert.notEqual(listing.coverage,'unavailable');
+ const result=listing.venues.find(item=>item.source==='restaurant-site'&&item.name==='Dishoom Borough');
+ assert.ok(result,JSON.stringify(listing.venues.map(item=>item.name)));
+ const date=new Date(Date.now()+86400_000).toISOString().slice(0,10);
+ const checked=await f.api(a,dining,{operation:'check',token:result.token,date,partySize:2,time:'17:30'});
+ assert.equal(checked.kind,'direct');assert.deepEqual(checked.slots,[]);
+ const handoff=await f.api(a,dining,{operation:'review',token:checked.token,slot:null});
+ assert.equal(handoff.bookingUrl,dish);assert.equal(handoff.availability,'not-checked');
+ assert.deepEqual(calls.map(call=>call.status),[200,200]);
  assert.deepEqual(f.unexpected,[]);
 });
