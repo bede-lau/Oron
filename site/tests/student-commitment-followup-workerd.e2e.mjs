@@ -13,7 +13,7 @@ const timestamp=(date,time)=>Date.parse(date+'T'+time+':00Z');
 const deadline={date:dateIn(6),time:'16:00',timeZone:'UTC'};
 const followUp={date:dateIn(2),time:'15:00',timeZone:'Asia/Kolkata'};
 
-async function setup(t){
+async function setup(t,{groupPilot=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const config=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[config.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==config.main&&/\.m?js$/.test(n))]
@@ -21,7 +21,8 @@ async function setup(t){
  const outbound=[];
  const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:config.compatibility_flags,compatibilityDate:config.compatibility_date,
   d1Databases:['DB'],log:new Log(LogLevel.WARN),bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,57).toString('base64'),
-   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster},
+   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,
+   ...(groupPilot?{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:roster}:{})},
   async outboundService(request){outbound.push(new URL(request.url).host);throw new Error('Unexpected external request');},
  });
  t.after(()=>worker.dispose());
@@ -56,6 +57,33 @@ async function setup(t){
  }
  return {api,day,action,review,confirm,capture,change,apply,outbound,db};
 }
+
+test('compiled shared task completion shows a joined peer the note and removes it when its author leaves',{timeout:30_000},async t=>{
+ const f=await setup(t,{groupPilot:true}),groups='/api/group-coordination';
+ const created=await f.api(a,groups,{title:'Fixture study group'},201),board=groups+'/'+created.id;
+ const read=actor=>f.api(actor,board);
+ async function action(actor,input,expected=200){return f.api(actor,board,{...input,revision:(await read(actor)).revision},expected);}
+ await action(a,{operation:'invite',participant:b});
+ assert.equal((await read(b)).tasks,undefined);
+ await action(b,{operation:'join'});
+ const offered=await action(a,{operation:'add-task',title:'Share reviewed pages',participant:b});
+ const taskId=offered.tasks[0].id;
+ await action(b,{operation:'accept-task',taskId});
+ const note='We finished pages 4–6.';
+ await action(a,{operation:'complete-task',taskId,completionNote:note},404);
+ const completed=await action(b,{operation:'complete-task',taskId,completionNote:note});
+ assert.equal(completed.tasks[0].status,'done');
+ assert.deepEqual(completed.tasks[0].completion,{by:b,note});
+ assert.deepEqual((await read(a)).tasks[0],completed.tasks[0]);
+ const outsider=await f.api('outside-student',board,undefined,404);
+ assert.doesNotMatch(JSON.stringify(outsider),/finished pages/);
+ await action(a,{operation:'withdraw-task-completion-note',taskId},404);
+ await action(b,{operation:'leave'});
+ const remaining=await read(a);
+ assert.equal(remaining.tasks[0].status,'done');assert.equal(remaining.tasks[0].completion,undefined);
+ await f.api(b,board,undefined,404);
+ assert.deepEqual(f.outbound,[]);
+});
 
 test('compiled student journal shows one selected week and its exact private evidence',{timeout:30_000},async t=>{
  const f=await setup(t),journal='/api/student-workspace/journal';

@@ -688,3 +688,9 @@ Home Assistant gives each actionable notification a unique context for the run. 
 ## 2026-12-02 · Track a reviewed action against a commitment from another chat
 
 A durable owner turn can bind one explicitly named direct action reviewed in the current chat to a unique confirmed commitment from another private chat. Retain the commitment's original conversation and its confirmation, and record the action conversation and its original review separately. The acknowledgement and binding share the existing guarded transaction. Provider verification and Telegram recovery check both lineages and the exact action payload. The binding leaves provider execution to the separate approval. Same-chat records use their original format. Whole-plan bindings keep their originating chat scope. D1 evaluates the nested proof in its own statement inside the append transaction, using a temporary claim that the same transaction consumes. Message-only source checks omit the recursion for record kinds they cannot reach.
+
+## 2 December · Add an optional handoff to shared task completion
+
+Vikunja models comments separately from task completion. Kanboard retains completion as a board action and can add a comment thread to a task. For Oron, a single optional handoff belongs to the assignee’s exact completion action. This gives peers context without another thread, alert, permission or external fetch. Show plain text to joined members under the current group revision. The note’s author can withdraw it. Existing leave and removal rules retire the former member’s contribution while retaining the completion status, including on future reinvites. Historical tasks remain readable without a completion record.
+
+[Vikunja task model](https://github.com/go-vikunja/vikunja/blob/main/pkg/models/tasks.go) · [Kanboard task documentation](https://docs.kanboard.org/en/latest/user_guide/tasks.html)

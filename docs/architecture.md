@@ -610,3 +610,8 @@ The first successful check stores a silent baseline with the read boundary and s
 ## Telegram next-step revision for student goals
 
 An exact private reply to a delivered check-in may open one sealed next-step review. It binds the student workspace, grant generation, goal version, Telegram binding, provider attempt and original occurrence. When the sender confirms on the original message, one conditional write updates only the sealed next step and record version. The existing Telegram row, quiet hours, cadence, prior outcomes and provider receipt remain intact. The same original message will have an older goal version after a successful change.
+
+
+## Shared task completion and handoff
+
+A task can move from open to done once under the current group revision and the existing accepted-assignee rule. A completion captures the server-resolved actor and an optional bounded note. The group read returns it only in the joined-member view. Withdrawing the note preserves the done state and author. When its author leaves or is removed, the existing membership cleanup retires both note and attribution while retaining the completed task. These actions use the same board record and generate no outbound notifications.
