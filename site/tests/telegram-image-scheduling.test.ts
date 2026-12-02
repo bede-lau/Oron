@@ -50,9 +50,9 @@ function fixture(t:Context,options:{google?:boolean}={}){
  const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...bound)=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)??null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
  environment.DB={prepare,batch:async(statements:Statement[])=>{sqlite.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.run());sqlite.exec('COMMIT');return result;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
  const objects=new Map<string,Uint8Array>();
- const storage={putFailures:0,missing:false};
+ const storage={putFailures:0,missing:false,onPut:undefined as undefined|(()=>Promise<void>)};
  const bucket={
-  put:async(key:string,bytes:Uint8Array)=>{if(storage.putFailures>0){storage.putFailures--;throw new Error('fixture storage reset');}objects.set(key,bytes);},
+  put:async(key:string,bytes:Uint8Array)=>{if(storage.onPut){const hook=storage.onPut;storage.onPut=undefined;objects.set(key,bytes);await hook();return;}if(storage.putFailures>0){storage.putFailures--;throw new Error('fixture storage reset');}objects.set(key,bytes);},
   get:async(key:string)=>{const bytes=objects.get(key);return bytes?{arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),body:null}:null;},
   delete:async(keys:string|string[])=>{for(const key of [keys].flat())objects.delete(key);},
   list:async()=>({objects:[...objects.keys()].map(key=>({key})),truncated:false}),
@@ -197,7 +197,13 @@ test('photo with the exact owner caption opens the sourced review with the real 
  const button=f.telegram.buttons[0];
  const tap={update_id:f.next(),callback_query:{id:'cb-1',data:button.callback_data,from:f.from(),message:{message_id:button.message_id,chat:f.chatOf()}}};
  assert.equal(await f.deliver(tap),200);
- assert.equal(f.google.inserted.length,1);assert.equal(f.lastSent(),'Booked');
+ assert.equal(f.google.inserted.length,1);assert.equal(f.lastSent(),'Added to your calendar');
+ // The recovery status path reads the same saved receipt and attachment evidence.
+ const {actionStatusReply}=await import('../lib/oron/action-replies.ts');
+ const [verified]=await ownerActions().list('owner');
+ assert.equal(actionStatusReply(verified).summary,'Added to your calendar');
+ assert.equal(actionStatusReply({...verified,evidenceRefs:[]}).summary,'Booked','other verified calendar receipts keep their wording');
+ assert.equal(actionStatusReply({...verified,evidenceRefs:[{kind:'gmail',id:'m',url:'https://mail.google.com/',title:'Invitation'}]}).summary,'Booked');
  assert.equal((await ownerActions().list('owner'))[0].receipt?.verified,true);
  f.assertPrivate();
 });
@@ -367,7 +373,7 @@ test('normal ask: the exact phrase with an image opens the review, a booking req
  assert.equal(booking.completion.status,'needs_input');
  assert.equal(f.model.routes.length,1);assert.equal(f.model.extractions.length,1);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
  // The two reproduced provider phrases: the provider verb wins over the event noun, the review tool is never offered.
- for(const [index,phrase] of ['Please book this appointment with the clinic in the poster','Book this class with the provider in the screenshot','Book the workshop','Enrol me in this class','Reserve this seminar'].entries()){
+ for(const [index,phrase] of ['Please book this appointment with the clinic in the poster','Book this class with the provider in the screenshot','Book the workshop','Enrol me in this class','Reserve this seminar','Reserve the court and put it on my calendar'].entries()){
   const refused=await ask('owner',phrase,false,undefined,undefined,{ownerWebChat:true},[{...file,id:'web-provider-'+index,url:'/api/attachments/web-provider-'+index}]);
   assert.match(refused.reply.summary,/can’t book or register from an image or file, so nothing was booked/,phrase);
   assert.deepEqual(refused.actionIds,[],phrase);
@@ -729,4 +735,69 @@ test('a privacy change while the image is downloading stores nothing and asks fo
  assert.equal(await f.deliver(update),200);
  assert.equal(f.lastSent(),images.TELEGRAM_IMAGE_RESEND);
  assert.equal(f.model.routes.length,0);assert.equal(f.model.extractions.length,0);assert.equal(f.objects.size,0);assert.equal(f.count('message'),0);
+});
+
+const forget=async()=>{
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const store=conversationStore(environment.DB);
+ await store.remove('owner',(await store.defaultConversation('owner')).id);
+};
+
+test('a forget after a failure before the turn committed retires the pending photo: a retry or drain reads nothing',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const {drainTelegram}=await import('../lib/oron/telegram.ts');
+ // The file read fails and the recovery notice is definitely rejected, so the captioned photo stays pending.
+ f.telegram.getFileFails=true;f.telegram.rejectSends=1;
+ const update=f.photo('forgotten',{caption:SCHEDULE});
+ assert.equal(await f.deliver(update),503);
+ assert.equal(f.status(update.update_id),'pending');assert.equal(typeof f.payload(update.update_id),'string');
+ // A second photo that failed before its turn, left for the drain.
+ const drained=f.photo('forgottendrain',{caption:SCHEDULE});
+ f.sqlite.prepare('INSERT INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').run(drained.update_id,'pending',JSON.stringify(drained),NOW);
+ const plain=f.text('Schedule something');
+ f.sqlite.prepare('INSERT INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').run(plain.update_id,'done',JSON.stringify(plain),NOW);
+ await forget();
+ for(const item of [update,drained]){assert.equal(f.status(item.update_id),'failed','a dedupe tombstone stays');assert.equal(f.payload(item.update_id),null,'with no payload');}
+ assert.equal(typeof f.payload(plain.update_id),'string','updates without media are untouched');
+ assert.equal(f.refs().length,0);
+ f.telegram.getFileFails=false;
+ const reads=f.telegram.getFile,downloads=f.telegram.downloads,sent=f.telegram.sent.length;
+ assert.equal(await f.deliver(update),200);
+ await drainTelegram();
+ assert.equal(f.telegram.getFile,reads);assert.equal(f.telegram.downloads,downloads);
+ assert.equal(f.model.routes.length,0);assert.equal(f.model.extractions.length,0);assert.equal(f.objects.size,0);
+ assert.equal(f.refs().length,0,'the old photo is not stamped with the new privacy revision');
+ assert.equal(f.telegram.sent.length,sent);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+});
+
+test('a forget while the attachment is being stored makes no model call and removes that upload',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ f.storage.onPut=forget;
+ const update=f.photo('midstore',{caption:SCHEDULE});
+ assert.equal(await f.deliver(update),200);
+ assert.equal(f.model.routes.length,0);assert.equal(f.model.extractions.length,0);
+ assert.equal(f.objects.size,0,'the upload stored during the forget is removed');
+ assert.equal(f.count('action'),0);assert.equal(f.refs().length,0);assert.equal(f.payload(update.update_id),null);
+ assert.doesNotMatch(f.telegram.sent.map(item=>item.text).join('\n'),/Check the event details/);
+});
+
+test('an older eligible image never stands in for a newer image that is still arriving',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const older=f.photo('olderA');
+ await f.deliver(older);
+ const newer=f.photo('newerB'),command=f.text(SCHEDULE);
+ f.sqlite.prepare('INSERT INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').run(newer.update_id,'processing',JSON.stringify(newer),NOW);
+ assert.equal(await f.deliver(command),200);
+ assert.equal(f.lastSent(),images.TELEGRAM_IMAGE_ARRIVING);
+ assert.equal(f.telegram.getFile,0);assert.equal(f.telegram.downloads,0);
+ assert.equal(f.model.routes.length,0);assert.equal(f.model.extractions.length,0);assert.equal(f.objects.size,0);
+ assert.equal(f.refs().every(ref=>ref.claimedBy===null),true,'image A is not claimed');
+ // The owner disambiguates with an explicit reply.
+ assert.equal(await f.deliver(f.replyTo(older,SCHEDULE)),200);
+ assert.deepEqual(f.model.extractions.map(item=>item.images),[['data:image/jpeg;base64,'+base64(jpeg('olderA'))]]);
+});
+
+test('requests that point at the image adopt it; a compound booking and calendar instruction is still a booking request',()=>{
+ for(const phrase of [SCHEDULE,'Schedule this event','Schedule this one','Add this to my calendar'])assert.equal(images.adoptsRecentImage(phrase),true,phrase);
+ for(const phrase of ['Schedule a call with Ada tomorrow','/schedule this'])assert.equal(images.adoptsRecentImage(phrase),false,phrase);
 });

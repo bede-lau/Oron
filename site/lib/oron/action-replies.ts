@@ -14,7 +14,9 @@ export function actionStatusReply(action:ActionRecord):AssistantReply{
  const receipt=action.receipt;
  if(action.status==='succeeded'&&receipt?.verified){
   const completed:Record<ActionRecord['payload']['kind'],string>={contact:'Contact created','gmail-label':'Label created',email:'Sent',calendar:'Booked','calendar-update':'Updated','calendar-cancel':'Cancelled',task:'Added',notion:'Saved'};
-  return {summary:completed[action.payload.kind],sections:[],sources:[],followUp:null};
+  // A calendar copy reviewed from an uploaded file is the owner's own entry, not a provider's confirmation.
+  const sourcedCopy=action.payload.kind==='calendar'&&!action.inviteCommitment&&!action.whatsAppMeeting&&!!action.evidenceRefs?.length&&action.evidenceRefs.every(ref=>ref.kind==='attachment');
+  return {summary:sourcedCopy?'Added to your calendar':completed[action.payload.kind],sections:[],sources:[],followUp:null};
  }
  if(action.status==='succeeded')return {summary:'I can’t confirm it yet. Check the action in Oron.',sections:[],sources:[],followUp:null};
  if(action.payload.kind==='calendar-cancel'&&action.status==='failed')return {summary:'I couldn’t cancel it. Check the current event before trying again',sections:[],sources:[],followUp:null};

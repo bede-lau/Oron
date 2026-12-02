@@ -64,3 +64,6 @@ Relay and worker config: no change needed. The relay forwards the raw update and
 29. Saved test fix: the no-review case is its own test (one fixture per test).
 30. 23/23 fixture tests pass; tsc exit 0; eslint on changed files 0 errors. Saved docs for the review round (architecture, design, decisions). Full backend suite and build running.
 31. Backend suite: 3606 tests, 2 fail, both from the new telegram-image-purge scheduler segment (stub list and deferred count 6 to 7). Saved both test updates. Build exit 0.
+32. Saved P1 fixes: forget batches retire unfinished media updates to payload-free tombstones; in-flight check runs before adopting a recent image; fence checked before download and after attachment storage. Tests next.
+33. Saved: compound provider+calendar instruction stays a booking request; 'Schedule this event/one' adopts; verified attachment-sourced calendar copy says 'Added to your calendar' (action-replies).
+34. Saved fixtures: pre-commit failure then forget then retry/drain, forget during attachment storage, older A plus in-flight B, sourced-copy wording, compound provider phrase, adoption phrases.

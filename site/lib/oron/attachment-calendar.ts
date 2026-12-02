@@ -26,7 +26,9 @@ export function requestsAttachmentEvent(message:string) {
  const eventObject=/^(?:add|create|draft|prepare|make|schedule|book)\s+(?:(?:an?|the|this|that|new|google|calendar|attached)\s+)*(?:event|meeting|appointment|workshop|seminar|class|lecture)\b/i;
  // A provider verb (book, reserve, enrol, register) asks for the provider's outcome. It is a calendar
  // request only when the owner names the calendar as the destination.
- if(EXTERNAL_BOOKING.test(directive))return calendarDestination.test(directive);
+ // "Reserve the court and put it on my calendar" is two instructions: the calendar belongs to the second,
+ // so the booking itself is still asked for and is not answered with a copy.
+ if(EXTERNAL_BOOKING.test(directive)){const destination=calendarDestination.exec(directive);return !!destination&&!/\b(?:and|then|plus)\b|[,;]/i.test(directive.slice(0,destination.index));}
  return eventObject.test(directive) || /^(?:add|schedule|put)\b/i.test(directive)&&calendarDestination.test(directive) || DEICTIC_SCHEDULE.test(directive);
 }
 // "Schedule this" names no event of its own: it only means something beside one supplied file or source.
@@ -37,7 +39,7 @@ function deicticScheduleRequest(message:string){
  return !!command&&DEICTIC_SCHEDULE.test(command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,''));
 }
 const MEDIA_NOUN=/\b(?:this|that|the|attached)\s+(?:image|photo|picture|screenshot|poster|flyer|flier|invite|invitation|attachment)\b/i;
-const BARE_DEICTIC=/^(?:schedule|add|put|book|reserve|rsvp(?:\s+(?:to|for))?|register(?:\s+me)?(?:\s+for)?|enrol+(?:\s+me)?(?:\s+(?:in|for))?|sign\s+(?:me\s+)?up(?:\s+(?:to|for))?|(?:buy|get)(?:\s+me)?(?:\s+(?:an?|the))?\s+tickets?\s+(?:to|for))\s+(?:this|that|it)(?=\s*(?:$|[?.!,])|\s+(?:to|on|in|onto|for me|please)\b)/i;
+const BARE_DEICTIC=/^(?:schedule|add|put|book|reserve|rsvp(?:\s+(?:to|for))?|register(?:\s+me)?(?:\s+for)?|enrol+(?:\s+me)?(?:\s+(?:in|for))?|sign\s+(?:me\s+)?up(?:\s+(?:to|for))?|(?:buy|get)(?:\s+me)?(?:\s+(?:an?|the))?\s+tickets?\s+(?:to|for))\s+(?:this|that|it)(?:\s+(?:event|one))?(?=\s*(?:$|[?.!,])|\s+(?:to|on|in|onto|for me|please)\b)/i;
 /**
  * True only when the owner's request points at supplied media instead of naming its own subject:
  * a bare "this", "that" or "it" as the object, or an explicit image noun. "Schedule a call with Ada

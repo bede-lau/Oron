@@ -643,11 +643,12 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
      const mine=await claimedTelegramImage(owner,update.update_id);
      if(mine)bound=mine.messageId;
      else{
+      // An earlier image update that is still being handled cannot be judged, even beside an older eligible image:
+      // ask first, never guess and never answer as if there were none.
+      if(await imageUpdateInFlight(pair.chatId,update.update_id)){await finishImage(TELEGRAM_IMAGE_ARRIVING);return;}
       const recent=await recentTelegramImages(owner,pair,{beforeMessageId:messageId,updateId:update.update_id});
       if(recent.length>1){await finishImage(TELEGRAM_IMAGE_WHICH);return;}
       if(recent.length===1&&await claimTelegramImage(owner,recent[0].id,update.update_id))bound=recent[0].messageId;
-      // An image update that is still being handled cannot be judged: ask, never guess and never answer as if there were none.
-      else if(await imageUpdateInFlight(pair.chatId,update.update_id)){await finishImage(TELEGRAM_IMAGE_ARRIVING);return;}
      }
      if(bound)command=message.text;
     }
@@ -669,6 +670,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       return current.telegramChatId===pair.chatId&&current.telegramUserId===pair.userId&&!!await telegramImageRefFor(owner,pair,bound)
        &&!!await db().prepare('SELECT 1 AS held FROM telegram_updates WHERE id=? AND status=? AND reply=?').bind(update.update_id,'processing',claimId).first();
      };
+     // Nothing is fetched for an update a forget or re-link already retired.
+     if(!await imageFence()){await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind('done',Date.now(),update.update_id,'processing',claimId).run();return;}
      try{imageFile=await downloadTelegramImage(ref,bound,{getFile:id=>call(token,'getFile',{file_id:id}) as Promise<Data>,download:(path,limit)=>downloadTelegramFile(token,path,limit)});}
      catch(error){if(!(error instanceof TelegramImageError))throw error;await finishImage(telegramImageNotice(error.problem));return;}
      if(!await imageFence()){
@@ -861,6 +864,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       if(!imageFile)throw new HttpError(409,'The image is no longer available.');
       if(!await imageFence())throw new TelegramImageRetired();
       uploads=await saveChatAttachments(owner,conversation.id,[imageFile]);
+      // A forget or re-link while the bytes were being stored: no model call, and the catch below removes this upload.
+      if(!await imageFence())throw new TelegramImageRetired();
       return ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions),uploads);
      })():ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions))).catch(async error=>{
      if(await retireUnpairedControl())return null;
