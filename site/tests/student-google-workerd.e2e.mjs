@@ -41,7 +41,7 @@ const telegramWebhook=origin+'/api/telegram/webhook';
 const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-20000300004';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false,eventCancel=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -210,9 +210,20 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     assert.deepEqual(body.reminders,{useDefault:false});
     assert.equal(body.attendees,undefined);
     assert.equal(events.has(body.id),false);
-    events.set(body.id,{...body,status:'confirmed',...(eventMove?{etag:'"fixture-1"'}:{})});
-    if(eventMove)eventOwners.set(body.id,identity.actor);
+    events.set(body.id,{...body,status:'confirmed',...((eventMove||eventCancel)?{etag:'"fixture-1"'}:{}),...(eventCancel?{organizer:{self:true}}:{})});
+    if(eventMove||eventCancel)eventOwners.set(body.id,identity.actor);
     return blocked.has('create')?redirect({id:body.id,error:{code:403}}):Response.json({id:body.id});
+   }
+   if(eventCancel&&url.origin==='https://www.googleapis.com'&&url.pathname.startsWith(collection+'/')&&request.method==='DELETE'&&identity?.lane===lanes.event){
+    const id=url.pathname.slice(collection.length+1),found=events.get(id);
+    assert.equal(eventOwners.get(id),identity.actor);
+    assert.equal(url.searchParams.get('sendUpdates'),'none');
+    assert.equal(request.headers.get('cookie'),null);
+    assert.equal(await request.text(),'');
+    calls.push('cancel-event');
+    if(blocked.has('cancel-race')||request.headers.get('if-match')!==found?.etag)return Response.json({error:{code:412}},{status:412});
+    events.set(id,{id,status:'cancelled'});
+    return new Response(null,{status:blocked.has('lose-cancel-ack')?502:204});
    }
    if(eventMove&&url.origin==='https://www.googleapis.com'&&url.pathname.startsWith(collection+'/')&&request.method==='PATCH'&&identity?.lane===lanes.event){
     const id=url.pathname.slice(collection.length+1),found=events.get(id);
@@ -245,7 +256,8 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     if(url.pathname.startsWith(collection+'/')){
      calls.push('readback');
      const id=url.pathname.slice(collection.length+1),found=events.get(id);
-     if(eventMove&&eventOwners.get(id)!==identity.actor)return Response.json({error:{code:404}},{status:404});
+     if((eventMove||eventCancel)&&eventOwners.get(id)!==identity.actor)return Response.json({error:{code:404}},{status:404});
+     if(eventCancel&&url.searchParams.get('fields')==='id,status'&&blocked.has('cancel-tombstone-missing'))return Response.json({error:{code:404}},{status:404});
      if(blocked.has('readback'))return redirect(found);
      return found?Response.json(found):Response.json({error:{code:404}},{status:404});
     }
@@ -1904,5 +1916,78 @@ test('compiled group changes owner only after the joined successor accepts and k
  assert.equal((await change(a,'leave')).access,'left');
  await f.request(a,path,undefined,404);
  assert.deepEqual((await f.request(b,path)).tasks,tasks);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student event cancellation requires the exact review and verifies only a matching tombstone',{timeout:45_000},async t=>{
+ const f=await setup(t,{eventCancel:true}),path=lanes.event.path;
+ const date=new Date(Date.now()+3*86_400_000).toISOString().slice(0,10),zone='UTC';
+ const fields={title:'Private fixture study date',location:'Library',start:date+'T14:00',end:date+'T15:00',zone};
+ const read=await f.connect(a,lanes.calendar),peer=await f.connect(b,lanes.calendar);
+ async function ready(review){
+  const oauth=await f.request(a,path,{operation:'authorize',version:review.version});
+  await f.request(a,f.callback(a,lanes.event,oauth.url),undefined,303);
+  const result=await f.request(a,path);
+  assert.equal(result.phase,'ready');
+  return result;
+ }
+ const draft=await f.request(a,path,{operation:'review',version:null,readVersion:read,fields});
+ const created=await f.request(a,path,{operation:'create',version:(await ready(draft)).version});
+ assert.equal(created.phase,'verified');
+ assert.equal(created.canCancel,true);
+ const id=created.eventId,original=f.events.get(id);
+ const attempts=()=>f.calls.filter(call=>call==='cancel-event').length;
+ const review={operation:'reviewCancel',version:created.version,readVersion:read};
+ await f.request(b,path,{...review,readVersion:peer},409);
+ await f.request(a,path,{...review,eventId:'injected-id'},400);
+ f.events.set(id,{...original,attendeesOmitted:true});
+ await f.request(a,path,review,409);
+ f.events.set(id,original);
+ const proposed=await f.request(a,path,review);
+ assert.equal(proposed.cancellation,true);
+ assert.deepEqual(proposed.fields,fields);
+ assert.equal(attempts(),0);
+ const restored=await f.request(a,path,{operation:'discard',version:proposed.version});
+ assert.equal(restored.phase,'verified');assert.equal(restored.eventId,id);
+ assert.deepEqual(restored.fields,fields);
+ const reviewed=await ready(await f.request(a,path,{...review,version:restored.version}));
+ await f.request(a,path,{operation:'create',version:reviewed.version},409);
+ f.events.set(id,{...original,etag:'"concurrent-provider-edit"'});
+ await f.request(a,path,{operation:'cancel',version:reviewed.version},409);
+ assert.equal(attempts(),0);
+ const rejected=await f.request(a,path);assert.equal(rejected.phase,'rejected');
+ const recovered=await f.request(a,path,{operation:'discard',version:rejected.version});
+ f.events.set(id,original);
+ const racing=await ready(await f.request(a,path,{...review,version:recovered.version}));
+ f.blocked.add('cancel-race');
+ const refused=await f.request(a,path,{operation:'cancel',version:racing.version});
+ assert.equal(refused.phase,'rejected');
+ assert.equal(attempts(),1);
+ assert.deepEqual(f.events.get(id),original);
+ f.blocked.delete('cancel-race');
+ const fresh=await f.request(a,path,{operation:'discard',version:refused.version});
+ const approved=await ready(await f.request(a,path,{...review,version:fresh.version}));
+ f.blocked.add('lose-cancel-ack');f.blocked.add('cancel-tombstone-missing');
+ const request={operation:'cancel',version:approved.version};
+ const responses=await Promise.allSettled([f.request(a,path,request),f.request(a,path,request)]);
+ const winners=responses.filter(result=>result.status==='fulfilled'),losers=responses.filter(result=>result.status==='rejected');
+ assert.equal(winners.length,1);assert.equal(losers.length,1);assert.match(losers[0].reason.message,/"status":409/);
+ const checking=winners[0].value;
+ assert.equal(checking.phase,'checking');
+ assert.equal(checking.cancellation,true);
+ assert.equal(attempts(),2);
+ await f.request(a,path,{operation:'cancel',version:approved.version},409);
+ const check={operation:'check',version:checking.version};
+ assert.equal((await f.request(a,path,check)).phase,'checking');
+ f.blocked.delete('cancel-tombstone-missing');
+ f.events.set(id,{id:'different-cancelled-event',status:'cancelled'});
+ assert.equal((await f.request(a,path,check)).phase,'checking');
+ f.events.set(id,{id,status:'cancelled'});
+ const cancelled=await f.request(a,path,check);
+ assert.equal(cancelled.phase,'cancelled');
+ assert.equal(cancelled.eventId,id);
+ assert.equal(typeof cancelled.verifiedAt,'number');
+ assert.equal(cancelled.canCancel,undefined);
+ assert.equal(attempts(),2);
  assert.deepEqual(f.unexpected,[]);
 });
