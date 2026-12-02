@@ -25,3 +25,7 @@ The signed relay returns OpenAI response items to the existing Site planner. The
 - [Railway variables](https://docs.railway.com/variables)
 - [Luma API authentication](https://docs.luma.com/reference/getting-started-with-your-api)
 - [Google Maps Booking API](https://developers.google.com/maps-booking/reference/maps-booking-api/rest)
+
+## Vercel-hosted candidate lifecycle
+
+A request is verified, its nonce claimed by one insert, then handled; a store error stops it with `503`. A part transfer has an owner (its transfer ID), a 120 s expiry, a one-time commit and a sweep. A sandbox browser has a tag, a 60 s provider timeout, a stop in `finally` with a 10 s limit, and a reconciliation function; an unconfirmed stop fails the request. Verification is fixture only: see the matrix in [vercel-agent-runtime](../vercel-agent-runtime/README.md).

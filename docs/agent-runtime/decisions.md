@@ -27,3 +27,7 @@ The separate E2B executor installs its fixed Chrome network gate through a local
 ## 7. Register Gmail commitment extraction in the interpretation relay
 
 The exact Gmail draft shipped on Sites with `email_commitment_extraction`, but the separately deployed relay denied the role. Admit it at the existing Railway allowlist. Keep credential ownership, signatures, replay protection, the Terra model policy and the function-tool contract at their existing boundaries. The change needs no Site configuration or data migration. Qualify new roles on the relay before enabling them in Sites. Run the signed runtime tests in GitHub CI.
+
+## 8. Host-neutral runtime modules and a Vercel candidate
+
+Extract signature, policy, relay and public-address rules from the Railway server so a second host can reuse them unchanged. On Vercel, replace the in-process nonce map with an atomic durable claim retained 180 s. Add a signed part transfer only for `/v1/openai`, because supported voice and attachment envelopes exceed Vercel's 4.5 MB request limit; keep the 16 MiB bound. Keep the candidate closed unless explicitly switched on, and keep Chromium behind a separate gate until Vercel Sandbox egress policy and cleanup are proven on the hosted service. No equivalence with the deployed Railway image is claimed while its source commit is unverified.

@@ -118,3 +118,5 @@ The isolated Railway executor deployed and rejected unsigned requests. The hoste
 Kept the job registered as active until final teardown settles and corrected the model's page context to refer to the requested page, including general non-shopping jobs.
 
 Added an E2B fixture that cancels between server allocation and receipt of the sandbox ID. It requires no Chrome launch and independently verified teardown of the returned ID.
+
+Vercel-hosted candidate added on `codex/oron-vercel-agent-runtime` from `6d26b5860293`. Implemented and fixture-verified: durable nonce claims across two instances, streaming, cancellation, part transfer, closed-by-default composition, compiled Next route. Not verified: any hosted behaviour, including the libSQL store, Vercel ingress and the Sandbox browser, which stays gated. Not deployed.

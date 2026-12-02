@@ -21,11 +21,8 @@ registerHooks({
  },
 });
 const {fetchOpenAI}=await import('../lib/oron/openai-runtime-fetch.ts');
-// @ts-expect-error untyped service modules
 const {createWebRuntime}=await import('../../agent-runtime-service/web-runtime.mjs');
-// @ts-expect-error untyped service modules
 const {durableStore,schema}=await import('../../agent-runtime-service/durable-store.mjs');
-// @ts-expect-error untyped service modules
 const {openFixtureSql}=await import('../../agent-runtime-service/vercel/lib/fixture-sql.mjs');
 
 test('a relay request above one Vercel request reaches OpenAI unchanged through signed parts, only when the setting is on',async t=>{
@@ -36,7 +33,7 @@ test('a relay request above one Vercel request reaches OpenAI unchanged through 
  for(const statement of schema)await sql.execute(statement,[]);
  const provider:Array<{url:string;body:string;key:string|null}>=[];
  const runtime=createWebRuntime({secret,openAIKey:'runtime-fixture-key',website:async()=>({}),store:durableStore(sql),
-  request:async(url:URL,init:RequestInit)=>{provider.push({url:String(url),body:String(init.body),key:new Headers(init.headers).get('authorization')});return Response.json({id:'resp_fixture'});}});
+  request:(async(url:RequestInfo|URL,init?:RequestInit)=>{provider.push({url:String(url),body:String(init?.body),key:new Headers(init?.headers).get('authorization')});return Response.json({id:'resp_fixture'});}) as typeof fetch});
  const hops:Array<{path:string;bytes:number}>=[];
  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
   const url=new URL(String(input));

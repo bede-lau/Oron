@@ -570,3 +570,7 @@ A private owner can reopen a linked pending action by its commitment number. The
 ## Owner drafts from the selected Gmail body
 
 A typed owner request with a direct message link can open one Gmail inline plain-text body and use the existing interpretation model to propose a literal task. The private workspace selector sees neither the link nor email. The extractor receives only the bounded unquoted text and mail direction. Attachments, forwarded parts, quoted replies and signatures never enter its input. The result has no tools other than reporting a candidate. The existing atomic commitment confirmation reopens the exact message and verifies its text digest against the review.
+
+## Agent runtime hosts
+
+The agent runtime's signature check, interpretation policy, relay allowlist and public-address rules are host-neutral modules in `agent-runtime-service/`. Each host is a composition root: `index.mjs` for Railway, `vercel-composition.mjs` for the Vercel candidate. The Site reaches either through the same signed contract; `ORON_AGENT_RUNTIME_TRANSFER=parts` (off by default) sends relay envelopes above 3 MiB as signed parts. Details: [vercel-agent-runtime](vercel-agent-runtime/README.md).
