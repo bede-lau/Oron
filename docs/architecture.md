@@ -519,6 +519,8 @@ The signed student workspace hosts editable drafts for four merchant requests. O
 
 ## Exact Notion and Drive evidence for owner commitments
 
+The document adapter can read an authorized body on explicit request. The review binds the selected capability, provider version, canonical source ID and a digest of the bounded text. Notion reads one page's top-level text and unchecked tasks. Drive reads one Google Docs export or approved plain-text or Markdown file. The interpreter sees eligible lines only. The Site verifies a literal task and deadline and confirms source access before committing the existing private capture.
+
 The owner can attach a selected Notion page or supported Drive file to a typed commitment in Telegram or web chat. The private model selector receives a description of the operation. The adapter registry resolves the exact provider ID, checks the saved app scope and fetches only metadata. Notion requires the selected page to be imported and eligible. Drive checks the saved type and optional folder against the selected file. The task and due date come from the owner.
 
 The shared confirmation transaction checks the current source and connection, the version observed during review and the exact chat review. Status still works after a source changes or loses access. The original citation drops from fresh status replies when it cannot be verified. Action approval and provider readback follow their existing separate lifecycle.

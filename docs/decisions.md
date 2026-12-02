@@ -612,6 +612,15 @@ Keep typed commitments with Gmail metadata and add a distinct owner-requested bo
 
 Use Gmail's Sent label or an exact direct recipient matching the connected Gmail profile to distinguish a promise from a request. Interpret relative deadlines relative to the email's date in the owner's time zone. Persist a digest rather than the body, and recheck both the same message and body before the existing atomic owner confirmation. Keep Gmail metadata-only commitments compatible.
 
+
+## 2 December · Review an exact restaurant booking handoff
+
+TastyIgniter verifies availability and then can create a booking. Leave the existing synthetic operator rehearsal separate from the student flow. DesignMyNight requires app credentials for its API. Use Cheeky Table's read-only opt-in directory for slot observations, and retain a few reviewed official venue links for cities where it has no listings. Show when only a direct handoff is available. The exact city and selected venue determine the public read. The student's optional search phrase, identity, contact details, and private follow-up do not go to a venue. Require review of the date, party size and selected time before opening the official page. A separately approved workspace reminder refers to the plan and has its own receipt. [TastyIgniter Reservation](https://github.com/tastyigniter/ti-ext-reservation) · [DesignMyNight API authorization](https://developers.designmynight.com/api/api-basics/) · [Cheeky Table read-only API](https://cheekytable.com/for/agents)
+
+## 2026-12-02 · Draft an owner commitment from one selected Notion or Drive document
+
+The explicit request to draft from a document selects the existing private document review tool. Resolve one link against existing source scope and read its body only after provider metadata proves access and scope. Read top-level Notion text and unchecked tasks or supported Drive plain text. Use the interpretation service to propose one literal task from a first-person commitment or unchecked item. Only an explicit, unambiguous deadline is eligible. The document cannot assign permissions or supply an approval. Recheck the original version and body digest before the existing atomic save. Keep typed, metadata-only reviews compatible. Release the new interpretation role on the signed relay before publishing the Site.
+
 ## 2026-12-02 · Host composition seam for a Vercel preview candidate
 
 Production stays on Sites. The Vercel project has no production deployment and no connected repository. This branch adds a second host composition without changing a stable contract: application modules keep importing `cloudflare:workers` (`env`, `waitUntil`), the D1 and R2 binding shapes, `getChatGPTUser` and the request-scoped connector binding. The Sites build resolves those to the platform as before. The native Next.js build (`ORON_HOST=vercel next build`) aliases `cloudflare:workers` to one composition root, `site/lib/host/vercel/composition.ts`. A missing alias fails the build because the module cannot be resolved, so the Vercel build cannot silently use Sites behaviour.

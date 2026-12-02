@@ -379,6 +379,17 @@ async function handle(request:Request){
    if(!studentStudyEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Private merchant requests are unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/dining'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentDiningEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const scope=await studentWorkspace(actor.userId);
+   if(scope.mode!=='student'||!studentDiningEnabled(actor.userId))throw new HttpError(404,'Restaurant planning is unavailable for this workspace.');
+   if(method!=='POST')throw new HttpError(405,'Use the restaurant planning controls.');
+   const {studentDining}=await import('@/lib/oron/student-dining');
+   const result=await studentDining(scope.grant,await jsonBody(request),request.signal);
+   if(!studentDiningEnabled(actor.userId)||!await studentGrantCurrent(scope.grant))throw new HttpError(404,'Restaurant planning is unavailable for this workspace.');
+   return json(result);
+  }
   if(path.join('/')==='student-workspace/appointments'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentAppointmentsEnabled}=await import('@/lib/oron/student-workspace');
