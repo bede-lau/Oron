@@ -582,3 +582,7 @@ A typed owner request with a direct message link can open one Gmail inline plain
 ## Cancel a verified private student Calendar event
 
 Start from an upcoming, private timed event created directly in Oron. A review freezes the exact provider ETag and presents the original title and time. Check the private marker, Google organizer, event shape and current account before and after the explicit Google authorization. The exact approval spends its stored OAuth write token once. A fresh provider read and record revision fence the conditional delete. A cancelled state requires a matching Google tombstone. An unresolved state can read the original event again. Discard before dispatch restores the prior verified record. [Student Calendar state](../site/lib/oron/student-google-event.ts) · [Exact Google transport](../site/lib/oron/student-google-event-move.ts)
+
+## Preview recipe lines before a private grocery quote
+
+The signed grocery API gates one additional read-only operation. The recipe adapter accepts an exact Hodmedod’s recipe article, checks publisher rules and reads one bounded page. Student policy reuses the existing shared read quota and exact catalogue lookup. The response projects the publisher URL, title and ingredient names without a basket selection. The browser owns the preview until the student explicitly builds a selection and enters the existing quote review. [Publisher adapter](../site/lib/oron/hodmedod-recipe.ts) · [Student policy](../site/lib/oron/student-recipe-grocery.ts)

@@ -723,3 +723,13 @@ The exact event comes from the private student record. Review uses the current r
 | Student event route | Validate phase-specific keys and derive the event ID from scoped state. The finite actions stay in the existing signed route. | The route adds two operations. Existing request shapes keep their behavior. Signed cases reject peer, stale and substituted data. |
 | Event state and storage | A versioned, encrypted per-student record owns the review, OAuth token and result. An exact state change burns write authority before contacting Google. | Reuse the existing account binding and database compare-and-swap. Fixtures cover discard recovery, a competing ETag, concurrent approvals and GET-only recovery. |
 | Calendar adapter | Translate exact-ID snapshot, conditional delete and tombstone read into bounded requests. The layer uses the same provider and existing private auth. | Create and move keep their existing reads and writes. Compiled tests cover HTTP 412, exact source identity, absence and a mismatched tombstone. A signed-in student provider check remains open. |
+
+## 2 December · Recipe ingredient preview and grocery selection
+
+Recipe link → bounded read → matched and unmatched ingredients → explicit product and pack selection → existing quote review. The preview never infers retail pack quantities, asks for product prices or writes a basket record.
+
+| Component | Contract and expected changes | Verification |
+| --- | --- | --- |
+| Recipe publisher adapter | Canonical fixed-origin URL, publisher access rules, bounded content read and exact article ingredients. Changes to publisher markup belong here. | Synthetic article and bounded read cases, plus one direct read of a public example. |
+| Student recipe projection | Interpret original ingredient lines against the current catalogue aliases. Keep units, alternatives and unmatched text visible. | Signed compiled checks validate allowed actor, normalized URL, no quote side effect and revocation during the read. |
+| Grocery panel and quote | A fresh preview clears previous selections and acknowledgments. The student selects a product, a pack and quantity explicitly. | Chromium exercises the transition into the existing quote without replacing the typed basket flow. |
