@@ -205,7 +205,7 @@ export function conversationStore(database: D1Database) {
     const capture=details.commitmentCapture as CommitmentCapture|undefined;
     const captureGuard=commitmentCaptureGuard(owner,id,capture,now);
     const workflowStop=details.workflowStopChange as WorkflowStopChange|undefined;
-    const telegramPair=workflowStop?.telegram??capture?.telegram;
+    const telegramPair=workflowStop?.telegram??capture?.telegram??details.commitmentSourcePair as CommitmentCapture['telegram'];
     if((workflowStop||telegramPair)&&!turn)return null;
     const pairGuard=telegramPair?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.telegramChatId')=? AND json_extract(value,'$.telegramUserId')=?)`:'';
     const run=workflowStop?.run??details.workflowProgressGuard as {id:string;updatedAt:number;status:string;privacyRevision:number}|undefined;
@@ -256,7 +256,7 @@ export function conversationStore(database: D1Database) {
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings, ...claimBindings);
-    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;delete safeDetails.workflowStopChange;delete safeDetails.commitmentSnapshot;delete safeDetails.commitmentCapture;delete safeDetails.commitmentCompletionPlan;delete safeDetails.commitmentProofGuard;delete safeDetails.lumaSignupChange;delete safeDetails.lumaSignupGuard;
+    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;delete safeDetails.workflowStopChange;delete safeDetails.commitmentSnapshot;delete safeDetails.commitmentCapture;delete safeDetails.commitmentSourcePair;delete safeDetails.commitmentCompletionPlan;delete safeDetails.commitmentProofGuard;delete safeDetails.lumaSignupChange;delete safeDetails.lumaSignupGuard;
     const claim=commit?[database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'workflow-commit',json_object('nonce',?,'conversationId',?),?,? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}
         AND COALESCE((SELECT h.id FROM records h WHERE h.owner=? AND h.kind='message' AND json_extract(h.data,'$.conversationId')=? ORDER BY h.created_at DESC,h.id DESC LIMIT 1),'')=?

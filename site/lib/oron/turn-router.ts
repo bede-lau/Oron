@@ -30,6 +30,7 @@ export type TelegramTaskTool = keyof typeof TELEGRAM_TASKS;
 const telegramTools = Object.keys(TELEGRAM_TASKS) as TelegramTaskTool[];
 
 const WORKSPACE_TASKS = {
+  review_gmail_commitment: "Review a personal obligation from an explicitly selected Gmail message. The request and its exact source remain with the private handler. Do not send mail or create an external action.",
   stop_reviewed_workflow: "Stop a reviewed cross-app plan on the owner’s explicit instruction. Use the plan bound to this conversation. This never rolls back or runs an external action.",
   continue_workspace_chat: "Return to the ordinary conversation for a reply or request that does not address the offered workspace review.",
   read_repository_graph: 'Read evidence about code from the locally selected repository when the owner expressly asks about it.',
