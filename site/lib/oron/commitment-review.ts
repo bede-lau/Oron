@@ -64,13 +64,18 @@ export async function resolveCommitmentReview(owner:string,item:RecordItem,confi
   // The commitment and lineage stay valid through approval and the execution CAS.
   // The action row itself changes on inspection and approval; its exact payload,
   // destination and new revision are already enforced by the action store.
+  const snapshot=commitmentSnapshotGuard(owner,parent,{id:item.id,updatedAt:item.updatedAt,status:String(item.status)});
   const authority=together([
-    commitmentSnapshotGuard(owner,parent,{id:item.id,updatedAt:item.updatedAt,status:String(item.status)}),
-    contextMessagesGuard(owner,refs),forgottenContextGuard(owner,evidence),
+    snapshot,contextMessagesGuard(owner,refs),forgottenContextGuard(owner,evidence),
     sourceContextGuard(owner,evidence,Date.now()),workflowGuard,pairGuard,
   ]);
-  const guard=together([authority,'directGuard' in pending?pending.directGuard:undefined]);
-  if (!await db().prepare('SELECT 1 WHERE 1=1'+guard.sql).bind(...guard.bindings).first()) return null;
+  const directGuard='directGuard' in pending?pending.directGuard:undefined;
+  // A direct proof already checks the stored action and both underlying chat scopes.
+  // The presenting turn also checks its context refs at append, so the proof does
+  // not need to repeat all of that ancestry inside the same D1 expression.
+  const guard=directGuard?together([snapshot,directGuard]):authority;
+  const holds=(proof:Guard)=>db().prepare('SELECT 1 WHERE 1=1'+proof.sql).bind(...proof.bindings).first();
+  if (!await holds(guard)||scope&&directGuard&&!await holds(authority)) return null;
   return {ref,action,guard,authority:{...authority,expiresAt},provenance:{...pending.provenance,contextMessageRefs:refs}};
 }
 

@@ -174,7 +174,7 @@ export async function readSavedCommitmentOutcome(owner: string, conversationId: 
     : gmail && sourceGuard ? gmail.gmailCommitmentCitation(gmailSource) : null;
   const statusReply = (summary: string, sources: AssistantReply['sources'] = [], guard?: {sql:string;bindings:(string|number)[]}) => ({
     reply: reply(summary, citation && !sources.some(source => source.url === citation.url) ? [...sources,citation] : sources),
-    proofGuard: guard && sourceGuard ? {sql:guard.sql+sourceGuard.sql,bindings:[...guard.bindings,...sourceGuard.bindings]} : guard || sourceGuard || undefined,
+    proofGuard: guard && sourceGuard ? {sql:sourceGuard.sql+guard.sql,bindings:[...sourceGuard.bindings,...guard.bindings]} : guard || sourceGuard || undefined,
   });
   if (attached?.state === 'stopped' && active(item)) {
     const subject = isDirectActionTarget(attached.target) ? directActionContract(attached.target).watchingFor : null;
