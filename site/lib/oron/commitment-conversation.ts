@@ -17,6 +17,7 @@ export type CommitmentProposal = {
 
 const CAPTURE = /^(?:please\s+)?(?:capture|track|save|log|record) (?:a |an |this |my )?(?:unfinished )?commitment\s*[:–-]\s*/i;
 const CONFIRM = /^confirm commitment[.!]?$/i;
+export const isCommitmentConfirmation = (message: string) => CONFIRM.test(message.trim());
 const CANCEL = /^cancel commitment[.!]?$/i;
 const DAY = /^(?:today|tomorrow|\d{4}-\d{2}-\d{2})$/i;
 const DEADLINE = /\s+(?:by|due(?: on)?)\s+([^.!?\n]+)[.!?]?$/i;
@@ -180,7 +181,7 @@ export function commitmentFromTurn(
   const text = message.trim();
   const now = options.now ?? Date.now();
   const active = prior && prior.expiresAt > now ? prior : undefined;
-  if (CONFIRM.test(text) || CANCEL.test(text)) {
+  if (isCommitmentConfirmation(text) || CANCEL.test(text)) {
     if (!active) return { kind: 'reply', summary: 'There’s no current commitment proposal in this chat. Start with “Capture a commitment: …”' };
     if (CANCEL.test(text)) return { kind: 'reply', summary: 'Commitment proposal discarded. Nothing was saved.', closed: true };
     if (active.matchingContacts || active.pendingReminderDate) return { kind: 'reply', summary: reviewCommitment(active, options.telegramReady), draft:active };
