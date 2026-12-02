@@ -595,7 +595,6 @@ Status: **implemented** on `codex/oron-vercel-attachments`, **verified locally**
 | Limits | 5 files, 4 MiB each, 6 MiB combined (`lib/oron/attachment-types.ts`) | the same constants, checked at open, at send and by the chat handler |
 
 Module boundaries: `lib/oron/chat-upload-staging.ts` owns staging records (`records.kind = 'chat-upload-staging'`) and objects (`chat-upload-staging/{owner}/{reference}/`) through the existing `db()` and `BUCKET` ports. `app/api/chat-uploads/[[...path]]/route.ts` owns HTTP and depends on the chat route only through its exported `POST` handler, which it calls with the rebuilt multipart request. The chat handler, `auth.ts`, `attachments.ts` and the host composition do not know staging exists. The full contract is in [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md).
-||||||| 1089982
 
 ## Cutover write freeze (synthetic, off by default)
 

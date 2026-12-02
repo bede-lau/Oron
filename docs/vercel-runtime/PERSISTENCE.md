@@ -106,7 +106,6 @@ Integration blockers:
 ## Transient transport state (added on `codex/oron-vercel-attachments`)
 
 Staged chat attachments are rows (`records.kind = 'chat-upload-staging'`) and objects (`chat-upload-staging/`) that exist only while a browser assembles one message. They are not part of a snapshot. `exportSnapshot` refuses a source that holds any (`transient_state`), before it reads a table. `purgeTransientState` (`site/lib/host/persistence/transient.ts`) is a default-disabled operator action bound to one freeze epoch and token: it refuses while a writer is admitted or if the freeze changes, and records an epoch-bound proof (`migration:transient-purge`). Sites never creates this state, so an export from Sites is unaffected. Details: [ATTACHMENTS.md](ATTACHMENTS.md).
-||||||| 1089982
 
 ## Write freeze: unresolved gates
 

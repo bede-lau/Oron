@@ -131,7 +131,6 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - Also: remove trailing blank lines in the two Markdown files `git diff --check` reports.
 - Milestone 2 broad suite on f95391e is running in ~/repos/.oron-wt-m2 (log /tmp/backend-m2.log).
 - Milestone 2 broad suite on f95391e: exit 0, tests 3639,pass 3621,fail 0,skipped 18,. Trailing blank lines removed from decisions.md and PERSISTENCE.md.
-||||||| 1089982
 
 ## Cutover write freeze (branch codex/oron-vercel-write-freeze, from 1089982)
 
@@ -153,3 +152,21 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - tsc exit 0. Remaining for this milestone: build:vercel, Sites build, staging test rerun, e2e, docs (ATTACHMENTS.md freeze section still describes the removed write-freeze.ts shim and the boolean purge: rewrite it; PERSISTENCE.md transient paragraph; decisions.md entry), commit, push, broad suite in a detached worktree.
 - Docs rewritten for the durable freeze (ATTACHMENTS freeze section, PERSISTENCE transient paragraph, decisions entry).
 - Milestone 3 checks: build:vercel exit 0; Sites build exit 0; compiled e2e (tests/vercel-chat-uploads.e2e.mjs and tests/vercel-next-start.e2e.mjs as listed) 5/5; staging + transport + cutover tests rerun after the builds (see commit). Broad suite started in a detached worktree.
+
+## Payload parity: inbox image event (after e1bc6e3)
+
+- Design changed from the earlier plan (no staging): one 4 MiB image plus its event JSON (bounded at 20,000 bytes) fits in one request when the image travels as raw bytes, so no transient state is needed. New static route `POST /api/service/inbox/image-event` (multipart: `event` JSON without `image.data`, `image` file). It checks service access, bounds the body (4 MiB + 20,000 + 8,192 framing = 4,222,496 bytes, under 4,500,000), rebuilds the original JSON event with base64 and calls the unchanged catch-all `POST /api/service/inbox/events` in process. `events` with inline base64 is untouched (Sites and small images keep working).
+- Bridge client (`site/scripts/personal-inbox-bridge/core.mjs`): new `eventRequest` sends image events to `image-event` and falls back to `events` JSON on 404 or 405; `bridge.mjs` uses it for the `events` endpoint only. The spool format is unchanged.
+- Tests planned: `site/tests/inbox-image-event.test.ts` (real HTTP behind the 4.5 MB cap, Vercel composition, fence on): 4 MiB image refused inline by the cap and accepted through `image-event`; same event id as the inline form (dedup); owner image download returns the same bytes; negative cases; fallback on 404.
+
+## Review of e1bc6e3 (owner, 08:21)
+
+- Fixed: the merge left `||||||| 1089982` diff3 base markers in architecture, decisions, design, PERSISTENCE and PROGRESS (my cleanup removed only the other three marker kinds). Each base block was empty; markers removed, both sides' sections kept (checked: no line of afa943d's docs is missing). `git diff --check f95391e` is clean. The `||||||| 79b8346` lines in three docs are already in 1089982 and on the freeze branch and are not touched here.
+- Inbox image-event route (uncommitted, moved to ~/repos/.oron-paused/service-route) is paused until the purge fix is pushed.
+- Purge findings accepted: HELD omits `status='drained'`; a database read before an object delete cannot stop a thaw during the delete.
+- Plan:
+  1. `exportSnapshot` gains `transient: "refuse" | "exclude"` (default refuse). The freeze digest must ignore transient state or a source with staged files can never reach `drained`: one line in `sourceDigest` (`lib/host/cutover/admission.ts`) passes `"exclude"`. That is the only edit to a freeze file on this branch and is reported to the freeze agent as a required change in its branch.
+  2. One durable purge claim: a single batch inserts `migration:transient-purge-claim` `{ epoch, claim, purgeToken, operator: sha256(operator token), startedAt }` and rotates the freeze row's token to `purgeToken`, only where the freeze row has this epoch, this operator token, `status='drained'`, and zero admissions. From then `thaw(operator token)` is refused by its own `WHERE` (`stale_freeze`) with no change to `thaw`. No writer can be admitted (freeze row exists) and none was (zero admissions), so the claim covers a quiet interval.
+  3. Deletes and verification run under the claim; the finish is one batch: proof row (where the claim is held and no transient row exists), token restored to the operator's, claim removed. Objects are listed empty twice before it.
+  4. Crash recovery: a claim left behind keeps the source frozen and unthawable. Rerunning the purge with the same epoch and operator token resumes it (hash match); `releaseTransientPurge` restores the token without a proof.
+  5. Tests: draining and failed refused; object delete paused while `thaw` is attempted (refused, purge completes, then thaw works); crash after claim, resume, release; wrong token cannot resume.

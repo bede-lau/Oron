@@ -716,7 +716,6 @@ Lifecycle: the client asks `GET /api/chat-uploads` once per page. On `staged` it
 | Sites keeps the single multipart request | verified | `tests/chat-upload-transport-sites.test.ts`, compiled Worker under local wrangler |
 | Saved turn in the compiled Vercel build, the real platform cap, hosted stores | not run, gated | [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md) |
 | Inbox bridge image events, large exports | intended, not built | [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md) |
-||||||| 1089982
 
 ### Cutover write freeze: lifecycle and verification
 
