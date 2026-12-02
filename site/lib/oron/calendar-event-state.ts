@@ -48,6 +48,15 @@ export function emptyEventState(timeZone:string):PendingEventState{
  return {v:1,calendarId:'primary',timeZone:validTimeZone(timeZone)?timeZone:'Europe/London',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,colorId:null,sourceMessageIds:[]};
 }
 
+/** A title-only reply may look like a question or contain words that look like dates. */
+export function literalEventTitleReply(value:unknown,message:string):string|null{
+ const selected=str(value,200);
+ const text=message.trim();
+ const literal=/^(?:"([^"\n]+)"|“([^”\n]+)”|'([^'\n]+)'|‘([^’\n]+)’)$/u.exec(text)?.slice(1).find(part=>part!==undefined)?.trim()??text;
+ if(!selected||!literal||literal.length>200||/[\r\n\0]/.test(literal))return null;
+ return literal.toLocaleLowerCase()===selected.toLocaleLowerCase()?literal:null;
+}
+
 /** Typed fields the router extracted from the current human turn only. */
 export function eventFieldsFromArgs(args:Record<string,unknown>,message=''):PendingEventUpdate{
  const update:PendingEventUpdate={};

@@ -8,7 +8,6 @@ const RT24='Oron routing test RT24. What is 14 + 35? Reply with just the number.
 const NOW=Date.UTC(2026,10,24,10,0);
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(o:{apis:'Date'[];now:number})=>void}}};
 const nulls={title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,colour:null,venueSearchQuery:null};
-const bookingTools=['clarify_request','prepare_calendar_booking'];
 const readTools=['answer_with_context','check_calendar_availability','clarify_request','read_calendar_agenda','reply_directly','search_personal_sources','search_public_web'];
 
 function setup(context:Context){
@@ -92,13 +91,18 @@ test('the paused Calendar clarification resumes after RT24 and still needs appro
  h.fixture.enqueue('answer_with_context',{request:RT24,needsCalculation:true});
  assert.equal((await h.telegram(RT24)).reply.summary,'49');
  assert.equal(h.fixture.assistant()?.pausedEvent?.v,1,'the standalone answer is saved as a paused detour');
- // A short time answer mislabelled as a direct reply is still forced back to the event.
+ // A different model choice must leave the waiting event unchanged.
  h.fixture.enqueue('reply_directly',{reply:'Sure'});
+ const before=h.routed.length;
+ assert.equal((await h.telegram('7pm to 8pm')).reply.summary,'Sure');
+ assert.equal(h.routed.length,before+1);
+ assert.equal(h.fixture.assistant()?.pausedEvent?.v,1);
+ assert.equal(h.actions(),0);
  h.fixture.enqueue('prepare_calendar_booking',{request:'7pm to 8pm',contextMode:'continue_event',...nulls,startTime:'19:00',endTime:'20:00'});
  const time=await h.telegram('7pm to 8pm');
  assert.equal(time.completion.status,'needs_input',JSON.stringify(time.reply));
  assert.match(time.reply.summary,/from 7pm to 8pm\. What should I call it\?$/,JSON.stringify(time.reply));
- assert.deepEqual(h.routed.at(-1)?.tools.toSorted(),bookingTools,'the follow-up offers booking or clarification');
+ assert.ok(h.routed.at(-1)?.tools.includes('prepare_calendar_booking'));
  h.fixture.enqueue('prepare_calendar_booking',{request:'Dinner with Sam',contextMode:'continue_event',...nulls,title:'Dinner with Sam'});
  const drafted=await h.telegram('Dinner with Sam');
  assert.doesNotMatch(drafted.reply.summary,/^49$/);
@@ -151,12 +155,11 @@ test('a contextual question that supplies slot values still continues the event'
  const h=setup(context as unknown as Context);await h.fixture.connect();
  await h.openClarification();
  const followUp='What about tomorrow at 3?';
- h.fixture.enqueue('reply_directly',{reply:'Sure'});
  h.fixture.enqueue('prepare_calendar_booking',{request:followUp,contextMode:'continue_event',...nulls,date:'2026-11-25'});
  const result=await h.telegram(followUp);
  assert.equal(result.completion.status,'needs_input',JSON.stringify(result.reply));
  assert.match(result.reply.summary,/3am or 3pm/,JSON.stringify(result.reply));
- assert.deepEqual(h.routed.at(-1)?.tools.toSorted(),bookingTools,'the mislabelled follow-up offers booking or clarification');
+ assert.equal(h.routed.length,2,'the initial request and this reply each route once');
  assert.equal(h.fixture.assistant()?.actionIntent?.status,'needs_input');
  assert.equal(h.answers.length,0);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
 });
@@ -195,11 +198,10 @@ test('an older pending-booking turn does not absorb a standalone request, with o
  assert.equal(h.routed.length,2);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
 });
 
-test('failed booking re-selection sends a retry and a later owner reply resumes the same event',async context=>{
+test('a failed Calendar routing call keeps the same event waiting for the next owner message',async context=>{
  const h=setup(context as unknown as Context);await h.fixture.connect();
  const pending=await h.openClarification();
  const followUp='7pm to 8pm, call it Dinner QA';
- h.fixture.enqueue('reply_directly',{reply:'sure'});
  h.fixture.enqueue('router_http_error',{status:503});
  h.fixture.enqueue('router_http_error',{status:503});
  const retry=await h.telegram(followUp);
@@ -210,7 +212,7 @@ test('failed booking re-selection sends a retry and a later owner reply resumes 
  assert.equal(h.actions(),0);
  assert.equal(h.fixture.requests.filter(request=>request.url.includes('www.googleapis.com')).length,0);
  const stages=h.fixture.assistant()?.modelAccounting?.stages as {stage:string;status:string}[];
- assert.deepEqual(stages.map(stage=>[stage.stage,stage.status]),[['intent_dispatch','completed'],['intent_dispatch','failed']]);
+ assert.deepEqual(stages.map(stage=>[stage.stage,stage.status]),[['intent_dispatch','failed']]);
  h.fixture.enqueue('prepare_calendar_booking',{request:followUp,contextMode:'continue_event',...nulls,startTime:'19:00',endTime:'20:00',title:'Wrong model title'});
  const resumed=await h.telegram(followUp);
  assert.equal(resumed.completion.status,'approval_required');
@@ -224,7 +226,6 @@ test('a model-selected clarification can pause a Calendar event without rewritin
  const h=setup(context as unknown as Context);await h.fixture.connect();
  const pending=await h.openClarification();
  const followUp='7pm to 8pm, call it Dinner QA';
- h.fixture.enqueue('reply_directly',{reply:'sure'});
  h.fixture.enqueue('clarify_request',{question:'Can you send the time again?'});
  const clarification=await h.telegram(followUp);
  assert.equal(clarification.reply.summary,'Can you send the time again?');

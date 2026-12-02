@@ -219,20 +219,19 @@ test('every tested chat turn is model-routed and the booking retains its title a
  assert.doesNotMatch(JSON.stringify(venueInput),/Kassandra|Yakiniku|2026-10-23/);
 });
 
-test('a bare greeting while a booking is waiting for details is not answered deterministically, and the booking continues',async t=>{
+test('a model-selected greeting pauses a booking and the next title and time reply continues it',async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
  f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule a calendar event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const started=await ask('owner','I need you to schedule an event');
  assert.equal(started.completion.status,'needs_input');assert.equal(started.reply.summary,'Which day and time?');
  const routed=f.routingRequests.length;
  f.enqueueModelDecision('reply_directly',{reply:'hey'});
- f.enqueueModelDecision('prepare_calendar_booking',{request:'hi',contextMode:'continue_event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const greeting=await ask('owner','hi',false,undefined,started.conversation.id);
- assert.ok(f.routingRequests.length>routed,'the greeting went through the router with the pending booking in context');
+ assert.equal(f.routingRequests.length,routed+1,'the model’s greeting choice needs no second route');
  assert.notEqual(greeting.route.reason,'deterministic_social_reply');
- assert.equal(greeting.completion.status,'needs_input','the booking is still waiting for its details');
+ assert.equal(greeting.reply.summary,'hey');
+ assert.equal((await get('owner','message',greeting.id))?.pausedEvent?.v,1,'the booking is still waiting for its details');
  assert.equal(f.actionCount(),0);
- f.modelDecisions.length=0;
  f.enqueueModelDecision('prepare_calendar_booking',{request:'Friday 5:30pm, call it Standup',contextMode:'continue_event',title:'Standup',date:'2026-10-23',startTime:'17:30',endTime:null,durationMinutes:30,location:null,description:null,venueSearchQuery:null});
  const continued=await ask('owner','Friday 5:30pm for 30 minutes, call it Standup',false,undefined,started.conversation.id);
  assert.equal(continued.actionIds.length,1,JSON.stringify(continued.reply));
@@ -241,6 +240,75 @@ test('a bare greeting while a booking is waiting for details is not answered det
  if(action.payload.kind!=='calendar')throw new Error('Expected a calendar draft');
  assert.equal(action.payload.title,'Standup');assert.equal(action.payload.start,'2026-10-23T16:30:00.000Z');
 });
+
+test('signed Telegram isolates a public detour and preserves a question-shaped literal title through approval',async t=>{
+ const f=fixture(t);
+ await f.connect({telegram:true});
+ const old={mode:environment.MODEL_FIRST_ROUTER,secret:environment.TELEGRAM_WEBHOOK_SECRET};
+ environment.MODEL_FIRST_ROUTER='true';
+ environment.TELEGRAM_WEBHOOK_SECRET='pending-calendar-fixture-key';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=old.mode;environment.TELEGRAM_WEBHOOK_SECRET=old.secret;});
+ const {db}=await import('../lib/oron/store.ts');
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const {emptyEventState}=await import('../lib/oron/calendar-event-state.ts');
+ const {webhookRequest}=await import('../lib/oron/telegram.ts');
+ const conversation=await conversationStore(db()).defaultConversation('owner');
+ const note='PrivateCalendarNote';
+ const request='Schedule a 30 minute event on 28 October at 11 pm. Notes: '+note;
+ f.insert('pending-event-user','message',{conversationId:conversation.id,role:'user',content:request},NOW-8_000);
+ f.insert('pending-event-assistant','message',{conversationId:conversation.id,role:'assistant',content:{summary:'What should I call it?'},completion:{status:'needs_input'},
+  actionIntent:{status:'needs_input',request,pendingEvent:{...emptyEventState('Europe/London'),date:'2026-10-28',startTime:'23:00',durationMinutes:30,description:note,sourceMessageIds:['pending-event-user']}}},NOW-7_000);
+ const fixtureFetch=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const body=typeof init?.body==='string'?JSON.parse(init.body):null;
+  if(new URL(String(input)).hostname==='api.openai.com'&&body?.text?.format?.name==='oron_reply'){
+   assert.doesNotMatch(JSON.stringify(body.input),/PrivateCalendarNote|2026-10-28|23:00/);
+   return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({summary:'Here’s the Tokyo weather',sections:[],sources:[],followUp:null,calendarLocationCandidate:null})}]}]});
+  }
+  return fixtureFetch(input,init);
+ };
+ const from={id:9001,is_bot:false},chat={id:7001,type:'private'};
+ const deliver=async(update:Data)=>{
+  const work:Promise<unknown>[]=[];
+  const response=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':environment.TELEGRAM_WEBHOOK_SECRET},body:JSON.stringify(update)}),{waitUntil(promise){work.push(promise);}});
+  await Promise.all(work);
+  assert.equal(response.status,200,await response.text());
+ };
+ const send=(id:number,text:string)=>deliver({update_id:id,message:{message_id:id,from,chat,text}});
+ f.enqueueModelDecision('search_public_web',{query:'Tokyo weather today '+note+' 23:00'});
+ await send(810,'Tokyo weather today please');
+ assert.equal(f.routingRequests.length,1,'a separate read uses the first model selection');
+ assert.ok(f.telegram.sent.some(entry=>entry.text.includes('Tokyo weather')),JSON.stringify(f.telegram.sent));
+ const web=f.requests.filter(item=>(item.body as Data|null)?.tools?.some((tool:Data)=>tool.type==='web_search'));
+ assert.equal(web.length,1);
+ assert.match(JSON.stringify(web[0].body),/Tokyo weather today/);
+ assert.doesNotMatch(JSON.stringify(web[0].body),/PrivateCalendarNote|2026-10-28|23:00/);
+ assert.equal(f.actionCount(),0);
+ f.enqueueModelDecision('search_public_web',{query:'Tokyo forecast tmr'});
+ await send(811,'Tokyo forecast tmr. Keep '+note+' out of this search.');
+ const researchBodies=f.requests.filter(item=>(item.body as Data|null)?.tools?.some((tool:Data)=>tool.type==='web_search'));
+ assert.equal(researchBodies.length,2);
+ assert.match(JSON.stringify(researchBodies[1].body),/Tokyo forecast tmr/);
+ assert.doesNotMatch(JSON.stringify(researchBodies[1].body),/PrivateCalendarNote|2026-10-28|23:00/);
+ const title='What Should We Do Next?';
+ f.enqueueModelDecision('prepare_calendar_booking',{contextMode:'continue_event',title:title.toLowerCase(),request:title,date:'2026-10-29',startTime:'16:00',endTime:'22:00',durationMinutes:90,location:'Made-up venue'});
+ await send(812,title);
+ assert.equal(f.routingRequests.length,3);
+ assert.equal(JSON.parse(f.routingRequests[2].input).activeCalendarEvent.knownFields.startTime,'23:00');
+ const [action]=(await ownerActions().list('owner'));
+ assert.ok(action,JSON.stringify(f.telegram.sent));
+ assert.deepEqual(calendarPayload(action.payload),{kind:'calendar',calendarId:'primary',title,start:'2026-10-28T23:00:00.000Z',end:'2026-10-28T23:30:00.000Z',timeZone:'Europe/London',description:note,location:''});
+ assert.equal(f.inserted.length,0);
+ assert.equal(f.telegram.buttons.length,1);
+ const button=f.telegram.buttons[0];
+ const approval={update_id:813,callback_query:{id:'title-review-approval',data:button.callback_data,from,message:{message_id:button.message_id,chat}}};
+ await deliver(approval);
+ await deliver(approval);
+ assert.equal(f.inserted.length,1);
+ assert.equal((await ownerActions().get('owner',action.id)).receipt?.verified,true);
+ assert.equal(f.telegram.sent.at(-1)?.text,'Booked');
+});
+
 
 for(const routedTitle of [null,'Wrong model title'])test(`model-routed end-time follow-up keeps the title when the router returns ${routedTitle??'no title'}`,async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
@@ -272,12 +340,12 @@ test('a quoted start-only Calendar draft waits for its exact renamed midnight fo
  const started=await ask('owner',first,false,undefined,'current');
  assert.match(started.reply.summary,/reply “12am”/);
  assert.equal(f.actionCount(),0,'the guessed end must stay out of the draft');
- const followUp='12am, call it Oron Midnight QA';
+ const followUp='12am, call it “Another Event”';
  f.enqueueModelDecision('prepare_calendar_booking',{request:followUp,contextMode:'new_event',title:'Wrong model title',startTime:'00:00'});
  const completed=await ask('owner',followUp,false,undefined,'current');
  assert.equal(completed.completion.status,'approval_required',JSON.stringify(completed.reply));
  const draft=await ownerActions().get('owner',completed.actionIds[0]);
- assert.deepEqual(calendarPayload(draft.payload),{kind:'calendar',calendarId:'primary',title:'Oron Midnight QA',start:'2026-12-17T23:00:00.000Z',end:'2026-12-18T00:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
+ assert.deepEqual(calendarPayload(draft.payload),{kind:'calendar',calendarId:'primary',title:'Another Event',start:'2026-12-17T23:00:00.000Z',end:'2026-12-18T00:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
  assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0);
 });
 
