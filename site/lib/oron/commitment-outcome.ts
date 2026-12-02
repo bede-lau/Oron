@@ -12,7 +12,7 @@ import type { AssistantReply } from './format';
 import { forgottenContextGuard } from './private-context-guard';
 import { sourceContextGuard } from './source-context-guard';
 import { db, get, type Data, type RecordItem } from './store';
-import { contextMessagesGuard, currentPrivacyRevisionSql } from './turn-guard';
+import { contextMessagesGuard, currentPrivacyRevisionSql, type ContextMessageRef } from './turn-guard';
 import { stripQuotedData, WORKFLOW_MODULES, type ActionKind, type WorkflowRun } from './workflow-contracts';
 import { connectionGuardFor, lineageCurrent } from './workflow-lineage';
 import { readWorkflowActionSteps } from './workflow-progress';
@@ -94,8 +94,20 @@ function actionSteps(run: WorkflowRun) {
 
 async function currentRun(owner: string, conversationId: string, plan: SavedCompletionPlan) {
   const run = await getRun(owner, plan.runId);
-  return run?.conversationId === conversationId && run.planHash === plan.planHash
+  return run?.conversationId === (plan.planScope?.conversationId ?? conversationId) && run.planHash === plan.planHash
     && run.privacyRevision === plan.privacyRevision && run.realWorld === true && await lineageCurrent(owner, run) ? run : null;
+}
+
+function planEvidenceRefs(conversationId: string, plan: CompletionPlan): ContextMessageRef[] {
+  const refs = plan.evidenceMessageIds.map(id => ({ id, conversationId }));
+  const scope = plan.planScope;
+  if (scope) refs.push(...scope.messageIds.map(id => ({ id, conversationId: scope.conversationId })));
+  return refs;
+}
+
+function bindingEvidenceRefs(conversationId: string, plan: SavedCompletionPlan): ContextMessageRef[] {
+  return [...planEvidenceRefs(conversationId, plan),
+    { id: plan.instructionMessageId, conversationId: plan.instructionConversationId ?? conversationId }];
 }
 
 async function receiptProofs(owner: string, run: WorkflowRun) {
@@ -151,9 +163,8 @@ export async function pendingCommitmentAction(owner:string, item:RecordItem, con
   if (awaiting.length !== 1 || states.some(({action,state})=>['unknown','executing'].includes(action?.status ?? '') || state.status === 'paused_unknown')) return null;
   const action = awaiting[0]?.action;
   if (!action || !['draft','approved'].includes(action.status)) return null;
-  const ids = [...new Set([confirmationId,item.commitment.reviewMessageId,plan.instructionMessageId,...plan.evidenceMessageIds]
-    .filter((id):id is string=>typeof id==='string'))];
-  const provenance = await runProvenance(owner,run,ids.map(id=>({id,conversationId})));
+  const refs = [confirmationId,item.commitment.reviewMessageId].filter((id):id is string=>typeof id==='string').map(id=>({id,conversationId}));
+  const provenance = await runProvenance(owner,run,[...refs,...bindingEvidenceRefs(conversationId,plan)]);
   return provenance ? {action,run,provenance,instructionId:plan.instructionMessageId} : null;
 }
 
@@ -193,7 +204,7 @@ export async function readSavedCommitmentOutcome(owner: string, conversationId: 
       provenance:{contextMessageRefs:result.contextMessageRefs} };
   }
   const run = await currentRun(owner, conversationId, attached);
-  const provenance = run && await runProvenance(owner, run, [...contextMessageRefs, ...attached.evidenceMessageIds.map(id => ({ id, conversationId })), { id: attached.instructionMessageId, conversationId }]);
+  const provenance = run && await runProvenance(owner, run, [...contextMessageRefs, ...bindingEvidenceRefs(conversationId,attached)]);
   if (!run || !provenance) return { ...statusReply(item.status === 'completed' ? 'That commitment is marked done' : 'Still open. I couldn’t verify the linked plan here'), snapshot, provenance: { contextMessageRefs } };
   const proof = item.status === 'completed' && attached.state === 'verified' ? await receiptProofs(owner, run) : null;
   const steps = active(item) ? await readWorkflowActionSteps(owner, run) : [];
@@ -217,8 +228,14 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const title = namedTitle(message, 'commitment', args.commitmentTitle);
   if (!title) return { reply: reply('Which commitment should I check?') };
   const targets = directActionTargets.filter(target => args[directActionContract(target).argument] != null);
+  const planCondition = args.operation === 'link' && !targets.length ? explicitFinishCondition(message,'plan') : null;
+  const planTitle = planCondition ? namedTitle(planCondition,'plan',args.planTitle) : null;
+  const quotedPlan = !!planTitle && !!planCondition && literalTitles(planCondition,'plan').length === 1;
+  const refersToCurrentPlan = args.planTitle === null && !!planCondition
+    && /\b(?:this|that|the current|my current) plan\b/i.test(stripQuotedData(planCondition));
   const eligibleCrossChat=allowCrossChat&&durable&&(
     args.operation==='link'&&targets.length===1&&args.planTitle==null&&!!explicitFinishCondition(message,targets[0])
+    ||!!planCondition&&(quotedPlan||refersToCurrentPlan)&&literalTitles(message,'commitment').length===1
     ||args.operation==='stop'&&stopObservationCondition(message)
   );
   const local = await confirmedCommitments(owner,conversationId,title);
@@ -272,21 +289,22 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
     return { reply:reply(contract.link), snapshot, plan:result.plan, proofGuard:result.proofGuard,
       provenance:{contextMessageRefs:result.contextMessageRefs} };
   }
-  const planTitle = namedTitle(message, 'plan', args.planTitle);
-  const refersToCurrentPlan = args.planTitle === null && /\b(?:this|that|the current|my current) plan\b/i.test(stripQuotedData(message));
-  if (!durable || (!planTitle && !refersToCurrentPlan) || !explicitFinishCondition(message,'plan')) {
+  if (!durable || (!planTitle && !refersToCurrentPlan)) {
     return { reply: reply('Which reviewed plan should finish this commitment?') };
   }
-  const candidates = await committedReviewedRuns(owner, conversationId, planTitle, !!planTitle);
+  const localPlans = await committedReviewedRuns(owner, conversationId, planTitle, !!planTitle);
+  const candidates = localPlans.length || !allowCrossChat || !quotedPlan ? localPlans : await committedReviewedRuns(owner,null,planTitle,true);
   if (candidates.length !== 1) return { reply: reply(candidates.length ? 'Which reviewed plan did you mean? Send its name' : 'I couldn’t find that reviewed plan in this chat') };
   const { run, anchorId, originId } = candidates[0];
   if (!actionSteps(run).length || !['awaiting_approval', 'paused_unknown', 'running', 'succeeded'].includes(run.status) || !await lineageCurrent(owner, run)) {
     return { reply: reply('I can’t verify that plan for this commitment') };
   }
-  const evidenceMessageIds = [...new Set([...captureIds, anchorId, originId])];
-  const provenance = await runProvenance(owner, run, evidenceMessageIds.map(id => ({ id, conversationId })));
+  const scoped = crossChat || run.conversationId !== conversationId;
+  const plan: CompletionPlan = { runId:run.id,planHash:run.planHash,commitmentTitle:item.title,privacyRevision:run.privacyRevision,
+    evidenceMessageIds:scoped?[...new Set(captureIds)]:[...new Set([...captureIds,anchorId,originId])],
+    ...(scoped?{planScope:{conversationId:run.conversationId,messageIds:[anchorId,originId]}}:{}) };
+  const provenance = await runProvenance(owner, run, planEvidenceRefs(commitmentConversationId,plan));
   if (!provenance) return { reply: reply('I can’t verify that plan for this commitment') };
-  const plan: CompletionPlan = { runId: run.id, planHash: run.planHash, commitmentTitle: item.title, privacyRevision: run.privacyRevision, evidenceMessageIds };
   return { reply: reply('I’ll mark it done once I’ve verified the whole plan'), snapshot, run, plan, provenance };
 }
 
@@ -320,8 +338,7 @@ export async function settleCommitmentOutcomes(owner: string, now = Date.now(), 
       await markUnavailable();
       continue;
     }
-    const anchors = [...plan.evidenceMessageIds, plan.instructionMessageId].map(id => ({ id, conversationId }));
-    const provenance = await runProvenance(owner, run, anchors);
+    const provenance = await runProvenance(owner, run, bindingEvidenceRefs(conversationId,plan));
     if (!provenance) { await markUnavailable(); continue; }
     const refs = provenance.contextMessageRefs;
     const messageGuard = contextMessagesGuard(owner, refs);

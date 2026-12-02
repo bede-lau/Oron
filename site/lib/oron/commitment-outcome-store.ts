@@ -12,6 +12,7 @@ export type CompletionPlan = CompletionContext & {
   target?: undefined;
   runId: string;
   planHash: string;
+  planScope?: { conversationId: string; messageIds: string[] };
 };
 export type CommitmentReplyPair = { chatId: string; userId: string };
 type CompletionObservation = {
@@ -73,7 +74,7 @@ export function commitmentSnapshotGuard(owner: string, conversationId: string, s
 /** The acknowledging chat pair and the new finish condition commit together. */
 export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionBinding, messageId: string, now: number, conversationId: string) {
   const binding: SavedCompletionBinding = { ...plan, instructionMessageId: messageId, state: 'tracking',
-    ...('actionScope' in plan&&plan.actionScope?{instructionConversationId:conversationId}:{}) };
+    ...((plan.target === undefined ? plan.planScope : plan.actionScope) ? {instructionConversationId:conversationId} : {}) };
   if ('stopTracking' in binding) {
     if (binding.stopTracking) binding.state = 'stopped';
     delete binding.stopTracking;

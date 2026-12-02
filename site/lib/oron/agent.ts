@@ -1541,7 +1541,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    completion:{status:outcome.snapshot?'evidence_ready':'needs_input',checks:[],limitations:[]},reason:'commitment_outcome',
    details:{commitmentSnapshot:outcome.snapshot,commitmentCompletionPlan:'plan' in outcome?outcome.plan:undefined,commitmentProofGuard:outcome.proofGuard,
     commitmentSourcePair:outcome.proofGuard||'plan' in outcome?options.telegramCommitmentPair:undefined,
-    workflowProgressGuard:run&&{id:run.id,updatedAt:run.updatedAt,status:run.status,privacyRevision:run.privacyRevision},
+    workflowProgressGuard:run&&{id:run.id,updatedAt:run.updatedAt,status:run.status,privacyRevision:run.privacyRevision,conversationId:run.conversationId},
     actionGuards:'actions' in outcome?outcome.actions:undefined},
    sourceRevisions:[],...outcome.provenance,anchor:false,modelAccounting:{stages:dispatchReceipts},
    conflict:'That commitment changed while I was checking. Try again'});

@@ -698,3 +698,7 @@ Vikunja models comments separately from task completion. Kanboard retains comple
 ## 2026-12-02 · Reopen a named plan in another private chat
 
 The progress tool may resolve a uniquely named committed plan across the owner's private chats when both requests contain the quoted title. Unnamed requests keep the current-chat scope. Reuse the original run, receipts and action review challenge. A different-chat reply is turn-bound and checks the original conversation, exact run version, saved source and message lineage and, in Telegram, the current pair. The approval and outcome watcher use the original action and its run. This requires no new plan or provider permission.
+
+## 2026-12-02 · Track a whole plan against a commitment across private chats
+
+An authenticated owner can link a saved commitment to one explicitly named reviewed plan. A cross-chat link uses the exact quoted name for each item looked up outside the current chat. Retain the commitment, plan request and review, and link acknowledgement under their original conversations. Reuse the bound workflow and action store, including separate approvals, revision checks and provider readback. The acknowledgement and link commit together. Earlier same-chat bindings retain their existing representation and receipt checks.
