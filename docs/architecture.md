@@ -184,7 +184,9 @@ Private Telegram can create the same review from a directly typed public-topic c
 
 ## Manual budget period
 
-The private ledger exposes the same reviewed entry list. A selected calendar month filters that list by the date the student entered. The browser derives totals by currency through the existing integer-minor-unit helpers, and the limit and set-aside fields are local to the active comparison. Entry review, storage and delivery keep using the existing actor-scoped route.
+The private ledger filters manual entries by the date the student entered. The owner calculator keeps its fields in the open view. An enrolled student can load private targets for one selected month and choose a currency and optional expense category. Comparisons use integer minor units and present recorded expenses, estimates and an optional set-aside separately. The selected month has its own loading, retry and current states.
+
+A target can be absent, current or awaiting an exact save or removal review. Confirmation checks the student grant, target revision and the encrypted storage revision. A stale review returns to the current target and requires a fresh decision. After an uncertain response, a read-only status check can recover the exact receipt or show that the review is still ready. Removing a target leaves a short-lived replay fence and preserves ledger entries. [Student targets](../site/lib/oron/student-monthly-budget.ts) · [Ledger panel](../site/app/student-monthly-budget.tsx)
 
 ## Provider-side Inbox search
 
@@ -416,6 +418,10 @@ For an explicit sequence of writes, the model can select the reviewed-workflow t
 The workflow checks the connected account's required action permissions before asking the planner for a graph. The runner owns verification of each approved action. A planner request for a separate verifier gets bounded feedback to use the action's existing provider readback.
 
 A workflow-created draft stores its run ID. The action store enforces that the same run and step are active when it claims the exact approved write. The shared Telegram watch follows the saved action receipt and delegates readback to its provider adapter. A verified result advances the existing workflow under its own lease. Each subsequent write gets a fresh review in the original chat. The workflow and action stores remain authoritative for progress and receipts.
+
+An interactive web execution records its surface inside the approval claim. Scheduled workflow receipt discovery uses that marker to find a verified web action for an exact Telegram-origin plan, even if the web response and draft preparation already finished. It uses the existing dependency and lineage checks and never rereads an already verified provider receipt. The same action-keyed watch retains a content-free completion marker until the execution falls out of discovery, including when a Telegram callback armed the watch before the web claim.
+
+Source refresh tracks observation time separately from revision identity. The source store compares provider metadata without its retrieval time and fingerprints the ordered imported bodies, including text beyond the aggregate preview. Stable refreshes preserve the source revision and index. A real body or metadata change advances the revision, and revocation discards the stored fingerprint.
 
 A progress tool can recall a committed plan after intervening turns. Resolve the current owner and conversation, check the original response plus active evidence, then read the current action status and provider receipts. Reopen only its existing pending review. Commit the progress reply against the same plan, evidence and action revisions so an intervening cancellation or privacy change cannot save an outdated answer.
 

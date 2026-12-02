@@ -30,7 +30,10 @@ test('signed student reviews a due subscription expense and reads back a lost ac
   const request=route.request(),url=new URL(request.url());
   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><main></main><script type="module" src="'+scriptId+'"></script>'});
   if(url.pathname===scriptId)return route.fulfill({contentType:'application/javascript',body:script});
-  if(url.pathname!==ledger&&url.pathname!==ledger+'/review'&&url.pathname!==ledger+'/confirm'&&url.pathname!=='/api/student-workspace/spending-ledger/bills'&&!url.pathname.startsWith(subscriptions))throw Error('Unexpected request '+url.pathname);
+  if(url.pathname===ledger+'/budgets'){
+   assert.equal(request.method(),'GET');
+   assert.match(url.searchParams.get('month')??'',/^\d{4}-\d{2}$/);
+  }else if(url.pathname!==ledger&&url.pathname!==ledger+'/review'&&url.pathname!==ledger+'/confirm'&&url.pathname!==ledger+'/bills'&&!url.pathname.startsWith(subscriptions))throw Error('Unexpected request '+url.pathname);
   const body=request.method()==='POST'?request.postDataJSON():undefined;
   if(url.pathname===subscriptions&&body?.operation==='reviewExpense')reviews.push(body);
   if(url.pathname===subscriptions&&body?.operation==='confirmExpense')confirmations.push(body);

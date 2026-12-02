@@ -7,7 +7,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const environment:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example.test',MODEL_FIRST_ROUTER:'false'};(globalThis as unknown as Data).__oronWorkflowTestEnv=environment;
-registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-workflow-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-workflow-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-workflow-test:env')return {format:'module',source:'export const env=globalThis.__oronWorkflowTestEnv;export const waitUntil=()=>{};',shortCircuit:true};if(url==='oron-workflow-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return globalThis.__oronWorkflowTestEnv.webUser??null;}',shortCircuit:true};return next(url,context);}});
+registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-workflow-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-workflow-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-workflow-test:env')return {format:'module',source:'export const env=globalThis.__oronWorkflowTestEnv;export const waitUntil=(work)=>globalThis.__oronWorkflowTestEnv.webBackground?.push(work);',shortCircuit:true};if(url==='oron-workflow-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return globalThis.__oronWorkflowTestEnv.webUser??null;}',shortCircuit:true};return next(url,context);}});
 const {ask:rawAsk}=await import('../lib/oron/agent.ts');
 const ask=async(...args:Parameters<typeof rawAsk>)=>await rawAsk(...args) as Awaited<ReturnType<typeof rawAsk>>&{workflow?:{requestId:string;runId:string|null;status:string;reused:string|null}};
 const {seal}=await import('../lib/oron/store.ts');
@@ -1206,9 +1206,11 @@ test('empty public research suggests a better public query and leaves dependent 
  assert.deepEqual(result.actionIds,[]);
 });
 
-for (const mode of ['normal', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan'] as const) {
+for (const mode of ['normal', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch'] as const) {
 test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (${mode})`, async t => {
  const viaWeb=mode.startsWith('web approval');
+ const immediate=mode.startsWith('web approval verified immediately');
+ const prearmed=mode.endsWith('prearmed watch');
  const start=Date.UTC(2031,3,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -1230,7 +1232,7 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  const calendar:Data[]=[];
  const mail:Data[]=[];
  const request='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
- let calendarVisible=false,calGets=0,routerCalls=0;
+ let calendarVisible=immediate,calGets=0,routerCalls=0;
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
   const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
@@ -1283,7 +1285,11 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
   }
   const eventBase='/calendar/v3/calendars/primary/events';
   if(url.hostname==='www.googleapis.com'){
-   if(url.pathname===eventBase&&method==='POST'){calendar.push(body!);throw new Error('fixture lost Calendar response');}
+   if(url.pathname===eventBase&&method==='POST'){
+    calendar.push(body!);
+    if(immediate)return Response.json({id:body!.id});
+    throw new Error('fixture lost Calendar response');
+   }
    if(calendar.length&&url.pathname===eventBase+'/'+calendar[0].id&&method==='GET'){
     calGets++;
     if(!calendarVisible)return new Response('{}',{status:404});
@@ -1359,21 +1365,64 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  };
  if(viaWeb){
   environment.webUser={userId:'owner'};
-  t.after(()=>{delete environment.webUser;});
+  if(immediate)environment.webBackground=[];
+  t.after(()=>{delete environment.webUser;delete environment.webBackground;});
   const draft=f.rows('action')[0];
+  if(prearmed){
+   const {armActionOutcomeWatch}=await import('../lib/oron/action-outcome-watch.ts');
+   assert.ok(await armActionOutcomeWatch('owner',draft,{chatId:'123',userId:'456'},runId));
+  }
   const response=await postOwner('actions/'+draft.id+'/confirm',{revision:draft.revision});
   assert.equal(response.status,200,await response.clone().text());
-  assert.equal((await response.json() as Data).status,'unknown');
-  assert.equal(f.count('calendar-outcome-watch'),0,'web approval does not enter a Telegram callback');
+  const result=await response.json() as Data;
+  assert.equal(result.status,immediate?'succeeded':'unknown');
+  assert.equal(result.executionSurface,'web');
+  assert.equal(f.count('calendar-outcome-watch'),prearmed?1:0,'web approval does not add a Telegram callback watch');
  }else{
   await deliver(approval);
   await deliver(approval);
+ }
+ const tickAt=async(now:number)=>{t.mock.timers.setTime(now);await tickScheduled('owner',now);};
+ if(immediate){
+  const quiet=mode.endsWith('quiet hours'),relinked=mode.endsWith('relinked');
+  await Promise.all(environment.webBackground);
+  assert.equal(calGets,1,'the web approval independently verified the exact event');
+  assert.deepEqual([calendar.length,mail.length],[1,0]);
+  if(quiet)await saveSettings('owner',{...await settings('owner'),timeZone:'UTC',quietHours:{start:'12:00',end:'13:00'}});
+  if(relinked)await saveSettings('owner',{...await settings('owner'),telegramChatId:'987',telegramUserId:'654'});
+  await tickAt(start+(prearmed?16:1)*60_000);
+  if(quiet){
+   assert.equal(f.rows('action').find(a=>a.payload.kind==='email')?.status,'draft');
+   assert.equal(emailPosts,0);
+   assert.equal(sendTexts().filter(text=>text==='Booked').length,0);
+   await tickAt(start+61*60_000);
+  }
+  const email=f.rows('action').find(a=>a.payload.kind==='email');
+  assert.equal(email?.status,'draft');
+  assert.equal(email?.payload.body,'https://calendar.google.com/event?eid='+calendar[0].id);
+  assert.equal(emailPosts,relinked?0:1);
+  assert.equal(sendTexts().filter(text=>text==='Booked').length,relinked?0:1);
+  assert.equal(buttons('Approve & run').length,relinked?1:2);
+  assert.deepEqual([calGets,calendar.length,mail.length],[1,1,0]);
+  if(!relinked){
+   const send=await postOwner('actions/'+email!.id+'/confirm',{revision:email!.revision});
+   assert.equal(send.status,200,await send.clone().text());
+   assert.equal((await send.json() as Data).status,'succeeded');
+   await Promise.all(environment.webBackground);
+  }
+  await tickAt(start+92*60_000);
+  await tickAt(start+124*60_000);
+  assert.equal(emailPosts,relinked?0:1,'a processed execution never queues the same draft again');
+  assert.equal(sendTexts().filter(text=>text==='Booked').length,relinked?0:1);
+  assert.equal(sendTexts().filter(text=>text==='Sent').length,relinked?0:1);
+  assert.deepEqual([calGets,calendar.length,mail.length],[1,1,relinked?0:1]);
+  assert.equal((await getRun('owner',runId))?.status,relinked?'awaiting_approval':'succeeded');
+  return;
  }
  assert.equal(calGets,0);
  assert.equal(f.rows('action')[0].status,'unknown');
  assert.equal(f.rows('action').length,1);
  assert.deepEqual([calendar.length,mail.length],[1,0]);
- const tickAt=async(now:number)=>{t.mock.timers.setTime(now);await tickScheduled('owner',now);};
  if(!viaWeb)assert.ok(sendTexts().includes('I’ll check and let you know'));
  if(mode==='web approval then relink'){
   await saveSettings('owner',{...await settings('owner'),telegramChatId:'987',telegramUserId:'654'});

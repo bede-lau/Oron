@@ -11,6 +11,7 @@ import {provenanceIds} from './knowledge';
 import {conversationStore} from './conversations';
 import {indexSourceDocuments} from './source-documents';
 import {isRevokedSourceCoolingDown,sourceConnectionGeneration,sourceConnectionSqlGuard} from './source-sync';
+import {sha256Hex} from './workflow-contracts';
 export {normalizeSourceSelection} from './source-selection';
 async function referenceTombstoneKey(owner:string,reference:string){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(reference));return 'forgotten-source-reference:'+owner+':'+Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');}
 function hasForgetIntent(source:Data){return source.forgetRequested===true||source.forgetRequested===1;}
@@ -89,9 +90,22 @@ export async function readSelectedSource(provider:string,selection:SourceSelecti
  throw new HttpError(400,'Unsupported source provider.');
 }
 
+function documentSnapshots(documents: unknown) {
+ if(!Array.isArray(documents))return documents;
+ return documents.map(document=>{
+  if(!document?.metadata||typeof document.metadata!=='object'||Array.isArray(document.metadata))return document;
+  const metadata={...document.metadata};
+  // This is the time of observation, not a revision of the source evidence.
+  delete metadata.retrievedAt;
+  return {...document,metadata};
+ });
+}
+
 export async function saveSourceDocuments(owner:string,source:Data,documents:SourceDocument[],coverage:string,connectionGeneration?:string|null,options:{automatic?:boolean}={}):Promise<Data & {id:string}>{
  const combined=documents.map(d=>`## ${d.title}\n${d.url}\nUpdated: ${d.updatedAt||'unknown'}\n${d.content}`).join('\n\n');
- const content=combined.slice(0,60000);const partial=combined.length>60000||documents.some(d=>d.metadata.partial||d.metadata.truncated);const syncedAt=Date.now();
+ const clipped=combined.length>60000;
+ const content=combined.slice(0,60000);const partial=clipped||documents.some(d=>d.metadata.partial||d.metadata.truncated);const syncedAt=Date.now();
+ const refreshContentHash=await sha256Hex(JSON.stringify(documents.map(document=>document.content)));
  // A deleted source must not be recreated by a refresh that was already running.
  const current=await get(owner,'source',source.id);if(!current)throw new HttpError(404,'Source was deleted during refresh.');
  if(hasForgetIntent(current))throw new HttpError(409,'Source was forgotten during refresh.');
@@ -100,16 +114,21 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
  const savedDocuments=documents.map(d=>{const metadata={...d.metadata};delete metadata.learningBody;return {id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata};});
  const same=(a:unknown,b:unknown):boolean=>{if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((item,index)=>same(item,b[index]));if(a&&b&&typeof a==='object'&&typeof b==='object'){const left=a as Data,right=b as Data,keys=Object.keys(left).sort(),other=Object.keys(right).sort();return keys.length===other.length&&keys.every((key,index)=>key===other[index]&&same(left[key],right[key]));}return a===b;};
  const ready=current.status==='ready'&&current.accessStatus==='available';
- const sameSnapshot=ready&&Number(current.revision)>0&&!!current.docSyncToken&&current.indexTruncated!==true&&current.content===content&&current.title===title&&current.partial===partial&&current.coverage===coverage&&current.documentCount===documents.length&&current.commit===(documents[0]?.metadata.commit??null)&&same(current.documents,savedDocuments);
+ const sameBody=current.content===content&&(current.refreshContentHash
+  ? current.refreshContentHash===refreshContentHash : !clipped);
+ const sameSnapshot=ready&&Number(current.revision)>0&&!!current.docSyncToken&&current.indexTruncated!==true
+  &&sameBody&&current.title===title&&current.partial===partial&&current.coverage===coverage
+  &&current.documentCount===documents.length&&current.commit===(documents[0]?.metadata.commit??null)
+  &&same(documentSnapshots(current.documents),documentSnapshots(savedDocuments));
  if(sameSnapshot){
-  const refreshed:Data={...current,syncedAt,syncAttemptAt:syncedAt,error:null,syncError:null};delete refreshed.revokedConnectionId;delete refreshed.id;delete refreshed.createdAt;delete refreshed.updatedAt;
+  const refreshed:Data={...current,refreshContentHash,syncedAt,syncAttemptAt:syncedAt,error:null,syncError:null};delete refreshed.revokedConnectionId;delete refreshed.id;delete refreshed.createdAt;delete refreshed.updatedAt;
   const connectionGuard=connectionGeneration===undefined?null:sourceConnectionSqlGuard(owner,String(current.provider||''),connectionGeneration);
   const saved=await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.status'),'')='ready' AND COALESCE(json_extract(data,'$.accessStatus'),'available')='available' AND COALESCE(json_extract(data,'$.forgetRequested'),0)<>1${connectionGuard?.sql??''}`).bind(JSON.stringify(refreshed),syncedAt,owner,source.id,Number(current.revision),...(connectionGuard?.bindings??[])).run();
   if(!saved.meta.changes)throw new HttpError(409,'Source changed during refresh. Retry with current permissions.');
   return {...refreshed,id:current.id,createdAt:current.createdAt,updatedAt:syncedAt};
  }
  const revision=Number(current.revision||0)+1;const captureKey=await capture(owner,source.id,content,revision);
- const updated:Data={...current,title,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:savedDocuments,commit:documents[0]?.metadata.commit??null};delete updated.revokedConnectionId;
+ const updated:Data={...current,title,content,refreshContentHash,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:savedDocuments,commit:documents[0]?.metadata.commit??null};delete updated.revokedConnectionId;
  let captureMayBeReferenced=false;
  try{
   // An upload can finish after a concurrent Forget or revocation scanned the
@@ -190,7 +209,7 @@ export async function invalidateSource(owner:string,id:string,reason='Source acc
  if(source.status==='revoking')return finishSourceRevocation(owner,source);
  if(source.status==='revoked')return true;
  const generation=connectionGeneration===undefined?sourceConnectionGeneration(await settings(owner),String(source.provider||'')):connectionGeneration;
- const clean:Data={...source,status:'revoking',accessStatus:'revoked',content:'',links:[],documents:[],captureKey:null,revision:Number(source.revision||0)+1,error:reason,syncError:reason,syncAttemptAt:Date.now(),revokedConnectionId:generation};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
+ const clean:Data={...source,status:'revoking',accessStatus:'revoked',content:'',links:[],documents:[],captureKey:null,revision:Number(source.revision||0)+1,error:reason,syncError:reason,syncAttemptAt:Date.now(),revokedConnectionId:generation};delete clean.refreshContentHash;delete clean.id;delete clean.createdAt;delete clean.updatedAt;
  clean.revokedConnectionId=generation;
  const connectionGuard=guardGeneration?sourceConnectionSqlGuard(owner,String(source.provider||''),generation):null,revision=expectedRevision??Number(source.revision||0),updatedAt=Date.now();
  const saved=await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?${connectionGuard?.sql??''}`).bind(JSON.stringify(clean),updatedAt,owner,id,revision,...(connectionGuard?.bindings??[])).run();

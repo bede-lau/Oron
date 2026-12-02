@@ -472,7 +472,12 @@ async function handle(request:Request){
    const ledger=await import('@/lib/oron/spending-ledger');
    const {scope}=access.grant;
    let report;
-   if(path[2]==='subscriptions'){
+   if(path[2]==='budgets'){
+    const budgets=await import('@/lib/oron/student-monthly-budget');
+    if(method==='GET')report=await budgets.studentMonthlyBudgets(access.grant,new URL(request.url).searchParams.get('month'));
+    else if(method==='POST')report=await budgets.studentMonthlyBudgetAction(access.grant,await jsonBody(request));
+    else throw new HttpError(405,'Use the private monthly budget controls.');
+   }else if(path[2]==='subscriptions'){
     const subscriptions=await import('@/lib/oron/student-subscriptions');
     if(method==='GET')report=await subscriptions.studentSubscriptions(access.grant,new URL(request.url).searchParams.get('month'));
     else if(method==='POST'){
@@ -1351,9 +1356,9 @@ async function handle(request:Request){
     // After an owner-approved action changes state, only its linked workflow's read/draft
     // advancement resumes (best-effort); this never approves or executes another action.
     const resumeLinked=async<T>(result:T)=>{const work=handOff(()=>import('@/lib/oron/workflow-chat').then(m=>m.resumeRunsForAction(owner,path[1]))).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}return result;};
-    if(path[2]==='confirm')return json(await resumeLinked(await actions.confirmAndExecute(owner,path[1],b.revision)));
+    if(path[2]==='confirm')return json(await resumeLinked(await actions.confirmAndExecute(owner,path[1],b.revision,undefined,'web')));
     if(path[2]==='approve')return json(await actions.approve(owner,path[1],b.revision));
-    if(path[2]==='execute')return json(await resumeLinked(await actions.execute(owner,path[1],b.revision)));
+    if(path[2]==='execute')return json(await resumeLinked(await actions.execute(owner,path[1],b.revision,undefined,'web')));
     if(path[2]==='reconcile')return json(await resumeLinked(await actions.reconcile(owner,path[1],b.externalId)));
    }
    throw new HttpError(404,'Action route not found.');
