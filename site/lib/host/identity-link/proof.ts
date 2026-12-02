@@ -12,8 +12,13 @@ const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
 /** The private key stays where its custodian holds it; this module only ever sees a non-extractable handle. */
 export type ProofSigner = { keyId: string; key: CryptoKey };
-/** One published public key. A proof is accepted only when it was issued inside the key's validity window. */
-export type ProofVerificationKey = { keyId: string; key: CryptoKey; notBefore: number; notAfter: number };
+/**
+ * One published public key. `notBefore` and `notAfter` bound the signed issue time, which is enough for an
+ * ordinary rotation: a proof issued before `notAfter` still finishes within its own short life. They are not
+ * enough for an exposed key, because whoever holds the key chooses the issue time. `revoked` refuses every
+ * proof under the key whatever it claims; removing the key from the list does the same.
+ */
+export type ProofVerificationKey = { keyId: string; key: CryptoKey; notBefore: number; notAfter: number; revoked?: boolean };
 
 export type ProofClaims = {
   proofId: string;
@@ -46,7 +51,7 @@ export async function verifyProof(config: IdentityLinkConfig, keys: ReadonlyArra
   try { keyId = decodeProtectedHeader(proof).kid; } catch { return invalid; }
   const matches = keys.filter(candidate => candidate.keyId === keyId);
   const key = matches.length === 1 ? matches[0] : null;
-  if (!key || key.key.type !== 'public') return invalid;
+  if (!key || key.key.type !== 'public' || key.revoked !== undefined && key.revoked !== false) return invalid;
   let payload;
   try {
     ({ payload } = await jwtVerify(proof, key.key, { algorithms: [ALGORITHM], typ: PROOF_TYPE, issuer: config.proofIssuer, audience: target.audience, currentDate: new Date(now), clockTolerance: Math.floor(config.clockSkewMs / 1000), requiredClaims: ['iss', 'aud', 'sub', 'jti', 'iat', 'exp'] }));

@@ -24,9 +24,10 @@ const { identityLinkConfig, requestFacts } = await import('../lib/host/identity-
 const { approveLink, deriveLegacyAccount, prepareApproval } = await import('../lib/host/identity-link/legacy-host');
 const { beginLink, purgeExpired, redeemLink, resolveLinkedAccount } = await import('../lib/host/identity-link/new-host');
 const { PROOF_TYPE } = await import('../lib/host/identity-link/proof');
-const { sitesLegacyPorts } = await import('../lib/host/identity-link/sites');
-const { updateStudentAccess } = await import('../lib/oron/student-workspace');
+const { sitesLegacyPorts, storeAccountDirectory } = await import('../lib/host/identity-link/sites');
+const { studentWorkspaceScope, updateStudentAccess } = await import('../lib/oron/student-workspace');
 type VerifiedIdentity = import('../lib/host/identity-link/contract').VerifiedIdentity;
+type AccountDirectory = import('../lib/host/identity-link/new-host').AccountDirectory;
 type LinkStart = import('../lib/host/identity-link/new-host').LinkStart;
 type ProofSigner = import('../lib/host/identity-link/proof').ProofSigner;
 type ProofVerificationKey = import('../lib/host/identity-link/proof').ProofVerificationKey;
@@ -47,19 +48,21 @@ async function keyPair(keyId: string, notBefore = T0 - 3600_000, notAfter = T0 +
 }
 const current = await keyPair('synthetic-2026-12');
 
-type World = { sites: D1Database; next: D1Database; enrolled: Set<string> };
+type World = { sites: D1Database; next: D1Database; enrolled: Set<string>; sitesEnrolled: string[] };
 function database(owner: string) {
   return createFixtureD1(FIXTURE_SCHEMA, db => { db.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('owner',?,?)").run(owner, T0); });
 }
 function world(): World {
-  const created = { sites: database(OWNER), next: database(OWNER), enrolled: new Set([STUDENT, STUDENT_2]) };
-  sitesDeployment(created.sites);
+  const created = { sites: database(OWNER), next: database(OWNER), enrolled: new Set([STUDENT, STUDENT_2]), sitesEnrolled: [STUDENT, STUDENT_2] };
+  onSites(created);
   return created;
 }
-/** The Sites deployment the next Sites call runs in: its store and its enrollment list. */
-function sitesDeployment(db: D1Database, participants = [STUDENT, STUDENT_2]) {
+/** The deployment the next call into the real Oron modules runs in: its store and its enrollment list. */
+function deployment(db: D1Database, participants: string[]) {
   slots.__oronIdentityLinkEnv = { DB: db, STUDENT_JOURNAL_PARTICIPANTS: JSON.stringify(participants) };
 }
+const onSites = (w: World) => deployment(w.sites, w.sitesEnrolled);
+const onNewHost = (w: World) => deployment(w.next, [...w.enrolled]);
 /** The platform-injected identity of the Sites session the next call belongs to. */
 function sitesSession(userId: string | null) {
   slots.__oronIdentityLinkHeaders = userId ? new Headers({ 'oai-authenticated-user-id': userId, 'oai-authenticated-user-email': `${userId}@sites.invalid` }) : new Headers();
@@ -67,7 +70,12 @@ function sitesSession(userId: string | null) {
 /** A session the synthetic provider issued and the new host verified. */
 const providerSession = (subject: string, sessionId = `session-of-${subject}`): VerifiedIdentity => ({ ...PROVIDER, subject, sessionId, expiresAt: T0 + 3600_000 });
 const post = (origin: string, headers: Record<string, string> = {}) => requestFacts(new Request(`${origin}/account-link`, { method: 'POST', headers: { origin, 'sec-fetch-site': 'same-origin', ...headers } }));
-const directory = (w: World) => ({ ownerId: async () => (await w.next.prepare("SELECT value FROM keys WHERE key='owner'").first<{ value: string }>())?.value ?? null, studentEnrolled: (id: string) => w.enrolled.has(id) });
+/** The new host's real account directory, reading the new host's store and enrollment. */
+const directory = (w: World): AccountDirectory => ({
+  ownerId: () => { onNewHost(w); return storeAccountDirectory.ownerId(); },
+  student: actor => { onNewHost(w); return storeAccountDirectory.student(actor); },
+  studentGuard: grant => { onNewHost(w); return storeAccountDirectory.studentGuard(grant); },
+});
 
 async function begin(w: World, identity: VerifiedIdentity, targetId = 'new-host', now = T0) {
   const started = await beginLink(w.next, config, { identity, targetId, request: post(targetId === 'new-host' ? NEW : OTHER) }, now);
@@ -79,6 +87,7 @@ const requestOf = (started: LinkStart) => {
   return { challengeId: params.get('challenge'), targetId: params.get('target'), binding: params.get('binding') };
 };
 async function ticket(w: World, userId: string | null, started: LinkStart, now = T0) {
+  onSites(w);
   sitesSession(userId);
   return prepareApproval(w.sites, config, sitesLegacyPorts, requestOf(started), now);
 }
@@ -92,8 +101,8 @@ async function proofFor(w: World, userId: string, started: LinkStart, options: P
   assert.equal(approved.ok, true);
   return (approved as { proof: string }).proof;
 }
-function redeem(w: World, identity: VerifiedIdentity, started: LinkStart, proof: string, change: { verifier?: string; csrfToken?: string; targetId?: string; now?: number; keys?: ProofVerificationKey[]; request?: ReturnType<typeof post> } = {}) {
-  return redeemLink(w.next, config, change.keys ?? [current.verification], directory(w), { identity, targetId: change.targetId ?? 'new-host', verifier: change.verifier ?? started.verifier, csrfToken: change.csrfToken ?? started.csrfToken, proof, request: change.request ?? post(NEW) }, change.now ?? T0 + 1000);
+function redeem(w: World, identity: VerifiedIdentity, started: LinkStart, proof: string, change: { verifier?: string; csrfToken?: string; targetId?: string; now?: number; keys?: ProofVerificationKey[]; request?: ReturnType<typeof post>; directory?: AccountDirectory } = {}) {
+  return redeemLink(w.next, config, change.keys ?? [current.verification], change.directory ?? directory(w), { identity, targetId: change.targetId ?? 'new-host', verifier: change.verifier ?? started.verifier, csrfToken: change.csrfToken ?? started.csrfToken, proof, request: change.request ?? post(NEW) }, change.now ?? T0 + 1000);
 }
 const reason = (result: { ok: boolean; reason?: string }) => result.ok ? 'ok' : result.reason;
 const rows = async (db: D1Database, prefix: string) => (await db.prepare('SELECT key,value FROM keys WHERE key>=? AND key<? ORDER BY key').bind(prefix, `${prefix}\uffff`).all<{ key: string; value: string }>()).results;
@@ -155,6 +164,7 @@ test('concurrency: one winner for a proof, for a challenge and for a legacy acco
   const ownerTicket = await ticket(w, OWNER, started), studentTicket = await ticket(w, STUDENT, started);
   assert.equal(ownerTicket.ok && studentTicket.ok, true);
   const submit = (userId: string, prepared: typeof ownerTicket) => {
+    onSites(w);
     sitesSession(userId);
     return approveLink(w.sites, config, current.signer, { ...sitesLegacyPorts, userId: async () => userId }, { csrfToken: (prepared as { csrfToken: string }).csrfToken, code: started.code, request: post(SITES) }, T0);
   };
@@ -278,15 +288,13 @@ test('cross-owner: only an account of this deployment, in its current role, can 
 
   // A genuine proof from another owner's deployment, signed with a trusted key, for this challenge.
   const foreign = database(OTHER_OWNER);
-  sitesDeployment(foreign, [STUDENT]);
-  const foreignOwnerProof = await proofFor({ ...w, sites: foreign }, OTHER_OWNER, started);
+  const foreignOwnerProof = await proofFor({ ...w, sites: foreign, sitesEnrolled: [STUDENT] }, OTHER_OWNER, started);
   assert.equal(reason(await redeem(w, identity, started, foreignOwnerProof)), 'owner_mismatch');
   const second = providerSession('provider-subject-b'), secondStart = await begin(w, second);
-  const foreignStudentProof = await proofFor({ ...w, sites: foreign }, STUDENT, secondStart);
+  const foreignStudentProof = await proofFor({ ...w, sites: foreign, sitesEnrolled: [STUDENT] }, STUDENT, secondStart);
   assert.equal(reason(await redeem(w, second, secondStart, foreignStudentProof)), 'owner_mismatch');
 
   // A student this host does not enroll, and a student whose access the owner revoked before approval.
-  sitesDeployment(w.sites);
   const third = providerSession('provider-subject-c'), thirdStart = await begin(w, third);
   w.enrolled.delete(STUDENT_2);
   assert.equal(reason(await redeem(w, third, thirdStart, await proofFor(w, STUDENT_2, thirdStart))), 'owner_mismatch');
@@ -300,11 +308,111 @@ test('cross-owner: only an account of this deployment, in its current role, can 
 
   // The owner changed on the new host between the check and the write: the batch writes no mapping.
   const fifth = providerSession('provider-subject-e'), fifthStart = await begin(w, fifth), fifthProof = await proofFor(w, OWNER, fifthStart);
-  const stale = { ownerId: async () => { await w.next.prepare("UPDATE keys SET value=? WHERE key='owner'").bind(OTHER_OWNER).run(); return OWNER; }, studentEnrolled: () => false };
-  const result = await redeemLink(w.next, config, [current.verification], stale, { identity: fifth, targetId: 'new-host', verifier: fifthStart.verifier, csrfToken: fifthStart.csrfToken, proof: fifthProof, request: post(NEW) }, T0 + 1000);
-  assert.equal(reason(result), 'conflict');
+  const stale = { ...directory(w), ownerId: async () => { await w.next.prepare("UPDATE keys SET value=? WHERE key='owner'").bind(OTHER_OWNER).run(); return OWNER; } };
+  assert.equal(reason(await redeem(w, fifth, fifthStart, fifthProof, { directory: stale })), 'account_changed');
   assert.equal((await rows(w.next, 'identity-link:map:')).length, 0);
   assert.equal((await rows(w.next, 'identity-link:legacy:')).length, 0);
+});
+
+test('student grant: the new host links only the current grant Sites vouched for, checked again in the write', async () => {
+  const w = world();
+  const accessKey = async (student: string) => `student-workspace-access:${await studentWorkspaceScope(OWNER, student)}`;
+  const grantOn = async (db: D1Database, student: string) => (await db.prepare('SELECT value FROM keys WHERE key=?').bind(await accessKey(student)).first<{ value: string }>())?.value ?? null;
+  const setAccess = async (side: 'sites' | 'next', student: string, active: boolean) => {
+    if (side === 'sites') onSites(w); else onNewHost(w);
+    assert.equal(await updateStudentAccess(OWNER, student, active, await grantOn(w[side], student)), true);
+  };
+  const nothingLinked = async () => {
+    assert.equal((await rows(w.next, 'identity-link:map:')).length, 0);
+    assert.equal((await rows(w.next, 'identity-link:legacy:')).length, 0);
+  };
+  let n = 0;
+  const attempt = async (student: string) => {
+    const identity = providerSession(`provider-subject-grant-${n += 1}`), started = await begin(w, identity);
+    return { identity, started, proof: await proofFor(w, student, started) };
+  };
+
+  // Revoked on the new host after Sites issued the proof: enrolled, but no current grant.
+  const revoked = await attempt(STUDENT);
+  await setAccess('next', STUDENT, false);
+  assert.equal(reason(await redeem(w, revoked.identity, revoked.started, revoked.proof)), 'not_linkable');
+  await nothingLinked();
+
+  // Re-enrolled on the new host only: an active grant, but a different generation from the one Sites signed.
+  await setAccess('next', STUDENT, true);
+  assert.match(await grantOn(w.next, STUDENT) ?? '', /^active:/);
+  assert.equal(await grantOn(w.sites, STUDENT), null);
+  const reenrolled = await attempt(STUDENT);
+  assert.equal(reason(await redeem(w, reenrolled.identity, reenrolled.started, reenrolled.proof)), 'account_changed');
+  await nothingLinked();
+  // Re-enrolled on Sites only, with the new host still holding the legacy null grant: also refused.
+  await setAccess('sites', STUDENT_2, false);
+  await setAccess('sites', STUDENT_2, true);
+  const ahead = await attempt(STUDENT_2);
+  assert.equal(reason(await redeem(w, ahead.identity, ahead.started, ahead.proof)), 'account_changed');
+  await nothingLinked();
+
+  // The generation changes between the check and the write. The directory sees the old grant; the batch does not.
+  for (const change of ['revoke', 'reissue', 'unenroll'] as const) {
+    const fresh = world(), racing: World = { ...w, sites: fresh.sites, next: fresh.next, enrolled: new Set([STUDENT, STUDENT_2]), sitesEnrolled: [STUDENT, STUDENT_2] };
+    const identity = providerSession(`provider-subject-race-${change}`), started = await begin(racing, identity), proof = await proofFor(racing, STUDENT, started);
+    const real = directory(racing);
+    const stale: AccountDirectory = { ...real, student: async actor => {
+      const seen = await real.student(actor);
+      if (change === 'unenroll') racing.enrolled.delete(STUDENT);
+      else {
+        assert.equal(await updateStudentAccess(OWNER, STUDENT, false, null), true);
+        if (change === 'reissue') assert.equal(await updateStudentAccess(OWNER, STUDENT, true, await grantOn(racing.next, STUDENT)), true);
+      }
+      return seen;
+    } };
+    assert.equal(reason(await redeem(racing, identity, started, proof, { directory: stale })), 'account_changed', change);
+    assert.equal((await rows(racing.next, 'identity-link:map:')).length, 0, change);
+    assert.equal((await rows(racing.next, 'identity-link:legacy:')).length, 0, change);
+    // The attempt spent the challenge and the proof.
+    assert.equal(reason(await redeem(racing, identity, started, proof)), 'replayed', change);
+  }
+
+  // A migrated non-null generation, identical on both hosts, links; so does the legacy null grant on both.
+  const migrated = world();
+  onSites(migrated);
+  assert.equal(await updateStudentAccess(OWNER, STUDENT, false, null), true);
+  assert.equal(await updateStudentAccess(OWNER, STUDENT, true, await grantOn(migrated.sites, STUDENT)), true);
+  const generation = await grantOn(migrated.sites, STUDENT);
+  assert.match(generation ?? '', /^active:/);
+  await migrated.next.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(await accessKey(STUDENT), generation, T0).run();
+  const same = providerSession('provider-subject-migrated'), sameStart = await begin(migrated, same);
+  assert.equal(reason(await redeem(migrated, same, sameStart, await proofFor(migrated, STUDENT, sameStart))), 'ok');
+  const legacy = providerSession('provider-subject-legacy'), legacyStart = await begin(migrated, legacy);
+  assert.equal(await grantOn(migrated.next, STUDENT_2), null);
+  assert.equal(reason(await redeem(migrated, legacy, legacyStart, await proofFor(migrated, STUDENT_2, legacyStart))), 'ok');
+  assert.equal((await resolveLinkedAccount(migrated.next, config, same, T0 + 5000))?.userId, STUDENT);
+  assert.equal((await resolveLinkedAccount(migrated.next, config, legacy, T0 + 5000))?.userId, STUDENT_2);
+});
+
+test('signing keys: a revoked key refuses a still-valid proof, and an ordinary rotation keeps its overlap', async () => {
+  const w = world(), identity = providerSession('provider-subject-a'), started = await begin(w, identity), proof = await proofFor(w, OWNER, started);
+  // The proof is unexpired and was issued inside the key's window. Revocation does not consult the signed time.
+  const revoked = { ...current.verification, revoked: true };
+  assert.equal(reason(await redeem(w, identity, started, proof, { keys: [revoked] })), 'invalid_proof');
+  const next = await keyPair('synthetic-2027-01');
+  assert.equal(reason(await redeem(w, identity, started, proof, { keys: [revoked, next.verification] })), 'invalid_proof');
+  // Closing the window alone leaves the same proof usable, as a rotation intends: the issue time is before `notAfter`.
+  const closed = { ...current.verification, notAfter: T0 + 1 };
+  assert.equal(reason(await redeem(w, identity, started, proof, { keys: [closed], now: T0 + 60_000 })), 'ok');
+  assert.equal((await rows(w.next, 'identity-link:map:')).length, 1);
+
+  // Ordinary rotation: the old key's window closes after the new key is published. A proof the old key issued
+  // before that still finishes, a proof it issues afterwards does not, and the new key works throughout.
+  const second = providerSession('provider-subject-c'), secondStart = await begin(w, second), oldProof = await proofFor(w, STUDENT, secondStart);
+  const rotated = [{ ...current.verification, notAfter: T0 + 30_000 }, next.verification];
+  assert.equal(reason(await redeem(w, second, secondStart, oldProof, { keys: rotated, now: T0 + 60_000 })), 'ok');
+  const third = providerSession('provider-subject-d'), thirdStart = await begin(w, third, 'new-host', T0 + 40_000);
+  const lateOldProof = await proofFor(w, STUDENT_2, thirdStart, { now: T0 + 40_000 });
+  assert.equal(reason(await redeem(w, third, thirdStart, lateOldProof, { keys: rotated, now: T0 + 60_000 })), 'invalid_proof');
+  const fourth = providerSession('provider-subject-e'), fourthStart = await begin(w, fourth, 'new-host', T0 + 40_000);
+  const newProof = await proofFor(w, STUDENT_2, fourthStart, { now: T0 + 40_000, signer: next.signer });
+  assert.equal(reason(await redeem(w, fourth, fourthStart, newProof, { keys: rotated, now: T0 + 60_000 })), 'ok');
 });
 
 test('requests: state changes need a same-origin POST, and the proof only travels to an allow-listed target', async () => {

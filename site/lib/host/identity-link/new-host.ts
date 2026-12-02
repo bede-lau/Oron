@@ -5,13 +5,14 @@
  * legacy account ID. No function here updates or deletes a mapping.
  */
 import { changed, codeDigest, confirmationCode, constantTimeEqual, digest, failed, identityDigest, providerAllowed, randomToken, sameOriginPost, sessionBinding, storeGet, storeKey, targetById, TOKEN, KEY_PREFIX, LINK_LIMITS, type Failed, type IdentityLinkConfig, type LegacyAccount, type LinkStore, type RequestFacts, type VerifiedIdentity } from './contract';
+import type { LegacyPorts } from './legacy-host';
 import { verifyProof, type ProofVerificationKey } from './proof';
 
-/** What the new host's own (migrated) data says about accounts. Roles are read here, never from the proof alone. */
-export type AccountDirectory = {
-  ownerId(): Promise<string | null>;
-  studentEnrolled(userId: string): boolean;
-};
+/**
+ * What the new host's own (migrated) data says about accounts. Roles and student grants are read here, never
+ * from the proof alone. `sites.ts` binds these to the same owner key and student workspace modules Sites uses.
+ */
+export type AccountDirectory = Pick<LegacyPorts, 'ownerId' | 'student' | 'studentGuard'>;
 
 type Challenge = { v: 1; state: 'pending'; identity: string; binding: string; code: string; csrf: string; target: string; expiresAt: number };
 export type LinkedAccount = { userId: string; role: LegacyAccount['role']; owner: string; linkedAt: number };
@@ -90,7 +91,22 @@ export async function redeemLink(db: LinkStore, config: IdentityLinkConfig, keys
   // The role is what this host's own data says about the canonical ID. The proof cannot grant one.
   const owner = await directory.ownerId();
   if (!owner || owner !== account.owner) return failed('owner_mismatch');
-  if (account.role === 'owner' ? account.userId !== owner : account.userId === owner || !directory.studentEnrolled(account.userId)) return failed('owner_mismatch');
+  let fence = { sql: " AND (SELECT value FROM keys WHERE key='owner')=?", bindings: [account.owner] as unknown[] };
+  if (account.role === 'owner') {
+    if (account.userId !== owner) return failed('owner_mismatch');
+  } else {
+    if (account.userId === owner) return failed('owner_mismatch');
+    // The student must hold a current grant in this host's workspace, and it must be the grant Sites vouched for:
+    // same actor, owner, scope and generation. A null generation is the legacy "never revoked" grant on both sides.
+    const workspace = await directory.student(account.userId);
+    if (workspace.mode === 'ordinary') return failed('owner_mismatch');
+    if (workspace.mode !== 'student') return failed('not_linkable');
+    const { grant } = workspace;
+    if (grant.actor !== account.userId || grant.owner !== owner) return failed('owner_mismatch');
+    if (grant.scope !== account.scope || grant.generation !== account.generation) return failed('account_changed');
+    // Same owner, enrollment and generation at write time, in the batch that writes the mapping.
+    fence = directory.studentGuard(grant);
+  }
 
   const consumed = spent('consumed'), proofKey = storeKey('proof', claims.proofId), mapKey = storeKey('map', identity), accountKey = await legacyKey(input.identity, account.userId);
   const mapping: Mapping = { v: 1, issuer: input.identity.issuer, audience: input.identity.audience, subject: input.identity.subject, userId: account.userId, role: account.role, owner: account.owner, linkedAt: now, proofId: claims.proofId, keyId: claims.keyId, claim };
@@ -98,13 +114,15 @@ export async function redeemLink(db: LinkStore, config: IdentityLinkConfig, keys
   const [consume, , map, reverse] = await db.batch([
     db.prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)>? AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)").bind(consumed, now, challengeKey, pending, now, proofKey),
     db.prepare(`INSERT OR IGNORE INTO keys (key,value,updated_at) SELECT ?,?,? WHERE ${won}`).bind(proofKey, JSON.stringify({ v: 1, claim, expiresAt: claims.expiresAt }), now, challengeKey, consumed),
-    db.prepare(`INSERT OR IGNORE INTO keys (key,value,updated_at) SELECT ?,?,? WHERE ${won} AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?) AND (SELECT value FROM keys WHERE key='owner')=?`).bind(mapKey, mapValue, now, challengeKey, consumed, accountKey, account.owner),
+    db.prepare(`INSERT OR IGNORE INTO keys (key,value,updated_at) SELECT ?,?,? WHERE ${won} AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)${fence.sql}`).bind(mapKey, mapValue, now, challengeKey, consumed, accountKey, ...fence.bindings),
     db.prepare(`INSERT OR IGNORE INTO keys (key,value,updated_at) SELECT ?,?,? WHERE ${won}`).bind(accountKey, identity, now, mapKey, mapValue),
   ]);
   if (!changed(consume)) return failed('replayed');
   if (!changed(map) || !changed(reverse)) {
+    // The reverse row is written only beside its mapping row, so a failure leaves neither.
     const existing = await mappingFor(db, input.identity);
-    return failed(existing?.userId === account.userId ? 'already_linked' : 'conflict');
+    if (existing) return failed(existing.userId === account.userId ? 'already_linked' : 'conflict');
+    return failed(await storeGet(db, accountKey) ? 'conflict' : 'account_changed');
   }
   return { ok: true, account: { userId: account.userId, role: account.role, owner: account.owner, linkedAt: now } };
 }
