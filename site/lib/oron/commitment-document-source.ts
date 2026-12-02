@@ -12,17 +12,21 @@ const adapters: Record<CommitmentDocumentProvider, CommitmentDocumentAdapter> = 
 };
 const providerName = (value: string): CommitmentDocumentProvider => value.toLowerCase() === 'notion' ? 'notion' : 'drive';
 
+export function directCommitmentDocumentId(provider:CommitmentDocumentProvider,link:string):string|null {
+  return adapters[provider].idFromLink(link);
+}
+
 export function documentCommitmentRequest(message: string) {
   const body = /^(?:please\s+)?draft (?:a |my )?commitment from (?:this )?(notion|(?:google )?drive)(?: (?:page|file|document))?\s*:\s*<?([^\s<>]+)>?\s*$/i.exec(message.trim());
   if (body) {
     const provider = providerName(body[1]);
     const adapter = adapters[provider];
-    return { mode:'body' as const, provider, id:adapter.idFromLink(body[2].replace(/[.,!?]+$/, '')), label:adapter.label };
+    return { mode:'body' as const, provider, id:directCommitmentDocumentId(provider,body[2].replace(/[.,!?]+$/, '')), label:adapter.label };
   }
   const match = /^(\s*(?:please\s+)?(?:capture|track|save|log|record) (?:a |an |this |my )?(?:unfinished )?commitment\s*[:–-][\s\S]*?)(?:[.;]\s*|\n\s*)from (notion|(?:google )?drive):\s*<?([^\s<>]+)>?\s*$/i.exec(message);
   if (!match) return null;
   const provider = providerName(match[2]);
-  const id = adapters[provider].idFromLink(match[3].replace(/[.,!?]+$/, ''));
+  const id = directCommitmentDocumentId(provider,match[3].replace(/[.,!?]+$/, ''));
   return { mode:'typed' as const, capture:match[1].trim(), provider, id, label:adapters[provider].label };
 }
 

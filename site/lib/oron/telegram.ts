@@ -270,7 +270,7 @@ if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.'
  let sent=0;for(const part of splitTelegram({text:safe,entities:[]})){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
 }
 // A link word the owner is declining ("no meeting links", "without any sources") is not a request for links.
-function asksForSourceLinks(text:string){return /\b(?:sources?|citations?|cite|links?)\b/i.test(text.replace(/\b(?:no|without|skip|don(?:'|’)?t\s+(?:send|include|add|show|give|want|need))\s+(?:(?!(?:sources?|citations?|links?|but|and|then|plus|with|include|add|show|give|send|cite)\b)[\p{L}'’-]+\s+){0,3}(?:sources?|citations?|links?)\b/giu,' '));}
+function asksForSourceLinks(text:string){return /\b(?:sources?|citations?|cite|links?)\b/i.test(text.replace(/\bas (?:the |an? |my )?(?:sources?|evidence|references?)\b/gi,' ').replace(/\b(?:no|without|skip|don(?:'|’)?t\s+(?:send|include|add|show|give|want|need))\s+(?:(?!(?:sources?|citations?|links?|but|and|then|plus|with|include|add|show|give|send|cite)\b)[\p{L}'’-]+\s+){0,3}(?:sources?|citations?|links?)\b/giu,' '));}
 type TelegramActionTarget=NonNullable<ActionRecord['target']>;
 type ScopedCommitmentReview={
  ref:import('./commitment-review').CommitmentReviewRef;

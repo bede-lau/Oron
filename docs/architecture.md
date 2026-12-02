@@ -546,6 +546,10 @@ The shared confirmation transaction checks the current source and connection, th
 
 The group proposal carries the selected format and optional meeting details. The selected format is separate from a member’s preference. A change to the time, format or place creates a new proposal ID, clears votes and invalidates old approvals for an unstarted Calendar copy. A private calendar export and reviewed Google event name the same agreed place. A provider receipt must match the reviewed location. Telegram uses a generic notice scoped to the current proposal.
 
+## Model-selected linked commitments
+
+An authenticated owner message with a direct Gmail, Notion or Drive link can offer the linked commitment tool alongside normal workspace tools. The scoped selector sees the owner's words with provider labels in place of URLs and receives no prior turns. A separate intake component retains the literal identities and verifies that the owner named one source. For a stated commitment the same literal field validator used by chat checks the owner's task and dates before reading metadata. Finding one task inside the source requires an affirmative request, a scoped provider read, and the existing bounded extractor. Existing exact commands and review confirmations still use their original authorization and evidence contracts. An unrelated request can return to chat.
+
 ## Owner commitment inventory across private chats
 
 The owner can list confirmed unfinished commitments across their private conversations. The inventory reader bounds each page, orders explicit deadlines first and stores short-lived positions against confirmed record IDs. A selected item uses its original conversation and the same outcome reader as named status. The read transaction rechecks the selected commitment, evidence and Telegram pairing. The page and its selection grant no write rights.

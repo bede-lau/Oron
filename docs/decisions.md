@@ -662,3 +662,7 @@ An unresolved event stays available to the router until it expires or closes. A 
 ## 2026-12-02 · Let ordinary conversation navigate saved commitments
 
 Register the existing owner commitment inventory in the ordinary model tool catalog, with a typed operation and a literal list position. The router sees whether a current list and another page exist. It receives no inventory rows or outcome text in routing history. The handler keeps the latest page as the only authority for a position, including across unrelated turns. An expired, fenced or missing page cannot expose an earlier page. The handler still resolves the exact commitment confirmation and independently checks its linked action. Telegram uses committed review metadata to bind the original scoped approval. No provider operation or approval authority changes.
+
+## 2026-12-02 · Review a linked commitment in ordinary language
+
+A linked Gmail, Notion or Drive source offers a typed commitment review tool alongside ordinary conversation. The selector receives the owner's current text with private URLs replaced by provider labels. Code keeps the target identity and admits only one direct source from the current owner turn. The selected operation can quote the owner's stated task and verify source metadata, or explicitly request one bounded commitment extraction from the selected body. Both use the existing provider scope, exact evidence, review, and confirmation. An unrelated message returns to chat. Prior exact review commands remain compatible.
