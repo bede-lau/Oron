@@ -503,3 +503,7 @@ The scheduler can use verified results to prepare the next approval while quiet 
 A reviewed personal commitment is admitted by the shared router, then its exact current proposal is bound to the conversation write. The transaction checks the review, original lineage, expiry, pending turn and any confirmed Telegram pair. It stores the chat confirmation and the follow-up together. The follow-up points to the exact confirmation, which the outcome resolver uses as its source. A split legacy save is repairable only when its stored data still matches the reviewed proposal.
 
 The reminder worker requires a saved confirmation for chat-derived commitments. New commitments with a verified Telegram pair keep that destination. Selection and delivery recheck it; a replacement account cannot inherit the reminder. A commitment deliberately saved without a pair can use a later first pairing.
+
+### Student workout routines
+
+The existing private student goal stores a reviewed weekly routine with student-authored session labels. The shared local-time recurrence helper resolves the exact slot for the workspace, count-only agenda and scheduler. The Telegram setup uses the same signed goal review as the workspace and changes no delivery settings until the student opts in for the saved goal. Quiet hours, signed source attribution and delivery receipts use the existing tick. Replies can record only the exact current occurrence, and the encrypted history holds only explicit outcomes.

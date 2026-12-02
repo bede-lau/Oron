@@ -617,3 +617,14 @@ Make a fresh booking request with the title and time after Oron verifies the can
 | Chat and capture store | The model selects the review operation. Capture validation binds the literal current proposal, exact review message, expiry, contact access and turn. A new follow-up and the chat receipt share one database transaction. A retry can repair an exact unchanged legacy split insert. | Signed fixtures interrupt the confirmation insert, retry the same update, and verify one follow-up and acknowledgement. A legacy split record sends nothing until repaired. |
 | Telegram and due worker | A changed pair blocks capture before commit. The old inbound update is retired. A due reminder requires its saved chat confirmation and, when present, its original pair. Delivery rechecks the pair before contacting Telegram. | Signed fixture relinks during model dispatch and again before delivery. The replacement pairing receives nothing. Restoring the original pair delivers once. |
 | Outcome resolver | New rows use the exact confirmation message as evidence. Previously confirmed rows without a stored confirmation ID can resolve their same-chat acknowledgement. | The full workflow suite exercises a captured commitment through separately reviewed actions and independent provider evidence. |
+
+## Student workout routine
+
+| State | Evidence and transition |
+| --- | --- |
+| Draft | Student supplies the name, their own weekly sessions, time zone and tone. Show the exact local times and session labels in a private review. |
+| Active | One signed review saves the plan. The next explicit weekday and clock time advances using the same calendar math as other check-ins. A late or unreported session does not produce an outcome. |
+| Outcome and revision | Record an explicit completion or deferral for the exact current occurrence. Preserve a bounded history of confirmed outcomes when revising or stopping the plan. Compare the plan version and scheduled occurrence on concurrent actions. |
+| Delivery | Keep the existing per-goal Telegram opt-in, quiet-hour window, exact reply binding, pause and stop. Check the plan version and active destination before dispatch. |
+
+Use Workerd to verify two signed students, crossed session times, a quiet-hour wake, replay and a stale reply. Use Chromium to verify editing, review, a save and a recorded outcome through the goal workspace. Check ordinary study goals and one-time reminders against their existing tests.

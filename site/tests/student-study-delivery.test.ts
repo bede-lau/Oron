@@ -599,3 +599,63 @@ test('a delayed deferred receipt expires at the next regular slot even before an
  const regularReceipt=(await current(check)).telegram!.latest!;assert.equal(regularReceipt.scheduledFor,regular);assert.notEqual(regularReceipt.messageId,receipts.get(check.id));
  await f.hook(progressReply(f,101,++update,'check in',regularReceipt.messageId!));assert.equal((await current(check)).lastCheckedAt,Date.now());
 });
+
+test('a signed scheduler wake keeps the latest quiet-held workout slot, and reply controls apply once',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ const dates=['2026-11-25T23:30:00Z','2026-11-26T06:30:00Z','2026-11-26T07:00:00Z'];
+ const [late,morning,released]=dates.map(value=>Date.parse(value));
+ const review=await f.request(a,path,'POST',{operation:'review',title:'Campus workouts',nextStep:'Pack my gym bag',
+  schedule:{type:'routine',slots:[{weekday:3,time:'23:30',label:'Campus walk'},{weekday:4,time:'06:30',label:'Gym session'}]},
+  tone:'gentle',timeZone:'Europe/London'});
+ assert.equal(review.status,200,await review.clone().text());
+ const {token}=await review.json() as StudyGoalReview;
+ const saved=await f.request(a,path,'POST',{operation:'confirm',token});
+ assert.equal(saved.status,200);
+ const goal=await saved.json() as StudentStudyGoal;
+ assert.equal((await f.control(a,goal,'enableTelegram')).status,200);
+ const current=async()=>(await f.list(a))[0];
+ const secret='student-workout-scheduler-fixture-only-'.repeat(3);
+ Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true'});
+ const {POST}=await import('../app/api/[...path]/route.ts');
+ async function wake(at:number){
+  f.set(at);
+  const timestamp=String(Math.floor(at/1000)),nonce=crypto.randomUUID().replaceAll('-','');
+  const actor=JSON.stringify({automationId:'student-workout-scheduler'});
+  const signature=createHmac('sha256',secret).update(['v2',timestamp,nonce,ingress,actor].join('.')).digest('hex');
+  const req=new Request('http://localhost'+ingress,{method:'POST',body:'{}',
+   headers:{'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,'x-oron-scheduler-caller':actor,authorization:'Oron-HMAC-v2 '+signature}});
+  const result=await POST(req);
+  assert.equal(result.status,200,await result.text());
+ }
+ await wake(late);await wake(morning);assert.equal(f.sends.length,0);
+ await wake(released);assert.equal(f.sends.length,0);
+ assert.equal((await current()).telegram?.latest?.scheduledFor,late);
+ assert.equal((await current()).telegram?.latest?.status,'missed');
+ await wake(released);await wake(released);
+ assert.equal(f.sends.length,1);
+ assert.equal(f.sends[0].chatId,'101');
+ assert.match(f.sends[0].text,/Workout check-in: Campus workouts\nSession: Gym session/);
+ assert.doesNotMatch(f.sends[0].text,/Campus walk/);
+ const inbound=(id:number,text:string,parent:number,chat=101)=>f.hook(progressReply(f,chat,id,text,parent));
+ const delivered=await current(),parent=delivered.telegram!.latest!.messageId!;
+ assert.equal(delivered.telegram?.latest?.scheduledFor,morning);
+ assert.equal(delivered.workoutHistory,undefined);
+ await inbound(83001,'step done',parent,202);
+ assert.equal((await current()).workoutHistory,undefined);
+ await inbound(83002,'I missed my workout',parent);
+ assert.match(f.sends.at(-1)!.text,/Pack my gym bag/);
+ assert.equal((await current()).workoutHistory,undefined);
+ await inbound(83003,'step done',parent);await inbound(83003,'step done',parent);
+ assert.match(f.sends.at(-1)!.text,/Workout session completed/);
+ const finished=await current();
+ assert.deepEqual(finished.workoutHistory,[{status:'completed',scheduledFor:morning,recordedAt:released,session:'Gym session'}]);
+ assert.equal((await f.control(a,finished,'pauseTelegram')).status,200);
+ const count=f.sends.length;
+ const nextWeek=7*86_400_000;
+ await wake(late+nextWeek);assert.equal(f.sends.length,count);
+ assert.equal((await f.control(a,await current(),'enableTelegram')).status,200);
+ assert.equal((await f.control(a,await current(),'stop')).status,200);
+ await wake(released+nextWeek);assert.equal(f.sends.length,count);
+ assert.equal((await current()).status,'stopped');
+ assert.deepEqual((await f.list(b)),[]);
+});

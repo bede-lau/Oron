@@ -554,3 +554,7 @@ Register an owner-only stop tool. The model selects the operation and sees a neu
 ## 2026-12-01 · Save a reviewed personal commitment with its confirmation
 
 Use the existing conversation transaction for an exact commitment review, its owner confirmation and the follow-up record. Recheck the reviewed bytes, expiry, prior review lineage, current turn and Telegram pair before writing. This replaces a separate follow-up insert that could survive a failed chat append. A previously split insert can be confirmed by retrying the same exact review. New reminders keep the verified pair when one exists at confirmation. A chat-derived reminder requires its committed confirmation before it can be delivered.
+
+## 2026-12-02 · Let students review a private weekly workout routine
+
+wger puts sessions on a routine schedule and ties completed logs to the session. Loop distinguishes a user checkmark, a skip and an empty day. Oron uses student-authored weekly labels and explicit check-in outcomes, with local scheduling and opt-in Telegram inherited from the student goal. The plan can advance with the calendar. The history reports only outcomes the student recorded. [wger routines](https://github.com/wger-project/docs/blob/master/docs/manual/routines.rst) · [Loop checkmarks and skipped days](https://github.com/iSoron/uhabits/discussions/689)
