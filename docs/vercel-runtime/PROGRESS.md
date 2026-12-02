@@ -68,6 +68,70 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - Pair tests rewritten for the claim: race (two DBs, one store), unavailable, lost response, dropped, damaged, resumed. persistence + host contract 38/38. Mutation check: with the Blob adapter overwriting on the claim, the race and contract tests fail; restored. Docs updated. Full verification pending.
 - Atomic claim final evidence on Node v24.23.0 (all exit 0, local only): tsc; lint 0 errors; test:backend 3619 tests, 3601 pass, 0 fail, 18 skipped; Sites build; workerd 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel; next start e2e 3/3. Hosted evidence: none.
 
+## Request size parity: chat attachments (branch codex/oron-vercel-attachments, base 1089982)
+
+- Plan: per-file authenticated staging through the existing DB and object ports (no direct-to-Blob: client upload tokens are not proven on this host). New modules only: lib/host/request-limits.ts, lib/oron/chat-upload-staging.ts, app/api/chat-uploads/[[...path]]/route.ts; one client edit in app/oron-turn-client.ts. The shared catch-all route, auth.ts and the host composition stay unedited: the send step rebuilds the original multipart request in process and calls the existing chat handler.
+- lib/host/request-limits.ts written (untested).
+- lib/oron/chat-upload-staging.ts written (untested).
+- app/api/chat-uploads/[[...path]]/route.ts written (untested).
+- route: path segments no longer decoded. app/oron-turn-client.ts: staged transport added beside the unchanged multipart request (untested).
+- tests/chat-upload-staging.test.ts written (first run pending).
+- chat-upload-staging.test.ts: 9/10 on first run; the session-cap case created sessions with timestamps ahead of the wall clock (test source); fixed, rerun pending.
+- tests/chat-upload-transport-sites.test.ts written (first run pending).
+- chat-upload-staging.test.ts: client restage case added (run pending).
+- chat-upload-staging.test.ts: 11/11; mutation checks (digest check, request binding, single-winner claim removed in turn) each fail one test, restored. Owner-scoped lookup case added (run pending).
+- build:vercel exit 0 with /api/chat-uploads/[[...path]] listed. tests/vercel-chat-uploads.e2e.mjs written (first run pending).
+- vercel-chat-uploads.e2e.mjs under `next start` behind a 4.5 MB proxy: 2/2 on first run (real HTTP, real Chrome through playwright-core installed outside the repo).
+- Sites build exit 0. Compiled Worker under local wrangler (synthetic identity headers, local D1 and R2): GET /api/chat-uploads answers `multipart`, staging POST and DELETE answer 404, and one 6,292,576 byte multipart POST /api/chat reaches the model step (503, no key locally). vinext routes the new static segment ahead of the catch-all.
+- Vercel limits read from vercel.com/docs/functions/limitations on 2026-12-02. Audit and docs next.
+- docs/vercel-runtime/ATTACHMENTS.md written.
+- MIGRATION.md gate 10, architecture.md, design.md and decisions.md updated (one command). Final verification pending.
+- Final evidence on Node v24.23.0 (local only, real exit statuses):
+  - `npx tsc --noEmit -p .` exit 0 after the fresh builds (one earlier run exited 2 on stale git-ignored `.next/types/validator.ts` only, as in phase 2).
+  - `npx eslint app/oron-turn-client.ts app/api/chat-uploads lib/host/request-limits.ts lib/oron/chat-upload-staging.ts tests/chat-upload-staging.test.ts tests/chat-upload-transport-sites.test.ts tests/vercel-chat-uploads.e2e.mjs` exit 0, no output.
+  - `node --experimental-loader ./tests/node-loader.mjs --test tests/chat-upload-staging.test.ts tests/chat-upload-transport-sites.test.ts tests/conversation-turns.test.ts tests/outbox.test.ts tests/vercel-host-contract.test.ts tests/host-identity-sites.test.ts tests/persistence-contract.test.ts tests/persistence-hosted.test.ts tests/model-attachments.test.ts` exit 0: 122 tests, 122 pass.
+  - `npm run build` (Sites) exit 0; `npm run build:vercel` exit 0.
+  - `ORON_PLAYWRIGHT_DIR=<dir with playwright-core> ORON_CHROME_PATH=<chrome> node --test tests/vercel-chat-uploads.e2e.mjs tests/vercel-next-start.e2e.mjs` exit 0: 5 tests, 5 pass (playwright-core 1.56.1 installed outside the repo; without it the browser case skips).
+  - Audit greps: `grep -rnE "content-length|formData\(\)|arrayBuffer\(\)|request\.text\(\)|request\.json\(\)|_BYTES\s*=" app lib components` and `grep -n "request\.\(text\|json\|formData\|arrayBuffer\|body\)" -r lib/oron app`.
+  - Sites compiled Worker check: `npm run build`, drizzle/*.sql applied to local D1, `npm run start -- --port 3311` with a synthetic `.dev.vars` beside `dist/server/wrangler.json`, then curl with synthetic `oai-authenticated-user-*` headers.
+- Not run: the full `npm run test:backend` suite and whole-repo lint (verification was scoped to this change), Node 22.13, any Vercel deployment, hosted stores, a live model.
+- No edit to the shared catch-all route, auth.ts, attachments.ts, next.config.ts, package.json or the host composition.
+
+## Attachment review fixes (from 065e60a)
+
+- Plan: (1) admission is one INSERT whose WHERE counts the owner's sessions, so the cap cannot be exceeded by any interleaving and no admitted session is ever evicted; (2) each session is a generation bound in SQL to the privacy revision, its conversation and its turn key at open; part and send re-check that binding in the same statement or lookup; a cancelled turn, a deleted conversation or a newer revision invalidates it and the sweep removes it. No freeze module exists on any pushed branch; asked the owner where it lives.
+- chat-upload-staging.ts: atomic admission count, generation binding (liveSql), closeChatUploadsFor (untested).
+- route: send admits under the generation's revision and refuses a different client revision; DELETE by request ID (untested).
+- oron-turn-client.ts: a discard on a staged host also asks for the staged bytes to be removed (untested).
+- chat-upload-staging.test.ts: 11/11 after the module change; interleaving, generation and invalidation cases added (first run pending).
+- chat-upload-staging.test.ts 16/16 on first run; mutation checks (cap out of the insert, revision out of liveness, cancelled turn out of liveness, no generation revision forwarded, client revision not compared) each fail 1 to 3 tests; restored, 16/16. e2e HTTP case extended (run pending after build).
+- build:vercel exit 1 on a test type (sessions() lacked privacyRevision); fixed, rebuild pending.
+- e2e 2/2 after rebuild (forget, discard and 20-open burst over HTTP under next start). ATTACHMENTS.md updated for the review fixes.
+- Milestone 1 evidence (Node v24.23.0, local): tsc exit 0; scoped eslint exit 0; staging, transport, conversation-turns, outbox and host-contract tests 111/111; build:vercel exit 0; Sites build exit 0; vercel-chat-uploads e2e 2/2. Broad offline suite runs on the pushed commit in a detached worktree.
+- Milestone 1 pushed as ff450dc. Milestone 2 plan: lib/host/write-freeze.ts (provisional seam, no freeze module is published), staging writes and housekeeping refuse while frozen, lib/host/persistence/transient.ts (export refuses staging rows and objects; purge with proof). write-freeze.ts written (untested).
+- chat-upload-staging.ts: refuses writes and skips housekeeping while the host is frozen (untested).
+- route: every staging write answers 503 writes_frozen with Retry-After while the host is frozen (untested).
+- lib/host/persistence/transient.ts written (untested).
+- rehearsal.ts: exportSnapshot refuses a source with transient state (new code transient_state) (untested).
+- chat-upload-staging.test.ts: freeze, export refusal and purge proof case added (first run pending).
+- Milestone 1 broad offline suite on ff450dc (detached worktree, npm run test:backend): exit 0, 3638 tests, 3620 pass, 0 fail, 18 skipped (opt-in live).
+- Freeze case 17/17 on first run; mutation checks (sweep ignoring the freeze, export not checking transient state) each fail it; restored. staging + persistence-* + host-contract 55/55. Docs updated (ATTACHMENTS, PERSISTENCE, decisions).
+- Milestone 2 evidence (Node v24.23.0, local): scoped eslint exit 0; build:vercel exit 0; Sites build exit 0; e2e (vercel-chat-uploads, vercel-next-start) 5/5; tsc exit 0 with the git-ignored .next/types removed (the Sites build run after build:vercel rewrites .next/types/routes.d.ts, and tsc then exits 2 on .next/types/validator.ts only). Broad suite runs on the pushed commit.
+
+## Review of f95391e (owner, 08:12): join the durable freeze, epoch-bound purge
+
+- Findings read from `origin/codex/oron-vercel-write-freeze` afa943d (not modified): the freeze fences `db()` and `runtime().BUCKET` (`lib/host/cutover/fence.ts`, `runtime.ts`); every write takes a durable admission row (`migration:admission:*` in `keys`) in the statement that checks `migration:freeze`; `fencedApi(handle)` gives a request one scope and answers 503 if any write inside was refused; freeze state is `{ epoch, token, status }`, an epoch is never reused after a thaw; `awaitDrain` and `confirmQuiescent` call `exportSnapshot` for the digest.
+- Consequence: staging already writes only through `db()` and `runtime().BUCKET`, so it joins durable admission once the branches are combined. My `lib/host/write-freeze.ts` boolean is fixture evidence only and is to be removed.
+- Plan (in order):
+  1. Merge afa943d into this branch (real merge, both sides kept; their branch untouched). Delete `lib/host/write-freeze.ts`, `ChatUploadFrozenError`, `assertWritable` and the preflight in the route. Export the staging route through `fencedApi(handle)`.
+  2. Sweep: a refused write must not be swallowed as an ordinary failure; rethrow `isFreezeRefusal` errors.
+  3. `purgeTransientState`: default-disabled (`enabled: true` required, CLI only, no route); bound to an operator-held `{ epoch, token }`; every delete statement conditional on that freeze row and on zero admissions; refuses an epoch or token change; writes an epoch-bound proof row `migration:transient-purge`; the proof is void after any thaw because the epoch is spent. Note for the freeze agent: `awaitDrain` will fail closed with `transient_state` until the purge has run, and a thaw-blocking hold would need a change in its branch.
+  4. Tests (synthetic): in-flight part upload vs drain (admission row visible, drain waits, purge refused while admitted); thaw and refreeze during the purge (refused, no proof); frozen staging routes answer 503 from the fence; purge disabled by default.
+  5. Then payload parity: inbox image event (new static routes `/api/service/inbox/image` and `/api/service/inbox/staged-events`, in-process call to the unchanged events handler, Sites answers 404 so the bridge falls back to inline JSON) and streamed Markdown and wiki exports.
+- Also: remove trailing blank lines in the two Markdown files `git diff --check` reports.
+- Milestone 2 broad suite on f95391e is running in ~/repos/.oron-wt-m2 (log /tmp/backend-m2.log).
+- Milestone 2 broad suite on f95391e: exit 0, tests 3639,pass 3621,fail 0,skipped 18,. Trailing blank lines removed from decisions.md and PERSISTENCE.md.
+
 ## Cutover write freeze (branch codex/oron-vercel-write-freeze, from 1089982)
 
 - Design: admission rows and one freeze row in `keys` under `migration:`; admit is `INSERT ... WHERE NOT EXISTS(freeze)`. Fence at the storage binding (lib/host/cutover/fence.ts) so no route needs classifying; request scope via AsyncLocalStorage; 503 + Retry-After when a scope's write was refused; callbacks admitted first and get 503 without Retry-After. No expiry anywhere; drain timeout marks the freeze failed and it stays frozen.
@@ -81,3 +145,47 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - Compiled Worker fence-on test (tests/cutover-fence-workerd.e2e.mjs): the wrapper returns 503 (logged) but the client sees an empty 500. Investigating what the Sites/vinext layer does with the response. Do not use `git checkout` on cutover files: uncommitted work lives there.
 - Cause found by the compiled Worker test: on Sites, build/sites-worker.ts answers /api/telegram/webhook itself and never reaches the API route, so the Telegram ingress was unfenced there (500 instead of 503, storage fence still refused the write). Wrapped that entry with fencedApi and retainStarted. Rebuilding.
 - Admitted-dispatch repair evidence, Node v24.23.0, all exit 0, fixture only, every outbound request intercepted: tsc; lint 0 errors; test:backend 3639 tests, 3621 pass, 0 fail, 18 skipped; Sites build; workerd (4 CI files plus cutover-fence-workerd) 66 tests, 56 pass, 0 fail, 10 skipped; build:vercel; next start e2e 4/4. cutover-fence-workerd added to the CI workerd step. Next milestones queued: rollback branch; Sites operator snapshot/controls path.
+- Merged afa943d (2ce02f4; doc conflicts were append-only, both sides kept); staging + cutover + persistence-hosted tests 42/42 on the merge. Removed lib/host/write-freeze.ts and every preflight; staging route exported through fencedApi; freeze refusals rethrown from sweep, close and send cleanup (one command; tests pending).
+- transient.ts: purge is default-disabled, bound to an operator-held freeze epoch and token, refuses admitted writers and epoch changes, records an epoch-bound proof (untested).
+- transient.ts: freeze key names repeated locally to avoid an import cycle (admission -> rehearsal -> transient).
+- chat-upload-staging.test.ts: fixture freeze case replaced by the combined durable-freeze case (fence on; in-flight upload vs drain; thaw/refreeze during purge) (first run pending).
+- Combined case first run: 16/17; the test expected 503 for a request that writes nothing (different bytes for a stored slot, answered 409 from reads alone); test corrected to upload to an empty slot, and that 409 is now asserted. Rerun pending.
+- Combined case: the frozen send now uses a complete session (an incomplete one answers 409 from reads alone). Rerun pending.
+- Combined durable-freeze case 17/17. Mutation checks: row delete not bound to the epoch fails it; route not exported through fencedApi fails it; restored 17/17. Next: tsc, lint, cutover + persistence tests, builds, e2e, docs (ATTACHMENTS freeze section, PERSISTENCE, decisions), commit, push, broad suite; then inbox image and export streaming per the plan above.
+- tsc exit 2 on closure-assigned test variables narrowed to never; declared with a cast, rerun pending. eslint exit 0; cutover + persistence + host-contract + transport tests 58/58.
+- tsc exit 0. Remaining for this milestone: build:vercel, Sites build, staging test rerun, e2e, docs (ATTACHMENTS.md freeze section still describes the removed write-freeze.ts shim and the boolean purge: rewrite it; PERSISTENCE.md transient paragraph; decisions.md entry), commit, push, broad suite in a detached worktree.
+- Docs rewritten for the durable freeze (ATTACHMENTS freeze section, PERSISTENCE transient paragraph, decisions entry).
+- Milestone 3 checks: build:vercel exit 0; Sites build exit 0; compiled e2e (tests/vercel-chat-uploads.e2e.mjs and tests/vercel-next-start.e2e.mjs as listed) 5/5; staging + transport + cutover tests rerun after the builds (see commit). Broad suite started in a detached worktree.
+
+## Payload parity: inbox image event (after e1bc6e3)
+
+- Design changed from the earlier plan (no staging): one 4 MiB image plus its event JSON (bounded at 20,000 bytes) fits in one request when the image travels as raw bytes, so no transient state is needed. New static route `POST /api/service/inbox/image-event` (multipart: `event` JSON without `image.data`, `image` file). It checks service access, bounds the body (4 MiB + 20,000 + 8,192 framing = 4,222,496 bytes, under 4,500,000), rebuilds the original JSON event with base64 and calls the unchanged catch-all `POST /api/service/inbox/events` in process. `events` with inline base64 is untouched (Sites and small images keep working).
+- Bridge client (`site/scripts/personal-inbox-bridge/core.mjs`): new `eventRequest` sends image events to `image-event` and falls back to `events` JSON on 404 or 405; `bridge.mjs` uses it for the `events` endpoint only. The spool format is unchanged.
+- Tests planned: `site/tests/inbox-image-event.test.ts` (real HTTP behind the 4.5 MB cap, Vercel composition, fence on): 4 MiB image refused inline by the cap and accepted through `image-event`; same event id as the inline form (dedup); owner image download returns the same bytes; negative cases; fallback on 404.
+
+## Review of e1bc6e3 (owner, 08:21)
+
+- Fixed: the merge left `||||||| 1089982` diff3 base markers in architecture, decisions, design, PERSISTENCE and PROGRESS (my cleanup removed only the other three marker kinds). Each base block was empty; markers removed, both sides' sections kept (checked: no line of afa943d's docs is missing). `git diff --check f95391e` is clean. The `||||||| 79b8346` lines in three docs are already in 1089982 and on the freeze branch and are not touched here.
+- Inbox image-event route (uncommitted, moved to ~/repos/.oron-paused/service-route) is paused until the purge fix is pushed.
+- Purge findings accepted: HELD omits `status='drained'`; a database read before an object delete cannot stop a thaw during the delete.
+- Plan:
+  1. `exportSnapshot` gains `transient: "refuse" | "exclude"` (default refuse). The freeze digest must ignore transient state or a source with staged files can never reach `drained`: one line in `sourceDigest` (`lib/host/cutover/admission.ts`) passes `"exclude"`. That is the only edit to a freeze file on this branch and is reported to the freeze agent as a required change in its branch.
+  2. One durable purge claim: a single batch inserts `migration:transient-purge-claim` `{ epoch, claim, purgeToken, operator: sha256(operator token), startedAt }` and rotates the freeze row's token to `purgeToken`, only where the freeze row has this epoch, this operator token, `status='drained'`, and zero admissions. From then `thaw(operator token)` is refused by its own `WHERE` (`stale_freeze`) with no change to `thaw`. No writer can be admitted (freeze row exists) and none was (zero admissions), so the claim covers a quiet interval.
+  3. Deletes and verification run under the claim; the finish is one batch: proof row (where the claim is held and no transient row exists), token restored to the operator's, claim removed. Objects are listed empty twice before it.
+  4. Crash recovery: a claim left behind keeps the source frozen and unthawable. Rerunning the purge with the same epoch and operator token resumes it (hash match); `releaseTransientPurge` restores the token without a proof.
+  5. Tests: draining and failed refused; object delete paused while `thaw` is attempted (refused, purge completes, then thaw works); crash after claim, resume, release; wrong token cannot resume.
+- rehearsal.ts: transient kinds and prefixes are outside the snapshot namespace (table filter, object listing); exportSnapshot option transient refuse|exclude (default refuse). admission.ts sourceDigest passes exclude (the one freeze-file edit). Untested; purge rewrite next.
+- transient.ts rewritten: HELD requires status drained; durable claim rotates the freeze token (thaw excluded); finish batch writes proof, restores token, removes claim; resume and releaseTransientPurge. rehearsal.ts: an empty restore target also holds no transient state. Tests next.
+- Combined case rewritten for the claim: 17/17. Mutations each fail it: HELD without drained; claim that does not rotate the token; digest that does not exclude transient state. (The admission.ts line was reverted by my mutation cleanup and reapplied.) Next: tsc, lint, cutover + persistence tests, both builds, e2e, docs, push.
+- Broad suite on e1bc6e3: exit 0, tests 3656, pass 3638, fail 0, skipped 18. Purge-claim checks: tsc 0, eslint 0, staging + cutover + persistence + host-contract tests 75/75. Docs updated (ATTACHMENTS, PERSISTENCE, decisions). Builds and e2e running.
+- Milestone 4 checks: vercel build=0 tests 2 pass 2 fail 0 sites build=0 . Pushed; broad suite started in a detached worktree (log ~/repos/.oron-paused/backend-m4.log). Resume inbox image-event from ~/repos/.oron-paused/service-route.
+
+## Review of af15686 (owner, 08:28): one executor per purge claim
+
+- Inbox image-event work paused again, uncommitted: route in ~/repos/.oron-paused/inbox/service, bridge edits (core.mjs eventRequest, bridge.mjs) as ~/repos/.oron-paused/inbox/bridge.diff. Test file not yet written (plan: Vercel-composition harness like chat-upload-staging.test.ts with SITE_OWNER_PRIVATE and SERVICE_TICKS_ENABLED true, `./inbox-generation` stubbed, connect through `/api/service/inbox/connect`, event shape as `eventBody` in tests/inbox-api.test.ts, owner image at `GET /api/inbox/{id}/image`).
+- Finding accepted: `releaseTransientPurge` and a same-token resume can act while the first executor is awaiting an object list or delete.
+- Plan: the claim records one `executor` id. A call that finds a claim is refused (`claimed`) unless it passes `processConfirmedStopped: true`; release needs the same attestation (`not_attested`). Takeover rotates the claim's purge token and executor in one batch with the freeze row; release restores the operator token. Either way the old executor's next `HELD` check fails, and it now checks immediately before every object delete, so a paused executor does no I/O after it resumes. Residual, documented: a delete request already sent cannot be recalled.
+- Tests: active purge (paused in the object list) plus release without attestation, thaw, and same-token resume, all refused; attested release then thaw, then the paused executor resumes and issues no delete and no row change; attested takeover while paused, second finishes, first does nothing.
+- transient.ts: executor id on the claim; resume needs takeover attestation and rotates the purge token; release needs attestation; freeze re-read before each object delete (untested).
+- One-executor fix: combined case 17/17; mutations each fail it (no re-read before object delete; resume without attestation; release without attestation). tsc 0, eslint 0, staging + cutover + persistence + host-contract 75/75. Broad suite on af15686: exit 0, tests 3656, pass 3638, fail 0, skipped 18. Docs updated. Next: push, builds, broad suite on this commit, then resume inbox (see paused paths above).
+- Broad suite on e3e8390 (same source as 99aa4e1, which only removes a blank line in decisions.md): exit 0, tests 3656, pass 3638, fail 0, skipped 18. build:vercel exit 0 and Sites build exit 0 on 99aa4e1. Resuming inbox image-event from ~/repos/.oron-paused/inbox (route + bridge.diff).

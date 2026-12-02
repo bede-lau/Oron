@@ -103,6 +103,10 @@ Integration blockers:
 8. **The pair claim on hosted Blob is untested.** It relies on `allowOverwrite: false` refusing an existing pathname atomically under concurrency, on a leading `.` being an accepted pathname, and on an uncached read immediately after the write. The local race test proves the protocol on a fake port, not the provider's atomicity. A damaged or foreign marker needs manual removal before a rerun; a losing database keeps a restore record that only a different, empty object store can complete.
 9. **The existing empty private Preview Blob store** can be the target once the database exists; until then nothing can be restored or certified, because certification needs both stores.
 
+## Transient transport state (added on `codex/oron-vercel-attachments`)
+
+Staged chat attachments are rows (`records.kind = 'chat-upload-staging'`) and objects (`chat-upload-staging/`) that exist only while a browser assembles one message. They are not part of a snapshot. `exportSnapshot` refuses a source that holds any (`transient_state`), before it reads a table. `purgeTransientState` (`site/lib/host/persistence/transient.ts`) is a default-disabled operator action bound to one freeze epoch and token: it needs a drained freeze, takes one durable claim (`migration:transient-purge-claim`) that makes `thaw` fail until the proof is written, can be resumed or released after a crash, and records an epoch-bound proof (`migration:transient-purge`). Transient rows and objects are outside the snapshot namespace; the freeze digest ignores them and an export still refuses a source that holds any. Sites never creates this state, so an export from Sites is unaffected. Details: [ATTACHMENTS.md](ATTACHMENTS.md).
+
 ## Write freeze: unresolved gates
 
 1. **No control path for the Sites source.** The CLI reaches the hosted synthetic store only. How an operator starts and ends a freeze on the Sites database (it must not be a public route) is undecided.

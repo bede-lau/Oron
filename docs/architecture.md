@@ -369,7 +369,6 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 - The inner loop continues with `previous_response_id`, so requests are sent with `store: true`. OpenAI therefore retains the task instruction, the model's actions and the screenshots of the public store pages as stored response state under its own retention policy. Oron keeps no screenshots: they are held in memory for one turn and never written to a store or log. This is one reason nothing private may enter the VM.
 - The executor service keeps jobs and leases in memory and is single-instance: run one process. Jobs are lost on restart; sandboxes are not, so the service reconciles against the provider on start and every minute, and the provider TTL is the backstop. Stored jobs are capped (200) and finished jobs are dropped after 24 hours; a job whose sandbox is not confirmed removed is kept until it is. A request key names one task; reuse for a different task is refused.
 
-
 ## Tracked Telegram calendar commitments
 
 An ordinary owner commitment can start in typed, unscoped chat in Telegram or on the web. The shared model router selects `capture_personal_commitment` and proposes literal fields from that turn. The handler checks those fields, resolves a single local day and one-off reminder time, and uses the existing private review in chat. An exact confirmation can resume the latest review after a detour. The follow-up write checks that the review still exists, matches the proposal, and is current. It records that review message as evidence. A reminder is optional and delivery leaves the commitment unfinished. The provider-backed invitation path below uses its own evidence and approval rules.
@@ -632,6 +631,18 @@ Both adapters reject every other condition instead of ignoring it. A store whose
 - The prefix `.oron-migration/` is reserved: it is skipped by export, by the empty-target check and by verification, and the gated bucket refuses the application any read, write, delete or listing of it. The restore record stays under `migration:` in `keys`, which is also outside the export.
 - An object store that already carries a marker is never restored into by another database (`target_not_empty` for a fresh database, `pair_mismatch` for a resumed one), and a marker is never overwritten.
 - Failure order: a claim without certification is closed and is completed by a rerun that keeps the same marker; certification without the claim cannot happen. No code path deletes or replaces a marker; removing one is an operator action.
+
+## Request size seam (chat attachments on a host with a smaller body cap)
+
+Status: **implemented** on `codex/oron-vercel-attachments`, **verified locally** with fixtures. Sites is unchanged. Nothing is deployed.
+
+| Contract | Sites | Vercel |
+|---|---|---|
+| Chat attachment transport (`site/lib/host/request-limits.ts`) | `multipart`: one request to `/api/chat` | `staged`: one request per file to `/api/chat-uploads`, then `send` |
+| Who decides | the composition root (`HOST_KIND`), never a request value | same |
+| Limits | 5 files, 4 MiB each, 6 MiB combined (`lib/oron/attachment-types.ts`) | the same constants, checked at open, at send and by the chat handler |
+
+Module boundaries: `lib/oron/chat-upload-staging.ts` owns staging records (`records.kind = 'chat-upload-staging'`) and objects (`chat-upload-staging/{owner}/{reference}/`) through the existing `db()` and `BUCKET` ports. `app/api/chat-uploads/[[...path]]/route.ts` owns HTTP and depends on the chat route only through its exported `POST` handler, which it calls with the rebuilt multipart request. The chat handler, `auth.ts`, `attachments.ts` and the host composition do not know staging exists. The full contract is in [vercel-runtime/ATTACHMENTS.md](vercel-runtime/ATTACHMENTS.md).
 
 ## Cutover write freeze (synthetic, off by default)
 
