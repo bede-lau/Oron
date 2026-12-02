@@ -30,6 +30,7 @@ test('signed students explicitly search, check and review a restaurant handoff w
   const context=await browser.newContext({timezoneId:'Europe/London'}),page=await context.newPage();page.setDefaultTimeout(8_000);page.on('pageerror',error=>errors.push(error.message));
   await page.route('https://student.example.test/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><main></main><script type="module" src="'+entry+'"></script>'}));await page.route('**'+entry,route=>route.fulfill({contentType:'application/javascript',body:script}));
   await page.route('**'+endpoint,async route=>{const body=route.request().postDataJSON(),response=await f.request(actor,endpoint,'POST',body),text=await response.text();apiCalls.push({actor,body,status:response.status});await route.fulfill({status:response.status,contentType:'application/json',body:text}).catch(()=>{});});
+  await page.addInitScript(value=>{Date.now=()=>value;},now);
   await page.goto('https://student.example.test/');return page;
  }
  const [a,b]=await Promise.all([open('student-a'),open('student-b')]);const panel=page=>page.getByRole('region',{name:'Find a restaurant'});
