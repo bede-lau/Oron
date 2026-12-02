@@ -564,3 +564,7 @@ A private owner can reopen a linked pending action by its commitment number. The
 ## Owner drafts from the selected Gmail body
 
 A typed owner request with a direct message link can open one Gmail inline plain-text body and use the existing interpretation model to propose a literal task. The private workspace selector sees neither the link nor email. The extractor receives only the bounded unquoted text and mail direction. Attachments, forwarded parts, quoted replies and signatures never enter its input. The result has no tools other than reporting a candidate. The existing atomic commitment confirmation reopens the exact message and verifies its text digest against the review.
+
+## Social reader candidate for Vercel
+
+`social-media-service/` is the Railway reader, vendored unmodified. `social-reader-vercel/` is a separate Next app holding a candidate with the same HTTP contract: `lib/core.mjs` (generated from the vendored source), `lib/handler.mjs` (contract), `lib/leases.mjs` (two expiring lease slots through a D1-shaped store port) and `lib/binding.mjs` (approved configuration, else 404; no store, 503). The app reaches a reader only through `summarizeSocialLink`, whose origin rule accepts Railway or one exactly named origin. Contract, evidence and cutover: `docs/vercel-runtime/SOCIAL-READER.md`.
