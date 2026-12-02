@@ -41,7 +41,7 @@ export function createMemoryArchive(): Archive {
 export const RESTORE_STATE_KEY = "migration:restore";
 /** Objects under this prefix belong to the migration, not the application: never exported, compared or served. */
 export const RESERVED_OBJECT_PREFIX = ".oron-migration/";
-/** Written to the object store at certification. It binds that store to one database's restore. */
+/** Created, if absent, in the object store before any application row or object is written. It binds that store to one database's restore. */
 export const PAIR_MARKER_KEY = `${RESERVED_OBJECT_PREFIX}restore-pair.json`;
 const TABLES = [
   { name: "keys", pk: "key", integerPk: false, filter: " AND \"key\" NOT LIKE 'migration:%'" },
@@ -196,6 +196,23 @@ async function readMarker(bucket: R2Bucket): Promise<PairMarker | "invalid" | nu
     return value.version === 1 && typeof value.manifest === "string" && typeof value.epoch === "string" && typeof value.pair === "string" && value.pair ? { version: 1, manifest: value.manifest, epoch: value.epoch, pair: value.pair } : "invalid";
   } catch { return "invalid"; }
 }
+/**
+ * Claims the object store for this restore with the store's own create-if-absent write. Whatever that write
+ * reports (created, refused, or a lost response), the marker now in the store decides: this restore's own means
+ * claimed, anything else means the store is not this restore's. A marker is never replaced or removed here.
+ */
+async function claimPair(bucket: R2Bucket, state: RestoreState) {
+  const existing = await readMarker(bucket);
+  if (sameMarker(existing, state)) return;
+  if (existing) throw new MigrationError("pair_mismatch", "The object store is bound to another restore. Nothing was written.");
+  let failure: unknown;
+  try { await bucket.put(PAIR_MARKER_KEY, JSON.stringify(markerOf(state)), { httpMetadata: { contentType: "application/json" }, onlyIf: { etagDoesNotMatch: "*" } }); }
+  catch (error) { failure = error; }
+  const claimed = await readMarker(bucket);
+  if (sameMarker(claimed, state)) return;
+  if (claimed) throw new MigrationError("pair_mismatch", "Another restore claimed the object store first. Nothing was written.");
+  throw new MigrationError("pair_mismatch", "The object store could not be claimed. Nothing was written.", { cause: failure });
+}
 const sameMarker = (marker: PairMarker | "invalid" | null, state: RestoreState) => marker !== null && marker !== "invalid" && Boolean(state.pair) && marker.pair === state.pair && marker.manifest === state.manifest && marker.epoch === state.epoch;
 async function readState(db: D1Database): Promise<{ raw: string; state: RestoreState } | null> {
   const raw = await db.prepare("SELECT value FROM keys WHERE key=?").bind(RESTORE_STATE_KEY).first<string>("value");
@@ -265,12 +282,15 @@ export async function restoreSnapshot(input: Stores & { archive: Archive; manife
   } else {
     if (held.state.epoch !== manifest.epoch || held.state.manifest !== input.expectedDigest) throw new MigrationError("mixed_epochs", "The target holds a restore from another export.");
     if (held.state.status === "verified") throw new MigrationError("already_verified", "The target is verified. It is not restored again.");
-    // A marker here can only be this restore's own, left by a certification that did not finish.
+    // A marker here can only be this restore's own claim.
     if (marker && !sameMarker(marker, held.state)) throw new MigrationError("pair_mismatch", "The object store is bound to another restore. Nothing was written.");
     if (held.state.expiresAt > started) throw new MigrationError("restore_in_progress", "Another restore holds the target lease.");
     const claimed = await db.prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?").bind(JSON.stringify(next), started, RESTORE_STATE_KEY, held.raw).run();
     if (!claimed.meta.changes) throw new MigrationError("restore_in_progress", "Another restore claimed the target first.");
   }
+
+  // The database is claimed above; the object store is claimed here. No application row or object precedes this.
+  await claimPair(bucket, next);
 
   const summary: RestoreSummary = { token, rowsWritten: 0, rowsSkipped: 0, objectsWritten: 0, objectsSkipped: 0 };
   for (const entry of manifest.tables) {
@@ -350,16 +370,8 @@ export async function verifyRestore(input: Stores & { manifest: Manifest; expect
   }
   findings.push(...await linkFindings(db, present, manifest.pageSize));
   if (!findings.length) {
-    // Bind the pair first, then certify. A failure in between leaves a marker and an uncertified database, which
-    // every gate treats as closed and which a rerun completes with the same marker.
-    const existing = await readMarker(bucket);
-    if (existing && !sameMarker(existing, held.state)) throw new MigrationError("pair_mismatch", "The object store is bound to another restore. The target was not certified.");
-    if (!existing) {
-      await requireLease(db, token, now());
-      try { await bucket.put(PAIR_MARKER_KEY, JSON.stringify(markerOf(held.state)), { httpMetadata: { contentType: "application/json" } }); }
-      catch (error) { throw new MigrationError("pair_mismatch", "The pair marker could not be written. The target was not certified.", { cause: error }); }
-      if (!sameMarker(await readMarker(bucket), held.state)) throw new MigrationError("pair_mismatch", "The pair marker did not read back from the object store. The target was not certified.");
-    }
+    // The pair was claimed before the first write. Certification only confirms the claim; it never writes the marker.
+    if (!sameMarker(await readMarker(bucket), held.state)) throw new MigrationError("pair_mismatch", "The object store does not carry this restore's claim. The target was not certified.");
     const verified: RestoreState = { ...held.state, status: "verified" };
     // The scans above take time. The same statement that certifies the target also requires the lease to be unexpired now.
     const finished = now();

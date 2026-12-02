@@ -11,7 +11,7 @@ type BlobBody = Uint8Array;
 type BlobInfo = { pathname: string; size: number; uploadedAt: Date; etag: string; contentType?: string | null; contentDisposition?: string };
 /** Satisfied structurally by the `put`, `get`, `head`, `del` and `list` functions of `@vercel/blob` bound to one store token. */
 export interface BlobPort {
-  put(pathname: string, body: BlobBody, options: { access: "private"; addRandomSuffix: false; allowOverwrite: true; contentType?: string }): Promise<{ pathname: string; etag: string }>;
+  put(pathname: string, body: BlobBody, options: { access: "private"; addRandomSuffix: false; allowOverwrite: boolean; contentType?: string }): Promise<{ pathname: string; etag: string }>;
   get(pathname: string, options: { access: "private"; useCache: false }): Promise<null | { statusCode: number; stream: ReadableStream<Uint8Array> | null; blob: { pathname: string; contentType: string | null; size: number | null; uploadedAt: Date; etag: string; contentDisposition: string } }>;
   /** Rejects with an error named BlobNotFoundError when the pathname does not exist. */
   head(pathname: string): Promise<BlobInfo>;
@@ -20,6 +20,13 @@ export interface BlobPort {
 }
 type PutValue = string | ArrayBuffer | ArrayBufferView | Blob | ReadableStream | null;
 export const BLOB_LIST_LIMIT = 1000;
+/** True for exactly the create-if-absent condition, false for none, and an error for any other. */
+export function isCreateOnly(onlyIf: unknown) {
+  if (onlyIf === undefined) return false;
+  const condition = onlyIf as Record<string, unknown> | null;
+  if (condition && typeof condition === "object" && !(condition instanceof Headers) && Object.keys(condition).length === 1 && condition.etagDoesNotMatch === "*") return true;
+  throw new Error("This store supports only the create-if-absent condition.");
+}
 
 /** Per-byte escape, so a key prefix always maps to a pathname prefix. */
 export function blobPathname(key: string) {
@@ -57,11 +64,17 @@ const notFound = (error: unknown) => error instanceof Error && error.name === "B
 
 export function createBlobR2(port: BlobPort): R2Bucket {
   const bucket = {
-    async put(key: string, value: PutValue, options?: { httpMetadata?: R2HTTPMetadata; customMetadata?: Record<string, string> }) {
+    /**
+     * `onlyIf: { etagDoesNotMatch: "*" }` is create-if-absent, carried by the store's own `allowOverwrite: false`.
+     * The store does not name that refusal, so a refused or failed create rejects; the caller reads the key to
+     * learn which. Every other condition is refused here rather than ignored.
+     */
+    async put(key: string, value: PutValue, options?: { httpMetadata?: R2HTTPMetadata; customMetadata?: Record<string, string>; onlyIf?: unknown }) {
+      const createOnly = isCreateOnly(options?.onlyIf);
       if (options?.customMetadata && Object.keys(options.customMetadata).length) throw new Error("Custom object metadata is not supported by this store.");
       const bytes = await toBytes(value);
       const contentType = options?.httpMetadata?.contentType;
-      const saved = await storeCall("object store", () => port.put(blobPathname(key), bytes, { access: "private", addRandomSuffix: false, allowOverwrite: true, ...(contentType ? { contentType } : {}) }));
+      const saved = await storeCall("object store", () => port.put(blobPathname(key), bytes, { access: "private", addRandomSuffix: false, allowOverwrite: !createOnly, ...(contentType ? { contentType } : {}) }));
       return describe(key, { size: bytes.byteLength, uploadedAt: new Date(), etag: saved.etag, contentType });
     },
     async head(key: string) {

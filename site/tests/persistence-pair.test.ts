@@ -117,64 +117,127 @@ test('the marker is outside the export inventory and the comparison, and a store
   assert.deepEqual(await hostedStatus({ db: db1, bucket: a.bucket }, export1.expectedDigest), { bindable: true }, 'the original pair is untouched');
 });
 
-test('an unavailable, lost or partial marker write never certifies, and a rerun completes the same pair', async () => {
+const appRows = async (db: D1Database) => Number(await db.prepare("SELECT (SELECT COUNT(*) FROM keys WHERE key NOT LIKE 'migration:%')+(SELECT COUNT(*) FROM records)+(SELECT COUNT(*) FROM telegram_updates) AS total").first('total'));
+const appObjects = (store: ReturnType<typeof blobStore>) => [...store.fake.blobs.keys()].filter(name => name !== MARKER);
+
+test('two databases racing into one empty Blob store: one create-if-absent claim wins, the loser writes no application row or object, the winner certifies', async () => {
   const export1 = await synthetic(), digest = export1.expectedDigest;
-  const faults: Array<[string, Parameters<typeof faulty>[1], boolean]> = [
-    ['unavailable', { put: async () => { throw new Error('synthetic object store outage'); } }, false],
-    ['lost', { lose: true }, false],
-    ['partial', { truncate: true }, true],
-  ];
-  for (const [name, fault, leavesMarker] of faults) {
+  const dbs = [await database(), await database()], shared = blobStore();
+  // Both runs pass the empty-target checks and claim their own database, then reach the object-store claim together.
+  let arrived = 0, release!: () => void;
+  const both = new Promise<void>(resolve => { release = resolve; });
+  const writes = [0, 0];
+  const racer = (index: number) => new Proxy(shared.bucket, { get(target, property) {
+    const value = Reflect.get(target, property) as (...args: unknown[]) => unknown;
+    if (property !== 'put') return typeof value === 'function' ? value.bind(target) : value;
+    return async (key: string, body: unknown, options: { onlyIf?: unknown }) => {
+      if (key === PAIR_MARKER_KEY) {
+        assert.deepEqual(options.onlyIf, { etagDoesNotMatch: '*' }, 'the claim is the store\'s conditional write');
+        if ((arrived += 1) === 2) release();
+        await both;
+      } else writes[index] += 1;
+      return value.call(target, key, body, options);
+    };
+  } }) as R2Bucket;
+  const clock = 1;
+  const results = await Promise.allSettled(dbs.map((db, index) => restoreSnapshot({ db, bucket: racer(index), ...export1, now: () => clock, leaseMs: 1000 })));
+  assert.equal(arrived, 2, 'both runs reached the claim before either finished it');
+  const winner = results.findIndex(result => result.status === 'fulfilled'), loser = 1 - winner;
+  assert.ok(winner >= 0 && results[loser].status === 'rejected', JSON.stringify(results.map(result => result.status)));
+  assert.ok(fails('pair_mismatch')((results[loser] as PromiseRejectedResult).reason));
+
+  assert.equal(await appRows(dbs[loser]), 0, 'the loser wrote no application row');
+  assert.equal(writes[loser], 0, 'the loser wrote no application object');
+  assert.equal(writes[winner], 2);
+  assert.equal(appObjects(shared).length, 2);
+  assert.equal(JSON.parse(new TextDecoder().decode(shared.fake.blobs.get(MARKER)!.bytes)).pair, (await state(dbs[winner])).pair, 'the marker is the winner\'s and was not replaced');
+
+  const token = (results[winner] as PromiseFulfilledResult<{ token: string }>).value.token;
+  assert.equal((await verifyRestore({ db: dbs[winner], bucket: shared.bucket, manifest: export1.manifest, expectedDigest: digest, token, now: () => clock, accept: ['contentDisposition'] })).ok, true);
+  assert.deepEqual(await hostedStatus({ db: dbs[winner], bucket: shared.bucket }, digest), { bindable: true });
+  await closed({ db: dbs[loser], bucket: shared.bucket }, digest, 'not_verified');
+
+  // The loser can never take the store, during or after its lease, and never certifies against it.
+  const etag = shared.fake.blobs.get(MARKER)!.etag;
+  await assert.rejects(restoreSnapshot({ db: dbs[loser], bucket: shared.bucket, ...export1, now: () => clock + 5000 }), fails('pair_mismatch'));
+  assert.equal(shared.fake.blobs.get(MARKER)!.etag, etag);
+  assert.equal(await appRows(dbs[loser]), 0);
+  assert.deepEqual(await hostedStatus({ db: dbs[winner], bucket: shared.bucket }, digest), { bindable: true });
+  // With a store of its own, the loser's database completes as a separate pair.
+  const own = blobStore();
+  assert.equal((await restoreHostedSynthetic({ db: dbs[loser], bucket: own.bucket, ...export1, now: () => clock + 5000 })).report.ok, true);
+  await closed({ db: dbs[loser], bucket: shared.bucket }, digest, 'pair_mismatch');
+});
+
+test('a claim that fails, loses its response or lands damaged: nothing is written without a proven claim, and a retry keeps the same pair', async () => {
+  const export1 = await synthetic(), digest = export1.expectedDigest;
+  // Unavailable: the conditional write never reaches the store.
+  {
     const db = await database(), store = blobStore();
     let clock = 1;
-    const restored = await restoreSnapshot({ db, bucket: store.bucket, ...export1, now: () => clock, leaseMs: 1000 });
-    await assert.rejects(verifyRestore({ db, bucket: faulty(store.bucket, fault), manifest: export1.manifest, expectedDigest: digest, token: restored.token, now: () => clock, accept: ['contentDisposition'] }), fails('pair_mismatch'), name);
-    assert.equal((await state(db)).status, 'restoring', name);
-    assert.equal(store.fake.blobs.has(MARKER), leavesMarker, name);
+    await assert.rejects(restoreSnapshot({ db, bucket: faulty(store.bucket, { put: async () => { throw new Error('synthetic object store outage'); } }), ...export1, now: () => clock, leaseMs: 1000 }), fails('pair_mismatch'));
+    assert.equal(store.fake.blobs.size, 0);
+    assert.equal(await appRows(db), 0);
     await closed({ db, bucket: store.bucket }, digest, 'not_verified');
-    if (leavesMarker) {
-      // A damaged marker is never taken for this restore's own: it stops the rerun until an operator removes it.
-      clock += 2000;
-      await assert.rejects(restoreSnapshot({ db, bucket: store.bucket, ...export1, now: () => clock }), fails('pair_mismatch'));
-      store.fake.blobs.delete(MARKER);
-    }
-    clock += 2000;
     const pair = (await state(db)).pair;
+    clock += 2000;
     const rerun = await restoreHostedSynthetic({ db, bucket: store.bucket, ...export1, now: () => clock });
-    assert.deepEqual([rerun.report.ok, rerun.summary.rowsWritten, rerun.summary.objectsWritten], [true, 0, 0], name);
-    assert.equal((await state(db)).pair, pair, 'the pair identity survives the lease takeover');
-    assert.deepEqual(await hostedStatus({ db, bucket: store.bucket }, digest), { bindable: true }, name);
+    assert.deepEqual([rerun.report.ok, rerun.summary.rowsWritten, rerun.summary.objectsWritten], [true, 15, 2]);
+    assert.equal((await state(db)).pair, pair, 'the retry claims with the same pair identity');
+  }
+  // Lost response: the store accepted the claim, the caller saw an error. The stored marker proves the claim.
+  {
+    const db = await database(), store = blobStore();
+    const lostResponse = new Proxy(store.bucket, { get(target, property) {
+      const value = Reflect.get(target, property) as (...args: unknown[]) => unknown;
+      if (property !== 'put') return typeof value === 'function' ? value.bind(target) : value;
+      return async (key: string, ...rest: unknown[]) => { const result = await value.call(target, key, ...rest); if (key === PAIR_MARKER_KEY) throw new Error('synthetic timeout after the write'); return result; };
+    } }) as R2Bucket;
+    const result = await restoreHostedSynthetic({ db, bucket: lostResponse, ...export1, now: () => 1 });
+    assert.deepEqual([result.report.ok, result.summary.rowsWritten, result.summary.objectsWritten], [true, 15, 2]);
+    assert.deepEqual(await hostedStatus({ db, bucket: store.bucket }, digest), { bindable: true });
+  }
+  // Silently dropped: the store reported success and kept nothing.
+  {
+    const db = await database(), store = blobStore();
+    await assert.rejects(restoreSnapshot({ db, bucket: faulty(store.bucket, { lose: true }), ...export1, now: () => 1 }), fails('pair_mismatch'));
+    assert.equal(store.fake.blobs.size, 0);
+    assert.equal(await appRows(db), 0);
+  }
+  // Damaged: a marker that is not readable as this restore's is never adopted, replaced or removed by a rerun.
+  {
+    const db = await database(), store = blobStore();
+    let clock = 1;
+    await assert.rejects(restoreSnapshot({ db, bucket: faulty(store.bucket, { truncate: true }), ...export1, now: () => clock, leaseMs: 1000 }), fails('pair_mismatch'));
+    assert.equal(await appRows(db), 0);
+    assert.deepEqual(appObjects(store), []);
+    const etag = store.fake.blobs.get(MARKER)!.etag;
+    clock += 2000;
+    await assert.rejects(restoreSnapshot({ db, bucket: store.bucket, ...export1, now: () => clock }), fails('pair_mismatch'));
+    assert.equal(store.fake.blobs.get(MARKER)!.etag, etag, 'cleanup is an operator decision, never automatic');
+    assert.equal(await appRows(db), 0);
   }
 });
 
-test('a marker written just before the lease expires leaves the pair closed, and a rerun certifies it with the same marker', async () => {
+test('a resumed restore keeps its claim, certification never writes the marker, and a marker removed before certification stops it', async () => {
   const export1 = await synthetic(), digest = export1.expectedDigest, db = await database(), store = blobStore();
   let clock = 1;
-  const restored = await restoreSnapshot({ db, bucket: store.bucket, ...export1, now: () => clock, leaseMs: 1000 });
-  // The marker reaches the store, then the lease runs out before the certifying statement.
-  const slow = faulty(store.bucket, { put: async () => { clock += 5000; } });
-  await assert.rejects(verifyRestore({ db, bucket: slow, manifest: export1.manifest, expectedDigest: digest, token: restored.token, now: () => clock, accept: ['contentDisposition'] }), fails('stale_lease'));
-  assert.ok(store.fake.blobs.has(MARKER));
-  assert.equal((await state(db)).status, 'restoring');
+  const first = await restoreSnapshot({ db, bucket: store.bucket, ...export1, now: () => clock, leaseMs: 1000 });
+  const etag = store.fake.blobs.get(MARKER)!.etag;
   await closed({ db, bucket: store.bucket }, digest, 'not_verified');
-  // The stale holder cannot certify later either.
-  await assert.rejects(verifyRestore({ db, bucket: store.bucket, manifest: export1.manifest, expectedDigest: digest, token: restored.token, now: () => clock, accept: ['contentDisposition'] }), fails('stale_lease'));
-
-  const etag = store.fake.blobs.get(MARKER)!.etag, puts = store.fake.calls.put;
-  const rerun = await restoreHostedSynthetic({ db, bucket: store.bucket, ...export1, now: () => clock });
-  assert.equal(rerun.report.ok, true);
-  assert.equal(store.fake.blobs.get(MARKER)!.etag, etag, 'the existing marker is this restore\'s own and is kept');
+  clock += 2000;
+  await assert.rejects(verifyRestore({ db, bucket: store.bucket, manifest: export1.manifest, expectedDigest: digest, token: first.token, now: () => clock, accept: ['contentDisposition'] }), fails('stale_lease'));
+  const second = await restoreSnapshot({ db, bucket: store.bucket, ...export1, now: () => clock, leaseMs: 1000 });
+  assert.equal(store.fake.blobs.get(MARKER)!.etag, etag, 'the claim is kept, not rewritten');
+  // Without its claim the target is not certified, and verification does not put one back.
+  const saved = store.fake.blobs.get(MARKER)!;
+  store.fake.blobs.delete(MARKER);
+  await assert.rejects(verifyRestore({ db, bucket: store.bucket, manifest: export1.manifest, expectedDigest: digest, token: second.token, now: () => clock, accept: ['contentDisposition'] }), fails('pair_mismatch'));
+  assert.equal(store.fake.blobs.has(MARKER), false);
+  assert.equal((await state(db)).status, 'restoring');
+  store.fake.blobs.set(MARKER, saved);
+  const puts = store.fake.calls.put;
+  assert.equal((await verifyRestore({ db, bucket: store.bucket, manifest: export1.manifest, expectedDigest: digest, token: second.token, now: () => clock, accept: ['contentDisposition'] })).ok, true);
   assert.equal(store.fake.calls.put, puts);
   assert.deepEqual(await hostedStatus({ db, bucket: store.bucket }, digest), { bindable: true });
-  // A second holder that lost the lease during verification does not write a marker at all.
-  const db2 = await database(), store2 = blobStore();
-  const first = await restoreSnapshot({ db: db2, bucket: store2.bucket, ...export1, now: () => clock, leaseMs: 1000 });
-  let scans = 0;
-  const late = new Proxy(db2, { get(target, property) {
-    const value = Reflect.get(target, property);
-    if (property !== 'prepare') return typeof value === 'function' ? value.bind(target) : value;
-    return (sql: string) => { if (/FROM "records"/.test(sql) && (scans += 1) === 2) clock += 5000; return target.prepare(sql); };
-  } }) as D1Database;
-  await assert.rejects(verifyRestore({ db: late, bucket: store2.bucket, manifest: export1.manifest, expectedDigest: digest, token: first.token, now: () => clock, accept: ['contentDisposition'] }), fails('stale_lease'));
-  assert.equal(store2.fake.blobs.has(MARKER), false);
 });

@@ -569,8 +569,18 @@ Status: **implemented**, **verified offline only**. No database or Blob store ha
 
 ### Pair binding (database and object store)
 
-A verified restore is a pair. Each restore record carries a `pair` identity chosen at the first claim and kept across lease takeovers. At certification, under the lease, `verifyRestore` writes a marker `{ version, manifest, epoch, pair }` to the object store at `.oron-migration/restore-pair.json`, reads it back, and only then runs the expiry-fenced certifying statement. `assertRestoreVerified({ db, bucket }, digest)` is the single check used by the runtime gate, `hostedStatus` and the CLI: the database is verified for that digest and the object store's marker equals that database's record. An absent, unreadable or different marker is `pair_mismatch` and the pair stays closed.
+A verified restore is a pair. Each restore record carries a `pair` identity chosen at the first claim and kept across lease takeovers. `restoreSnapshot` claims the database (the restore record), then claims the object store by creating the marker `{ version, manifest, epoch, pair }` at `.oron-migration/restore-pair.json` with the store's own create-if-absent write, before any application row or object. Whatever that write reports, the marker then in the store decides: this restore's own means claimed (including a lost response); another, or an unreadable one, is `pair_mismatch` and nothing is written. Claimed is not certified: `verifyRestore` confirms the claim and never writes the marker, then runs the expiry-fenced certifying statement. `assertRestoreVerified({ db, bucket }, digest)` is the single check used by the runtime gate, `hostedStatus` and the CLI.
+
+Conditional primitive per adapter, requested through the R2 contract as `put(key, body, { onlyIf: { etagDoesNotMatch: "*" } })`:
+
+| Store | Primitive | Evidence |
+| --- | --- | --- |
+| Blob adapter | `put` with `allowOverwrite: false`; a refusal rejects (the SDK does not name it) | fake port only; hosted behaviour unverified |
+| Preview fixture R2 | check and write with no await between; refusal returns `null` | verified in process |
+| Cloudflare R2 | native `onlyIf`; refusal returns `null` | not exercised by this branch |
+
+Both adapters reject every other condition instead of ignoring it. A store whose `put` ignores `onlyIf` cannot be detected by the caller and must not be used as a restore target.
 
 - The prefix `.oron-migration/` is reserved: it is skipped by export, by the empty-target check and by verification, and the gated bucket refuses the application any read, write, delete or listing of it. The restore record stays under `migration:` in `keys`, which is also outside the export.
 - An object store that already carries a marker is never restored into by another database (`target_not_empty` for a fresh database, `pair_mismatch` for a resumed one), and a marker is never overwritten.
-- Failure order: a marker without certification is closed and is completed by a rerun with the same marker; certification without a marker cannot happen.
+- Failure order: a claim without certification is closed and is completed by a rerun that keeps the same marker; certification without the claim cannot happen. No code path deletes or replaces a marker; removing one is an operator action.

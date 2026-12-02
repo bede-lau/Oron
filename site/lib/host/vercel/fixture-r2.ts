@@ -17,11 +17,16 @@ function describe(key: string, item: Stored) {
   return { key, version: item.etag, size: item.bytes.byteLength, etag: item.etag, httpEtag: `"${item.etag}"`, uploaded: item.uploaded, httpMetadata: item.httpMetadata, customMetadata: item.customMetadata, storageClass: "Standard" };
 }
 
+import { isCreateOnly } from "../persistence/blob-r2";
+
 export function createFixtureR2(): R2Bucket {
   const objects = new Map<string, Stored>();
   const bucket = {
-    async put(key: string, value: PutValue, options?: { httpMetadata?: R2HTTPMetadata; customMetadata?: Record<string, string> }) {
-      const item: Stored = { bytes: await toBytes(value), httpMetadata: options?.httpMetadata, customMetadata: options?.customMetadata, uploaded: new Date(), etag: crypto.randomUUID().replaceAll("-", "") };
+    async put(key: string, value: PutValue, options?: { httpMetadata?: R2HTTPMetadata; customMetadata?: Record<string, string>; onlyIf?: unknown }) {
+      const createOnly = isCreateOnly(options?.onlyIf), bytes = await toBytes(value);
+      // No await between the check and the write: create-if-absent is atomic here, as on R2 (which returns null).
+      if (createOnly && objects.has(key)) return null;
+      const item: Stored = { bytes, httpMetadata: options?.httpMetadata, customMetadata: options?.customMetadata, uploaded: new Date(), etag: crypto.randomUUID().replaceAll("-", "") };
       objects.set(key, item);
       return describe(key, item);
     },

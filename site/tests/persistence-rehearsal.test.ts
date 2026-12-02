@@ -293,7 +293,7 @@ test('a row chunk replaced after the first check is refused at use, and its rows
     assert.equal(reads, 2, swap);
     assert.equal(await appRows(to.db), 2 + 15, 'the chunks before it, and nothing of the replaced chunk');
     assert.equal(await to.db.prepare("SELECT COUNT(*) AS total FROM records WHERE id='message-999-unexpected'").first('total'), 0);
-    assert.equal(to.fake.blobs.size, 0);
+    assert.deepEqual([...to.fake.blobs.keys()], ['.oron-migration/restore-pair.json'], 'only the pair claim, no application object');
     await assert.rejects(assertRestoreVerified(to, one.digest), fails('not_verified'));
   }
 });

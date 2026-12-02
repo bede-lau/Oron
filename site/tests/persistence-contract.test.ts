@@ -11,6 +11,7 @@ import { createClient } from '@libsql/client';
 import { createLibsqlD1, type SqlPort } from '../lib/host/persistence/libsql-d1';
 import { createBlobR2, blobKey, blobPathname } from '../lib/host/persistence/blob-r2';
 import { createFixtureD1 } from '../lib/host/vercel/fixture-d1';
+import { createFixtureR2 } from '../lib/host/vercel/fixture-r2';
 import { FIXTURE_SCHEMA } from '../lib/host/vercel/fixture-schema';
 import { createFakeBlobPort } from './vercel-blob-port-fake';
 
@@ -99,6 +100,24 @@ test('Blob adapter: private objects, exact keys, overwrite, uncached reads, boun
   assert.equal(await bucket.get('captures/none'), null);
   await assert.rejects(bucket.put('captures/x', 'x', { customMetadata: { owner: A } }), /Custom object metadata/);
   assert.deepEqual([...blobs.keys()], [blobPathname(key)]);
+
+  // Create-if-absent is the store's own conditional write; an ordinary put still overwrites; other conditions are refused.
+  const once = 'captures/create-once';
+  await bucket.put(once, 'first', { onlyIf: { etagDoesNotMatch: '*' } });
+  await assert.rejects(bucket.put(once, 'second', { onlyIf: { etagDoesNotMatch: '*' } }), /already exists/);
+  assert.equal(await (await bucket.get(once))!.text(), 'first');
+  await bucket.put(once, 'third');
+  assert.equal(await (await bucket.get(once))!.text(), 'third');
+  for (const onlyIf of [{ etagMatches: 'x' }, { etagDoesNotMatch: 'x' }, { etagDoesNotMatch: '*', uploadedBefore: new Date() }, new Headers({ 'if-none-match': '*' }), null]) await assert.rejects(bucket.put(once, 'x', { onlyIf: onlyIf as R2Conditional }), /only the create-if-absent condition/);
+  assert.equal(await (await bucket.get(once))!.text(), 'third');
+  await bucket.delete(once);
+  const memory = createFixtureR2();
+  assert.ok(await memory.put(once, 'first', { onlyIf: { etagDoesNotMatch: '*' } }));
+  assert.equal(await memory.put(once, 'second', { onlyIf: { etagDoesNotMatch: '*' } }), null, 'as on R2, a refused create returns null');
+  assert.equal(await (await memory.get(once))!.text(), 'first');
+  await memory.put(once, 'third');
+  assert.equal(await (await memory.get(once))!.text(), 'third');
+  await assert.rejects(memory.put(once, 'x', { onlyIf: { etagMatches: 'x' } }), /only the create-if-absent condition/);
 
   for (let index = 0; index < 5; index += 1) await bucket.put(`chat-attachments/${encodeURIComponent(A)}/c/${index}`, String(index));
   await bucket.put(`chat-attachments/${encodeURIComponent(B)}/c/0`, 'other');

@@ -100,5 +100,5 @@ Integration blockers:
 6. **The gate rejects non-synthetic identities by design.** The real migration needs a different, reviewed gate and a secure identity link; this mode cannot be reused for it.
 7. **Per-function limits.** The 4.5 MB request limit and function duration apply to this mode as to the fixture; chat uploads above the limit are not staged.
 
-8. **Pair marker on hosted Blob is untested.** The marker key `.oron-migration/restore-pair.json` relies on a leading `.` being an accepted pathname and on an uncached read immediately after the write. A damaged marker needs manual removal before a rerun.
+8. **The pair claim on hosted Blob is untested.** It relies on `allowOverwrite: false` refusing an existing pathname atomically under concurrency, on a leading `.` being an accepted pathname, and on an uncached read immediately after the write. The local race test proves the protocol on a fake port, not the provider's atomicity. A damaged or foreign marker needs manual removal before a rerun; a losing database keeps a restore record that only a different, empty object store can complete.
 9. **The existing empty private Preview Blob store** can be the target once the database exists; until then nothing can be restored or certified, because certification needs both stores.

@@ -699,3 +699,7 @@ Lifecycle: `synthetic-export` writes an invented data set to a new archive direc
 | Marker outside export, comparison and the application namespace; bound store never restored into; marker never overwritten | verified (local) | `tests/persistence-pair.test.ts` |
 | Unavailable, lost or partial marker write, and lease expiry after the marker write, never certify; rerun completes the same pair | verified (local) | `tests/persistence-pair.test.ts` |
 | Marker write and uncached read-back on a hosted private Blob store | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |
+| Two databases racing into one empty object store: one claim wins, the loser writes no application row or object and can never take or certify the store, the winner certifies | verified (local, controlled interleaving, fake Blob port) | `tests/persistence-pair.test.ts` |
+| Claim unavailable, silently dropped, lost response, damaged marker; retry keeps the pair; certification never writes the marker | verified (local) | `tests/persistence-pair.test.ts` |
+| Create-if-absent and ordinary overwrite on the Blob adapter and the fixture; other conditions refused | verified (local) | `tests/persistence-contract.test.ts` |
+| `allowOverwrite: false` is atomic and refuses an existing pathname on hosted Blob | not run | needs the bootstrap in [vercel-runtime/PERSISTENCE.md](vercel-runtime/PERSISTENCE.md) |

@@ -61,3 +61,9 @@ Branch `codex/oron-vercel-runtime`, base main `79b8346b30c377ac1eb6594b92797d10d
 - The gate proved the database only. rehearsal.ts now writes a per-restore pair marker to the object store (reserved prefix `.oron-migration/`) before certification and every gate (runtime, hostedStatus, CLI) requires it. gate.ts hides the reserved prefix from the application. Tests pending.
 - tests/persistence-pair.test.ts 4/4. Mutation check: with the marker comparison removed from assertRestoreVerified the pair tests fail; restored. Docs updated. Full verification pending.
 - Pair binding final evidence on Node v24.23.0 (all exit 0, local only): tsc; lint 0 errors; test:backend 3618 tests, 3600 pass, 0 fail, 18 skipped; Sites build; workerd 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel; next start e2e 3/3. Hosted evidence: none.
+
+## Atomic pair claim (after review of bbfbf65)
+
+- The marker was written at certification with an overwriting put, so two databases could race into one empty object store. Now restoreSnapshot claims the store with create-if-absent (`onlyIf: { etagDoesNotMatch: "*" }`; Blob adapter: `allowOverwrite: false`; fixture R2: atomic check) before any application write; verifyRestore only confirms the claim. Tests pending.
+- Pair tests rewritten for the claim: race (two DBs, one store), unavailable, lost response, dropped, damaged, resumed. persistence + host contract 38/38. Mutation check: with the Blob adapter overwriting on the claim, the race and contract tests fail; restored. Docs updated. Full verification pending.
+- Atomic claim final evidence on Node v24.23.0 (all exit 0, local only): tsc; lint 0 errors; test:backend 3619 tests, 3601 pass, 0 fail, 18 skipped; Sites build; workerd 64 tests, 54 pass, 0 fail, 10 skipped; build:vercel; next start e2e 3/3. Hosted evidence: none.
