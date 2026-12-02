@@ -12,7 +12,7 @@ const defaultDeadline = '9999-12-31';
 type Slot = {id:string; confirmationId:string};
 type Cursor = {deadline:string; createdAt:number; id:string};
 type View = {slots:Slot[]; next:Cursor|null; expiresAt:number};
-type Request = {operation:'list'|'more'} | {operation:'status'; position:number};
+type Request = {operation:'list'|'more'} | {operation:'status'|'review'; position:number};
 type Guard = {sql:string; bindings:(number|string)[]};
 type Row = {id:string; data:string; created_at:number; updated_at:number; conversation_id:string; confirmation_id:string; deadline:string};
 
@@ -23,6 +23,8 @@ const titleOf = (title:unknown) => redactCredentials(String(title ?? '')).replac
 
 export function commitmentInventoryRequest(message:string):Request|null {
   const text = message.trim().replace(/[.!?]+$/, '');
+  const review = /^(?:(?:please|can you|could you) )?(?:reopen|open|show|bring up)(?: me)? (?:the )?(?:(?:pending|linked) )?(?:approval|review|draft) (?:for|on) (?:my )?commitment (?:#\s*)?([1-6])$/i.exec(text);
+  if (review) return {operation:'review',position:Number(review[1])};
   const detail = /^(?:(?:please )?(?:show|check|open)(?: me)? (?:the )?(?:status (?:of|for) )?|what(?:’s|'s| is) the status (?:of|for) |status (?:of|for) )?(?:my )?commitment (?:#\s*)?([1-6])(?:[,.]? (?:and )?(?:cite|with|show|include)(?: me)? (?:its |the )?sources?)?$/i.exec(text);
   if (detail) return {operation:'status',position:Number(detail[1])};
   if (/^(?:(?:show|list)(?: me)? )?(?:more|next) (?:open )?commitments$/i.test(text)) return {operation:'more'};
@@ -66,13 +68,21 @@ function originRunGuard(owner:string,run:{id:string;conversationId:string;status
 
 export async function commitmentInventoryForTurn(owner:string, request:Request, previous?:View|null) {
   const now=Date.now(), view=previous && Number.isFinite(previous.expiresAt) && previous.expiresAt > now ? previous:null;
-  if (request.operation === 'status') {
+  if (request.operation === 'status' || request.operation === 'review') {
     const slot=view?.slots?.[request.position-1];
     if (!slot) return {reply:response('Ask me what commitments are open first')};
     const row=await db().prepare(`SELECT f.id,f.data,f.created_at,f.updated_at,c.id AS conversation_id,m.id AS confirmation_id
       ${confirmed} AND f.id=? AND m.id=?`).bind(owner,slot.id,slot.confirmationId).first<Row>();
     if (!row) return {reply:response('I can’t find that saved commitment. Ask for a fresh list')};
     const match=readRow(row);
+    if (request.operation === 'review' && view) {
+      const {resolveCommitmentReview}=await import('./commitment-review');
+      const pending=await resolveCommitmentReview(owner,match.item,match.confirmationId,view.expiresAt);
+      if (!pending) return {reply:response('That commitment has no review waiting for approval')};
+      const {action}=pending;
+      return {reply:response('Here’s the linked review'),review:pending.ref,guard:pending.guard,provenance:pending.provenance,
+        actions:[{id:action.id,revision:action.revision,status:action.status}]};
+    }
     const result=await readSavedCommitmentOutcome(owner,row.conversation_id,match);
     const due = dateStr(String(match.item.commitment.deadline ?? ''));
     const reminder = typeof match.item.dueAt === 'number' && match.item.dueAt > 0 && Number.isFinite(match.item.dueAt)

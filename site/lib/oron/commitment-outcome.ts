@@ -3,7 +3,7 @@ import type { ActionProviderReceipt } from './action-types';
 import { HttpError } from './auth';
 import { autoMemorySnapshots } from './auto-memory';
 import { confirmedCommitments, type CommitmentReplyPair, type CompletionPlan, type SavedCompletionPlan, type SavedCompletionBinding } from './commitment-outcome-store';
-import { bindDirectCompletion, readDirectCompletion } from './commitment-action-outcome';
+import { bindDirectCompletion, linkedActionRecovery, readDirectCompletion } from './commitment-action-outcome';
 import { directActionContract, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
 import { redactCredentials } from './credential-guard';
 import { evidenceAnchorScopeSql } from './evidence-anchor-sql';
@@ -129,6 +129,31 @@ async function runProvenance(owner: string, run: WorkflowRun, contextMessageRefs
   return { guard, memoryRevisions, autoMemoryGuards,
     wikiRevisions: run.lineage.wikiRevisions ?? [], sourceRevisions: run.lineage.sourceRevisions,
     contextMessageRefs: [...contextMessageRefs, ...run.lineage.contextMessageRefs] };
+}
+
+/** Expose one existing pending approval from the saved outcome binding. */
+export async function pendingCommitmentAction(owner:string, item:RecordItem, confirmationId:string) {
+  const plan = item.commitment?.completionPlan as SavedCompletionBinding | undefined;
+  const conversationId = item.commitment?.conversationId;
+  if (!active(item) || !plan || plan.state !== 'tracking' || item.title !== plan.commitmentTitle
+    || typeof conversationId !== 'string' || typeof plan.instructionMessageId !== 'string') return null;
+  if (isDirectActionTarget(plan.target)) {
+    const proof = await linkedActionRecovery(owner,{id:item.id,instructionId:plan.instructionMessageId},Date.now());
+    if (!proof || !['draft','approved'].includes(proof.action.status)) return null;
+    return {action:proof.action, directGuard:proof.guard, provenance:{contextMessageRefs:proof.contextMessageRefs}, instructionId:plan.instructionMessageId};
+  }
+  if (plan.target !== undefined) return null;
+  const run = await currentRun(owner,conversationId,plan);
+  if (!run || run.status !== 'awaiting_approval') return null;
+  const states = await readWorkflowActionSteps(owner,run);
+  const awaiting = states.filter(({state})=>state.status === 'awaiting_approval');
+  if (awaiting.length !== 1 || states.some(({action,state})=>['unknown','executing'].includes(action?.status ?? '') || state.status === 'paused_unknown')) return null;
+  const action = awaiting[0]?.action;
+  if (!action || !['draft','approved'].includes(action.status)) return null;
+  const ids = [...new Set([confirmationId,item.commitment.reviewMessageId,plan.instructionMessageId,...plan.evidenceMessageIds]
+    .filter((id):id is string=>typeof id==='string'))];
+  const provenance = await runProvenance(owner,run,ids.map(id=>({id,conversationId})));
+  return provenance ? {action,run,provenance,instructionId:plan.instructionMessageId} : null;
 }
 
 /** Read a confirmed commitment in its original chat without changing it. */
