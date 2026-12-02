@@ -1201,3 +1201,104 @@ test('compiled Google News watch seeds a silent baseline from the real UK-Englis
  assert.deepEqual(f.sends,[]);
  assert.deepEqual(f.unexpected,[]);
 });
+
+const lemmyHome='https://lemmy.world/c/technology';
+const lemmyIdentity='https://lemmy.world/api/v3/community?name=technology';
+const lemmyFeed='https://lemmy.world/api/v3/post/list?community_id=2478&type_=Local&sort=New&limit=20';
+
+test('compiled Lemmy watch scopes Telegram reviews, holds and revalidates new public posts, and delivers once',{timeout:45_000},async t=>{
+ const community={id:2478,name:'technology',title:'Technology',actor_id:lemmyHome,local:true,visibility:'Public',deleted:false,removed:false,hidden:false,nsfw:false};
+ let phase='baseline',published=Date.now()-86_400_000;
+ const item=(id,time,visibility={})=>({community,post:{id,community_id:community.id,local:true,name:'Technology post '+id,
+  published:new Date(time).toISOString(),deleted:false,removed:false,nsfw:false,ap_id:'https://fixture-foreign.test/post/'+id,...visibility}});
+ const f=await openWorker(t,address=>{
+  if(phase==='offline')return new Response(null,{status:503});
+  if(address===lemmyIdentity)return Response.json({community_view:{community}});
+  const initial=[item(201,Date.now()-86_400_000)];
+  if(phase==='baseline')return Response.json({posts:initial});
+  return Response.json({posts:[item(205,published,{local:false}),item(204,published,{nsfw:true}),item(203,published,{removed:phase==='release'}),item(202,published),...initial]});
+ },[lemmyIdentity,lemmyFeed]);
+ await f.link(a,101);
+ await f.link(b,202);
+ await f.api(a,watchPath,{operation:'review',source:'lemmy-community',url:lemmyHome+'?next=private',hours:1,telegram:true},400);
+ const reply=await f.message(101,55901,'watch '+lemmyHome+' every 6 hours and alert me here');
+ const code=/confirm watch ([a-f0-9]{8})/i.exec(reply)?.[1];
+ assert.ok(code,reply);
+ assert.match(reply,/Review Technology on Lemmy\.World/);
+ assert.match(await f.message(202,55902,'confirm watch '+code),/review.*unavailable/i);
+ assert.match(await f.message(101,55903,'confirm watch '+code),/Watching Technology on Lemmy\.World every 6 hours/);
+ const watch=await f.result(a),originalSends=f.sends.length;
+ assert.deepEqual(watch.lemmy,{id:2478,title:'Technology'});
+ assert.deepEqual((await f.api(b,watchPath)).watches,[]);
+ async function quiet(enabled){
+  const path='/api/student-workspace/notification-preferences';
+  const {version,grantVersion}=await f.api(a,path),now=Date.now();
+  const clock=value=>new Date(value).toISOString().slice(11,16);
+  await f.api(a,path,{version,grantVersion,timeZone:'UTC',quietHours:{start:clock(now+(enabled?-60:60)*60_000),end:clock(now+120*60_000)}});
+ }
+ async function wake(due){
+  const at=Date.now();
+  if(due)await f.db.prepare("UPDATE records SET data=json_set(data,?,?) WHERE id=? AND kind=?")
+   .bind(due==='pending'?'$.pending.releaseAt':'$.nextAt',at-1000,watch.id,watchKind).run();
+  await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+  const response=await f.worker.dispatchFetch(origin+TICK_PATH,{method:'POST',headers:tickHeaders(schedulerSecret,at,{automationId:'lemmy-quiet-fixture'}),body:'{}'});
+  assert.equal(response.status,200,await response.text());
+ }
+ await quiet(true);
+ await wake('check');
+ const baseline=await f.result(a);
+ assert.equal(baseline.outcome,'Baseline saved');
+ assert.deepEqual(baseline.news.map(post=>post.id),['201']);
+ assert.equal(f.sends.length,originalSends);
+ published=Date.now();
+ phase='new';
+ await wake('check');
+ const held=await f.result(a);
+ assert.equal(held.pending?.count,2);
+ assert.equal(held.alert,'Waiting for quiet hours to end');
+ assert.equal(f.sends.length,originalSends);
+ phase='offline';
+ await quiet(false);
+ await wake('pending');
+ const outage=await f.result(a);
+ assert.equal(outage.verifiedAt,held.verifiedAt);
+ assert.equal(outage.failureReason,'Lemmy.World returned HTTP 503.');
+ assert.ok(outage.pending?.releaseAt>Date.now());
+ assert.equal(f.sends.length,originalSends);
+ phase='release';
+ await wake('pending');
+ await wake();
+ assert.equal(f.sends.length,originalSends+1);
+ const alert=f.sends.at(-1);
+ assert.equal(alert.chatId,'101');
+ assert.match(alert.text,/Lemmy\.World · Technology/);
+ assert.match(alert.text,/1 new post/);
+ assert.match(alert.text,/Technology post 202[^\n]*\nhttps:\/\/lemmy\.world\/post\/202/);
+ assert.doesNotMatch(alert.text,/post 201|post 203|post 204|post 205|fixture-foreign/);
+ assert.equal((await f.result(a)).deliveryReceipt.outcome,'Sent · Telegram message '+alert.messageId);
+ assert.match(await f.message(101,55905,'pause watch',{reply_to_message:{message_id:alert.messageId,chat:{id:101,type:'private'},from:{id:123456,is_bot:true}}}),/Watch paused/);
+ assert.equal((await f.result(a)).status,'paused');
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled Lemmy watch captures a silent baseline from the real public provider',{
+ timeout:45_000,skip:process.env.ORON_VERIFY_LEMMY_WORLD!=='1',
+},async t=>{
+ const calls=[];
+ const f=await openWorker(t,async address=>{
+  const response=await fetch(address,{redirect:'manual',signal:AbortSignal.timeout(12_000)});
+  calls.push(address);
+  assert.equal(response.status,200);
+  return response;
+ },[lemmyIdentity,lemmyFeed]);
+ const watch=await f.save(a,'lemmy-community',false,lemmyHome);
+ const result=await f.api(a,watchPath,{operation:'checkNow',id:watch.id,version:watch.version,requestId:crypto.randomUUID()});
+ assert.equal(result.kind,'checked',JSON.stringify(result.watch));
+ assert.equal(result.watch.outcome,'Baseline saved');
+ assert.deepEqual(result.watch.lemmy,{id:2478,title:'Technology'});
+ assert.ok(result.watch.news.length>0);
+ assert.ok(result.watch.news.every(post=>post.kind==='LemmyPost'&&/^https:\/\/lemmy\.world\/post\/\d+$/.test(post.url)));
+ assert.deepEqual(calls,[lemmyIdentity,lemmyIdentity,lemmyFeed]);
+ assert.deepEqual(f.unexpected,[]);
+ assert.deepEqual(f.sends,[]);
+});
