@@ -16,6 +16,10 @@
 
 The signed relay returns OpenAI response items to the existing Site planner. The signed OpenAI relay carries the existing Responses, voice transcription, Agents session and Decisions requests without changing model selection, provider approval or caller deadlines. It does not forward Site API credentials. An explicitly configured secondary synthesis provider retains its owner-scoped route. The website reader requires an exact HTTPS origin provisioned by operators, blocks other origins and non-read requests, starts a fresh browser and returns bounded page evidence. API adapters register independently and take precedence over the browser. The first app integration is registered public-page watches, including student watches. Robots checks and crawl-delay enforcement occur before dispatch. Validate baseline equivalence before changing the reader for an existing watch.
 
+| Component | Extension and verification |
+| --- | --- |
+| Signed interpretation relay | Register an allowed role at the existing allowlist. The runtime test signs a fixture Gmail interpretation, verifies the unchanged function-call response and disabled storage, and confirms an unknown role never reaches the provider. CI runs the signed runtime suite without private data or credentials. |
+
 - [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
 - [Playwright network controls](https://playwright.dev/docs/network)
 - [Railway variables](https://docs.railway.com/variables)
