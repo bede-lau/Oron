@@ -59,6 +59,8 @@ const admitted = new AsyncLocalStorage<true>();
 const inside = <T>(work: () => Promise<T>) => admitted.run(true, work);
 
 export type Fence = ReturnType<typeof createFence>;
+/** A host's extra condition on a mutating outbound request. It throws to refuse. */
+export type OutboundCondition = (input: RequestInfo | URL, init?: RequestInit) => Promise<void> | void;
 /** One fence per database binding. `db` is the unfenced binding; the fence's own rows go through it. */
 export function createFence(db: D1Database, named?: string) {
   const instance = () => named ?? instanceId();
@@ -76,15 +78,18 @@ export function createFence(db: D1Database, named?: string) {
    * Outbound `fetch` behind the fence. A request that can change something at a provider (any method but GET
    * and HEAD) is dispatched only under an admission, taken first. Reads pass.
    */
-  function outbound(dispatch: typeof fetch): typeof fetch {
+  function outbound(dispatch: typeof fetch, condition?: OutboundCondition): typeof fetch {
     return ((input: RequestInfo | URL, init?: RequestInit) => {
       const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
       if (method === "GET" || method === "HEAD" || admitted.getStore()) return dispatch(input, init);
       const scope = scopes.getStore();
+      // The host's own condition (the production host: the store is active) is read under the admission, so a
+      // request held by a freeze sees the state the store was left in. A refusal counts as a refused write.
+      const allowed = (held: Scope) => held.admit().then(() => condition?.(input, init)).catch(error => { held.refused = true; throw error; });
       // Unlike a storage call, the dispatch is not marked as inside: what the caller does with the answer is its own work.
-      if (scope?.open) return scope.admit().then(() => dispatch(input, init));
+      if (scope?.open) return allowed(scope).then(() => dispatch(input, init));
       const single = new Scope(db, "operation", instance());
-      return single.admit().then(() => dispatch(input, init)).finally(() => single.drop());
+      return allowed(single).then(() => dispatch(input, init)).finally(() => single.drop());
     }) as typeof fetch;
   }
 

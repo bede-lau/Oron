@@ -30,3 +30,5 @@ export const trustedIdentityHeaders = host.trustedIdentityHeaders;
 export const accessRoute = host.accessRoute;
 export const signedLaneOwner = host.signedLaneOwner;
 export const applicationDatabase = host.applicationDatabase;
+export const outboundCondition = host.outboundCondition;
+export const prepareRequest = host.prepareRequest;

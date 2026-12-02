@@ -42,7 +42,7 @@ type ProductionHost = ReturnType<typeof createProductionHost>;
 type Globals = { __oronProduction: ProductionHost | null; __oronProductionHeaders: Headers; __oronSites: { env: Record<string, unknown>; headers: Headers } };
 const globals = globalThis as unknown as Globals;
 globals.__oronProduction = null; globals.__oronProductionHeaders = new Headers(); globals.__oronSites = { env: {}, headers: new Headers() };
-const PRODUCTION_ROOT = `const h=()=>globalThis.__oronProduction;export const HOST_KIND='vercel';export const PRODUCTION_HOST=true;export const env=new Proxy({},{get:(_,k)=>h().env[k],has:(_,k)=>k in h().env,set:()=>false});export const waitUntil=p=>{void p};${['hostAuth', 'identityLink', 'trustedIdentityHeaders', 'accessRoute', 'signedLaneOwner', 'applicationDatabase'].map(name => `export const ${name}=(...a)=>h().${name}(...a);`).join('')}`;
+const PRODUCTION_ROOT = `const h=()=>globalThis.__oronProduction;export const HOST_KIND='vercel';export const PRODUCTION_HOST=true;export const env=new Proxy({},{get:(_,k)=>h().env[k],has:(_,k)=>k in h().env,set:()=>false});export const waitUntil=p=>{void p};${['hostAuth', 'identityLink', 'trustedIdentityHeaders', 'accessRoute', 'signedLaneOwner', 'applicationDatabase', 'outboundCondition', 'prepareRequest'].map(name => `export const ${name}=(...a)=>h().${name}(...a);`).join('')}`;
 registerHooks({ resolve(specifier, context, nextResolve) {
   const production = (context.parentURL ?? '').endsWith('?ph=production');
   // Modules loaded with ?ph=production see the production host as the platform module. Everything else is Sites-shaped.
@@ -56,6 +56,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
 const production = <T>(path: string) => import(`${path}?ph=production`) as Promise<T>;
 
 const HOST = 'oron.production.test', NEW = `https://${HOST}`, SITES = 'https://oron-sites.test', IDP = 'https://idp.synthetic.invalid', CLIENT = 'synthetic-oron-client';
+const PROVIDER = 'https://provider.synthetic.invalid';
 const RECEIVER_KEY = 'synthetic-vercel-receiver-key-0123456789abcdef', SITES_KEY = 'synthetic-sites-scheduler-key-0123456789abcdef';
 const SCHEMA = FIXTURE_SCHEMA.replaceAll('--> statement-breakpoint', '');
 const oidc = { issuer: IDP, authorizationEndpoint: `${IDP}/authorize`, tokenEndpoint: `${IDP}/token`, jwksUri: `${IDP}/keys`, clientId: CLIENT, algorithms: ['ES256'], origin: NEW, sessionTtlMs: 3600_000, maxOutstandingAttempts: 6 };
@@ -68,6 +69,8 @@ const realFetch = globalThis.fetch, outbound: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
   const url = new URL(String(input));
   outbound.push(`${init.method ?? 'GET'} ${url.origin}${url.pathname}`);
+  // A stand-in provider: a request that reaches it is a provider effect, and it is counted above.
+  if (url.origin === PROVIDER) return Response.json({ ok: true, result: true });
   if (url.origin !== IDP) throw new Error(`unexpected outbound request to ${url.origin}`);
   return url.pathname === '/token' ? issuer.token(new URLSearchParams(String(init.body))) : issuer.jwks();
 }) as typeof fetch;
@@ -345,14 +348,34 @@ test('staged then active: owner and student link to their existing IDs while sta
   // Rollback: freeze, drain, deactivate, thaw. A write is refused by the freeze, and after the thaw by the staged store.
   const cutover = await production<typeof import('../lib/host/cutover/runtime')>('../lib/host/cutover/runtime.ts');
   const fencedWrite = () => cutover.applicationDatabase(wired.read('DB') as D1Database).prepare("INSERT INTO keys (key,value,updated_at) VALUES ('synthetic-application:late','1',1)").run();
+  // An application provider mutation, sent the way the application sends them: the global fetch, inside a fenced
+  // request, before any storage write (this is what disconnecting Telegram does first).
+  const effects = () => outbound.filter(line => line.includes(PROVIDER)).length;
+  const mutate = (address = `${PROVIDER}/bot/deleteWebhook`) => cutover.fencedApi(async () => { await fetch(address, { method: 'POST', body: '{}' }); return Response.json({ ok: true }); })(new Request(`${NEW}/api/integrations/disconnect`, { method: 'POST' }));
+  assert.equal((await mutate()).status, 200);
+  assert.equal(effects(), 1, 'active: the provider is reached');
   const freeze = await beginFreeze(stores.db, { now: Date.now(), drainMs: 60_000 });
   await assert.rejects(fencedWrite(), /paused|frozen/i);
+  assert.equal((await mutate()).status, 503);
   assert.equal((await signIn(wired, 'synthetic-subject-owner')).status >= 400, true, 'no sign-in during the freeze');
   await awaitDrain(stores, { token: freeze.token, now: () => Date.now(), sleep: async () => {} });
   assert.equal((await deactivate(stores.db, { generation: digest, epoch: 2, now: 3 })).state, 'staged');
   await thaw(stores.db, { token: freeze.token });
   await assert.rejects(fencedWrite(), staged);
   await assert.rejects(write('after-rollback'), staged);
+  // Deactivated and thawed, on a deployment still configured `active`: no provider mutation leaves, a request
+  // that tried one does not report success, and no provider setting is readable.
+  assert.equal(wired.env.ORON_PRODUCTION_STAGE, 'active');
+  assert.equal((await mutate()).status, 503);
+  assert.equal((await mutate(oidc.tokenEndpoint)).status, 503, 'the token endpoint is open to the sign-in flow only, not to application code');
+  await assert.rejects(fetch(`${PROVIDER}/bot/setWebhook`, { method: 'POST' }), staged, 'outside any request scope as well');
+  assert.equal(effects(), 1, 'no provider effect after deactivate and thaw');
+  await wired.host.prepareRequest();
+  for (const name of [...PRODUCTION_ENV_CONTRACTS, 'SCHEDULER_SECRET']) assert.equal(wired.read(name), undefined, name);
+  // Sign-in still works on the deactivated store: its code exchange is the one admitted provider POST.
+  const tokenPosts = outbound.filter(line => line === `POST ${IDP}/token`).length;
+  assert.equal((await signIn(wired, 'synthetic-subject-owner')).status < 400, true, 'sign-in after rollback');
+  assert.equal(outbound.filter(line => line === `POST ${IDP}/token`).length, tokenPosts + 1);
   assert.equal(await wired.host.signedLaneOwner(), null);
   assert.equal(await applicationRows(), 1);
   // Identity survives the rollback; the activation row is outside the export.
@@ -363,6 +386,7 @@ test('staged then active: owner and student link to their existing IDs while sta
 });
 
 test('service access through the real API route: the signed lane runs for the canonical owner only when active and only with this host\'s key; the Sites flags open nothing', async () => {
+  const before = outbound.length;
   const digest = first.expectedDigest, stores = await restoredPair(first);
   await stage(stores.db, { generation: digest, now: 1 });
   const { signSchedulerRequest } = await import('../lib/oron/scheduler-ingress');
@@ -399,5 +423,5 @@ test('service access through the real API route: the signed lane runs for the ca
   assert.equal((await route.POST(new Request(`${NEW}${lane}`, { method: 'POST', headers: wrongPath.headers }))).status, 401);
   assert.equal((await route.POST(service())).status, 403, 'the Sites service boundary stays closed with its flags set');
   assert.equal((await route.POST(new Request(`${NEW}/api/service/codegraph/status`, { method: 'POST' }))).status, 403);
-  assert.deepEqual(outbound.filter(call => !call.includes(IDP)), [], 'no request left for any provider');
+  assert.deepEqual(outbound.slice(before).filter(call => !call.includes(IDP)), [], 'no request left for any provider');
 });

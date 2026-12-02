@@ -7,6 +7,7 @@
  * invalid setting, another deployment or host, a store pair without the approved verified restore, another
  * owner than the one named, or no activation record for that restored generation.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createGate, gatedD1, gatedR2 } from "../persistence/gate";
 import { MigrationError, RESERVED_OBJECT_PREFIX, assertRestoreVerified } from "../persistence/rehearsal";
 import type { HostedConfig } from "../persistence/hosted";
@@ -33,10 +34,12 @@ const PRIVATE = { "Cache-Control": "private, no-store", "X-Content-Type-Options"
 const notFound = () => new Response("Not found.", { status: 404, headers: { ...PRIVATE, "Content-Type": "text/plain; charset=utf-8" } });
 
 export function createProductionHost(ports: ProductionPorts) {
-  type Opened = { key: string; config: ProductionConfig; link: Promise<LinkSettings | null>; gated: D1Database; bucket: R2Bucket; guards: WeakMap<D1Database, D1Database>; requireActive: () => Promise<void> };
+  type Opened = { observedActive: boolean; key: string; config: ProductionConfig; link: Promise<LinkSettings | null>; gated: D1Database; bucket: R2Bucket; guards: WeakMap<D1Database, D1Database>; requireActive: () => Promise<void> };
   let opened: Opened | null = null;
   const keys = keySetCache();
-  const deps = { fetch: (input: string, init: RequestInit) => fetch(input, init), keys };
+  /** Set only around this host's own code-for-token exchange, so that one request can be told from application traffic. */
+  const signIn = new AsyncLocalStorage<string>();
+  const deps = { fetch: (input: string, init: RequestInit) => signIn.run(input, () => fetch(input, init)), keys };
 
   /** Settings are read on every call, so a changed environment is seen; the connection is reused while they match. */
   function open(): Opened | null {
@@ -59,8 +62,12 @@ export function createProductionHost(ports: ProductionPorts) {
     });
     const gated = gatedD1(stores.db, gate), bucket = gatedR2(stores.bucket, gate, RESERVED_OBJECT_PREFIX);
     // Application writes require a deployment set to `active` and a store that is `active` for this generation.
-    const requireActive = activeCheck(gated, config.stores.manifestDigest, config.stage === "active");
-    return opened = { key, config, link, gated, bucket: guardedBucket(bucket, requireActive), guards: new WeakMap(), requireActive };
+    const check = activeCheck(gated, config.stores.manifestDigest, config.stage === "active");
+    const host: Opened = { observedActive: false, key, config, link, gated, bucket, guards: new WeakMap(),
+      // Every check also records what it saw, which is what decides whether provider settings are readable.
+      requireActive: async () => { try { await check(); host.observedActive = true; } catch (error) { host.observedActive = false; throw error; } } };
+    host.bucket = guardedBucket(bucket, host.requireActive);
+    return opened = host;
   }
 
   function read(name: string | symbol): unknown {
@@ -72,8 +79,9 @@ export function createProductionHost(ports: ProductionPorts) {
     if (name === "ORON_CUTOVER_FENCE") return "synthetic";
     if (name === "SITE_ORIGIN") return host.config.origin;
     if ((PRODUCTION_ENROLLMENT_CONTRACTS as readonly string[]).includes(name)) return ports.env[name];
-    // Provider credentials and the scheduler receiver key exist for the application only on an active deployment.
-    if (host.config.stage !== "active") return undefined;
+    // Provider credentials and the scheduler receiver key exist for the application only on an active deployment
+    // whose store was active when this request began (`prepareRequest`) or at its last write.
+    if (host.config.stage !== "active" || !host.observedActive) return undefined;
     if (name === "SCHEDULER_SECRET") return host.config.receiverSecret ?? undefined;
     if ((PRODUCTION_ENV_CONTRACTS as readonly string[]).includes(name)) return ports.env[name];
     return undefined;
@@ -91,6 +99,23 @@ export function createProductionHost(ports: ProductionPorts) {
     let guard = host.guards.get(binding);
     if (!guard) { guard = activationGuard(binding, host.requireActive); host.guards.set(binding, guard); }
     return guard;
+  }
+  /** Reads the store's activation at the start of a request, so a deactivated store closes provider settings at once. */
+  async function prepareRequest(): Promise<void> {
+    const host = open();
+    if (host) await host.requireActive().catch(() => undefined);
+  }
+  /**
+   * Checked under the cutover admission before any mutating outbound request (lib/host/cutover/runtime.ts). The
+   * one request allowed without an active store is this host's own code exchange: made by the sign-in flow, to
+   * exactly the configured token endpoint. Storage clients use the host-private transport and never reach here.
+   */
+  async function outboundCondition(input: RequestInfo | URL): Promise<void> {
+    const host = open();
+    if (!host) throw new Error("Storage is not ready.");
+    const address = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (signIn.getStore() === address && address === host.config.oidc.config.tokenEndpoint) return;
+    await host.requireActive();
   }
   /** Sign-in and link rows: the gated store behind the fence, not behind the activation guard, so they work while staged. */
   async function auth(): Promise<(HostAuthRuntime & { host: Opened; link: LinkSettings }) | null> {
@@ -112,6 +137,7 @@ export function createProductionHost(ports: ProductionPorts) {
       session: async request => { const identity = await requestIdentity(rt, request.headers.get("cookie")); return identity ? { identity } : null; } };
   }
   async function trustedIdentityHeaders(): Promise<Headers> {
+    await prepareRequest();
     const request = await ports.requestHeaders(), rt = await auth();
     if (!rt || (request.get("host") ?? "").toLowerCase() !== rt.host.config.host) return new Headers();
     const identity = await requestIdentity(rt, request.get("cookie"));
@@ -139,5 +165,5 @@ export function createProductionHost(ports: ProductionPorts) {
       return activation?.state.state === "active" && activation.state.generation === host.config.stores.manifestDigest ? host.config.owner : null;
     } catch { return null; }
   }
-  return { HOST_KIND: "vercel" as const, PRODUCTION_HOST: true as const, env, waitUntil: (promise: Promise<unknown>) => ports.after(() => promise), hostAuth, identityLink, trustedIdentityHeaders, accessRoute, signedLaneOwner, applicationDatabase, settingNames: PRODUCTION };
+  return { HOST_KIND: "vercel" as const, PRODUCTION_HOST: true as const, env, waitUntil: (promise: Promise<unknown>) => ports.after(() => promise), hostAuth, identityLink, trustedIdentityHeaders, accessRoute, signedLaneOwner, applicationDatabase, outboundCondition, prepareRequest, settingNames: PRODUCTION };
 }

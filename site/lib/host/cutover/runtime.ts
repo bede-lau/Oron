@@ -6,7 +6,7 @@
  */
 import * as host from "cloudflare:workers";
 import { env } from "cloudflare:workers";
-import { createFence, fencedD1, fencedR2, RETRY_AFTER_SECONDS, type Fence } from "./fence";
+import { createFence, fencedD1, fencedR2, RETRY_AFTER_SECONDS, type Fence, type OutboundCondition } from "./fence";
 import type { AdmissionKind } from "./admission";
 import { keepHostTransport } from "./transport";
 
@@ -31,6 +31,15 @@ function current(): Bound | null {
   return item;
 }
 
+type HostHooks = { applicationDatabase?: (binding: D1Database) => D1Database; outboundCondition?: OutboundCondition; prepareRequest?: () => Promise<void> };
+/**
+ * Optional exports of a composition root. `outboundCondition` is checked under the admission before a mutating
+ * provider request is dispatched; `prepareRequest` runs before an API or MCP handler. A host that exports none
+ * (Sites, the preview roots) behaves exactly as before.
+ */
+const hostHooks = () => host as unknown as HostHooks;
+const prepare = async () => { const hook = hostHooks().prepareRequest; if (typeof hook === "function") await hook(); };
+
 let outboundFenced = false;
 /**
  * Puts outbound `fetch` behind the fence, once, the first time the fence is found on. Providers are called through
@@ -44,7 +53,7 @@ function fenceOutbound() {
   keepHostTransport(dispatch);
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const item = cutoverFenceEnabled() && env.DB ? bound.get(env.DB) : undefined;
-    return item ? item.fence.outbound(dispatch)(input, init) : dispatch(input, init);
+    return item ? item.fence.outbound(dispatch, hostHooks().outboundCondition)(input, init) : dispatch(input, init);
   }) as typeof fetch;
 }
 
@@ -66,7 +75,7 @@ export function hostDatabase(binding: D1Database): D1Database {
  * exports none, including Sites, gets exactly `hostDatabase(binding)`.
  */
 export function applicationDatabase(binding: D1Database): D1Database {
-  const wrap = (host as unknown as { applicationDatabase?: (binding: D1Database) => D1Database }).applicationDatabase;
+  const wrap = hostHooks().applicationDatabase;
   return hostDatabase(typeof wrap === "function" ? wrap(binding) : binding);
 }
 
@@ -108,6 +117,7 @@ function requestKind(request: Request): AdmissionKind {
  */
 export function fencedApi<T extends (request: Request) => Promise<Response>>(handler: T): T {
   return (async (request: Request) => {
+    await prepare();
     const item = current();
     if (!item) return handler(request);
     const kind = requestKind(request);
@@ -117,6 +127,7 @@ export function fencedApi<T extends (request: Request) => Promise<Response>>(han
 
 export function fencedMcp<T extends (request: Request) => Promise<Response>>(handler: T): T {
   return (async (request: Request) => {
+    await prepare();
     const item = current();
     return item ? item.fence.scoped("mcp", () => handler(request), pausedRpc) : handler(request);
   }) as T;
