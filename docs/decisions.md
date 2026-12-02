@@ -654,3 +654,7 @@ Mealie imports structured recipe data. Tandoor uses shared parsing with publishe
 ## 2026-12-02 · Let the turn model select cross-app workflows
 
 The chat router owns whether an eligible owner turn starts a workflow. The same catalog offers a plan alongside ordinary replies and single tools. The plan tool declares supported writes in order and quotes each instruction from the current owner message. Validation checks literal grounding and preserves any explicitly recognized order. Unrequested, quoted or conditional writes are rejected. Provider scope, separate action approvals, readbacks, and durable stop/retry behavior remain code-owned. The model-first path does not fall back to keyword-triggered planning after a different selection. The legacy routing setting retains its existing entry point.
+
+## 2026-12-02 · Let the router distinguish a Calendar continuation from a separate turn
+
+An unresolved event stays available to the router until it expires or closes. A selected reply or read pauses that event, including an informal request without a question mark. A Calendar selection can use the owner's literal title as supplied, including punctuation. A title-only turn cannot contribute dates, times, notes or a venue. An explicit new event cannot inherit old fields, and a public detour must use only words from the current turn. Calendar creation still requires exact review and approval. The legacy route keeps its separate text-based behavior.
