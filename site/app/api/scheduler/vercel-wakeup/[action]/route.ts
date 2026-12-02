@@ -1,4 +1,4 @@
-// Signed admin entry for the Vercel wake-up candidate (start, stop, repair, health). Off by default.
+// Signed admin entry for the Vercel wake-up candidate (start, stop, repair, recover, health). Off by default.
 import {wakeAdmin} from '@/lib/host/scheduler/http';
 
 type Context={params:Promise<{action:string}>};

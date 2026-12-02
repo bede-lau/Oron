@@ -705,17 +705,23 @@ Status: implemented and verified with fixtures only (synthetic JPEG and PNG byte
 
 ### Vercel Queue wake-up candidate (fixture-verified, not deployed)
 
-Lifecycle: signed `start` (new generation and token, first wake published one interval ahead) → each delivered wake is checked against the control row, claims its sequence number, records and publishes the next wake on the fixed grid, then sends the due lane requests → signed `stop` or an unset flag ends the chain within one interval. A lane request holds a lease of its timeout plus 15 seconds; an expired lease is recorded as `failed:interrupted`. `Retry-After` on 429 or 503 and failure doubling follow the Railway rules. `repair` republishes a wake that was never published or not claimed within `max(interval, 60 s)` of its due time.
+Lifecycle: signed `start` commits a new generation, token and owner in one control write; the pacemaker and watchdog chain rows follow from it and are rebuilt if missing → each delivered message is checked against the control row, claims its sequence number under the control fence, records and publishes its successor on the fixed grid → a pacemaker wake then admits each due lane under the same fence and a lease of the lane timeout plus 15 seconds → signed `stop` or an unset flag ends both chains within one period and reports requests still open. An expired lease is recorded as `failed:interrupted`. `Retry-After` on 429 or 503 and failure doubling follow the Railway rules. A wake not claimed within `max(interval, 60 s)` of its due time is republished by the watchdog; the cron sweep repairs when both chains are gone and moves ownership to the deployment serving production.
 
 | Case | Evidence (`site/tests/vercel-scheduler.test.ts`, fake time, disposable store, intercepted queue and HTTP) |
 | --- | --- |
 | 15 s to 1 h cadence, no drift, no burst after a late wake | verified |
 | Duplicate and concurrent delivery, lost publish response, rejected publish | verified |
 | Crash mid-request, lost wake, start that never published | verified |
+| Start killed after its control commit, at three points | verified |
+| Concurrent starts, repairs and recoveries | verified |
+| Stop or takeover while a wake is publishing, or just before its chain claim or lane admission | verified |
+| In-flight request reported by stop and takeover, awaited by the new owner, result kept | verified |
 | Concurrent generations, other deployment, stopped, forged and superseded wakes | verified |
 | 503 freeze, failure backoff cap, degraded body window, timeout | verified |
 | Student lane independence and its own signature | verified |
 | Durable health without credentials | verified |
 | Receipt by the Site verifier, legacy and v2, replay refused | verified |
-| Entries off by default, admin signature bound to the action path | verified |
-| Hosted queue delays, billing per wake, consumer privacy, deployment pinning | not verified (needs a private preview) |
+| Watchdog repairs a lost wake; pacemaker repairs a lost watchdog | verified |
+| Cron sweep: authentication, repair, takeover on promotion, promotion-gap flap, stopped stays stopped | verified |
+| Entries off by default, admin signature bound to the action path, preview deployments excluded | verified |
+| Hosted queue delays, billing per wake, consumer privacy, deployment pinning, cron slots, store atomicity under real concurrency | not verified (needs a private hosted qualification) |

@@ -3,8 +3,110 @@
     "app/api/queues/oron-wakeup/route.ts": {
       "maxDuration": 300,
       "experimentalTriggers": [
-        { "type": "queue/v2beta", "topic": "oron-wakeup", "retryAfterSeconds": 5 }
+        {
+          "type": "queue/v2beta",
+          "topic": "oron-wakeup",
+          "retryAfterSeconds": 5
+        }
       ]
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/00",
+      "schedule": "0 0 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/01",
+      "schedule": "0 1 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/02",
+      "schedule": "0 2 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/03",
+      "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/04",
+      "schedule": "0 4 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/05",
+      "schedule": "0 5 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/06",
+      "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/07",
+      "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/08",
+      "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/09",
+      "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/10",
+      "schedule": "0 10 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/11",
+      "schedule": "0 11 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/12",
+      "schedule": "0 12 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/13",
+      "schedule": "0 13 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/14",
+      "schedule": "0 14 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/15",
+      "schedule": "0 15 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/16",
+      "schedule": "0 16 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/17",
+      "schedule": "0 17 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/18",
+      "schedule": "0 18 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/19",
+      "schedule": "0 19 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/20",
+      "schedule": "0 20 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/21",
+      "schedule": "0 21 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/22",
+      "schedule": "0 22 * * *"
+    },
+    {
+      "path": "/api/scheduler/vercel-wakeup/sweep/23",
+      "schedule": "0 23 * * *"
+    }
+  ]
 }
