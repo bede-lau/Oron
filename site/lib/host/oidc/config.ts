@@ -22,6 +22,8 @@ export type OidcConfig = {
   /** Life of one sign-in attempt (state, nonce, verifier). */
   flowTtlMs?: number;
   clockSkewMs?: number;
+  /** Most unexpired sign-in attempts the host holds at once, across all browsers. */
+  maxOutstandingAttempts?: number;
 };
 export type OidcSettings = { config: OidcConfig; clientSecret: string | null };
 
@@ -29,7 +31,7 @@ export const OIDC_CONFIG_SETTING = 'ORON_OIDC_CONFIG';
 export const OIDC_CLIENT_SECRET_SETTING = 'ORON_OIDC_CLIENT_SECRET';
 export const OIDC_PATHS = { signin: '/host-auth/signin', callback: '/host-auth/callback', signout: '/host-auth/signout' } as const;
 export const OIDC_ALGORITHMS = ['RS256', 'PS256', 'ES256', 'EdDSA'] as const;
-export const OIDC_LIMITS = { maxSessionTtlMs: 7 * 24 * 3600_000, maxFlowTtlMs: 10 * 60_000, maxClockSkewMs: 60_000, maxSettingChars: 8192, maxResponseBytes: 65_536, maxIdChars: 255, fetchTimeoutMs: 10_000, jwksTtlMs: 10 * 60_000, jwksRefetchCooldownMs: 30_000 } as const;
+export const OIDC_LIMITS = { maxSessionTtlMs: 7 * 24 * 3600_000, maxFlowTtlMs: 10 * 60_000, maxClockSkewMs: 60_000, maxSettingChars: 8192, maxResponseBytes: 65_536, maxIdChars: 255, fetchTimeoutMs: 10_000, jwksTtlMs: 10 * 60_000, jwksRefetchCooldownMs: 30_000, maxOutstandingAttempts: 2000, purgeBatch: 200 } as const;
 
 const plainText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && /^[\x21-\x7e]+$/.test(value);
 /** An https address with no credentials or fragment, written exactly as it parses. */
@@ -67,7 +69,9 @@ export function oidcConfig(input: OidcConfig): OidcConfig {
   const flowTtlMs = input.flowTtlMs ?? OIDC_LIMITS.maxFlowTtlMs, clockSkewMs = input.clockSkewMs ?? 30_000;
   if (!bounded(flowTtlMs, OIDC_LIMITS.maxFlowTtlMs)) throw bad('flowTtlMs');
   if (!(clockSkewMs === 0 || bounded(clockSkewMs, OIDC_LIMITS.maxClockSkewMs))) throw bad('clockSkewMs');
-  return { issuer: input.issuer, authorizationEndpoint: input.authorizationEndpoint, tokenEndpoint: input.tokenEndpoint, jwksUri: input.jwksUri, clientId: input.clientId, algorithms: [...input.algorithms], origin: input.origin, scopes: [...scopes], sessionTtlMs: input.sessionTtlMs, flowTtlMs, clockSkewMs };
+  const maxOutstandingAttempts = input.maxOutstandingAttempts ?? OIDC_LIMITS.maxOutstandingAttempts;
+  if (!bounded(maxOutstandingAttempts, OIDC_LIMITS.maxOutstandingAttempts)) throw bad('maxOutstandingAttempts');
+  return { issuer: input.issuer, authorizationEndpoint: input.authorizationEndpoint, tokenEndpoint: input.tokenEndpoint, jwksUri: input.jwksUri, clientId: input.clientId, algorithms: [...input.algorithms], origin: input.origin, scopes: [...scopes], sessionTtlMs: input.sessionTtlMs, flowTtlMs, clockSkewMs, maxOutstandingAttempts };
 }
 
 let cached: { source: string; value: OidcSettings | null } | null = null;

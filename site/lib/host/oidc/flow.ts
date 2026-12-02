@@ -15,6 +15,7 @@ import { OIDC_LIMITS, OIDC_PATHS, type OidcSettings } from './config';
 export const FLOW_PREFIX = 'host-oidc:';
 export const FLOW_COOKIE_PREFIX = '__Host-oron-oidc-';
 const flowKey = (id: string) => `${FLOW_PREFIX}attempt:${id}`;
+const ATTEMPTS_FROM = `${FLOW_PREFIX}attempt:`, ATTEMPTS_TO = `${FLOW_PREFIX}attempt:\uffff`;
 type FlowRow = { v: 1; nonce: string; verifier: string; binding: string; returnTo: string; expiresAt: number };
 export type SignInFailure = 'invalid_request' | 'replayed' | 'expired' | 'wrong_browser' | 'provider_refused' | 'exchange_failed' | 'invalid_token';
 export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
@@ -34,12 +35,19 @@ export function safeReturnPath(value: string | null) {
   } catch { return '/'; }
 }
 
-/** Opens an attempt. The caller sets the cookie and sends the browser to `authorizationUrl`. */
+/** Opens an attempt, or returns null when the host already holds its cap of unexpired attempts. The caller sets the cookie and sends the browser to `authorizationUrl`. */
 export async function beginSignIn(db: LinkStore, settings: OidcSettings, input: { returnTo: string | null }, now: number) {
   const { config } = settings, state = randomToken(), nonce = randomToken(), verifier = randomToken(), browser = randomToken();
   const id = await digest('oidc-state', state), expiresAt = now + (config.flowTtlMs ?? OIDC_LIMITS.maxFlowTtlMs);
   const row: FlowRow = { v: 1, nonce, verifier, binding: await digest('oidc-browser', id, browser), returnTo: safeReturnPath(input.returnTo), expiresAt };
-  await db.prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(flowKey(id), JSON.stringify(row), now).run();
+  // Sign-in is reachable without a session, so the store bounds it: expired attempts are removed (a bounded
+  // number per call), and the insert itself is conditional on the count of unexpired attempts, so no number of
+  // processes racing here can hold more than the cap between them.
+  await purgeExpiredAttempts(db, now);
+  const cap = config.maxOutstandingAttempts ?? OIDC_LIMITS.maxOutstandingAttempts;
+  const written = await db.prepare(`INSERT OR IGNORE INTO keys (key,value,updated_at) SELECT ?,?,? WHERE (SELECT COUNT(*) FROM keys WHERE key>=? AND key<? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)>?)<?`)
+    .bind(flowKey(id), JSON.stringify(row), now, ATTEMPTS_FROM, ATTEMPTS_TO, now, cap).run();
+  if (!changed(written)) return null;
   const url = new URL(config.authorizationEndpoint);
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
   for (const [name, value] of [['response_type', 'code'], ['client_id', config.clientId], ['redirect_uri', redirectUri(settings)], ['scope', (config.scopes ?? ['openid']).join(' ')], ['state', state], ['nonce', nonce], ['code_challenge', challenge], ['code_challenge_method', 'S256']]) url.searchParams.set(name, value);
@@ -128,8 +136,8 @@ export async function completeSignIn(db: LinkStore, settings: OidcSettings, deps
   return { ok: true, identity: { issuer: config.issuer, audience: config.clientId, subject: claims.sub }, tokenExpiresAt: claims.exp * 1000, returnTo: row.returnTo, attemptId: id };
 }
 
-/** Removes attempts past their expiry. */
-export async function purgeExpiredAttempts(db: LinkStore, now: number) {
-  const result = await db.prepare("DELETE FROM keys WHERE key>=? AND key<? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)<=?").bind(`${FLOW_PREFIX}attempt:`, `${FLOW_PREFIX}attempt:\uffff`, now).run();
+/** Removes up to `limit` attempts past their expiry. Called on every sign-in start; an expired row is refused even if it is still there. */
+export async function purgeExpiredAttempts(db: LinkStore, now: number, limit: number = OIDC_LIMITS.purgeBatch) {
+  const result = await db.prepare("DELETE FROM keys WHERE key IN (SELECT key FROM keys WHERE key>=? AND key<? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)<=? LIMIT ?)").bind(ATTEMPTS_FROM, ATTEMPTS_TO, now, limit).run();
   return Number(result.meta?.changes ?? 0);
 }

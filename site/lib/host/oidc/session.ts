@@ -28,6 +28,7 @@ export async function createSession(db: LinkStore, config: OidcConfig, identity:
   // The earliest of the configured life, the hard cap and the ID token's own expiry.
   const secret = randomToken(), id = await sessionIdOf(secret), expiresAt = Math.min(now + Math.min(config.sessionTtlMs, OIDC_LIMITS.maxSessionTtlMs), tokenExpiresAt);
   if (!Number.isFinite(expiresAt) || expiresAt <= now) return null;
+  await purgeExpiredSessions(db, now);
   const generation = await storeGet(db, subjectKey(await identityDigest(identity)));
   const row: SessionRow = { v: 1, issuer: identity.issuer, audience: identity.audience, subject: identity.subject, generation, createdAt: now, expiresAt };
   const written = await db.prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(sessionKey(id), JSON.stringify(row), now).run();
@@ -66,8 +67,8 @@ export async function revokeSubjectSessions(db: LinkStore, identity: Pick<Verifi
   await db.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(subjectKey(await identityDigest(identity)), randomToken(), now).run();
 }
 
-/** Removes sessions past their expiry. A host schedules this; an expired row is already refused without it. */
-export async function purgeExpiredSessions(db: LinkStore, now: number) {
-  const result = await db.prepare("DELETE FROM keys WHERE key>=? AND key<? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)<=?").bind(`${SESSION_PREFIX}id:`, `${SESSION_PREFIX}id:\uffff`, now).run();
+/** Removes up to `limit` sessions past their expiry. Called whenever a session is created; an expired row is refused even if it is still there. */
+export async function purgeExpiredSessions(db: LinkStore, now: number, limit: number = OIDC_LIMITS.purgeBatch) {
+  const result = await db.prepare("DELETE FROM keys WHERE key IN (SELECT key FROM keys WHERE key>=? AND key<? AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)<=? LIMIT ?)").bind(`${SESSION_PREFIX}id:`, `${SESSION_PREFIX}id:\uffff`, now, limit).run();
   return Number(result.meta?.changes ?? 0);
 }

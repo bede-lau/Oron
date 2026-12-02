@@ -61,6 +61,7 @@ export async function hostAuthRoute(request: Request, action: string, resolveRun
       if (!get) return plain(405, 'Method not allowed.', [], { Allow: 'GET' });
       if (!only('return_to')) return plain(400, 'This address takes no other parameters.');
       const started = await beginSignIn(store, settings, { returnTo: url.searchParams.get('return_to') }, now);
+      if (!started) return plain(429, 'Too many sign-ins are in progress. Try again in a few minutes.', [], { 'Retry-After': String(Math.ceil((settings.config.flowTtlMs ?? 600_000) / 1000)) });
       const open = openAttempts(request);
       return redirect(started.authorizationUrl, [...(open.length >= MAX_OPEN_ATTEMPTS ? open : []).map(id => flowCookie(id, '', 0)), started.cookie]);
     }
