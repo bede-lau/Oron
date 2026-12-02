@@ -590,3 +590,10 @@ Start from an upcoming, private timed event created directly in Oron. A review f
 ## Preview recipe lines before a private grocery quote
 
 The signed grocery API gates one additional read-only operation. The recipe adapter accepts an exact Hodmedod’s recipe article, checks publisher rules and reads one bounded page. Student policy reuses the existing shared read quota and exact catalogue lookup. The response projects the publisher URL, title and ingredient names without a basket selection. The browser owns the preview until the student explicitly builds a selection and enters the existing quote review. [Publisher adapter](../site/lib/oron/hodmedod-recipe.ts) · [Student policy](../site/lib/oron/student-recipe-grocery.ts)
+
+
+## GOV.UK apprenticeship news watch
+
+The fixed source is a student public watch. The source key resolves to one exact GOV.UK topic Atom URL in both review and execution. The existing watch grant, seal, scheduler claim, provider budget, quiet hours and delivery controls apply. The GOV.UK adapter checks robots and returns a bounded metadata snapshot only after verifying its canonical Atom self link and article IDs.
+
+The first successful check stores a silent baseline with the read boundary and seen IDs. Later checks accept only unseen IDs whose feed timestamp falls between that boundary and the check time. Known IDs stay silent even if GOV.UK edits their headline. A failed read retains the baseline. Eligible results enter the ordinary private workspace and optional notification queue. As with other feed watches, subscriber-level notification claims prevent a replay after an uncertain send.

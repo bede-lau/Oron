@@ -1,6 +1,6 @@
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
-import {observeStudentFeed,studentBlogHome,studentChannelId,studentFeedCoverage,studentFeedLabel,studentFeedNames,studentFeedUrl,verifyStudentLemmy,verifyStudentWordPress,type StudentFeedChange,type StudentFeedSource,type StudentWordPressBinding} from './student-watch-feeds';
+import {govApprenticeshipAttribution,observeStudentFeed,studentBlogHome,studentChannelId,studentFeedCoverage,studentFeedLabel,studentFeedNames,studentFeedUrl,verifyStudentLemmy,verifyStudentWordPress,type StudentFeedChange,type StudentFeedSource,type StudentWordPressBinding} from './student-watch-feeds';
 import {studentLemmyUrl,type StudentLemmyBinding} from './student-lemmy-watch';
 import {concertFilterHash,concertPhrase,concertStillUpcoming,pendingConcerts,type ConcertListing} from './student-vortex-watch';
 import {priceTarget,ukShoeSize,verifiedTerms,type PriceTerms} from './retail-variants';
@@ -63,6 +63,10 @@ function readFailureReason(error:unknown){
  if(message==='Partial public search')return 'The public search was incomplete; the previous baseline was retained.';
  const status=/^The public page could not be read \(HTTP ([1-5]\d{2})\)\.$/.exec(message);
  if(status)return 'The source returned HTTP '+status[1]+'.';
+ const govStatus=/^The GOV\.UK news feed could not be read \(HTTP ([1-5]\d{2})\)\.$/.exec(message);
+ if(govStatus)return 'GOV.UK returned HTTP '+govStatus[1]+'.';
+ if(message==='GOV.UK does not allow this feed to be monitored.')return 'GOV.UK disallows monitoring this feed.';
+ if(message==='GOV.UK monitoring rules could not be checked.')return 'The GOV.UK monitoring rules were unavailable.';
  if(message==='This site does not allow this page to be monitored.')return 'The publisher disallows monitoring this page.';
  if(message==='The site’s monitoring rules could not be checked.')return 'The publisher’s monitoring rules were unavailable.';
  if(message==='The public page is blocked by a verification challenge.')return 'The publisher requires browser verification.';
@@ -245,7 +249,8 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  const lemmySource=input.source==='lemmy-community';
  if(lemmySource&&Object.keys(input).some(k=>!['operation','source','url','hours','telegram','endDate','endZone'].includes(k)))throw new HttpError(400,'Review one exact public Lemmy.World community.');
  const techcrunch=input.source==='techcrunch-news';
- if(techcrunch&&Object.keys(input).some(k=>!['operation','source','hours','telegram','endDate','endZone'].includes(k)))throw new HttpError(400,'Review the official TechCrunch news feed.');
+ const govApprenticeship=input.source==='govuk-apprenticeships';
+ if((techcrunch||govApprenticeship)&&Object.keys(input).some(k=>!['operation','source','hours','telegram','endDate','endZone'].includes(k)))throw new HttpError(400,'Review the official '+studentFeedNames[input.source as StudentFeedSource]+' feed.');
  const phrase=concert?concertPhrase(input.phrase):undefined;
  const sec=input.source==='sec-filings'?await secWatchPermission(g):null;
  if(sec&&Object.keys(input).some(key=>!['operation','source','url','hours','telegram','endDate','endZone'].includes(key)))throw new HttpError(400,'Review one exact SEC issuer and notification destination.');
@@ -494,12 +499,17 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
  try{
   const date=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:policy.timeZone}).format(pending.lastAt);
   const headlines=cfg.source?await newsOf(g,row.id,pending.news):[];
+  const govText=cfg.source==='govuk-apprenticeships'
+   ?studentFeedNames[cfg.source]+' · '+pending.count+' '+(pending.count===1?'new announcement':'new announcements')+
+    (pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+
+    headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+'\n'+govApprenticeshipAttribution
+   :null;
   const text=cfg.lemmy?'Lemmy.World · '+cfg.lemmy.title+'\n'+cfg.url+'\n'+pending.count+' '+(pending.count===1?'new post':'new posts')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n'):cfg.football?footballName(cfg.source)+' · '+cfg.football.name+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+'\nData: OpenLigaDB · ODbL 1.0':cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='vortex-concerts'?(pending.count===1?'new listing':'new listings'):cfg.source==='sec-filings'?(pending.count===1?'filing new in the feed':'filings new in the feed'):cfg.source==='google-news'?(pending.count===1?'result':'results'):cfg.source==='wordpress-posts'||cfg.source==='techcrunch-news'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
    (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
   const verified=priceObservation&&pending.lastAt<now?'\nVerified again · '+studentFeedLabel(priceObservation):'';
   const controls='\nReply to this alert: pause watch, snooze watch for 24 hours, or snooze watch for 7 days. Reply watch controls for more options';
   // Never truncate a citation or URL: use an explicit workspace handoff if the full alert will not fit.
-  const content=text+verified;
+  const content=(govText??text)+verified;
   const body=(content.length+controls.length<=4096?content:'This watch alert is too long to display here. Open your workspace for the complete details')+controls;
   const sent=await sendStudentCheckin(g,channel,body,async()=>{
    const fence=gate(g,channel);
@@ -618,7 +628,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
  if(cfg.source==='public-topic'&&(!studentTopicWatchesEnabled()||!await studentGrantCurrent(g)||!studentTopicWatchesEnabled()))return;
  const different=news!==null?news.length>0:!!row.baseline&&row.baseline!==observed;
  const next={...reading,pending:suppressPending?null:original.pending,...(suppressPending&&original.pending?{alert:'Price condition no longer met'}:{}),version:crypto.randomUUID(),baseline:observed,checkingSince:null,verifiedAt:providerCheckedAt,consecutiveFailures:0,nextAt:deliveryRecheck?row.nextAt:now+cfg.hours*3_600_000,checkedAt:now,
-  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='public-topic'?'New cited topic matches':cfg.source===fixtureSource?'Premier League fixture updates':cfg.football?'New Premier League results':cfg.source==='vortex-concerts'?'New Vortex listings':cfg.source==='sec-filings'?'New SEC filings in the feed':cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':cfg.lemmy?'New Lemmy posts':cfg.source==='techcrunch-news'?'New TechCrunch posts':cfg.source==='google-news'?'New Google News results':news?'Verified news changed':'Visible text changed'):'No change',...(latest&&(latest.length||fixtures||cfg.lemmy)?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
+  changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='public-topic'?'New cited topic matches':cfg.source===fixtureSource?'Premier League fixture updates':cfg.football?'New Premier League results':cfg.source==='vortex-concerts'?'New Vortex listings':cfg.source==='sec-filings'?'New SEC filings in the feed':cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':cfg.lemmy?'New Lemmy posts':cfg.source==='techcrunch-news'?'New TechCrunch posts':cfg.source==='govuk-apprenticeships'?'New GOV.UK announcements':cfg.source==='google-news'?'New Google News results':news?'Verified news changed':'Visible text changed'):'No change',...(latest&&(latest.length||fixtures||cfg.lemmy)?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
  if(cfg.channel&&listings&&(different||original.pending)){
   const prior=await newsOf(g,row.id,original.pending?.news);
   const eligible=pendingConcerts([...(news??[]),...prior],listings).filter(item=>concertStillUpcoming(item,Math.max(now,Date.now())));
@@ -738,6 +748,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const topic=/^(?:please )?(?:watch|monitor) public topic:\s*(.+?)\s+every\s+(?:(1|one|6|six|24|twenty-four)\s+hours?|(day|one day))(?:(?:\s+and\s+)(?:alert|notify) me here)?$/i.exec(message);
  const google=/^(?:please )?(?:watch|monitor) Google News for\s+(.+?)\s+every\s+(1|6|24)\s+hours?(?:\s+(and alert me here))?$/i.exec(message);
  const googleIntent=/^(?:please )?(?:watch|monitor) Google News\b/i.test(message);
+ const govukIntent=/^(?:please )?(?:watch|monitor) GOV\.UK apprenticeship news\b/i.test(message);
  const fixtures=/^(?:please )?(?:watch|monitor) Premier League fixtures for\s+(.+?)\s+every\s+(6|24)\s+hours?(?:\s+(and alert me here))?$/i.exec(message);
  const football=/^(?:please )?(?:watch|monitor) Premier League results for\s+(.+?)\s+every\s+(1|6|24)\s+hours?(?:\s+(and alert me here))?$/i.exec(message)??fixtures;
  const footballIntent=/^(?:please )?(?:watch|monitor) Premier League\b/i.test(message);
@@ -745,15 +756,17 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const deal=/^(?:please )?(?:watch|monitor) (https:\/\/swishbasketball\.co\.uk\/\S+) UK (?:shoe )?size (\d{1,2}(?:\.5)?) at or below £(\d{1,5}(?:\.\d{1,2})?)(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  const decision=/^(confirm|cancel) watch ([a-z0-9]{8})[.!]?$/i.exec(input);
  if(!decision&&/^(?:confirm|cancel) watch\b/i.test(input))return 'Send just the exact confirm or cancel code, or review a new watch to change its end date.';
- const capture=/^(?:please )?(?:watch|monitor) (Terence Tao['’]s blog|Student Loans Company news|TechCrunch(?: news)?|YouTube channel \S+|UC[A-Za-z0-9_-]{22}|https?:\/\/\S+)(?: for new (?:public )?uploads)?(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
- if(!decision&&!capture&&!tube&&!deal&&!topicPrefix&&!googleIntent&&!footballIntent&&!/^(?:please )?(?:watch|monitor) (?:Student Loans Company news|TechCrunch(?: news)?|YouTube channel|https?:\/\/)/i.test(message))return null;
+ const capture=/^(?:please )?(?:watch|monitor) (Terence Tao['’]s blog|Student Loans Company news|GOV\.UK apprenticeship news|TechCrunch(?: news)?|YouTube channel \S+|UC[A-Za-z0-9_-]{22}|https?:\/\/\S+)(?: for new (?:public )?uploads)?(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
+ if(!decision&&!capture&&!tube&&!deal&&!topicPrefix&&!googleIntent&&!govukIntent&&!footballIntent&&!/^(?:please )?(?:watch|monitor) (?:Student Loans Company news|GOV\.UK apprenticeship news|TechCrunch(?: news)?|YouTube channel|https?:\/\/)/i.test(message))return null;
  if(!studentWatchEnabled(g.actor))return 'Public page watches are not enabled in your student workspace.';
  if(!Number.isSafeInteger(updateId))return null;
  if(topicPrefix&&forwarded)return 'Type your public topic request directly in this chat.';
  if(googleIntent&&forwarded)return 'Type your Google News watch request directly in this chat.';
+ if(govukIntent&&forwarded)return 'Type your GOV.UK apprenticeship news watch request directly in this chat.';
  if(footballIntent&&forwarded)return 'Type your Premier League watch request directly in this chat.';
  if(topicPrefix&&!topic)return 'Use “watch public topic: student finance every 6 hours” and add “and alert me here” if you want Telegram alerts.';
  if(googleIntent&&!google)return 'Use “watch Google News for Blackpink concert London every 6 hours and alert me here” to review a query watch.';
+ if(govukIntent&&!capture)return 'Use “watch GOV.UK apprenticeship news every 6 hours and alert me here” to review the fixed feed.';
  if(footballIntent&&!football)return /\bfixtures\b/i.test(message)?'Use “watch Premier League fixtures for Chelsea every 6 hours and alert me here” to review a fixture watch.':'Use “watch Premier League results for Chelsea every 6 hours and alert me here” to review a team watch.';
  const key='student-public-watch-review:'+g.scope;
  const guard=gate(g,binding),at=Date.now();
@@ -777,7 +790,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
   try{
    const watch=await confirmStudentWatch(g,stored.token,binding,at,{sql:' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[key,fence]});
    if(searchReview)await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),Date.now(),key,fence,...guard.bindings).run();
-   return watch.status==='active'?(watch.lemmy?'Watching '+watch.lemmy.title+' on Lemmy.World every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.football?'Watching '+footballName(watch.source)+' for '+watch.football.name+' every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.source==='public-topic'?'Watching public topic “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful search sets the baseline.':watch.source==='google-news'?'Watching Google News for “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':'Watching '+watch.url+'. The first successful read sets the baseline.'):'That watch is '+watch.status+'.';
+   return watch.status==='active'?(watch.lemmy?'Watching '+watch.lemmy.title+' on Lemmy.World every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.football?'Watching '+footballName(watch.source)+' for '+watch.football.name+' every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.source==='public-topic'?'Watching public topic “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful search sets the baseline.':watch.source==='google-news'?'Watching Google News for “'+watch.query+'” every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':watch.source==='govuk-apprenticeships'?'Watching GOV.UK apprenticeship news every '+watchInterval(watch.hours)+'. The first successful check sets a quiet baseline.':'Watching '+watch.url+'. The first successful read sets the baseline.'):'That watch is '+watch.status+'.';
   }catch(error){
    if(searchReview)await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),Date.now(),key,fence,...guard.bindings).run();
    if(error instanceof HttpError&&error.status===409)return error.message;
@@ -790,7 +803,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  let review:StudentWatchReview;
  const target=topic?topic[1]:google?google[1]:football?football[1]:deal?deal[1]:tube?tube[1]:capture![1].replace(/^YouTube channel\s+/i,'');
  const wordpress=studentFeedUrl('wordpress-posts',target),techcrunch=studentFeedUrl('techcrunch-news',target),lemmy=studentLemmyUrl(target);
- const source=topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:fixtures?fixtureSource:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:lemmy?{source:'lemmy-community',url:lemmy}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
+ const source=topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:fixtures?fixtureSource:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:lemmy?{source:'lemmy-community',url:lemmy}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:/^GOV\.UK apprenticeship news$/i.test(capture![1])?{source:'govuk-apprenticeships'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
   /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)?{source:'youtube-uploads',url:target}:{url:target};
  const named=google??football;
  const hours=topic?(topic[3]?24:/^(?:one|1)$/i.test(topic[2])?1:/^(?:six|6)$/i.test(topic[2])?6:24):named?Number(named[2]):deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
@@ -802,5 +815,5 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE COALESCE(json_extract(keys.value,'$.update'),-1)<? OR json_extract(keys.value,'$.binding') IS NOT ?`)
   .bind(key,stored,at,...guard.bindings,updateId,binding.version).run();
  if(!res.meta.changes)return 'A newer watch review is waiting.';
- return 'Review '+(review.lemmy?review.lemmy.title+' on Lemmy.World ('+review.url+')':review.football?footballName(review.source)+' for '+review.football.name+' ('+review.football.season+'/'+(review.football.season+1)+')':review.source==='public-topic'?'public topic “'+review.query+'”':review.source==='google-news'?'Google News query “'+review.query+'”':review.url)+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+(review.end?' Watch through '+review.end.date+' in '+review.end.zone+'. Checks and alerts stop at '+new Date(review.end.at).toISOString()+'.':'')+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
+ return 'Review '+(review.lemmy?review.lemmy.title+' on Lemmy.World ('+review.url+')':review.football?footballName(review.source)+' for '+review.football.name+' ('+review.football.season+'/'+(review.football.season+1)+')':review.source==='public-topic'?'public topic “'+review.query+'”':review.source==='google-news'?'Google News query “'+review.query+'”':review.source==='govuk-apprenticeships'?'GOV.UK apprenticeship news ('+review.url+')':review.url)+' every '+watchInterval(review.hours)+(review.source?'. ':' for a change in visible text. ')+review.coverage+(review.end?' Watch through '+review.end.date+' in '+review.end.zone+'. Checks and alerts stop at '+new Date(review.end.at).toISOString()+'.':'')+' '+(review.channel?'Send one change alert to this private chat ending in '+review.chatSuffix+'.':'Show changes in your workspace.')+' The first check is silent. Reply “confirm watch '+code+'” or “cancel watch '+code+'”.';
 }

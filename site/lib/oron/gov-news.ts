@@ -1,7 +1,8 @@
 import { robotsAllow, robotsDelayMs, publicPageText } from './public-page-watch';
 
-/** A deliberately bounded adapter for one public, publisher-provided Atom feed. */
+/** Public GOV.UK Atom feeds reviewed for monitoring. */
 export const GOV_NEWS_FEED = 'https://www.gov.uk/search/news-and-communications.atom';
+export const GOV_APPRENTICESHIPS_FEED = `${GOV_NEWS_FEED}?topic=aaeb7f58-d410-4c42-8775-05b0bdeceeea`;
 const ORIGIN = 'https://www.gov.uk';
 const MAX_FEED_BYTES = 250_000;
 const MAX_ROBOTS_BYTES = 64_000;
@@ -11,6 +12,8 @@ const INVALID_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a
 
 export type GovNewsItem = { id: string; title: string; url: string; summary: string; updatedAt: string; source: 'GOV.UK' };
 export type GovNewsResult = { items: GovNewsItem[]; checkedAt: number; sourceUrl: typeof GOV_NEWS_FEED; coverage: string; crawlDelayMs: number };
+export type GovApprenticeshipNewsItem = Omit<GovNewsItem, 'summary'>;
+export type GovApprenticeshipNewsResult = Omit<GovNewsResult, 'items' | 'sourceUrl' | 'coverage'> & { items: GovApprenticeshipNewsItem[]; sourceUrl: typeof GOV_APPRENTICESHIPS_FEED; coverage: string };
 type Node = { name: string; attributes: Record<string, string>; text: string; children: Node[] };
 
 async function boundedText(response: Response, limit: number): Promise<string> {
@@ -121,10 +124,14 @@ function validDate(value: string): boolean {
   return Number.isFinite(Date.parse(value));
 }
 
-export function parseGovNewsFeed(xml: string, topic = ''): GovNewsItem[] {
+function parseGovFeed(xml: string, topic: string, expectedSelf?: string): GovNewsItem[] {
   if (typeof topic !== 'string' || topic.length > 100 || INVALID_TEXT.test(topic)) throw new TypeError('Choose a news topic up to 100 characters.');
   const feed = parseXml(xml);
   requiredText(feed, 'id', 2000); requiredText(feed, 'title', 300);
+  if (expectedSelf) {
+    const selfLinks = feed.children.filter(child => child.name === 'link' && child.attributes.rel === 'self');
+    if (selfLinks.length !== 1 || selfLinks[0].attributes.href !== expectedSelf) throw new Error('The GOV.UK feed does not match the reviewed topic.');
+  }
   if (!validDate(requiredText(feed, 'updated', 60))) throw new Error('The GOV.UK feed has an invalid update time.');
   const entries = feed.children.filter(child => child.name === 'entry').slice(0, MAX_ITEMS);
   const ids = new Set<string>();
@@ -145,7 +152,16 @@ export function parseGovNewsFeed(xml: string, topic = ''): GovNewsItem[] {
   }).filter(item => !topic.trim() || `${item.title}\n${item.summary}`.toLocaleLowerCase('en-GB').includes(topic.trim().toLocaleLowerCase('en-GB')));
 }
 
-export async function readGovNews(topic = '', fetcher: typeof fetch = fetch, onPolicy?: (delayMs:number)=>void): Promise<GovNewsResult> {
+export function parseGovNewsFeed(xml: string, topic = ''): GovNewsItem[] {
+  return parseGovFeed(xml, topic);
+}
+
+async function readGovFeed(
+  source: typeof GOV_NEWS_FEED | typeof GOV_APPRENTICESHIPS_FEED,
+  topic: string,
+  fetcher: typeof fetch,
+  onPolicy?: (delayMs:number)=>void,
+) {
   if (typeof topic !== 'string' || topic.length > 100 || INVALID_TEXT.test(topic)) throw new TypeError('Choose a news topic up to 100 characters.');
   const options: RequestInit = { method: 'GET', redirect: 'manual', headers: { 'User-Agent': 'OronWatch', Accept: 'application/atom+xml, application/xml;q=0.9, text/xml;q=0.8' }, signal: AbortSignal.timeout(15_000) };
   let crawlDelayMs = 0;
@@ -154,15 +170,35 @@ export async function readGovNews(topic = '', fetcher: typeof fetch = fetch, onP
   else {
     if (!robots.ok || !(robots.headers.get('content-type') || '').toLowerCase().startsWith('text/')) { await robots.body?.cancel(); throw new Error('GOV.UK monitoring rules could not be checked.'); }
     const rules = await boundedText(robots, MAX_ROBOTS_BYTES);
-    if (!robotsAllow(rules, new URL(GOV_NEWS_FEED).pathname)) throw new Error('GOV.UK does not allow this feed to be monitored.');
+    const address = new URL(source);
+    if (!robotsAllow(rules, address.pathname + address.search)) throw new Error('GOV.UK does not allow this feed to be monitored.');
     crawlDelayMs = robotsDelayMs(rules);
     onPolicy?.(crawlDelayMs);
     if (crawlDelayMs > 10_000) throw new Error('The site requires a longer crawl delay than this monitor supports.');
     if (crawlDelayMs) await new Promise(resolve => setTimeout(resolve, crawlDelayMs));
   }
-  const response = await fetcher(GOV_NEWS_FEED, options);
+  const response = await fetcher(source, options);
   if (!response.ok) { await response.body?.cancel(); throw new Error(`The GOV.UK news feed could not be read (HTTP ${response.status}).`); }
   const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (!['application/atom+xml', 'application/xml', 'text/xml'].includes(type)) { await response.body?.cancel(); throw new Error('GOV.UK returned an unsupported feed format.'); }
-  return { items: parseGovNewsFeed(await boundedText(response, MAX_FEED_BYTES), topic), checkedAt: Date.now(), sourceUrl: GOV_NEWS_FEED, coverage: 'Latest 20 GOV.UK news and communication entries; literal title/summary matching only.', crawlDelayMs };
+  return {
+    items: parseGovFeed(await boundedText(response, MAX_FEED_BYTES), topic, source === GOV_APPRENTICESHIPS_FEED ? source : undefined),
+    checkedAt: Date.now(), crawlDelayMs,
+  };
+}
+
+export async function readGovNews(topic = '', fetcher: typeof fetch = fetch, onPolicy?: (delayMs:number)=>void): Promise<GovNewsResult> {
+  const result = await readGovFeed(GOV_NEWS_FEED, topic, fetcher, onPolicy);
+  return { ...result, sourceUrl: GOV_NEWS_FEED, coverage: 'Latest 20 GOV.UK news and communication entries; literal title/summary matching only.' };
+}
+
+/** Reads the fixed apprenticeship topic feed and returns headline metadata without feed summaries. */
+export async function readGovApprenticeshipNews(fetcher: typeof fetch = fetch, onPolicy?: (delayMs:number)=>void): Promise<GovApprenticeshipNewsResult> {
+  const result = await readGovFeed(GOV_APPRENTICESHIPS_FEED, '', fetcher, onPolicy);
+  return {
+    ...result,
+    items: result.items.map(({ id, title, url, updatedAt, source }) => ({ id, title, url, updatedAt, source })),
+    sourceUrl: GOV_APPRENTICESHIPS_FEED,
+    coverage: 'Latest 20 GOV.UK news and communications entries for the apprenticeships topic; feed update timestamps and original article links.',
+  };
 }
