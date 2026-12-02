@@ -71,3 +71,4 @@ Relay and worker config: no change needed. The relay forwards the raw update and
 36. Backend suite: 109 failures, all 'no such table: telegram_updates' in stores built without the Telegram table. Forget batches now include the retire statement only when that table exists.
 37. Review round on 29a5c42 plus owner race: reference INSERT conditional on processing claim, admitted privacy revision and pairing; captionless finish advances only its own claim; upload cleanup before unpaired retire; retire statement honours the source fence; calendar destination after a joined name stays a calendar copy.
 38. research-paper test store applied only migration 0000 (no payload column); it now also applies 0001, the shipped schema the forget batch relies on.
+39. Merged origin/main 622d85a (#207): docs conflicts keep both entries, no source conflicts.

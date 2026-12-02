@@ -573,6 +573,11 @@ Keep the original owner-written task, optional deadline and separate approval fl
 
 Expose one private model-selected operation for document commitments. Keep literal tasks, URLs and provider data out of that selector. Share the existing transaction, exact review, Telegram pairing and provider-action approval. Keep the deployed Gmail record contract readable so existing confirmations and outcomes retain their evidence.
 
+## 2026-12-02 · Agree on the meeting format and place
+
+Rallly surfaces location and date options before confirming a poll. Cal.com includes the location on the event and exposes an explicit location change. Oron will show the selected online or in-person format on the exact group proposal. An in-person proposal needs a place. Member preferences remain individual, and the group can still agree to the proposed details. Changing the time, format or place produces a new proposal and asks each joined member to vote again. The private calendar review uses the current agreed details. Telegram notifications remain generic. [Rallly poll creation](https://github.com/lukevella/rallly/blob/main/apps/docs/workflow/create.mdx) · [Cal.com location changes](https://github.com/calcom/help/blob/main/webhooks.mdx)
+
+
 
 ## 2026-12-02 · Accept private Telegram images as evidence for the sourced Calendar review
 

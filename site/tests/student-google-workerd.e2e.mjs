@@ -1213,7 +1213,7 @@ test('compiled Google consent, private reads and independently verified calendar
  assert.doesNotMatch(persisted,/fixture-access-|fixture-refresh-|Reviewed seminar|fixture mail body excluded/);
 });
 
-test('compiled agreed group plan creates one private event and fences a withdrawn vote',{timeout:45_000},async t=>{
+test('compiled agreed group plan verifies one private event and fences a changed meeting place',{timeout:45_000},async t=>{
  const f=await setup(t,{groups:true});
  const page='/group-coordination',access=page+'/access';
  const denied=await f.groupPage(access);
@@ -1247,8 +1247,10 @@ test('compiled agreed group plan creates one private event and fences a withdraw
  const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000;
  const end=start+3_600_000;
  for(const actor of [a,b])await groupAction(actor,{operation:'share-availability',start,end});
- const title='Group biology review';
- const proposed=await groupAction(a,{operation:'propose-plan',title,start,end});
+ const title='Group biology review',place='Learning Commons, Room 4',location='In person · '+place;
+ const proposed=await groupAction(a,{operation:'propose-plan',title,start,end,format:'in-person',place});
+ assert.equal(proposed.plan.format,'in-person');
+ assert.equal(proposed.plan.place,place);
  const planId=proposed.plan.id;
  for(const actor of [a,b])await groupAction(actor,{operation:'accept-plan',planId});
 
@@ -1268,6 +1270,8 @@ test('compiled agreed group plan creates one private event and fences a withdraw
  const reviewB=await f.request(b,event,input(readB));
  assert.equal(reviewA.source,'group-plan');
  assert.equal(reviewA.fields.title,title);
+ assert.equal(reviewA.fields.location,location);
+ assert.equal(reviewB.fields.location,location);
  const readyA=await authorize(a,reviewA);
  const readyB=await authorize(b,reviewB);
  assert.equal(f.events.size,0);
@@ -1275,13 +1279,23 @@ test('compiled agreed group plan creates one private event and fences a withdraw
  const pending=await f.request(a,event,{operation:'create',version:readyA.version});
  assert.equal(pending.phase,'checking');
 
- await groupAction(b,{operation:'withdraw-plan-vote',planId});
+ const replaced=await groupAction(a,{operation:'reschedule-plan',planId,start,end,format:'in-person',place:'Learning Commons, Room 8'});
+ assert.notEqual(replaced.plan.id,planId);
+ assert.deepEqual(replaced.plan.acceptedBy,[]);
+ assert.equal(replaced.plan.agreed,false);
  await f.request(b,event,{operation:'create',version:readyB.version},409);
  f.blocked.delete('readback');
- const verified=await f.request(a,event,{operation:'check',version:pending.version});
+ const [[createdId,original]]=f.events;
+ assert.equal(original.location,location);
+ f.events.set(createdId,{...original,location:'Wrong room'});
+ const mismatched=await f.request(a,event,{operation:'check',version:pending.version});
+ assert.equal(mismatched.phase,'checking');
+ f.events.set(createdId,original);
+ const verified=await f.request(a,event,{operation:'check',version:mismatched.version});
  assert.equal(verified.phase,'verified');
  const saved=f.events.get(verified.eventId);
  assert.equal(saved.summary,title);
+ assert.equal(saved.location,location);
  assert.equal(Date.parse(saved.start.dateTime),start);
  assert.equal(Date.parse(saved.end.dateTime),end);
  assert.equal(f.events.size,1);
@@ -1455,12 +1469,13 @@ test('compiled scheduler sends only withdrawal after a group plan changes and is
  await act(b,'set-telegram-notices',{enabled:true,binding:route.telegramDestination.version});
  const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000,hour=3_600_000;
  for(const actor of [a,b])await act(actor,'share-availability',{start,end:start+3*hour});
- const first=await act(a,'propose-plan',{title:'Private fixture plan',start,end:start+hour});
+ const first=await act(a,'propose-plan',{title:'Private fixture plan',start,end:start+hour,format:'in-person',place:'Hidden Library Room A'});
  const second=await act(a,'reschedule-plan',{planId:first.plan.id,start:start+hour,end:start+2*hour});
- await act(a,'withdraw-plan',{planId:second.plan.id});
+ const third=await act(a,'reschedule-plan',{planId:second.plan.id,start:start+hour,end:start+2*hour,format:'in-person',place:'Hidden Library Room B'});
+ await act(a,'withdraw-plan',{planId:third.plan.id});
  const before=await f.request(b,path);
  assert.equal(before.plan,null);
- assert.equal(before.notices.filter(notice=>notice.delivery==='queued').length,3);
+ assert.equal(before.notices.filter(notice=>notice.delivery==='queued').length,4);
  const outbound=f.telegramSends.length;
  for(let count=0;count<2;count++){
   const response=await f.tick();assert.equal(response.status,200,await response.text());
@@ -1468,7 +1483,7 @@ test('compiled scheduler sends only withdrawal after a group plan changes and is
  assert.deepEqual(f.telegramSends.slice(outbound),[{chatId:'202',text:'There is a new plan update on one of your Oron group boards. Open the board to review it.'}]);
  const after=await f.request(b,path);
  assert.deepEqual(after.notices.map(notice=>[notice.kind,notice.delivery]).sort(),[
-  ['proposed','cancelled'],['time-changed','cancelled'],['withdrawn','sent'],
+  ['details-changed','cancelled'],['proposed','cancelled'],['time-changed','cancelled'],['withdrawn','sent'],
  ]);
  assert.deepEqual((await f.request(a,path)).notices,[]);
  assert.deepEqual(f.unexpected,[]);
