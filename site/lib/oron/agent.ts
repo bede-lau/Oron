@@ -292,18 +292,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const calendarCancellation=unscopedOwnerTurn&&!!options.turn&&(options.ownerTelegramText||options.ownerWebChat)&&!options.voiceDerived&&isCalendarCancellationRequest(message);
  const labelSummary=unscopedOwnerTurn?/^(?:please\s+)?(?:check|show|summarize|summarise)(?: my| the)? gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!?]?$/i.exec(message.trim()):null;
  const hasEventReview=!!(matchingSourceScope&&!options.generatedPrompt&&(newUploadEvent||newPageUrl||selectedEventId||continuingUpload));
- // A booking or registration asked for beside an upload has no reviewed hand-off: a file carries no verified
- // provider link. Say so and ask intent. It is never answered with a calendar copy or a success claim.
- if(attachments.length>0&&sourceIds===undefined&&!options.generatedPrompt&&!options.voiceDerived&&attachmentBookingIntent(message)==='external_booking'){
-  const again=options.telegramCommitmentPair?'reply to the image with “Schedule this”':'attach it again and ask me to add it to your calendar';
-  return saveDeterministicAnswer({reply:{summary:'I can’t book or register from an image or file, so nothing was booked',sections:[],sources:[],
-   followUp:`Want a calendar copy to review instead? If so, ${again}. For the actual booking, send me the event link`},
-   completion:{status:'needs_input',checks:[],limitations:['No reviewed booking or registration hand-off exists for an uploaded file.']},
-   details:{unscopedContext:true},reason:'attachment_booking_unsupported',uploadIds:attachments.map(file=>file.id),sourceRevisions:[],anchor:false});
- }
- // "Prepare calendar draft", "Cancel calendar draft" and "Calendar detail: ..." are the code-owned commands this
- // review itself displayed. With an active review they go to its handler directly: a model's choice cannot turn
- // them into a generic clarification. The handler still checks expiry, the original upload and the connection.
+ // The wording admits a capability. Only the selected tool can run its handler.
+ const unsupportedAttachmentBooking=attachments.length>0&&sourceIds===undefined&&!options.generatedPrompt
+  &&!options.voiceDerived&&attachmentBookingIntent(message)==='external_booking';
  const ownedEventContinuation=hasEventReview&&!!continuingUpload&&!options.voiceDerived;
  const publicOwnerTurn=unscopedOwnerTurn&&options.allowAutoWeb!==false;
  const lastWatchProposal=previousAssistant?.watchProposal as PublicWatchProposal|undefined;
@@ -443,6 +434,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   }
  }
  const workspaceCandidates:WorkspaceTaskTool[]=[];
+ const scopedAttachmentTasks:WorkspaceTaskTool[]=unsupportedAttachmentBooking?['explain_attachment_booking_limit']
+  :ownedEventContinuation?['review_sourced_calendar_event']:[];
  if(graphQuestion)workspaceCandidates.push('read_repository_graph');
  if(hasEventReview&&!ownedEventContinuation)workspaceCandidates.push('review_sourced_calendar_event');
  if(newContact||contactError)workspaceCandidates.push('prepare_google_contact');
@@ -472,7 +465,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   workspaceCandidates.push('continue_workspace_chat');
  const boundPrivateSourceReview=!!commitment&&!!(commitmentAnchor?.commitmentProposal?.documentSource
   ||commitmentAnchor?.commitmentProposal?.gmailSource?.bodyWitness);
- const workspaceChoice=ownedEventContinuation?null:documentCapture
+ const workspaceChoice=scopedAttachmentTasks.length?await routeWorkspace(scopedAttachmentTasks,message,true):documentCapture
   ?await routeWorkspace(['review_document_commitment'],documentCapture.mode==='body'
    ?'The owner asks to identify one commitment inside a selected private Notion or Drive document. Only the private handler can open it.'
    :'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
@@ -488,7 +481,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   ?await routeWorkspace([...new Set<WorkspaceTaskTool>(['review_linked_commitment','continue_workspace_chat',...workspaceCandidates])],linkedCapture.request,true)
   :await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
  const workspaceSelection=workspaceChoice?.tool==='continue_workspace_chat'?null:workspaceChoice;
- if(workspaceSelection?.tool==='clarify_request'&&documentCapture?.mode!=='body')return workspaceClarification(workspaceSelection,workspaceCandidates);
+ if(workspaceSelection?.tool==='clarify_request'&&documentCapture?.mode!=='body')
+  return workspaceClarification(workspaceSelection,scopedAttachmentTasks.length?scopedAttachmentTasks:workspaceCandidates);
  if(documentCapture&&workspaceSelection?.tool!=='review_document_commitment'
    ||gmailCapture?.mode==='body'&&workspaceSelection?.tool!=='review_gmail_commitment'
    ||boundPrivateSourceReview&&workspaceSelection?.tool!=='review_personal_commitment'){
@@ -684,7 +678,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  if(ride&&allowsWorkspace('prepare_ride_handoff'))return saveDeterministicAnswer({reply:ride.reply,completion:{status:ride.reply.sources.length?'evidence_ready':'needs_input',checks:[],limitations:[]},
    details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{})},reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
- if(hasEventReview&&(ownedEventContinuation||allowsWorkspace('review_sourced_calendar_event'))){
+ if(unsupportedAttachmentBooking&&allowsWorkspace('explain_attachment_booking_limit')){
+  const again=options.telegramCommitmentPair?'reply to the image with “Schedule this”':'attach it again and ask me to add it to your calendar';
+  return saveDeterministicAnswer({reply:{summary:'I can’t book or register from an image or file, so nothing was booked',sections:[],sources:[],
+   followUp:`Want a calendar copy to review instead? If so, ${again}. For the actual booking, send me the event link`},
+   completion:{status:'needs_input',checks:[],limitations:['No reviewed booking or registration hand-off exists for an uploaded file.']},
+   details:{unscopedContext:true},reason:'attachment_booking_unsupported',uploadIds:attachments.map(file=>file.id),sourceRevisions:[],anchor:false});
+ }
+ if(hasEventReview&&allowsWorkspace('review_sourced_calendar_event')){
   const prior=continuingUpload?previousUploadReview:undefined;
   const refs=new Map<string,{id:string;conversationId:string}>();
   const fileMetadata=prior?prior.attachmentIds.map(id=>{
