@@ -94,6 +94,27 @@ The builds and compiled tests ran before the one-line test fix; it is not applic
 
 Open point for the attachment and persistence sessions: `inbox-ingress:nonce:` rows are documented in `ATTACHMENTS.md` as travelling with an export, like the scheduler's nonces. They are replay state of one host. They are not in `host-local.ts`; I left that as documented.
 
+## After merging main acbb17b (v351 Notion commitments, v352 student dining and Telegram hand-off)
+
+Baseline named by the owner; exact Sites tree equality for v352 is pending on the owner's side. Conflict: `docs/decisions.md` only (both kept, main's entries first). `lib/oron/providers.ts`, `student-workspace.ts`, `student-dining.ts`, `student-cheeky-table.ts` and `agent.ts` are byte-equal to acbb17b; `lib/oron/store.ts` differs from it only by the fence binding. Full pass on bf2e71a, all exit 0:
+
+| Command | Result |
+|---|---|
+| `npx tsc --noEmit`, `npm run lint` | exit 0, exit 0 |
+| Provider and student isolation: `tests/*student*.test.ts tests/*provider*.test.ts tests/calendar-evidence-preflight.test.ts` | 575 tests, 564 pass, 0 fail, 11 skipped |
+| Focused migration set (as above) | 131 tests, 131 pass, 0 fail, 0 skipped |
+| `npm run test:backend` | 3769 tests, 3751 pass, 0 fail, 18 skipped |
+| `npm run test:evaluations` | 39 tests, 39 pass, 0 fail, 0 skipped |
+| `npm run build`; five CI workerd files (incl. the changed `private-providers-workerd`) | exit 0; 72 tests, 60 pass, 0 fail, 12 skipped |
+| `npm run build:vercel`; Next start, chat uploads, built-hosts e2e | exit 0; 9 tests, 8 pass, 0 fail, 1 skipped |
+| `ORON_HOST_AUTH=oidc npm run build:vercel`; `tests/integration-compiled.e2e.ts` | exit 0; 2 tests, 2 pass, 0 fail, 0 skipped |
+| `tests/oidc-browser.e2e.ts` + `identity-link-browser.e2e.ts` | 9 tests, 9 pass, 0 fail, 0 skipped |
+| `agent-runtime-service`: `npm test` | 10 tests, 10 pass, 0 fail, 0 skipped |
+
+Not run: `tests/student-dining.browser.mjs` (not in any script; not checked whether it needs Playwright).
+
+Separate cutover inventory, unchanged and not assumed replaced: Sites metadata lists five attached cloud schedules (three enabled) besides the Railway scheduler. Their behaviour has not been checked against the Vercel wake queue.
+
 ## Gaps
 
 - **Compiled Next on a durable store: not run.** The compiled Next host ran on the in-process fixture store only. Durability across instances and restart, and the freeze on the new host, are shown with the real route modules and adapters on a libSQL file and on a POST-transport store, in one process with separately loaded module copies. Hosted mode needs a provisioned synthetic database and Blob store.
@@ -119,3 +140,4 @@ Open point for the attachment and persistence sessions: `inbox-ingress:nonce:` r
 - 7: `site/tests/integration-compiled.e2e.ts` written; 2 of 2 pass after five harness corrections (return path refused by `safeReturnPath`, an element ID, the paused message, a `no-cors` expectation, the page after sign-out). One source change from it: the three link pages showed "(undefined)" for a paused (503) answer; they now say "(unavailable, try again shortly)" (`identity-link/http.ts`). `tests/e2e-chrome.ts` accepts names with a port. Next: full checks.
 - 8: full pass on 4d9ca2d recorded above (lint failed on one error in my test; fixed and rerun). Added the freeze case to `tests/oidc-browser.e2e.ts` (5 of 5), four mutations, `docs/decisions.md` entry. Next: merge attachment follow-up b70d870, then the production composition on a separate branch.
 - 9: merged b70d870; one combined test-harness failure found and fixed (above); full pass recorded. Removed the extra blank line after this branch's `decisions.md` entry. Next: main acbb17b.
+- 10: merged main acbb17b; full pass on bf2e71a recorded. Next: main 6d26b58, then webhook 5a5fcb4 and scheduler 5f41f2f; 1e3a33c is not to be taken.
