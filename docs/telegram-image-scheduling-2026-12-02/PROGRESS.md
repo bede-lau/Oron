@@ -27,3 +27,22 @@ Branch `codex/oron-telegram-image-scheduling`, based on `origin/main` 87c8dfe6. 
 10. Saved remaining tests (permission trace assertions, retry and provider failure, re-link, privacy change, disconnect, mid-download re-link, forwarded and stranger, lost acknowledgement). Running next.
 11. Saved test fix (stranger reply needs a router fixture decision; lost acknowledgement asserts the existing "I’ll check and let you know"). 14/15 passed before this fix.
 12. All 15 fixture tests passed. Owner review note: a screenshot of an unbooked or optional provider slot with "Can you schedule this" must ask copy or booking first. Gap confirmed in source (the extraction had no such signal). Saved `attachment-calendar.ts` (`offersBooking` in the extraction schema and instruction; question before any payload for a deictic request) and one new test. Running next.
+13. 16/16 fixture tests pass. Committed, then merged `origin/main` 700be460 (#203) with no conflict. Deviation: checkpoint 12 covered two saved files (source and test) in one command.
+14. Saved docs: architecture.md (contract), design.md (lifecycle and verification matrix), decisions.md (decision). Next: full checks.
+15. Saved test typing fix (Uint8Array<ArrayBuffer>) after tsc reported two test-only errors.
+16. Saved lint fix in the test (prefer-const). tsc exit 0; relay tests 8/8; scheduler tests 17/17.
+
+## Verification (fixtures only, Node 24, after merging `origin/main` 700be460)
+
+| Command (in `site/` unless noted) | Result |
+| --- | --- |
+| `node --experimental-loader ./tests/node-loader.mjs --test tests/telegram-image-scheduling.test.ts` | exit 0, 16 tests, 16 pass |
+| Same file on a detached worktree of 700be460 | exit 1, module missing; with the adapter constants stubbed: 16 tests, 1 pass (no-image behaviour), 15 fail |
+| `npm run test:backend` | exit 0, 3595 tests, 3577 pass, 0 fail, 18 skipped |
+| `npx tsc --noEmit -p .` | exit 0 |
+| `npx eslint` on the five changed source and test files | exit 0 |
+| `npm run build` | exit 0 |
+| `node --test tests/*.test.mjs` in `telegram-relay/` | exit 0, 8 pass |
+| `node --test tests/*.test.mjs` in `scheduler-service/` | exit 0, 17 pass |
+
+Relay and worker config: no change needed. The relay forwards the raw update and `allowed_updates` already includes `message`, which carries photos and documents.

@@ -132,10 +132,10 @@ function fixture(t:Context,options:{google?:boolean}={}){
   sqlite.prepare('INSERT OR IGNORE INTO keys VALUES (?,?,1)').run('owner','owner');
  };
  let sequence=0;
- const addFile=(label:string,bytes=jpeg(label))=>{const id='fileid_'+label;files.set(id,{unique:'unique_'+label,bytes,path:`photos/${label}.jpg`});return {id,unique:'unique_'+label,bytes};};
+ const addFile=(label:string,bytes:Uint8Array<ArrayBuffer>=jpeg(label))=>{const id='fileid_'+label;files.set(id,{unique:'unique_'+label,bytes,path:`photos/${label}.jpg`});return {id,unique:'unique_'+label,bytes};};
  const from=(user=USER)=>({id:user,is_bot:false}),chatOf=(chat=CHAT)=>({id:chat,type:'private'});
  /** A Telegram photo message: two sizes, as Telegram sends them. */
- const photo=(label:string,extra:Data={},bytes?:Uint8Array)=>{
+ const photo=(label:string,extra:Data={},bytes?:Uint8Array<ArrayBuffer>)=>{
   const file=addFile(label,bytes),id=++sequence;
   return {update_id:id,message:{message_id:id,date:Math.floor(Date.now()/1000),chat:chatOf(),from:from(),photo:[{file_id:'thumb_'+label,file_unique_id:'thumbu_'+label,width:90,height:90,file_size:10},{file_id:file.id,file_unique_id:file.unique,width:1280,height:960,file_size:file.bytes.length}],...extra}};
  };
@@ -311,7 +311,7 @@ test('empty, oversized, unsupported and mislabelled media get a truthful notice 
  for(const size of big.message.photo)size.file_size=5*1024*1024;
  assert.equal(await f.deliver(big),200);
  assert.equal(f.lastSent(),images.telegramImageNotice('too_large'));
- const document=(label:string,mime:string,bytes:Uint8Array)=>{const file=f.addFile(label,bytes),id=f.next();return {update_id:id,message:{message_id:id,date:Math.floor(NOW/1000),chat:f.chatOf(),from:f.from(),caption:SCHEDULE,document:{file_id:file.id,file_unique_id:file.unique,mime_type:mime,file_size:bytes.length}}};};
+ const document=(label:string,mime:string,bytes:Uint8Array<ArrayBuffer>)=>{const file=f.addFile(label,bytes),id=f.next();return {update_id:id,message:{message_id:id,date:Math.floor(NOW/1000),chat:f.chatOf(),from:f.from(),caption:SCHEDULE,document:{file_id:file.id,file_unique_id:file.unique,mime_type:mime,file_size:bytes.length}}};};
  assert.equal(await f.deliver(document('heic','image/heic',jpeg('heic'))),200);
  assert.equal(f.lastSent(),images.telegramImageNotice('unsupported'));
  assert.equal(await f.deliver(document('mislabelled','image/png',jpeg('mislabelled'))),200);
@@ -496,7 +496,7 @@ test('a lost provider acknowledgement stays uncertain until the existing read-ba
  f.google.loseAcknowledgement=true;
  await f.deliver(tap());
  assert.equal(f.google.inserted.length,1);
- let [action]=await ownerActions().list('owner');
+ const [action]=await ownerActions().list('owner');
  assert.equal(f.lastSent(),'I’ll check and let you know');
  assert.ok(['unknown','executing'].includes(action.status),action.status);
  assert.equal(action.receipt?.verified??false,false);
