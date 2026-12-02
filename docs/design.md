@@ -636,6 +636,14 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 | Scoped selector and Gmail reader | A direct Gmail message link admits the private review tool. The model receives neither the task nor the link nor earlier chat. The reader requests only metadata for one exact message on the connected account. | The signed fixture checks the model input and exact Google API request. The wrong message ID cannot supply evidence. |
 | Commitment and outcome | The first review supplies a fingerprint. Confirmation rechecks that fingerprint, the Gmail connection and the Telegram pairing before the existing atomic capture. A provider action still needs its own approval, and status combines the independently verified receipt with the original citation. | The signed Telegram fixture runs capture, failed then successful confirmation, separate Calendar approval, independent readback and completion. It checks both links and suppresses the original Gmail link after revocation. |
 
+## Student merchant draft lifecycle
+
+| State | Contract | Verification |
+| --- | --- | --- |
+| Editable | Choose one request kind, own merchant, optional literal email and exact message text. Provide category-specific guidance outside the draft body. | Signed browser edits two independent student sessions and validates the complete review. |
+| Reviewed or saved | Encrypt one exact approved version. An intervening draft change invalidates an unused edit review. A repeat returns the exact saved receipt. | Signed route tests cover stale review, peer access and duplicate confirmation. Browser simulates a response lost after persistence. |
+| Copy and follow up | Copy uses the latest verified version. An optional exact follow-up goes to the private workspace. | Compiled fixture verifies changed-draft refusal, a single task and zero outbound fetches. |
+
 ### Schedule from a private Telegram image
 
 | Stage | Contract | Verification |
@@ -649,3 +657,4 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 | Failure and cleanup | A storage error leaves the update pending for Telegram's retry. A reader error, or the third failed attempt, sends one notice and removes the upload. A re-link during download retires the turn. Disconnect removes all references. | Fixtures: 503 then 200 with one reply, deleted upload, mid-download re-link, disconnect. |
 
 Status: implemented and verified with fixtures only (synthetic JPEG and PNG bytes, fake Telegram, model and Google). No live Telegram, model or Calendar run was made. Not covered: a live model's reading of a real poster, PDF or other document types sent in Telegram, and albums as one multi-image review.
+||||||| 700be46

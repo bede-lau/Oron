@@ -514,6 +514,10 @@ A typed owner capture can specify one direct Gmail message link. The workspace s
 
 The saved commitment can show its original message alongside a separately verified action receipt. A request for status checks the current Gmail scope before rendering the original citation. On Telegram, links appear on request.
 
+### Private student merchant requests
+
+The signed student workspace hosts editable drafts for four merchant requests. One sealed review binds the current grant, exact fields and target version. A conditional insert or update saves the encrypted draft. A status check can return the receipt after an interruption. Copy uses the exact saved version. A separately reviewed follow-up binds the current draft version and saves one workspace-only task through the student commitment store. The student makes the call or sends the message through their own provider.
+
 ## Private Telegram images as turn evidence
 
 `site/lib/oron/telegram-images.ts` is the image intake adapter for the linked owner's private chat. It reads a photo (largest size within the limit) or an image document (JPEG, PNG, WebP, GIF, 4 MB), and keeps a `telegram-image-ref` record per image message: chat, user, message and update IDs, the Telegram file identity, MIME, declared size, forwarded and album flags, the privacy revision, a five-minute adoption window, a 24-hour retention and the update that claimed it. It stores no bytes and no provider file path. The existing durable webhook (`telegram_updates` insert, claim, retry) admits the update; nothing new is registered with Telegram.
@@ -529,3 +533,4 @@ Authority is the owner's own words only. A caption on the owner's own photo, typ
 An image turn skips Telegram task dispatch. The bytes are downloaded with a bounded, identity-checked read, checked against their type signature, then the chat and privacy revision are checked again. Inside the durable turn the image is saved with `saveChatAttachments` and passed to `ask` as an ordinary upload, so the sourced Calendar review (`review_sourced_calendar_event`) reads it as `input_image` and the existing draft, approval and read-back apply unchanged. A definite failed attempt deletes its upload (or queues the existing cleanup record). The reply and any review card are bound to the original pair. Disconnecting Telegram deletes every reference; a new image purges expired references and those of a former chat.
 
 `attachmentBookingIntent` in `attachment-calendar.ts` separates a calendar copy from a provider booking or registration. Beside an upload, a booking or registration request has no reviewed hand-off, so `ask` states that and asks intent before any routing; it never drafts a calendar copy in its place. The extraction also reports `offersBooking`: for "schedule this" beside a slot that is only on offer, the review asks copy or booking before a payload exists.
+||||||| 700be46
