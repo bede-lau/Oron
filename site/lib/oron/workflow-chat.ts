@@ -29,7 +29,7 @@ import { observeAndProposeBehavior } from './behavior-learning-store';
 import { reconcileReplayFeedback } from './replay-feedback';
 import type { TurnFence } from './turn-guard';
 import { WORKFLOW_LIMITS, WORKFLOW_MODULES, explicitPublicQuery, instantiateTemplate, planHash, publicQueryProblem, requestedActionKinds, sha256Hex, TERMINAL_RUN_STATUSES, validateWorkflowPlan, type ActionKind, type ValidationContext, type WorkflowPlan, type WorkflowRun } from './workflow-contracts';
-import { allowLinkedPageStep, detectFamily, openAiPlanner, planWithModel, routeWorkflow, workflowEligible, type Planner, type RouteCandidate } from './workflow-planner';
+import { allowLinkedPageStep, detectFamily, openAiPlanner, planWithModel, routeWorkflow, workflowEligible, workflowTurnAllowed, type Planner, type RouteCandidate } from './workflow-planner';
 import { executeRun, type EvidenceDoc, type ModelRequest, type SourceRef, type WorkflowAdapters } from './workflow-runner';
 import { cancelRun, claimPlanning, claimRun, conversationHead, conversationHeadGuard, createRun, markStale, currentLearningIdentity, currentPrivacyRevision, getRequest, getRun, listTemplates, ownWorkflowResponse, releasePlanning, reserveWorkflowRequest, resumableRuns, sameLearningIdentity, unfinalizedTerminalRuns, markLearningRecorded, runLiveGuard, runsLinkedToAction, saveRun, templateLifecycle, WorkflowLeaseLost, WorkflowRequestConflict, type WorkflowRequest } from './workflow-store';
 import { filterEligibleAutoMemories, autoMemorySnapshots } from './auto-memory';
@@ -343,13 +343,15 @@ export type WorkflowTurnContext = {
   options: { turn?: TurnFence; ownerTelegramText?: boolean; telegramCommitmentPair?: WorkflowRun['telegramOutcomePair']; generatedPrompt?: boolean; deferMemoryJob?: boolean; allowAutoWeb?: boolean; waitUntil?: (work: Promise<unknown>) => void; workflowRequestId?: string; workflowPlanner?: Planner | null };
   controlIntent: boolean; continuation: boolean; linkedResearch: boolean; stages: string[];
   reviewedOrder?: readonly ActionKind[];
+  pausedEvent?: { v: 1; eventTurnId: string | null };
 };
 
 /** The real chat integration. Returns null to keep the legacy path for ineligible requests. */
 export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   const env = runtime() as Env;
   if (env.ORON_WORKFLOWS_ENABLED === 'false') return null;
-  if (!workflowEligible(ctx.message, { hasAttachments: ctx.attachments.length > 0, continuation: ctx.continuation, controlIntent: ctx.controlIntent, generatedPrompt: ctx.options.generatedPrompt === true, linkedResearch: ctx.linkedResearch })) return null;
+  const eligible = ctx.reviewedOrder !== undefined ? workflowTurnAllowed : workflowEligible;
+  if (!eligible(ctx.message, { hasAttachments: ctx.attachments.length > 0, continuation: ctx.continuation, controlIntent: ctx.controlIntent, generatedPrompt: ctx.options.generatedPrompt === true, linkedResearch: ctx.linkedResearch })) return null;
   const { owner, message, conversation } = ctx;
   const selected = ctx.sourceIds ?? null;
   const started = Date.now();
@@ -396,16 +398,16 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
     }
   }
   if (!run && planning) {
-    const requestedActions = requestedActionKinds(message);
+    const requestedActions = ctx.reviewedOrder !== undefined ? [...new Set(ctx.reviewedOrder)] : requestedActionKinds(message);
     const { caps: capabilities, unavailable } = await availableCapabilities(owner, allSources, selected, requestedActions, ctx.options.allowAutoWeb !== false);
     if (ctx.reviewedOrder && unavailable.length) note = { kind: 'blocked_access', text: workflowAccessMessage(unavailable) };
     if (ctx.reviewedOrder && capabilities.has('action.calendar')) capabilities.add('reasoning.request_event');
     if (!allowLinkedPageStep(message)) capabilities.delete('links.read');
     const notionTargets = scopedSources(allSources, selected).filter(source => source.provider === 'notion' && typeof source.pageId === 'string').map(source => ({ title: String(source.title || ''), pageId: String(source.pageId) }));
     const validation: ValidationContext = { message, selectedSourceIds: selected, availableCapabilities: capabilities, notionTargets, requestedActions, reviewedOrder: ctx.reviewedOrder };
-    const family = detectFamily(message);
+    const family = detectFamily(message, requestedActions);
     // Learned routing uses the request's admission-time identity, never a later re-enable.
-    const learningEnabled = !ctx.reviewedOrder && sameLearningIdentity(request.learning, await currentLearningIdentity(owner));
+    const learningEnabled = !ctx.reviewedOrder?.length && sameLearningIdentity(request.learning, await currentLearningIdentity(owner));
     const candidates: RouteCandidate[] = learningEnabled ? await Promise.all((await listTemplates(owner)).map(async ({ version, lifecycle }) => ({ version, lifecycle, evaluationValid: lifecycle.state === 'verified' && await evaluationValid(owner, version, lifecycle), evidenceIntact: lifecycle.state === 'verified' && await successEvidenceIntact(owner, lifecycle) }))) : [];
     const { decision } = routeWorkflow({ message, family, requestedActions, availableCapabilities: capabilities, selectedSourceIds: selected, notionTargets, learningEnabled, candidates });
     let plan: WorkflowPlan | null = null, planningCalls = 0, replans = 0;
@@ -468,7 +470,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   // The answer's own capture of its exact lineage, written under the turn fence before the
   // pair commits, so its correction anchor binds the same context the answer used.
   const capture = await putUnderTurn(owner, 'task-capture', { conversationId: conversation.id, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), wikiIds: wikiRevisions.map(ref => ref.id), attachmentIds: [], contextMessageRefs: lineage.contextMessageRefs, unscopedContext: false, expiresAt: Date.now() + 15 * 60 * 1000, selectedSourceIds: selected }, ctx.options.turn);
-  const saved = await chats.append(owner, conversation.id, message, reply, { actionIds, model: route.model, web: route.web, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), memoryRevisions, autoMemoryGuards, wikiIds: wikiRevisions.map(ref => ref.id), wikiRevisions, attachmentIds: [], unscopedContext: false, contextMessageRefs: lineage.contextMessageRefs, taskCaptureId: capture.id, completion, workflowRunId: run?.id, workflowRequestId: request.id, generatedPrompt: ctx.options.generatedPrompt === true, deferMemoryJob: ctx.options.deferMemoryJob === true }, [], googleGuard, ctx.options.turn,
+  const saved = await chats.append(owner, conversation.id, message, reply, { actionIds, model: route.model, web: route.web, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), memoryRevisions, autoMemoryGuards, wikiIds: wikiRevisions.map(ref => ref.id), wikiRevisions, attachmentIds: [], unscopedContext: false, contextMessageRefs: lineage.contextMessageRefs, taskCaptureId: capture.id, completion, ...(ctx.pausedEvent ? { pausedEvent: ctx.pausedEvent } : {}), workflowRunId: run?.id, workflowRequestId: request.id, generatedPrompt: ctx.options.generatedPrompt === true, deferMemoryJob: ctx.options.deferMemoryJob === true }, [], googleGuard, ctx.options.turn,
     // A head-bound request commits exactly one pair, atomically at its original pre-pair head.
     headBound ? { requestId: request.id, expectedHead: request.originalHead } : undefined);
   if (!run && planning) await releasePlanning(owner, request.id, planning.fence);

@@ -82,9 +82,9 @@ import {observeAndProposeBehavior} from './behavior-learning-store';
 import {chooseReplyPreferences,reviewedReplyPreference} from './behavior-semantic';
 import {researchWeb} from './web-research';
 import {maybeRunWorkflowTurn} from './workflow-chat';
-import {requestedActionClauses} from './workflow-contracts';
+import {reviewedOrderFromTurn} from './workflow-contracts';
 import {isSyntheticQaRecord} from './synthetic-qa';
-import {workflowEligible,type Planner} from './workflow-planner';
+import {workflowEligible,workflowTurnAllowed,type Planner} from './workflow-planner';
 import {calendarBookingRequest,routeUserTurn,type TurnDispatch,type TurnScope,type WorkspaceTaskTool} from './turn-router';
 import {maybeRunComposedTurn} from './composition';
 import {admitComposedIntent} from './integration-admission';
@@ -435,17 +435,6 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    }
    return result;
   }
- }
- const reviewedOrder=modelFirst?requestedActionClauses(message).map(clause=>clause.kind):[];
- if(reviewedOrder.length>=2&&workflowEligible(message,{hasAttachments:attachments.length>0,continuation:false,controlIntent:false,generatedPrompt:options.generatedPrompt===true,linkedResearch:false})){
-  const tools:WorkspaceTaskTool[]=['plan_reviewed_workflow'];
-  const selection=await routeWorkspace(tools);
-  if(selection?.tool==='clarify_request')return workspaceClarification(selection,tools);
-  if(selection?.tool==='plan_reviewed_workflow'){
-   const result=await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:false,continuation:false,linkedResearch:false,stages:[...enteredStages],reviewedOrder});
-   if(result){completed=true;return {...result,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};}
-  }
-  return saveDeterministicAnswer({reply:{summary:'I couldn’t get the whole plan ready. Try again in a bit',sections:[],sources:[],followUp:null},completion:{status:'incomplete',checks:[],limitations:[]},details:{},reason:'reviewed_workflow_unavailable',sourceRevisions:[],anchor:false});
  }
  const workspaceCandidates:WorkspaceTaskTool[]=[];
  if(graphQuestion)workspaceCandidates.push('read_repository_graph');
@@ -1034,8 +1023,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const invitationAnchor=invitationApi?priorTurns.findLast(turn=>turn.role==='assistant'&&typeof (turn as Data).calendarCommitmentId==='string'):null;
  const invitationId=(invitationAnchor as Data|null|undefined)?.calendarCommitmentId as string|undefined;
  const invitationBooking=invitationApi&&invitationId?await invitationApi.activeInvitationBooking(owner,invitationId,conversation.id):null;
+ const allowWorkflowPlanning=!options.voiceDerived&&runtime().ORON_WORKFLOWS_ENABLED!=='false'&&workflowTurnAllowed(message,{
+  hasAttachments:attachments.length>0,continuation:false,controlIntent:false,generatedPrompt:options.generatedPrompt===true,linkedResearch:wantsLinkedResearch(message),
+ });
  const routeInput={message:redactCredentials(message),priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null,allowInvitationBooking:!!invitationTurn,invitationBooking,
-  allowWorkflowProgress:commitmentTurn,allowCommitmentCapture:commitmentTurn,allowLumaSignup:lumaSignupRequest};
+  allowWorkflowProgress:commitmentTurn,allowWorkflowPlanning,allowCommitmentCapture:commitmentTurn,allowLumaSignup:lumaSignupRequest};
  if(inventoryRequest&&inventoryApi){
   const previous=inventoryRequest.operation!=='list'
    ?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&turn.ownerCommitmentInventory):undefined;
@@ -1425,7 +1417,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     (args.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof args[field]==='string'&&args[field].trim()));
    const unrelatedWrite=tool==='prepare_external_action'&&['email','task','notion'].includes(String(args.kind));
    const pendingEventNeedsSelection=eventChain&&!standaloneRequest&&
-    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking','read_workflow_progress','capture_personal_commitment','track_commitment_outcome','luma_signup'].includes(tool)&&
+    !['prepare_calendar_booking','clarify_request','cancel_action','check_action_status','track_invitation_booking','read_workflow_progress','plan_reviewed_workflow','capture_personal_commitment','track_commitment_outcome','luma_signup'].includes(tool)&&
     !unrelatedWrite&&!(tool==='search_personal_sources'&&inferredSourceRead)&&
     !(tool!=='reply_directly'&&isQuestionDetour(message));
    if(badStandaloneBooking){
@@ -1447,6 +1439,16 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   }
   operationModel=dispatch.model;
   routerDiagnostics={router:routerDecision(dispatch)};
+ }
+ if(dispatch?.tool==='plan_reviewed_workflow'){
+  const order=reviewedOrderFromTurn(message,dispatch.arguments);
+  const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
+  if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
+  if(order===null)return saveCalendarRoutingNotice('Couldn’t match every step to your request. Can you spell out the steps you want?', 'workflow_action_order_unclear');
+  const result=await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:false,continuation:false,linkedResearch:false,
+   stages:[...enteredStages],reviewedOrder:order,...(pausedEventMarker?{pausedEvent:pausedEventMarker}:{})});
+  if(result){completed=true;return {...result,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};}
+  return saveCalendarRoutingNotice('Couldn’t get the plan ready. Try again in a bit','reviewed_workflow_unavailable');
  }
  if(dispatch?.tool==='clarify_request'){
   const question=typeof dispatch.arguments.question==='string'?dispatch.arguments.question.trim().slice(0,300):'';
@@ -1766,7 +1768,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  };
  // A social label alone cannot discard an explicitly requested multi-step plan.
  // Defer eligible candidates to the normal admission checks after continuation resolution.
- if(routedDirectReply&&(runtime().ORON_WORKFLOWS_ENABLED==='false'||!workflowEligible(message,{hasAttachments:attachments.length>0,continuation:!!eventChain,controlIntent:false,generatedPrompt:options.generatedPrompt===true,linkedResearch:linkedWorkflowResearch})))return await saveDirectReply(routedDirectReply);
+ if(routedDirectReply)return await saveDirectReply(routedDirectReply);
  // A mixed restaurant-search + calendar-draft request often gets split by a
  // planner that understands the lookup but drops explicit event fields. Save
  // the complete event first and ask only for the missing search area. This
@@ -1958,9 +1960,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Novel nontrivial workflows enter the adaptive path once and never also run the legacy synthesis/action path.
  // A completed event or a paused-event read detour never enters the adaptive
  // workflow path: the detour answer must be saved with its pausedEvent marker.
- const workflowResult=exactCalendarPlan||eventChainDraft||pausedEvent||pendingPublicLocationConsent?null:await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:['status','cancel','capabilities'].includes(intent.intent),continuation:!!activeContinuation,linkedResearch:linkedWorkflowResearch,stages:[...enteredStages]});
+ const workflowResult=modelFirst||exactCalendarPlan||eventChainDraft||pausedEvent||pendingPublicLocationConsent?null:await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:['status','cancel','capabilities'].includes(intent.intent),continuation:!!activeContinuation,linkedResearch:linkedWorkflowResearch,stages:[...enteredStages]});
  if(workflowResult){completed=true;return {...workflowResult,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};}
- if(routedDirectReply)return await saveDirectReply(routedDirectReply);
  const liveActionCapabilities=intent.intent==='prepare'||intent.intent==='capabilities'||activeContinuation?.kind==='clarification'?await actionCapabilities(owner):undefined;
  let recentActions:ActionRecord[]=[];
  if(intent.intent!=='none'||activeContinuation||bookingPlan){

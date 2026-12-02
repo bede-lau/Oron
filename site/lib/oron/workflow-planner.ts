@@ -30,9 +30,17 @@ export function allowLinkedPageStep(message: string): boolean {
  * Cheap gate: only nontrivial requests that combine reads and supported writes,
  * several reads, several writes, or an explicit multi-step sequence.
  */
-export function workflowEligible(message: string, context: { hasAttachments: boolean; continuation: boolean; controlIntent: boolean; generatedPrompt: boolean; linkedResearch: boolean }) {
+type WorkflowTurnScope = { hasAttachments: boolean; continuation: boolean; controlIntent: boolean; generatedPrompt: boolean; linkedResearch: boolean };
+
+/** Structural admission shared by the model tool and the legacy dispatcher. */
+export function workflowTurnAllowed(message: string, context: WorkflowTurnScope) {
+  const size = message.trim().length;
+  return size > 0 && size <= 4_000 && !context.hasAttachments && !context.continuation && !context.controlIntent && !context.generatedPrompt && !context.linkedResearch;
+}
+
+export function workflowEligible(message: string, context: WorkflowTurnScope) {
   const text = message.trim();
-  if (text.length < 24 || text.length > 4_000 || context.hasAttachments || context.continuation || context.controlIntent || context.generatedPrompt || context.linkedResearch) return false;
+  if (text.length < 24 || !workflowTurnAllowed(message, context)) return false;
   // “Send it in this chat” asks for a visible explanation, not an external
   // email action. Keep it on the ordinary read-only answer path.
   if (/\b(?:in (?:this|the) chat|as an explanation|without sending (?:an? )?(?:external )?(?:email|e-mail))\b/i.test(text)) return false;
@@ -42,8 +50,8 @@ export function workflowEligible(message: string, context: { hasAttachments: boo
 }
 
 /** Deterministic family for routing; the planner must agree with it. */
-export function detectFamily(message: string): WorkflowFamily {
-  const reads = readCapabilitiesRequested(message), writes = requestedActionKinds(message);
+export function detectFamily(message: string, writes = requestedActionKinds(message)): WorkflowFamily {
+  const reads = readCapabilitiesRequested(message);
   if (writes.length) return 'research-and-capture';
   if (reads.length >= 2) return 'cross-source-brief';
   if (reads.includes('gmail')) return 'mail-digest';
