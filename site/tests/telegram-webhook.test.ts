@@ -407,7 +407,10 @@ test('a request for an exact source sends a clickable citation; normal replies s
   } finally { database.close(); }
 });
 
-test('webhook forwards waitUntil for background outcome work and sends using the fresh saved token and chat', async () => {
+for(const rePaired of [false,true])test(
+  rePaired?'webhook retires a reply if the account is paired to a different chat during the turn'
+    :'webhook forwards waitUntil and uses the current token for the original chat',
+  async () => {
   const database = await fixture();
   const waits: Promise<unknown>[] = [];
   const context = { waitUntil(promise: Promise<unknown>) { waits.push(promise); } };
@@ -419,14 +422,19 @@ test('webhook forwards waitUntil for background outcome work and sends using the
       const options = args[5] as {waitUntil?: (promise: Promise<unknown>) => void};
       assert.equal(typeof options?.waitUntil, 'function', 'the webhook execution context reaches ask options');
       options.waitUntil!(backgroundOutcome);
-      await saveSettings(owner, { telegramChatId: 'chat-current', telegramUserId: 'user-1', telegramToken: await seal('54321:zyxwvutsrqponmlkjihgfedc', owner) });
+      await saveSettings(owner, { telegramChatId: rePaired?'chat-relinked':'chat-1', telegramUserId: 'user-1', telegramToken: await seal('54321:zyxwvutsrqponmlkjihgfedc', owner) });
       return { reply: { summary: 'Current destination.', sections: [], sources: [], followUp: null } };
     };
     assert.equal((await webhookRequest(request(update), context)).status, 200);
     assert.equal(typeof (lastAskArguments[5] as {waitUntil?: unknown})?.waitUntil, 'function');
-    assert.equal(sends, 1);
-    assert.deepEqual(sentTokens, ['54321:zyxwvutsrqponmlkjihgfedc']);
-    assert.deepEqual(sentChats, ['chat-current']);
+    assert.equal(sends, rePaired?0:1);
+    assert.deepEqual(sentTokens, rePaired?[]:['54321:zyxwvutsrqponmlkjihgfedc']);
+    assert.deepEqual(sentChats, rePaired?[]:['chat-1']);
+    if(rePaired){
+      assert.equal(database.sqlite.prepare('SELECT status FROM telegram_updates WHERE id=?').get(update.update_id)?.status,'done');
+      assert.equal((await webhookRequest(request(update),context)).status,200);
+      assert.equal(sends,0);
+    }
     assert.ok(waits.includes(backgroundOutcome), 'registered outcome work is managed by the webhook context');
     finishOutcome();
     await Promise.all(waits);
