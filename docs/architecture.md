@@ -523,3 +523,7 @@ The signed student workspace hosts editable drafts for four merchant requests. O
 The owner can attach a selected Notion page or supported Drive file to a typed commitment in Telegram or web chat. The private model selector receives a description of the operation. The adapter registry resolves the exact provider ID, checks the saved app scope and fetches only metadata. Notion requires the selected page to be imported and eligible. Drive checks the saved type and optional folder against the selected file. The task and due date come from the owner.
 
 The shared confirmation transaction checks the current source and connection, the version observed during review and the exact chat review. Status still works after a source changes or loses access. The original citation drops from fresh status replies when it cannot be verified. Action approval and provider readback follow their existing separate lifecycle.
+
+## Owner commitment inventory across private chats
+
+The owner can list confirmed unfinished commitments across their private conversations. The inventory reader bounds each page, orders explicit deadlines first and stores short-lived positions against confirmed record IDs. A selected item uses its original conversation and the same outcome reader as named status. The read transaction rechecks the selected commitment, evidence and Telegram pairing. The page and its selection grant no write rights.
