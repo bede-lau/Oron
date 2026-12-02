@@ -695,6 +695,9 @@ Vikunja models comments separately from task completion. Kanboard retains comple
 
 [Vikunja task model](https://github.com/go-vikunja/vikunja/blob/main/pkg/models/tasks.go) · [Kanboard task documentation](https://docs.kanboard.org/en/latest/user_guide/tasks.html)
 
+## 2026-12-02 · Reopen a named plan in another private chat
+
+The progress tool may resolve a uniquely named committed plan across the owner's private chats when both requests contain the quoted title. Unnamed requests keep the current-chat scope. Reuse the original run, receipts and action review challenge. A different-chat reply is turn-bound and checks the original conversation, exact run version, saved source and message lineage and, in Telegram, the current pair. The approval and outcome watcher use the original action and its run. This requires no new plan or provider permission.
 
 ## 2 December · Read scheduled public Luma events using structured metadata
 

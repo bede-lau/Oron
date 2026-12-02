@@ -219,10 +219,13 @@ export function conversationStore(database: D1Database) {
     const capture=details.commitmentCapture as CommitmentCapture|undefined;
     const captureGuard=commitmentCaptureGuard(owner,id,capture,now);
     const workflowStop=details.workflowStopChange as WorkflowStopChange|undefined;
-    const telegramPair=workflowStop?.telegram??capture?.telegram??details.commitmentSourcePair as CommitmentCapture['telegram'];
+    const telegramPair=workflowStop?.telegram??capture?.telegram??(details.workflowProgressPair??details.commitmentSourcePair) as CommitmentCapture['telegram'];
     if((workflowStop||telegramPair)&&!turn)return null;
     const pairGuard=telegramPair?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.telegramChatId')=? AND json_extract(value,'$.telegramUserId')=?)`:'';
-    const run=workflowStop?.run??details.workflowProgressGuard as {id:string;updatedAt:number;status:string;privacyRevision:number}|undefined;
+    const progressGuard=details.workflowProgressGuard as {id:string;updatedAt:number;status:string;privacyRevision:number;conversationId?:string}|undefined;
+    const run=workflowStop?.run??progressGuard;
+    const runConversation=workflowStop?id:progressGuard?.conversationId??id;
+    if(runConversation!==id&&!turn)return null;
     const runGuard=run?` AND EXISTS (SELECT 1 FROM records watched WHERE watched.owner=? AND watched.kind='workflow-run'
       AND watched.id=? AND watched.updated_at=? AND json_extract(watched.data,'$.conversationId')=?
       AND json_extract(watched.data,'$.status')=? AND json_extract(watched.data,'$.privacyRevision')=?
@@ -264,14 +267,14 @@ export function conversationStore(database: D1Database) {
       ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}${runGuard}${pairGuard}${captureGuard.sql}${commitmentGuard.sql}${proofClaimSql}${lumaGuard?.sql??''}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,id,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(proofClaimId?[owner,proofClaimId]:[]),...(lumaGuard?.bindings??[])];
+    const provenanceBindings=[sourceRevisions,owner,now,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,runConversation,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(proofClaimId?[owner,proofClaimId]:[]),...(lumaGuard?.bindings??[])];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings, ...claimBindings);
-    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;delete safeDetails.workflowStopChange;delete safeDetails.commitmentSnapshot;delete safeDetails.commitmentCapture;delete safeDetails.commitmentSourcePair;delete safeDetails.commitmentCompletionPlan;delete safeDetails.commitmentProofGuard;delete safeDetails.lumaSignupChange;delete safeDetails.lumaSignupGuard;
+    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;delete safeDetails.workflowProgressPair;delete safeDetails.workflowStopChange;delete safeDetails.commitmentSnapshot;delete safeDetails.commitmentCapture;delete safeDetails.commitmentSourcePair;delete safeDetails.commitmentCompletionPlan;delete safeDetails.commitmentProofGuard;delete safeDetails.lumaSignupChange;delete safeDetails.lumaSignupGuard;
     const claim=commit?[database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'workflow-commit',json_object('nonce',?,'conversationId',?),?,? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}
         AND COALESCE((SELECT h.id FROM records h WHERE h.owner=? AND h.kind='message' AND json_extract(h.data,'$.conversationId')=? ORDER BY h.created_at DESC,h.id DESC LIMIT 1),'')=?

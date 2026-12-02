@@ -116,32 +116,36 @@ export async function getRun(owner: string, id: string): Promise<WorkflowRun | n
   return value && value.owner === owner ? value : null;
 }
 
-/** Only owner-visible, committed write plans can be recalled by conversation. */
-export async function committedReviewedRuns(owner: string, conversationId: string, title: string | null, exact = false, activeOnly = false) {
+/** Owner-wide recall requires a literal quoted name. Other queries stay in one chat. */
+export async function committedReviewedRuns(owner: string, conversationId: string | null, title: string | null, exact = false, activeOnly = false) {
+  if (conversationId === null && (!exact || !title)) return [];
   const request = "lower(json_extract(run.data,'$.requestText'))";
   const matchTitle = exact
     ? `(instr(${request},'“'||lower(?)||'”')>0 OR instr(${request},'"'||lower(?)||'"')>0 OR instr(${request},'‘'||lower(?)||'’')>0 OR instr(${request},char(39)||lower(?)||char(39))>0)`
     : `(? IS NULL OR instr(${request},lower(?))>0)`;
   const titleBindings = exact ? [title, title, title, title] : [title, title];
   const rows = (await db().prepare(`SELECT run.id,run.data,run.created_at,run.updated_at, message.id AS anchorId, original.id AS originId
-    FROM records run JOIN records message ON message.owner=run.owner AND message.kind='message'
-      AND json_extract(message.data,'$.role')='assistant' AND json_extract(message.data,'$.conversationId')=?
+    FROM records run JOIN records chat ON chat.owner=run.owner AND chat.kind='conversation'
+      AND chat.id=json_extract(run.data,'$.conversationId')
+    JOIN records message ON message.owner=run.owner AND message.kind='message'
+      AND json_extract(message.data,'$.role')='assistant' AND json_extract(message.data,'$.conversationId')=chat.id
       AND json_extract(message.data,'$.workflowRunId')=run.id
       AND json_extract(message.data,'$.workflowRequestId')=json_extract(run.data,'$.requestId')
     JOIN records original ON original.owner=run.owner AND original.kind='message'
-      AND json_extract(original.data,'$.role')='user' AND json_extract(original.data,'$.conversationId')=?
+      AND json_extract(original.data,'$.role')='user' AND json_extract(original.data,'$.conversationId')=chat.id
       AND original.created_at=message.created_at-1
       AND json_extract(original.data,'$.content')=json_extract(run.data,'$.requestText')
-    WHERE run.owner=? AND run.kind='workflow-run' AND json_extract(run.data,'$.conversationId')=?
+    WHERE run.owner=? AND run.kind='workflow-run' AND (? IS NULL OR chat.id=?)
     AND json_extract(run.data,'$.realWorld')=1 AND json_extract(run.data,'$.plan.family')='research-and-capture'
     AND json_extract(run.data,'$.privacyRevision')=${PRIVACY_SQL('run.owner')}
-    AND ${matchTitle}${activeOnly ? " AND json_extract(run.data,'$.status') NOT IN (SELECT value FROM json_each(?))" : ""}
+    AND ${matchTitle}${conversationId === null ? " AND COALESCE(json_extract(original.data,'$.generatedPrompt'),0)=0" : ""}${activeOnly ? " AND json_extract(run.data,'$.status') NOT IN (SELECT value FROM json_each(?))" : ""}
     ORDER BY run.created_at DESC,run.id DESC LIMIT 2`)
-    .bind(conversationId, conversationId, owner, conversationId, ...titleBindings,
+    .bind(owner, conversationId, conversationId, ...titleBindings,
       ...(activeOnly ? [JSON.stringify(TERMINAL_RUN_STATUSES)] : [])).all<Row & { anchorId: string; originId: string }>()).results || [];
   return rows.flatMap(item => {
     const run = parse<WorkflowRun>(item);
-    return run?.owner === owner && run.conversationId === conversationId ? [{ run, anchorId: item.anchorId, originId: item.originId }] : [];
+    return run?.owner === owner && (conversationId === null || run.conversationId === conversationId)
+      ? [{ run, anchorId: item.anchorId, originId: item.originId }] : [];
   });
 }
 
