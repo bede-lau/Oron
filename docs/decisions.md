@@ -621,3 +621,9 @@ A freeze must hold on a multi-instance host, so admission is durable and fenced 
 Supersedes the provisional seam in the previous entry. Review of f95391e: a preflight boolean cannot keep a write out of a frozen source, and a boolean checked before and after a purge cannot prove one quiet epoch. `codex/oron-vercel-write-freeze` (afa943d) is merged here unchanged. Staging needs no admission code of its own: it writes through the fenced bindings and its route is exported through `fencedApi`, so each request holds one durable admission from before its first write. The shim is deleted.
 
 The purge takes the operator's freeze epoch and token and puts that freeze row, and zero admissions, in the `WHERE` of its row delete and of its proof. It is off unless enabled for the run. It cannot block a thaw, because `thaw` needs only the token; it refuses instead, and the proof is void once its epoch is spent. Blocking a thaw during verification is left to the freeze workstream, which owns `admission.ts`.
+
+## 2026-12-02 · The transient purge holds one durable claim on a drained freeze
+
+Review of e1bc6e3: the purge accepted a freeze that was not recorded as drained, and a database read before an object delete does not stop a thaw during the delete. The purge now needs `status = 'drained'` and begins with a claim that replaces the freeze row's token, so `thaw` with the operator's token is refused by its own statement until the finish batch restores it together with the proof. This uses the freeze's existing contract and changes nothing in `thaw`. A crash leaves the claim and a frozen, unthawable source; the same epoch and token resume or release it.
+
+To let a source with staged files reach `drained`, transient rows and objects are outside the snapshot namespace and the freeze digest passes `transient: "exclude"` (one line in `sourceDigest`, to be carried by the freeze branch). An export still refuses a source that holds any transient state.
