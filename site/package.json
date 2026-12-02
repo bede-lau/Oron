@@ -11,6 +11,7 @@
     "build": "node scripts/run-framework.mjs build",
     "build:vercel": "ORON_HOST=vercel next build",
     "persistence": "node --experimental-loader ./tests/node-loader.mjs scripts/persistence-cli.ts",
+    "owner-rehearsal": "node --experimental-loader ./tests/node-loader.mjs scripts/owner-rehearsal-cli.ts",
     "test:vercel": "node --experimental-loader ./tests/node-loader.mjs --test tests/vercel-host-contract.test.ts tests/host-identity-sites.test.ts && node --test tests/vercel-next-start.e2e.mjs",
     "test:backend": "node --experimental-loader ./tests/node-loader.mjs --test tests/*.test.ts",
     "test:inbox": "node --experimental-loader ./tests/node-loader.mjs --test tests/*inbox*.test.ts tests/personal-inbox*.test.mjs",

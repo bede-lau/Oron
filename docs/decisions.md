@@ -633,3 +633,6 @@ Review of 1e3a33c: a put or delete issued under a lease could land after the lea
 
 Review of bad08f3: the run closed its object call row when the call threw and the read-back showed the before image, but a remote write or delete can still be running after a local timeout. Now only a normal return with a known stored image, or a `NotDispatchedError`, lets the run close its row. Any other failure leaves the row open and marked ambiguous, also when the after image was observed. The operator close additionally requires positive provider evidence (`provider-confirmed`, or `provider-operation-bound` elapsed since the executor stopped); a stopped executor and an object snapshot are not enough.
 
+## 2026-12-02 · Owner-run rehearsal CLI and sealed archive
+
+The operator client had no owner-run entry and the file archive was clear text. Added a private CLI and a sealed archive on the existing `Archive` and `SnapshotSource` ports; no contract changed. Chosen: secrets from private files only (no argument, environment variable or prompt), one exact HTTPS origin with redirects refused, one AES-256-GCM file per record with keyed file names, write-once via hard link, and a completion record. The clear-text file archive stays for the hosted synthetic CLI. Closed unless `ORON_OWNER_REHEARSAL=synthetic`, and non-synthetic exports are refused.

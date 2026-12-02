@@ -652,3 +652,10 @@ A route is therefore open during a freeze exactly when it neither writes storage
 - *Not carried.* `keys` under `identity-link:` (returned by `hostLocalBackup`) and, when declared, a `contentDisposition` the other store cannot keep. Counts and a digest are in `delta.notCarried`.
 
 Details and limits: [vercel-runtime/ROLLBACK.md](vercel-runtime/ROLLBACK.md).
+
+### Owner-run rehearsal (private CLI, not a host module)
+
+- `lib/host/cutover/owner-transport.ts`: `pinnedOrigin`, `createOwnerSend({ origin, session, fetch })`, an `OperatorSend` that targets one exact HTTPS origin with redirects off.
+- `lib/host/persistence/sealed-archive.ts`: `openSealedArchive(directory, { key, mode })`, the `Archive` port plus manifest, named records and completion, AES-256-GCM per record under an owner-held key.
+- `lib/host/cutover/owner-rehearsal.ts`: `runOwnerRehearsal(argv, io)`; closed unless `ORON_OWNER_REHEARSAL=synthetic`; secrets from private files only.
+- No stable contract changed. Details: docs/vercel-runtime/OWNER-REHEARSAL.md.

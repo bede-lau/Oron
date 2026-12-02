@@ -759,3 +759,12 @@ Freeze and drain both stores, export the store that took over, build the delta a
 | Put or delete paused past its lease blocks takeover, verify, release, thaw and inverse; attested reconciled close; late create refused | verified (fixture) | same |
 | Host-local sign-in rows backed up apart and never carried; `contentDisposition` kept | verified (fixture) | same |
 | Hosted or live stores, production sizes, a Sites write path | not verified | [vercel-runtime/ROLLBACK.md](vercel-runtime/ROLLBACK.md) |
+
+### Owner-run rehearsal verification
+
+| Behaviour | Fixture | Live |
+| --- | --- | --- |
+| Closed by default; secrets refused as arguments; private-file rules | verified | not run |
+| Exact HTTPS origin; redirect refused, nothing sent elsewhere | verified | not run |
+| Sealed archive: completed writes, restart, reopen, tamper and wrong key refused, nothing readable on disk | verified | not run |
+| Forward of both sides, sealed reverse plan with separate sign-in backup, offline reverse verified, download parity | verified | not run |
