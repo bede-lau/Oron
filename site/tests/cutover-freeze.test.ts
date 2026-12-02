@@ -310,5 +310,8 @@ test('the application reaches storage only through the two fenced accessors', ()
   assert.match(readFileSync(join(root, 'lib/host/cutover/runtime.ts'), 'utf8'), /from "\.\/transport"/);
   const store = readFileSync(join(root, 'lib/oron/store.ts'), 'utf8');
   assert.match(store, /export const runtime=\(\)=>hostEnvironment\(\) as OronEnv;/);
-  assert.match(store, /return hostDatabase\(/);
+  // `db()` goes through applicationDatabase, which always ends in hostDatabase: a composition root can add a write
+  // condition under the fence but cannot remove the fence.
+  assert.match(store, /return applicationDatabase\(/);
+  assert.match(readFileSync(join(root, 'lib/host/cutover/runtime.ts'), 'utf8'), /export function applicationDatabase\(binding: D1Database\): D1Database \{[\s\S]{0,240}?return hostDatabase\(/);
 });

@@ -59,7 +59,25 @@ For operator and account-link checks before normal writes open. The application 
 
 ## Evidence
 
-EVIDENCE_PLACEHOLDER
+All on Node v24.23.0 in `site/`, synthetic values only, no network beyond loopback.
+
+| Command | Result |
+|---|---|
+| `node --experimental-loader ./tests/node-loader.mjs --test tests/production-composition.test.ts` | 5 of 5 pass |
+| `npx tsc --noEmit -p .` | exit 0 |
+| `npm run lint` | exit 0 |
+| `npm run test:backend` | 3824 tests, 3805 pass, 1 fail, 18 skipped |
+| `tests/cutover-freeze.test.ts` after the fix below | 12 of 12 pass |
+| `npm run build` (Sites Worker) | exit 0 |
+| `npm run build:vercel`, `ORON_HOST_AUTH=oidc npm run build:vercel` | exit 0, exit 0 |
+| `ORON_HOST_MODE=production npm run build:vercel` | exit 0 |
+| `bash tests/production-closed-probe.sh` on that build (`next start`, curl) | closed in all four cases, see below |
+
+- The one backend failure was the structural test in `tests/cutover-freeze.test.ts` that pins `db()` to `return hostDatabase(`. It now pins `db()` to `applicationDatabase(` and `applicationDatabase` to ending in `hostDatabase(`. The full backend suite was **not** rerun after that edit; only that file was.
+- The three Vercel builds first failed in this worktree because `node_modules` was a symlink, which Turbopack refuses; they pass with a real directory. Not a source problem.
+- Compiled closed-state probe, each with `SITE_OWNER_PRIVATE`, `SERVICE_TICKS_ENABLED`, `AUTOMATION_SECRET`, the Sites `SCHEDULER_SECRET`, a Telegram secret and the preview mode settings all set: (1) no production settings, (2) mode and environment only, (3) every production setting but a preview deployment, (4) production deployment with an invalid store setting. In all four: sign-in, callback and link routes 404; `/api/state` and `/api/service/status` 401; `POST /api/service/tick` 403; both scheduler lanes 403; Telegram webhook 503; `/mcp` `tools/call` 403. No synthetic value appears in the server log.
+- `/mcp` `tools/list` answers with the static tool list without a caller check. That is the existing route behaviour, not something this root adds; it is for the MCP branch to close.
+- Not run on this branch: the existing compiled e2e and browser suites, the workerd files, and anything with the production root open (it needs a hosted store).
 
 ## Gaps and limits
 
@@ -90,3 +108,4 @@ EVIDENCE_PLACEHOLDER
 - 3: type check passes (`npx tsc --noEmit -p .` exit 0). Design change from the plan: `env.DB` is the gated store (unguarded, so fence rows and sign-in/link rows can be written while staged); application writes get the activation guard through a new optional composition export `applicationDatabase(binding)`, called by `lib/host/cutover/runtime.ts` `applicationDatabase` and used by `lib/oron/store.ts` `db()` (one-line edits to two shared modules; hosts without the export behave as before). Object writes are guarded by `guardedBucket`. Config parsing is synchronous; link settings are checked asynchronously inside the gate. Added `lib/host/service-owner.ts` (`signedLaneOwner`), two call sites in `app/api/[...path]/route.ts`, `lib/host/vercel/production-composition.ts`, alias in `next.config.ts`. Untested. Next: `tests/production-composition.test.ts`, compiled negatives, docs (architecture, design, decisions).
 - 4: `site/tests/production-composition.test.ts` written: 5 of 5 pass (`node --experimental-loader ./tests/node-loader.mjs --test tests/production-composition.test.ts`); scoped eslint clean. Covers configuration refusals, split store and owner mismatch, concurrent activation, owner and student link while staged then active, freeze/deactivate/thaw, and the real API route's signed lane and `/api/service/*` with the Sites flags set. Known limits found: an application write on a staged store surfaces as HTTP 500 (generic), not 503; the binding file `vercel/production-composition.ts` itself is not loaded by the unit test. Not yet done: tsc after the test, compiled production-root build with negative cases, regression of the existing suites with the `store.ts`/`runtime.ts`/route edits, docs (architecture, design, decisions, owner steps), push.
 - 5: PRODUCTION.md rewritten as the contract; architecture.md, design.md and decisions.md appended. Full check run started in the worktree (status in /tmp/p.status, logs /tmp/p-*.log): tsc, lint, backend, Sites build, Vercel build, OIDC build, production-root build. Remaining: read results, compiled closed-state probe of the production build with legacy flags, fill the Evidence section (placeholder still present), push.
+- 6: evidence recorded; compiled closed-state probe added as `site/tests/production-closed-probe.sh`; cutover-freeze structural test updated for `applicationDatabase`. Pushed. Remaining for this branch: full backend rerun, existing compiled/browser suites, staged 500→503 answer.
