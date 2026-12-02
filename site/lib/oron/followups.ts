@@ -16,8 +16,7 @@ import { isYouTubeFeedId } from './youtube-uploads';
 import { isPublisherFeedId, type PublisherFeedItem, type PublisherFeedSnapshot } from './publisher-feed';
 import type { MastodonWatchItem } from './mastodon-watch';
 import type { BlueskyWatchItem } from './bluesky-watch';
-import { turnFenceGuard, type TurnFence } from './turn-guard';
-import type { CommitmentProposal } from './commitment-conversation';
+import { chatCommitmentConfirmed } from './commitment-capture-store';
 
 export type FollowupStatus = 'active' | 'snoozed' | 'dismissed' | 'stopped' | 'completed';
 export type FollowupKind = 'followup' | 'watch' | 'decision';
@@ -75,44 +74,6 @@ export async function createFollowup(owner: string, input: FollowupInput) {
     title: input.title.trim(), detail: input.detail?.trim() || '', dueAt: input.dueAt ?? (kind === 'watch' ? now + intervalMinutes * 60_000 : null),
     kind, sourceUrl: sourceLink, sourceId, observedHash, intervalMinutes, lastCheckedAt: kind === 'watch' ? now : null, status: 'active', createdBy: 'owner',
   });
-}
-
-/** A reviewed commitment is an unfinished task, with an optional one-off reminder. */
-export async function saveCommitment(owner: string, draft: CommitmentProposal, conversationId: string, turn?: TurnFence, reviewMessageId?: string) {
-  const existing = await get(owner, 'followup', draft.id);
-  if (existing?.commitment?.conversationId === conversationId) return existing;
-  const now = Date.now();
-  const guard = turnFenceGuard(owner, turn);
-  const data = {
-    title: draft.title,
-    detail: [draft.person && `Person: ${draft.person}`, draft.deadline && `Deadline: ${draft.deadline} (${draft.timeZone})`].filter(Boolean).join('\n'),
-    dueAt: draft.reminder?.at ?? null,
-    kind: 'followup',
-    status: 'active',
-    createdBy: 'owner',
-    commitment: { person: draft.person, deadline: draft.deadline, timeZone: draft.timeZone, conversationId, ...(reviewMessageId ? { reviewMessageId } : {}), ...(draft.selectedContact ? {contactUrl:draft.selectedContact.url} : {}) },
-  };
-  const contactGuard = draft.selectedContact ? " AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.googleConnectionId')=? AND json_extract(value,'$.googleAccessToken') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(keys.value,'$.googleScopes') WHERE json_each.value IN (?,?)))" : '';
-  const contactBindings = draft.selectedContact ? ['settings:'+owner,draft.selectedContact.connectionId,'https://www.googleapis.com/auth/contacts.readonly','https://www.googleapis.com/auth/contacts'] : [];
-  const reviewGuard = reviewMessageId ? ` AND EXISTS (
-    SELECT 1 FROM records review JOIN records chat ON chat.owner=review.owner AND chat.kind='conversation' AND chat.id=?
-    WHERE review.owner=? AND review.kind='message' AND review.id=?
-      AND json_extract(review.data,'$.conversationId')=chat.id
-      AND json_extract(review.data,'$.role')='assistant'
-      AND json_extract(review.data,'$.commitmentProposal.id')=?
-      AND json_extract(review.data,'$.commitmentProposal.expiresAt')>?
-      AND NOT EXISTS (SELECT 1 FROM records later WHERE later.owner=review.owner AND later.kind='message'
-        AND later.data ->> '$.conversationId'=chat.id AND json_extract(later.data,'$.role')='assistant'
-        AND (later.created_at,later.id)>(review.created_at,review.id)
-        AND (json_type(later.data,'$.commitmentProposal')='object' OR json_extract(later.data,'$.commitmentClosed')=1
-          OR json_type(later.data,'$.commitmentId')='text'))
-  )` : '';
-  const reviewBindings = reviewMessageId ? [conversationId, owner, reviewMessageId, draft.id, now] : [];
-  await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'followup',?,?,? WHERE 1=1${guard.sql}${contactGuard}${reviewGuard}`)
-    .bind(draft.id, owner, JSON.stringify(data), now, now, ...guard.bindings, ...contactBindings, ...reviewBindings).run();
-  const saved = await get(owner, 'followup', draft.id);
-  if (saved?.commitment?.conversationId !== conversationId) throw new HttpError(409, 'The commitment was not saved. Open the current chat and try again.');
-  return saved;
 }
 
 async function hashContent(content: string): Promise<string> {
@@ -286,8 +247,13 @@ export async function deliverDueFollowups(owner: string, now = Date.now(), timeZ
   // recheck them, including across midnight and a daylight-saving change.
   if (isQuietTime(now, timeZone, quietHours)) return 0;
   const due = "CASE WHEN json_extract(data,'$.status')='snoozed' THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END";
-  const rows = await db().prepare(`SELECT id FROM records WHERE owner=? AND kind='followup' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status') IN ('active','snoozed') AND json_extract(data,'$.reminderSentAt') IS NULL AND COALESCE(json_extract(data,'$.deliveryState'),'')<>'uncertain' AND typeof(${due}) IN ('integer','real') AND ${due}>0 AND ${due}<=? ELSE 0 END ORDER BY ${due},id LIMIT 20`)
-    .bind(owner, now).all<{id:string}>();
+  const pair = prefs.telegramUserId ? { chatId:prefs.telegramChatId, userId:prefs.telegramUserId } : undefined;
+  const reminderContext = `${chatCommitmentConfirmed('pending')}
+    AND (json_extract(data,'$.commitment.reminderPair') IS NULL
+      OR (json_extract(data,'$.commitment.reminderPair.chatId')=? AND json_extract(data,'$.commitment.reminderPair.userId')=?))`;
+  const pairValues=[pair?.chatId??'',pair?.userId??''];
+  const rows = await db().prepare(`SELECT id FROM records pending WHERE owner=? AND kind='followup' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status') IN ('active','snoozed') AND json_extract(data,'$.reminderSentAt') IS NULL AND COALESCE(json_extract(data,'$.deliveryState'),'')<>'uncertain' AND typeof(${due}) IN ('integer','real') AND ${due}>0 AND ${due}<=? AND ${reminderContext} ELSE 0 END ORDER BY ${due},id LIMIT 20`)
+    .bind(owner, now, ...pairValues).all<{id:string}>();
   let sent = 0;
   for (const row of rows.results ?? []) {
     const item = await get(owner, 'followup', row.id);
@@ -304,13 +270,17 @@ export async function deliverDueFollowups(owner: string, now = Date.now(), timeZ
       continue;
     }
     const current = await get(owner, 'followup', item.id);
-    if (!current || current.updatedAt !== item.updatedAt || current.status !== item.status || current.reminderRevision !== item.reminderRevision || current.dueAt !== item.dueAt || current.snoozedUntil !== item.snoozedUntil || current.reminderSentAt || current.deliveryState === 'uncertain') {
+    const needsConfirmation=current?.commitment?.reviewMessageId||current?.commitment?.reminderPair;
+    const checked= !needsConfirmation || !!await db().prepare(`SELECT 1 AS ok FROM records pending
+      WHERE owner=? AND kind='followup' AND id=? AND updated_at=? AND ${reminderContext}`)
+      .bind(owner,item.id,item.updatedAt,...pairValues).first();
+    if (!checked || !current || current.updatedAt !== item.updatedAt || current.status !== item.status || current.reminderRevision !== item.reminderRevision || current.dueAt !== item.dueAt || current.snoozedUntil !== item.snoozedUntil || current.reminderSentAt || current.deliveryState === 'uncertain') {
       await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'failed',startedAt:now} satisfies DeliveryState),now,key).run();
       continue;
     }
     try {
       const label = current.commitment ? 'Commitment reminder' : current.kind === 'decision' ? 'Decision' : 'Follow-up';
-      await sendPlainText(owner, `${label}: ${current.title}${current.detail ? `\n${current.detail}` : ''}`);
+      await sendPlainText(owner, `${label}: ${current.title}${current.detail ? `\n${current.detail}` : ''}`, pair);
     } catch (error) {
       const uncertain = error instanceof Error && 'uncertain' in error && error.uncertain === true;
       await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: uncertain ? 'uncertain' : 'failed', startedAt: now }), Date.now(), key).run();
