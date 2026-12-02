@@ -15,8 +15,42 @@ const {conversationStore}=await import('../lib/oron/conversations.ts');
 const {advanceWorkflowRun}=await import('../lib/oron/workflow-chat.ts');
 const {evaluateTemplate}=await import('../lib/oron/workflow-learning.ts');
 const {disableTemplate,listTemplates,getRun}=await import('../lib/oron/workflow-store.ts');
-const {validateWorkflowPlan,parameterizePlan,requestedActionKinds,WORKFLOW_MODULES,WORKFLOW_LIMITS}=await import('../lib/oron/workflow-contracts.ts');
-const {allowLinkedPageStep,routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+const {validateWorkflowPlan,parameterizePlan,requestedActionKinds,reviewedOrderFromTurn,WORKFLOW_MODULES,WORKFLOW_LIMITS}=await import('../lib/oron/workflow-contracts.ts');
+const {allowLinkedPageStep,routeWorkflow,openAiPlanner,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+
+test('model-selected workflow writes require separate, current owner instructions and preserve explicit order',()=>{
+ const calendar={kind:'calendar',instruction:'Add it to my calendar'};
+ const email={kind:'email',instruction:'email the summary to friend@example.test'};
+ const implicit={kind:'email',instruction:'let friend@example.test know'};
+ const ordered='Add it to my calendar and then email the summary to friend@example.test.';
+ assert.deepEqual(reviewedOrderFromTurn(ordered,{actions:[calendar,email]}),['calendar','email']);
+ assert.deepEqual(reviewedOrderFromTurn('Add it to my calendar and let friend@example.test know.',{actions:[calendar,implicit]}),['calendar','email']);
+ assert.deepEqual(reviewedOrderFromTurn('Check my Gmail and Drive for the dates.',{actions:[]}),[]);
+ assert.equal(reviewedOrderFromTurn(ordered,{actions:[email,calendar]}),null);
+ assert.equal(reviewedOrderFromTurn(ordered,{actions:[calendar]}),null);
+ assert.equal(reviewedOrderFromTurn(ordered,{actions:[calendar,email,email]}),null);
+ assert.equal(reviewedOrderFromTurn('Do not email the summary to friend@example.test.',{actions:[email]}),null);
+ assert.equal(reviewedOrderFromTurn('Maya said to email the summary to friend@example.test.',{actions:[email]}),null);
+ assert.equal(reviewedOrderFromTurn('Summarize this: “email the summary to friend@example.test.”',{actions:[email]}),null);
+ assert.equal(reviewedOrderFromTurn('Show the steps in this chat to email the summary to friend@example.test.',{actions:[email]}),null);
+});
+
+test('workflow planner withholds credentials from the current turn before model submission',async()=>{
+ const fixturePassword='SampleOnly1111';
+ const planner=openAiPlanner({apiKey:'fixture',model:'fixture',fetcher:async(_url,init)=>{
+  const input=JSON.parse(JSON.parse(String(init?.body)).input);
+  assert.match(input.request,/Compare my notes and Drive research/);
+  assert.match(input.request,/\[credential withheld\]/);
+  assert.ok(!input.request.includes(fixturePassword));
+  return out({status:'needs_input',question:'Which document?'});
+ }});
+ assert.ok(planner);
+ const result=await planner({
+  message:`Compare my notes and Drive research. My password is "${fixturePassword}".`,family:'cross-source-brief',
+  recentMessages:[],capabilities:[],notionTargets:[],candidate:null,previousError:null,
+ });
+ assert.equal(result.status,'ok');
+});
 
 test('linked-page capability follows the requested research depth',()=>{
  assert.equal(allowLinkedPageStep('Search the web for what IANA reserves example.org for, and then summarise its purpose in one sentence.'),false);
@@ -204,6 +238,7 @@ async function captureFixture(t:{after:(fn:()=>void)=>void}){
  f.insert('mail','source',{provider:'gmail',title:'Inbox',content:'',status:'ready',revision:1,selection:{query:'in:inbox',limit:100}});
  return f;
 }
+const outWorkflowSelection=(actions:Array<{kind:string;instruction:string}>)=>Response.json({output:[{type:'function_call',name:'plan_reviewed_workflow',arguments:JSON.stringify({actions})}]});
 const capturePlan={status:'plan',question:null,unsupported:[],family:'research-and-capture',objective:'Capture the expo',slots:[{name:'q',type:'request_text',value:'Example Expo'},{name:'to',type:'email_address',value:'friend@example.test'}],steps:[
  {id:'mail',module:'gmail.search',version:1,dependsOn:[],inputs:[slotIn('query','q')],required:true},
  {id:'event',module:'evidence.extract_event',version:1,dependsOn:['mail'],inputs:[stepIn('evidence','mail','evidence')],required:true},
@@ -255,7 +290,10 @@ test('a reviewed plan reports the unavailable Tasks permission before making eit
  const delegated=captureFetch(counts);
  globalThis.fetch=(async(input,init)=>{
   if(new URL(String(input)).hostname==='api.openai.com'&&JSON.parse(String(init?.body)).tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')){
-   return Response.json({output:[{type:'function_call',name:'plan_reviewed_workflow',arguments:'{}'}]});
+   return outWorkflowSelection([
+    {kind:'calendar',instruction:'Create a Google Calendar event called'},
+    {kind:'task',instruction:'draft a Google Task called'},
+   ]);
   }
   return delegated(input,init);
  }) as typeof fetch;
@@ -1006,7 +1044,7 @@ test('model-first chat recovers a saved multi-step run after reopening the datab
  const calls=newCalls(),backend=researchFetch(calls);
  globalThis.fetch=async(url,init)=>{
   const body=JSON.parse(String(init?.body));
-  if(body.tools?.some((tool:Data)=>tool.name==='reply_directly'))return Response.json({output:[{type:'function_call',name:'reply_directly',arguments:JSON.stringify({reply:'Sure'})}]});
+  if(body.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow'))return outWorkflowSelection([]);
   return backend(url,init);
  };
  const message='Search the web for when the Example Fair opens and then summarise it.';
@@ -1252,7 +1290,7 @@ test('empty public research suggests a better public query and leaves dependent 
  assert.deepEqual(result.actionIds,[]);
 });
 
-for (const mode of ['normal', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch', 'unrelated inbox refresh', 'invitation changed on refresh', 'invitation removed on refresh'] as const) {
+for (const mode of ['normal', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch', 'unrelated inbox refresh', 'invitation changed on refresh', 'invitation removed on refresh', 'implicit cross-app request', 'model chooses not to launch', 'model invents a write'] as const) {
 test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (${mode})`, async t => {
  const viaWeb=mode.startsWith('web approval');
  const immediate=mode.startsWith('web approval verified immediately');
@@ -1279,7 +1317,9 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  let emailPosts=0;
  const calendar:Data[]=[];
  const mail:Data[]=[];
- const request='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ const request=mode==='implicit cross-app request'
+  ?'The Example Expo details are in my Gmail. Add it to my calendar and let friend@example.test know when it’s in.'
+  :'Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
  let calendarVisible=immediate,calGets=0,routerCalls=0;
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
@@ -1295,9 +1335,17 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
    }
    return Response.json({output:[{type:'function_call',name:'stop_reviewed_workflow',arguments:'{}'}]});
   }
-  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')){
+  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')&&JSON.parse(body.input).message===request){
    routerCalls++;
-   return Response.json({output:[{type:'function_call',name:'plan_reviewed_workflow',arguments:'{}'}]});
+   if(mode==='model chooses not to launch'){
+    assert.ok(body.tools.some((tool:Data)=>tool.name==='reply_directly'),'the model can choose a separate answer');
+    return Response.json({output:[{type:'function_call',name:'reply_directly',arguments:JSON.stringify({reply:'Which part should we start with?'})}]});
+   }
+   if(mode==='model invents a write')return outWorkflowSelection([{kind:'calendar',instruction:'add it to my calendar'},{kind:'email',instruction:'email the summary to somebody else'}]);
+   return outWorkflowSelection([
+    {kind:'calendar',instruction:mode==='implicit cross-app request'?'Add it to my calendar':'add it to my calendar'},
+    {kind:'email',instruction:mode==='implicit cross-app request'?'let friend@example.test know':'email the summary to friend@example.test'},
+   ]);
   }
   if(url.hostname==='api.telegram.org'){
    const name=url.pathname.split('/').at(-1)!;
@@ -1387,6 +1435,12 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  const originalRevision=refreshCase?(await syncSource('owner','mail')).revision:null;
  await deliver({update_id:701,message:{message_id:701,chat,from,text:request}});
  assert.equal(routerCalls,1);
+ if(mode==='model chooses not to launch'||mode==='model invents a write'){
+  assert.ok(sendTexts().includes(mode==='model chooses not to launch'?'Which part should we start with?':'Couldn’t match every step to your request. Can you spell out the steps you want?'));
+  assert.equal(f.rows('workflow-run').length,0);
+  assert.equal(f.rows('action').length,0);
+  return;
+ }
  const runId=f.rows('workflow-run')[0]?.id as string|undefined;
  assert.ok(runId);
  assert.deepEqual(f.rows('action').map(a=>[a.payload.kind,a.status,a.workflowRunId]),[['calendar','draft',runId]]);
@@ -1691,9 +1745,12 @@ test('Telegram closes a captured commitment only after both separately approved 
    if(text.includes('the commitment “'))return selection('track_commitment_outcome',{operation:'link',commitmentTitle,planTitle:'Oron Cross-app QA'});
    if(text.includes('my commitment to coordinate'))return selection('track_commitment_outcome',{operation:'link',commitmentTitle,planTitle:null});
   }
-  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')){
+  if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='plan_reviewed_workflow')&&JSON.parse(body.input).message===request){
    routerCalls++;
-   return Response.json({output:[{type:'function_call',name:'plan_reviewed_workflow',arguments:'{}'}]});
+   return outWorkflowSelection([
+    {kind:'calendar',instruction:'create a private, no-guests Google Calendar event called'},
+    {kind:'task',instruction:'draft a Google Task called'},
+   ]);
   }
   if(url.hostname==='api.openai.com'&&body?.tools?.some((tool:Data)=>tool.name==='read_workflow_progress')){
    const text=String(JSON.parse(body.input).message);
