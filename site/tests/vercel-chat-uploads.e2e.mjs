@@ -205,10 +205,11 @@ test("real HTTP under next start: the export and inbox image-event routes are th
   const { origin } = await start(t);
   const cookie = `${COOKIE}=${await token()}`;
   const call = (path, init = {}) => fetch(origin + path, { ...init, headers: { cookie, ...(init.method && init.method !== "GET" ? { origin } : {}), ...(init.headers ?? {}) } });
-  // 100 synthetic notes of 20,000 characters: over 1 MB, about the most this build can hold without a source reader.
+  // Synthetic source rows, saved through the application itself: 100 note sources of 58,000 characters.
   for (let index = 0; index < 100; index += 1) {
-    const saved = await call("/api/memory", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: `Synthetic note ${index}`, content: `note ${index} `.repeat(2000).slice(0, 20000) }) });
-    assert.equal(saved.status, 200);
+    const line = `Synthetic source ${index} line.\n`;
+    const saved = await call("/api/sources", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "note", title: `Synthetic source ${index}`, content: line.repeat(Math.floor(58000 / line.length)) }) });
+    assert.equal(saved.status, 200, await saved.text());
   }
   for (const [path, type] of [["/api/export", "text/markdown; charset=utf-8"], ["/api/wiki/export", "application/json"]]) {
     const response = await call(path);
@@ -218,8 +219,9 @@ test("real HTTP under next start: the export and inbox image-event routes are th
     assert.equal(response.headers.get("cache-control"), "no-store");
     const sizes = []; for await (const chunk of response.body) sizes.push(chunk.byteLength);
     const total = sizes.reduce((sum, size) => sum + size, 0);
-    assert.ok(total > 1_000_000, `${path} carries the notes (${total} bytes)`);
+    assert.ok(total > HOST_CAP, `${path} is over the host cap (${total} bytes)`);
     assert.ok(sizes.length > 10, `${path} arrived in ${sizes.length} chunks`);
+    console.log(`${path}: ${total} bytes in ${sizes.length} chunks`);
     assert.equal((await fetch(origin + path)).status, 401);
   }
   assert.equal((await call("/api/export")).headers.get("content-disposition"), 'attachment; filename="Oron.md"');

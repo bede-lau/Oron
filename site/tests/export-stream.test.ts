@@ -117,8 +117,17 @@ test('streamed: bytes, status and headers are kept, a departed reader stops the 
   for (;;) { const next = await reader.read(); if (next.done) break; sizes.push(next.value.byteLength); parts.push(next.value); }
   assert.deepEqual(sizes, [STREAM_CHUNK_BYTES, STREAM_CHUNK_BYTES, STREAM_CHUNK_BYTES, 7]);
   assert.ok(Buffer.concat(parts).equals(Buffer.from(bytes)));
-  const left = await streamed(new Response(bytes));
-  const partial = left.body!.getReader(); await partial.read(); await partial.cancel();
+  // A source that arrives in pieces is forwarded as it is pulled, never collected first, and a reader that
+  // leaves cancels it.
+  let pulled = 0, cancelled = false;
+  const source = new ReadableStream<Uint8Array>({ pull(controller) { pulled += 1; controller.enqueue(new Uint8Array(STREAM_CHUNK_BYTES + 10)); if (pulled === 50) controller.close(); }, cancel() { cancelled = true; } }, { highWaterMark: 0 });
+  const left = streamed(new Response(source));
+  const partial = left.body!.getReader();
+  assert.equal((await partial.read()).value!.byteLength, STREAM_CHUNK_BYTES);
+  assert.equal((await partial.read()).value!.byteLength, 10);
+  assert.ok(pulled <= 2, `the source was read only as far as needed (${pulled} of 50)`);
+  await partial.cancel();
+  assert.equal(cancelled, true);
   const empty = new Response(null, { status: 204 });
   assert.equal(await streamed(empty), empty);
 });
