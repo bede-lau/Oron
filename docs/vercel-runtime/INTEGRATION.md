@@ -115,6 +115,34 @@ Not run: `tests/student-dining.browser.mjs` (not in any script; not checked whet
 
 Separate cutover inventory, unchanged and not assumed replaced: Sites metadata lists five attached cloud schedules (three enabled) besides the Railway scheduler. Their behaviour has not been checked against the Vercel wake queue.
 
+## Full pass on c3d9cf1 (main 6d26b58 + webhook 5a5fcb4 + scheduler 5f41f2f)
+
+Node v24.23.0, in `site/`, fixtures only, no network beyond loopback. One sequential run on the committed tree.
+
+| Check | Result |
+|---|---|
+| `npx tsc --noEmit -p .` | exit 0 on a rerun. The first run in this pass exited 2 with errors only under the generated `.next/types/` left by an earlier build; after the builds regenerated that directory the same command exited 0. No source change between the two. |
+| `npm run lint` | exit 0 |
+| Provider and student isolation set | 709 tests, 698 pass, 0 fail, 11 skipped |
+| Focused persistence, freeze, attachment, OIDC, link, webhook, scheduler set | 168 of 168 pass |
+| `npm run test:backend` | 3819 tests, 3801 pass, 0 fail, 18 skipped (opt-in) |
+| `npm run test:evaluations` | 39 of 39 pass |
+| Scheduler service tests | 2 of 2 pass |
+| `npm run build` (Sites Worker) | exit 0 |
+| CI workerd files on the compiled Worker | 73 tests, 61 pass, 0 fail, 12 skipped |
+| `npm run build:vercel` | exit 0 |
+| Compiled Next e2e set | 11 of 11 pass |
+| `ORON_HOST_AUTH=oidc npm run build:vercel` | exit 0 |
+| Compiled Next e2e on the OIDC build | 8 tests, 7 pass, 0 fail, 1 skipped |
+| `tests/integration-compiled.e2e.ts` (includes the legacy-flag negatives) | 3 of 3 pass |
+| `tests/oidc-browser.e2e.ts` + `tests/identity-link-browser.e2e.ts` | 9 of 9 pass |
+| `tests/student-dining.browser.mjs` (Playwright, separate from compiled Next coverage) | 1 of 1 pass |
+| `tests/student-monthly-budget.browser.mjs` (Playwright, separate from compiled Next coverage) | 1 of 1 pass |
+
+Playwright and Chromium for the two student browser tests were installed outside the repository as a test-only dependency; no application dependency changed.
+
+Not covered by this pass: the scheduler receiver still accepts the shared `SCHEDULER_SECRET` (path signed, origin not), and the signed lanes still resolve their owner through `serviceOwner()`. Both are closed on the Vercel host only because the preview and production compositions expose no service settings; the explicit resolver and the distinct receiver key belong to `codex/oron-vercel-production`.
+
 ## Gaps
 
 - **Compiled Next on a durable store: not run.** The compiled Next host ran on the in-process fixture store only. Durability across instances and restart, and the freeze on the new host, are shown with the real route modules and adapters on a libSQL file and on a POST-transport store, in one process with separately loaded module copies. Hosted mode needs a provisioned synthetic database and Blob store.
