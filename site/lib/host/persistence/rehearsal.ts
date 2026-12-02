@@ -117,6 +117,29 @@ export const snapshotReads = {
   page: (db: D1Database, table: string, columns: string[], after: string | null, limit: number) => readPage(db, tableNamed(table), columns, after, pageSizeOf(limit)),
   pulse: (db: D1Database) => pulse(db),
   lastKey: (table: string, columns: string[], row: EncodedRow) => pkOf(row, columns, tableNamed(table)),
+  /** The key and stored byte size of the next rows, computed by the database: no row body is read. */
+  async sizes(db: D1Database, name: string, columns: string[], after: string | null, limit: number): Promise<Array<{ pk: string; bytes: number }>> {
+    const table = tableNamed(name), total = columns.map(column => `COALESCE(LENGTH(CAST(${quote(column)} AS BLOB)),0)`).join("+");
+    const cursor = after === null ? "" : ` AND ${quote(table.pk)} > ${table.integerPk ? "CAST(? AS INTEGER)" : "?"}`;
+    const statement = db.prepare(`SELECT CAST(${quote(table.pk)} AS TEXT) AS pk, ${total} AS bytes FROM ${quote(table.name)} WHERE 1=1${table.filter}${cursor} ORDER BY ${quote(table.pk)} LIMIT ?`);
+    return (await (after === null ? statement.bind(pageSizeOf(limit)) : statement.bind(after, pageSizeOf(limit))).all<{ pk: string; bytes: number }>()).results.map(row => ({ pk: String(row.pk), bytes: Number(row.bytes) }));
+  },
+  /** The type and stored byte size of each value of one row, without the values. */
+  async shape(db: D1Database, name: string, columns: string[], pk: string): Promise<Array<{ type: string; bytes: number }> | null> {
+    const table = tableNamed(name);
+    const row = await db.prepare(`SELECT ${columns.map((column, index) => `typeof(${quote(column)}) AS t${index}, COALESCE(LENGTH(CAST(${quote(column)} AS BLOB)),0) AS s${index}`).join(", ")} FROM ${quote(table.name)} WHERE ${quote(table.pk)}=${table.integerPk ? "CAST(? AS INTEGER)" : "?"}${table.filter}`).bind(pk).first<Record<string, string | number>>();
+    return row ? columns.map((_column, index) => ({ type: String(row[`t${index}`]), bytes: Number(row[`s${index}`]) })) : null;
+  },
+  /** A byte range of one value's exact text, for a row too large for one bounded answer. */
+  async cell(db: D1Database, name: string, column: string, pk: string, offset: number, length: number): Promise<Uint8Array | null> {
+    const table = tableNamed(name);
+    if (!(await columnsOf(db, table)).includes(column)) throw new MigrationError("schema_mismatch", "That column is not in the table.");
+    const hex = await db.prepare(`SELECT hex(substr(CAST(${quote(column)} AS BLOB), ?, ?)) AS part FROM ${quote(table.name)} WHERE ${quote(table.pk)}=${table.integerPk ? "CAST(? AS INTEGER)" : "?"}${table.filter}`).bind(offset + 1, length, pk).first<string>("part");
+    if (hex === null || hex === undefined) return null;
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let index = 0; index < bytes.length; index += 1) bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+    return bytes;
+  },
 };
 export function localSnapshotSource(stores: Stores): SnapshotSource {
   return {

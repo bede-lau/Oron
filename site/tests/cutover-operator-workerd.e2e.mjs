@@ -124,7 +124,8 @@ test('compiled Sites Worker: freeze, drain and a complete sealed export of the p
  // A change that bypasses the fence fails the seal; the old epoch reads nothing after a thaw.
  await f.db.prepare("UPDATE records SET data='{}' WHERE id='synthetic-note-0002'").run();
  await assert.rejects(f.client.seal(freeze.epoch),refused(409));
- assert.ok((await f.client.teardown()).removed>20);
+ const torn=await f.client.teardown();
+ assert.equal(torn.removed,0,'fresh replay markers are kept');assert.ok(torn.remaining>20);
  await f.client.thaw(freeze.epoch);
  await assert.rejects(f.client.ask('pulse',{epoch:freeze.epoch}),refused(409));
  assert.equal((await f.post({...f.identity(OWNER)},JSON.stringify({enabled:false}),'/api/memory/learning')).status,200,'writers resume after the thaw');
