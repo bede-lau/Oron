@@ -63,7 +63,7 @@ async function limitedJson(response: Response): Promise<Data> {
 
 const bounded = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const isBase64 = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 24 && value.length <= max && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
-const client = () => runtime() as ReturnType<typeof runtime> & {ORON_SOCIAL_SERVICE_URL?: string; ORON_SOCIAL_SERVICE_TOKEN?: string};
+const client = () => runtime() as ReturnType<typeof runtime> & {ORON_SOCIAL_SERVICE_URL?: string; ORON_SOCIAL_SERVICE_TOKEN?: string; ORON_SOCIAL_SERVICE_APPROVED_ORIGIN?: string};
 const readLabel = (link: Target, author?: string) => author ? `${author} on ${link.platform}` : `Original ${link.platform} post`;
 
 const timeLabel = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
@@ -100,7 +100,10 @@ export async function summarizeSocialLink(link: Target, mayRead?:()=>Promise<boo
   let endpoint: URL;
   try {
     endpoint = new URL(env.ORON_SOCIAL_SERVICE_URL);
-    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.port || !endpoint.hostname.endsWith('.up.railway.app')) throw Error('origin');
+    // The reader is the Railway service, or one other origin named a second time, exactly, in its own setting.
+    const approved = env.ORON_SOCIAL_SERVICE_APPROVED_ORIGIN || '';
+    const named = approved !== '' && approved === env.ORON_SOCIAL_SERVICE_URL && endpoint.origin === approved;
+    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.port || !(endpoint.hostname.endsWith('.up.railway.app') || named)) throw Error('origin');
     endpoint = new URL('/v1/read',endpoint);
   } catch { return limitedReply(link,'The social post reader is currently unavailable.',['The reader is not configured.']); }
   const checkPermission=async()=>{if(signal?.aborted||(mayRead&&!await mayRead()))throw Error('Social read access changed.');};

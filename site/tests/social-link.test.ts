@@ -123,3 +123,28 @@ test('a redirect is rejected without forwarding the authenticated request',async
   assert.equal(outcome.read,false);
   assert.deepEqual(requests,['https://social-test.up.railway.app/v1/read']);
 });
+
+test('the reader origin is Railway, or one other origin named exactly twice',async t=>{
+  const requests:string[]=[],settings=env as Record<string,string|undefined>,railway=env.ORON_SOCIAL_SERVICE_URL;
+  t.after(()=>{settings.ORON_SOCIAL_SERVICE_URL=railway;delete settings.ORON_SOCIAL_SERVICE_APPROVED_ORIGIN;});
+  t.mock.method(globalThis,'fetch',async(input:URL|string,init:RequestInit)=>{
+    requests.push(String(input));
+    assert.equal(init.redirect,'manual');
+    assert.equal(new Headers(init.headers).get('authorization'),'Bearer local-fixture-only');
+    return new Response(null,{status:502});
+  });
+  const attempt=async(url:string,approved?:string)=>{
+    settings.ORON_SOCIAL_SERVICE_URL=url;
+    if(approved===undefined)delete settings.ORON_SOCIAL_SERVICE_APPROVED_ORIGIN;else settings.ORON_SOCIAL_SERVICE_APPROVED_ORIGIN=approved;
+    const before=requests.length;await summarizeSocialLink(socialLinkTurn(post)!);
+    return requests.slice(before);
+  };
+  const reader='https://oron-social-reader.invalid';
+  assert.deepEqual(await attempt(reader),[],'another origin alone is refused and never receives the token');
+  assert.deepEqual(await attempt(reader,reader),[reader+'/v1/read']);
+  for(const [url,approved] of [[reader,'https://other.invalid'],[reader+'/',reader],[reader,reader+'/'],[reader+'/path',reader+'/path'],['http://oron-social-reader.invalid','http://oron-social-reader.invalid'],[reader+':8443',reader+':8443'],['https://user@oron-social-reader.invalid','https://user@oron-social-reader.invalid'],[reader.toUpperCase(),reader.toUpperCase()]])
+    assert.deepEqual(await attempt(url,approved),[],url+' with '+approved);
+  // Going back to Railway needs only the URL; a leftover approved origin opens nothing else.
+  assert.deepEqual(await attempt(railway,reader),[railway+'/v1/read']);
+  assert.deepEqual(await attempt('https://evil.invalid',reader),[]);
+});
