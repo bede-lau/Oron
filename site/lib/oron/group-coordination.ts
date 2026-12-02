@@ -390,8 +390,12 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
   if(!notice && previousPlan && !group.plan)notice='withdrawn';
   const recipients=notice?notifyMembers(group,actor,notice,now):[];
   group.revision=crypto.randomUUID();
-  const write=db().prepare('UPDATE records SET owner=?,data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND data=?'+guard.sql)
-    .bind(nextOwner,JSON.stringify(group),now,row.owner,KIND,row.id,row.data,...guard.bindings);
+  const data=JSON.stringify(group);
+  const condition=' WHERE owner=? AND kind=? AND id=? AND data=?'+guard.sql;
+  const expected=[row.owner,KIND,row.id,row.data,...guard.bindings];
+  const write=nextOwner===row.owner
+    ? db().prepare('UPDATE records SET data=?,updated_at=?'+condition).bind(data,now,...expected)
+    : db().prepare('UPDATE records SET data=?,owner=?,updated_at=?'+condition).bind(data,nextOwner,now,...expected);
   const result=recipients.length?(await db().batch([write,...recipients.map(r=>queueGroupNotice(row.id,group.revision,r.actor,r.channel,r.notice,now))]))[0]:await write.run();
   if (!result.meta.changes) throw stale();
   return op==='leave'||op==='decline' ? {id:row.id,revision:group.revision,access:op==='leave'?'left':'declined'} : await readGroup(actor,id,now);
