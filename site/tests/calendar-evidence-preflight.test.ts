@@ -2317,3 +2317,109 @@ for(const provider of ['notion','drive'] as const)test('signed Telegram commitme
  assert.equal(reads,requestCount,'Revoked scope must not query the provider');
  assert.ok(saved());
 });
+
+test('owner Telegram inventory reopens an exact verified commitment from another chat',async t=>{
+ const f=fixture(t),prior=environment.MODEL_FIRST_ROUTER;
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
+ await keySet('owner','owner');
+ await f.connect();
+ await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456',timeZone:'Europe/London'});
+ const {db}=await import('../lib/oron/store.ts');
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const {executeTurn,turnAskOptions,turnFingerprint}=await import('../lib/oron/turns.ts');
+ const {settleDirectCommitmentOutcomes}=await import('../lib/oron/commitment-action-outcome.ts');
+ const origin='fixture-web-origin',chats=conversationStore(db());
+ await chats.create('owner',origin);
+ const mailId='18a3210567890abc',source='https://mail.google.com/mail/u/0/#all/'+mailId;
+ const task='Send the rehearsal slides',display='31 Oct 2026';
+ const wire=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(url.hostname==='api.openai.com'){
+   const payload=JSON.parse(String(init?.body));
+   if(payload.tools?.some((tool:Data)=>tool.name==='read_owner_commitments')){
+    const parsed=JSON.parse(payload.input);
+    assert.deepEqual(parsed.recentTurns,[]);
+    assert.doesNotMatch(parsed.message,/Send the rehearsal|fixture-web-origin|Backlog item|commitment 1/);
+   }
+  }
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname.endsWith('/messages/'+mailId)){
+   assert.equal(url.searchParams.get('format'),'metadata');
+   return Response.json({id:mailId,threadId:'18aa1234567890ff',internalDate:String(NOW-1000),labelIds:['INBOX'],
+    payload:{headers:[{name:'Subject',value:'Rehearsal slide request'}]}});
+  }
+  if(url.href==='https://www.googleapis.com/calendar/v3/freeBusy')return Response.json({calendars:{primary:{busy:[]}}});
+  return wire(input,init);
+ };
+ let turnNumber=0;
+ const web=async(text:string,tool:string,args:Data={})=>{
+  f.router.push({tool,args});
+  return executeTurn({owner:'owner',conversationId:origin,key:'web-fixture-'+ ++turnNumber,channel:'web',
+   requestHash:await turnFingerprint({text,turnNumber})},
+   turn=>ask('owner',text,false,undefined,origin,turnAskOptions('owner',turn,{ownerWebChat:true})));
+ };
+ await web('Capture a commitment: '+task+' by tomorrow. From Gmail: '+source,'review_gmail_commitment');
+ await web('confirm commitment','review_personal_commitment');
+ const bookingTitle='Rehearsal handoff';
+ const booking='Add a Calendar event called “'+bookingTitle+'” on 31 October 2026 from 7 pm to 7:15 pm London time.';
+ await web(booking,'prepare_calendar_booking',{request:booking,contextMode:'new_event',title:bookingTitle,date:'2026-10-31',
+  startTime:'19:00',endTime:'19:15',durationMinutes:null,timeZone:'Europe/London',location:null,description:null,venueSearchQuery:null});
+ await web('Mark my commitment “'+task+'” done once the Calendar event “'+bookingTitle+'” is verified as added.',
+  'track_commitment_outcome',{operation:'link',commitmentTitle:task,planTitle:null,calendarEventTitle:bookingTitle});
+ assert.equal(f.inserted.length,0);
+ const write=(id:string,owner:string,kind:string,data:Data,at:number)=>f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)')
+  .run(id,owner,kind,JSON.stringify(data),at,at);
+ const seed=(owner:string,conversationId:string,id:string,title:string,confirmed:boolean,at:number)=>{
+  write(id,owner,'followup',{title,status:'active',commitment:{conversationId,timeZone:'Europe/London',
+   confirmationMessageId:'confirmation-'+id}},at);
+  if(confirmed)write('confirmation-'+id,owner,'message',{role:'assistant',conversationId,commitmentId:id},at);
+ };
+ for(let index=1;index<=7;index++)seed('owner',origin,'backlog-'+index,'Backlog item '+index,true,NOW+index);
+ seed('owner',origin,'unconfirmed','Unconfirmed commitment',false,NOW-5000);
+ const peer='fixture-other-chat';
+ await chats.create('another-owner',peer);
+ seed('another-owner',peer,'other-commitment','Other owner secret',true,NOW-5000);
+ const chat={id:123,type:'private'},from={id:456};
+ let seq=3800;
+ const telegram=async(text:string)=>{
+  const id=++seq;
+  f.router.push({tool:'read_owner_commitments',args:{}});
+  const jobs:Promise<unknown>[]=[];
+  const reply=await webhookRequest(new Request('https://oron.example/api/telegram/webhook',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':'fixture-webhook-secret'},
+   body:JSON.stringify({update_id:id,message:{message_id:id,text,chat,from}}),
+  }),{waitUntil(promise){jobs.push(promise);}});
+  await Promise.all(jobs);
+  assert.equal(reply.status,200,await reply.text());
+  return f.telegram.filter(call=>call.method==='sendMessage').at(-1)?.body;
+ };
+ const listed=await telegram('What have I promised to do?');
+ assert.match(String(listed?.text),new RegExp('1\\. '+task+' · due '+display));
+ assert.match(String(listed?.text),/Backlog item 5/);
+ assert.doesNotMatch(String(listed?.text),/Backlog item 6|Unconfirmed commitment|Other owner secret|calendar.google|mail.google/);
+ const selectedBefore=await telegram('show commitment 1');
+ assert.match(String(selectedBefore?.text),/still open/i);
+ assert.ok(!(selectedBefore?.entities??[]).some((entity:Data)=>entity.url===source));
+ assert.equal(f.inserted.length,0);
+ const [action]=await ownerActions().list('owner');
+ assert.equal(action.status,'draft');
+ await f.approve(action.id);
+ const executed=await f.execute(action.id);
+ assert.equal(executed.status,'succeeded');
+ await settleDirectCommitmentOutcomes('owner',Date.now(),action.id);
+ const selectedAfter=await telegram('show commitment 1 and cite its source');
+ assert.match(String(selectedAfter?.text),new RegExp(task));
+ assert.match(String(selectedAfter?.text),/verified/i);
+ assert.deepEqual(new Set(selectedAfter?.entities?.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url)),
+  new Set([source,'https://calendar.google.com/event?eid='+f.inserted[0].id]));
+ assert.equal(f.inserted.length,1);
+ const next=await telegram('more commitments');
+ assert.match(String(next?.text),/1\. Backlog item 6/);
+ assert.match(String(next?.text),/2\. Backlog item 7/);
+ assert.doesNotMatch(String(next?.text),/Backlog item 5|Other owner secret/);
+ await db().prepare("DELETE FROM records WHERE id='confirmation-backlog-6'").run();
+ const stale=await telegram('show commitment 1');
+ assert.match(String(stale?.text),/fresh list/);
+ assert.doesNotMatch(String(stale?.text),/Backlog item 6|Backlog item 7/);
+});

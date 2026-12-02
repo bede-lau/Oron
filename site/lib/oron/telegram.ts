@@ -848,7 +848,9 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     const conversation=await conversationStore(db()).defaultConversation(owner);
     const boundWorkflowStop=!!(modelTasks&&askOptions.ownerTelegramText&&/\b(?:stop|cancel|abort)\b/i.test(prompt)
      &&(await import('./workflow-stop')).workflowStopRequest(prompt));
-    const boundControl=boundWorkflowStop||askOptions.ownerTelegramText&&/\bcommitment\b/i.test(prompt);
+    const inventoryRequest=!!(modelTasks&&askOptions.ownerTelegramText&&/\b(?:commitments?|promise[ds]?)\b/i.test(prompt)
+     &&(await import('./commitment-inventory')).commitmentInventoryRequest(prompt));
+    const boundControl=boundWorkflowStop||inventoryRequest||askOptions.ownerTelegramText&&/\bcommitment\b/i.test(prompt);
     const retireUnpairedControl=async()=>{
      if(!boundControl&&!imageTurn)return false;
      const current=await settings(owner),original=askOptions.telegramCommitmentPair;

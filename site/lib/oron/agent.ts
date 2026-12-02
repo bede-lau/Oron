@@ -236,6 +236,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const priorAdmin=adminStatus?[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&(turn as Data).lifeAdminAction&&(adminStatus==='latest'||(turn as Data).lifeAdminAction.kind===adminStatus)) as Data|undefined:undefined;
  const admin=adminApi?.lifeAdminRequest(message,previousAssistant?.lifeAdminPending,ownerTimeZone,telegramReady);
  const commitmentTurn=unscopedOwnerTurn&&!options.voiceDerived;
+ const inventoryApi=commitmentTurn&&modelFirst&&options.turn
+  &&(options.ownerWebChat||options.ownerTelegramText&&options.telegramCommitmentPair)
+  &&/\b(?:commitments?|promise[ds]?)\b/i.test(message)?await import('./commitment-inventory'):null;
+ const inventoryRequest=inventoryApi?.commitmentInventoryRequest(message);
  const commitmentOutcomeApi=commitmentTurn&&modelFirst&&/\bcommitment\b/i.test(message)?await import('./commitment-outcome'):null;
  const privateCommitmentWatch=commitmentOutcomeApi?.asksToObserveCommitment(message)===true;
  const decisionWatchModule=commitmentTurn&&modelFirst&&options.turn
@@ -472,7 +476,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(groceryAdmission==='continue'&&!privateHandoff&&!calendarCancellation)
   workspaceCandidates.push('continue_workspace_chat');
  const boundDocumentReview=!!commitment&&!!commitmentAnchor?.commitmentProposal?.documentSource;
- const workspaceChoice=ownedEventContinuation?null:documentCapture
+ const workspaceChoice=ownedEventContinuation?null:inventoryRequest
+  ?await routeWorkspace(['read_owner_commitments'],'The owner wants to read their private commitment inventory or reopen one listed item. The original text and saved commitments stay with the handler.',true)
+  :documentCapture
   ?await routeWorkspace(['review_document_commitment'],'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
   :boundDocumentReview
   ?await routeWorkspace(['review_personal_commitment'],'The owner is continuing an active private document commitment review. The current text and reviewed fields stay with the handler.',true)
@@ -1003,6 +1009,25 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const invitationBooking=invitationApi&&invitationId?await invitationApi.activeInvitationBooking(owner,invitationId,conversation.id):null;
  const routeInput={message:redactCredentials(message),priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null,allowInvitationBooking:!!invitationTurn,invitationBooking,
   allowWorkflowProgress:commitmentTurn,allowCommitmentCapture:commitmentTurn,allowLumaSignup:lumaSignupRequest};
+ if(inventoryRequest&&inventoryApi){
+  const previous=inventoryRequest.operation!=='list'
+   ?(priorTurns as Data[]).findLast(turn=>turn.role==='assistant'&&turn.ownerCommitmentInventory):undefined;
+  const result=workspaceSelection?.tool==='read_owner_commitments'
+   ?await inventoryApi.commitmentInventoryForTurn(owner,inventoryRequest,previous?.ownerCommitmentInventory)
+   :{reply:{summary:'I couldn’t open your commitments. Try again',sections:[],sources:[],followUp:null}};
+  const eventAnchor=eventChain?.turnId??initialVenueAnchor?.turnId;
+  if(eventAnchor)pausedEventMarker={v:1,eventTurnId:eventAnchor};
+  const details:Data={commitmentSourcePair:options.telegramCommitmentPair};
+  const provenance='provenance' in result?result.provenance:undefined;
+  const contextMessageRefs=[...(provenance?.contextMessageRefs??[])];
+  if(previous&&provenance)contextMessageRefs.push({id:previous.id,conversationId:conversation.id});
+  if('view' in result&&result.view)details.ownerCommitmentInventory=result.view;
+  if('guard' in result)details.commitmentProofGuard=result.guard;
+  if('actions' in result)details.actionGuards=result.actions;
+  return saveDeterministicAnswer({reply:result.reply,completion:{status:'evidence_ready',checks:[],limitations:[]},
+   details,reason:'owner_commitments',sourceRevisions:[],...provenance,
+   contextMessageRefs,anchor:false,conflict:'A commitment changed while I was checking. Ask me again'});
+ }
  // A pending public-location consent is an information boundary. Independent
  // searches are parsed from this human turn alone, before the router or any
  // private-context retrieval can see the pending event or venue state.
@@ -1430,10 +1455,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const outcome=await commitmentOutcomeForTurn(owner,conversation.id,message,dispatch.arguments,!!options.turn,options.telegramCommitmentPair);
   const anchorId=eventChain?.turnId??initialVenueAnchor?.turnId;
   if(anchorId)pausedEventMarker={v:1,eventTurnId:anchorId};
-  const run=outcome.run;
+  const run='run' in outcome?outcome.run:undefined;
   return await saveDeterministicAnswer({reply:outcome.reply,
    completion:{status:outcome.snapshot?'evidence_ready':'needs_input',checks:[],limitations:[]},reason:'commitment_outcome',
-   details:{commitmentSnapshot:outcome.snapshot,commitmentCompletionPlan:outcome.plan,commitmentProofGuard:outcome.proofGuard,
+   details:{commitmentSnapshot:outcome.snapshot,commitmentCompletionPlan:'plan' in outcome?outcome.plan:undefined,commitmentProofGuard:outcome.proofGuard,
     commitmentSourcePair:outcome.proofGuard?options.telegramCommitmentPair:undefined,
     workflowProgressGuard:run&&{id:run.id,updatedAt:run.updatedAt,status:run.status,privacyRevision:run.privacyRevision},
     actionGuards:'actions' in outcome?outcome.actions:undefined},

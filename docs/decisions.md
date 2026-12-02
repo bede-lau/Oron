@@ -577,6 +577,13 @@ Expose one private model-selected operation for document commitments. Keep liter
 
 Rallly surfaces location and date options before confirming a poll. Cal.com includes the location on the event and exposes an explicit location change. Oron will show the selected online or in-person format on the exact group proposal. An in-person proposal needs a place. Member preferences remain individual, and the group can still agree to the proposed details. Changing the time, format or place produces a new proposal and asks each joined member to vote again. The private calendar review uses the current agreed details. Telegram notifications remain generic. [Rallly poll creation](https://github.com/lukevella/rallly/blob/main/apps/docs/workflow/create.mdx) · [Cal.com location changes](https://github.com/calcom/help/blob/main/webhooks.mdx)
 
+## 2026-12-02 · Let the owner reopen commitments from any private chat
+
+Use the same confirmed commitment records across the owner's chats. Register one read-only model tool to show unfinished commitments in deadline order, and to reopen a numbered item from the latest list. A short-lived list binds positions to saved commitment and confirmation IDs. An unrelated turn can intervene. The selected item uses its originating conversation to validate the existing outcome, source evidence and action receipts. Keep pending drafts, messages from other owners, and unconfirmed rows outside the inventory.
+
+Listing and reopening use the existing turn, pairing and provenance fences. Numbered selections carry no authority to approve, link, stop or change a commitment, including when the selected commitment belongs to this chat. Existing named write paths keep their original conversation bindings. The selector receives a neutral request and sees no commitment titles, sources or previous messages.
+
+
 
 
 ## 2026-12-02 · Accept private Telegram images as evidence for the sourced Calendar review
