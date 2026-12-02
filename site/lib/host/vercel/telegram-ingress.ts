@@ -17,7 +17,7 @@
  * Telegram retries it.
  */
 import * as host from "cloudflare:workers";
-import { fencedApi, handOff } from "@/lib/host/cutover/runtime";
+import { fencedApi, retainStarted } from "@/lib/host/cutover/runtime";
 import { acceptTelegramUpdate } from "@/lib/oron/telegram";
 import { boundedBody, inboxEffectiveOrigin } from "./inbox-ingress";
 
@@ -70,7 +70,7 @@ export async function telegramIngress(request: Request): Promise<Response> {
   const admitted = fencedApi(async (_admitted: Request) => {
     void _admitted;
     const workers = host as unknown as { waitUntil(promise: Promise<unknown>): void };
-    return acceptTelegramUpdate(update, { waitUntil: promise => workers.waitUntil(handOff(promise)) });
+    return acceptTelegramUpdate(update, { waitUntil: promise => workers.waitUntil(retainStarted(promise)) });
   });
   let response: Response;
   try { response = await admitted(request); } catch { return answer(503); }

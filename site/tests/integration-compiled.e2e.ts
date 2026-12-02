@@ -30,6 +30,7 @@ import { FIXTURE_SCHEMA } from '../lib/host/vercel/fixture-schema';
 import { PREVIEW_OWNER_ID } from '../lib/host/vercel/preview-identity';
 import { chrome, CHROME, type Person } from './e2e-chrome';
 import { createSyntheticIssuer, type SyntheticIssuer } from './oidc-synthetic-issuer';
+import { tickHeaders } from './fixtures/scheduler-service/index.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const OWNER = PREVIEW_OWNER_ID, STUDENT = 'synthetic-sites-student', CLIENT = 'synthetic-oron-client';
@@ -328,4 +329,33 @@ test('compiled Next: closed in production and without the named mode; an attempt
   // The same redirect again: refused, one exchange.
   assert.equal((await short.send('GET', `${timely.path.pathname}${timely.path.search}`, { cookie: timely.cookie })).status, 403);
   assert.equal(w.issuer.state.tokenCalls, calls + 1);
+});
+
+test('compiled Next: the Sites service flags, a valid Sites scheduler signature and a Telegram secret open nothing on this host, in preview or production', { skip, timeout: 180_000 }, async t => {
+  const w = await world(t);
+  // Everything a mistaken copy of the Sites settings would carry. On Sites these flags are what `serviceOwner()` trusts.
+  const SCHEDULER_SECRET = 'synthetic-scheduler-secret-0123456789abcdef', TELEGRAM_SECRET = 'synthetic-telegram-webhook-secret';
+  const legacy = { SITE_OWNER_PRIVATE: 'true', SERVICE_TICKS_ENABLED: 'true', SCHEDULER_SECRET, AUTOMATION_SECRET: 'synthetic-automation-secret-0123456789', TELEGRAM_WEBHOOK_SECRET: TELEGRAM_SECRET, TELEGRAM_BOT_TOKEN: 'synthetic-telegram-token', CRON_SECRET: 'synthetic-cron-secret-0123456789', ORON_SITE_ACCESS_TOKEN: 'synthetic-site-access-token' };
+  const json = { 'content-type': 'application/json', origin: w.NEW };
+  const probes: Array<[string, string, Record<string, string>, string | undefined]> = [
+    ['signed scheduler tick', '/api/scheduler/tick', { ...json, ...tickHeaders(SCHEDULER_SECRET) }, '{}'],
+    ['automation tick with its bearer', '/api/automation/tick', { ...json, authorization: 'Bearer synthetic-automation-secret-0123456789' }, '{}'],
+    ['service route', '/api/service/telegram-setup', json, '{}'],
+    ['service inbox', '/api/service/inbox/events', { ...json, 'oai-sites-authorization': 'Bearer synthetic-site-access-token' }, '{}'],
+    ['MCP tool call with no account', '/mcp', json, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'oron_status', arguments: {} } })],
+    ['Telegram webhook with the secret', '/api/telegram/webhook', { ...json, 'x-telegram-bot-api-secret-token': TELEGRAM_SECRET }, JSON.stringify({ update_id: 9001 })],
+    ['wake-up scheduler start', '/api/scheduler/vercel-wakeup/start', { ...json, ...tickHeaders(SCHEDULER_SECRET) }, '{}'],
+    ['wake-up queue consumer', '/api/queues/oron-wakeup', json, '{}'],
+  ];
+  const run = async (changes: Record<string, string | undefined>) => {
+    const host = await w.nextHost({ ...legacy, ...changes }), out: Record<string, number> = {};
+    for (const [name, path, headers, body] of probes) out[name] = (await host.send('POST', path, { ...headers, 'oai-authenticated-user-id': OWNER, 'oai-authenticated-user-email': 'forged@forged.invalid' }, body)).status;
+    out['wake-up cron sweep'] = (await host.send('GET', '/api/scheduler/vercel-wakeup/sweep/0', { authorization: 'Bearer synthetic-cron-secret-0123456789' })).status;
+    return out;
+  };
+  // The Telegram answer is the relay-style generic refusal: its ingress is not configured, so nothing is stored or dispatched.
+  const expected = { 'signed scheduler tick': 403, 'automation tick with its bearer': 401, 'service route': 403, 'service inbox': 403, 'MCP tool call with no account': 403, 'Telegram webhook with the secret': 503, 'wake-up scheduler start': 404, 'wake-up queue consumer': 404, 'wake-up cron sweep': 404 };
+  for (const [name, changes] of [['preview, provider sign-in mode', {}], ['preview, preview-session mode', { ORON_HOST_AUTH: undefined }], ['production', { VERCEL_ENV: 'production' }], ['production with the hosted mode named', { VERCEL_ENV: 'production', ORON_VERCEL_STORAGE: 'hosted-synthetic' }]] as const) {
+    assert.deepEqual(await run(changes), expected, name);
+  }
 });
