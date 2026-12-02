@@ -120,3 +120,5 @@ Kept the job registered as active until final teardown settles and corrected the
 Added an E2B fixture that cancels between server allocation and receipt of the sandbox ID. It requires no Chrome launch and independently verified teardown of the returned ID.
 
 Vercel-hosted candidate added on `codex/oron-vercel-agent-runtime` from `6d26b5860293`. Implemented and fixture-verified: durable nonce claims across two instances, streaming, cancellation, part transfer, closed-by-default composition, compiled Next route. Not verified: any hosted behaviour, including the libSQL store, Vercel ingress and the Sandbox browser, which stays gated. Not deployed.
+
+Review amendments to the Vercel candidate, implemented and fixture-verified only: single-statement part admission with both byte bounds, parts encrypted at rest under a scoped key, a cron-authorized bounded cleanup route, one deadline signal bounding body reads, store calls, dispatch and response reads, and a closed composition unless the Vercel secret differs from the declared Railway secret. Not verified on any hosted store, Vercel deployment or cron.

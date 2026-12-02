@@ -31,3 +31,7 @@ The exact Gmail draft shipped on Sites with `email_commitment_extraction`, but t
 ## 8. Host-neutral runtime modules and a Vercel candidate
 
 Extract signature, policy, relay and public-address rules from the Railway server so a second host can reuse them unchanged. On Vercel, replace the in-process nonce map with an atomic durable claim retained 180 s. Add a signed part transfer only for `/v1/openai`, because supported voice and attachment envelopes exceed Vercel's 4.5 MB request limit; keep the 16 MiB bound. Keep the candidate closed unless explicitly switched on, and keep Chromium behind a separate gate until Vercel Sandbox egress policy and cleanup are proven on the hosted service. No equivalence with the deployed Railway image is claimed while its source commit is unverified.
+
+## 9. Transfer admission, encryption at rest, independent cleanup and deadlines
+
+Review of the Vercel candidate. Part admission and both byte bounds are one conditional insert, because a separate read let two instances overrun the cap. Parts are stored under AES-256-GCM with a scoped key derived per transfer, bound to transfer, index and size. A cron-authorized bounded cleanup removes expired rows without request traffic. One abort signal per request bounds the body read, store calls, provider dispatch and response reads. The Railway and Vercel runtimes must hold different signing secrets, because the signature binds the path and not the origin; the Vercel composition stays closed otherwise. Fixture evidence only.

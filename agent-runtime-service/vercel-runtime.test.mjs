@@ -9,16 +9,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { durableStore, nonceRetentionMs, schema, transferLimits } from "./durable-store.mjs";
+import { cleanupLimits, durableStore, nonceRetentionMs, schema, transferLimits } from "./durable-store.mjs";
 import { createAgentRuntime } from "./index.mjs";
 import { egressPolicy, reconcileSandboxes, sandboxBrowserRead, sandboxLimits, sandboxTags } from "./sandbox-browser.mjs";
 import { guestRead, guestSource, playwrightVersion } from "./sandbox-guest.mjs";
 import { openFixtureSql } from "./vercel/lib/fixture-sql.mjs";
 import { composeVercelRuntime, readRuntimeConfig } from "./vercel-composition.mjs";
+import { transferKey, transferSeal } from "./transfer-seal.mjs";
 import { createWebRuntime } from "./web-runtime.mjs";
 
 const secret = "s".repeat(40);
 const origin = "https://runtime.invalid";
+const sealKey = "k".repeat(43); // synthetic 32-byte transfer key
+const seal = transferSeal(transferKey(sealKey));
 const terra = { role: "action_preparation", response: { model: "gpt-6.1-terra", store: true, input: "fixture",
   tools: [{ name: "get_action_capabilities", type: "function", strict: true }] } };
 
@@ -37,7 +40,7 @@ async function instance(path, options = {}) {
   const sql = options.sql ?? await openSql(path);
   const now = options.now ?? Date.now;
   const handle = createWebRuntime({ secret, openAIKey: "fixture-key", website: async () => ({}),
-    store: durableStore(sql, now), now, ...options });
+    store: durableStore(sql, now, options.seal === undefined ? seal : options.seal), now, ...options });
   return { handle, sql };
 }
 function signed(path, body, { timestamp = String(Date.now()), nonce = randomUUID(), key = secret, signal } = {}) {
@@ -392,7 +395,7 @@ test("a transfer that does not match its signed commit is discarded and nothing 
   clock += 1;
   await upload(idle);
   clock += transferLimits.ttlMs + nonceRetentionMs + 60_000;
-  await durableStore(sql, () => clock).sweep(true);
+  for (let pass = 0; pass < 4; pass += 1) await durableStore(sql, () => clock).sweep(true);
   assert.deepEqual([await count(sql, "runtime_transfer_parts"), await count(sql, "runtime_transfer_commits")], [0, 0]);
   // The assembled bytes still pass the unchanged relay validation.
   const hostile = Buffer.from(JSON.stringify({ path: "/v1/models", method: "GET" }));
@@ -417,20 +420,22 @@ test("parts are bounded per part, per transfer and across live transfers, and ne
     assert.equal(await code(await handle(signed(`/v1/openai/commit/${randomUUID()}`, summary))), "invalid_request");
   }
   assert.equal(await count(sql, "runtime_transfer_parts"), 0);
-  // Eight full parts exceed the 16 MiB request bound at commit.
+  // A transfer cannot hold more than the 16 MiB request bound: the fifth full part is refused at admission.
   const full = new Uint8Array(transferLimits.partBytes).fill(120);
-  for (let index = 0; index < 5; index += 1) assert.equal((await handle(signed(`/v1/openai/parts/${transfer}/${index}`, full))).status, 200);
-  assert.equal(await code(await handle(signed(`/v1/openai/commit/${transfer}`, { parts: 5, bytes: 16 * 1024 * 1024, sha256: "a".repeat(64) }))), "invalid_transfer");
+  for (let index = 0; index < 4; index += 1) assert.equal((await handle(signed(`/v1/openai/parts/${transfer}/${index}`, full))).status, 200);
+  const fifth = await handle(signed(`/v1/openai/parts/${transfer}/4`, full));
+  assert.deepEqual([fifth.status, await code(fifth)], [413, "payload_too_large"]);
+  assert.equal(await count(sql, "runtime_transfer_parts"), 4);
   // Live capacity across transfers.
   let stored = 0, refused;
-  for (let round = 0; round < 4 && !refused; round += 1) {
+  for (let round = 0; round < 5 && !refused; round += 1) {
     const other = randomUUID();
-    for (let index = 0; index < 8; index += 1) {
+    for (let index = 0; index < 4; index += 1) {
       const response = await handle(signed(`/v1/openai/parts/${other}/${index}`, full));
       if (response.status === 200) stored += 1; else { refused = response; break; }
     }
   }
-  assert.equal(stored, Math.floor(transferLimits.liveBytes / transferLimits.partBytes));
+  assert.equal(stored + 4, Math.floor(transferLimits.liveBytes / transferLimits.partBytes));
   assert.deepEqual([refused.status, await code(refused)], [503, "transfer_capacity"]);
 });
 
@@ -722,8 +727,19 @@ test("the Vercel composition is closed by default and refuses unsafe settings", 
   }
   assert.ok(warnings.every((line) => !line.includes(secret) && !line.includes("fixture-key")));
   assert.deepEqual(readRuntimeConfig(settings(path)).problems, []);
-  assert.deepEqual(readRuntimeConfig({ ...settings(path), VERCEL: "1", VERCEL_ENV: "preview", ORON_AGENT_RUNTIME_ENV: "preview",
-    ORON_AGENT_RUNTIME_DATABASE_URL: "libsql://db.invalid", ORON_AGENT_RUNTIME_DATABASE_TOKEN: "t" }).problems, []);
+  const preview = { ...settings(path), VERCEL: "1", VERCEL_ENV: "preview", ORON_AGENT_RUNTIME_ENV: "preview",
+    ORON_AGENT_RUNTIME_DATABASE_URL: "libsql://db.invalid", ORON_AGENT_RUNTIME_DATABASE_TOKEN: "t" };
+  // On the platform the runtime must be shown the digest of the Railway secret, and must not share that secret.
+  assert.deepEqual(readRuntimeConfig(preview).problems, ["shared_secret"]);
+  assert.deepEqual(readRuntimeConfig({ ...preview, ORON_AGENT_RUNTIME_RAILWAY_SECRET_SHA256: digest(secret) }).problems, ["shared_secret"]);
+  assert.deepEqual(readRuntimeConfig({ ...preview, ORON_AGENT_RUNTIME_RAILWAY_SECRET_SHA256: "not-a-digest" }).problems, ["shared_secret"]);
+  assert.deepEqual(readRuntimeConfig({ ...preview, ORON_AGENT_RUNTIME_RAILWAY_SECRET_SHA256: digest("r".repeat(40)) }).problems, []);
+  assert.deepEqual((await probe(settings(path, { ORON_AGENT_RUNTIME_RAILWAY_SECRET_SHA256: digest(secret) }))).statuses, all404);
+  for (const [bad, problem] of [[{ ORON_AGENT_RUNTIME_TRANSFER_KEY: "short" }, "transfer_key"], [{ CRON_SECRET: "short" }, "cleanup_secret"]]) {
+    const result = await probe(settings(path, bad));
+    assert.deepEqual(result.statuses, all404, problem);
+    assert.ok(result.config.problems.includes(problem), problem);
+  }
 
   // Open: health answers, and a store that cannot be opened fails closed and is retried.
   const open = await probe(settings(path));
@@ -748,12 +764,269 @@ test("with the gate set, the composed route reads through the sandbox provider a
   let opened = 0;
   const runtime = composeVercelRuntime(settings(path, { ORON_PLAYWRIGHT_ORIGINS: "https://example.com",
     ORON_AGENT_RUNTIME_BROWSER: "vercel-sandbox", ORON_AGENT_RUNTIME_SANDBOX_SNAPSHOT: "snap_fixture_0001" }),
-  adapters({ openSandboxProvider: async () => { opened += 1; return provider; } }));
-  // example.com resolves publicly on most machines; skip rather than depend on live DNS.
+  adapters({ openSandboxProvider: async () => { opened += 1; return provider; }, resolve: async () => [{ address: "93.184.216.34", family: 4 }] }));
   const response = await runtime.handle(signed("/v1/website", { url: "https://example.com/" }));
-  if (response.status === 422 && !provider.events.some((event) => event.type === "create")) return t.skip("no public DNS in this environment");
   assert.deepEqual([response.status, await response.json()], [200, { transport: "playwright", evidence: { url: "https://example.com/", title: "Fixture", text: "Public text" } }]);
   assert.equal(opened, 1);
   assert.deepEqual(provider.events.map((event) => event.type), ["list", "stop", "create", "write", "run", "stop"]);
   assert.equal(provider.live.size, 0);
+});
+
+// ---- Review of b7d6682: atomic admission, parts at rest, traffic-independent cleanup, deadlines ----
+
+test("part admission is one atomic statement: distinct parts inserted concurrently at a bound cannot overrun it", async (t) => {
+  const path = tempStore(t);
+  const [a, b] = [await openSql(path), await openSql(path)];
+  const size = 1_000_000, bytes = new Uint8Array(size).fill(7);
+  const live = async () => Number((await a.execute("SELECT COALESCE(SUM(size), 0) AS n FROM runtime_transfer_parts", [])).rows[0].n);
+  const fill = async (store, until) => {
+    for (;;) {
+      const transfer = randomUUID();
+      for (let index = 0; index < 8; index += 1) {
+        if (await live() + size > until) return;
+        assert.equal(await store.putPart(transfer, index, bytes), "stored");
+      }
+    }
+  };
+  // The other instance completes a whole admission immediately before this instance's admitting insert,
+  // that is, after anything this instance may have read beforehand.
+  const interleaved = (sql, other) => ({ execute: async (text, args) => { if (/^INSERT INTO runtime_transfer_parts/.test(text)) await other(); return sql.execute(text, args); } });
+
+  // Global capacity: exactly one more part fits; two instances offer different transfers.
+  await fill(durableStore(a, Date.now, seal), transferLimits.liveBytes - size);
+  const room = transferLimits.liveBytes - await live();
+  assert.ok(room >= size && room < 2 * size);
+  const results = [];
+  let raced = false;
+  const second = durableStore(b, Date.now, seal);
+  const first = durableStore(interleaved(a, async () => { if (!raced) { raced = true; results.push(await second.putPart(randomUUID(), 0, bytes)); } }), Date.now, seal);
+  results.push(await first.putPart(randomUUID(), 0, bytes));
+  assert.deepEqual(results.sort(), ["capacity", "stored"]);
+  assert.ok(await live() <= transferLimits.liveBytes);
+  // Many more concurrent offers from both instances change nothing.
+  const offers = await Promise.all(Array.from({ length: 12 }, (_, index) => durableStore(index % 2 ? a : b, Date.now, seal).putPart(randomUUID(), 0, bytes)));
+  assert.deepEqual([...new Set(offers)], ["capacity"]);
+  assert.ok(await live() <= transferLimits.liveBytes);
+
+  // Per-transfer bound: the transfer has room for one more part; two instances offer different indexes.
+  await a.execute("DELETE FROM runtime_transfer_parts", []);
+  const transfer = randomUUID(), plain = durableStore(a, Date.now, seal);
+  for (let index = 0; index < 4; index += 1) assert.equal(await plain.putPart(transfer, index, new Uint8Array(4_000_000)), "stored");
+  const last = new Uint8Array(700_000); // 16,000,000 + 700,000 fits 16 MiB once, not twice
+  const outcome = [];
+  let once = false;
+  const racing = durableStore(interleaved(a, async () => { if (!once) { once = true; outcome.push(await second.putPart(transfer, 5, last)); } }), Date.now, seal);
+  outcome.push(await racing.putPart(transfer, 4, last));
+  assert.deepEqual(outcome.sort(), ["stored", "too_large"]);
+  const used = Number((await a.execute("SELECT SUM(size) AS n FROM runtime_transfer_parts WHERE transfer = ?", [transfer])).rows[0].n);
+  assert.ok(used <= transferLimits.totalBytes);
+  // The same index offered twice with different bytes: one is stored, the other conflicts.
+  const twin = randomUUID();
+  const twins = await Promise.all([plain.putPart(twin, 0, Buffer.from("one")), second.putPart(twin, 0, Buffer.from("two"))]);
+  assert.deepEqual(twins.sort(), ["conflict", "stored"]);
+});
+
+test("parts are stored only as authenticated ciphertext bound to their transfer, index and key", async (t) => {
+  const path = tempStore(t);
+  let calls = 0;
+  const { handle, sql } = await instance(path, { request: async () => { calls += 1; return Response.json({}); } });
+  const marker = "PLAINTEXT-MARKER-0123456789";
+  const whole = Buffer.from(JSON.stringify({ path: "/v1/responses", method: "POST", contentType: "application/json", body: JSON.stringify({ input: marker.repeat(4000) }) }));
+  const parts = slices(whole, 50_000), good = { parts: parts.length, bytes: whole.byteLength, sha256: digest(whole) };
+  const upload = async (transfer) => { for (const [index, part] of parts.entries()) assert.equal((await handle(signed(`/v1/openai/parts/${transfer}/${index}`, part))).status, 200); };
+  const commit = (transfer, on = handle) => on(signed(`/v1/openai/commit/${transfer}`, good));
+  const rows = async (transfer) => (await sql.execute("SELECT idx, bytes, size, mark FROM runtime_transfer_parts WHERE transfer = ? ORDER BY idx", [transfer])).rows;
+
+  const transfer = randomUUID();
+  await upload(transfer);
+  for (const [index, row] of (await rows(transfer)).entries()) {
+    const stored = Buffer.from(row.bytes);
+    assert.equal(stored.byteLength, parts[index].byteLength + 28);                 // iv, tag and ciphertext
+    assert.ok(!stored.includes(marker) && !stored.includes(parts[index].subarray(0, 16)));
+    assert.notEqual(row.mark, digest(parts[index]));                               // no plain digest at rest
+  }
+  // The same bytes stored again use a fresh nonce.
+  const again = randomUUID();
+  await upload(again);
+  assert.notDeepEqual(Buffer.from((await rows(again))[0].bytes), Buffer.from((await rows(transfer))[0].bytes));
+  assert.equal((await commit(again)).status, 200);
+
+  // A flipped bit, a row moved to another index or transfer, and a different key are all refused.
+  const tamper = async (change) => {
+    const id = randomUUID();
+    await upload(id);
+    await change(id);
+    const refused = await commit(id);
+    assert.deepEqual([refused.status, await code(refused)], [400, "invalid_transfer"]);
+    assert.equal((await rows(id)).length, 0);
+  };
+  await tamper(async (id) => { const bytes = Buffer.from((await rows(id))[0].bytes); bytes[40] ^= 1; await sql.execute("UPDATE runtime_transfer_parts SET bytes = ? WHERE transfer = ? AND idx = 0", [bytes, id]); });
+  await tamper(async (id) => { const [zero, one] = await rows(id);
+    await sql.execute("UPDATE runtime_transfer_parts SET bytes = ? WHERE transfer = ? AND idx = 0", [Buffer.from(one.bytes), id]);
+    await sql.execute("UPDATE runtime_transfer_parts SET bytes = ? WHERE transfer = ? AND idx = 1", [Buffer.from(zero.bytes), id]); });
+  await tamper(async (id) => { await sql.execute("UPDATE runtime_transfer_parts SET bytes = ? WHERE transfer = ? AND idx = 0", [Buffer.from((await rows(transfer))[0].bytes), id]); });
+  const otherKey = await instance(path, { seal: transferSeal(transferKey("z".repeat(43))), request: async () => { calls += 1; return Response.json({}); } });
+  assert.equal(await code(await commit(transfer, otherKey.handle)), "invalid_transfer");
+  assert.equal(calls, 1);
+
+  // Without a transfer key the part routes do not exist and nothing is stored; single requests still work.
+  const keyless = await instance(path, { seal: null, request: async () => Response.json({}) });
+  assert.equal((await keyless.handle(signed(`/v1/openai/parts/${randomUUID()}/0`, "x"))).status, 404);
+  assert.equal((await keyless.handle(signed(`/v1/openai/commit/${randomUUID()}`, good))).status, 404);
+  assert.equal((await keyless.handle(signed("/v1/openai", { path: "/v1/responses", method: "POST", contentType: "application/json", body: "{}" }))).status, 200);
+  assert.equal(await count(sql, "runtime_transfer_parts"), 0);
+  assert.equal(transferKey("k".repeat(42)), null);
+  // The seal itself: a row opens only for its own transfer, index and size.
+  const id = randomUUID(), sealed = seal.seal(id, 0, Buffer.from("payload"));
+  assert.equal(seal.open(id, 0, 7, sealed).toString(), "payload");
+  for (const wrong of [[id, 1, 7], [randomUUID(), 0, 7], [id, 0, 8]]) assert.throws(() => seal.open(...wrong, sealed));
+  assert.notEqual(seal.mark(id, Buffer.from("payload")), seal.mark(randomUUID(), Buffer.from("payload")));
+  assert.throws(() => transferSeal(null));
+});
+
+test("an abandoned transfer expires on a fixed deadline and is removed by the scheduled cleanup with no request traffic", async (t) => {
+  const path = tempStore(t);
+  let clock = 1_800_000_000_000;
+  const cron = "c".repeat(40);
+  const compose = (extra = {}, deps = {}) => composeVercelRuntime(settings(path, { ORON_AGENT_RUNTIME_TRANSFER_KEY: sealKey, CRON_SECRET: cron, ...extra }), adapters({ now: () => clock, ...deps }));
+  const runtime = compose();
+  const sql = await openSql(path);
+  const at = () => ({ timestamp: String(clock) });
+  const cleanup = (on = runtime, token = cron) => on.handle(new Request(origin + "/internal/cleanup", { headers: token ? { authorization: `Bearer ${token}` } : {} }));
+
+  // Later parts do not extend the transfer: every part shares the first part's expiry.
+  const transfer = randomUUID();
+  assert.equal((await runtime.handle(signed(`/v1/openai/parts/${transfer}/0`, "first", at()))).status, 200);
+  clock += 50_000;
+  assert.equal((await runtime.handle(signed(`/v1/openai/parts/${transfer}/1`, "second", at()))).status, 200);
+  const expiries = (await sql.execute("SELECT DISTINCT expires_at AS at FROM runtime_transfer_parts", [])).rows.map((row) => Number(row.at));
+  assert.deepEqual(expiries, [clock - 50_000 + transferLimits.ttlMs]);
+
+  // Before expiry the cleanup removes nothing; it needs the exact bearer and the GET method.
+  assert.deepEqual(await (await cleanup()).json(), { store: { removed: { nonces: 0, parts: 0, commits: 0 }, more: false }, sandboxes: null, failed: [] });
+  for (const refused of [await cleanup(runtime, null), await cleanup(runtime, "d".repeat(40)), await cleanup(runtime, secret),
+    await runtime.handle(new Request(origin + "/internal/cleanup", { method: "POST", headers: { authorization: `Bearer ${cron}` } })),
+    await cleanup(compose({ CRON_SECRET: "" }))]) assert.equal(refused.status, 404);
+  assert.equal(await count(sql, "runtime_transfer_parts"), 2);
+
+  // No request arrives again. A cold instance's scheduled cleanup removes the abandoned parts and old claims.
+  clock += transferLimits.ttlMs + nonceRetentionMs;
+  const cold = compose();
+  const done = await cleanup(cold);
+  assert.deepEqual([done.status, await done.json()], [200, { store: { removed: { nonces: 2, parts: 2, commits: 0 }, more: false }, sandboxes: null, failed: [] }]);
+  assert.deepEqual([await count(sql, "runtime_transfer_parts"), await count(sql, "runtime_nonces")], [0, 0]);
+
+  // Bounded: one call removes at most passes x rows and says that more remain.
+  const most = cleanupLimits.passes * cleanupLimits.partRows;
+  for (let index = 0; index < most + 5; index += 1) await sql.execute("INSERT INTO runtime_transfer_parts VALUES (?, 0, ?, 1, 'm', ?)", [randomUUID(), Buffer.from("x"), clock - 1]);
+  await sql.execute("INSERT INTO runtime_transfer_parts VALUES (?, 0, ?, 1, 'm', ?)", [randomUUID(), Buffer.from("x"), clock + 60_000]); // still live
+  assert.deepEqual((await (await cleanup(cold)).json()).store, { removed: { nonces: 0, parts: most, commits: 0 }, more: true });
+  assert.deepEqual((await (await cleanup(cold)).json()).store, { removed: { nonces: 0, parts: 5, commits: 0 }, more: false });
+  assert.equal(await count(sql, "runtime_transfer_parts"), 1);
+
+  // A store failure is reported, not swallowed; stale sandboxes are stopped by the same call when the browser is gated on.
+  const warn = console.warn; console.warn = () => {}; t.after(() => { console.warn = warn; });
+  const broken = compose({}, { openFixtureSql: async (store) => { const real = await openFixtureSql(store); return { execute: async (text, args) => { if (/^DELETE/.test(text)) throw new Error("down"); return real.execute(text, args); } }; } });
+  const failed = await cleanup(broken);
+  assert.deepEqual([failed.status, (await failed.json()).failed], [500, ["store"]]);
+  const provider = fakeProvider();
+  provider.live.set("sbx_stale", { createdAt: clock - sandboxLimits.ttlMs - 1 });
+  provider.live.set("sbx_live", { createdAt: clock - 1_000 });
+  const gated = compose({ ORON_PLAYWRIGHT_ORIGINS: "https://example.com", ORON_AGENT_RUNTIME_BROWSER: "vercel-sandbox", ORON_AGENT_RUNTIME_SANDBOX_SNAPSHOT: "snap_fixture_0001" },
+    { openSandboxProvider: async () => provider });
+  assert.deepEqual((await (await cleanup(gated)).json()).sandboxes, { stopped: 1, failed: 0 });
+  assert.deepEqual([...provider.live.keys()], ["sbx_live"]);
+});
+
+test("the deadline ends a stalled request, store call or provider stream, and nothing is claimed or dispatched after it", async (t) => {
+  const path = tempStore(t);
+  const timeouts = { relay: 120, interpretation: 120 };
+  const relayBody = { path: "/v1/responses", method: "POST", contentType: "application/json", body: "{}", accept: "text/event-stream" };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let dispatched = 0;
+  const never = async () => { dispatched += 1; return Response.json({}); };
+
+  // 1. A request body that never finishes: 504 at the deadline, the body is released, nothing claimed or sent.
+  {
+    const { handle, sql } = await instance(path, { request: never, timeouts });
+    let released = false;
+    const stalled = signed("/v1/openai", relayBody);
+    const body = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{"path":')); }, cancel() { released = true; } });
+    const started = Date.now();
+    const response = await handle(new Request(stalled.url, { method: "POST", headers: stalled.headers, body, duplex: "half" }));
+    assert.deepEqual([response.status, await code(response)], [504, "runtime_unavailable"]);
+    assert.ok(Date.now() - started < 2_000);
+    await sleep(10);
+    assert.deepEqual([released, await count(sql, "runtime_nonces"), dispatched], [true, 0, 0]);
+  }
+  // 2. A claim that returns only after the deadline: the request ends at the deadline and is never dispatched,
+  //    for the relay, a commit and an interpretation alike.
+  {
+    const sql = await openSql(path);
+    const slow = { execute: async (text, args) => { if (/^INSERT INTO runtime_(nonces|transfer_commits)/.test(text)) await sleep(250); return sql.execute(text, args); } };
+    const { handle } = await instance(path, { sql: slow, request: never, timeouts });
+    for (const req of [signed("/v1/openai", relayBody), signed("/v1/interpretation", terra), signed(`/v1/openai/commit/${randomUUID()}`, { parts: 1, bytes: 1, sha256: "a".repeat(64) })]) {
+      const response = await handle(req);
+      assert.deepEqual([response.status, await code(response)], [504, "runtime_unavailable"]);
+    }
+    await sleep(300);
+    assert.equal(dispatched, 0);
+    // A part whose store write outlives the deadline is refused too.
+    const slowPart = { execute: async (text, args) => { if (/^DELETE FROM runtime_transfer_parts WHERE transfer/.test(text)) await sleep(250); return sql.execute(text, args); } };
+    const parts = await instance(path, { sql: slowPart, request: never, timeouts });
+    assert.equal((await parts.handle(signed(`/v1/openai/parts/${randomUUID()}/0`, "x"))).status, 504);
+  }
+  // 3. A provider that ignores the abort signal and answers late: the caller gets 504 and the late body is cancelled.
+  {
+    let cancelled = false;
+    const late = async () => { await sleep(250); return new Response(new ReadableStream({ cancel() { cancelled = true; } }), { status: 200 }); };
+    const { handle } = await instance(path, { request: late, timeouts });
+    assert.equal((await handle(signed("/v1/openai", relayBody))).status, 504);
+    await sleep(300);
+    assert.equal(cancelled, true);
+  }
+  // 4. A provider stream that stalls after its first event and ignores the signal: the caller's stream errors
+  //    at the deadline, the provider body is cancelled and the provider call's signal is aborted.
+  {
+    let cancelled = false, seen;
+    const stream = async (url, init) => { seen = init.signal; return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode("data: one\n\n")); }, cancel() { cancelled = true; } }), { headers: { "content-type": "text/event-stream" } }); };
+    const { handle } = await instance(path, { request: stream, timeouts });
+    const response = await handle(signed("/v1/openai", relayBody));
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    assert.equal(new TextDecoder().decode((await reader.read()).value), "data: one\n\n");
+    const started = Date.now();
+    await assert.rejects(reader.read());
+    assert.ok(Date.now() - started < 2_000);
+    await sleep(10);
+    assert.deepEqual([cancelled, seen.aborted], [true, true]);
+    // A stream nobody reads is ended at the deadline as well.
+    cancelled = false;
+    const unread = await handle(signed("/v1/openai", relayBody));
+    await sleep(200);
+    assert.deepEqual([cancelled, seen.aborted], [true, true]);
+    await assert.rejects(unread.body.getReader().read());
+  }
+  // 5. An interpretation answer whose body stalls: 504, and the provider body is released.
+  {
+    let cancelled = false;
+    const stall = async () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode("{")); }, cancel() { cancelled = true; } }));
+    const { handle } = await instance(path, { request: stall, timeouts });
+    assert.equal((await handle(signed("/v1/interpretation", terra))).status, 504);
+    await sleep(10);
+    assert.equal(cancelled, true);
+  }
+  // 6. A website read that outlives the deadline.
+  {
+    const { handle } = await instance(path, { website: () => new Promise(() => {}), timeouts });
+    assert.equal((await handle(signed("/v1/website", { url: "https://example.com/" }))).status, 504);
+  }
+  // A stream that finishes inside the deadline is unaffected by the timer firing later.
+  {
+    const { handle } = await instance(path, { request: async () => new Response("data: done\n\n", { headers: { "content-type": "text/event-stream" } }), timeouts });
+    const response = await handle(signed("/v1/openai", relayBody));
+    assert.equal(await response.text(), "data: done\n\n");
+    await sleep(150);
+  }
 });

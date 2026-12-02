@@ -2,5 +2,103 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
   "installCommand": "npm ci",
-  "buildCommand": "npm run build"
+  "buildCommand": "npm run build",
+  "crons": [
+    {
+      "path": "/internal/cleanup",
+      "schedule": "0 0 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "7 1 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "14 2 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "21 3 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "28 4 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "35 5 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "42 6 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "49 7 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "56 8 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "3 9 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "10 10 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "17 11 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "24 12 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "31 13 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "38 14 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "45 15 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "52 16 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "59 17 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "6 18 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "13 19 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "20 20 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "27 21 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "34 22 * * *"
+    },
+    {
+      "path": "/internal/cleanup",
+      "schedule": "41 23 * * *"
+    }
+  ]
 }

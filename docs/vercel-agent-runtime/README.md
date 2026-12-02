@@ -63,11 +63,27 @@ Only `/v1/openai` therefore gets an alternative, bounded to the existing 16 MiB:
 1. `POST /v1/openai/parts/<transfer>/<index>`: raw bytes, at most 4,000,000 per part, at most 8 parts, each signed with its own nonce.
 2. `POST /v1/openai/commit/<transfer>` with `{parts, bytes, sha256}`: the runtime checks count, size and digest, claims the transfer with one insert, deletes the parts, then treats the bytes exactly as a `/v1/openai` body. Its response is the relay response, streamed.
 
-A transfer commits at most once (`409` after), expires after 120 s, and all live transfers together are capped at 64 MiB. It is private in the same sense as the rest of the API: every request needs the shared signature. The Site sends parts of 3 MiB only when `ORON_AGENT_RUNTIME_TRANSFER=parts` and the envelope exceeds 3 MiB; without the setting it behaves as before.
+A transfer commits at most once (`409` after) and expires 120 s after its first part; later parts do not extend it.
+
+**Admission is one statement.** A part is written by a single `INSERT ... SELECT ... WHERE` whose conditions are: the transfer is not committed, its unexpired bytes plus this part are at most 16 MiB, and all unexpired bytes plus this part are at most 64 MiB. Nothing is read beforehand to decide admission; the reads after a refused insert only choose the status reported (`409`, `413` or `503`). The bound counts unexpired plaintext bytes; expired rows awaiting cleanup are not counted.
+
+**Parts are encrypted at rest.** Each part is stored as AES-256-GCM ciphertext under a key derived by HKDF-SHA-256 from `ORON_AGENT_RUNTIME_TRANSFER_KEY` and the transfer ID, with a random 96-bit IV and the transfer ID, index and plaintext size as associated data. A row altered, moved to another index or transfer, or opened with another key fails and the commit returns `422`. Retries are recognised by an HMAC under a second derived key, so no plaintext digest is stored. The key is used for nothing else and is distinct from the signing secret and the provider key. Without a valid key the part and commit paths return `404`. The key protects the database at rest; the function that holds it still sees plaintext.
+
+**Cleanup does not depend on traffic.** `GET /internal/cleanup` with `Authorization: Bearer <CRON_SECRET>` removes expired nonces, parts and commit records in at most 8 passes of 512 nonces, 16 parts and 512 commits, reports what it removed and whether more remains, and reconciles stale sandboxes when the browser gate is on. Without `CRON_SECRET` it returns `404`. `vercel/vercel.json` declares 24 daily cron entries, one per hour slot, because Hobby cron jobs run at most daily and anywhere within their hour: an abandoned transfer is unreadable 120 s after its first part and deleted at the next sweep, under 2 hours later. The per-request sweep remains as well. The transfer paths are private in the same sense as the rest of the API: every request needs the shared signature. The Site sends parts of 3 MiB only when `ORON_AGENT_RUNTIME_TRANSFER=parts` and the envelope exceeds 3 MiB; without the setting it behaves as before.
 
 ## Replay protection
 
 `runtime_nonces(nonce PRIMARY KEY, expires_at)`; a claim is one `INSERT ... ON CONFLICT DO NOTHING` and succeeds only if a row was written. Retention is 180 s after the signed timestamp (the acceptance window is at most 120 s wide, plus a margin), so a nonce cannot be reused while its signature is still valid. Expired rows are removed at most every 30 s per instance, 512 rows per pass. A store error returns `503` and nothing is forwarded. There is no entry cap, unlike the 8,192 in-process map.
+
+Assumptions behind the retention:
+
+- An instance accepts timestamp `T` only while its own clock is within `T ± 60 s`; a claim is deleted only when the deleting instance's clock is past `T + 180 s`. A deleted nonce is therefore unacceptable everywhere provided instance clocks differ by less than 120 s. Only instance clocks are used; the store's clock is not trusted.
+- The store is linearizable for single statements, so one of several concurrent inserts of a nonce reports a row written.
+- The signature covers the method, path and body, not the origin. A request signed for one runtime is valid at any runtime holding the same secret, and the runtimes do not share nonces. The Railway and Vercel runtimes must therefore use different secrets. On Vercel the runtime stays closed unless `ORON_AGENT_RUNTIME_RAILWAY_SECRET_SHA256` holds the SHA-256 of the Railway secret and the Vercel secret does not hash to it. This catches reuse of the declared secret; it cannot prove the declared digest is the one Railway really uses.
+
+## Deadlines
+
+Each request has one deadline (22 s for interpretation and website, 120 s for relay and transfer paths) and one abort signal, also fired by a caller disconnect. Reading the request body, the nonce claim, part admission, the commit, the provider call, the website read and every read of the provider's response wait on that signal. When it fires, a stalled body read is cancelled and released, a pending store call is abandoned and its result ignored, and the request ends with `504` (or the stream errors and the upstream body is cancelled). The signal is checked again immediately before the provider call, so nothing is dispatched after the deadline. A store statement already sent may still complete; its only effects are a consumed nonce or a part that expires.
 
 ## Chromium on Vercel Sandbox
 
@@ -89,6 +105,9 @@ The gate is two settings, both required: `ORON_AGENT_RUNTIME_BROWSER=vercel-sand
 | `ORON_AGENT_RUNTIME_SECRET` | at least 32 characters |
 | `OPENAI_API_KEY` | runtime-held provider key |
 | `ORON_AGENT_RUNTIME_DATABASE_URL`, `ORON_AGENT_RUNTIME_DATABASE_TOKEN` | hosted libSQL store |
+| `ORON_AGENT_RUNTIME_RAILWAY_SECRET_SHA256` | required on Vercel; the Vercel secret must not hash to it |
+| `ORON_AGENT_RUNTIME_TRANSFER_KEY` | 32 random bytes, base64url; absent closes the part paths only |
+| `CRON_SECRET` | at least 32 characters; absent closes `/internal/cleanup` only |
 | `ORON_AGENT_RUNTIME_ENV` | must equal `VERCEL_ENV` on Vercel |
 | `ORON_AGENT_RUNTIME_FIXTURE_STORE`, `ORON_AGENT_RUNTIME_FIXTURE=local-only` | disposable SQLite; refused on Vercel |
 | `ORON_PLAYWRIGHT_ORIGINS` | registered browser origins |
@@ -101,8 +120,8 @@ Stubbed OpenAI and public sites, synthetic payloads and keys, disposable SQLite 
 
 | Command | Covers |
 | --- | --- |
-| `agent-runtime-service`: `npm ci && npm test` | the 10 original Railway tests unchanged, plus 21 for the web handler: replay across two instances and a cold start, concurrent claims, tampered, stale and unsigned requests, store failure, retention and bounded sweep, interpretation and relay policy, fixed destination, streaming, cancellation, part transfers (races, conflicts, expiry, capacity), Node and web responses compared, sandbox egress policy, no credentials in the guest, cleanup and reconciliation, version pin, website rules, closed-by-default composition, browser gate |
-| `agent-runtime-service/vercel`: `npm ci --ignore-scripts && npm run build && node --test tests/compiled.e2e.mjs` | the compiled Next route under two `next start` processes sharing one SQLite file: closed by default, replay across processes, ten four-way races on one nonce, true streaming, cancellation reaching the provider stub, a 9 MiB envelope in parts across both processes with a commit race, API reader, browser gate closed |
+| `agent-runtime-service`: `npm ci && npm test` | the 10 original Railway tests unchanged, plus 25 for the web handler: concurrent distinct parts at the global and per-transfer bounds, encryption at rest and its bindings, cleanup with no traffic, deadline on a stalled body, slow claim, slow commit, late provider and stalled stream, distinct-origin secrets, replay across two instances and a cold start, concurrent claims, tampered, stale and unsigned requests, store failure, retention and bounded sweep, interpretation and relay policy, fixed destination, streaming, cancellation, part transfers (races, conflicts, expiry, capacity), Node and web responses compared, sandbox egress policy, no credentials in the guest, cleanup and reconciliation, version pin, website rules, closed-by-default composition, browser gate |
+| `agent-runtime-service/vercel`: `npm ci --ignore-scripts && npm run build && node --test tests/compiled.e2e.mjs` | the compiled Next route under two `next start` processes sharing one SQLite file: closed by default, replay across processes, ten four-way races on one nonce, true streaming, cancellation reaching the provider stub, a 9 MiB envelope in parts across both processes with a commit race, API reader, browser gate closed, ciphertext in the store file, 40 distinct parts offered across both processes stopping at 64 MiB, the cleanup route's bearer check and removal of expired parts with no signed traffic |
 | `site`: `tests/agent-runtime-parts.test.ts`, `tests/interpretation-model.test.ts`, `npm run test:backend`, `tsc`, `npm run build` | the Site caller against the real web handler, and no regression |
 
 Counts for the last run are in [PROGRESS.md](PROGRESS.md).
@@ -115,5 +134,7 @@ Counts for the last run are in [PROGRESS.md](PROGRESS.md).
 4. Vercel Sandbox: that `@vercel/sandbox` 5.0.0 accepts the drafted network policy, tags, `list` and `stop` calls (the adapter in `vercel/lib/sandbox.mjs` is written from the documentation and has never run against the service); that the policy really blocks other hosts and private ranges; a snapshot holding `playwright-core` 1.65.1 and its Chromium; cold-start time inside the 22 s website budget; a scheduled reconciliation. Hobby allows 5 CPU-hours, 5,000 creations and 10 concurrent sandboxes a month.
 5. `npm audit` reports a high-severity zod advisory inside `@vercel/oidc`, pulled in by `@vercel/sandbox`; the offered fix is a downgrade to 3.6.1.
 6. Vercel project settings: root `agent-runtime-service/vercel` with files outside the root included, private environment values, deployment protection that still lets the Site's signed calls through.
-7. Cutover: set `ORON_AGENT_RUNTIME_URL` and `ORON_AGENT_RUNTIME_TRANSFER=parts` on the Site together; unset both to return to Railway. The two runtimes do not share nonces, which is safe because a request is signed for one path and sent to one origin, but the secret should differ per runtime.
-8. Comparison with what Railway actually runs, once its deployed commit is known.
+7. Cutover: set `ORON_AGENT_RUNTIME_URL` and `ORON_AGENT_RUNTIME_TRANSFER=parts` on the Site together; unset both to return to Railway. The two runtimes do not share nonces, which is safe because a request is signed for one path and sent to one origin, and the Vercel runtime refuses to open with the declared Railway secret. Generate a new secret for Vercel and give the Site that secret with the Vercel URL in one change.
+8. Cleanup schedule: that Vercel accepts the 24 cron entries, sends `CRON_SECRET` as the bearer, and when it fires them; cron runs only on production deployments. An existing database created from `b7d6682` needs its `runtime_transfer_parts` table dropped, since the columns changed.
+9. Single-statement admission on hosted libSQL under real concurrency (the fixture uses SQLite, in one process and across two).
+10. Comparison with what Railway actually runs, once its deployed commit is known.

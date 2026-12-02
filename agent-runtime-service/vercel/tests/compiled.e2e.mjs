@@ -12,7 +12,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const secret = "c".repeat(48);
+const secret = "c".repeat(48), cron = "n".repeat(48);
 const freePort = () => new Promise((resolve, reject) => { const server = netServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -81,7 +81,8 @@ test("compiled route: two instances share replay claims, streaming, cancellation
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const upstream = await stub(t);
   const env = { ORON_TEST_UPSTREAM: upstream.origin, ORON_AGENT_RUNTIME_HOST: "vercel", ORON_AGENT_RUNTIME_SECRET: secret, OPENAI_API_KEY: "synthetic-key",
-    ORON_AGENT_RUNTIME_FIXTURE_STORE: join(directory, "store.sqlite"), ORON_AGENT_RUNTIME_FIXTURE: "local-only", ORON_PLAYWRIGHT_ORIGINS: "https://shop.example.com" };
+    ORON_AGENT_RUNTIME_FIXTURE_STORE: join(directory, "store.sqlite"), ORON_AGENT_RUNTIME_FIXTURE: "local-only", ORON_PLAYWRIGHT_ORIGINS: "https://shop.example.com",
+    ORON_AGENT_RUNTIME_TRANSFER_KEY: randomBytes(32).toString("base64url"), CRON_SECRET: cron };
   const [a, b] = [await start(t, env), await start(t, env)];
   assert.deepEqual(await (await fetch(a.origin + "/healthz")).json(), { status: "ok" });
 
@@ -143,6 +144,38 @@ test("compiled route: two instances share replay claims, streaming, cancellation
   assert.equal(forwarded.length, 1);
   assert.equal(forwarded[0].sha256, createHash("sha256").update(body).digest("hex"));
   assert.equal((await commits.find((response) => response.status === 200).json()).received, forwarded[0].sha256);
+
+  // Stored parts are ciphertext: the store file does not contain the uploaded bytes.
+  const marker = Buffer.from("AT-REST-MARKER-" + randomUUID());
+  const idle = randomUUID(), abandonedPath = `/v1/openai/parts/${idle}/0`;
+  assert.equal((await fetch(a.origin + abandonedPath, signed(abandonedPath, Buffer.concat([marker, randomBytes(4096)])))).status, 200);
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(env.ORON_AGENT_RUNTIME_FIXTURE_STORE);
+  t.after(() => db.close());
+  const at = db.prepare("SELECT bytes FROM runtime_transfer_parts WHERE transfer = ?").get(idle);
+  assert.ok(at && !Buffer.from(at.bytes).includes(marker));
+
+  // Capacity under real concurrency: both processes are offered far more distinct parts than fit.
+  const one = randomBytes(3_900_000);
+  const offers = await Promise.all(Array.from({ length: 40 }, (_, index) => {
+    const path = `/v1/openai/parts/${randomUUID()}/0`;
+    return fetch((index % 2 ? a : b).origin + path, signed(path, one)).then((response) => response.status);
+  }));
+  const live = Number(db.prepare("SELECT SUM(size) AS n FROM runtime_transfer_parts").get().n);
+  assert.ok(live <= 64 * 1024 * 1024, `live ${live}`);
+  assert.ok(live + one.byteLength > 64 * 1024 * 1024, "the bound was reached");
+  assert.deepEqual([...new Set(offers)].sort(), [200, 503]);
+  assert.equal(offers.filter((status) => status === 200).length, Math.floor((64 * 1024 * 1024 - marker.byteLength - 4096) / one.byteLength));
+
+  // The scheduled cleanup route: bearer only, and it leaves unexpired parts alone.
+  assert.equal((await fetch(a.origin + "/internal/cleanup")).status, 404);
+  assert.equal((await fetch(a.origin + "/internal/cleanup", { headers: { authorization: `Bearer ${secret}` } })).status, 404);
+  const swept = await fetch(b.origin + "/internal/cleanup", { headers: { authorization: `Bearer ${cron}` } });
+  assert.deepEqual([swept.status, (await swept.json()).store.removed.parts], [200, 0]);
+  // Expire every stored part directly in the disposable store; with no signed traffic the cleanup removes them.
+  db.prepare("UPDATE runtime_transfer_parts SET expires_at = 1").run();
+  for (let call = 0; call < 3; call += 1) assert.equal((await fetch(a.origin + "/internal/cleanup", { headers: { authorization: `Bearer ${cron}` } })).status, 200);
+  assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM runtime_transfer_parts").get().n), 0);
 
   // Website: the API reader works; a registered browser origin stays closed without the sandbox gate.
   const api = await fetch(a.origin + "/v1/website", signed("/v1/website", { url: "https://github.com/oron/fixture" }));
