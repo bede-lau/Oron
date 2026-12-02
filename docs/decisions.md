@@ -562,3 +562,9 @@ wger puts sessions on a routine schedule and ties completed logs to the session.
 ## 2026-12-02 · Review an owner commitment from one exact Gmail message
 
 An explicit capture can attach the Gmail message link selected by the owner. A private workspace tool selects the operation without seeing the URL, prior messages or the task text. Code reads only metadata for the selected provider message and retains its exact ID, safe subject, observation fingerprint and current Gmail connection. The obligation and any deadline/reminder come from the owner's words. Confirmation rechecks the message and commits the same reviewed source with the existing atomic follow-up. A saved commitment can cite that original email while its Gmail access remains current.
+
+## 2026-12-02 · Extend reviewed owner commitments to exact Notion and Drive sources
+
+Keep the original owner-written task, optional deadline and separate approval flow. Accept a selected Notion page or Drive file through one registry of metadata-only document adapters. A Notion page must be an eligible imported source; a Drive file must match an existing eligible type and folder selection. An explicit file link can trigger only that file's metadata request for the membership check. Scope, credentials and the exact observed version are checked again before confirmation. Verify current access and the reviewed version before citing the document in a status response. The saved task stays usable without the citation if the source changes or disappears.
+
+Expose one private model-selected operation for document commitments. Keep literal tasks, URLs and provider data out of that selector. Share the existing transaction, exact review, Telegram pairing and provider-action approval. Keep the deployed Gmail record contract readable so existing confirmations and outcomes retain their evidence.

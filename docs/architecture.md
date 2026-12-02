@@ -513,3 +513,9 @@ The existing private student goal stores a reviewed weekly routine with student-
 A typed owner capture can specify one direct Gmail message link. The workspace selector receives a neutral review request. The Gmail reader checks only the selected message metadata under the connected account. The task and date still come from the owner's words. The review stores a bounded subject, provider ID, metadata fingerprint and connection fingerprint. Confirmation reads the exact message again before the existing atomic save. The check, review and confirmation retain the original authorized Telegram pair.
 
 The saved commitment can show its original message alongside a separately verified action receipt. A request for status checks the current Gmail scope before rendering the original citation. On Telegram, links appear on request.
+
+## Exact Notion and Drive evidence for owner commitments
+
+The owner can attach a selected Notion page or supported Drive file to a typed commitment in Telegram or web chat. The private model selector receives a description of the operation. The adapter registry resolves the exact provider ID, checks the saved app scope and fetches only metadata. Notion requires the selected page to be imported and eligible. Drive checks the saved type and optional folder against the selected file. The task and due date come from the owner.
+
+The shared confirmation transaction checks the current source and connection, the version observed during review and the exact chat review. Status still works after a source changes or loses access. The original citation drops from fresh status replies when it cannot be verified. Action approval and provider readback follow their existing separate lifecycle.
