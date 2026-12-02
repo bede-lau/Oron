@@ -708,3 +708,7 @@ Extruct reads structured metadata from a selected document. Google’s event for
 ## 2026-12-02 · Track a whole plan against a commitment across private chats
 
 An authenticated owner can link a saved commitment to one explicitly named reviewed plan. A cross-chat link uses the exact quoted name for each item looked up outside the current chat. Retain the commitment, plan request and review, and link acknowledgement under their original conversations. Reuse the bound workflow and action store, including separate approvals, revision checks and provider readback. The acknowledgement and link commit together. Earlier same-chat bindings retain their existing representation and receipt checks.
+
+## 2026-12-02 · Route attached booking requests and Calendar review replies through the model
+
+An accepted owner request for a provider booking from a file gets a read-free explanation tool and a clarification option. It cannot select the Calendar review tool. Prepare, correction and cancellation text for an active sourced Calendar review use its existing tool before reloading any evidence or mutating a draft. Keep the original message and its bound review as authority. The selector for those scoped turns receives the owner text with credentials redacted, without file contents, earlier chat or the saved review. Attachment validity and owner identity stay in transport, and Calendar writes still require their separate approval.

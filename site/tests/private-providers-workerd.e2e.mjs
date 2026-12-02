@@ -28,7 +28,7 @@ async function openWorker(t,handle,allowCancellation=false){
   .map(n=>({type:'ESModule',path:join(compiled,n)}));
  const unexpected=[];
  const worker=new Miniflare({modules,modulesRoot:compiled,compatibilityFlags:cfg.compatibility_flags,compatibilityDate:cfg.compatibility_date,
-  d1Databases:['DB'],log:new Log(LogLevel.WARN),
+  d1Databases:['DB'],r2Buckets:['BUCKET'],log:new Log(LogLevel.WARN),
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,28).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify({...bridge,...(allowCancellation?{allowCancellation:true}:{})}),
    STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_GROCERY_PARTICIPANTS:roster,
@@ -772,6 +772,100 @@ test('compiled grocery recipe preview reads a real Hodmedod’s article without 
  assert.deepEqual(reads,['/robots.txt',path]);
  assert.equal((await f.api(a,grocery)).review,null);
  assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled Telegram routes attachment requests before reading image evidence or mutating a review',{timeout:30_000},async t=>{
+ const photoBytes=new Uint8Array([255,216,255,224,0,1,2,3]);
+ const book='Book this workshop', schedule='Add this to my calendar', prepare='Prepare calendar draft', cancel='Cancel calendar draft';
+ const calls=[],selections=[],extractions=[],writes=[],reads=[];
+ const events='/calendar/v3/calendars/primary/events';
+ const date=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+ const fixtureEvent={title:'Fixture workshop',start:date+'T09:00:00Z',end:date+'T10:00:00Z',timeZone:'UTC',allDay:false,
+  location:'Room 2',sourceIndexes:[0],clarification:null,offersBooking:false};
+ let clarify=true;
+ const wire=await openWorker(t,async(req,url)=>{
+  if(url.hostname==='api.openai.com'){
+   const body=await req.json();
+   if(body.text?.format?.name==='oron_attachment_event'){
+    extractions.push(body.input[0].content);
+    return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(fixtureEvent)}]}]});
+   }
+   if(body.text?.format?.name==='personal_memory_facts')return Response.json({},{status:503});
+   const input=JSON.parse(body.input),text=input.message,tools=body.tools.map(tool=>tool.name).sort();
+   selections.push({text,tools,input});
+   assert.ok([book,schedule,prepare,cancel].includes(text));
+   const tool=text===book?'explain_attachment_booking_limit':'review_sourced_calendar_event';
+   assert.deepEqual(tools,['clarify_request',tool]);
+   if(text!==schedule){assert.deepEqual(input.attachments,[]);assert.deepEqual(input.recentTurns,[]);}
+   const ask=text===prepare&&clarify;
+   if(ask)clarify=false;
+   return Response.json({output:[{type:'function_call',name:ask?'clarify_request':tool,arguments:ask?'{"question":"Do you want to prepare this draft?"}':'{}'}]});
+  }
+  if(url.hostname==='api.telegram.org'){
+   if(url.pathname.startsWith('/file/'))return new Response(photoBytes);
+   const method=url.pathname.split('/').at(-1);
+   if(method==='getFile'){
+    const {file_id}=await req.json();
+    return Response.json({ok:true,result:{file_id,file_unique_id:'unique_'+file_id,file_size:photoBytes.length,file_path:'photos/'+file_id+'.jpg'}});
+   }
+   calls.push({method,...await req.json()});
+   return Response.json({ok:true,result:{message_id:43200+calls.length}});
+  }
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/profile')return Response.json({emailAddress:'fixture@example.invalid'});
+  if(url.hostname==='www.googleapis.com'){
+   if(url.pathname===events&&req.method==='POST'){
+    writes.push(await req.json());
+    return Response.json({id:writes[0].id});
+   }
+   if(writes.length&&url.pathname===events+'/'+writes[0].id){
+    reads.push(url.pathname);
+    return Response.json({...writes[0],status:'confirmed',htmlLink:'https://calendar.google.com/event?eid='+writes[0].id});
+   }
+   if(url.pathname.endsWith('/freeBusy'))return Response.json({calendars:{primary:{busy:[]}}});
+   if(url.pathname.includes('/calendar/v3/'))return Response.json({items:[]});
+  }
+ });
+ const enc=new TextEncoder(),iv=crypto.getRandomValues(new Uint8Array(12));
+ const key=await crypto.subtle.importKey('raw',Buffer.alloc(32,28),{name:'AES-GCM'},false,['encrypt']);
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(owner)},key,enc.encode('synthetic-calendar-credential'));
+ const googleAccessToken=Buffer.from(iv).toString('base64')+'.'+Buffer.from(cipher).toString('base64');
+ await wire.db.prepare('UPDATE keys SET value=? WHERE key=?').bind(JSON.stringify({
+  telegramTransport:'webhook',telegramWebhookUrl:webhook,telegramChatId:'901',telegramUserId:'901',timeZone:'UTC',
+  quietHours:{start:'00:00',end:'00:00'},googleAccessToken,googleExpires:Date.now()+3600000,googleConnectionId:'fixture-media',
+  googleScopes:['https://www.googleapis.com/auth/calendar.events','https://www.googleapis.com/auth/calendar.events.readonly'],
+ }),'settings:'+owner).run();
+ const say=text=>wire.hook(wire.update(901,{text}));
+ const photo=(file_id,caption)=>{
+  const update=wire.update(901,{caption,photo:[{file_id,file_unique_id:'unique_'+file_id,width:10,height:10,file_size:photoBytes.length}]});
+  delete update.message.text;
+  return update;
+ };
+ const last=()=>calls.findLast(item=>item.method==='sendMessage')?.text??'';
+ const actions=async()=>((await wire.db.prepare("SELECT data FROM records WHERE kind='action'").all()).results??[]).map(row=>JSON.parse(row.data));
+ await wire.hook(photo('booking',book));
+ assert.match(last(),/nothing was booked/);
+ assert.deepEqual([extractions.length,(await actions()).length,writes.length],[0,0,0]);
+ await wire.hook(photo('event',schedule));
+ assert.match(last(),/Check the event details from your upload/);
+ const image=extractions[0].find(item=>item.type==='input_image');
+ assert.equal(image.image_url,'data:image/jpeg;base64,'+Buffer.from(photoBytes).toString('base64'));
+ await say(prepare);
+ assert.equal(last(),'Do you want to prepare this draft?');
+ assert.equal((await actions()).length,0);
+ await say(prepare);
+ assert.equal((await actions())[0]?.status,'draft');
+ assert.equal(extractions.length,1);
+ assert.equal(writes.length,0);
+ const card=calls.findLast(item=>item.method==='editMessageReplyMarkup');
+ assert.equal(card?.reply_markup.inline_keyboard[0][0].text,'Approve & run');
+ const approval={update_id:43309,callback_query:{id:'fixture-media-approval',from:{id:901},message:{message_id:card.message_id,
+  chat:{id:901,type:'private'}},data:card.reply_markup.inline_keyboard[0][0].callback_data}};
+ await wire.hook(approval);
+ await wire.hook(approval);
+ assert.deepEqual([writes.length,reads.length,(await actions())[0].receipt.verified],[1,1,true]);
+ assert.equal(last(),'Added to your calendar');
+ assert.deepEqual(selections.map(x=>x.text),[book,schedule,prepare,prepare]);
+ assert.deepEqual(wire.unexpected,[]);
 });
 
 test('compiled Telegram closes a separately saved commitment after both steps of a named web plan',{timeout:30_000},async t=>{
