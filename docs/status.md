@@ -1,6 +1,8 @@
 # Student roadmap status
 
-Updated 1 December 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
+Updated 2 December 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
+
+**F04 · Move an upcoming private Google Calendar event.** Students can change the time of the latest directly created, verified personal event. The review shows both times and requests permission from the same Google account. The signed Worker fixture covers peer and stale-review refusal, provider version conflicts, cancelling the review, and recovering one approved write after a lost response. An independent read of the original event verifies the new times. Live student Google acceptance remains open.
 
 **F01 · Follow a public Lemmy.World community.** Students can review an exact community from the workspace or private Telegram. The watch cites new public local posts and checks evidence again before releasing a quiet-hours alert. The previous compiled release did not recognize the Telegram input. An opt-in compiled check confirmed the public Technology baseline silently. The signed Worker fixture verified peer isolation, quiet hours, an HTTP 503 retry, a removed post excluded at release, and one Telegram alert with a working pause reply. Real student pilot acceptance remains open. [Lemmy.World Technology](https://lemmy.world/c/technology)
 

@@ -41,7 +41,7 @@ const telegramWebhook=origin+'/api/telegram/webhook';
 const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-20000300004';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -49,7 +49,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const {publicKey,privateKey}=await generateKeyPair('RS256');
  const jwk={...await exportJWK(publicKey),kid:'compiled-fixture-key',alg:'RS256',use:'sig'};
  const roster=JSON.stringify([a,b]),flows=new Map(),tokens=new Map(),events=new Map(),calls=[],unexpected=[];
- const providerDrafts=new Map();
+ const providerDrafts=new Map(),eventOwners=new Map();
  const gmailBodies=new Map();
  const appliedLabels=new Set(),labelWrites=[];
  const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set(),telegramSends=[],dayReads=[];
@@ -210,8 +210,23 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     assert.deepEqual(body.reminders,{useDefault:false});
     assert.equal(body.attendees,undefined);
     assert.equal(events.has(body.id),false);
-    events.set(body.id,{...body,status:'confirmed'});
+    events.set(body.id,{...body,status:'confirmed',...(eventMove?{etag:'"fixture-1"'}:{})});
+    if(eventMove)eventOwners.set(body.id,identity.actor);
     return blocked.has('create')?redirect({id:body.id,error:{code:403}}):Response.json({id:body.id});
+   }
+   if(eventMove&&url.origin==='https://www.googleapis.com'&&url.pathname.startsWith(collection+'/')&&request.method==='PATCH'&&identity?.lane===lanes.event){
+    const id=url.pathname.slice(collection.length+1),found=events.get(id);
+    assert.equal(eventOwners.get(id),identity.actor);
+    assert.equal(url.searchParams.get('sendUpdates'),'none');
+    assert.equal(request.headers.get('cookie'),null);
+    calls.push('move');
+    const proposed=await request.json();
+    assert.deepEqual(Object.keys(proposed).sort(),['end','start']);
+    assert.deepEqual(Object.keys(proposed.start).sort(),['dateTime','timeZone']);
+    assert.deepEqual(Object.keys(proposed.end).sort(),['dateTime','timeZone']);
+    if(request.headers.get('if-match')!==found.etag)return Response.json({error:{code:412}},{status:412});
+    events.set(id,{...found,...proposed,etag:'"fixture-moved"'});
+    return blocked.has('lose-move-ack')?new Response(null,{status:502}):Response.json({id,status:'confirmed'});
    }
    if(url.origin==='https://www.googleapis.com'&&identity?.lane===lanes.calendar&&request.method==='GET'){
     if(url.pathname===collection){
@@ -229,7 +244,8 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     }
     if(url.pathname.startsWith(collection+'/')){
      calls.push('readback');
-     const found=events.get(url.pathname.slice(collection.length+1));
+     const id=url.pathname.slice(collection.length+1),found=events.get(id);
+     if(eventMove&&eventOwners.get(id)!==identity.actor)return Response.json({error:{code:404}},{status:404});
      if(blocked.has('readback'))return redirect(found);
      return found?Response.json(found):Response.json({error:{code:404}},{status:404});
     }
@@ -1782,5 +1798,77 @@ test('compiled journal withdrawal removes exact evidence and invalidates its una
  assert.equal(other.overview.growth[0].nextStep.text,peer.nextStep);
  assert.deepEqual((await f.request(a,'/api/student-workspace/study-goals')).goals,[]);
  assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+
+test('compiled student moves one verified private Google Calendar event after exact approval',{timeout:45_000},async t=>{
+ const f=await setup(t,{eventMove:true}),path=lanes.event.path;
+ const date=new Date(Date.now()+3*86_400_000).toISOString().slice(0,10),zone='UTC';
+ const start=date+'T14:00',end=date+'T15:00',nextStart=date+'T16:00',nextEnd=date+'T17:15';
+ const fields={title:'Private study planning',location:'Library',start,end,zone};
+ const read=await f.connect(a,lanes.calendar),peer=await f.connect(b,lanes.calendar);
+ const proof=await f.request(a,path,{operation:'review',version:null,readVersion:read,fields});
+ async function ready(review){
+  const oauth=await f.request(a,path,{operation:'authorize',version:review.version});
+  await f.request(a,f.callback(a,lanes.event,oauth.url),undefined,303);
+  const receipt=await f.request(a,path);assert.equal(receipt.phase,'ready');
+  return receipt;
+ }
+ const created=await f.request(a,path,{operation:'create',version:(await ready(proof)).version});
+ assert.equal(created.phase,'verified');assert.equal(created.canMove,true);
+ const id=created.eventId,original=f.events.get(id),moveCount=()=>f.calls.filter(call=>call==='move').length;
+ const content={operation:'reviewMove',version:created.version,readVersion:read,start:nextStart,end:nextEnd,zone};
+ await f.request(b,path,{...content,readVersion:peer},409);
+ await f.request(a,path,{...content,start,end},400);
+ await f.request(a,path,{...content,id:'unrelated'},400);
+ f.events.set(id,{...original,summary:'Changed elsewhere'});
+ await f.request(a,path,content,409);
+ assert.equal(moveCount(),0);
+ f.events.set(id,original);
+ const draft=await f.request(a,path,content);
+ assert.equal(draft.phase,'review');
+ assert.deepEqual(draft.move.previous,{start:new Date(start+'Z').toISOString(),end:new Date(end+'Z').toISOString(),zone});
+ assert.equal(draft.fields.start,nextStart);assert.equal(draft.fields.end,nextEnd);
+ assert.equal(draft.eventId,undefined);
+ assert.equal(moveCount(),0);
+ const restored=await f.request(a,path,{operation:'discard',version:draft.version});
+ assert.equal(restored.phase,'verified');assert.equal(restored.eventId,id);
+ assert.equal(restored.fields.start,start);
+ await f.request(a,path,content,409);
+ const conflicted=await ready(await f.request(a,path,{...content,version:restored.version}));
+ f.events.set(id,{...original,etag:'"fixture-concurrent"'});
+ await f.request(a,path,{operation:'create',version:conflicted.version},409);
+ const conflict=await f.request(a,path,{operation:'move',version:conflicted.version});
+ assert.equal(conflict.phase,'rejected');assert.equal(moveCount(),1);
+ assert.deepEqual(f.events.get(id).start,original.start);
+ const afterConflict=await f.request(a,path,{operation:'discard',version:conflict.version});
+ assert.equal(afterConflict.phase,'verified');
+ const approved=await ready(await f.request(a,path,{...content,version:afterConflict.version}));
+ f.blocked.add('lose-move-ack');f.blocked.add('readback');
+ const attempts=await Promise.allSettled([
+  f.request(a,path,{operation:'move',version:approved.version}),
+  f.request(a,path,{operation:'move',version:approved.version}),
+ ]);
+ const winner=attempts.filter(x=>x.status==='fulfilled'),refused=attempts.filter(x=>x.status==='rejected');
+ assert.equal(winner.length,1);assert.equal(winner[0].value.phase,'checking');
+ assert.equal(refused.length,1);assert.match(refused[0].reason.message,/"status":409/);
+ const checking=await f.request(a,path);
+ assert.equal(checking.phase,'checking');
+ assert.equal(moveCount(),2);
+ assert.equal(f.events.get(id).start.dateTime,new Date(nextStart+'Z').toISOString());
+ await f.request(a,path,{operation:'move',version:approved.version},409);
+ f.blocked.delete('readback');
+ const expected=f.events.get(id);
+ f.events.set(id,{...expected,location:'Provider readback mismatch'});
+ const mismatch=await f.request(a,path,{operation:'check',version:checking.version});
+ assert.equal(mismatch.phase,'checking');
+ f.events.set(id,expected);
+ const moved=await f.request(a,path,{operation:'check',version:checking.version});
+ assert.equal(moved.phase,'verified');
+ assert.equal(moved.eventId,id);assert.equal(moved.fields.start,nextStart);assert.equal(moved.canMove,true);
+ const final=f.events.get(id);
+ assert.deepEqual(final,{...original,etag:'"fixture-moved"',start:{dateTime:new Date(nextStart+'Z').toISOString(),timeZone:zone},end:{dateTime:new Date(nextEnd+'Z').toISOString(),timeZone:zone}});
+ assert.equal(f.events.size,1);assert.equal(moveCount(),2);
  assert.deepEqual(f.unexpected,[]);
 });
