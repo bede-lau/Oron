@@ -4,7 +4,7 @@ import { stdin, stdout } from 'node:process';
 import path from 'node:path';
 import { chmod, mkdir, readdir, lstat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { LocalSpool, bindInstallationAccount, loadInstallationState, serviceRequest, validatePrivateJid, validateSiteOrigin, unwrapMessage, MAX_IMAGE_BYTES } from './core.mjs';
+import { LocalSpool, bindInstallationAccount, loadInstallationState, eventRequest, serviceRequest, validateIngressOrigin, validateIngressSecret, validatePrivateJid, validateSiteOrigin, unwrapMessage, MAX_IMAGE_BYTES } from './core.mjs';
 import { BridgeRuntime } from './runtime.mjs';
 import { createConnectionLifecycle, formatDisconnectDiagnostic } from './connection.mjs';
 
@@ -26,12 +26,15 @@ async function secretToken() {
 }
 
 async function setupCheck() {
-  const origin = validateSiteOrigin(process.env.ORON_SITE_ORIGIN || '');
-  const token = await secretToken();
+  // Signed mode (a host without the Sites edge): the secret comes from the environment only, and the Sites
+  // service token is neither asked for nor sent.
+  const ingress = process.env.ORON_INBOX_INGRESS_SECRET ? { secret: validateIngressSecret(process.env.ORON_INBOX_INGRESS_SECRET) } : undefined;
+  const origin = ingress ? validateIngressOrigin(process.env.ORON_SITE_ORIGIN || '') : validateSiteOrigin(process.env.ORON_SITE_ORIGIN || '');
+  const token = ingress ? '' : await secretToken();
   const dir = path.resolve(process.env.ORON_WA_DATA_DIR || defaultData);
   await ensurePrivateDirectory(dir);
   for (const n of await readdir(dir)) { const e = await lstat(path.join(dir, n)); if (e.isSymbolicLink()) throw new Error('Data directory contains a symlink'); }
-  return { origin, token, dir };
+  return { origin, token, ingress, dir };
 }
 
 export async function ensurePrivateDirectory(directory) {
@@ -91,7 +94,8 @@ async function run() {
   let closing = false;
   let lifecycle;
   let socketOpenedAt = null;
-  const req = (endpoint, body) => serviceRequest({ origin: config.origin, token: config.token, endpoint, body });
+  const access = { origin: config.origin, token: config.token, ingress: config.ingress };
+  const req = (endpoint, body) => endpoint === 'events' ? eventRequest({ ...access, body }) : serviceRequest({ ...access, endpoint, body });
   const receiveOnly = receiveOnlyRequested();
   const runtime = new BridgeRuntime({ spool, request: req, sendMessage: (...args) => sock.sendMessage(...args), sessionId: installation.sessionId, receiveOnly });
   let classMonitor = null, classBrowser = null, classRefreshTimer = null, refreshingClassWindow = false, classConnection = 0, classReady = false;

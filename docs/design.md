@@ -807,3 +807,17 @@ Lifecycle: running, then `beginFreeze` (draining), then `drained` or `failed`. `
 | Fence on Sites D1 and R2, and on hosted Turso and Blob | not run | needs a provisioned synthetic store |
 
 Read audit during a freeze, on the synthetic owner with nothing configured (a route is refused when it actually writes, so a configured account can differ): `GET /api/state` 503 (it writes on read); `GET /api/metrics`, `/api/privacy-revision`, `/api/export`, `/api/failover`, `/api/goals` 200. MCP: `initialize`, `tools/list` 200; `oron_status` 503 (its Telegram status read is a POST); `oron_run_updates`, `oron_check_goals`, `oron_check_watches` 503; `oron_refresh_memory` 200 only because memory learning is off for that owner, and it takes a lock when on.
+
+## Inbox image event and export downloads on a capped host
+
+Lifecycle: the bridge spools an event as before. With an image it sends `image-event` (multipart, raw bytes); the route validates the shape and size, rebuilds the JSON event and hands it to the `events` handler, which owns every later step. A server without the route gets the JSON request. An export is built by the existing handler and, on the Vercel host only, sent in 64 KiB chunks.
+
+| Behaviour | Status | Evidence |
+| --- | --- | --- |
+| 4 MiB inbox image under a 4.5 MB cap, deduplication across both shapes, fallback, refusals, freeze | verified (fixture, real HTTP) | `tests/inbox-image-event.test.ts` |
+| Exports over 4.5 MB streamed byte-identical, unchanged on Sites | verified (fixture, real HTTP, simulated cap) | `tests/export-stream.test.ts` |
+| Either on the real platform | not run | needs a hosted preview |
+| Signed inbox ingress on the Vercel host: proofs, replay, freeze before consumption, receipts, default off, configured owner, Sites unchanged | verified (fixture, real HTTP, intercepted requests) | `tests/inbox-image-event.test.ts` |
+| Compiled build: exports over 4.5 MB streamed | verified (local `next start`) | `tests/vercel-chat-uploads.e2e.mjs` |
+
+Signed ingress order for one bridge request on the Vercel host: settings present (HTTPS origin), path and operation allowed, effective origin equals the configured origin, body read through its bound, signature, clock, write admission, configured owner equals the store's owner, nonce claim, inbox operation, receipt. A refusal at any step before the nonce claim consumes nothing.

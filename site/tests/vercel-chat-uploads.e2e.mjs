@@ -200,3 +200,34 @@ test("real browser under next start: five files, 6 MiB combined, attached and se
   assert.deepEqual(uploads().map(shape), ["POST /api/chat-uploads 201", "POST /api/chat-uploads/REF/send 503"]);
   assert.deepEqual(pageErrors, []);
 });
+
+test("real HTTP under next start: the export and inbox image-event routes are the ones the compiled build serves", async t => {
+  const { origin } = await start(t);
+  const cookie = `${COOKIE}=${await token()}`;
+  const call = (path, init = {}) => fetch(origin + path, { ...init, headers: { cookie, ...(init.method && init.method !== "GET" ? { origin } : {}), ...(init.headers ?? {}) } });
+  // Synthetic source rows, saved through the application itself: 100 note sources of 58,000 characters.
+  for (let index = 0; index < 100; index += 1) {
+    const line = `Synthetic source ${index} line.\n`;
+    const saved = await call("/api/sources", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "note", title: `Synthetic source ${index}`, content: line.repeat(Math.floor(58000 / line.length)) }) });
+    assert.equal(saved.status, 200, await saved.text());
+  }
+  for (const [path, type] of [["/api/export", "text/markdown; charset=utf-8"], ["/api/wiki/export", "application/json"]]) {
+    const response = await call(path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), type);
+    assert.equal(response.headers.get("content-length"), null, `${path} is sent without a declared length`);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const sizes = []; for await (const chunk of response.body) sizes.push(chunk.byteLength);
+    const total = sizes.reduce((sum, size) => sum + size, 0);
+    assert.ok(total > HOST_CAP, `${path} is over the host cap (${total} bytes)`);
+    assert.ok(sizes.length > 10, `${path} arrived in ${sizes.length} chunks`);
+    console.log(`${path}: ${total} bytes in ${sizes.length} chunks`);
+    assert.equal((await fetch(origin + path)).status, 401);
+  }
+  assert.equal((await call("/api/export")).headers.get("content-disposition"), 'attachment; filename="Oron.md"');
+  // The preview has no private service access, so the image-event route refuses; its marker shows it answered.
+  const form = new FormData(); form.set("event", "{}"); form.set("image", new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])]), "image");
+  const refused = await fetch(`${origin}/api/service/inbox/image-event`, { method: "POST", headers: { "OAI-Sites-Authorization": "Bearer synthetic" }, body: form });
+  assert.ok(refused.status >= 400 && refused.status < 500, `status ${refused.status}`);
+  assert.equal(refused.headers.get("x-oron-inbox-image-event"), "1");
+});

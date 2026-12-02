@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdir, open, lstat, readFile, rename, unlink, readdir, chmod } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -141,15 +141,86 @@ export class LocalSpool {
   async quarantine(record) { await this.write(`quarantine-${Date.now().toString().padStart(13, '0')}-${randomUUID()}.json`, record); }
 }
 
-export async function serviceRequest({ origin, token, endpoint, body, fetchImpl = fetch, timeoutSignal = (milliseconds) => AbortSignal.timeout(milliseconds) }) {
-  const base = validateSiteOrigin(origin);
-  if (typeof token !== 'string' || !token.trim()) throw new Error('ORON_SERVICE_TOKEN is required');
+/** Signed mode targets a host without the Sites edge: any credential-free HTTPS origin, named exactly. */
+export function validateIngressOrigin(value) {
+  let url;
+  try { url = new URL(value); } catch { throw new Error('ORON_SITE_ORIGIN must be a valid HTTPS origin'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('ORON_SITE_ORIGIN must be a credential-free HTTPS origin');
+  return url.origin;
+}
+export function validateIngressSecret(value) {
+  if (typeof value !== 'string' || value.length < 32) throw new Error('ORON_INBOX_INGRESS_SECRET must be at least 32 characters');
+  return value;
+}
+const hmacHex = (secret, message) => createHmac('sha256', secret).update(message).digest('hex');
+const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
+/** The proof and receipt formats of site/lib/host/vercel/inbox-ingress.ts. */
+export function signInboxRequest({ secret, audience, path, operation, timestamp, nonce, contentType, body }) {
+  return hmacHex(secret, ['oron-inbox-ingress-v1', 'POST', audience, path, operation, timestamp, nonce, contentType, sha256Hex(body)].join('\n'));
+}
+export function signInboxReceipt({ secret, operation, nonce, status, body }) {
+  return hmacHex(secret, ['oron-inbox-receipt-v1', operation, nonce, String(status), sha256Hex(body)].join('\n'));
+}
+
+/**
+ * One POST to an inbox service operation. With `ingress` (a signing secret) the request carries a fresh proof
+ * over its exact bytes and the Sites bearer is never sent; the answer is used only when its receipt verifies.
+ * Without it the request is the original Sites request with the service bearer.
+ */
+async function post({ origin, token, ingress, operation, contentType, body, fetchImpl, timeoutSignal, now = Date.now }) {
   const signal = timeoutSignal(45_000);
-  const response = await fetchImpl(`${base}/api/service/inbox/${endpoint}`, {
-    method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', 'OAI-Sites-Authorization': `Bearer ${token}` }, body: JSON.stringify(body),
-  });
+  if (!ingress) {
+    const base = validateSiteOrigin(origin);
+    if (typeof token !== 'string' || !token.trim()) throw new Error('ORON_SERVICE_TOKEN is required');
+    const response = await fetchImpl(`${base}/api/service/inbox/${operation}`, { method: 'POST', redirect: 'error', signal, headers: { ...(contentType ? { 'content-type': contentType } : {}), 'OAI-Sites-Authorization': `Bearer ${token}` }, body });
+    return { response, read: () => response.status === 204 ? {} : response.json() };
+  }
+  const base = validateIngressOrigin(origin), secret = validateIngressSecret(ingress.secret);
+  const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  const path = `/api/service/inbox/${operation}`, timestamp = String(Math.floor(now() / 1000)), nonce = randomBytes(16).toString('hex');
+  const proof = signInboxRequest({ secret, audience: base, path, operation, timestamp, nonce, contentType, body: bytes });
+  const response = await fetchImpl(`${base}${path}`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': contentType, authorization: `Oron-Inbox-HMAC-v1 ${proof}`, 'x-oron-timestamp': timestamp, 'x-oron-nonce': nonce }, body: bytes });
+  const answer = Buffer.from(await response.arrayBuffer());
+  const receipt = response.headers.get('x-oron-inbox-receipt') || '';
+  const expected = signInboxReceipt({ secret, operation, nonce, status: response.status, body: answer });
+  const verified = receipt.length === expected.length && timingSafeEqual(Buffer.from(receipt), Buffer.from(expected));
+  return { response, verified, read: () => answer.length ? JSON.parse(answer.toString('utf8')) : {} };
+}
+function settle({ response, verified, read }, signed) {
+  if (signed && !verified) {
+    // Nothing in an unreceipted answer is trusted, including its status beyond reporting it.
+    const error = new Error(`Service response had no valid receipt (${response.status})`); error.status = response.status; error.unreceipted = true; throw error;
+  }
   if (!response.ok) { const error = new Error(`Service request failed (${response.status})`); error.status = response.status; throw error; }
-  return response.status === 204 ? {} : response.json();
+  return read();
+}
+
+export async function serviceRequest({ origin, token = '', ingress = /** @type {{ secret: string } | undefined} */ (undefined), endpoint, body, fetchImpl = fetch, timeoutSignal = (milliseconds) => AbortSignal.timeout(milliseconds), now = Date.now }) {
+  return settle(await post({ origin, token, ingress, operation: endpoint, contentType: 'application/json', body: JSON.stringify(body), fetchImpl, timeoutSignal, now }), Boolean(ingress));
+}
+
+/**
+ * Sends one incoming event. An event with an image goes as one multipart request with the image as raw bytes
+ * (`image-event`), which stays under a 4.5 MB host request cap; the JSON form with base64 does not for an image
+ * over about 3.3 MB. Every answer of that route carries `X-Oron-Inbox-Image-Event`. A server without the route
+ * answers from its general handler without that header (400, 404, 405 or 415): it gets the original JSON
+ * `events` request instead, authenticated the same way as every other request.
+ */
+export async function eventRequest({ origin, token = '', ingress = /** @type {{ secret: string } | undefined} */ (undefined), body, fetchImpl = fetch, timeoutSignal = (milliseconds) => AbortSignal.timeout(milliseconds), now = Date.now }) {
+  const inline = () => serviceRequest({ origin, token, ingress, endpoint: 'events', body, fetchImpl, timeoutSignal, now });
+  if (!body?.image || typeof body.image.data !== 'string' || !body.image.data) return inline();
+  const { data, ...image } = body.image;
+  const form = new FormData();
+  form.set('event', JSON.stringify({ ...body, image }));
+  form.set('image', new Blob([Buffer.from(data, 'base64')], { type: 'application/octet-stream' }), 'image');
+  // Serialized once, so the bytes that are signed are the bytes that are sent.
+  const encoded = new Response(form);
+  const sent = await post({ origin, token, ingress, operation: 'image-event', contentType: encoded.headers.get('content-type'), body: Buffer.from(await encoded.arrayBuffer()), fetchImpl, timeoutSignal, now });
+  if (!sent.response.headers?.get?.('x-oron-inbox-image-event') && [400, 404, 405, 415].includes(sent.response.status)) {
+    if (!ingress) await sent.response.body?.cancel?.().catch(() => undefined);
+    return inline();
+  }
+  return settle(sent, Boolean(ingress));
 }
 
 export function validateDelivery(delivery, accountId, selfJids = [accountId]) {
