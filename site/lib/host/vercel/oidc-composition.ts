@@ -31,6 +31,21 @@ const LINKED_DISPLAY = "account@linked.invalid";
 
 const settings = () => process.env as Record<string, unknown>;
 export const hostAuthEnabled = () => process.env[HOST_AUTH_SETTING] === HOST_AUTH_OIDC;
+
+/**
+ * The base environment exposes storage and one setting. A student's grant check also needs to know who is
+ * enrolled, so in sign-in mode this root passes that one setting through as well. Without it every student is
+ * "unavailable" on this host: a student link is refused and a linked student has no workspace.
+ */
+export const STUDENT_ENROLLMENT_SETTING = "STUDENT_JOURNAL_PARTICIPANTS";
+const extra = (name: string | symbol) => name === STUDENT_ENROLLMENT_SETTING && hostAuthEnabled() ? process.env[STUDENT_ENROLLMENT_SETTING] : undefined;
+export const env = new Proxy({}, {
+  get: (_target, name) => extra(name) ?? (base.env as unknown as Record<string | symbol, unknown>)[name],
+  has: (_target, name) => extra(name) !== undefined || name in base.env,
+  set: () => false,
+  defineProperty: () => false,
+  deleteProperty: () => false,
+}) as Cloudflare.Env;
 const keys = keySetCache();
 /** Only the configured token endpoint and key set address are ever passed here (lib/host/oidc/flow.ts). */
 const deps = { fetch: (input: string, init: RequestInit) => fetch(input, init), keys };
