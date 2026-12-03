@@ -686,3 +686,7 @@ Token replacement captures the current connection before calling Telegram, then 
 ## Batch workspace evidence and share provider projection
 
 The workspace checks a bounded batch of owner-scoped typed anchors and their exact current parents before serving learned memory. Linked evidence keeps the existing privacy and source constraints. The current Gmail and Calendar adapters share bounded MIME and HTML traversal.
+
+## Resolve a Calendar-only follow-up on an offered slot
+
+A pending sourced review accepts an explicit owner instruction to add, put or copy the selected event to a personal calendar. Its image and review stay bound to the original request. Advance to details review only. Preparing the action and approving it remain separate.

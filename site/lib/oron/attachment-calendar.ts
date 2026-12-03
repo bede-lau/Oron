@@ -98,8 +98,18 @@ export async function readCalendarPage(url:string):Promise<TextEvidence>{
 const nullableText={type:['string','null']};
 const properties={title:nullableText,start:nullableText,end:nullableText,timeZone:nullableText,allDay:{type:'boolean'},location:nullableText,sourceIndexes:{type:'array',items:{type:'integer'}},clarification:nullableText,offersBooking:{type:'boolean'}};
 
-/** The only answer that turns an unbooked slot into a calendar copy: the owner's own explicit selection. */
 const CALENDAR_COPY_SELECTION=/^(?:(?:just|only)\s+)?(?:an?\s+|the\s+|my\s+)?calendar copy(?:\s+(?:only|please))*[\s.!]*$/i;
+const CALENDAR_COPY_COMMAND=/^(?:(?:can|could|would) you\s+)?(?:(?:please|just|only)\s+)*(?:add|put|copy)\s+(.+?)\s+(?:to|on|in|onto)\s+(?:(?:my|the|our|google|primary|personal)\s+)*calendar(?:\s+(?:only|please))*[.!?]*$/i;
+const MIXED_BOOKING_COMMAND=/(?:\b(?:and|or|then|also|plus)\b|,)\s*(?:(?:then|also|please)\s+)*(?:book|reserve|register|enrol+|rsvp|sign|buy|get|pay)\b/i;
+
+/** Resolve an offered slot from the owner's latest explicit Calendar-only instruction. */
+function selectsCalendarCopy(answer:string){
+ if(CALENDAR_COPY_SELECTION.test(answer.trim()))return true;
+ const command=ownerDirectiveText(answer);
+ if(!command||ADVICE.test(command)||NEGATED.test(command))return false;
+ const selectedEvent=CALENDAR_COPY_COMMAND.exec(command)?.[1];
+ return !!selectedEvent&&!/[.;!?]/.test(selectedEvent)&&!MIXED_BOOKING_COMMAND.test(selectedEvent);
+}
 export const SLOT_INTENT_QUESTION='For a calendar copy to review, reply “Calendar detail: calendar copy”. For the actual booking, send me the provider link';
 
 export async function extractAttachmentEvent(request:string,corrections:string[],files:ModelAttachment[],expiresAt:number,page?:Awaited<ReturnType<typeof readCalendarPage>>,priorIntent?:AttachmentEventReview['bookingIntent']) {
@@ -128,7 +138,7 @@ export async function extractAttachmentEvent(request:string,corrections:string[]
  // selection. Any other correction, including one that asks for the booking, leaves it unresolved.
  let bookingIntent=priorIntent;
  if(bookingIntent!=='calendar_copy'&&(bookingIntent==='unresolved'||fields.offersBooking===true&&sourceIndexes.length>0&&deicticScheduleRequest(request))){
-  bookingIntent=CALENDAR_COPY_SELECTION.test(corrections.at(-1)?.trim()??'')?'calendar_copy':'unresolved';
+  bookingIntent=selectsCalendarCopy(corrections.at(-1)??'')?'calendar_copy':'unresolved';
  }
  if(bookingIntent==='unresolved'){payload=null;question=SLOT_INTENT_QUESTION;}
  if(!sourceIndexes.length && files.some(file=>file.mimeType==='image/png')){
