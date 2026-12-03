@@ -394,6 +394,8 @@ A direct Notion outcome uses the provider-inspected page title and the original 
 
 The shared watch can discover an immediately verified web action from a current Telegram commitment instruction saved before the execution. It requires the exact effect proof and original pairing. Quiet hours defer the result. The scheduler and a manual Telegram check atomically share one action-keyed notice claim and a bounded terminal marker. Explicit recipient-reply and task-completion observations stay on their own verifier.
 
+For a direct action linked to a commitment in a different private chat, the watch uses the saved action chat to match the execution. The commitment stays in its original chat. Older links with no saved action scope continue to use the commitment chat for both. A watch still checks the exact owner, saved binding and both chats’ source messages before a readback or notice.
+
 The reply strategy in `commitment-action-observers.ts` adds a metadata-only read of the original Sent identifier and its exact Gmail thread. The direct commitment contract remains the composition point for each outcome kind. The shared observer claims at most four due exact links per tick, checks only approved and verified sends, and moves unanswered or temporarily unavailable checks to the back of the queue for at least 30 minutes. Persist the reply message ID and connection fingerprint, without body text. Use a current connection and current chat provenance to serve evidence. The dispatcher and approval writer keep their existing responsibilities. A private Telegram reply notice rechecks the original pairing and quiet hours and is claimed before transport.
 
 A Google Tasks strategy uses the same scheduler and completion transaction. Bind the owner’s explicit finish condition to one same-chat task review. After approved creation is verified, read the receipt ID from the resolved, approved list with the same Google connection and permission fingerprint. Accept completion only when the exact reviewed content and execution marker match, the task still exists and Google reports a valid completion timestamp. Save the proof ID and any exact provider link without copying task text. The observer registry owns the read, source link and notice for each result. The shared scheduler and approval controls need no provider-specific branches. Prior Gmail observations require no migration.
@@ -512,7 +514,7 @@ Updates finish only when the existing verified receipt matches the exact reviewe
 
 The owner’s explicit stop instruction admits a private workspace tool. The model sees only that operation. The original text resolves a unique exact quoted name across the owner’s private chats. “This plan” and “latest” stay in the current chat. The durable chat write checks the plan’s original conversation, review anchors and current run and action snapshots. A Telegram turn also checks its exact pairing. The same transaction saves the acknowledgement, revokes the plan lease and retires unattempted actions. The exact web cancel route uses the same retirement. Provider work already attempted retains its receipt and uncertainty state.
 
-The scheduler can use verified results to prepare the next approval while quiet hours are active. Cancelling stops the outcome watch and all later steps. The owner can reopen an expired check for the earlier action from the stopped plan. Telegram binds a fresh read-only Check status button to the committed reply and exact unresolved action revision. A tap can record the provider result without reactivating the plan.
+The scheduler can use verified results to prepare the next approval while quiet hours are active. Cancelling stops the outcome watch and all later steps. The owner can reopen an expired check for an unresolved action from an active or stopped plan. Telegram binds a fresh read-only Check status button to the committed reply and exact action revision. Before readback it checks the same plan, step, execution, original review and saved source lineage. A verified active step can open the next approval. A tap on a stopped plan can record the provider result without reactivating the plan.
 
 ## Save the confirmation and commitment together
 
@@ -631,9 +633,13 @@ An encrypted, grant-bound source token carries the bounded evidence. A short-liv
 
 ## Private ride handoff outcome
 
-After explicit route review, the prepared link shares approved pins only when the rider opens it. The assistant message stores a local handoff ID, reviewed place labels and a report state. The existing private-message tag excludes this content from memory and model context. A typed status command reads the most recent private ride outcome in the same owner conversation. The text and ID stay in the local handler.
+After explicit route review, the prepared link shares approved pins only when the rider opens it. The assistant message stores a local handoff ID, reviewed place labels and a report state. The existing private-message tag excludes this content from memory and model context. For a status or report turn, the workspace model sees a neutral description and selects read, record or clarify. The exact text, ID, outcome and reviewed places stay in the local handler. It reads the latest handoff only if the model choice matches the signed typed command.
 
 The signed turn retains the exact source message lineage and requires that outcome to remain the latest in the atomic conversation append. A changed report adds one private outcome snapshot and a receipt for the local save. Retrying the same report preserves its original status. Telegram requires the current user and chat pairing. A rider report never creates a provider receipt or triggers a provider request.
+
+## Retrieve evidence through linked vault notes
+
+The bridge's saved, owner-scoped Markdown captures form the input to linked retrieval. The Obsidian adapter resolves wiki paths, unique aliases, and declared evidence in a request-local index. Oron's existing source ranking finds starting notes. A bounded traversal supplies related passages and original evidence through the ordinary private context and citation path. Added source IDs and evidence dependencies participate in the existing revision and forgetting guards. The bridge, query runner, citation layer and storage contracts keep their existing roles. [Linked vault adapter](../site/lib/oron/linked-vault.ts) · [Plan](planning/LINKED_VAULT_RETRIEVAL.md)
 
 ## Resolve a YouTube video to its upload channel
 

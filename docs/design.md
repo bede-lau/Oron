@@ -384,7 +384,7 @@ In the web transcript, place one live review card for an action under its latest
 
 An uncertain result gets “I’ll check and let you know” when the watch is saved. The worker checks the same provider execution and keeps each next draft behind a new approval. After verifying the first write, it reports the short outcome and opens the next review in the original linked chat. The review expires normally and can be reopened with `/review`. Scheduled messages respect quiet hours.
 
-The webhook regression starts with a natural-language Telegram request, reads scoped Gmail evidence, loses a Calendar write response, then uses the exact verified event in the email draft. It checks that a concurrent workflow lease delays the next review without losing it. A separate approval sends and verifies the email. A cancellation test shows that an already-reviewed workflow draft cannot claim its write once its run is cancelled.
+The webhook regression starts with a natural-language Telegram request, reads scoped Gmail evidence, loses a Calendar write response, then uses the exact verified event in the email draft. It checks that a concurrent workflow lease delays the next review without losing it. A separate approval sends and verifies the email. A cancellation test shows that an already-reviewed workflow draft cannot claim its write once its run is cancelled. The expiry regression reissues a read-only button on request, resumes an active plan only after checking its exact attempted action, and refuses a tap after the original Gmail evidence changes.
 
 The named recovery regression creates the same workflow in web chat, then reopens its existing Calendar step from private Telegram. An unnamed lookup there cannot find the web plan. Approving twice still creates one event. The scheduler verifies the Calendar receipt and posts the email for a separate approval. A named status check shows both receipt links when asked.
 
@@ -720,6 +720,17 @@ Status: implemented and verified with fixtures only (synthetic JPEG and PNG byte
 | Binding and approval | The current acknowledgement and original commitment revision commit together. A temporary D1 claim evaluates the exact compound proof within that transaction. For a cross-chat link each proof retains its own starting conversation. The existing one-use approval checks that linkage and the exact action at execution time. | Removing the commitment’s original conversation after reopening its scoped approval blocks the old button. A valid replay writes one event. |
 | Settlement and observation | Readback and notifications reuse both scopes and the original paired chat. The owner can stop or restart a direct watch in its linked action chat. | Signed fixtures recover a lost Calendar result with readback only and quote both exact sources on request. A paired Task watch ignores mismatched provider records, supports stopping, and completes once the original account reports success. |
 
+### Recover a direct action linked across private chats
+
+Save a commitment in one private chat, then link it to a reviewed action in another. If a web approval leaves the provider result uncertain, the scheduler checks the exact action after the existing grace period. It marks the commitment done only when the original receipt verifies the chosen finish condition. Telegram sends one notice to the original paired chat after quiet hours. An already verified receipt can settle the commitment without another provider read. Forgetting either chat’s evidence stops recovery.
+
+| Check | Expected result |
+| --- | --- |
+| Lost Notion or Calendar readback after approval | Reconcile the original action. Never repeat the write. |
+| Verified result during quiet hours | Settle the commitment and send one notice after quiet hours. |
+| Original commitment chat forgotten | Perform no recovery read and send no result notice. |
+| Action and commitment in the same chat | Use the existing watch and preserve its receipt. |
+
 ### Review a linked commitment in ordinary language
 
 | Component | Contract | Verification |
@@ -813,6 +824,19 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Return | Ask “Check my last ride handoff” in the same private chat. | Show the latest place labels and report state, even after other conversation turns. |
 | Report | Use one displayed command for booked, not booked or unsure. | Require the exact current ID and stick to the rider’s own reported result. A duplicate leaves the same outcome in place. |
 | Unsure | Check Uber Activity before requesting another ride. | Keep the report available without fetching a fare or asserting a booking. |
+| Clarify | Oron asks a short question if it cannot place the turn. | Model dispatch receives an isolated request. A clarification, rejected operation or forwarded copy cannot record a result. |
+
+## Linked vault retrieval
+
+The vault route and an explicitly selected vault scope admit only currently authorized candidates. The adapter reads the Obsidian Markdown captured by the bridge. It resolves path-qualified targets, safe relative targets and unique names or aliases. Body links inside fenced examples, inline code, comments and embeds are ignored. Catalog pages supply no traversal edges. The ranking policy allows three seeds, three hops and 24 visited notes. It reserves up to three of the usual eight context slots for linked passages when lexical matches fill the budget, gives originals priority, and preserves the wider excerpt for a direct match. Declared raw evidence must be present, eligible and at least as old as its wiki summary. Original evidence takes priority in synthesis. A summary and the evidence it cites count as a single line of support.
+
+| Component | Contract and extension | Verification |
+| --- | --- | --- |
+| Vault adapter | Normalizes paths and reads links from imported vault notes. An additional capture format would enter through a separate adapter. | Block and inline properties, nested lists, path ambiguity, and rejected traversal from code and embeds. |
+| Traversal | Expands the authorized shortlist without fetching new documents. It returns existing source records, evidence IDs and optional target headings. | Three-hop evidence found beyond keyword matching, scope caps, absent and changed evidence, cycles, and a 200-note stress case. |
+| Chat and reviewed workflows | Supply bounded passages to the existing private prompt or the saved-source reader. Their citations and provenance use current source revisions. | The chat and reviewed reader tests create real saved notes in SQLite and check citation URLs, strict source selection, revocation, same-path account isolation and a revision change during synthesis. |
+
+Retrieval uses the latest saved capture. A local edit is visible after the next successful import. A rename creates a new capture path, so remove the old capture in Oron when it should stop appearing in answers. Graph resolution is limited to the existing scoped capture window.
 
 ## 3 December · Follow the channel that published a YouTube video
 

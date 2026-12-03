@@ -729,6 +729,22 @@ Uber’s open-source SDK passes trip parameters into Uber and requires provider 
 
 Store outcomes with the existing private chat messages. A signed text command can read the latest handoff in that conversation. An explicit report acts on its exact ID. Use the same chat append to save the report and its answer, and check that the record being updated is still the latest. When the rider is unsure, direct them to Uber Activity before trying another request.
 
+## 2026-12-03 · Recover a direct action across private chats
+
+The action receipt watcher now compares its conversation to the saved direct action scope. It uses the original commitment conversation for links saved without a separate action scope. Reuse the same watch identity and receipt adapters. This keeps both chat lineages intact without copying the commitment or changing records already saved. An independent provider read still controls settlement, and the original Telegram pair and quiet hours still control delivery.
+
+## Linked Obsidian notes in owner retrieval
+
+Use the existing saved source snapshot as the boundary for wiki traversal. The Markdown adapter builds a request-local index over eligible vault candidates and resolves typed evidence and related links. A deterministic traversal augments the existing keyword search with bounded, connected evidence. This extends source ranking without a new database, remote query, or model setting. The tradeoff is a bounded parse over the vault bodies Oron already reads. The existing import and retrieval limits still apply. Reconsider a persistent index only if profiling shows this work dominates retrieval. Keep vault evidence attached to ordinary source revisions and forgetting guards.
+
+## 2026-12-03 · Dispatch private ride outcomes through the workspace model
+
+Status and report commands previously bypassed selection. Add read and record as separate workspace tools and send only a neutral task description. The local handler still requires a signed matching instruction, the latest exact handoff and current Telegram pairing. The original wording, places, ID and reported outcome stay private. Clarification or a different choice leaves the local report untouched. The storage format and provider permissions remain the same.
+
+## 2026-12-03 · Reopen an expired check for an active plan
+
+Use the existing signed model-selected progress request to issue a fresh readback for the one attempted step blocking the plan. The button binds the exact action revision and reviewed execution. The callback rechecks the original plan and evidence before reading the provider. A verified step can open the next approval through the existing runner. A stopped plan keeps its existing read-only recovery and a new approval still requires its own tap. Already issued unscoped action challenges keep their original behavior until they expire.
+
 ## 3 December · Start a YouTube upload watch from one public video
 
 RSSHub dispatches YouTube subscriptions through an exact channel ID. Use the same distinction in Oron. The video identifies the publisher at review. Confirmation pins the verified canonical channel to the existing upload feed, and future checks use that feed. YouTube documents channel IDs as stable identifiers for channel pages and publishes a channel feed for upload notifications. [RSSHub YouTube channel route](https://github.com/DIYgod/RSSHub/blob/master/lib/routes/youtube/channel.ts) · [YouTube channel URLs](https://support.google.com/youtube/answer/6180214) · [YouTube feed notifications](https://developers.google.com/youtube/data/guides/push_notifications)
