@@ -151,20 +151,32 @@ async function deleteWebhookForToken(token:string,beforeDelete?:()=>Promise<void
  if(typeof info.url==='string'&&info.url)return call(token,'deleteWebhook',{drop_pending_updates:false});
  return null;
 }
-const telegramConnectionFields=['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl','telegramLinkRevision'] as const;
-const telegramConnectionPaths=telegramConnectionFields.map(field=>"'$."+field+"'");
-const telegramConnectionSql=`json_array(${telegramConnectionPaths.map(path=>`json_extract(value,${path})`).join(',')})`;
+const telegramPairedFields=['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl'] as const;
+const telegramConnectionFields=[...telegramPairedFields,'telegramLinkRevision'] as const;
+const telegramPath=(field:typeof telegramConnectionFields[number])=>"'$."+field+"'";
+const telegramConnectionSql=`json_array(${telegramConnectionFields.map(field=>`json_extract(value,${telegramPath(field)})`).join(',')})`;
 const telegramConnectionSnapshot=(value:Data)=>JSON.stringify(telegramConnectionFields.map(field=>value[field]??null));
+
+/** Compare only Telegram state and transform the latest owner settings atomically. */
+function settleTelegramSettings(owner:string,valueSql:string,binding:string,expected:string,equivalent=expected){
+ const key='settings:'+owner;
+ return db().prepare(`INSERT INTO keys (key,value,updated_at)
+   SELECT ?,${valueSql},? FROM (SELECT COALESCE((SELECT value FROM keys WHERE key=?),'{}') AS value)
+   WHERE ${telegramConnectionSql} IN (?,?)
+   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+  .bind(key,binding,Date.now(),key,expected,equivalent).run();
+}
 export async function disconnectBot(owner:string){
  const saved=await settings(owner),expected=telegramConnectionSnapshot(saved);
+ const connectionChanged=()=>new HttpError(409,'The linked Telegram connection changed. Review the current connection before disconnecting.');
  const assertCurrent=async()=>{
-  if(telegramConnectionSnapshot(await settings(owner))!==expected)throw new HttpError(409,'The linked Telegram connection changed. Review the current connection before disconnecting.');
+  if(telegramConnectionSnapshot(await settings(owner))!==expected)throw connectionChanged();
  };
  if(saved.telegramToken||runtime().TELEGRAM_BOT_TOKEN)await deleteWebhookForToken(await resolveToken(owner,saved),assertCurrent);
- // The atomic update checks only Telegram's connection fields and removes them from the latest settings.
- const cleared=await db().prepare(`UPDATE keys SET value=json_remove(value,${telegramConnectionPaths.join(',')}),updated_at=?
-  WHERE key=? AND ${telegramConnectionSql}=?`).bind(Date.now(),'settings:'+owner,expected).run();
- if(!cleared.meta.changes)await assertCurrent();
+ // A disconnect still changes the generation when a runtime-only connection lacked settings.
+ const cleared=await settleTelegramSettings(owner,
+  `json_set(json_remove(value,${telegramPairedFields.map(telegramPath).join(',')}),'$.telegramLinkRevision',?)`,crypto.randomUUID(),expected);
+ if(!cleared.meta.changes)throw connectionChanged();
  await purgeTelegramImageRefs(owner).catch(()=>undefined);
 }
 function configuredWebhookUrl(required=false){
@@ -1045,13 +1057,34 @@ export async function registerWebhook(owner:string){
  const webhookUrl=configuredWebhookUrl(true)!;
  const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
  if(secret.length<16)throw new HttpError(503,'Instant Telegram replies need a stronger relay secret.');
- const token=await resolveToken(owner);
- await call(token,'setWebhook',{url:webhookUrl,secret_token:secret,allowed_updates:['message','callback_query','business_connection','business_message','edited_business_message','deleted_business_messages'],max_connections:1});
- const info=await call(token,'getWebhookInfo') as Data;
- const status=webhookSummary(info,webhookUrl);
- if(!status.active)throw new HttpError(502,'Telegram did not confirm the instant-reply relay.');
- const saved=await settings(owner);
- await saveSettings(owner,{...saved,telegramTransport:'webhook',telegramWebhookUrl:webhookUrl});
+ const saved=await settings(owner),expected=telegramConnectionSnapshot(saved);
+ const ready=telegramConnectionSnapshot({...saved,telegramTransport:'webhook',telegramWebhookUrl:webhookUrl});
+ const token=await resolveToken(owner,saved);
+ const connectionChanged=()=>new HttpError(409,'The linked Telegram connection changed. Check the current connection before enabling instant replies.');
+ const assertRelayCurrent=()=>{
+  if(configuredWebhookUrl()!==webhookUrl||runtime().TELEGRAM_WEBHOOK_SECRET!==secret||
+     (!saved.telegramToken&&runtime().TELEGRAM_BOT_TOKEN!==token))throw connectionChanged();
+ };
+ const assertCurrent=async()=>{
+  const current=telegramConnectionSnapshot(await settings(owner));
+  if(current!==expected&&current!==ready)throw connectionChanged();
+  assertRelayCurrent();
+ };
+ const callForConnection=async(method:'setWebhook'|'getWebhookInfo',payload?:Data)=>{
+  await assertCurrent();
+  try{return await call(token,method,payload) as Data;}
+  catch(error){await assertCurrent();throw error;}
+ };
+ await callForConnection('setWebhook',{url:webhookUrl,secret_token:secret,allowed_updates:['message','callback_query','business_connection','business_message','edited_business_message','deleted_business_messages'],max_connections:1});
+ const status=webhookSummary(await callForConnection('getWebhookInfo'),webhookUrl);
+ if(!status.active){
+  await assertCurrent();
+  throw new HttpError(502,'Telegram did not confirm the instant-reply relay.');
+ }
+ assertRelayCurrent();
+ const stamped=await settleTelegramSettings(owner,
+  "json_set(value,'$.telegramTransport','webhook','$.telegramWebhookUrl',?)",webhookUrl,expected,ready);
+ if(!stamped.meta.changes)throw connectionChanged();
  return status;
 }
 

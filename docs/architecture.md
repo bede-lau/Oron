@@ -674,3 +674,7 @@ The recurring Telegram agenda can explicitly include an aggregate. Its local rea
 ## Telegram temporary image authority
 
 Exact replies look up the retained message identity directly with owner, current pairing, privacy revision and expiry guards. Implicit reuse tests eligibility before determining uniqueness. Time-of-claim and cleanup apply the current database state. Disconnect fences its provider dispatch and local settlement against the original pairing revision.
+
+## Verify Telegram registrations for the current connection
+
+Registration pins the bot credential, relay configuration and saved connection generation. It checks before each provider call and records verified relay state only in an atomic update of the latest settings. Acknowledged disconnects advance the same generation, including runtime-only connections whose settings row was absent.
