@@ -1849,7 +1849,7 @@ test('Telegram closes a captured commitment only after both separately approved 
  const telegram:Data[]=[];
  const calendar:Data[]=[];
  const tasks:Data[]=[];
- let calendarReadable=false,calendarReads=0,taskReads=0,routerCalls=0,plannerCalls=0,progressCalls=0;
+ let calendarReadable=false,calendarReads=0,taskReads=0,taskSearches=0,taskReadable=false,routerCalls=0,plannerCalls=0,progressCalls=0;
  const delegated=captureFetch({planner:0,writes:0,gmail:0});
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
@@ -1913,9 +1913,13 @@ test('Telegram closes a captured commitment only after both separately approved 
    return Response.json({...event,visibility:calendarReadable?'private':'default',status:'confirmed',htmlLink:'https://calendar.google.com/event?eid='+event.id});
   }
   if(url.hostname==='tasks.googleapis.com'){
-   if(url.pathname==='/tasks/v1/users/@me/lists/%40default')return Response.json({id:'default-list',title:'My Tasks'});
-   if(url.pathname==='/tasks/v1/lists/%40default/tasks'&&method==='POST'){tasks.push(body!);return Response.json({id:'test-task'});}
-   if(url.pathname==='/tasks/v1/lists/%40default/tasks/test-task'){taskReads++;return Response.json({...tasks[0],id:'test-task',webViewLink:'https://tasks.google.com/task/test-task'});}
+   if(url.pathname==='/tasks/v1/users/@me/lists/%40default')return Response.json({id:tasks.length?'replacement-list':'default-list',title:'My Tasks'});
+   if(url.pathname==='/tasks/v1/users/@me/lists/default-list')return Response.json({id:'default-list',title:'My Tasks'});
+   const collection='/tasks/v1/lists/default-list/tasks';
+   const task={...tasks[0],id:'test-task',webViewLink:'https://tasks.google.com/task/test-task'};
+   if(url.pathname===collection&&method==='POST'){tasks.push(body!);return new Response(null,{status:503});}
+   if(url.pathname===collection&&method==='GET'){taskSearches++;return Response.json({items:[task]});}
+   if(url.pathname===collection+'/test-task'){taskReads++;return Response.json({...task,deleted:!taskReadable});}
   }
   return delegated(input,init);
  }) as typeof fetch;
@@ -2023,7 +2027,19 @@ test('Telegram closes a captured commitment only after both separately approved 
  await deliver(second);
  await deliver(second);
  assert.equal(tasks[0].title,'Oron Cross-app QA follow-up');
- assert.deepEqual([calendar.length,tasks.length,taskReads],[1,1,1]);
+ assert.deepEqual([calendar.length,tasks.length,taskSearches,taskReads],[1,1,0,0]);
+ assert.equal((await readCommitment()).status,'active','a lost Task response cannot finish the commitment');
+ const staleTaskTick=tick+16*60_000;
+ t.mock.timers.setTime(staleTaskTick);
+ await tickScheduled('owner',staleTaskTick);
+ assert.deepEqual([tasks.length,taskSearches,taskReads],[1,1,1]);
+ assert.equal(f.rows('action').find(action=>action.payload.kind==='task')?.status,'unknown');
+ assert.equal((await readCommitment()).status,'active','the listed candidate is no longer current on direct read');
+ taskReadable=true;
+ const verifiedTaskTick=staleTaskTick+16*60_000;
+ t.mock.timers.setTime(verifiedTaskTick);
+ await tickScheduled('owner',verifiedTaskTick);
+ assert.deepEqual([calendar.length,tasks.length,taskSearches,taskReads],[1,1,2,2]);
  const done=await getRun('owner',runId);
  assert.equal(done?.status,'succeeded');
  assert.equal(done?.steps.task.verified,true);
@@ -2554,11 +2570,11 @@ for(const crossChat of [false,true])test('Telegram follows the exact reviewed Go
   }
   if(target.hostname==='tasks.googleapis.com'){
    if(target.pathname==='/tasks/v1/users/@me/lists/%40default')return Response.json({id:'approved-list',title:'My Tasks'});
-   if(target.pathname==='/tasks/v1/lists/%40default/tasks'&&method==='POST'){
+   if(target.pathname==='/tasks/v1/lists/approved-list/tasks'&&method==='POST'){
     writes.push(body!);
     return Response.json({id:'final-slide-export'});
    }
-   if(target.pathname==='/tasks/v1/lists/%40default/tasks/final-slide-export'&&!target.search)
+   if(target.pathname==='/tasks/v1/lists/approved-list/tasks/final-slide-export'&&!target.search)
     return Response.json({...writes[0],id:'final-slide-export',status:'needsAction',webViewLink:url});
    if(target.pathname==='/tasks/v1/lists/approved-list/tasks/final-slide-export'){
     assert.equal(method,'GET');

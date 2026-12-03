@@ -947,9 +947,10 @@ test('compiled Telegram routes attachment requests before reading image evidence
  assert.deepEqual(wire.unexpected,[]);
 });
 
-for(const mode of ['complete','stop','reopen']){
+for(const mode of ['complete','stop','reopen','recover-task']){
 test(mode==='stop'?'compiled Telegram stops a named web plan and keeps its verified Calendar receipt'
  :mode==='reopen'?'compiled Telegram reopens an expired readback for an active named plan'
+ :mode==='recover-task'?'compiled Telegram recovers the exact approved Task after a lost response and a changed default list'
  :'compiled Telegram closes a separately saved commitment after both steps of a named web plan',{timeout:30_000},async t=>{
  const title='Fixture project handoff', task='Fixture review slides';
  const commitmentTitle='Deliver the fixture project', mailId='fixture-project-confirmation';
@@ -965,7 +966,7 @@ test(mode==='stop'?'compiled Telegram stops a named web plan and keeps its verif
  const stop='Stop the plan “'+title+'”';
  const latest='Show the next approval for my latest plan';
  const partial='Show the next approval for my plan “Fixture project”';
- const paths={calendar:'/calendar/v3/calendars/primary/events',tasks:'/tasks/v1/lists/%40default/tasks'};
+ const paths={calendar:'/calendar/v3/calendars/primary/events',tasks:'/tasks/v1/lists/fixture-default/tasks'};
  const router=(name,args)=>Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
  const structured=value=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}]});
  const writes=[],reads=[],calls=[];
@@ -1027,10 +1028,18 @@ test(mode==='stop'?'compiled Telegram stops a named web plan and keeps its verif
   }
   if(url.hostname==='tasks.googleapis.com'){
    if(url.pathname==='/tasks/v1/users/@me/lists')return Response.json({items:[{id:'fixture-default',title:'My Tasks'}]});
-   if(url.pathname==='/tasks/v1/users/@me/lists/%40default')return Response.json({id:'fixture-default',title:'My Tasks'});
+   if(url.pathname==='/tasks/v1/users/@me/lists/%40default'){
+    const changed=mode==='recover-task'&&writes.some(write=>write.kind==='tasks');
+    return Response.json({id:changed?'replacement-list':'fixture-default',title:'My Tasks'});
+   }
+   if(url.pathname==='/tasks/v1/users/@me/lists/fixture-default')return Response.json({id:'fixture-default',title:'My Tasks'});
    if(url.pathname===paths.tasks&&req.method==='POST'){
     writes.push({kind:'tasks',data:await req.json()});
-    return Response.json({id:'verified-task'});
+    return mode==='recover-task'?new Response(null,{status:503}):Response.json({id:'verified-task'});
+   }
+   if(url.pathname===paths.tasks&&req.method==='GET'&&mode==='recover-task'){
+    reads.push('task-list');
+    return Response.json({items:[{...writes[1].data,id:'verified-task'}]});
    }
    if(url.pathname===paths.tasks+'/verified-task'){
     reads.push('tasks');
@@ -1103,6 +1112,16 @@ test(mode==='stop'?'compiled Telegram stops a named web plan and keeps its verif
   await wire.hook(callback);
   await wire.hook(callback);
   assert.equal(writes.length,index+1,'only the approved step writes once');
+  if(mode==='recover-task'&&index===1){
+   assert.equal((await saved()).status,'active');
+   assert.deepEqual(reads,['calendar'],'a lost write is still unverified');
+   const check=calls.findLast(c=>c.method==='editMessageReplyMarkup'&&c.reply_markup.inline_keyboard[0][0].text==='Check status');
+   assert.ok(check);
+   const statusTap=tap(check,46007);
+   await wire.hook(statusTap);
+   await wire.hook(statusTap);
+   assert.equal(writes.length,2);
+  }
   assert.equal((await saved()).status,index===0?'active':'completed','the first receipt cannot settle the commitment');
   if(mode==='reopen'&&index===0){
    const checks=()=>calls.filter(c=>c.method==='editMessageReplyMarkup'&&c.reply_markup.inline_keyboard[0][0].text==='Check status');
@@ -1149,7 +1168,7 @@ test(mode==='stop'?'compiled Telegram stops a named web plan and keeps its verif
    return;
   }
  }
- assert.deepEqual(reads,['calendar','tasks']);
+ assert.deepEqual(reads,mode==='recover-task'?['calendar','task-list','tasks']:['calendar','tasks']);
  await say(status);
  assert.match(last()?.text??'',/verified each action/);
  assert.deepEqual(last().entities.filter(e=>e.type==='text_link').map(e=>e.url),[

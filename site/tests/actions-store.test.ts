@@ -262,6 +262,54 @@ test("an uncertain provider outcome is reconciliation-only and is never resent",
   assert.equal(reads, 1);
 });
 
+test("Google Tasks writes and recovery use the approved list even after the default changes", async t => {
+  const { database } = fixture(t);
+  const task = { kind: "task", title: "Review slides", notes: "", due: null, taskListId: "@default" } as const;
+  const taskReceipt: ActionProviderReceipt = {
+    provider: "tasks", externalId: "task-one", url: "https://tasks.google.com/task/task-one",
+    verified: true, detail: "Exact task verified.",
+  };
+  const listReads: string[] = [], writeLists: string[] = [], recoveryLists: string[] = [];
+  let defaultList = "approved-list";
+  let recoveryAccount = "owner@example.test";
+  const store = actionsStore(database, dependencies({
+    connection: async (_owner, payload) => {
+      assert.equal(payload.kind, "task");
+      listReads.push(payload.taskListId);
+      const id = payload.taskListId === "@default" ? defaultList : payload.taskListId;
+      return { ...connection(), accountId: recoveryAccount,
+        target: { id, title: "Private task list", url: "https://tasks.google.com/", type: "account" } };
+    },
+    execute: async (_owner, payload) => {
+      assert.equal(payload.kind, "task");
+      writeLists.push(payload.taskListId);
+      defaultList = "other-list";
+      throw new Error("Lost acknowledgement after Google accepted the write");
+    },
+    reconcile: async (_owner, payload) => {
+      assert.equal(payload.kind, "task");
+      recoveryLists.push(payload.taskListId);
+      return taskReceipt;
+    },
+  }));
+  const draft = await store.create("owner", task);
+  const reviewed = await store.inspect("owner", draft.id, draft.revision);
+  const uncertain = await store.confirmAndExecute("owner", draft.id, reviewed.revision);
+  assert.equal(uncertain.status, "unknown");
+  assert.deepEqual(writeLists, ["approved-list"]);
+  assert.equal(uncertain.payload.kind === "task" && uncertain.payload.taskListId, "@default");
+  recoveryAccount = "peer@example.test";
+  await assert.rejects(store.reconcile("owner", draft.id), /Reconnect the same account/);
+  assert.deepEqual(recoveryLists, []);
+  recoveryAccount = "owner@example.test";
+  const recovered = await store.reconcile("owner", draft.id);
+  assert.equal(recovered.status, "succeeded");
+  assert.deepEqual(recovered.receipt, taskReceipt);
+  assert.equal(listReads.at(-1), "approved-list");
+  assert.deepEqual(recoveryLists, ["approved-list"]);
+  assert.deepEqual(writeLists, ["approved-list"]);
+});
+
 test("a partial unverified receipt persists as unknown and is supplied to reconciliation without another send", async t => {
   const { database } = fixture(t);
   const partial: ActionProviderReceipt = { provider: "gmail", externalId: "1a1476f0c469b515", url: "https://mail.google.com/mail/u/0/#all/1a1476f0c469b515", verified: false, detail: "Gmail accepted the request but did not preserve the custom message ID." };
