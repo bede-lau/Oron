@@ -727,6 +727,7 @@ Save a commitment in one private chat, then link it to a reviewed action in anot
 | Check | Expected result |
 | --- | --- |
 | Lost Notion or Calendar readback after approval | Reconcile the original action. Never repeat the write. |
+| Lost Google Tasks response after approval | Search the approved list for one matching execution marker, then verify the live task by ID. A deleted, changed, unavailable or ambiguous Task keeps the plan open. Report the exact provider link when available. |
 | Verified result during quiet hours | Settle the commitment and send one notice after quiet hours. |
 | Original commitment chat forgotten | Perform no recovery read and send no result notice. |
 | Action and commitment in the same chat | Use the existing watch and preserve its receipt. |

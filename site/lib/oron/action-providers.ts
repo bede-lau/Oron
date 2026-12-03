@@ -443,35 +443,39 @@ function taskDueMatches(value:unknown,due:string|null):boolean {
   return Number.isFinite(timestamp)&&new Date(timestamp).toISOString().slice(0,10)===due;
 }
 function taskMatches(task:Json,action:TaskAction,notes:string):boolean {
-  return task.title===action.title&&String(task.notes??"")===notes&&taskDueMatches(task.due,action.due);
+  return task.deleted!==true&&task.title===action.title&&String(task.notes??"")===notes&&taskDueMatches(task.due,action.due);
+}
+const taskIdPattern = /^[A-Za-z0-9_-]{1,1024}$/;
+const tasksUrl = (listId: string) => `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`;
+async function readTaskReceipt(action: TaskAction, token: string, id: string, notes: string, detail: string) {
+  const current = await request("tasks", new URL(`${tasksUrl(action.taskListId)}/${encodeURIComponent(id)}`), token);
+  if (current.id !== id || !taskMatches(current, action, notes)) return null;
+  const link = safeReceiptUrl(current.webViewLink, "tasks.google.com", "https://tasks.google.com/");
+  return receipt("tasks", id, link, detail);
 }
 export async function readReviewedTaskCompletion(input: {
   action: TaskAction; listId: string; id: string; executionId: string; since: number; token: string;
 }): Promise<{ id: string; url?: string } | null> {
-  if (!/^[A-Za-z0-9_-]{1,1024}$/.test(input.id) || !input.listId || input.listId === "@default") return null;
-  const base = "https://tasks.googleapis.com/tasks/v1/lists/";
-  const target = new URL(base + encodeURIComponent(input.listId) + "/tasks/" + encodeURIComponent(input.id));
+  if (!taskIdPattern.test(input.id) || !input.listId || input.listId === "@default") return null;
+  const target = new URL(`${tasksUrl(input.listId)}/${encodeURIComponent(input.id)}`);
   target.searchParams.set("fields", "id,title,notes,due,status,completed,deleted,webViewLink");
   const task = await request("tasks", target, input.token);
   const markerText = marker(input.executionId);
   const notes = input.action.notes ? input.action.notes + "\n" + markerText : markerText;
   const completed = typeof task.completed === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(task.completed)
     ? Date.parse(task.completed) : NaN;
-  if (task.id !== input.id || task.deleted === true || task.status !== "completed" || !taskMatches(task, input.action, notes)
+  if (task.id !== input.id || task.status !== "completed" || !taskMatches(task, input.action, notes)
     || !Number.isFinite(completed) || completed < Math.floor(input.since / 1000) * 1000 || completed > Date.now() + 60_000) return null;
   const link = safeReceiptUrl(task.webViewLink, "tasks.google.com", "");
   return { id: input.id, ...(link && link !== "https://tasks.google.com/" ? { url: link } : {}) };
 }
 async function tasks(action:TaskAction,token:string,executionId:string):Promise<ActionProviderReceipt>{
   const markerText=marker(executionId),notes=action.notes?`${action.notes}\n${markerText}`:markerText;
-  const base=`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(action.taskListId)}`;
-  const inserted=await request("tasks",new URL(`${base}/tasks`),token,{method:"POST",body:JSON.stringify({title:action.title,notes,...(action.due?{due:`${action.due}T00:00:00.000Z`}:{})})},true);
-  if(typeof inserted.id!=="string"||!/^[A-Za-z0-9_-]{1,1024}$/.test(inserted.id))throw new ActionProviderError(502,"unknown","Google Tasks may have created the task, but returned no verifiable task ID.");
-  const get=new URL(`${base}/tasks/${encodeURIComponent(inserted.id)}`);
-  const verified=await uncertainReadback(request("tasks",get,token),"Google Tasks may have created the task, but read-back verification could not be completed.");
-  if(verified.id!==inserted.id||!taskMatches(verified,action,notes))throw new ActionProviderError(502,"unknown","Google Tasks created a task, but its exact details could not be verified.");
-  const link=typeof verified.webViewLink==="string"?safeReceiptUrl(verified.webViewLink,"tasks.google.com","https://tasks.google.com/"):"https://tasks.google.com/";
-  return receipt("tasks",inserted.id,link,"Task created and verified in Google Tasks.");
+  const inserted=await request("tasks",new URL(tasksUrl(action.taskListId)),token,{method:"POST",body:JSON.stringify({title:action.title,notes,...(action.due?{due:`${action.due}T00:00:00.000Z`}:{})})},true);
+  if(typeof inserted.id!=="string"||!taskIdPattern.test(inserted.id))throw new ActionProviderError(502,"unknown","Google Tasks may have created the task, but returned no verifiable task ID.");
+  const verified=await uncertainReadback(readTaskReceipt(action,token,inserted.id,notes,"Task created and verified in Google Tasks."),"Google Tasks may have created the task, but read-back verification could not be completed.");
+  if(!verified)throw new ActionProviderError(502,"unknown","Google Tasks created a task, but its exact details could not be verified.");
+  return verified;
 }
 
 export async function inspectGoogleTaskListTarget(listId:string,token:string):Promise<{id:string;title:string;url:string;type:"account"}>{
@@ -629,19 +633,21 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
   }
   if(action.kind==="task"){
     if(options.manual)throw new ActionProviderError(400,"failed","Manual task reconciliation is not supported; use the stored task execution marker.");
-    const base=`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(action.taskListId)}/tasks`,markerText=marker(executionId),matches:Json[]=[];
+    const base=tasksUrl(action.taskListId),markerText=marker(executionId),notes=action.notes?`${action.notes}\n${markerText}`:markerText,matches:Json[]=[];
     let pageToken:string|undefined;
     for(let page=0;page<5;page++){
       const url=new URL(base);url.searchParams.set("maxResults","100");url.searchParams.set("showCompleted","true");url.searchParams.set("showHidden","true");if(pageToken)url.searchParams.set("pageToken",pageToken);
       const result=await request("tasks",url,token);
-      for(const task of Array.isArray(result.items)?result.items as Json[]:[])if(String(task.notes??"").split("\n").includes(markerText)&&taskMatches(task,action,action.notes?`${action.notes}\n${markerText}`:markerText))matches.push(task);
+      for(const task of Array.isArray(result.items)?result.items as Json[]:[])if(taskMatches(task,action,notes))matches.push(task);
       if(!result.nextPageToken){pageToken=undefined;break;}
       if(typeof result.nextPageToken!=="string"||!result.nextPageToken)throw new ActionProviderError(502,"unknown","Google Tasks returned an invalid continuation while checking the execution marker.");
       pageToken=result.nextPageToken;
     }
     if(pageToken)throw new ActionProviderError(502,"unknown","Google Tasks reconciliation exceeded its safe read limit; the action will not be resent.");
-    if(matches.length!==1||typeof matches[0].id!=="string")return null;
-    return receipt("tasks",matches[0].id,"https://tasks.google.com/","Task found by execution marker and verified in Google Tasks.");
+    const id=matches[0]?.id;
+    if(matches.length!==1||typeof id!=="string"||!taskIdPattern.test(id))return null;
+    try { return await readTaskReceipt(action,token,id,notes,"Task found by execution marker and verified in Google Tasks."); }
+    catch(error) { if(error instanceof ActionProviderError&&[404,410].includes(error.status))return null;throw error; }
   }
   const pageId = action.pageId.replace(/-/g, "");
   if (!/^[0-9a-f]{32}$/i.test(pageId)) throw new ActionProviderError(400, "failed", "The selected Notion page ID is invalid.");

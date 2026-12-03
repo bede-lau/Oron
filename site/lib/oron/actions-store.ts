@@ -408,6 +408,15 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   }
   return update(owner,old,{...data,...(identity?{eventIdentity:identity}:{}),payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash,connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);
  }
+ // Use the concrete list from approval for the provider write and any outcome readback.
+ function providerPayload(payload:ActionPayload,approval:ActionRecord['approval']):ActionPayload{
+  if(payload.kind!=='task')return payload;
+  const listId=approval?.target?.id;
+  if(!approval?.accountId||approval.target?.type!=='account'||!listId||listId==='@default'||(payload.taskListId!=='@default'&&payload.taskListId!==listId)){
+   throw new ActionError(409,'The approved Google Tasks list could not be verified.');
+  }
+  return {...payload,taskListId:listId};
+ }
  const reviewAuthorityGuard=(authority?:ActionReviewAuthority)=>authority&&({
   sql:authority.sql+' AND ? > ?',bindings:[...authority.bindings,authority.expiresAt,now()],
  });
@@ -415,6 +424,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const old=await row(owner,id),a=record(old),payload=normalizeAction(a.payload);revision(a,v);
   if(a.status!=='approved'||!a.approval||a.approval.expiresAt<=now()||a.approval.hash!==await actionHash(payload))throw new ActionError(409,'A current approval of this exact action is required.');
   const connection=await bindLookupConnection(owner,a,await deps.connection(owner,a.payload));if(connection.fingerprint!==a.approval.connectionHash||(a.approval.accountId!==undefined&&connection.accountId!==a.approval.accountId)||a.payload.kind==='task'&&!a.approval.accountId||JSON.stringify(connection.target)!==JSON.stringify(a.approval.target))throw new ActionError(409,'The connected account changed. Review and approve again.');
+  const actionForProvider=providerPayload(payload,a.approval);
   // Duplicate recheck runs FIRST: an invite that appeared after approval is "already present", never a clash.
   let executionId=a.approval.id;
   const identity=a.eventIdentity??(payload.kind==='calendar'?{...(await canonicalEventIdentity(owner,{title:payload.title,start:payload.start,end:payload.end,calendarId:payload.calendarId,calendars:[payload.calendarId],allDay:payload.allDay,timeZone:payload.timeZone})),source:'payload' as const}:undefined);
@@ -461,7 +471,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   // Commit the one-use authorization before sending. A crash leaves executing,
   // which is reconciliation-only; no route can silently send it a second time.
   let receipt:ActionProviderReceipt|undefined,error:string|undefined,status:ActionRecord['status']='unknown';
-  try{receipt=await deps.execute(owner,payload,executionId,connection);status=receipt.verified?'succeeded':'unknown';if(!receipt.verified)error='The provider response needs read-back verification. Reconcile without resending.';}catch(e){const failure=e as {outcome?:string;message?:string};status=failure.outcome==='failed'?'failed':'unknown';error=failure.outcome?'The provider '+(status==='failed'?'rejected this action. Check connection permissions and review a new draft.':'outcome could not be verified. Reconcile before taking any further action.'):'The result is uncertain. Reconcile; this action will not be sent again.';}
+  try{receipt=await deps.execute(owner,actionForProvider,executionId,connection);status=receipt.verified?'succeeded':'unknown';if(!receipt.verified)error='The provider response needs read-back verification. Reconcile without resending.';}catch(e){const failure=e as {outcome?:string;message?:string};status=failure.outcome==='failed'?'failed':'unknown';error=failure.outcome?'The provider '+(status==='failed'?'rejected this action. Check connection permissions and review a new draft.':'outcome could not be verified. Reconcile before taking any further action.'):'The result is uncertain. Reconcile; this action will not be sent again.';}
   const data={...JSON.parse((await row(owner,id)).data),status,receipt,error,revision:claimed.revision+1};
   await database.prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND json_extract(data,'$.executionId')=? AND json_extract(data,'$.status')='executing'").bind(JSON.stringify(data),now(),owner,id,executionId).run();
   // A definitive provider rejection frees the identity for a fresh draft; an uncertain outcome keeps it until reconciled.
@@ -488,7 +498,28 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   }
   return execute(owner,id,approved.revision,authority,surface);
  }
- async function reconcile(owner:string,id:string,externalId?:unknown){const old=await row(owner,id),a=record(old);if(!['executing','unknown'].includes(a.status)||!a.executionId)return a;const connection=await deps.connection(owner,a.payload),accountMatches=a.approval?.accountId===undefined||connection.accountId===a.approval.accountId;if(!accountMatches||connection.fingerprint!==a.approval?.connectionHash&&(!connection.target||!a.approval?.target||connection.target.type!==a.approval.target.type||connection.target.id!==a.approval.target.id))throw new ActionError(409,'Reconnect the same account before checking this outcome.');let receipt:ActionProviderReceipt|null=null;let candidate=a.receipt;const manual=externalId!==undefined;if(manual){if(a.payload.kind!=='email'||typeof externalId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(externalId))throw new ActionError(400,'Use the exact Gmail message ID for this email.');candidate={provider:'gmail',externalId,url:'https://mail.google.com/mail/u/0/#all/'+encodeURIComponent(externalId),verified:false,detail:'Owner supplied message ID for read-only reconciliation.'};}const executionStartedAt=a.executionStartedAt||Math.max(a.createdAt,a.updatedAt-60000);try{receipt=await deps.reconcile(owner,a.payload,a.executionId,connection,{receipt:candidate,notBefore:executionStartedAt,manual});}catch{throw new ActionError(502,'The provider could not be checked. This action was not resent.');}const data={...JSON.parse(old.data),executionStartedAt,status:receipt?.verified?'succeeded':'unknown',receipt:receipt||a.receipt,error:receipt?.verified?undefined:'No verified result was found. This action will not be resent automatically.',revision:a.revision+1};return update(owner,old,data,connection,false,false);}
+ async function reconcile(owner:string,id:string,externalId?:unknown){
+  const old=await row(owner,id),a=record(old);
+  if(!['executing','unknown'].includes(a.status)||!a.executionId)return a;
+  const actionForProvider=providerPayload(a.payload,a.approval);
+  const connection=await deps.connection(owner,actionForProvider);
+  const accountMatches=a.approval?.accountId===undefined||connection.accountId===a.approval.accountId;
+  const sameTarget=!!connection.target&&connection.target.type===a.approval?.target?.type&&connection.target.id===a.approval?.target?.id;
+  if(!accountMatches||(!sameTarget&&(a.payload.kind==='task'||connection.fingerprint!==a.approval?.connectionHash))){
+   throw new ActionError(409,'Reconnect the same account before checking this outcome.');
+  }
+  let receipt:ActionProviderReceipt|null=null,candidate=a.receipt;
+  const manual=externalId!==undefined;
+  if(manual){
+   if(a.payload.kind!=='email'||typeof externalId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(externalId))throw new ActionError(400,'Use the exact Gmail message ID for this email.');
+   candidate={provider:'gmail',externalId,url:'https://mail.google.com/mail/u/0/#all/'+encodeURIComponent(externalId),verified:false,detail:'Owner supplied message ID for read-only reconciliation.'};
+  }
+  const executionStartedAt=a.executionStartedAt||Math.max(a.createdAt,a.updatedAt-60000);
+  try{receipt=await deps.reconcile(owner,actionForProvider,a.executionId,connection,{receipt:candidate,notBefore:executionStartedAt,manual});}
+  catch{throw new ActionError(502,'The provider could not be checked. This action was not resent.');}
+  const data={...JSON.parse(old.data),executionStartedAt,status:receipt?.verified?'succeeded':'unknown',receipt:receipt||a.receipt,error:receipt?.verified?undefined:'No verified result was found. This action will not be resent automatically.',revision:a.revision+1};
+  return update(owner,old,data,connection,false,false);
+ }
  async function cancel(owner:string,id:string,turn?:TurnFence|null,expectedRevision?:number){
   const old=await row(owner,id),a=record(old);
   if(expectedRevision!==undefined)revision(a,expectedRevision);
