@@ -774,3 +774,7 @@ A server-only lease per channel holds an opaque callback capability and a sealed
 ## 2026-12-03 · Bind quoted Calendar edits to the full provider title
 
 Persist the exact quote in the existing Calendar task state. Remove quoted content when interpreting the date and requested operation. Separate exact matching from the conversational person matcher, and recheck the raw provider title on the exact event before drafting. Scope model selection to the existing Calendar edit operation while retaining the owner’s title, date and location in the handler. Preserve the legacy edit path for requests that name a person without a quoted event title.
+
+## 2026-12-03 · Bind Google observations to the action’s original approval
+
+Apply the Google Tasks grant check to Gmail reply follow-ups through the observer adapter. Before token acquisition and provider reads, match the connection and permissions recorded in the approved action. At proof, source and notice time, use that action’s approval hash even for older Gmail proof rows. A different grant keeps unverified work open, suppresses evidence and discloses the connection issue in status. Reusing the exact original grant preserves ordinary retry. This keeps provider and scheduler responsibilities intact and leaves verified completion history intact.

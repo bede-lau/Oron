@@ -1,7 +1,7 @@
 import { ownerActions } from './actions';
 import { directActionContract, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
 import type { CommitmentReplyPair, CompletionDirectAction, SavedCompletionDirectAction } from './commitment-outcome-store';
-import { commitmentObservers, observationConnectionGuard } from './commitment-action-observers';
+import { approvedObservationConnectionGuard, commitmentObservers } from './commitment-action-observers';
 import { forgottenContextGuard } from './private-context-guard';
 import { sourceContextGuard } from './source-context-guard';
 import { db, get, type RecordItem } from './store';
@@ -161,10 +161,12 @@ export async function readDirectCompletion(owner:string, conversationId:string, 
   const confirmed = item.status === 'completed' && plan.state === 'verified' && evidence.verified;
   const observer = contract.observation ? commitmentObservers[contract.observation] : null;
   const observedProof = confirmed && observer ? plan.observation?.proof : undefined;
-  const connectionGuard = observedProof ? await observationConnectionGuard(owner, observedProof.connection) : null;
+  const connectionGuard = observedProof ? await approvedObservationConnectionGuard(owner, action, observedProof.connection) : null;
   const proofGuard = connectionGuard ? combined(connectionGuard,guard) : guard;
   const url = observer ? observedProof && connectionGuard ? observer.source(observedProof) : undefined
     : confirmed ? (contract.receiptSource ? contract.receiptSource(action) : action.receipt?.url) : undefined;
+  const observationBlocked = observer && plan.state === 'tracking' && evidence.verified
+    && !await approvedObservationConnectionGuard(owner, action);
   const summary = (observer ? !!connectionGuard : confirmed) ? contract.verified
     : item.status === 'completed' ? 'That commitment is marked done'
     : !['active','snoozed'].includes(item.status) ? 'That commitment is closed'
@@ -172,6 +174,7 @@ export async function readDirectCompletion(owner:string, conversationId:string, 
     : ['unknown','executing'].includes(action.status) ? `Still open. I couldn’t confirm the ${contract.service} result yet`
     : action.status === 'draft' ? `Still open. The ${contract.draft} is waiting for your approval`
     : action.status === 'approved' ? `Still open. The approved ${contract.draft} hasn’t run yet`
+    : observationBlocked ? 'Still open. I can’t verify this with the current Google connection'
     : contract.awaiting ?? `Still open. I’ll check the ${contract.service} result before marking it done`;
   return { summary, sources:url ? [{title:contract.sourceLabel,url}] : [], proofGuard, contextMessageRefs };
 }
@@ -253,7 +256,7 @@ export async function settleObservedCommitmentOutcomes(owner: string, now: numbe
     // Failed reads and services with no reply remain due on a later tick.
     const proof = await commitmentObservers[observation].read(owner, evidence.action).catch(() => null);
     if (!proof) return;
-    const connection = await observationConnectionGuard(owner, proof.connection);
+    const connection = await approvedObservationConnectionGuard(owner, evidence.action, proof.connection);
     if (!connection) return;
     const current = planGuard(owner, { ...item, updatedAt:claim.updated_at }, claimedPlan, "'active','snoozed'");
     const completed = { ...claimedPlan, state:'verified', observation:{ ...claimedPlan.observation, proof } };
@@ -283,7 +286,8 @@ export async function deliverObservedCommitmentNotices(owner: string, now: numbe
     if (!observation) continue;
     const where = planGuard(owner, item, plan, "'completed'");
     const evidence = item.title === plan.commitmentTitle ? await currentDirectEvidence(owner, String(item.commitment.conversationId), plan, now) : null;
-    const connection = await observationConnectionGuard(owner, watch.proof.connection);
+    const connection = evidence?.verified
+      ? await approvedObservationConnectionGuard(owner, evidence.action, watch.proof.connection) : null;
     const pair = telegramPairGuard(owner,watch.telegram);
     const guard = evidence?.verified && connection ? combined(connection,pair,evidence.guard) : null;
     const claimNotice = (onlyIf: ProofGuard) => database.prepare(
