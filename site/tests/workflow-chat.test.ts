@@ -1290,7 +1290,7 @@ test('empty public research suggests a better public query and leaves dependent 
  assert.deepEqual(result.actionIds,[]);
 });
 
-for (const mode of ['normal', 'resume named web plan', 'reopen active workflow check', 'reopen active workflow check after source change', 'stop named web plan before approval', 'stop named web plan after attempt', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch', 'unrelated inbox refresh', 'invitation changed on refresh', 'invitation removed on refresh', 'implicit cross-app request', 'model chooses not to launch', 'model invents a write'] as const) {
+for (const mode of ['normal', 'action receipt storage unavailable', 'resume named web plan', 'reopen active workflow check', 'reopen active workflow check after source change', 'stop named web plan before approval', 'stop named web plan after attempt', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch', 'unrelated inbox refresh', 'invitation changed on refresh', 'invitation removed on refresh', 'implicit cross-app request', 'model chooses not to launch', 'model invents a write'] as const) {
 test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (${mode})`, async t => {
  const viaWeb=mode.startsWith('web approval');
  const immediate=mode.startsWith('web approval verified immediately');
@@ -1725,8 +1725,38 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  }
  const {claimRun}=await import('../lib/oron/workflow-store.ts');
  t.mock.timers.setTime(verifiedAt);
- assert.ok(await claimRun('owner',runId,verifiedAt),'the ordinary workflow scheduler owns the run lease');
- await tickAt(verifiedAt);
+ if(mode==='action receipt storage unavailable'){
+  const database=environment.DB;
+  const prepare=database.prepare as (sql:string)=>Stmt;
+  const actionId=f.rows('action')[0].id;
+  let unavailableReads=0;
+  database.prepare=(sql:string)=>{
+   const statement=prepare(sql);
+   if(sql!=="SELECT * FROM records WHERE owner=? AND kind='action' AND id=?")return statement;
+   return {...statement,bind:(...values:SQLInputValue[])=>{
+    const bound=statement.bind(...values);
+    return {...bound,first:async()=>{
+     const row=await bound.first();
+     if(values[1]===actionId&&row&&JSON.parse(row.data).status==='succeeded'&&unavailableReads===0){
+      unavailableReads++;
+      throw new Error('The action record is temporarily unavailable');
+     }
+     return row;
+    }};
+   }};
+  };
+  t.after(()=>{database.prepare=prepare;});
+  await tickAt(verifiedAt);
+  assert.equal(unavailableReads,1,'the provider receipt is saved before the storage failure');
+  assert.equal(f.rows('action')[0].receipt?.verified,true);
+  assert.equal((await getRun('owner',runId))?.status,'paused_unknown','a read failure cannot mark a verified action missing or stop the plan');
+  assert.equal(f.rows('action').length,1);
+  assert.equal(f.rows('calendar-outcome-watch')[0].nextCheckAt,verifiedAt+60_000,'the next review rechecks progress on its own cadence');
+  assert.deepEqual([calendar.length,calGets,mail.length],[1,2,0]);
+ }else{
+  assert.ok(await claimRun('owner',runId,verifiedAt),'the ordinary workflow scheduler owns the run lease');
+  await tickAt(verifiedAt);
+ }
  assert.equal(calGets,2);
  assert.equal(buttons('Approve & run').length,1,'a concurrent workflow lease delays the next review, without losing it');
  const resumedAt=verifiedAt+WORKFLOW_LIMITS.leaseMs+1000;

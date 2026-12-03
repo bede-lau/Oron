@@ -789,6 +789,14 @@ Use the existing private commitment projection to show deadlines and distinct fo
 
 Extend the reviewed Telegram agenda with a separate, default-off commitment count. Count each currently unfinished commitment once when its deadline falls before the end of the chosen local day, or its scheduled follow-up falls during that day. Include earlier unfinished deadlines so they remain visible. Only the aggregate leaves the private workspace. Existing agenda schedules, reminder counts, Calendar access and on-demand Telegram privacy keep their previous behavior. Recheck the owner's enrolled workspace, reviewed private chat and exact selected record revisions before handing off. A commitment source that cannot be checked gets an unavailable label, never a zero count. [Zulip digest](https://github.com/zulip/zulip/blob/main/zerver/lib/digest.py)
 
+## 2026-12-03 · Recover a verified workflow action after storage interruption
+
+Use one action lookup for saved IDs and stable draft keys. Return missing only for the action store's explicit 404 and propagate temporary failures. The watcher retries advancement of the same run on its existing next-review interval after provider verification. Keep the saved receipt and lease authoritative. This prevents a read failure from making the plan terminal or restarting an earlier action.
+
+## 2026-12-03 · Continue restaurant detail questions from ordinary Telegram messages
+
+Keep a short-lived pointer to the most recently delivered dining message for each linked pair. Offer a dedicated model operation only for an open detail question. The router sees which field is missing, and the handler owns the original values. Recheck the exact pointer, pair and workflow revision before recording the owner's text. Confirming or declining a proposal, consenting to a search and checking an approval still require their existing reply bindings.
+
 ## 3 December · Review before clearing a private journal
 
 Pause keeps saved entries and turns off reports. A separate journal action lets the person open a review of the current entry count, export a copy, and confirm erasing the entries and pausing the journal. The confirmation binds the current enrolment, consent revision and exact entry set. The store can clear only that reviewed diary and returns a receipt with no entry data. Existing growth reminders are separately saved workspace items with their own controls.

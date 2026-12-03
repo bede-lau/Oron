@@ -33,7 +33,7 @@ import { allowLinkedPageStep, detectFamily, openAiPlanner, planWithModel, routeW
 import { executeRun, type EvidenceDoc, type ModelRequest, type SourceRef, type WorkflowAdapters } from './workflow-runner';
 import { cancelRun, claimPlanning, claimRun, conversationHead, conversationHeadGuard, createRun, markStale, currentLearningIdentity, currentPrivacyRevision, getRequest, getRun, listTemplates, ownWorkflowResponse, releasePlanning, reserveWorkflowRequest, resumableRuns, sameLearningIdentity, unfinalizedTerminalRuns, markLearningRecorded, runLiveGuard, runsLinkedToAction, saveRun, templateLifecycle, WorkflowLeaseLost, WorkflowRequestConflict, type WorkflowRequest } from './workflow-store';
 import { filterEligibleAutoMemories, autoMemorySnapshots } from './auto-memory';
-import { actionHash } from './actions-store';
+import { ActionError, actionHash } from './actions-store';
 import { evaluationValid, recordRunOutcome, successEvidenceIntact } from './workflow-learning';
 import { connectionGuardFor, googleConnection, lineageCurrent } from './workflow-lineage';
 
@@ -74,6 +74,13 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
   let sourcesPromise: Promise<RecordItem[]> | null = context.sources ? Promise.resolve(context.sources) : null;
   const sources = async () => scopedSources(await (sourcesPromise ??= loadChatSources(owner)), context.selectedSourceIds);
   const actions = ownerActions();
+  const getAction = async (id: string) => {
+    try { return await actions.get(owner, id); }
+    catch (error) {
+      if (error instanceof ActionError && error.status === 404) return null;
+      throw error;
+    }
+  };
   return {
     gmailSearch: async (query, _signal, options) => {
       const exact = options?.exact;
@@ -172,8 +179,8 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
       const lookupConnectionGuard = await connectionGuardFor(owner, run.lineage);
       return actions.create(owner, payload, { workflowRunId: run.id, conversationId: context.conversationId, idempotencyKey, turn: context.turn ?? null, ...(lookupConnectionGuard ? { lookupConnectionGuard } : {}), sourceRevisions: run.lineage.sourceRevisions, memoryRevisions: run.lineage.memoryRevisions ?? [], wikiRevisions: run.lineage.wikiRevisions ?? [], contextMessageRefs: run.lineage.contextMessageRefs, extraGuard: runLiveGuard(owner, run.id, context.fence, context.headGuard) });
     },
-    getAction: async id => { try { return await actions.get(owner, id); } catch { return null; } },
-    findActionByKey: async (idempotencyKey, run) => { try { return await actions.get(owner, 'action-' + await actionHash({ owner, conversationId: run.conversationId, key: idempotencyKey })); } catch { return null; } },
+    getAction,
+    findActionByKey: async (idempotencyKey, run) => getAction('action-' + await actionHash({ owner, conversationId: run.conversationId, key: idempotencyKey })),
     lineageCurrent: run => lineageCurrent(owner, run),
   };
 }
