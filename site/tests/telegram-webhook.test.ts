@@ -77,6 +77,7 @@ let taskDecisions: Array<{ name: string; args?: Record<string, unknown>; before?
 let taskRequests: Array<{tools:{name:string}[];input:string}> = [];
 let formCalls: unknown[][] = [];
 let diningModelCalls = 0;
+let diningDuringInterpretation: (()=>Promise<void>)|undefined;
 
 Object.assign(globalThis, {
   __oronTelegramFormApi: {
@@ -126,7 +127,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.hostname === 'api.openai.com') {
     if ((body.text as {format?:{name?:string}})?.format?.name === 'dining_request') {
       diningModelCalls++;
-      return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'availability_only',venue:'Noodle House',area:'',partySize:null,date:null,time:null,notes:''})}]}]});
+      await diningDuringInterpretation?.();
+      const message=JSON.parse(String(body.input)).message;
+      return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'availability_only',venue:'Noodle House',area:'',partySize:message==='2'?2:null,date:null,time:null,notes:''})}]}]});
     }
     assert.equal(body.tool_choice,'required');
     taskRequests.push(body as (typeof taskRequests)[number]);
@@ -148,7 +151,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   throw new Error(`Unexpected Telegram method ${method}`);
 }) as typeof fetch;
 
-const { keySet, saveSettings, seal, settings } = await import('../lib/oron/store.ts');
+const { keyGet, keySet, saveSettings, seal, settings } = await import('../lib/oron/store.ts');
 const { disconnectBot, registerWebhook, renderTelegramCalendarReview, saveBot, webhookRequest, webhookStatus } = await import('../lib/oron/telegram.ts');
 const owner = 'webhook-owner';
 const token = '12345:abcdefghijklmnopqrstuvwx';
@@ -181,6 +184,7 @@ async function fixture() {
   taskDecisions=[];
   formCalls=[];
   diningModelCalls=0;
+  diningDuringInterpretation=undefined;
   webhookUrl = '';
   sends = 0;
   webhookDeletes = 0;
@@ -751,6 +755,49 @@ test('dining extraction begins only after the model selects the requested table 
     assert.equal(askCalls,0);
     assert.equal(calendarWrites,0);
   } finally { database.close(); }
+});
+
+test('an ordinary Telegram message can answer the current dining detail question without reopening a review',async()=>{
+ const database=await fixture();enableTaskModel();
+ const chat={id:'chat-1',type:'private'},from={id:'user-1'};
+ let id=18790;
+ const send=(text:string)=>webhookRequest(request({update_id:++id,message:{text,chat,from}}),{waitUntil(){}});
+ try {
+  taskDecisions.push({name:'start_dining_lookup'});
+  await send('Check table availability at Noodle House');
+  assert.match(String(sentPayloads.at(-1)?.text),/How many people/);
+  taskDecisions.push({name:'continue_owner_conversation'});
+  await send('What’s on my calendar?');
+  assert.equal(askCalls,1);
+  assert.equal(diningModelCalls,1);
+  taskDecisions.push({name:'continue_recent_dining_details',before:async()=>assert.equal(diningModelCalls,1)});
+  await send('2');
+  assert.match(String(sentPayloads.at(-1)?.text),/Which day/);
+  assert.doesNotMatch(taskRequests.at(-1)!.input,/Noodle House|chat-1|user-1/);
+  assert.equal(askCalls,1);
+  assert.equal(diningModelCalls,2);
+  const {diningLatestPromptKey,diningWorkflowKey}=await import('../lib/oron/telegram-dining.ts');
+  const indexKey=diningLatestPromptKey(owner,'chat-1','user-1');
+  const latest=JSON.parse((await keyGet(indexKey))!);
+  const selectionCount=taskRequests.length;
+  await send('yes');
+  assert.equal(taskRequests.length,selectionCount,'an unbound approval cannot use the dining detail tool');
+  assert.equal(askCalls,2);
+  await keySet(indexKey,JSON.stringify({...latest,publishedAt:Date.now()-31*60_000}));
+  await send('Friday');
+  assert.equal(taskRequests.length,selectionCount,'an expired question is no longer offered');
+  assert.equal(askCalls,3);
+  await keySet(indexKey,JSON.stringify(latest));
+  const workflowKey=diningWorkflowKey(owner,latest.workflow);
+  const original=await keyGet(workflowKey);
+  taskDecisions.push({name:'continue_recent_dining_details'});
+  diningDuringInterpretation=()=>keySet(indexKey,JSON.stringify({...latest,messageId:latest.messageId+1}));
+  await send('Friday');
+  assert.equal(await keyGet(workflowKey),original,'a new prompt during extraction blocks the old detail write');
+  assert.match(String(sentPayloads.at(-1)?.text),/reply to the latest message/i);
+  assert.equal(calendarWrites,0);
+  assert.equal(reviewMarkups.length,0);
+ } finally { diningDuringInterpretation=undefined;database.close(); }
 });
 
 test('WhatsApp lookup needs a valid model tool and an unchanged private Telegram link',async()=>{

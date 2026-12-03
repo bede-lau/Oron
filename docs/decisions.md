@@ -792,3 +792,7 @@ Extend the reviewed Telegram agenda with a separate, default-off commitment coun
 ## 2026-12-03 · Recover a verified workflow action after storage interruption
 
 Use one action lookup for saved IDs and stable draft keys. Return missing only for the action store's explicit 404 and propagate temporary failures. The watcher retries advancement of the same run on its existing next-review interval after provider verification. Keep the saved receipt and lease authoritative. This prevents a read failure from making the plan terminal or restarting an earlier action.
+
+## 2026-12-03 · Continue restaurant detail questions from ordinary Telegram messages
+
+Keep a short-lived pointer to the most recently delivered dining message for each linked pair. Offer a dedicated model operation only for an open detail question. The router sees which field is missing, and the handler owns the original values. Recheck the exact pointer, pair and workflow revision before recording the owner's text. Confirming or declining a proposal, consenting to a search and checking an approval still require their existing reply bindings.

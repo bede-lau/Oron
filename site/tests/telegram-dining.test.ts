@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {diningKey,replyTelegramDining,startTelegramDining,type DiningVenue,type TelegramDiningDeps} from '../lib/oron/telegram-dining.ts';
+import {diningKey,recentDiningDetail,replyTelegramDining,startTelegramDining,type DiningVenue,type TelegramDiningDeps} from '../lib/oron/telegram-dining.ts';
 import {diningIntentOf,interpretDiningRequest,normalizeAvailabilityPage,officialSiteFrom,readOnlyDiningBrowser,type Availability,type BookingResult,type DiningBrowser,type DiningRequest} from '../lib/oron/dining.ts';
 
 const full:DiningRequest={intent:'reservation',venue:'Blue Heron',area:'Sheffield',partySize:4,date:'2026-12-04',time:'19:30',timeZone:'Europe/London',notes:''};
@@ -17,7 +17,7 @@ function harness(options:{requests?:DiningRequest[];venue?:DiningVenue|null;avai
  const deps:TelegramDiningDeps={
   send:async(chatId,text)=>{const id=next++;sent.push({chatId,text,id});return {message_id:id};},
   keyGet:async key=>keys.get(key)??null,
-  keyCas:async(key,expected,value)=>{if((keys.get(key)??null)!==expected)return false;keys.set(key,value);return true;},
+  keyCas:async(key,expected,value,guard)=>{if((keys.get(key)??null)!==expected||guard&&keys.get(guard.key)!==guard.value)return false;keys.set(key,value);return true;},
   interpret:async input=>{interpreted.push(input);return requests.length>1?requests.shift()!:requests[0];},
   findVenue:async query=>{queries.push(query);return options.venue===undefined?{name:'Blue Heron',officialSite:'https://blueheron.example',bookingLinks:['https://blueheron.example/book']}:options.venue;},
   browserFor:()=>options.driver===false?null:browser,
@@ -149,7 +149,11 @@ test('handoffs: platform, no official site, and no driver give the link and say 
  assert.equal(missing.last().text,'I can’t book Blue Heron for you: I couldn’t find the venue’s own booking page. Nothing is booked, you’ll need to finish it yourself');
  const noDriver=harness({driver:false});await noDriver.start();
  assert.equal(noDriver.last().text,'I can’t book Blue Heron for you: I can’t drive this booking page. Nothing is booked, you’ll need to finish it yourself\nhttps://blueheron.example/book');
- for(const h of [platform,missing,noDriver]){assert.equal([...h.keys.keys()].filter(key=>!key.startsWith('dining-workflow:')).length,0);assert.equal(await h.reply('yes'),false);}
+ for(const h of [platform,missing,noDriver]){
+  assert.equal(h.keys.has(diningKey('owner',h.last().id)),false,'a handoff never binds an actionable reply');
+  assert.equal(await recentDiningDetail(h.deps,'owner','100','200','2'),null,'a handoff never offers detail continuation');
+  assert.equal(await h.reply('yes'),false);
+ }
 });
 
 test('steps are bound to chat and user; an unrelated reply target is ignored',async()=>{
