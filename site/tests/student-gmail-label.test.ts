@@ -80,8 +80,11 @@ test('Gmail label application is exact, same-account, approved once, and read ba
  const publicText=JSON.stringify([view,reviewed,readyView,uncertain,receipt]);
  assert.doesNotMatch(publicText,/Label_1042|fixture-access|fixture-refresh/);
  // Selection proofs are randomized ciphertext. Check short Gmail IDs in visible data.
- for(const label of view.labels) assert.match(label.selection,/^[A-Za-z0-9+/]{16}\.[A-Za-z0-9+/]+={0,2}$/);
- const visibleView={...view,labels:view.labels.map(({selection,...visible})=>visible)};
+ const visibleLabels=view.labels.map(({selection,...visible})=>{
+  assert.match(selection,/^[A-Za-z0-9+/]{16}\.[A-Za-z0-9+/]+={0,2}$/);
+  return visible;
+ });
+ const visibleView={...view,labels:visibleLabels};
  assert.doesNotMatch(JSON.stringify([visibleView,reviewed,readyView,uncertain,receipt]),/\bm(?:9|11)\b/);
  assert.equal(f.calls.some(call=>call.path==='oauth2.googleapis.com/token'&&call.token.startsWith('fixture-refresh-')),false);
 });
