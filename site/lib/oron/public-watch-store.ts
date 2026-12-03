@@ -22,7 +22,7 @@ import { PUBLISHER_FEEDS, isPublisherFeedId, publisherFeedUrl, readPublisherFeed
 import { readMastodonAccount, MastodonWatchError } from './mastodon-watch';
 import { readBlueskyAccount, BlueskyWatchError, isBlueskyHandle } from './bluesky-watch';
 
-export type PublicWatchProposal = ({ url: string; intervalMinutes: number; condition: 'page_change' } | SpecialWatchRequest) & { id: string; expiresAt: number; youtubeApiOnly?:true };
+export type PublicWatchProposal = ({ url: string; intervalMinutes: number; condition: 'page_change' } | SpecialWatchRequest) & { id: string; expiresAt: number; youtubeApiOnly?:true;youtubeMode?:'data-api'|'push' };
 export type ParsedPublicWatchRequest = { url:string;intervalMinutes:number } | { condition:'topic_watch';query:string;intervalMinutes:number };
 
 function safePublicSearchTarget(input:string):string|null{
@@ -234,7 +234,9 @@ export async function verifyOwnerYouTubeWatchVideo(owner:string,url:string){
 /** Confirmed chat proposals produce one source and watch, fenced to the exact turn and proposal message. */
 export async function confirmPublicWatch(owner: string, conversationId: string, proposalMessageId: string, proposal: PublicWatchProposal, turn: TurnFence | undefined) {
   if (!turn || turn.conversationId !== conversationId) throw new HttpError(409, 'Please confirm this watch in the current conversation.');
-  if(proposal.youtubeApiOnly&&(proposal.condition!=='publisher_feed'||!isYouTubeFeedId(proposal.feedId)))throw new HttpError(400,'Review one verified YouTube channel.');
+  const youtube=proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId);
+  if((proposal.youtubeApiOnly||proposal.youtubeMode)&&!youtube)throw new HttpError(400,'Review one verified YouTube channel.');
+  if(proposal.youtubeApiOnly&&proposal.youtubeMode==='push')throw new HttpError(400,'Review this YouTube video with the Data API.');
   if (!/^[0-9a-f-]{36}$/i.test(proposal.id) || !Number.isInteger(proposal.intervalMinutes) || proposal.intervalMinutes < 60 || proposal.intervalMinutes > 10080 || !Number.isFinite(proposal.expiresAt) || proposal.expiresAt <= Date.now()) throw new HttpError(409, 'That watch proposal has expired. Please ask again.');
   const provider = proposal.condition === 'apple_price' ? 'apple-price' : proposal.condition === 'gov_news' ? 'gov-news' : proposal.condition === 'topic_watch' ? 'web-search-watch' : proposal.condition === 'publisher_feed' ? 'publisher-feed' : proposal.condition === 'mastodon_account' ? 'mastodon-account' : proposal.condition === 'bluesky_account' ? 'bluesky-account' : 'public-page';
   if (proposal.condition === 'page_change') publicWatchUrl(proposal.url);
@@ -252,8 +254,7 @@ export async function confirmPublicWatch(owner: string, conversationId: string, 
   const topic = proposal.condition === 'gov_news' ? proposal.topic : proposal.condition === 'topic_watch' ? proposal.query : proposal.condition === 'publisher_feed' ? proposal.query||undefined : proposal.condition === 'mastodon_account' || proposal.condition === 'bluesky_account' ? proposal.username : undefined;
   const now = Date.now();
   const deferredSearch=proposal.condition==='topic_watch';
-  const youtube=proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId);
-  const youtubeMode=youtube?(proposal.youtubeApiOnly||runtime().YOUTUBE_DATA_API_KEY?'data-api':'push'):undefined;
+  const youtubeMode=youtube?(proposal.youtubeApiOnly?'data-api':proposal.youtubeMode??(runtime().YOUTUBE_DATA_API_KEY?'data-api':'push')):undefined;
   const deferredPush=youtubeMode==='push';
   const snapshot = deferredPush
     ? {title:'YouTube uploads · '+sourceUrl.split('/').at(-1),url:sourceUrl,content:JSON.stringify({items:[]}),checkedAt:now,coverage:youtubePushCoverage,receipts:[],partialReason:'Waiting for YouTube to verify the subscription.'}

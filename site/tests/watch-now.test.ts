@@ -268,7 +268,7 @@ test('confirmed owner channel watch requires a verified push lease and sends one
   t.mock.method(Date,'now',()=>clock);
   runtimeEnv.SITE_ORIGIN='https://watch-push-fixture.chatgpt.site';
   runtimeEnv.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,43).toString('base64');
-  t.after(()=>{delete runtimeEnv.SITE_ORIGIN;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;});
+  t.after(()=>{delete runtimeEnv.SITE_ORIGIN;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.YOUTUBE_DATA_API_KEY;});
   await keySet('owner',owner);
   fake.sqlite.prepare('DELETE FROM records WHERE owner=?').run(owner);
   const {GET,POST}=await import('../app/api/[...path]/route.ts');
@@ -303,10 +303,13 @@ test('confirmed owner channel watch requires a verified push lease and sends one
   };
   const proposed=await say(chat,'Watch YouTube channel '+channel+' for new uploads hourly');
   assert.match(proposed.followUp||'',/confirm watch/i);
+  assert.match(proposed.summary,/public videos published after YouTube verifies the subscription/);
+  assert.doesNotMatch(proposed.summary,/latest 50/);
   identity.__oronAtomTestUser={userId:'other-owner'};assert.equal((await post(chat,'confirm watch')).status,403);
   identity.__oronAtomTestUser={userId:owner};
   const wrong=await say(other,'confirm watch');assert.match(wrong.summary,/no current watch proposal/i);
   assert.equal(requests.length,0);
+  runtimeEnv.YOUTUBE_DATA_API_KEY='added-after-review';
   const confirmed=await say(chat,'confirm watch');assert.match(confirmed.summary,/YouTube watch saved.*after YouTube verifies/);
   assert.equal(requests.length,0);
   const watchId=String(fake.sqlite.prepare("SELECT id FROM records WHERE owner=? AND kind='watch'").get(owner)?.id);
@@ -379,6 +382,12 @@ test('confirmed owner channel watch requires a verified push lease and sends one
   assert.equal(await closed.text(),'fixture-closed');
   assert.equal((await deliver()).status,404);
   assert.equal(telegramMessages.length,1);
+  const keyed=await say(other,'Watch YouTube channel '+channel+' for new uploads hourly');
+  assert.match(keyed.summary,/latest 50 public uploads/);
+  delete runtimeEnv.YOUTUBE_DATA_API_KEY;
+  const disconnected=await say(other,'confirm watch');
+  assert.match(disconnected.summary,/YouTube Data API connection is unavailable/i);
+  assert.equal(fake.sqlite.prepare("SELECT count(*) AS total FROM records WHERE owner=? AND kind='watch'").get(owner)?.total,1);
 });
 
 test('a continuous YouTube renewal keeps its mailbox and a lapsed lease starts a new cutoff',{concurrency:false},async t=>{
