@@ -172,6 +172,7 @@ function fixture(t:Context,options:{google?:boolean}={}){
 }
 const reviewTools=(route:{tools:string[]})=>route.tools.toSorted();
 const boundSourcedReview=/Oron matched this owner command to a sourced Calendar review in this conversation\./;
+const acceptedAttachmentReview=/Oron matched the explicit Calendar request to an accepted attachment\./;
 function assertSourcedCalendarControl(route:RouterRequest,message:string){
  assert.deepEqual(reviewTools(route),['clarify_request','review_sourced_calendar_event']);
  assert.deepEqual(route.input,{message,recentTurns:[],attachments:[]});
@@ -190,6 +191,7 @@ test('photo with the exact owner caption opens the sourced review with the real 
  assert.deepEqual(f.model.routes[0].input.attachments,[{name:`telegram-image-${update.message.message_id}.jpg`,mimeType:'image/jpeg'}]);
  assert.equal(f.model.routes[0].input.message,SCHEDULE);
  assert.doesNotMatch(f.model.routes[0].instructions,boundSourcedReview);
+ assert.match(f.model.routes[0].instructions,acceptedAttachmentReview);
  assert.equal(f.model.extractions.length,1);
  assert.deepEqual(f.model.extractions[0].types,['input_text','input_text','input_image']);
  assert.deepEqual(f.model.extractions[0].images,['data:image/jpeg;base64,'+base64(jpeg('caption'))],'the complete image bytes reach the model as input_image');
@@ -259,6 +261,7 @@ test('the captionless image review binds the draft command without sharing the u
  assert.equal(await f.deliver(f.text(SCHEDULE)),200);
  assert.match(f.lastSent(),/Check the event details from your upload/);
  assert.doesNotMatch(f.model.routes.at(-1)!.instructions,boundSourcedReview);
+ assert.match(f.model.routes.at(-1)!.instructions,acceptedAttachmentReview);
  assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
  assertSourcedCalendarControl(f.model.routes.at(-1)!,'Prepare calendar draft');
  assert.equal(f.model.extractions.length,1);
@@ -379,6 +382,7 @@ test('a provider booking or registration is never replaced by a calendar copy or
  for(const route of f.model.routes){
   assert.deepEqual(reviewTools(route),['clarify_request','explain_attachment_booking_limit']);
   assert.doesNotMatch(route.instructions,boundSourcedReview);
+  assert.doesNotMatch(route.instructions,acceptedAttachmentReview);
   assert.deepEqual(route.input.recentTurns,[]);
   assert.deepEqual(route.input.attachments,[]);
  }

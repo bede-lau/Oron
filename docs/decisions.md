@@ -744,3 +744,5 @@ Status and report commands previously bypassed selection. Add read and record as
 ## 2026-12-03 · Give the sourced Calendar router the confirmed review binding
 
 A recognized follow-up for an owner-bound attachment review passes a fixed binding instruction to the router. The scoped model call receives the original redacted control and the existing empty history and attachment list. The handler keeps the event details and validates the review. External Calendar writes still require a separate approval, and provider-booking requests use their separate scope.
+
+For an explicit Calendar request that refers to an accepted attachment, the router also receives a fixed read-only review instruction. This authorizes the existing handler to inspect the attached event before asking for missing fields. It does not prepare a draft or accept an approval.

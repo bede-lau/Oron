@@ -26,3 +26,5 @@ From the built copy's `site` directory, run the compiled fixture with:
 ```sh
 node --test --test-name-pattern='compiled Telegram routes attachment requests' tests/private-providers-workerd.e2e.mjs
 ```
+
+A later exact release-source rerun also reproduced clarification before any extraction for an explicit photo request. The scoped release passes a separate fixed instruction for accepted attachments, and only when the owner explicitly refers to the attached material. Missing details are still resolved by the same handler. The supervised Calendar action and distinct external-provider controls retain their existing scope.
