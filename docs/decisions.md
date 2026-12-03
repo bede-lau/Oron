@@ -722,3 +722,7 @@ Read one supported HTTPS page after consent. Check robots, text size and respons
 ## 2026-12-03 · Stop a named reviewed plan from another private chat
 
 The stop tool resolves a unique exact quoted title across authenticated owner chats. “This plan” and “latest” keep the current-chat scope. Save the acknowledgement in the invoking chat while comparing the original chat, review messages, current run, pending action versions and Telegram pair. Cancel the plan and close its unattempted actions in the same transaction. A claimed provider action retains its execution and receipt, and can be checked on demand without restarting the plan.
+
+## 2026-12-03 · Recover a direct action across private chats
+
+The action receipt watcher now compares its conversation to the saved direct action scope. It uses the original commitment conversation for links saved without a separate action scope. Reuse the same watch identity and receipt adapters. This keeps both chat lineages intact without copying the commitment or changing records already saved. An independent provider read still controls settlement, and the original Telegram pair and quiet hours still control delivery.

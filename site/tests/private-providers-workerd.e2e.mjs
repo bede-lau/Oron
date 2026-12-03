@@ -3,6 +3,7 @@ import {readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
 import {Log,LogLevel,Miniflare} from 'miniflare';
+import {TICK_PATH,tickHeaders} from '../../scheduler-service/index.mjs';
 
 // Run from site/ after build. All authorities, provider data and recipients are synthetic.
 const origin='https://private-providers-fixture.chatgpt.site';
@@ -14,6 +15,7 @@ const grocery='/api/student-workspace/grocery',grocer='https://hodmedods.co.uk';
 const groceryCatalogue='/api/2026-10/graphql.json';
 const telegram='/api/student-workspace/telegram';
 const telegramSecret='private-provider-fixture-webhook';
+const schedulerSecret='private-provider-fixture-signed-scheduler';
 const bot='123456:fixture_token_abcdefghijklmnopqrstuvwxyz';
 const voiceCredential='fake-transcription-fixture-only';
 const bridge={mode:'isolated-loopback-v1',origin:'http://127.0.0.1:18391',instance:'fixture-appointment-isolated-01',
@@ -34,6 +36,7 @@ async function openWorker(t,handle,allowCancellation=false){
    STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_GROCERY_PARTICIPANTS:roster,
    STUDENT_DINING_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
+   SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',
    OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
   async outboundService(req){
    const url=new URL(req.url);
@@ -76,7 +79,12 @@ async function openWorker(t,handle,allowCancellation=false){
   assert.equal(review.status,'review');
   assert.equal((await api(actor,telegram,{operation:'confirm',version:review.version})).status,'linked');
  }
- return {api,db,update,hook,link,unexpected};
+ async function tick(){
+  const response=await worker.dispatchFetch(origin+TICK_PATH,{method:'POST',
+   headers:tickHeaders(schedulerSecret,Date.now(),{automationId:'compiled-private-providers-fixture'}),body:'{}'});
+  assert.equal(response.status,200,await response.text());
+ }
+ return {api,db,update,hook,link,tick,unexpected};
 }
 
 test('compiled grocery interpretation keeps unmatched text private and review preserves the exact budget condition',{timeout:30_000},async t=>{
@@ -1062,13 +1070,16 @@ test(stopAfterCalendar?'compiled Telegram stops a named web plan and keeps its v
 });
 }
 
-test('compiled Telegram action can finish a commitment saved in a separate private chat',{timeout:30_000},async t=>{
+for(const recover of [false,true])
+test(recover?'compiled scheduler recovers a reviewed Calendar receipt across private chats'
+ :'compiled Telegram action can finish a commitment saved in a separate private chat',{timeout:30_000},async t=>{
  const eventsPath='/calendar/v3/calendars/primary/events',mailId='synthetic-gmail-source';
  const router=(name,args)=>Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
  const task='Send the fixture workshop slides',title='Workshop handoff',date=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
  const booking='Add the Calendar event “'+title+'” on '+date+' from 7 pm to 7:15 pm UTC.';
  const link='Mark my commitment “'+task+'” done once the Calendar event “'+title+'” is verified as added.';
  const calls=[],writes=[],receipts=[],routes=[];
+ let receiptAvailable=!recover;
  const wire=await openWorker(t,async (request,url)=>{
   if(url.origin==='https://api.openai.com'){
    const body=await request.json(),msg=JSON.parse(body.input).message;
@@ -1090,6 +1101,7 @@ test('compiled Telegram action can finish a commitment saved in a separate priva
    }
    if(writes.length&&url.pathname===eventsPath+'/'+writes[0].id){
     receipts.push(url.pathname);
+    if(!receiptAvailable)return new Response(null,{status:503});
     return Response.json({...writes[0],status:'confirmed',htmlLink:'https://calendar.google.com/event?eid='+writes[0].id});
    }
    if(url.pathname.endsWith('/freeBusy'))return Response.json({calendars:{primary:{busy:[]}}});
@@ -1135,10 +1147,25 @@ test('compiled Telegram action can finish a commitment saved in a separate priva
  const card=calls.findLast(item=>item.method==='editMessageReplyMarkup');
  assert.equal(card?.reply_markup.inline_keyboard[0][0].text,'Approve & run');
  const approval={update_id:49009,callback_query:{id:'cross-approval',from:{id:901},message:{message_id:card.message_id,chat:{id:901,type:'private'}},data:card.reply_markup.inline_keyboard[0][0].callback_data}};
- await wire.hook(approval);
- await wire.hook(approval);
- assert.equal(writes.length,1);
- assert.equal(receipts.length,1);
+ if(recover){
+  const savedAction=await wire.db.prepare("SELECT id,data FROM records WHERE owner=? AND kind='action'").bind(owner).first();
+  const accepted=await wire.api(owner,'/api/actions/'+savedAction.id+'/confirm',{revision:JSON.parse(savedAction.data).revision});
+  assert.equal(accepted.status,'unknown');
+  assert.deepEqual([writes.length,receipts.length,(await commitment()).status],[1,1,'active']);
+  await wire.tick();
+  assert.deepEqual([writes.length,receipts.length,(await commitment()).status],[1,1,'active']);
+  await wire.db.prepare("UPDATE records SET data=json_set(data,'$.executionStartedAt',?) WHERE id=?")
+   .bind(Date.now()-16*60_000,savedAction.id).run();
+  receiptAvailable=true;
+  await wire.tick();
+  await wire.tick();
+  assert.deepEqual([writes.length,receipts.length],[1,2]);
+  assert.equal(calls.filter(item=>item.method==='sendMessage'&&item.text==='Booked').length,1);
+ }else{
+  await wire.hook(approval);
+  await wire.hook(approval);
+  assert.deepEqual([writes.length,receipts.length],[1,1]);
+ }
  assert.equal((await commitment()).status,'completed');
  await wire.hook(wire.update(901,{text:'How’s “'+task+'” going? Cite the source'}));
  const notice=calls.findLast(item=>item.method==='sendMessage');
