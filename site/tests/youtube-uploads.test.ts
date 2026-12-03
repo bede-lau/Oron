@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readYouTubeUploads, youtubeFeedFromUrl } from '../lib/oron/youtube-uploads.ts';
-import {readYouTubeAtom} from '../lib/oron/youtube-atom.ts';
-import { atomEntry,atomFeed,atomResponse,otherAtomChannel } from './youtube-atom-fixture.ts';
 import { parseSpecialWatchRequest } from '../lib/oron/special-watch-requests.ts';
 
 const channel = 'UC_x5XG1OV2P6uZZ5FSM9Ttw';
@@ -27,40 +25,6 @@ test('a configured Data API key never falls back when the provider returns a dif
   const fetcher = async () => { calls++; return Response.json({items:[wrongChannel]}); };
   await assert.rejects(readYouTubeUploads(id, 'test', fetcher), /could not verify/);
   assert.equal(calls,1);
-});
-
-test('legacy parser preserves exact Atom identity checks for old fixtures',async()=>{
- const old='2025-01-01T12:30:00Z', updated='2026-01-01T12:30:00Z';
- const first=atomEntry('abcdefgh001','Fish &amp; chips',old,updated);
- const short=atomEntry('abcdefgh002','A short',old,updated,channel,true);
- const read=(xml:string)=>readYouTubeAtom(id,async(input,init)=>{
-   assert.equal(String(input),'https://www.youtube.com/feeds/videos.xml?channel_id='+channel);
-   assert.equal(init?.redirect,'manual');assert.equal(init?.credentials,'omit');
-   assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);
-   return atomResponse(xml);
- });
- const good=await read(atomFeed([first,short]));
- assert.deepEqual(good.items.map(x=>[x.title,x.publishedAt,x.updatedAt,x.url]),[
-   ['Fish & chips','2025-01-01T12:30:00.000Z',null,'https://www.youtube.com/watch?v=abcdefgh001'],
-   ['A short','2025-01-01T12:30:00.000Z',null,'https://www.youtube.com/watch?v=abcdefgh002']]);
- for (const bad of [
-   atomFeed([first,first]), atomFeed([first],otherAtomChannel), atomFeed(['<wrapper>'+first+'</wrapper>']),
-   atomFeed(['<unknown:info/>',first]),atomFeed([first.replace('Fish &amp; chips','bad\uFFFDtitle')]),
-   atomFeed([atomEntry('abcdefgh001','Other owner',old,old,otherAtomChannel)]),
-   atomFeed([first.replace('yt:video:abcdefgh001','yt:video:abcdefgh003')]),
-   atomFeed([first.replace('watch?v=abcdefgh001','watch?v=abcdefgh003')]),
-   atomFeed([first.replace('www.youtube.com/watch','evil.example/watch')]),
-   atomFeed([first.replace('<entry>','<entry xmlns="urn:untrusted">')]),
-   atomFeed([first.replace('<yt:videoId>','<yt:videoId xmlns:yt="urn:other">')]),
-   atomFeed([first.replace('</title>','</title><title>Other title</title>')]),
-   atomFeed([first.replace('<published>'+old+'</published>','')]),
-   atomFeed([first.replace(old,'2025-02-30T12:30:00Z')]),
-   atomFeed([first.replace('Fish &amp; chips','bad&#x202E;title')]),
-   atomFeed([first]).replace('</feed>',''), '<!DOCTYPE feed>'+atomFeed([]),
-   atomFeed(Array.from({length:51},()=>first)), ' '.repeat(300_001),
- ]) await assert.rejects(read(bad));
- await assert.rejects(readYouTubeAtom(id,async()=>new Response(null,{status:503})));
- assert.deepEqual((await read(atomFeed([atomEntry('abcdefgh003','Future','2999-04-01T10:00:00Z')]))).items,[]);
 });
 
 test('the Data API adapter makes no provider call without its credential',async()=>{

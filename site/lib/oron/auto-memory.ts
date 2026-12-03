@@ -102,18 +102,25 @@ async function enqueueBackfill(owner:string,limit:number){
  const rows=(await db().prepare(`SELECT r.id,r.kind FROM records r WHERE r.owner=? AND ((r.kind='message' AND json_extract(r.data,'$.role')='user' AND COALESCE(json_extract(r.data,'$.privateCalculation'),0)<>1 AND COALESCE(json_extract(r.data,'$.generatedPrompt'),0)<>1 AND COALESCE(json_extract(r.data,'$.memoryPendingDelivery'),0)<>1 AND json_type(r.data,'$.content')='text' AND json_extract(r.data,'$.content') NOT LIKE '/%' AND json_extract(r.data,'$.content')<>'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.' AND ${SYNTHETIC_QA_SQL_EXCLUSION('r')}) OR (r.kind='source-document' AND ((json_extract(r.data,'$.ownerAuthored')=1 AND json_extract(r.data,'$.provider')='gmail') OR json_extract(r.data,'$.provider') IN ('notion','drive')) AND ${SYNTHETIC_QA_SQL_EXCLUSION('r')} AND NOT EXISTS (SELECT 1 FROM records ps WHERE ps.owner=r.owner AND ps.kind='source' AND ps.id=json_extract(r.data,'$.sourceId') AND json_extract(ps.data,'$.syntheticQa')=1))) AND ${UNQUEUED_ANCHOR_SQL} ORDER BY r.created_at DESC LIMIT ?`).bind(owner,owner,owner,limit).all<{id:string;kind:'message'|'source-document'}>()).results||[];
  let n=0;for(const row of rows)if(await enqueueMemoryAnchor(owner,row.kind,row.id))n++;return n;
 }
+type AnchorParent = {sourceKey:string;id:string|null;data:string|null};
 async function anchor(owner:string,kind:string,id:string):Promise<Anchor|null>{
- const row=await db().prepare('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<Row>();if(!row)return null;const data=JSON.parse(row.data) as Data;
+ const row=await db().prepare('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<Row>();
+ return row ? anchorFromRow(owner,kind,row) : null;
+}
+async function anchorFromRow(owner:string,kind:string,row:Row,parent?:AnchorParent):Promise<Anchor|null>{
+ const id=row.id,data=JSON.parse(row.data) as Data;
  if(kind==='message'){
   if(data.role!=='user'||typeof data.content!=='string'||!data.content.trim()||data.content.startsWith('/')||data.generatedPrompt===true||data.privateCalculation===true||data.memoryPendingDelivery===true||data.syntheticQa===true||data.content==='Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.')return null;
   // Explicit habits enter the two-conversation, human-reviewed pathway. Do not
   // let the general extractor create an unreviewed preference from one turn.
   if(observeBehaviorCorrection({messageId:id,conversationId:String(data.conversationId||''),content:data.content,observedAt:row.created_at}))return null;
-  const conversation=await db().prepare("SELECT id FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner,data.conversationId).first();const origin=runtime().SITE_ORIGIN;if(!conversation||!origin)return null;
+  const conversation=parent&&parent.sourceKey===data.conversationId ? parent.id!==null : !!(await db().prepare("SELECT id FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner,data.conversationId).first());
+  const origin=runtime().SITE_ORIGIN;if(!conversation||!origin)return null;
   return {id,kind:'chat',content:data.content,ownerAuthored:true,observedAt:row.created_at,url:new URL('/chat-source/'+encodeURIComponent(id),origin).toString(),conversationId:data.conversationId,raw:row.data};
  }
  if(kind!=='source-document'||data.syntheticQa===true||!['gmail','drive','notion'].includes(data.provider)||(data.provider==='gmail'&&data.ownerAuthored!==true)||typeof data.learningBody!=='string'||!data.learningBody.trim()||typeof data.url!=='string'||!/^https:\/\//.test(data.url))return null;
- const parent=await db().prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").bind(owner,data.sourceId).first<{data:string}>();if(!parent)return null;const p=JSON.parse(parent.data);
+ const parentData=parent&&parent.sourceKey===data.sourceId ? parent.data : (await db().prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").bind(owner,data.sourceId).first<{data:string}>())?.data??null;
+ if(parentData===null)return null;const p=JSON.parse(parentData);
  // A machine-flagged synthetic source (or document) is never learning evidence.
  if(p.syntheticQa===true)return null;
  const expiry=typeof p.expiresAt==='number'?p.expiresAt:typeof p.expiresAt==='string'?(Date.parse(p.expiresAt)||Number(p.expiresAt)):Infinity;
@@ -181,18 +188,73 @@ async function saveFact(owner:string,a:Anchor,fact:ReturnType<typeof parseMemory
 }
 export async function suppressAutoMemory(owner:string,factKey:string,details:SuppressionDetails={}){const ids=await suppressionIds(owner,factKey,details),now=Date.now();if(ids.length)await db().batch(ids.map(id=>db().prepare("INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'memory-suppression','{}',?,?)").bind(id,owner,now,now)));}
 
+type MemoryAnchorRequest = {id:string;kind:'message'|'source-document'};
+type MemoryAnchorRow = Row & {kind:string;parentId:string|null;parentData:string|null;parentKey:string|null};
+const MEMORY_EVIDENCE_BATCH_KEYS=100;
+const memoryParentPath="CASE a.kind WHEN 'message' THEN '$.conversationId' ELSE '$.sourceId' END";
+const memoryAnchorKey=(kind:string,id:string)=>JSON.stringify([kind,id]);
+
+async function readMemoryAnchorRows(owner:string,requests:MemoryAnchorRequest[]):Promise<MemoryAnchorRow[]>{
+ try{
+  // The eligibility check uses learningBody, not the duplicated document content or source aggregate.
+  return (await db().prepare(`WITH requested_memory_evidence AS (
+    SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.kind') AS kind FROM json_each(?)
+  )
+  SELECT a.id,a.kind,a.created_at,a.updated_at,p.id AS parentId,
+    CASE WHEN json_type(a.data,${memoryParentPath})='text' THEN json_extract(a.data,${memoryParentPath}) END AS parentKey,
+    CASE WHEN a.kind='source-document' AND json_valid(a.data) THEN json_remove(a.data,'$.content') ELSE a.data END AS data,
+    CASE WHEN a.kind='source-document' THEN
+      CASE WHEN json_valid(p.data) THEN json_remove(p.data,'$.content','$.captureKey') ELSE p.data END
+    END AS parentData
+  FROM requested_memory_evidence r CROSS JOIN records a ON a.id=r.id AND a.kind=r.kind AND a.owner=?
+  LEFT JOIN records p ON p.owner=a.owner
+    AND p.kind=CASE a.kind WHEN 'message' THEN 'conversation' ELSE 'source' END
+    AND p.id=json_extract(a.data,${memoryParentPath})
+    AND json_type(a.data,${memoryParentPath})='text'`)
+   .bind(JSON.stringify(requests),owner).all<MemoryAnchorRow>()).results||[];
+ }catch(error){
+  // An oversized read is safe to split. All other database errors still propagate.
+  if(requests.length<2||!(error instanceof Error)||!error.message.includes('D1 query result exceeded the maximum response size limit'))throw error;
+  const middle=Math.floor(requests.length/2);
+  return [...await readMemoryAnchorRows(owner,requests.slice(0,middle)),...await readMemoryAnchorRows(owner,requests.slice(middle))];
+ }
+}
+
+async function loadMemoryAnchors(owner:string,requests:Map<string,MemoryAnchorRequest>){
+ const anchors=new Map<string,Anchor|null>(),keys=[...requests.values()];
+ for(let start=0;start<keys.length;start+=MEMORY_EVIDENCE_BATCH_KEYS){
+  const rows=await readMemoryAnchorRows(owner,keys.slice(start,start+MEMORY_EVIDENCE_BATCH_KEYS));
+  for(const row of rows){
+   // Preserve the driver's original binding affinity for unusual legacy references.
+   const parent=row.parentKey===null ? undefined : {sourceKey:row.parentKey,id:row.parentId,data:row.parentData};
+   anchors.set(memoryAnchorKey(row.kind,row.id),await anchorFromRow(owner,row.kind,row,parent));
+  }
+ }
+ return anchors;
+}
+
 /** Fail closed if the exact original capture or owner message no longer exists. */
 export async function filterEligibleAutoMemories<T extends Data>(owner:string,memories:T[]):Promise<T[]>{
  const behaviorRows=await behaviorEvidenceRowsForMemories(owner,memories.filter(isBehaviorMemory));
- const checked=await Promise.all(memories.map(async memory=>{
-  // Machine-flagged synthetic QA records are never eligible for normal recall or lineage.
+ const requests=new Map<string,MemoryAnchorRequest>();
+ const proofs=memories.map(memory=>{
   if(isSyntheticQaRecord(memory))return false;
   if(isBehaviorMemory(memory))return !!behaviorRows.get(memory);
   if(!memory.learned?.evidence?.length)return memory.origin!=='auto';
-  const evidence=memory.learned?.evidence?.[0];if(!evidence||typeof evidence.anchorId!=='string'||typeof evidence.quote!=='string')return false;
-  const a=await anchor(owner,evidence.kind==='chat'?'message':'source-document',evidence.anchorId);
-  return !!a&&a.content.includes(evidence.quote)&&a.url===evidence.url&&await hash(a.content)===evidence.contentHash;
- }));return memories.filter((_,i)=>checked[i]);
+  const evidence=memory.learned.evidence[0];
+  if(!evidence||typeof evidence.anchorId!=='string'||typeof evidence.quote!=='string')return false;
+  const kind=evidence.kind==='chat'?'message':'source-document';
+  const key=memoryAnchorKey(kind,evidence.anchorId);
+  requests.set(key,{id:evidence.anchorId,kind});
+  return {key,quote:evidence.quote,url:evidence.url,contentHash:evidence.contentHash};
+ });
+ const anchors=await loadMemoryAnchors(owner,requests);
+ const checked=await Promise.all(proofs.map(async proof=>{
+  if(typeof proof==='boolean')return proof;
+  const a=anchors.get(proof.key);
+  return !!a&&a.content.includes(proof.quote)&&a.url===proof.url&&await hash(a.content)===proof.contentHash;
+ }));
+ return memories.filter((_,i)=>checked[i]);
 }
 /** Reviewed habits remain usable only while every exact owner correction still exists. */
 const isBehaviorMemory=(memory:Data)=>memory.origin==='behavior-correction'||memory.behaviorKey!==undefined||memory.learned?.reviewedBehavior===true;

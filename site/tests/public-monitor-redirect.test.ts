@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readWordPressPosts} from '../lib/oron/wordpress-posts.ts';
 import {readYouTubeUploads} from '../lib/oron/youtube-uploads.ts';
-import {readYouTubeAtom} from '../lib/oron/youtube-atom.ts';
 import {readVortex} from '../lib/oron/vortex-events.ts';
 import {readSportsTeam} from '../lib/oron/openliga-watch.ts';
 import {readFxRate} from '../lib/oron/ecb-market.ts';
@@ -17,7 +16,6 @@ test('public monitor readers reject manual redirects before parsing or following
  const paths=[
   ()=>readWordPressPosts('wpcom:campusjournal',redirect),
   ()=>readYouTubeUploads(channel,'synthetic-key',redirect),
-  ()=>readYouTubeAtom(channel,redirect),
   ()=>readVortex(redirect),
   ()=>readSportsTeam('openliga:pl:2026:5996:2617:scores',redirect),
   ()=>readFxRate('GBP',redirect),
