@@ -11,6 +11,8 @@ import { parseCalendarAgendaRequest } from './calendar-agenda-intent';
 import { validTimeZone } from './schedule-time';
 import { researchWeb } from './web-research';
 import { loadSourceDocuments } from './source-documents';
+import { linkedVaultSection, rankLinkedVault } from './linked-vault';
+import { sourceCitationUrl } from './source-links';
 import { createResearchChild, joinResearchChild, runResearchChild } from './research-subtask';
 import type { CompositionAdapters, CompositionEvidence } from './composition-contracts';
 import { admitComposedIntent, compositionEvidenceProviders } from './integration-admission';
@@ -115,9 +117,27 @@ export function defaultCompositionAdapters(owner: string, selectedSourceIds: str
     },
     vault: async child => {
       const sources = await scopedSources('note', 'vault');
-      const docs = await loadSourceDocuments(owner, sources, child.scope);
+      const indexed = await loadSourceDocuments(owner, sources, child.scope);
+      const indexedIds = new Set(indexed.map(doc => doc.sourceId));
+      const saved = sources.filter(source => !source.docSyncToken && !indexedIds.has(source.id) && typeof source.content === 'string')
+        .map(source => ({ id: source.id, sourceId: source.id, title: String(source.title || 'Vault note'),
+          content: String(source.content), url: sourceCitationUrl(source, runtime().SITE_ORIGIN) ?? undefined }));
+      const linked = rankLinkedVault([...indexed, ...saved], sources, child.scope, 8, selectedSourceIds !== null);
+      const selected = new Set(linked.ranked.map(doc => doc.sourceId));
+      // An action joining this lane persists the revisions of the returned documents.
+      // Avoid passing a summary if that join cannot also bind its originals.
+      const complete = linked.evidenceIds.every(id => selected.has(id));
+      const docs = linked.ranked.filter(doc => complete || linked.kinds.get(doc.id) !== 'wiki');
       if (!docs.length) throw new Error('No eligible vault evidence matched this request.');
-      return { evidence: docs.slice(0, 8).map(doc => evidence(doc.id, String(doc.title || 'Vault note'), String(doc.url || ''), ['vault.sourceId'])), documents: docs.slice(0, 8).map(doc => ({ id: doc.id, sourceId: doc.sourceId || null, content: String(doc.content || ''), provider: 'vault' })), sourceRevisions: refsFor(sources, docs.map(doc => doc.sourceId)) };
+      return {
+        evidence: docs.map(doc => evidence(doc.id, doc.title || 'Vault note', doc.url, ['vault.sourceId'])),
+        documents: docs.map(doc => {
+          const heading = linked.headings.get(doc.id);
+          const content = doc.content || '';
+          return { id: doc.id, sourceId: doc.sourceId, content: (heading ? linkedVaultSection(content, heading) : content).slice(0, 6000), provider: 'vault' };
+        }),
+        sourceRevisions: refsFor(sources, docs.map(doc => doc.sourceId)),
+      };
     },
     calendar: async child => {
       const ownerSettings = await settings(owner), timeZone = validTimeZone(ownerSettings.timeZone) ? String(ownerSettings.timeZone) : 'Europe/London';
@@ -188,9 +208,9 @@ export function defaultCompositionAdapters(owner: string, selectedSourceIds: str
   };
   // Selecting saved sources is a capture-only boundary. Never silently broaden
   // those captures into an account-wide live search, including Gmail history.
-  if(selectedSourceIds!==null)for(const lane of ['calendar','gmail','drive','notion','github','vault'] as const){
+  if(selectedSourceIds!==null)for(const lane of ['calendar','gmail','drive','notion','github'] as const){
     adapters[lane]=async child=>{
-      const sources=await scopedSources(lane==='vault'?'note':lane,lane==='vault'?'vault':undefined);
+      const sources=await scopedSources(lane);
       const docs=(await loadSourceDocuments(owner,sources,child.scope)).slice(0,12);
       if(!docs.length)throw new Error('No evidence matched within the selected saved captures.');
       return {evidence:docs.map(doc=>evidence(doc.id,doc.title,doc.url,['selected_source.capture'])),documents:docs.map(doc=>({id:doc.id,sourceId:doc.sourceId,content:doc.content,provider:lane})),sourceRevisions:refsFor(sources,docs.map(doc=>doc.sourceId))};
