@@ -189,7 +189,12 @@ function safeHistory(turns:Data[]){
 
 /** `activeCalendarEvent` is the typed unresolved event plus its saved human request. */
 const ROUTER_ATTEMPT_MS=15_000,ROUTER_MAX_ATTEMPTS=2,ROUTER_TOTAL_MS=30_000;
-export async function routeUserTurn(input:{message:string;priorTurns:Data[];timeZone:string;webAllowed:boolean;selectedSources:boolean;attachments:{name:string;mimeType:string}[];activeCalendarEvent?:{knownFields:Data;originalHumanRequest:string}|null;activeCalendarDraft?:Data|null;invitationBooking?:{title:string;status:string}|null;allowInvitationBooking?:boolean;allowWorkflowProgress?:boolean;allowWorkflowPlanning?:boolean;allowCommitmentCapture?:boolean;commitmentInventory?:{pageAvailable:boolean;hasMore:boolean};allowLumaSignup?:boolean;confirmedCommitment?:string|null;scope?:TurnScope;telegramTasks?:readonly TelegramTaskTool[];workspaceTasks?:readonly WorkspaceTaskTool[];groceryReview?:'latest'|'earlier'}):Promise<TurnDispatch>{
+const sourcedCalendarInstructions={
+ bound_review:'Oron matched this owner command to a sourced Calendar review in this conversation. Choose review_sourced_calendar_event for this command. The handler has the exact review and checks missing details and expiration. Do not ask which event the command refers to. A Calendar write still requires separate owner approval. Provider booking is a separate action.',
+ accepted_attachment:'Oron matched the explicit Calendar request to an accepted attachment. Choose review_sourced_calendar_event. The review tool reads the supplied file and asks for any event details it cannot verify. The owner has already asked for the review. A draft and any separate Calendar approval come later.',
+} as const;
+
+export async function routeUserTurn(input:{message:string;priorTurns:Data[];timeZone:string;webAllowed:boolean;selectedSources:boolean;attachments:{name:string;mimeType:string}[];activeCalendarEvent?:{knownFields:Data;originalHumanRequest:string}|null;activeCalendarDraft?:Data|null;sourcedCalendarContext?:keyof typeof sourcedCalendarInstructions;invitationBooking?:{title:string;status:string}|null;allowInvitationBooking?:boolean;allowWorkflowProgress?:boolean;allowWorkflowPlanning?:boolean;allowCommitmentCapture?:boolean;commitmentInventory?:{pageAvailable:boolean;hasMore:boolean};allowLumaSignup?:boolean;confirmedCommitment?:string|null;scope?:TurnScope;telegramTasks?:readonly TelegramTaskTool[];workspaceTasks?:readonly WorkspaceTaskTool[];groceryReview?:'latest'|'earlier'}):Promise<TurnDispatch>{
  const instructions=[
   'You are Oron’s first-step tool router. Every new user message reaches you before any workflow parser or connector. Choose exactly one function tool for this turn; never answer in plain text.',
   'Use recent turns only to resolve a clear reference to an active task or to answer an immediately pending clarification. A self-contained request to schedule another event starts a separate task. Do not merge older event details into it.',
@@ -222,6 +227,8 @@ export async function routeUserTurn(input:{message:string;priorTurns:Data[];time
    'Private link labels represent one or more exact link targets; the handler keeps their identities. Offer a review when the owner casually asks to capture what they owe, promised, or need to do based on a linked item, even without the word commitment. Choose continue_workspace_chat for a normal question or unrelated action. Ask which source when more than one is linked. A bare link, hypothetical question, or quotation is not a request to extract.',
   ]:[]),
   ...(input.telegramTasks||input.workspaceTasks ? ['Choose an offered task only when the current message actually asks for it or answers its stated prompt. Otherwise ask one short question, or reply directly to a greeting or thanks. The original owner text is the only authority. A function call cannot approve, book or submit anything.'] : []),
+  ...(input.sourcedCalendarContext&&input.workspaceTasks?.includes('review_sourced_calendar_event')?
+   [sourcedCalendarInstructions[input.sourcedCalendarContext]]:[]),
   `Local time: ${new Date().toISOString()}; time zone: ${input.timeZone}; public web allowed: ${input.webAllowed?'yes':'no'}; explicitly selected source scope: ${input.selectedSources?'yes':'no'}.`,
  ].join('\n');
  // Capabilities are removed before dispatch when the caller's policy forbids
