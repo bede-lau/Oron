@@ -9,9 +9,9 @@ export function normalizeCalendarMessage(message:string){
  for(let i=0;i<3;i++)value=value.replace(/^(?:ok(?:ay)?|so|hey|um+|uh+|wait|also|and)\b[,\s]*/i,'');
  return value.replace(/\bdo\s?is\b/gi,'is').replace(/\bdoi\b/gi,'do i').replace(/\btmrw?\b/gi,'tomorrow');
 }
-const QUOTED=/"[^"\n]{1,200}"|“[^”\n]{1,200}”|‘[^’\n]{1,200}’|(?<!\w)'[^'\n]{1,200}'(?!\w)/g;
+const QUOTED=/"[^"\r\n]{1,200}"|“[^”\r\n]{1,200}”|‘[^\r\n]{1,200}?’(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])'[^\r\n]{1,200}?'(?![\p{L}\p{N}])/gu;
 /** Quoted spans are titles or reported speech, never instructions. */
-export function quotedTitle(message:string){const match=normalizeCalendarMessage(message).match(QUOTED);return match?match[0].slice(1,-1).trim()||null:null;}
+export function quotedTitle(message:string){const match=message.match(QUOTED);return match?match[0].slice(1,-1).trim()||null:null;}
 const REPORTED=/\b(?!i\b)(?:he|she|they|someone|somebody|[a-z]+)\s+(?:said|says|asked|asks|told|wrote|writes|mentioned|wants me to)\b/i;
 const HYPOTHETICAL=/^(?:if|suppose|supposing|imagine|hypothetically|what if|in case|say)\b/i;
 const MEANING=/\bmean(?:s|ing|t)?\b|\bdefin(?:e|ition)\b|\btranslate\b/i;
@@ -28,6 +28,18 @@ export function ownerDirectiveText(message:string):string|null{
  if(!unquoted||HYPOTHETICAL.test(unquoted)||REPORTED.test(unquoted)||MEANING.test(unquoted))return null;
  return unquoted;
 }
+const LOCATION_VALUE_PREFIX=/\b(?:location|venue|place|address)(?:\s+should\s+be|\s+(?:to|as|is))?\s*[:=]?\s*$/i;
+/** Identify the quoted event target by its role in the request. */
+export function quotedCalendarTarget(message:string){
+ const text=ownerDirectiveText(message);
+ const before=text?.split('QUOTEDTITLE')[0];
+ return before===undefined||LOCATION_VALUE_PREFIX.test(before)?null:quotedTitle(message);
+}
+export function quotedCalendarLocation(message:string){
+ const match=[...message.matchAll(QUOTED)].find(span=>LOCATION_VALUE_PREFIX.test(message.slice(0,span.index)));
+ return match?.[0].slice(1,-1).trim()||null;
+}
+export const calendarTitleKey=(title:string)=>title.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
 /** Conversational lead-ins that carry no meaning of their own. */
 export const LEAD_IN=/^(?:(?:yes|yeah|yep|ok(?:ay)?|so|actually|also|and|then|now|hey|hi|right|sure|cool|great|alright)[,!.\s]+)*/i;
 const EDIT_VERB='(?:edit|change|move|reschedule|update|modify|shift|push|bring|amend|make|set|put)';

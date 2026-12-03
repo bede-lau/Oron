@@ -2,7 +2,7 @@ import {googleToken} from './google';
 import {settings} from './store';
 import {localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {parseCalendarDay} from './calendar-agenda-intent';
-import {hasOwnerEditAuthority} from './owner-authority';
+import {hasOwnerEditAuthority,quotedCalendarTarget} from './owner-authority';
 import type {CalendarUpdateAction} from './action-types';
 import {NO_LOCATION_PHRASE,ownerLocation} from './calendar-location';
 import type {GoogleConnectionGuard} from './conversations';
@@ -38,7 +38,7 @@ function requestedLocation(message:string):{location:string;literal:boolean}|nul
 export function isCalendarUpdateRequest(message:string):boolean{
  // A named target avoids taking a bare clarification away from a pending create flow;
  // quoted, reported, advice or negated phrasing never authorizes an edit.
- return hasOwnerEditAuthority(message)&&!!requestedName(message)&&/\b(?:change|edit|move|reschedule|update)\b/i.test(message)&&/\b(?:dinner|lunch|coffee|meeting|call|calendar|event|location|time)\b/i.test(message)&&!!(clock(message)||requestedLocation(message));
+ return hasOwnerEditAuthority(message)&&!quotedCalendarTarget(message)&&!!requestedName(message)&&/\b(?:change|edit|move|reschedule|update)\b/i.test(message)&&/\b(?:dinner|lunch|coffee|meeting|call|calendar|event|location|time)\b/i.test(message)&&!!(clock(message)||requestedLocation(message));
 }
 function snapshot(event:Json):CalendarUpdateAction['previous']|null{
  const start=object(event.start),end=object(event.end);

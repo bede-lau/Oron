@@ -506,6 +506,10 @@ The shared web and Telegram chat router recognizes when an answer could belong t
 
 The conversation store holds the latest review marker and, if open, its existing ten-minute expiry and selection. An unrelated reply does not inherit this state. When a later grocery turn resumes it, use the newest marker in that owner's conversation and honor the conversation privacy fence. A result that closes the review also records a marker, so an older offer cannot reappear.
 
+## Review an update by exact Calendar title
+
+The first model selects the existing Calendar edit tool from a scoped prompt. The current title, date and requested change stay with the Calendar task handler. A quoted title is a full-title match across the authorized calendars for the selected day. A typed date or corrected title can resume the saved change. The handler rereads the exact event ID and title before preparing a draft. Duplicate titles ask the owner to pick a time or candidate. A provider revision change or a missing match leaves the update unprepared. The existing approval, conditional Calendar write and independent receipt still govern execution and any linked commitment.
+
 ## Complete a commitment after a Calendar change
 
 The shared outcome registry distinguishes an event creation, an update and a cancellation. The chat selector proposes the typed condition and a review title. The commitment service matches exactly one committed owner review in the same conversation, then binds its payload hash and provenance. Neither the model nor the link can approve or execute a Calendar write.

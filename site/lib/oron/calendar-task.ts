@@ -15,14 +15,14 @@ import type {AgendaEvent,AgendaRead} from './calendar-agenda';
 import type {CalendarUpdateAction} from './action-types';
 import type {GoogleConnectionGuard} from './conversations';
 import {requestsSupportedAction} from './action-preparation';
-import {ADVICE,LEAD_IN,NEGATED,hasOwnerEditAuthority,normalizeCalendarMessage,ownerDirectiveText,quotedTitle} from './owner-authority';
+import {ADVICE,LEAD_IN,NEGATED,calendarTitleKey,hasOwnerEditAuthority,ownerDirectiveText,quotedCalendarLocation,quotedCalendarTarget} from './owner-authority';
 export {normalizeCalendarMessage,ownerDirectiveText} from './owner-authority';
 import type {AssistantReply} from './format';
 
 export type CalendarTaskEvent={calendarId:string;eventId:string;title:string;start:number|null;end:number|null;allDay:boolean;location:string|null;url:string;etag?:string;updated?:string;recurringEventId?:string};
 export type CalendarTaskSelection={calendarId:string;eventId:string;title:string;start:number;end:number;location:string|null;url:string;etag:string;updated:string;recurringEventId?:string;timeZone:string;date:string;selectedAt:number};
-export type CalendarTaskChange={clock?:string;endClock?:string;location?:string};
-export type CalendarTaskHint={type:string|null;name:string|null};
+export type CalendarTaskChange={clock?:string;endClock?:string;location?:string;literalLocation?:boolean};
+export type CalendarTaskHint={type:string|null;name:string|null;exactTitle?:string};
 export type CalendarTaskPhase='needs_date'|'answered'|'select_target'|'choose_change'|'drafted'|'cancelled';
 /** candidates are exactly the events shown to the owner; truncated counts matching events that were not shown. */
 export type CalendarTask={v:1;operation:'read'|'update';phase:CalendarTaskPhase;date:string|null;label:string|null;timeZone:string;hint:CalendarTaskHint;candidates:CalendarTaskEvent[];truncated:number;readAt:number|null;selection:CalendarTaskSelection|null;change:CalendarTaskChange|null;actionId:string|null;paused:CalendarTask|null;pausedIntent:boolean};
@@ -51,8 +51,11 @@ function parseSelection(value:unknown):CalendarTaskSelection|null{
 /** Strict, backward-compatible decoder: legacy turns without a valid state have none. */
 export function parseCalendarTask(value:unknown,depth=0):CalendarTask|null{
  if(!record(value)||value.v!==1||(value.operation!=='read'&&value.operation!=='update')||!PHASES.includes(value.phase as CalendarTaskPhase)||!validTimeZone(value.timeZone))return null;
- const hint=record(value.hint)?{type:str(value.hint.type,40),name:str(value.hint.name,60)}:{type:null,name:null};
- const change=record(value.change)?{...(clockValue(value.change.clock)?{clock:clockValue(value.change.clock)}:{}),...(clockValue(value.change.endClock)?{endClock:clockValue(value.change.endClock)}:{}),...(str(value.change.location,180)?{location:str(value.change.location,180)!}:{})}:null;
+ const exactTitle=record(value.hint)?str(value.hint.exactTitle,200):null;
+ const hint=record(value.hint)?{type:str(value.hint.type,40),name:str(value.hint.name,60),...(exactTitle?{exactTitle}:{})}:{type:null,name:null};
+ const location=record(value.change)?str(value.change.location,180):null;
+ const change=record(value.change)?{...(clockValue(value.change.clock)?{clock:clockValue(value.change.clock)}:{}),...(clockValue(value.change.endClock)?{endClock:clockValue(value.change.endClock)}:{}),
+  ...(location?{location,...(value.change.literalLocation===true?{literalLocation:true}:{})}:{})}:null;
  return {v:1,operation:value.operation,phase:value.phase as CalendarTaskPhase,date:validDate(value.date)?value.date:null,label:str(value.label,40),timeZone:value.timeZone as string,hint,
   candidates:(Array.isArray(value.candidates)?value.candidates:[]).slice(0,MAX_CANDIDATES).map(parseEvent).filter((item):item is CalendarTaskEvent=>!!item),
   truncated:typeof value.truncated==='number'&&Number.isInteger(value.truncated)&&value.truncated>0&&value.truncated<10_000?value.truncated:0,
@@ -120,10 +123,11 @@ export function isCalendarEditRequest(message:string){
 }
 export function parseCalendarHint(message:string):CalendarTaskHint{
  const text=ownerDirectiveText(message)??'';
+ const exactTitle=quotedCalendarTarget(message);
+ if(exactTitle)return {type:null,name:null,exactTitle};
  const type=text.match(/\b(dinner|lunch|breakfast|brunch|coffee|drinks|meeting|call|appointment)\b/i)?.[1]?.toLowerCase()??null;
  const named=[...text.matchAll(/\bwith\s+([\p{L}][\p{L}'-]{1,60})/giu)].map(match=>match[1]).find(name=>!NAME_STOP.has(name.toLowerCase())&&name!=='QUOTEDTITLE')??null;
- // A quoted event title in a genuine command identifies the target.
- return {type,name:quotedTitle(message)?.slice(0,60)??named};
+ return {type,name:named};
 }
 function toClock(hourText:string,minuteText:string|undefined,meridiem:string){let hour=Number(hourText);const minute=Number(minuteText||'0');if(hour<1||hour>12||minute>59)return undefined;hour=(hour%12)+(meridiem.toLowerCase()==='pm'?12:0);return `${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;}
 const CLOCK=/(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/i;
@@ -140,7 +144,17 @@ export function parseCalendarChange(message:string):CalendarTaskChange|null{
  if(target)out.clock=toClock(target[1],target[2],target[3]);
  if(/\b(?:to|at)\s*noon\b/i.test(text))out.clock='12:00';
  const location=text.match(/\b(?:location|venue|place|address)\s+(?:to|as|is|should be|=)\s+([^,.!?;]{1,180})/i);
- if(location?.[1]?.trim())out.location=location[1].trim();
+ if(location?.[1]?.trim()){
+  const value=location[1].trim();
+  if(value.includes('QUOTEDTITLE')){
+   const literal=value==='QUOTEDTITLE'?quotedCalendarLocation(message):null;
+   if(!literal||literal.length>180)return null;
+   out.location=literal;
+   out.literalLocation=true;
+  }else{
+   out.location=value;
+  }
+ }
  if(out.clock===undefined)delete out.clock;if(out.endClock===undefined)delete out.endClock;
  return Object.keys(out).length?out:null;
 }
@@ -157,6 +171,11 @@ export function selectCalendarCandidate(message:string,pool:CalendarTaskEvent[],
  // A target is never inferred from a partial list: undisplayed events could match too.
  if(!pool.length||truncated>0)return null;
  const directive=ownerDirectiveText(message);if(!directive)return null;
+ const exactTitle=quotedCalendarTarget(message);
+ if(exactTitle){
+  const matches=pool.filter(event=>calendarTitleKey(event.title)===calendarTitleKey(exactTitle));
+  return matches.length===1?matches[0]:null;
+ }
  const text=directive.toLowerCase();
  const ORD='(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last)';
  const ordinal=text.match(new RegExp(`^(?:(?:yes|ok|okay),?\\s+)?(?:the\\s+)?${ORD}(?:\\s+one)?(?:\\s+please)?[.!]?$`))||text.match(new RegExp(`\\bthe\\s+${ORD}\\s+one\\b`));
@@ -164,7 +183,6 @@ export function selectCalendarCandidate(message:string,pool:CalendarTaskEvent[],
  const timed=text.match(/\bthe\s+(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\s+one\b/);
  if(timed){const clock=toClock(timed[1],timed[2],timed[3]);const hits=pool.filter(event=>event.start!==null&&localDateTime(event.start,timeZone).time===clock);return hits.length===1?hits[0]:null;}
  const tokens=words(text).filter(word=>!GENERIC.has(word)&&word!=='quotedtitle');
- const quoted=quotedTitle(message);if(quoted)tokens.push(...words(quoted));
  const byTitle=tokens.length?pool.filter(event=>tokens.some(token=>titleMatches(event.title,token))):[];
  if(byTitle.length===1)return byTitle[0];
  if(byTitle.length>1)return null;
@@ -173,10 +191,12 @@ export function selectCalendarCandidate(message:string,pool:CalendarTaskEvent[],
 }
 function hintMatches(event:CalendarTaskEvent|AgendaEvent,hint:CalendarTaskHint){
  const title=event.title;
+ if(hint.exactTitle)return calendarTitleKey(title)===calendarTitleKey(hint.exactTitle);
  if(hint.name&&!words(hint.name).some(token=>titleMatches(title,token)))return false;
  if(hint.type&&!titleMatches(title,hint.type))return false;
  return !!(hint.name||hint.type);
 }
+const hasCalendarHint=(hint:CalendarTaskHint)=>!!(hint.exactTitle||hint.type||hint.name);
 const WINDOWS:Record<string,[number,number,string]>={dinner:[17,23,'evening'],drinks:[17,24,'evening'],lunch:[11,15,'afternoon'],breakfast:[6,11,'morning'],brunch:[9,14,'morning']};
 
 // ---------------------------------------------------------------- decision
@@ -195,13 +215,13 @@ export function mayBeCalendarTaskTurn(message:string,task:CalendarTask|null){
 }
 export function decideCalendarTurn(message:string,context:CalendarTaskContext):CalendarTaskDecision|null{
  if(!eligibleText(message))return null;
- const text=normalizeCalendarMessage(message),timeZone=validTimeZone(context.timeZone)?context.timeZone:'Europe/London',task=context.task;
+ const text=ownerDirectiveText(message)??'',timeZone=validTimeZone(context.timeZone)?context.timeZone:'Europe/London',task=context.task;
  const activeUpdate=task?.operation==='update'&&['needs_date','select_target','choose_change'].includes(task.phase)?task:task?.operation==='read'&&task.paused?.operation==='update'?task.paused:null;
  const read=isCalendarReadQuestion(message),edit=isCalendarEditRequest(message);
  const parsedDay=parseCalendarDay(text,context.now,timeZone);
  if(parsedDay&&'mismatch' in parsedDay)return read||edit?{kind:'mismatch',text:`I can’t match ${parsedDay.mismatch} with that date. Which one should I check?`,timeZone}:null;
  const day=parsedDay&&'date' in parsedDay?parsedDay:null,dateToken=hasCalendarDateToken(text);
- const hint=parseCalendarHint(message),hasHint=!!(hint.type||hint.name);
+ const hint=parseCalendarHint(message),hasHint=hasCalendarHint(hint);
  if(context.cancel)return activeUpdate?{kind:'cancel',base:activeUpdate,timeZone}:null;
  if(read){
   // A linked-event receipt/status question stays on its own verified path.
@@ -218,18 +238,29 @@ export function decideCalendarTurn(message:string,context:CalendarTaskContext):C
   if(task.operation==='read')return {kind:'read',date:day.date,label:day.label,hint:task.hint,paused:task.paused,timeZone};
   return {kind:'update',date:day.date,label:day.label,hint:task.hint,change:parseCalendarChange(message),select:null,base:task,timeZone};
  }
+ if(activeUpdate?.hint.exactTitle&&activeUpdate.phase==='select_target'&&!activeUpdate.candidates.length&&day&&shortAnswer&&!edit&&isFieldAnswer(message)){
+  return {kind:'update',date:day.date,label:day.label,hint:activeUpdate.hint,change:null,select:null,base:activeUpdate,timeZone};
+ }
+ if(activeUpdate?.hint.exactTitle&&activeUpdate.phase==='select_target'&&!activeUpdate.candidates.length&&hint.exactTitle&&!edit&&isSelectionAnswer(message)){
+  return {kind:'update',date:activeUpdate.date,label:activeUpdate.label,hint,change:null,select:null,base:activeUpdate,timeZone};
+ }
  // A finished draft is reused only for an anaphoric follow-up ("change it to 9pm"), never for a new dated or named edit.
  const seed=activeUpdate??(task&&(task.operation==='read'||task.phase==='drafted'&&!day&&!hasHint)?task:null);
  const pool=seed?(seed.phase==='drafted'&&seed.selection?[{...seed.selection,allDay:false}]:seed.candidates.filter(event=>!event.allDay)):[];
  const select=pool.length?selectCalendarCandidate(message,pool,timeZone,seed?.phase==='drafted'?0:seed?.truncated??0):null;
  const change=parseCalendarChange(message);
  if(edit){
+  const sameTarget=seed?.operation!=='update'||!hasHint||(
+   hint.exactTitle&&seed.hint.exactTitle
+    ?calendarTitleKey(seed.hint.exactTitle)===calendarTitleKey(hint.exactTitle)
+    :!hint.exactTitle&&!seed.hint.exactTitle);
+  const editBase=sameTarget?seed:null;
   // A fully named edit with no task context keeps the existing deterministic resolver.
-  if(!seed&&context.completeNamedEdit)return null;
+  if(!editBase&&context.completeNamedEdit)return null;
   // An older create/research prompt keeps short field answers unless the turn clearly targets an existing event.
-  if(context.legacyPending&&!seed&&!day&&!hint.name&&!EXPLICIT_EXISTING.test(text))return null;
-  const sameDay=!day||day.date===seed?.date;
-  return {kind:'update',date:day?.date??seed?.date??null,label:day?.label??seed?.label??null,hint:hasHint?hint:seed?.hint??hint,change,select:sameDay?select:null,base:sameDay?seed:null,timeZone};
+  if(context.legacyPending&&!seed&&!day&&!hint.name&&!hint.exactTitle&&!EXPLICIT_EXISTING.test(text))return null;
+  const sameDay=!day||day.date===editBase?.date;
+  return {kind:'update',date:day?.date??editBase?.date??null,label:day?.label??editBase?.label??null,hint:hasHint?hint:editBase?.hint??hint,change,select:sameDay&&sameTarget?select:null,base:sameDay?editBase:null,timeZone};
  }
  // Resuming a pending edit accepts only a short field/selection answer. An
  // independent request ("Send Sam the report at 8pm", "First, search my
@@ -240,7 +271,7 @@ export function decideCalendarTurn(message:string,context:CalendarTaskContext):C
  const changeAnswer=change&&isChangeAnswer(message)?change:null,selectAnswer=select&&isSelectionAnswer(message)?select:null;
  if(changeAnswer||selectAnswer)return {kind:'update',date:activeUpdate.date,label:activeUpdate.label,hint:activeUpdate.hint,change:changeAnswer,select:selectAnswer,base:activeUpdate,timeZone};
  // After a list was too long to show, a title or start time narrows a fresh read of the same day.
- if(activeUpdate.phase==='select_target'&&activeUpdate.truncated>0&&activeUpdate.date&&isSelectionAnswer(message))return {kind:'update',date:activeUpdate.date,label:activeUpdate.label,hint:activeUpdate.hint,change:null,select:null,base:activeUpdate,timeZone,narrow:ownerDirectiveText(message)};
+ if(activeUpdate.phase==='select_target'&&activeUpdate.truncated>0&&activeUpdate.date&&isSelectionAnswer(message))return {kind:'update',date:activeUpdate.date,label:activeUpdate.label,hint:activeUpdate.hint,change:null,select:null,base:activeUpdate,timeZone,narrow:message};
  return null;
 }
 
@@ -327,11 +358,11 @@ async function runRead(decision:Extract<CalendarTaskDecision,{kind:'read'}>,deps
  const read=await deps.readDay(date,timeZone);
  if(read.status!=='complete')return {reply:reply(unavailableSummary(read.reason)),completion:readCheck(false,read.reason),task:{...base,date,label,readAt:now},actionIds:[],reason:'calendar_task_read_unavailable'};
  const events=read.events.map(toEvent);
- const hasHint=!!(hint.type||hint.name);
+ const hasHint=hasCalendarHint(hint);
  const matches=hasHint?events.filter(event=>hintMatches(event,hint)):[];
  const window=hint.type&&!hint.name?WINDOWS[hint.type]:undefined;
  const possible=hasHint&&!matches.length&&window?events.filter(event=>{if(event.allDay||event.start===null)return false;const hour=Number(localDateTime(event.start,timeZone).time.slice(0,2));return hour>=window[0]&&hour<window[1];}):[];
- const what=hint.name?`${hint.type??'anything'} with ${hint.name}`:hint.type??'that';
+ const what=hint.exactTitle?`“${hint.exactTitle}”`:hint.name?`${hint.type??'anything'} with ${hint.name}`:hint.type??'that';
  let summary:string,shown:CalendarTaskEvent[];
  if(!events.length){summary=`Nothing on your connected calendar for ${label}`;shown=[];}
  else if(!hasHint){summary=`${label}: ${lines(events,timeZone)}`;shown=events;}
@@ -355,19 +386,27 @@ async function runUpdate(decision:Extract<CalendarTaskDecision,{kind:'update'}>,
   candidates:base&&base.date===decision.date&&!(base.truncated>0&&base.phase!=='drafted')?(base.phase==='drafted'&&base.selection?[{...base.selection,allDay:false}]:base.candidates.filter(event=>!event.allDay)):[],
   readAt:base?.readAt??null,selection:base?.operation==='update'&&base.phase!=='drafted'&&base.date===decision.date?base.selection:null,
   change:decision.change?{...(base?.operation==='update'&&base.phase!=='drafted'?base.change:null),...decision.change}:base?.operation==='update'&&base.phase!=='drafted'?base.change:null};
+ if(decision.change?.location!==undefined&&!decision.change.literalLocation&&task.change)delete task.change.literalLocation;
  const ask=(summary:string,check:string,detail:string,followUp:string|null=null,sources:AssistantReply['sources']=[]):CalendarTaskResult=>({reply:reply(summary,sources,followUp),completion:needs(check,detail,'No calendar draft or change has been made.'),task,actionIds:[],reason:'calendar_task_'+check});
  if(!task.date)return (task={...task,phase:'needs_date'},ask('Which day is the event on?','calendar_update_target','The event date is needed before reading the calendar.'));
  const day=task.date,label=task.label||deps.dayLabel(day);task.label=label;
  if(decision.select)task.selection=null;
+ if(task.hint.exactTitle&&task.selection&&calendarTitleKey(task.selection.title)!==calendarTitleKey(task.hint.exactTitle))task.selection=null;
  let target=decision.select;
+ if(target&&task.hint.exactTitle&&!hintMatches(target,task.hint))target=null;
  if(!task.selection&&!target){
   const read=await deps.readDay(day,timeZone);
   if(read.status!=='complete')return {reply:reply(unavailableSummary(read.reason)),completion:readCheck(false,read.reason),task,actionIds:[],reason:'calendar_task_update_read_unavailable'};
   const timed=read.events.filter(event=>!event.allDay).map(toEvent);
-  const hasHint=!!(decision.hint.type||decision.hint.name);
+  const hasHint=hasCalendarHint(decision.hint);
   const matched=hasHint?timed.filter(event=>hintMatches(event,decision.hint)):[];
-  const narrowed=decision.narrow?narrowCandidates(matched.length?matched:timed,decision.narrow,timeZone):null;
-  const pool=narrowed??(matched.length?matched:timed);
+  const candidates=matched.length||decision.hint.exactTitle?matched:timed;
+  const narrowed=decision.narrow?narrowCandidates(candidates,decision.narrow,timeZone):null;
+  const pool=narrowed??candidates;
+  if(decision.hint.exactTitle&&!pool.length){
+   task={...task,candidates:[],truncated:0,readAt:now};
+   return ask(`I couldn’t find “${decision.hint.exactTitle}” on ${label}. What’s the exact title or date?`,'calendar_update_target','No timed event matched the exact title.',null,sourcesFor([],day,label));
+  }
   if(pool.length>DISPLAY_LIMIT||narrowed&&!narrowed.length){
    // Too many to show (or nothing matched the narrowing): ask for a title/time instead of guessing.
    task={...task,candidates:[],truncated:Math.max(pool.length,1),readAt:now};
@@ -392,6 +431,10 @@ async function runUpdate(decision:Extract<CalendarTaskDecision,{kind:'update'}>,
   // Day membership is judged in the task/query timezone; the provider zone is kept only for the payload.
   const zone=exact.event.timeZone||timeZone,date=localDateTime(exact.event.start,timeZone).date;
   if(date!==task.date)return (task={...task,selection:null,phase:'select_target'},ask(`That event isn’t on ${label} any more, so I left it alone. Want me to check ${label} again?`,'calendar_update_target','The selected event moved after it was shown.'));
+  if(task.hint.exactTitle&&calendarTitleKey(exact.event.rawTitle)!==calendarTitleKey(task.hint.exactTitle)){
+   task={...task,selection:null,candidates:[],phase:'select_target'};
+   return ask('That event was renamed while I was checking. Ask me again with the current title','calendar_update_target','The exact Calendar title changed.');
+  }
   task={...task,selection:{calendarId:exact.event.calendarId,eventId:exact.event.eventId,title:exact.event.title,start:exact.event.start,end:exact.event.end,location:exact.event.rawLocation?clean(exact.event.rawLocation):null,url:exact.event.url,etag:exact.event.etag,updated:exact.event.updated,...(exact.event.recurringEventId?{recurringEventId:exact.event.recurringEventId}:{}),timeZone:zone,date,selectedAt:now}};
  }
  const selection=task.selection!;
@@ -400,7 +443,8 @@ async function runUpdate(decision:Extract<CalendarTaskDecision,{kind:'update'}>,
  // Re-read the exact selected revision immediately before drafting; any provider change fails closed.
  const fresh=await deps.readEvent(selection.calendarId,selection.eventId);
  if(fresh.status!=='ok')return failClosed(task,fresh,label);
- if(fresh.event.etag!==selection.etag||fresh.event.updated!==selection.updated||fresh.event.start!==selection.start||fresh.event.end!==selection.end){
+ if(fresh.event.etag!==selection.etag||fresh.event.updated!==selection.updated||fresh.event.start!==selection.start||fresh.event.end!==selection.end||
+  (task.hint.exactTitle&&calendarTitleKey(fresh.event.rawTitle)!==calendarTitleKey(task.hint.exactTitle))){
   task={...task,selection:null,phase:'select_target',candidates:[]};
   return ask(`That event changed since I picked it, so I didn’t draft anything. Want me to check ${label} again?`,'calendar_update_target','The selected event revision changed before drafting.');
  }
@@ -413,7 +457,7 @@ async function runUpdate(decision:Extract<CalendarTaskDecision,{kind:'update'}>,
  if(nextEnd<=nextStart)return (task={...task,change:null,phase:'choose_change'},ask('That would end before it starts. What time should it end?','calendar_update_change','The requested end is not after the start.'));
  const nextLocation=change.location??fresh.event.rawLocation;
  if(nextStart===fresh.event.start&&nextEnd===fresh.event.end&&nextLocation===fresh.event.rawLocation)return (task={...task,change:null,phase:'choose_change'},ask('That event already has those details. What should change?','calendar_update_change','The requested change matches the current event.'));
- const payload:CalendarUpdateAction={kind:'calendar-update',calendarId:selection.calendarId,eventId:selection.eventId,title:fresh.event.rawTitle,timeZone:zone,start:new Date(nextStart).toISOString(),end:new Date(nextEnd).toISOString(),location:nextLocation,previous:{start:new Date(fresh.event.start).toISOString(),end:new Date(fresh.event.end).toISOString(),location:fresh.event.rawLocation,etag:fresh.event.etag,updated:fresh.event.updated}};
+ const payload:CalendarUpdateAction={kind:'calendar-update',calendarId:selection.calendarId,eventId:selection.eventId,title:fresh.event.rawTitle,timeZone:zone,start:new Date(nextStart).toISOString(),end:new Date(nextEnd).toISOString(),location:nextLocation,...(change.literalLocation?{literalLocation:true}:{}),previous:{start:new Date(fresh.event.start).toISOString(),end:new Date(fresh.event.end).toISOString(),location:fresh.event.rawLocation,etag:fresh.event.etag,updated:fresh.event.updated}};
  const action=await deps.createDraft(payload);
  const after=`${range({start:nextStart,end:nextEnd},timeZone)}${change.location?` at ${change.location}`:''}`;
  const drafted=action.status==='draft'||action.status==='approved';
@@ -423,8 +467,11 @@ async function runUpdate(decision:Extract<CalendarTaskDecision,{kind:'update'}>,
   task,actionIds:[action.id],draft:true,reason:'calendar_task_update_draft'};
 }
 function narrowCandidates(events:CalendarTaskEvent[],text:string,timeZone:string){
- const clock=text.match(CLOCK),time=clock?toClock(clock[1],clock[2],clock[3]):undefined;
- const tokens=words(text).filter(word=>!GENERIC.has(word)&&word!=='quotedtitle'&&!/^\d/.test(word)&&!['am','pm'].includes(word));
+ const exactTitle=quotedCalendarTarget(text);
+ if(exactTitle)return events.filter(event=>calendarTitleKey(event.title)===calendarTitleKey(exactTitle));
+ const directive=ownerDirectiveText(text)??'';
+ const clock=directive.match(CLOCK),time=clock?toClock(clock[1],clock[2],clock[3]):undefined;
+ const tokens=words(directive).filter(word=>!GENERIC.has(word)&&word!=='quotedtitle'&&!/^\d/.test(word)&&!['am','pm'].includes(word));
  return events.filter(event=>(!time||event.start!==null&&localDateTime(event.start,timeZone).time===time)&&(!tokens.length||tokens.some(token=>titleMatches(event.title,token)))&&(time||tokens.length));
 }
 function failClosed(task:CalendarTask,read:Exclude<ExactEventRead,{status:'ok'}>,label:string):CalendarTaskResult{
