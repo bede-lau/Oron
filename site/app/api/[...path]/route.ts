@@ -1316,7 +1316,7 @@ async function handle(request:Request){
   }
   if(path[0]==='settings'&&method==='POST'){
    const b=await jsonBody(request),initialTelegram=b.telegramToken?await settings(owner):undefined;
-   const changes:Data={};
+   const changes:Record<string,unknown>={};
    for(const k of ['githubToken','notionToken','googleClientSecret'])if(typeof b[k]==='string'&&b[k]){if(b[k].length>5000)throw new HttpError(400,'That token is too long.');changes[k]=await seal(b[k],owner);if(k==='githubToken'||k==='notionToken')changes[k.replace('Token','ConnectionId')]=crypto.randomUUID();}
    if(typeof b.googleClientId==='string'&&b.googleClientId)changes.googleClientId=b.googleClientId.slice(0,300);
    if(b.briefTime!==undefined){if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(b.briefTime))throw new HttpError(400,'Choose a valid time.');changes.briefTime=b.briefTime;}
