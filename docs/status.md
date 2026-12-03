@@ -311,4 +311,4 @@ The local F01 qualification passed 3,660 backend checks (19 opt-in cases skipped
 
 ### 3 December · F01 keyless YouTube channel push
 
-The candidate uses Google's documented callback for exact public channels without a Data API key. It saves pending consent, waits for a verified callback, and keeps the existing publisher watch schedule and delivery controls. The source fixtures exercise the signed body, provider retries, multiple student scopes and repeat notifications. Compiled application and production verification are tracked separately.
+Sites v386 activated the documented Google callback for exact public channels without a Data API key. The signed-in live preview first showed pending verification, then read the verified Google subscription and found no qualifying uploads. The temporary watch was paused. Across four automatic wakes, the compiled fixture delivered one alert to the intended test chat and suppressed the replay. The original live owner review still promised 50 historical uploads on the keyless path. The follow-up change states the selected coverage and signs the transport into the review before confirmation.
