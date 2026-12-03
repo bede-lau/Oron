@@ -718,3 +718,7 @@ An accepted owner request for a provider booking from a file gets a read-free ex
 Nextcloud Tasks models a task with its own due date. Oron uses the existing private commitment for that deadline and lets the student separately choose a follow-up. A selected public source supplies dated evidence, while the student supplies the task and approves the editable fields. Show the original evidence alongside any corrected dates. [Nextcloud Tasks](https://github.com/nextcloud/tasks)
 
 Read one supported HTTPS page after consent. Check robots, text size and response type, and keep separate publisher rows separate during extraction. A clock needs explicit time evidence. The same expiring, student-bound review controls save, replacement and discard. A saved item can appear in Your day without having a scheduled follow-up. Save the selected excerpt, source URL and checked time alongside the encrypted private commitment.
+
+## 2026-12-03 · Stop a named reviewed plan from another private chat
+
+The stop tool resolves a unique exact quoted title across authenticated owner chats. “This plan” and “latest” keep the current-chat scope. Save the acknowledgement in the invoking chat while comparing the original chat, review messages, current run, pending action versions and Telegram pair. Cancel the plan and close its unattempted actions in the same transaction. A claimed provider action retains its execution and receipt, and can be checked on demand without restarting the plan.

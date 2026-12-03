@@ -1290,13 +1290,14 @@ test('empty public research suggests a better public query and leaves dependent 
  assert.deepEqual(result.actionIds,[]);
 });
 
-for (const mode of ['normal', 'resume named web plan', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch', 'unrelated inbox refresh', 'invitation changed on refresh', 'invitation removed on refresh', 'implicit cross-app request', 'model chooses not to launch', 'model invents a write'] as const) {
+for (const mode of ['normal', 'resume named web plan', 'stop named web plan before approval', 'stop named web plan after attempt', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch', 'unrelated inbox refresh', 'invitation changed on refresh', 'invitation removed on refresh', 'implicit cross-app request', 'model chooses not to launch', 'model invents a write'] as const) {
 test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (${mode})`, async t => {
  const viaWeb=mode.startsWith('web approval');
  const immediate=mode.startsWith('web approval verified immediately');
  const prearmed=mode.endsWith('prearmed watch');
  const refreshCase=mode.endsWith('refresh');
- const resumeWebPlan=mode==='resume named web plan';
+ const namedStop=mode.startsWith('stop named web plan');
+ const resumeWebPlan=mode==='resume named web plan'||namedStop;
  let refresh=false;
  const start=Date.UTC(2031,3,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
@@ -1323,18 +1324,20 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
   :resumeWebPlan?'Find “Example Expo” in my Gmail, add it to my calendar and email the summary to friend@example.test.'
    :'Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
  const resumeNamedPlan='Show the next approval for my plan “Example Expo”';
+ const reopenEarlierCheck='Show me the earlier action from my stopped plan “Example Expo”';
  const readNamedPlan='What’s the status of my plan “Example Expo”? Include exact sources.';
  const readCurrentPlan='What’s the status of this plan?';
+ const stopNamedPlan='Stop the plan “Example Expo”';
  let calendarVisible=immediate,calGets=0,routerCalls=0,recoveries=0;
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
   const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
   const inputMessage=body?.tools&&JSON.parse(String(body.input)).message;
-  if(resumeWebPlan&&[resumeNamedPlan,readNamedPlan,readCurrentPlan].includes(inputMessage)){
+  if(resumeWebPlan&&[resumeNamedPlan,reopenEarlierCheck,readNamedPlan,readCurrentPlan].includes(inputMessage)){
    assert.ok(body!.tools.some((tool:Data)=>tool.name==='read_workflow_progress'));
    recoveries++;
    return Response.json({output:[{type:'function_call',name:'read_workflow_progress',arguments:JSON.stringify({
-    operation:inputMessage===resumeNamedPlan?'review':'status', target:inputMessage===readCurrentPlan?'latest':'named',
+    operation:inputMessage===resumeNamedPlan||inputMessage===reopenEarlierCheck?'review':'status', target:inputMessage===readCurrentPlan?'latest':'named',
     title:inputMessage===readCurrentPlan?null:'Example Expo',
    })}]});
   }
@@ -1488,6 +1491,65 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  }
 
  const stop=async(id:number,text='Stop this plan')=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
+ if(namedStop){
+  const attemptFirst=mode==='stop named web plan after attempt';
+  await stop(707);
+  assert.match(sendTexts().at(-1)??'',/in this chat/);
+  await stop(708,'Stop the plan “Example”');
+  assert.match(sendTexts().at(-1)??'',/saved plan with that exact name/);
+  await deliver({update_id:709,message:{message_id:709,chat,from,text:stopNamedPlan,forward_date:Math.floor(start/1000)}});
+  assert.equal((await getRun('owner',runId))?.status,'awaiting_approval');
+  if(attemptFirst){
+   await deliver(approval);
+   assert.equal(f.rows('action')[0]?.status,'unknown');
+   assert.deepEqual([calendar.length,calGets,mail.length],[1,0,0]);
+  }
+  await stop(710,stopNamedPlan);
+  await stop(710,stopNamedPlan);
+  assert.equal((await getRun('owner',runId))?.status,'cancelled');
+  const saved=f.rows('message').filter(row=>row.workflowStoppedId===runId);
+  assert.equal(saved.length,1,'a replay keeps the same acknowledgement');
+  assert.notEqual(saved[0].conversationId,'current');
+  assert.deepEqual(saved[0].contextMessageRefs.map((ref:Data)=>ref.conversationId),['current','current']);
+  assert.equal(saved[0].workflowStopChange,undefined);
+  calendarVisible=true;
+  t.mock.timers.setTime(start+16*60_000);
+  await tickScheduled('owner',start+16*60_000);
+  await deliver(approval);
+  assert.deepEqual([calendar.length,calGets,mail.length],[attemptFirst?1:0,0,0]);
+  assert.equal(f.rows('action').length,1);
+  if(attemptFirst){
+   await say(711,readNamedPlan);
+   assert.match(sendTexts().at(-1)??'',/Plan stopped.*Calendar event still needs checking/);
+   assert.equal(calGets,0,'a status projection reads the saved action only');
+   const expired=buttons('Check status').at(-1);
+   assert.ok(expired);
+   await deliver(callback(712,expired.body));
+   assert.equal(calGets,0,'an expired check cannot open the provider');
+   await say(714,reopenEarlierCheck);
+   const fresh=buttons('Check status').at(-1);
+   assert.ok(fresh&&fresh.body.message_id!==expired.body.message_id);
+   assert.equal(buttons('Approve & run').length,1,'reopening a check never offers a new approval');
+   assert.equal(calGets,0,'the fresh button is still read-free before the tap');
+   await deliver(callback(715,fresh.body));
+   await deliver(callback(716,fresh.body));
+   assert.deepEqual([calendar.length,calGets,mail.length],[1,1,0]);
+   assert.equal(f.rows('action')[0]?.receipt?.verified,true);
+   assert.equal((await getRun('owner',runId))?.status,'cancelled');
+   await say(717,readNamedPlan);
+   const reply=telegram.findLast(call=>call.method==='sendMessage')!.body;
+   assert.match(reply.text,/plan was cancelled/i);
+   assert.ok(reply.entities.some((entity:Data)=>entity.url==='https://calendar.google.com/event?eid='+calendar[0].id));
+  }else{
+   const retired=f.rows('action')[0];
+   assert.equal(retired.status,'cancelled');
+   assert.equal(retired.approval,undefined);
+   await say(711,'/review');
+   assert.match(sendTexts().at(-1)??'',/Nothing’s waiting for review/);
+  }
+  assert.equal(emailPosts,0);
+  return;
+ }
  if(mode==='Telegram stop before approval'||mode==='Telegram stop during relink'){
   if(mode==='Telegram stop before approval'){
    await deliver({update_id:707,message:{message_id:707,chat,from,text:'Stop this plan',forward_date:Math.floor(start/1000)}});
@@ -2009,6 +2071,24 @@ test('workflow progress keeps the original chat and evidence boundaries across r
  assert.deepEqual((await readWorkflowProgress('owner','current',named,args)).actionIds,undefined,'an uncommitted or removed anchor cannot reopen a draft');
 });
 
+test('an exact title shared across private chats cannot select either plan for stopping',async t=>{
+ await captureFixture(t);
+ globalThis.fetch=captureFetch({planner:0,writes:0,gmail:0});
+ await conversationStore(environment.DB).create('owner','another');
+ const request='Find “Example Expo” in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ const first=await ask('owner',request,false,undefined,'current');
+ const second=await ask('owner',request,false,undefined,'another');
+ assert.ok(first.workflow?.runId&&second.workflow?.runId);
+ assert.notEqual(first.workflow.runId,second.workflow.runId);
+ const {reviewWorkflowStop}=await import('../lib/oron/workflow-stop.ts');
+ const ambiguous=await reviewWorkflowStop('owner','current',{kind:'named',title:'Example Expo'});
+ assert.equal(ambiguous.change,undefined);
+ assert.match(ambiguous.summary,/More than one/);
+ assert.equal((await reviewWorkflowStop('owner','current',{kind:'current'})).change?.run.id,first.workflow.runId);
+ const stranger=await reviewWorkflowStop('another-owner','current',{kind:'named',title:'Example Expo'});
+ assert.equal(stranger.change,undefined);
+});
+
 test('cancelling a workflow invalidates the write authority of its already reviewed draft',async t=>{
  const f=await captureFixture(t);
  const state={planner:0,writes:0,gmail:0};
@@ -2025,7 +2105,10 @@ test('cancelling a workflow invalidates the write authority of its already revie
  assert.equal(await cancelWorkflowRun('owner',runId),true);
  await assert.rejects(()=>actions.execute('owner',action.id,approved.revision));
  assert.equal(state.writes,0);
- assert.equal(f.rows('action').find(candidate=>candidate.id===action.id)?.receipt,undefined);
+ const retired=f.rows('action').find(candidate=>candidate.id===action.id);
+ assert.equal(retired?.status,'cancelled');
+ assert.equal(retired?.approval,undefined);
+ assert.equal(retired?.receipt,undefined);
 });
 
 test('Telegram can finish a named commitment after independent verification of a single reviewed Calendar event',async t=>{
