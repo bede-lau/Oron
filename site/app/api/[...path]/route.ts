@@ -742,6 +742,8 @@ async function handle(request:Request){
     }else if(input?.operation==='review-commitment-change'||input?.operation==='confirm-commitment-change'){
      const lifecycle=await import('@/lib/oron/student-commitment-lifecycle');
      data=input.operation==='review-commitment-change'?await lifecycle.reviewCommitmentChange(access.grant,input):await lifecycle.confirmCommitmentChange(access.grant,input);
+    }else if(['read-public-deadlines','review-public-deadline','confirm-public-deadline','discard-public-deadline'].includes(input?.operation)){
+     data=await (await import('@/lib/oron/student-public-deadline')).studentPublicDeadlineAction(access.grant,input);
     }else if(input?.operation==='review-commitment'){
      if(!input.fields || typeof input.fields!=='object'||Array.isArray(input.fields))throw new HttpError(400,'Review the current commitment fields.');
      data=await studentDayTurn(access.grant,'review commitment',{version:typeof input.version==='string'?input.version:undefined,commitmentFields:input.fields});

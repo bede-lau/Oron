@@ -43,6 +43,12 @@ export default function StudentCommitmentRow({item,changed}:{item:CommitmentItem
   <p>{displayed.task} · {displayed.person||'No person'} · {item.status}</p>
   <p>Deadline: {displayed.date} at {displayed.time} {displayed.timeZone}{item.overdue?' · Overdue':''}</p>
   <p>{displayed.followUp===undefined?'Reminder at the deadline':displayed.followUp===null?'No follow-up reminder':'Follow-up reminder: '+displayed.followUp.date+' at '+displayed.followUp.time+' '+displayed.followUp.timeZone}</p>
+  {item.source&&<details>
+   <summary>Published deadline evidence</summary>
+   <blockquote className="break-words">{item.source.quote}</blockquote>
+   <p>Checked {new Date(item.source.checkedAt).toLocaleString()}</p>
+   <a href={item.source.url} target="_blank" rel="noopener noreferrer">Open original page</a>
+  </details>}
   {item.gmailSource&&<GmailFollowupSource key={item.version} id={item.id} itemVersion={item.version}/>}
   {review?<section aria-label="Review commitment change">
    <h4 tabIndex={-1}>{actionLabel[review.action]}</h4>

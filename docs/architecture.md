@@ -622,3 +622,9 @@ A task can move from open to done once under the current group revision and the 
 The student link form accepts one supported public event. A shared URL classifier normalizes legacy `lu.ma` links to the same `luma.com` event address. The bounded publisher reader checks robots, uses credential-free GETs and refuses redirects. Luma must explicitly identify the event as public, have no noindex directive, and publish one scheduled event with a matching canonical structured URL and exact offset-qualified start and end. Description, guest, registration and account data stay outside the snapshot.
 
 The existing student review holds the source URL and checked time, validated fields and provider-qualified identity in the encrypted expiring token. Each network request rechecks the student’s access and active review. The editable download and separate optional Google review retain their existing approval gates. Eventbrite retains the original fingerprint.
+
+## One public deadline in a private commitment
+
+The signed Your day route reads one supported public page under the shared provider quota and robots policy. The reader extracts explicit date and time evidence from separate source blocks. It never sends task fields, student identity or authentication to the publisher. Recheck the current student grant and capture before each request and before returning the candidate list.
+
+An encrypted, grant-bound source token carries the bounded evidence. A short-lived compare-and-set cursor identifies the current read and approval. Reviewing another selection replaces the old approval. Confirming uses the existing private commitment write with the approval cursor in its write guard. A retry identifies the same commitment. A confirmed row carries only the selected quotation, publisher URL and check time alongside the student's edited fields. A follow-up uses the existing private workspace schedule when independently selected.

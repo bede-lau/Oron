@@ -1,6 +1,7 @@
 import {addLocalDays,localDateTime,validTimeZone} from './schedule-time';
 
 export type CommitmentTime={date:string;time:string;timeZone:string};
+export type PublicDeadlineEvidence={url:string;quote:string;checkedAt:number};
 export type CommitmentFields={task:string;person:string;personState:'named'|'none'|'unresolved';date:string;time:string;timeZone:string;followUp?:CommitmentTime|null};
 const spokenLead=(text:string)=>text.trim().replace(/^(?:um|uh|okay|ok),?\s+/iu,'');
 export const startsStudentCommitment=(text:string)=>/^(?:capture (?:a |my )?commitment\s*[:–-]|i (?:promised|told)\s)/iu.test(spokenLead(text));
