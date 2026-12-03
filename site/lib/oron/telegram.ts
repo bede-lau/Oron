@@ -472,10 +472,23 @@ async function diningRequestFor(text:string):Promise<{text:string;request:Promis
  * Dining in Telegram. No booking driver for real venue sites exists: a real request ends in an owner handoff with
  * the venue's own link, after a read-only check of table times when a browser is paired. Nothing is booked from here.
  */
-async function telegramDiningDeps(token:string,owner:string,first?:{text:string;request:Promise<import('./dining').DiningRequest>}){
+async function telegramDiningDeps(token:string,owner:string,pair:{chatId:string;userId:string},first?:{text:string;request:Promise<import('./dining').DiningRequest>}){
  const dining=await import('./dining'),{localDateTime}=await import('./schedule-time'),zone='Europe/London';
- return {keyGet,send:async(chatId:string,text:string)=>await call(token,'sendMessage',{chat_id:chatId,text,link_preview_options:{is_disabled:true}}) as {message_id?:number},
-  keyCas:async(key:string,expected:string|null,next:string)=>{const now=Date.now(),done=expected===null?await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(key,next,now).run():await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(next,now,key,expected).run();return (done.meta?.changes??0)>0;},
+ const currentPair="EXISTS (SELECT 1 FROM keys s WHERE s.key=? AND json_extract(s.value,'$.telegramChatId')=? AND json_extract(s.value,'$.telegramUserId')=?)";
+ const pairBindings=['settings:'+owner,pair.chatId,pair.userId];
+ return {keyGet,send:async(chatId:string,text:string)=>{
+   const saved=await settings(owner);
+   if(chatId!==pair.chatId||saved.telegramChatId!==pair.chatId||saved.telegramUserId!==pair.userId)return {};
+   return await call(token,'sendMessage',{chat_id:chatId,text,link_preview_options:{is_disabled:true}}) as {message_id?:number};
+  },
+  keyCas:async(key:string,expected:string|null,next:string,guard?:{key:string;value:string})=>{
+   const now=Date.now(),prompt=guard?" AND EXISTS (SELECT 1 FROM keys p WHERE p.key=? AND p.value=?)":"";
+   const guardBindings=guard?[guard.key,guard.value]:[];
+   const statement=expected===null
+    ?db().prepare("INSERT OR IGNORE INTO keys (key,value,updated_at) SELECT ?,?,? WHERE "+currentPair+prompt).bind(key,next,now,...pairBindings,...guardBindings)
+    :db().prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND "+currentPair+prompt).bind(next,now,key,expected,...pairBindings,...guardBindings);
+   return (await statement.run()).meta.changes>0;
+  },
   interpret:(input:{text:string;previous?:import('./dining').DiningRequest})=>first&&!input.previous&&input.text===first.text?first.request:dining.interpretDiningRequest({...input,today:localDateTime(Date.now(),zone).date,defaultTimeZone:zone}),
   findVenue:async(query:string,place:{venue:string;area:string})=>{const found=await (await import('./web-research')).researchWeb(query),name=place.venue||query.replace(/ restaurant official website reservations$/,'');return {name,...dining.officialSiteFrom(name,found.urls,place.venue?place.area:'')};},
   // Read-only: with a paired browser, table times the owner's browser read from the venue's own page are matched
@@ -848,11 +861,17 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    }
    else if(!voiceDerived&&allows('continue_dining_lookup')&&Number.isSafeInteger(goalReplyId)&&await keyGet(`dining:${owner}:${goalReplyId}`)){
     if(!await beginDelivery('dining reply'))return;deliveryStarted=true;
-    await (await import('./telegram-dining')).replyTelegramDining(await telegramDiningDeps(token,owner),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
+    await (await import('./telegram-dining')).replyTelegramDining(await telegramDiningDeps(token,owner,pair),owner,pair.chatId,pair.userId,goalReplyId,message.text);
+   }
+   else if(!voiceDerived&&selectedTask==='continue_recent_dining_details'&&task&&'tool' in task&&task.diningPromptId!==undefined){
+    if(!await beginDelivery('dining details'))return;deliveryStarted=true;
+    const deps=await telegramDiningDeps(token,owner,pair);
+    const handled=await (await import('./telegram-dining')).replyTelegramDining(deps,owner,pair.chatId,pair.userId,task.diningPromptId,message.text,true);
+    if(!handled)await deps.send(pair.chatId,'That question changed. Reply to my latest message');
    }
    else if(!voiceDerived&&!imageTurn&&(selectedTask==='start_dining_lookup'||!modelTasks&&(diningFirst=await diningRequestFor(message.text)))){
     if(!await beginDelivery('dining request'))return;deliveryStarted=true;
-    const started=await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,owner,diningFirst??undefined),owner,String(message.chat.id),String(message.from.id),message.text);
+    const started=await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,owner,pair,diningFirst??undefined),owner,pair.chatId,pair.userId,message.text);
     if(!started)await sendActionText(token,String(message.chat.id),'Which restaurant should I check for a table?');
    }
    else if(!voiceDerived&&allows('reopen_action_review')&&matchTelegramReviewCommand(message.text)){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}

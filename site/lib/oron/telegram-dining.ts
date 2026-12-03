@@ -7,7 +7,7 @@
  * publishes nothing. A booking is claimed on that record before the venue site is touched, is sent at most once,
  * and an unconfirmed result is reported as unconfirmed and resolved by read-back only.
  */
-import {DiningError,approveDining,bookingRoute,checkDining,diningIntentOf,diningQuestion,diningReply,isDiningLookup,publicVenueQuery,requestsGoogleDining,reconcileDining,venueSearchConsent,type BookingRoute,type DiningBooking,type DiningBrowser,type DiningRequest} from './dining';
+import {DiningError,approveDining,bookingRoute,checkDining,diningIntentOf,diningQuestion,diningReply,isDiningLookup,missingDiningFields,publicVenueQuery,requestsGoogleDining,reconcileDining,venueSearchConsent,type BookingRoute,type DiningBooking,type DiningBrowser,type DiningRequest} from './dining';
 
 import {googleDiningCheckout,googleDiningReceiptReply} from './google-dining';
 
@@ -15,11 +15,13 @@ export type DiningVenue={name:string;officialSite:string|null;bookingLinks:strin
 type Stage='working'|'details'|'search_consent'|'proposal'|'google_checkout';
 type Workflow={id:string;revision:number;stage:Stage;chatId:string;userId:string;request:DiningRequest;ownerText:string;approved:string[];googleRequested?:boolean;consentText?:string;booking?:DiningBooking;claimedAt?:number};
 type Pointer={workflow:string;revision:number};
+type LatestPrompt=Pointer&{messageId:number;publishedAt:number};
+type PromptGuard={key:string;value:string};
 export type TelegramDiningDeps={
  send:(chatId:string,text:string)=>Promise<{message_id?:number}>;
  keyGet:(key:string)=>Promise<string|null>;
  /** Compare-and-swap: writes only when the stored value still equals `expected` (null means absent). */
- keyCas:(key:string,expected:string|null,next:string)=>Promise<boolean>;
+ keyCas:(key:string,expected:string|null,next:string,guard?:PromptGuard)=>Promise<boolean>;
  interpret:(input:{text:string;previous?:DiningRequest})=>Promise<DiningRequest>;
  /** Public search. It receives only publicVenueQuery output. */
  /** `place` carries the venue name and area separately: the name alone identifies the brand's own site. */
@@ -33,29 +35,68 @@ export type TelegramDiningDeps={
 };
 export const diningKey=(owner:string,messageId:number)=>`dining:${owner}:${messageId}`;
 export const diningWorkflowKey=(owner:string,id:string)=>`dining-workflow:${owner}:${id}`;
+export const diningLatestPromptKey=(owner:string,chatId:string,userId:string)=>`dining-latest:${owner}:${chatId}:${userId}`;
 const conversation=(chatId:string)=>`tg:${chatId}`;
 const YES=/^(?:yes|y|yep|yeah|ok|okay|book it|go ahead|confirm|do it)[.! ]*$/i,NO=/^(?:no|n|nope|cancel|drop it|don'?t|stop)[.! ]*$/i,CHECK=/^(?:check|check again|done|ready|read it|look again|try again)[.! ]*$/i;
 const NO_DRIVER:DiningBrowser={availability:async()=>({state:'handoff',reason:'unsupported'}),book:async()=>({state:'handoff',reason:'unsupported'}),readback:async()=>null};
 /** A claim older than this with no recorded outcome is treated as unconfirmed, never as free to book again. */
 const CLAIM_SETTLE_MS=2*60_000;
+const DETAIL_REPLY_MS=30*60_000;
 const SENT=(booking?:DiningBooking)=>!!booking&&(booking.status==='booking'||booking.status==='confirmed'||booking.status==='unknown');
 const MOVED='That changed while I was working on it. Reply to the latest message';
 class Superseded extends Error{}
 
+function parseLatest(raw:string|null):LatestPrompt|null{
+ try {
+  const prompt:LatestPrompt|null=raw?JSON.parse(raw):null;
+  return prompt&&typeof prompt.workflow==='string'&&Number.isSafeInteger(prompt.revision)
+   &&Number.isSafeInteger(prompt.messageId)&&prompt.messageId>0&&Number.isSafeInteger(prompt.publishedAt)?prompt:null;
+ }catch{return null;}
+}
+
+async function recentPrompt(deps:Pick<TelegramDiningDeps,'keyGet'|'now'>,owner:string,chatId:string,userId:string,text:string){
+ const answer=text.trim();
+ if(!answer||answer.startsWith('/')||YES.test(answer)||NO.test(answer)||CHECK.test(answer)||/^check trash[.! ]*$/i.test(answer))return null;
+ const key=diningLatestPromptKey(owner,chatId,userId),value=await deps.keyGet(key),prompt=parseLatest(value);
+ const now=(deps.now??Date.now)();
+ return value&&prompt&&prompt.publishedAt<=now&&now-prompt.publishedAt<DETAIL_REPLY_MS?{prompt,guard:{key,value}}:null;
+}
+
+/** Only the handler gets the prompt ID. The model can learn which detail is missing. */
+export async function recentDiningDetail(deps:Pick<TelegramDiningDeps,'keyGet'|'now'>,owner:string,chatId:string,userId:string,text:string){
+ const recent=await recentPrompt(deps,owner,chatId,userId,text);
+ if(!recent)return null;
+ const {prompt}=recent,raw=await deps.keyGet(diningWorkflowKey(owner,prompt.workflow));
+ let state:Workflow|null;
+ try{state=raw?JSON.parse(raw):null;}catch{return null;}
+ if(!state||state.chatId!==chatId||state.userId!==userId||state.stage!=='details'||state.revision!==prompt.revision||SENT(state.booking))return null;
+ const field=missingDiningFields(state.request)[0];
+ return field?{messageId:prompt.messageId,field}:null;
+}
+
 /** Publishes one message and points it at the workflow revision it describes. */
 async function publish(deps:TelegramDiningDeps,owner:string,workflow:Workflow,text:string,bind:boolean){
  const sent=await deps.send(workflow.chatId,text);
- if(bind&&Number.isSafeInteger(sent.message_id))await deps.keyCas(diningKey(owner,sent.message_id!),null,JSON.stringify({workflow:workflow.id,revision:workflow.revision} satisfies Pointer));
+ const messageId=sent.message_id;
+ if(typeof messageId!=='number'||!Number.isSafeInteger(messageId)||messageId<=0)return;
+ const pointer={workflow:workflow.id,revision:workflow.revision};
+ if(bind&&!await deps.keyCas(diningKey(owner,messageId),null,JSON.stringify(pointer)))return;
+ const key=diningLatestPromptKey(owner,workflow.chatId,workflow.userId);
+ const latest=JSON.stringify({...pointer,messageId,publishedAt:(deps.now??Date.now)()} satisfies LatestPrompt);
+ for(let i=0;i<2;i++){
+  const previous=await deps.keyGet(key);
+  if((parseLatest(previous)?.messageId??0)>=messageId||await deps.keyCas(key,previous,latest))break;
+ }
 }
 /**
  * Moves the workflow forward by exactly one step: one question, one consent, or one availability check.
  * `raw` is the stored record this step was decided from (null for a new workflow). The next revision is written
  * first, so every older message stops being answerable before any search or venue page is touched.
  */
-async function advance(deps:TelegramDiningDeps,owner:string,raw:string|null,next:Omit<Workflow,'revision'|'stage'>&{revision:number}){
+async function advance(deps:TelegramDiningDeps,owner:string,raw:string|null,next:Omit<Workflow,'revision'|'stage'>&{revision:number},guard?:PromptGuard){
  const key=diningWorkflowKey(owner,next.id),working:Workflow={...next,stage:'working',booking:undefined};
  let held=JSON.stringify(working);
- if(!await deps.keyCas(key,raw,held))throw new Superseded();
+ if(!await deps.keyCas(key,raw,held,guard))throw new Superseded();
  const settle=async(result:Workflow,text:string,bind:boolean)=>{const value=JSON.stringify(result);if(!await deps.keyCas(key,held,value))throw new Superseded();held=value;await publish(deps,owner,result,text,bind);};
  const question=diningQuestion(working.request);
  if(question)return settle({...working,stage:'details'},question,true);
@@ -96,7 +137,7 @@ export async function startTelegramDining(deps:TelegramDiningDeps,owner:string,c
 }
 
 /** Returns false when the replied-to message is not a dining step. */
-export async function replyTelegramDining(deps:TelegramDiningDeps,owner:string,chatId:string,userId:string,replyToMessageId:number,text:string):Promise<boolean>{
+export async function replyTelegramDining(deps:TelegramDiningDeps,owner:string,chatId:string,userId:string,replyToMessageId:number,text:string,detailsOnly=false):Promise<boolean>{
  if(!Number.isSafeInteger(replyToMessageId))return false;
  const pointerRaw=await deps.keyGet(diningKey(owner,replyToMessageId));if(!pointerRaw)return false;
  let pointer:Pointer;try{pointer=JSON.parse(pointerRaw) as Pointer;}catch{return false;}
@@ -104,6 +145,13 @@ export async function replyTelegramDining(deps:TelegramDiningDeps,owner:string,c
  const key=diningWorkflowKey(owner,pointer.workflow),raw=await deps.keyGet(key);if(!raw)return false;
  let state:Workflow;try{state=JSON.parse(raw) as Workflow;}catch{return false;}
  if(state.chatId!==chatId||state.userId!==userId){await deps.send(chatId,'That booking belongs to another chat');return true;}
+ let guard:PromptGuard|undefined;
+ if(detailsOnly){
+  const recent=await recentPrompt(deps,owner,chatId,userId,text);
+  if(recent?.prompt.messageId!==replyToMessageId||recent.prompt.workflow!==pointer.workflow||recent.prompt.revision!==pointer.revision
+    ||pointer.revision!==state.revision||state.stage!=='details'||SENT(state.booking))return false;
+  guard=recent.guard;
+ }
  const answer=text.trim(),now=deps.now??Date.now,booking=state.booking;
  // Set once a booking is claimed. From then on nothing may say or imply that nothing was booked.
  let claimed:{held:string;workflow:Workflow}|null=null;
@@ -175,7 +223,7 @@ export async function replyTelegramDining(deps:TelegramDiningDeps,owner:string,c
   // Anything else is a detail or an edit: re-read it against the request so far, then check again from scratch.
   const request=await deps.interpret({text:answer,previous:state.request});
   if(!isDiningLookup(request.intent)){await deps.send(chatId,'Not sure what to change. Tell me the restaurant, day, time or how many people');return true;}
-  await advance(deps,owner,raw,{...state,revision:state.revision+1,request,googleRequested:state.googleRequested||requestsGoogleDining(answer),ownerText:`${state.ownerText}\n${answer}`.slice(0,4000),consentText:undefined});
+  await advance(deps,owner,raw,{...state,revision:state.revision+1,request,googleRequested:state.googleRequested||requestsGoogleDining(answer),ownerText:`${state.ownerText}\n${answer}`.slice(0,4000),consentText:undefined},guard);
  }catch(error){
   if(claimed){
    // The booking may have reached the venue. Record and report it as unconfirmed; never as not booked.
