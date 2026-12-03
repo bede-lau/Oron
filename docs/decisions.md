@@ -796,3 +796,9 @@ Use one action lookup for saved IDs and stable draft keys. Return missing only f
 ## 2026-12-03 · Continue restaurant detail questions from ordinary Telegram messages
 
 Keep a short-lived pointer to the most recently delivered dining message for each linked pair. Offer a dedicated model operation only for an open detail question. The router sees which field is missing, and the handler owns the original values. Recheck the exact pointer, pair and workflow revision before recording the owner's text. Confirming or declining a proposal, consenting to a search and checking an approval still require their existing reply bindings.
+
+## 3 December · Review before clearing a private journal
+
+Pause keeps saved entries and turns off reports. A separate journal action lets the person open a review of the current entry count, export a copy, and confirm erasing the entries and pausing the journal. The confirmation binds the current enrolment, consent revision and exact entry set. The store can clear only that reviewed diary and returns a receipt with no entry data. Existing growth reminders are separately saved workspace items with their own controls.
+
+Use the reviewed Health import's separation of clear and disconnect with a journal-specific transactional fence. A new journal generation prevents a stale read or write from bringing back cleared entries. Prefer the existing revision-based preference and request-recovery patterns. Ediurnum separates entry clearing, full reset and local export. The Journal project keeps deletion markers so old synchronization state cannot restore deleted content. [Ediurnum](https://github.com/ZZELAV/ediurnum) · [Journal](https://github.com/olisimmonds/journal)

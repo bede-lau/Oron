@@ -98,6 +98,12 @@ The spending ledger can be closed, open, or open with an export read in flight. 
 
 The signed journal view is the source for saved reflections, goal history and weekly evidence. A confirmed removal targets one entry and revision. The next successful read recomputes evidence from the remaining entries. Export starts a fresh signed read before building the local JSON. A failed or cancelled read yields no file. Leaving the panel cancels the response. A deleted edit or stale reminder review clears with the newly read rows. A separately approved private reminder is a distinct workspace record.
 
+## Review and clear a private journal
+
+The existing journal route serves the owner and enrolled students within their original private scopes. A short-lived review shows the entry count. Confirmation pins the exact entry revisions, current journal preferences and grant. The database applies the pause, row removal and minimal receipt together. A repeat of that approved request can recover the same receipt without touching later entries.
+
+A clear starts a new journal data generation. Entry writers check current preferences and withhold writes from older generations. A reader that crosses a completed clear withholds earlier entries and reports. Student growth reminders already approved as independent workspace records retain their existing controls.
+
 ## Change journal and overview consent
 
 Journal off, journal on and journal with overview have separate consent revisions. A signed preference change checks the revision shown when the choice was made. An outdated choice can only reduce current access. After the first versioned choice, older clients have the same restriction. A rejected response leaves the old controls and overview hidden until a current read. A report read that crosses a consent change returns current preferences and withholds its earlier evidence. Pausing retains the student's saved entries and their existing export controls.
