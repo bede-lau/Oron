@@ -180,6 +180,66 @@ test('compiled student can confirm a new next step from the exact signed Telegra
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled unattended agenda sends only one opted-in private commitment count',{timeout:70_000},async t=>{
+ const f=await openWorker(t,()=>{throw new Error('The local agenda must not read a provider.');},[]);
+ await f.link(a,101);await f.link(b,202);
+ const agenda='/api/student-workspace/daily-agenda',day='/api/student-workspace/day';
+ const tomorrow=new Date();tomorrow.setUTCDate(tomorrow.getUTCDate()+1);
+ const target=tomorrow.toISOString().slice(0,10);
+ const timeZone='UTC';
+ for(const [actor,task] of [[a,'Confidential student A task'],[b,'Confidential student B task']]){
+  const captured=await f.api(actor,day,{text:'Capture a commitment: '+task,timeZone});
+  assert.equal(captured.stage,'pending');
+  const reviewed=await f.api(actor,day,{operation:'review-commitment',version:captured.version,
+   fields:{task,person:'Fixture Person',personState:'named',date:target,time:'18:00',timeZone,followUp:{date:target,time:'12:00',timeZone}}});
+  assert.equal(reviewed.stage,'review');
+  assert.equal((await f.api(actor,day,{text:'confirm reminder',version:reviewed.version})).stage,'saved');
+ }
+ const nominal=new Date(Date.now()+5*60_000).toISOString().slice(11,16);
+ const settings={operation:'review',version:null,day:'tomorrow',time:nominal,timeZone};
+ const review=await f.api(a,agenda,{...settings,includeCommitments:true});
+ assert.equal(review.includeCommitments,true);
+ assert.doesNotMatch(review.sample,/Confidential|Fixture Person/);
+ await f.api(b,agenda,{operation:'confirm',token:review.token},409);
+ const right=await f.api(b,agenda,settings);
+ assert.doesNotMatch(right.sample,/commitment/);
+ await f.api(a,agenda,{operation:'confirm',token:review.token});
+ await f.api(b,agenda,{operation:'confirm',token:right.token});
+ const due=Date.now()-50;
+ const advanced=await f.db.prepare("UPDATE records SET data=json_set(data,'$.telegram.dueAt',?,'$.telegram.readyAt',?) WHERE kind='student-daily-agenda'").bind(due,due).run();
+ assert.equal(advanced.meta.changes,2);
+ const before=f.sends.length,observations=[];
+ const dir=await mkdtemp(join(tmpdir(),'oron-agenda-commitment-worker-'));
+ const cfg=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_AUTOMATION_ID:'fixture-commitment-agenda',ORON_STATE_FILE:join(dir,'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(cfg.problems,[]);
+ let fault;
+ const service=createService(cfg,{log(){},async fetchImpl(url,request){
+  try{
+   const at=Date.now();
+   const response=await f.worker.dispatchFetch(url,request);
+   assert.equal(response.status,200);
+   const left=await f.api(a,agenda),right=await f.api(b,agenda);
+   observations.push({at,left:left.latest,right:right.latest,sends:f.sends.length-before});
+   return response;
+  }catch(error){fault=error;throw error;}
+ }});
+ try{
+  await service.start();
+  const deadline=Date.now()+50_000;
+  while(service.health().ticks<2&&Date.now()<deadline&&!fault)await delay(100);
+ }finally{await service.stop();}
+ if(fault)throw fault;
+ assert.equal(service.health().failures,0);
+ assert.deepEqual(observations.map(value=>[value.left?.status,value.right?.status,value.sends]),[['sent','empty',1],['sent','empty',1]]);
+ assert.ok(observations[1].at-observations[0].at>=14_000);
+ assert.equal(observations[0].left.commitmentStatus,'checked');
+ assert.ok(Number.isFinite(observations[0].left.commitmentCheckedAt));
+ assert.equal(observations[0].right.commitmentStatus,undefined);
+ assert.deepEqual(f.sends.slice(before).map(({chatId,text})=>[chatId,text]),[['101',target+' · 0 reminders · 0 study goals · 1 open commitment']]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 const tubeArrivalsPath='/api/student-workspace/tube-arrivals',tflRoot='https://api.tfl.gov.uk';
 const tubeSearchUrl=query=>tflRoot+'/StopPoint/Search/'+encodeURIComponent(query)+'?modes=tube&maxResults=8&includeHubs=false';
 const tubePredictionUrl=id=>tflRoot+'/StopPoint/'+id+'/Arrivals';
