@@ -895,4 +895,4 @@ Normal signed HTTP fixtures hold provider calls during credential replacement, d
 
 ## Verify deferred Telegram settings operations
 
-Exercise the signed Settings API, integration check, and pairing webhook while the provider has not completed. A late token replacement, disconnected link request or obsolete code cannot re-establish the prior pairing. An unrelated preference remains present after verified token replacement. A fresh code pairs the current bot and is then deleted.
+Exercise the signed Settings API, integration check, and pairing webhook while the provider has not completed. A late token replacement, disconnected link request or obsolete code cannot re-establish the prior pairing. An unrelated preference remains present after verified token replacement. A fresh code pairs the current bot and is then deleted. The signed Settings handler preserves simultaneous unrelated writes and rejects token replacement if its captured generation changed before the provider check.

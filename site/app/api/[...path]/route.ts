@@ -5,7 +5,7 @@ import {loadWorkspaceState} from '@/lib/oron/workspace';
 import {exportObsidian} from '@/lib/oron/wiki';
 import {googleStart,googleCallback} from '@/lib/oron/google';
 import {ownerUser,authenticatedRequest,HttpError,jsonBody,constantTimeEqual} from '@/lib/oron/auth';
-import {list,get,put,remove,settings,saveSettings,seal,unseal,keyGet,keySet,runtime,db,RecordNotSavedError} from '@/lib/oron/store';
+import {list,get,put,remove,settings,saveSettings,saveSettingsFields,seal,unseal,keyGet,keySet,runtime,db,RecordNotSavedError} from '@/lib/oron/store';
 import {ask,draftForm,compileWiki} from '@/lib/oron/agent';
 import {normalizeDraft} from '@/lib/oron/policy';
 import {createSource,syncSource,syncAllSources,forgetSource,invalidateProviderSources} from '@/lib/oron/sources';
@@ -1315,19 +1315,20 @@ async function handle(request:Request){
    return json({ok:true});
   }
   if(path[0]==='settings'&&method==='POST'){
-   const b=await jsonBody(request);const s=await settings(owner);
-   for(const k of ['githubToken','notionToken','googleClientSecret'])if(typeof b[k]==='string'&&b[k]){if(b[k].length>5000)throw new HttpError(400,'That token is too long.');s[k]=await seal(b[k],owner);if(k==='githubToken'||k==='notionToken')s[k.replace('Token','ConnectionId')]=crypto.randomUUID();}
-   if(typeof b.googleClientId==='string'&&b.googleClientId)s.googleClientId=b.googleClientId.slice(0,300);
-   if(b.briefTime!==undefined){if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(b.briefTime))throw new HttpError(400,'Choose a valid time.');s.briefTime=b.briefTime;}
-   if(b.skillImprovementEnabled!==undefined){if(typeof b.skillImprovementEnabled!=='boolean')throw new HttpError(400,'Choose whether skill improvement proposals are on.');s.skillImprovementEnabled=b.skillImprovementEnabled;}
+   const b=await jsonBody(request),initialTelegram=b.telegramToken?await settings(owner):undefined;
+   const changes:Data={};
+   for(const k of ['githubToken','notionToken','googleClientSecret'])if(typeof b[k]==='string'&&b[k]){if(b[k].length>5000)throw new HttpError(400,'That token is too long.');changes[k]=await seal(b[k],owner);if(k==='githubToken'||k==='notionToken')changes[k.replace('Token','ConnectionId')]=crypto.randomUUID();}
+   if(typeof b.googleClientId==='string'&&b.googleClientId)changes.googleClientId=b.googleClientId.slice(0,300);
+   if(b.briefTime!==undefined){if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(b.briefTime))throw new HttpError(400,'Choose a valid time.');changes.briefTime=b.briefTime;}
+   if(b.skillImprovementEnabled!==undefined){if(typeof b.skillImprovementEnabled!=='boolean')throw new HttpError(400,'Choose whether skill improvement proposals are on.');changes.skillImprovementEnabled=b.skillImprovementEnabled;}
    if(b.generationFailover!==undefined){
     const f=b.generationFailover;
     if(!f||typeof f!=='object'||typeof f.enabled!=='boolean')throw new HttpError(400,'Choose whether provider failover is on.');
     const routes=Array.isArray(f.fallbackDataRoutes)?[...new Set((f.fallbackDataRoutes as unknown[]).filter((r):r is 'public'|'private'=>r==='public'||r==='private'))]:['public'];
     if(!routes.length)throw new HttpError(400,'Allow at least the public route for the fallback provider.');
-    s.generationFailover={enabled:f.enabled,fallbackDataRoutes:routes};
+    changes.generationFailover={enabled:f.enabled,fallbackDataRoutes:routes};
    }
-   await saveSettings(owner,s);if(b.telegramToken)await saveBot(owner,b.telegramToken);return json({ok:true});
+   await saveSettingsFields(owner,changes);if(b.telegramToken)await saveBot(owner,b.telegramToken,initialTelegram);return json({ok:true});
   }
   if(path[0]==='telegram'&&method==='POST'){
    if(path[1]==='link')return json(await linkBot(owner));

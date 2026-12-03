@@ -807,4 +807,4 @@ A positive provider readback for a stale connection cannot verify a successor. R
 
 ## Retire Telegram pairing codes with a connection change
 
-Use the local conditional owner update to advance the link revision after verified token replacement or acknowledged disconnect. Retire a previously issued code in the same database batch and compare the revision when issuing or redeeming a current code. The provider orders changes already in flight independently of the local database.
+Use the local conditional owner update to advance the link revision after verified token replacement or acknowledged disconnect. Retire a previously issued code in the same database batch and compare the revision when issuing or redeeming a current code. The provider orders changes already in flight independently of the local database. Field-scoped Settings writes avoid restoring a stale connection and preserve complete values for submitted objects.

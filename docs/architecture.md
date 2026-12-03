@@ -681,4 +681,4 @@ Registration pins the bot credential, relay configuration and saved connection g
 
 ## Scope Telegram identity and pairing to one generation
 
-Token replacement captures the current connection before calling Telegram, then atomically updates only that connection and retires its pending pairing code. An integration check caches only the verified username. Pairing issuance and redemption check the current generation and the code remains single use. Previously issued codes retain their original expiry and are retired on successful replacement or disconnection.
+Token replacement captures the current connection before calling Telegram, then atomically updates only that connection and retires its pending pairing code. An integration check caches only the verified username. Pairing issuance and redemption check the current generation and the code remains single use. Previously issued codes retain their original expiry and are retired on successful replacement or disconnection. The Settings API writes only explicitly submitted top-level fields, and Telegram token replacement uses the connection captured on request admission.

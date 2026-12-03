@@ -119,25 +119,25 @@ function assertChanged(outcome:Awaited<ReturnType<typeof install>>) {
   assert.equal(outcome.status,409,'a stale registration cannot return active readiness');
   assert.deepEqual(outcome.body,{error:'The linked Telegram connection changed. Check the current connection before enabling instant replies.'});
 }
-function replaceAtSettingsStatement(point:'read'|'stamp') {
+function replaceAtSettingsStatement(point:'read'|'stamp'|'preference',replace:()=>Promise<void>=()=>rotate('B')) {
   runtime.DB = {
     prepare(sql:string){
       const statement = db.prepare(sql);
       return {
         bind(...args:unknown[]){
           const bound = statement.bind(...args);
-          if(point==='read' && sql.startsWith('SELECT value FROM keys WHERE key=') && args[0]==='settings:'+owner.userId){
+          if((point==='read'||point==='preference') && sql.startsWith('SELECT value FROM keys WHERE key=') && args[0]==='settings:'+owner.userId){
             return {first:async()=>{
               const captured = await bound.first();
               runtime.DB = db;
-              await rotate('B');
+              await replace();
               return captured;
             }};
           }
-          if(point==='stamp' && /^\s*(?:UPDATE|INSERT INTO) keys\b/.test(sql) && args[0]==='settings:'+owner.userId){
+          if((point==='stamp'||point==='preference'&&sql.includes('json_set(COALESCE')) && /^\s*(?:UPDATE|INSERT INTO) keys\b/.test(sql) && args[0]==='settings:'+owner.userId){
             return {run:async()=>{
               runtime.DB = db;
-              await rotate('B');
+              await replace();
               return bound.run();
             }};
           }
@@ -369,4 +369,29 @@ test('a code for the old Telegram token is retired and the replacement can pair 
   assert.equal(paired.telegramChatId,'402');
   assert.equal(paired.telegramUserId,'401');
   assert.equal(await db.prepare("SELECT key FROM keys WHERE key='telegram-link'").first(),null);
+});
+
+
+test('a delayed Settings request cannot overwrite a replacement before token verification begins',async()=>{
+  const {requests}=telegramFixture();
+  await rotate('A');
+  const previousRequests=requests.length;
+  replaceAtSettingsStatement('read');
+  const stale=await request('/api/settings',{telegramToken:tokens.A});
+  assert.equal(stale.status,409);
+  assert.equal(await unseal((await settings(owner.userId)).telegramToken,owner.userId),tokens.B);
+  assert.equal(requests.slice(previousRequests).includes('A:getMe'),false);
+});
+
+test('independent Settings writes compose even when one reads an older row',async()=>{
+  telegramFixture();
+  await rotate('A');
+  replaceAtSettingsStatement('preference', async()=>{
+    assert.deepEqual(await request('/api/settings',{skillImprovementEnabled:true}),{status:200,body:{ok:true}});
+  });
+  assert.deepEqual(await request('/api/settings',{briefTime:'07:29'}),{status:200,body:{ok:true}});
+  const stored=await settings(owner.userId);
+  assert.equal(stored.briefTime,'07:29');
+  assert.equal(stored.skillImprovementEnabled,true);
+  assert.equal(await unseal(stored.telegramToken,owner.userId),tokens.A);
 });

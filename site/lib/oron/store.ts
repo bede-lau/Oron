@@ -60,6 +60,20 @@ export async function keyGet(key:string){return (await db().prepare('SELECT valu
 export async function keySet(key:string,value:string){await db().prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(key,value,Date.now()).run();}
 export async function settings(owner:string){const v=await keyGet('settings:'+owner);return v?JSON.parse(v) as Data:{};}
 export async function saveSettings(owner:string,data:Data){await keySet('settings:'+owner,JSON.stringify(data));}
+
+/** Atomically replace only explicit top-level settings fields. */
+export async function saveSettingsFields(owner:string,fields:Data){
+ const values=Object.entries(fields);
+ if(!values.length)return;
+ const bindings=values.flatMap(([field,value])=>['$.'+JSON.stringify(field),JSON.stringify(value)]);
+ const setters=values.map(()=> '?,json(?)').join(',');
+ const key='settings:'+owner;
+ await db().prepare(`INSERT INTO keys(key,value,updated_at)
+  SELECT ?,json_set(COALESCE((SELECT value FROM keys WHERE key=?),'{}'),${setters}),?
+  ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+  .bind(key,key,...bindings,Date.now()).run();
+}
+
 function bytes(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 function base64(b:Uint8Array){let out='';for(const x of b)out+=String.fromCharCode(x);return btoa(out);}
 async function aesKey(){const k=runtime().TOKEN_ENCRYPTION_KEY;if(!k)throw new Error('Private storage is not configured.');return crypto.subtle.importKey('raw',bytes(k),{name:'AES-GCM'},false,['encrypt','decrypt']);}

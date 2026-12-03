@@ -228,10 +228,11 @@ function webhookSummary(info:Data,expected:string){
   pendingUpdates: typeof info.pending_update_count==='number'&&Number.isSafeInteger(info.pending_update_count)?Math.max(0,info.pending_update_count):0,
  };
 }
-export async function saveBot(owner:string,token:string){
+export async function saveBot(owner:string,token:string,initial?:Data){
  if(!/^\d{5,15}:[A-Za-z0-9_-]{20,100}$/.test(token))throw new HttpError(400,'Enter the full BotFather token.');
- const saved=await settings(owner),expected=telegramConnectionSnapshot(saved);
+ const saved=initial??await settings(owner),expected=telegramConnectionSnapshot(saved);
  const fallback=saved.telegramToken?undefined:runtime().TELEGRAM_BOT_TOKEN||'';
+ if(initial)await confirmTelegramGeneration(owner,expected,fallback);
  const bot=await call(token,'getMe') as Data;
  await confirmTelegramGeneration(owner,expected,fallback);
  const previous=fallback??await unseal(saved.telegramToken,owner);
