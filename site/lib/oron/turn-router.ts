@@ -105,7 +105,7 @@ export const TURN_TOOLS = [
   ...workspaceTools,
 ] as const;
 export type TurnTool=typeof TURN_TOOLS[number];
-export type TurnScope = { personalSource: SourceReadProvider } | { calendar: 'agenda' | 'booking' | 'cancelDraft' } | { readOnly: true };
+export type TurnScope = { personalSource: SourceReadProvider } | { calendar: 'agenda' | 'booking' | 'update' | 'cancelDraft' } | { readOnly: true };
 export type TurnDispatch={tool:TurnTool;arguments:Data;model:string;usage:unknown;attempts?:number};
 const readOnlyTools=new Set<string>(['reply_directly','answer_with_context','search_personal_sources','search_public_web','read_calendar_agenda','check_calendar_availability']);
 
@@ -229,6 +229,9 @@ export async function routeUserTurn(input:{message:string;priorTurns:Data[];time
   ...(input.telegramTasks||input.workspaceTasks ? ['Choose an offered task only when the current message actually asks for it or answers its stated prompt. Otherwise ask one short question, or reply directly to a greeting or thanks. The original owner text is the only authority. A function call cannot approve, book or submit anything.'] : []),
   ...(input.sourcedCalendarContext&&input.workspaceTasks?.includes('review_sourced_calendar_event')?
    [sourcedCalendarInstructions[input.sourcedCalendarContext]]:[]),
+  ...(input.scope&&'calendar' in input.scope&&input.scope.calendar==='update'?[
+   'Choose prepare_external_action with kind=calendar for this explicit edit review. The handler retains the exact target, change and any previous clarification. It will ask for missing details before it prepares an approval card.',
+  ]:[]),
   `Local time: ${new Date().toISOString()}; time zone: ${input.timeZone}; public web allowed: ${input.webAllowed?'yes':'no'}; explicitly selected source scope: ${input.selectedSources?'yes':'no'}.`,
  ].join('\n');
  // Capabilities are removed before dispatch when the caller's policy forbids
@@ -247,7 +250,7 @@ export async function routeUserTurn(input:{message:string;priorTurns:Data[];time
     &&(tool.name!=='read_workflow_progress'||input.allowWorkflowProgress===true&&!input.selectedSources&&!input.attachments.length);
  });
  const scope=input.scope;
- const calendarTools={agenda:'read_calendar_agenda',booking:'prepare_calendar_booking',cancelDraft:'cancel_action'} as const;
+ const calendarTools={agenda:'read_calendar_agenda',booking:'prepare_calendar_booking',update:'prepare_external_action',cancelDraft:'cancel_action'} as const;
  const scopedTool=scope&&('personalSource' in scope?'search_personal_sources':'calendar' in scope?calendarTools[scope.calendar]:null);
  const availableTools=allowedTools.filter(tool=>!scope||tool.name==='clarify_request'||(!!input.confirmedCommitment&&tool.name==='track_commitment_outcome')||(!!input.commitmentInventory&&tool.name==='read_owner_commitments'&&'personalSource' in scope)||(input.allowLumaSignup===true&&tool.name==='luma_signup')||('readOnly' in scope?readOnlyTools.has(tool.name):tool.name===scopedTool));
  if(scope&&'personalSource' in scope){

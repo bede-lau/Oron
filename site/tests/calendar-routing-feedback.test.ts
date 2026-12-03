@@ -71,6 +71,65 @@ function fixture(t:{after:(fn:()=>void)=>void},options:{failOutcomeInserts?:numb
 const writes=(calls:{method:string}[])=>calls.filter(call=>call.method!=='GET').length;
 const listReads=(calls:{url:URL}[])=>calls.filter(call=>/\/events$/.test(call.url.pathname));
 
+test('a quoted Calendar title selects one exact event among near matches',async t=>{
+ const {calendar,connect,calls,rows}=fixture(t);await connect();
+ calendar.events=[
+  event('exact-event','tmr · Board prep',friday.date,'18:00','19:00'),
+  event('near-event','Board prep check-in',friday.date,'19:00','19:30'),
+ ];
+ const draft=await ask('owner','Move my Calendar event “tmr · Board prep” on Friday to 8 pm');
+ assert.equal(draft.actionIds.length,1,draft.reply.summary);
+ const [saved]=rows('action');
+ assert.equal(saved.payload.eventId,'exact-event');
+ assert.equal(saved.payload.title,'tmr · Board prep');
+ assert.equal(saved.payload.start,at(friday.date,'20:00'));
+ assert.equal(saved.payload.end,at(friday.date,'21:00'));
+ assert.equal(saved.status,'draft');
+ assert.equal(writes(calls),0);
+});
+
+test('a missing exact Calendar title cannot draft a similar single event',async t=>{
+ const {calendar,connect,calls,rows}=fixture(t);await connect();
+ calendar.events=[event('near-event','Board prep check-in',friday.date,'18:00','19:00')];
+ const missing=await ask('owner','Move my Calendar event “Board prep” on Friday to 8 pm');
+ assert.equal(missing.actionIds.length,0,missing.reply.summary);
+ assert.match(missing.reply.summary,/couldn’t find “Board prep”/i);
+ assert.equal(rows('action').length,0);
+ assert.ok(calls.some(call=>call.url.pathname.endsWith('/events')));
+ assert.ok(calls.every(call=>!call.url.pathname.endsWith('/near-event')));
+ const corrected=await ask('owner','“Board prep check-in”',false,undefined,missing.conversation.id);
+ assert.equal(corrected.actionIds.length,1,corrected.reply.summary);
+ assert.equal(rows('action')[0].payload.eventId,'near-event');
+ assert.equal(rows('action')[0].payload.start,at(friday.date,'20:00'));
+ assert.equal(writes(calls),0);
+});
+
+test('a date reply preserves an exact Calendar title and the requested change',async t=>{
+ const {calendar,connect,calls,rows}=fixture(t);await connect();
+ calendar.events=[event('exact-event','Ops review',friday.date,'18:00','19:00'),event('near-event','Design review',friday.date,'19:00','20:00')];
+ const waiting=await ask('owner','Move my Calendar event “Ops review” to 8 pm');
+ assert.match(waiting.reply.summary,/which day/i);
+ assert.equal(calls.length,0);
+ const draft=await ask('owner','Friday',false,undefined,waiting.conversation.id);
+ assert.equal(draft.actionIds.length,1,draft.reply.summary);
+ assert.equal(rows('action')[0].payload.eventId,'exact-event');
+ assert.equal(rows('action')[0].payload.start,at(friday.date,'20:00'));
+ assert.equal(writes(calls),0);
+});
+
+test('a quoted Calendar target and a quoted replacement venue keep their literal values',async t=>{
+ const {calendar,connect,calls,rows}=fixture(t);await connect();
+ calendar.events=[event('real-event','Mary’s rehearsal',friday.date,'18:00','19:00')];
+ const draft=await ask('owner','Change the Calendar event ‘Mary’s rehearsal’ on Friday location to “Blank”');
+ assert.equal(draft.actionIds.length,1,draft.reply.summary);
+ const [saved]=rows('action');
+ assert.equal(saved.payload.eventId,'real-event');
+ assert.equal(saved.payload.title,'Mary’s rehearsal');
+ assert.equal(saved.payload.location,'Blank');
+ assert.equal(saved.payload.literalLocation,true);
+ assert.equal(writes(calls),0);
+});
+
 test('incident: incomplete edit, typo existence read and "confirm with my calendar" read Friday with no title prompt, Eventbrite request or draft',async t=>{
  const {calls,calendar,connect,rows,outcomeFor}=fixture(t);await connect();
  calendar.events=[event('dinner-fri','Dinner with Kassandra',friday.date,'19:00','20:30'),event('standup-fri','Standup',friday.date,'09:00','09:30'),event('dinner-sat','Dinner with Kassandra',saturday.date,'19:00','20:30')];

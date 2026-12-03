@@ -1959,28 +1959,45 @@ test('a Telegram commitment closes only after the exact Calendar cancellation is
 });
 
 
-test('a Telegram commitment stays open until Google confirms the exact reviewed new Calendar time',async t=>{
+for(const exactTitle of [false,true])test(exactTitle?'a quoted Calendar edit on Telegram keeps its exact target through a date reply and verified readback'
+ :'a Telegram commitment stays open until Google confirms the exact reviewed new Calendar time',async t=>{
  const {f,state,message,texts,approve,action}=await cancellationFixture(t);
- Object.assign(state.event,{summary:'Dinner with Maya',updated:'2026-10-30T08:00:00Z',location:'Same place',
+ const eventTitle=exactTitle?'Friday board prep':'Dinner with Maya';
+ Object.assign(state.event,{summary:eventTitle,updated:'2026-10-30T08:00:00Z',location:'Same place',
   start:{...state.event.start,timeZone:'Europe/London'},end:{...state.event.end,timeZone:'Europe/London'}});
+ if(exactTitle)state.providerEvents=new Map([[state.event.id,state.event],['other-event',{...state.event,id:'other-event',summary:'Friday prep rehearsal'}]]);
  const title='move dinner with Maya';
  await message(2111,'Can you keep track of my promise to move dinner with Maya?', 'capture_personal_commitment',{
   task:title,person:null,deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null,
  });
  await message(2112,'confirm commitment','review_personal_commitment');
- const edit='Move my dinner with Maya on 2026-10-31 to 8 pm';
+ const edit=exactTitle?`Move my Calendar event “${eventTitle}” to 8 pm`:'Move my dinner with Maya on 2026-10-31 to 8 pm';
  await message(2113,edit,'prepare_external_action',{kind:'calendar',request:edit});
- assert.match(texts().at(-1)??'',/calendar update/i);
+ if(exactTitle){
+  assert.match(texts().at(-1)??'',/Which day is the event on/i);
+  assert.equal(state.requests.length,0,'Friday inside the quoted title supplies no date');
+  await message(2118,'2026-10-31','prepare_external_action',{kind:'calendar',request:'Move the other event on 2026-10-31 to 9 pm'});
+  assert.match(texts().at(-1)??'',/Friday board prep/);
+  assert.match(texts().at(-1)??'',/Now: .*8 pm–9:30 pm GMT/);
+  const scoped=f.requests.filter(item=>String(item.body?.instructions).includes('for this explicit edit review'));
+  assert.equal(scoped.length,2);
+  for(const request of scoped){
+   assert.doesNotMatch(String(request.body?.input),/Friday|2026-10-31|8 pm|other-event/);
+   assert.deepEqual(request.body?.tools.map((tool:Data)=>tool.name).sort(),['clarify_request','prepare_external_action']);
+  }
+  assert.ok(state.requests.every(request=>!request.url.pathname.endsWith('/other-event')));
+ }else assert.match(texts().at(-1)??'',/calendar update/i);
  const draft=await action();
  assert.equal(draft.payload.kind,'calendar-update');
  if(draft.payload.kind!=='calendar-update')throw new Error('expected an update draft');
  assert.equal(draft.payload.start,'2026-10-31T20:00:00.000Z');
  assert.equal(draft.payload.end,'2026-10-31T21:30:00.000Z');
+ assert.equal(draft.payload.eventId,'personal-1');
  const completion=()=>f.sqlite.prepare("SELECT json_extract(data,'$.status') AS status, json_extract(data,'$.commitment.completionPlan.target') AS target FROM records WHERE kind='followup' AND json_extract(data,'$.title')=?").get(title);
- const link='Mark my commitment “move dinner with Maya” done once the Calendar event “Dinner with Maya” is rescheduled';
- await message(2114,link,'track_commitment_outcome',{operation:'link',commitmentTitle:title,planTitle:null,calendarEventTitle:'Dinner with Maya'});
+ const link=`Mark my commitment “move dinner with Maya” done once the Calendar event “${eventTitle}” is rescheduled`;
+ await message(2114,link,'track_commitment_outcome',{operation:'link',commitmentTitle:title,planTitle:null,calendarEventTitle:eventTitle});
  assert.equal(completion()?.target,null,'an update cannot be verified by an event-creation receipt');
- await message(2115,link,'track_commitment_outcome',{operation:'link',commitmentTitle:title,planTitle:null,calendarUpdateTitle:'Dinner with Maya'});
+ await message(2115,link,'track_commitment_outcome',{operation:'link',commitmentTitle:title,planTitle:null,calendarUpdateTitle:eventTitle});
  assert.match(texts().at(-1)??'',/mark it done once I’ve verified the Calendar update/);
  assert.equal(completion()?.target,'calendar-update');
  assert.equal(state.requests.filter(item=>item.method==='PATCH').length,0);
