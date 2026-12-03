@@ -87,6 +87,18 @@ Select a saved next step → review an editable title and exact time → approve
 
 Read current preferences → choose enable, pause or toggle the overview → write against the reviewed revision → render the refreshed view. An uncertain or changed revision hides the old controls and overview. The next signed read restores the appropriate controls and retained entries. A report read spanning a consent change returns no overview for that read.
 
+## Journal clear lifecycle
+
+Open a review → read the scoped count and export if desired → confirm the same review → pause the journal and clear the reviewed entries → see the receipt. The user can cancel before confirmation. A changed entry or consent requires a fresh review. A lost reply can recover the same receipt. A separately saved growth reminder remains visible in Your day.
+
+| Transition | Expected outcome | Verification |
+| --- | --- | --- |
+| Existing pause | Keep saved entries and disable reports. | Signed journal consent and browser export fixtures. |
+| Review or cancel | Read the exact entry set, display its count, and leave saved rows intact. | Signed route and browser review. |
+| Confirm | Clear only the reviewed journal and turn reports off. Return a timestamp and completion state. | Signed peer, changed entry and consent cases. Compiled Worker verifies the atomic result and independently saved reminder. |
+| Interrupted confirmation | Recover the same receipt on an exact retry. | Browser lost response and compiled concurrent confirmation. |
+| Resume | Reject an editor from the old journal and accept an entry after a fresh read. Replaying the old clear receipt leaves the new entry available. | Signed fences and compiled recovery. |
+
 ## Official venue reminder lifecycle
 
 Read current listings → select an exact event → choose a reminder time → review → confirm. The venue reader treats the published start as a calendar time that may mean doors. Moved, omitted and cancelled listings require a fresh choice before saving. After a saved response is lost, retry that review to recover its receipt. Travel planning opens TfL's official planner.
