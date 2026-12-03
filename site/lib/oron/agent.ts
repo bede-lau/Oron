@@ -371,6 +371,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    message:redactCredentials(request),priorTurns:isolateHistory?[]:priorTurns.slice(-4) as Data[],
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
    selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,activeCalendarDraft,
+   ...(ownedEventContinuation&&tasks.includes('review_sourced_calendar_event')?{boundSourcedCalendarReview:true}:{}),
    ...(tasks.includes('continue_workspace_chat')?{groceryReview:groceryReview?.id===previousAssistant?.id?'latest':'earlier'}:{}),
   }));
   workspaceStage=modelStageReceipt('intent_dispatch',selection.model,'completed',{usage:(selection.attempts||1)>1?undefined:selection.usage});

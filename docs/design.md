@@ -837,3 +837,7 @@ The vault route and an explicitly selected vault scope admit only currently auth
 | Chat and reviewed workflows | Supply bounded passages to the existing private prompt or the saved-source reader. Their citations and provenance use current source revisions. | The chat and reviewed reader tests create real saved notes in SQLite and check citation URLs, strict source selection, revocation, same-path account isolation and a revision change during synthesis. |
 
 Retrieval uses the latest saved capture. A local edit is visible after the next successful import. A rename creates a new capture path, so remove the old capture in Oron when it should stop appearing in answers. Graph resolution is limited to the existing scoped capture window.
+
+## 3 December · Continue a sourced Calendar review
+
+A recognized draft, correction or cancellation control addresses the confirmed review in the same chat. The model selects the sourced Calendar tool with a fixed binding instruction. The handler validates the existing review before preparing or discarding a draft. An approval callback is still a separate action. Caption and split-image tests assert the raw routing context and run a simulated duplicate approval with exactly one Calendar write.

@@ -640,3 +640,5 @@ The signed turn retains the exact source message lineage and requires that outco
 ## Retrieve evidence through linked vault notes
 
 The bridge's saved, owner-scoped Markdown captures form the input to linked retrieval. The Obsidian adapter resolves wiki paths, unique aliases, and declared evidence in a request-local index. Oron's existing source ranking finds starting notes. A bounded traversal supplies related passages and original evidence through the ordinary private context and citation path. Added source IDs and evidence dependencies participate in the existing revision and forgetting guards. The bridge, query runner, citation layer and storage contracts keep their existing roles. [Linked vault adapter](../site/lib/oron/linked-vault.ts) · [Plan](planning/LINKED_VAULT_RETRIEVAL.md)
+
+A scoped continuation of a sourced Calendar review carries its confirmed binding to the router. Evidence, event fields and authorization stay with the handler.

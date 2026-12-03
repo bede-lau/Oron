@@ -740,3 +740,7 @@ Use the existing saved source snapshot as the boundary for wiki traversal. The M
 ## 2026-12-03 · Dispatch private ride outcomes through the workspace model
 
 Status and report commands previously bypassed selection. Add read and record as separate workspace tools and send only a neutral task description. The local handler still requires a signed matching instruction, the latest exact handoff and current Telegram pairing. The original wording, places, ID and reported outcome stay private. Clarification or a different choice leaves the local report untouched. The storage format and provider permissions remain the same.
+
+## 2026-12-03 · Give the sourced Calendar router the confirmed review binding
+
+A recognized follow-up for an owner-bound attachment review passes a fixed binding instruction to the router. The scoped model call receives the original redacted control and the existing empty history and attachment list. The handler keeps the event details and validates the review. External Calendar writes still require a separate approval, and provider-booking requests use their separate scope.
