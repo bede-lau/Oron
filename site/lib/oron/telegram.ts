@@ -285,7 +285,8 @@ type ScopedCommitmentReview={
  ref:import('./commitment-review').CommitmentReviewRef;
  presentingMessage:import('./turn-guard').ContextMessageRef;
 };
-type TelegramActionChallenge={commitmentReview?:ScopedCommitmentReview;kind:'confirm'|'reconcile';owner:string;actionId:string;revision:number;payloadHash:string;targetHash:string;chatId:string;userId:string;messageId:number;expiresAt:number};
+type WorkflowReceiptChallenge={scope:import('./workflow-outcome-recovery').WorkflowReceiptScope;stopped:boolean};
+type TelegramActionChallenge={commitmentReview?:ScopedCommitmentReview;workflowReceipt?:WorkflowReceiptChallenge;kind:'confirm'|'reconcile';owner:string;actionId:string;revision:number;payloadHash:string;targetHash:string;chatId:string;userId:string;messageId:number;expiresAt:number};
 const challengePrefix='telegram-action-challenge:';
 const actionChallengeLifetimeMs=10*60*1000;
 const actionCallbackPattern=/^oa:([a-f0-9]{48})$/;
@@ -331,10 +332,10 @@ function actionKindLabel(payload:ActionPayload){return payload.kind==='contact'?
 function actionTargetLine(target:TelegramActionTarget){
  return `Verified ${target.type==='account'?'account':'destination'}: ${target.title}${target.id!==target.title?`\nID: ${target.id}`:''}`;
 }
-async function makeActionChallenge(owner:string,action:ActionRecord,target:TelegramActionTarget,chatId:string,userId:string,messageId:number,kind:TelegramActionChallenge['kind'],commitmentReview?:ScopedCommitmentReview){
+async function makeActionChallenge(owner:string,action:ActionRecord,target:TelegramActionTarget,chatId:string,userId:string,messageId:number,kind:TelegramActionChallenge['kind'],authority?:Pick<TelegramActionChallenge,'commitmentReview'|'workflowReceipt'>){
  await db().prepare("DELETE FROM keys WHERE key LIKE ? AND json_valid(value) AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)<=?").bind(challengePrefix+'%',Date.now()).run();
  const challengeId=Array.from(crypto.getRandomValues(new Uint8Array(24)),byte=>byte.toString(16).padStart(2,'0')).join('');
- const challenge:TelegramActionChallenge={kind,owner,actionId:action.id,revision:action.revision,payloadHash:await actionHash(action.payload),targetHash:await actionHash(target),chatId,userId,messageId,expiresAt:Date.now()+actionChallengeLifetimeMs,...(commitmentReview?{commitmentReview}:{})};
+ const challenge:TelegramActionChallenge={kind,owner,actionId:action.id,revision:action.revision,payloadHash:await actionHash(action.payload),targetHash:await actionHash(target),chatId,userId,messageId,expiresAt:Date.now()+actionChallengeLifetimeMs,...authority};
  const value=JSON.stringify(challenge),stored=await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(challengePrefix+challengeId,value,Date.now()).run();
  if(!stored.meta.changes)throw new HttpError(503,'A Telegram review could not be prepared.');
  return {callbackData:`oa:${challengeId}`,value,expiresAt:challenge.expiresAt};
@@ -386,7 +387,7 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
   ?renderTelegramCalendarReview(action.payload)+(action.inviteCommitment||action.whatsAppMeeting?'\nOn your primary calendar':'')+(action.whatsAppMeeting?.kind==='owner_supplied'?'\nSource: text you provided, unverified against WhatsApp':'')+(action.availabilityCheck?.allowOverlap?'\n\nYou said this time can overlap other events.':'')
   :`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
- const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm',scope);
+ const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm',scope?{commitmentReview:scope}:undefined);
  if(options.saveButton){await options.saveButton({messageId,callbackData:challenge.callbackData,expiresAt:challenge.expiresAt});return;}
  await attachActionButton(token,chatId,messageId,challenge.callbackData,action.payload.kind==='calendar-cancel'?'Approve cancellation':'Approve & run');
 }
@@ -549,6 +550,13 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
    await answerActionCallback(token,query.id,'That commitment review changed. Ask me to reopen it again');return 'done' as const;
   }
   authority=scoped.authority;
+ }
+ if(challenge.workflowReceipt){
+  const {scope,stopped}=challenge.workflowReceipt;
+  const {workflowReceiptProof}=await import('./workflow-outcome-recovery');
+  if(challenge.kind!=='reconcile'||!scope||typeof stopped!=='boolean'||!await workflowReceiptProof(owner,action,scope,stopped)){
+   await answerActionCallback(token,query.id,'That plan or its sources changed. Ask me to check it again');return 'done' as const;
+  }
  }
  const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(challengeKey,raw).run();
  if(!consumed.meta.changes){await answerActionCallback(token,query.id,'That review was already used. Check the action in Oron.');return 'done' as const;}
@@ -948,8 +956,13 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
        const target=action&&targetFor(action);
        if(action&&target&&action.workflowRunId===saved.workflowRunId&&action.revision===check.revision
         &&(action.status==='unknown'||action.status==='executing')){
-        const challenge=await makeActionChallenge(owner,action,target,pair.chatId,pair.userId,replyMessageId,'reconcile');
-        await attachActionButton(token,pair.chatId,replyMessageId,challenge.callbackData,'Check status');
+        const stopped=check.stopped!==false;
+        const {workflowReceiptProof}=await import('./workflow-outcome-recovery');
+        const proof=await workflowReceiptProof(owner,action,undefined,stopped);
+        if(proof){
+         const challenge=await makeActionChallenge(owner,action,target,pair.chatId,pair.userId,replyMessageId,'reconcile',{workflowReceipt:{scope:proof.scope,stopped}});
+         await attachActionButton(token,pair.chatId,replyMessageId,challenge.callbackData,'Check status');
+        }
        }
       }
      }else if(saved?.commitmentInventoryReply||saved?.commitmentReviewRef){
