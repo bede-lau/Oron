@@ -77,7 +77,12 @@ test('Gmail label application is exact, same-account, approved once, and read ba
  const receipt=await checked.json() as {phase:string;revision:string;canCheck?:boolean};assert.equal(receipt.phase,'applied');assert.equal(receipt.canCheck,undefined);
  const reopened=await f.request('student-a',gmailLabelApi,'POST',{operation:'open',version:inbox.version,selection:inbox.selection});
  assert.equal(((await reopened.json()) as {phase:string}).phase,'applied');assert.equal(f.labelWrites.length,1);
- const publicText=JSON.stringify([view,reviewed,readyView,uncertain,receipt]);assert.doesNotMatch(publicText,/Label_1042|m11|fixture-access|fixture-refresh/);
+ const publicText=JSON.stringify([view,reviewed,readyView,uncertain,receipt]);
+ assert.doesNotMatch(publicText,/Label_1042|fixture-access|fixture-refresh/);
+ // Selection proofs are randomized ciphertext. Check short Gmail IDs in visible data.
+ for(const label of view.labels) assert.match(label.selection,/^[A-Za-z0-9+/]{16}\.[A-Za-z0-9+/]+={0,2}$/);
+ const visibleView={...view,labels:view.labels.map(({selection,...visible})=>visible)};
+ assert.doesNotMatch(JSON.stringify([visibleView,reviewed,readyView,uncertain,receipt]),/\bm(?:9|11)\b/);
  assert.equal(f.calls.some(call=>call.path==='oauth2.googleapis.com/token'&&call.token.startsWith('fixture-refresh-')),false);
 });
 
