@@ -44,7 +44,7 @@ export function workflowReceiptIsCurrent(watch: string) {
 }
 
 /** Called before enrolling or consuming a receipt. Source lineage is checked without provider reads. */
-export async function workflowReceiptProof(owner: string, action: ActionRecord, expected?: WorkflowReceiptScope) {
+export async function workflowReceiptProof(owner: string, action: ActionRecord, expected?: WorkflowReceiptScope, stopped = false) {
   if (!action.workflowRunId || !action.conversationId || !action.executionId || !action.approval || !action.target) return null;
   if (!['executing','unknown','succeeded'].includes(action.status)
     || JSON.stringify(action.approval.target) !== JSON.stringify(action.target)) return null;
@@ -52,7 +52,7 @@ export async function workflowReceiptProof(owner: string, action: ActionRecord, 
   if (hash !== action.approval.hash) return null;
   const run = await getRun(owner, action.workflowRunId);
   if (!run?.realWorld || run.conversationId !== action.conversationId || !run.actionIds.includes(action.id)
-    || !['running','awaiting_approval','paused_unknown','succeeded'].includes(run.status)) return null;
+    || (stopped ? run.status !== 'cancelled' : !['running','awaiting_approval','paused_unknown','succeeded'].includes(run.status))) return null;
   const matched = run.plan.steps.filter(step => run.steps[step.id]?.actionId === action.id
     && WORKFLOW_MODULES[step.module]?.actionKind === action.payload.kind);
   const step = matched.length === 1 ? matched[0] : null;
