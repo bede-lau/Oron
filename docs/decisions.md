@@ -722,3 +722,9 @@ Read one supported HTTPS page after consent. Check robots, text size and respons
 ## 2026-12-03 · Stop a named reviewed plan from another private chat
 
 The stop tool resolves a unique exact quoted title across authenticated owner chats. “This plan” and “latest” keep the current-chat scope. Save the acknowledgement in the invoking chat while comparing the original chat, review messages, current run, pending action versions and Telegram pair. Cancel the plan and close its unattempted actions in the same transaction. A claimed provider action retains its execution and receipt, and can be checked on demand without restarting the plan.
+
+## 3 December · Recover the outcome of a reviewed ride handoff
+
+Uber’s open-source SDK passes trip parameters into Uber and requires provider permissions for API requests. OpenTripPlanner can combine public transport and mobility services in one itinerary. For an Oron handoff, keep the existing route review and let the rider check Uber for the result. Saving a rider report makes the trip recoverable in its original private chat. The report carries the reviewed place labels and a handoff ID. It has no fare, payment, provider receipt or booking authority. [Uber iOS SDK](https://github.com/uber/uber-ios-sdk) · [Uber ride request options](https://developer.uber.com/docs/riders/ride-requests/introduction) · [OpenTripPlanner](https://github.com/opentripplanner/OpenTripPlanner)
+
+Store outcomes with the existing private chat messages. A signed text command can read the latest handoff in that conversation. An explicit report acts on its exact ID. Use the same chat append to save the report and its answer, and check that the record being updated is still the latest. When the rider is unsure, direct them to Uber Activity before trying another request.
