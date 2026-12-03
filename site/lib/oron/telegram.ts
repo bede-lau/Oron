@@ -725,7 +725,9 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    }
   }
   const taskStarted=monotonicNow();
-  const task=modelTasks&&pairedText&&!imageTurn?await (await import('./telegram-task-routing')).routeOwnerTelegramTask(owner,{
+  const rideOutcomeControl=pairedText&&!imageTurn&&/\bride\b/i.test(message.text)
+   &&!!(await import('./ride-handoff')).rideOutcomeIntent(message.text);
+  const task=modelTasks&&pairedText&&!imageTurn&&!rideOutcomeControl?await (await import('./telegram-task-routing')).routeOwnerTelegramTask(owner,{
    text:message.text,replyTo,chatId:pair.chatId,userId:pair.userId,timeZone:s.timeZone,forwarded,inboxEditAvailable:!!inboxEdit,
   }):null;
   if(task)askMs=elapsedMs(taskStarted,monotonicNow());

@@ -782,6 +782,66 @@ test('compiled grocery recipe preview reads a real Hodmedod’s article without 
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled ride handoff keeps a rider-reported outcome private across web and paired Telegram',{timeout:30_000},async t=>{
+ const selections=[],telegramCalls=[];
+ const f=await openWorker(t,async(req,url)=>{
+  if(url.hostname==='api.openai.com'){
+   const body=await req.json();
+   if(body.text?.format?.name==='personal_memory_facts')return Response.json({},{status:503});
+   const input=JSON.parse(body.input);
+   assert.equal(input.message,'The owner requested or answered an explicit ride handoff review.');
+   assert.deepEqual(input.recentTurns,[]);
+   assert.ok(body.tools.some(tool=>tool.name==='prepare_ride_handoff'));
+   selections.push(input.message);
+   return Response.json({output:[{type:'function_call',name:'prepare_ride_handoff',arguments:'{}'}]});
+  }
+  if(url.hostname==='api.telegram.org'){
+   const method=url.pathname.split('/').at(-1);
+   if(method==='getWebhookInfo')return Response.json({ok:true,result:{url:webhook}});
+   telegramCalls.push({method,...await req.json()});
+   return Response.json({ok:true,result:{message_id:43000+telegramCalls.length}});
+  }
+ });
+ const room=await f.api(owner,'/api/conversations',{},201);
+ await f.db.prepare('INSERT INTO keys VALUES(?,?,?)')
+  .bind('default-conversation:'+owner,room.id,Date.now()).run();
+ const send=(message,requestId=crypto.randomUUID())=>f.api(owner,'/api/chat',{conversationId:room.id,message,requestId});
+ const draft=await send('Get an Uber from London Euston station to London Paddington station');
+ assert.deepEqual(draft.reply.sources,[]);
+ const prepared=await send('Prepare Uber link');
+ assert.equal(new URL(prepared.reply.sources[0].url).origin,'https://m.uber.com');
+ const id=JSON.stringify(prepared.reply.sections).match(/Handoff ID · ([a-f0-9]{16})/)?.[1];
+ assert.ok(id);
+ const status=()=>send('Check my last ride handoff');
+ assert.match((await status()).reply.summary,/no outcome has been reported/i);
+ const forwarded=f.update(901,{text:'Ride outcome '+id+': booked',forward_date:1});
+ await f.hook(forwarded);
+ assert.match((await status()).reply.summary,/no outcome has been reported/i);
+
+ const report=f.update(901,{text:'Ride outcome '+id+': unsure'});
+ await f.hook(report);
+ const sent=()=>telegramCalls.filter(call=>call.method==='sendMessage'&&/Uber Activity/i.test(call.text||''));
+ assert.equal(sent().length,1);
+ await f.hook(report);
+ assert.equal(sent().length,1);
+ const unsure=await status();
+ assert.match(unsure.reply.summary,/unsure/i);
+ assert.match(unsure.reply.summary,/check Uber Activity/i);
+ assert.deepEqual(unsure.reply.sources,[]);
+
+ const key=crypto.randomUUID();
+ const booked=await send('Ride outcome '+id+': booked',key);
+ assert.match(booked.reply.summary,/(?:saved your report|you reported).*booked/i);
+ assert.match(booked.reply.summary,/Uber has not confirmed/i);
+ assert.deepEqual(booked.reply.sources,[]);
+ assert.equal((await send('Ride outcome '+id+': booked',key)).id,booked.id);
+ assert.match((await status()).reply.summary,/you reported.*booked/i);
+ const persisted=await f.db.prepare("SELECT json_extract(data,'$.rideOutcome.status') AS status FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.rideOutcome.id')=? ORDER BY created_at").bind(owner,id).all();
+ assert.deepEqual(persisted.results.map(row=>row.status),['awaiting_report','unsure','booked']);
+ assert.equal(selections.length,2);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled Telegram routes attachment requests before reading image evidence or mutating a review',{timeout:30_000},async t=>{
  const photoBytes=new Uint8Array([255,216,255,224,0,1,2,3]);
  const book='Book this workshop', schedule='Add this to my calendar', prepare='Prepare calendar draft', cancel='Cancel calendar draft';

@@ -135,6 +135,7 @@ function shieldCalculation<T extends {privateCalculation?:boolean;content:unknow
  if(!turn.privateCalculation)return turn;
  const redacted={...turn,content:(turn as Data).privateCall?'[Private call handoff]':(turn as Data).privateRide?'[Private ride handoff]':'[Private budget calculation]'};
  delete (redacted as Data).rideReview;
+ delete (redacted as Data).rideOutcome;
  delete (redacted as Data).callReview;
  return redacted;
 }
@@ -313,7 +314,26 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const handoffState=last?.role==='assistant'&&last.id===reviewTurn?.id?last as Data:undefined;
  const callApi=unscopedOwnerTurn&&options.ownerWebChat?await import('./call-handoff'):null;
  const callRequest=callApi?.isCallHandoffTurn(message);
- const ride=unscopedOwnerTurn?(await import('./ride-handoff')).rideHandoffTurn(message,handoffState?.rideReview):null;
+ const rideApi=unscopedOwnerTurn?await import('./ride-handoff'):null;
+ const rideOutcomeIntent=rideApi?.rideOutcomeIntent(message);
+ const ridePair=options.ownerTelegramText&&!options.ownerWebChat?options.telegramCommitmentPair:undefined;
+ if(rideOutcomeIntent&&rideApi){
+  const trusted=!!options.turn&&!options.voiceDerived&&(options.ownerWebChat||!!ridePair);
+  if(!trusted)return saveDeterministicAnswer({
+   reply:{summary:'Open your private text chat to check or report a ride outcome.',sections:[],sources:[],followUp:null},
+   completion:{status:'needs_input',checks:[],limitations:[]},details:{privateCalculation:true,privateRide:true},
+   reason:'ride_outcome_unavailable',sourceRevisions:[],anchor:false,
+  });
+  const latest=await chats.latestRideOutcome(owner,conversation.id);
+  const scoped=latest&&!(await chats.fencedMessageIds(owner,[latest.id])).has(latest.id)?latest:null;
+  const outcome=rideApi.rideOutcomeTurn(rideOutcomeIntent,scoped?.outcome);
+  const contextMessageRefs=scoped?[{id:scoped.id,conversationId:conversation.id}]:[];
+  return saveDeterministicAnswer({reply:outcome.reply,completion:{status:scoped?'evidence_ready':'needs_input',checks:[],limitations:[]},
+   details:{privateCalculation:true,privateRide:true,...(scoped?{rideOutcomeHead:scoped.id}:{}),
+    ...(outcome.outcome?{rideOutcome:outcome.outcome}:{}),...(ridePair?{commitmentSourcePair:ridePair}:{})},
+   conflict:'The ride handoff changed. Check your last ride handoff again.',reason:'ride_outcome',sourceRevisions:[],contextMessageRefs,anchor:false,preserveSectionText:true});
+ }
+ const ride=rideApi?.rideHandoffTurn(message,handoffState?.rideReview)??null;
  const budget=prefs?budgetCheck(message,Date.now(),ownerTimeZone):null;
  let providerRequests:Partial<Record<WorkspaceTaskTool,boolean>>={};
  const retailPending=typeof previousAssistant?.retailVariantPending==='string'?previousAssistant.retailVariantPending:undefined;
@@ -677,7 +697,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     conflict:'Your conversation or Google Contacts access changed. Start a new call review.',sourceRevisions:[],anchor:false,preserveSectionText:true});
  }
  if(ride&&allowsWorkspace('prepare_ride_handoff'))return saveDeterministicAnswer({reply:ride.reply,completion:{status:ride.reply.sources.length?'evidence_ready':'needs_input',checks:[],limitations:[]},
-   details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{})},reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
+   details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{}),...(ride.outcome?{rideOutcome:ride.outcome}:{})},
+   contextMessageRefs:ride.outcome&&handoffState?[{id:handoffState.id,conversationId:conversation.id}]:[],
+   reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
  if(unsupportedAttachmentBooking&&allowsWorkspace('explain_attachment_booking_limit')){
   const again=options.telegramCommitmentPair?'reply to the image with “Schedule this”':'attach it again and ask me to add it to your calendar';
   return saveDeterministicAnswer({reply:{summary:'I can’t book or register from an image or file, so nothing was booked',sections:[],sources:[],

@@ -630,3 +630,9 @@ The existing student review holds the source URL and checked time, validated fie
 The signed Your day route reads one supported public page under the shared provider quota and robots policy. The reader extracts explicit date and time evidence from separate source blocks. It never sends task fields, student identity or authentication to the publisher. Recheck the current student grant and capture before each request and before returning the candidate list.
 
 An encrypted, grant-bound source token carries the bounded evidence. A short-lived compare-and-set cursor identifies the current read and approval. Reviewing another selection replaces the old approval. Confirming uses the existing private commitment write with the approval cursor in its write guard. A retry identifies the same commitment. A confirmed row carries only the selected quotation, publisher URL and check time alongside the student's edited fields. A follow-up uses the existing private workspace schedule when independently selected.
+
+## Private ride handoff outcome
+
+After explicit route review, the prepared link shares approved pins only when the rider opens it. The assistant message stores a local handoff ID, reviewed place labels and a report state. The existing private-message tag excludes this content from memory and model context. A typed status command reads the most recent private ride outcome in the same owner conversation. The text and ID stay in the local handler.
+
+The signed turn retains the exact source message lineage and requires that outcome to remain the latest in the atomic conversation append. A changed report adds one private outcome snapshot and a receipt for the local save. Retrying the same report preserves its original status. Telegram requires the current user and chat pairing. A rider report never creates a provider receipt or triggers a provider request.

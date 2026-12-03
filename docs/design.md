@@ -815,3 +815,12 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Select | Choose a source excerpt, enter the task, then check or correct the date, local time and time zone. Pick a follow-up if useful. | Keep the publisher's evidence unchanged. Missing times remain blank in the candidate. Bind all editable fields to the selected source and current student. |
 | Approve | Save the exact private commitment or cancel the review. | Keep one active approval. Reject expired, replaced and cross-student tokens. Retrying an accepted approval keeps one commitment. |
 | Reopen | Open the saved commitment to see its source, excerpt and check time. | The approved task and follow-up use their existing lifecycle. Corrections preserve the original source evidence. |
+
+## 3 December · Check a ride after opening Uber
+
+| Stage | Rider interaction | Implementation contract |
+| --- | --- | --- |
+| Prepare | Review the pickup and destination, then ask for the Uber link. | Bind a new local handoff ID to the reviewed route. The rider controls when and whether to open the link. |
+| Return | Ask “Check my last ride handoff” in the same private chat. | Show the latest place labels and report state, even after other conversation turns. |
+| Report | Use one displayed command for booked, not booked or unsure. | Require the exact current ID and stick to the rider’s own reported result. A duplicate leaves the same outcome in place. |
+| Unsure | Check Uber Activity before requesting another ride. | Keep the report available without fetching a fare or asserting a booking. |

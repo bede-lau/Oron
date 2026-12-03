@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {studentFixture} from './student-workspace-fixture.ts';
 import type {AssistantReply} from '../lib/oron/format.ts';
-import {rideHandoffTurn} from '../lib/oron/ride-handoff.ts';
+import {rideHandoffTurn,rideOutcomeIntent,rideOutcomeTurn,type RideOutcome} from '../lib/oron/ride-handoff.ts';
 const {db}=await import('../lib/oron/store.ts'),{conversationStore}=await import('../lib/oron/conversations.ts');
 const owner='private-owner';
 
@@ -48,4 +48,44 @@ test('manual addresses, sensitive details, ambiguous aliases, expiry and cancell
  }
  const same=parse('Get a ride from Station A (10, 20) to Station B (10, 20)')!;assert.match(same.reply.summary,/match/);
  const later=parse('Get an Uber from Euston to Paddington tomorrow')!;assert.equal(later.reply.sources[0].url,'https://m.uber.com/looking');
+});
+
+test('only an explicit Uber handoff creates a private-label outcome with a random short ID',()=>{
+ const request=rideHandoffTurn('Get an Uber from Waterloo station to British Museum',undefined,1000)!;
+ assert.equal(request.outcome,undefined);
+ const sent=rideHandoffTurn('Prepare Uber link',request.pending,2000)!;
+ const outcome=sent.outcome!;
+ assert.match(outcome.id,/^[a-f0-9]{16}$/);assert.equal(outcome.pickup,'Waterloo station');assert.equal(outcome.destination,'British Museum');
+ assert.equal(outcome.status,'awaiting_report');assert.equal(outcome.updatedAt,2000);
+ assert.deepEqual(Object.keys(outcome).sort(),['destination','id','pickup','status','updatedAt']);
+ assert.doesNotMatch(JSON.stringify(outcome),/51\.|latitude|longitude|m\.uber\.com/);
+ const instructions=sent.reply.sections.find(section=>section.title==='Ride outcome')!.items.join(' ');
+ for(const status of ['booked','not booked','unsure'])assert.ok(instructions.includes(`“Ride outcome ${outcome.id}: ${status}”`),status);
+ assert.equal(sent.reply.sources[0].url,'https://m.uber.com/looking');
+});
+
+test('ride outcome intent accepts only exact explicit report syntax',()=>{
+ const id='0123456789abcdef';
+ assert.deepEqual(rideOutcomeIntent('Check my last ride handoff'),{kind:'read'});
+ assert.deepEqual(rideOutcomeIntent('show my ride status?'),{kind:'read'});
+ assert.deepEqual(rideOutcomeIntent(`Ride outcome ${id}: booked`),{kind:'report',id,status:'booked'});
+ assert.deepEqual(rideOutcomeIntent(`Ride outcome ${id}: not booked`),{kind:'report',id,status:'not_booked'});
+ assert.deepEqual(rideOutcomeIntent(`Ride outcome ${id}: unsure`),{kind:'report',id,status:'unsure'});
+ for(const value of [`Ride outcome ${id}: confirmed`,`Ride outcome ${id}: pending`,`Ride outcome ${id.slice(1)}: booked`,`Ride outcome ${id}: booked because Uber said so`,'booked'])assert.equal(rideOutcomeIntent(value),null,value);
+});
+
+test('outcome reads, stale reports, idempotent reports and explicit status changes never invent Uber confirmation',()=>{
+ const last:RideOutcome={id:'0123456789abcdef',pickup:'Waterloo station',destination:'British Museum',status:'awaiting_report',updatedAt:10};
+ const read=rideOutcomeTurn({kind:'read'},last,20);
+ assert.equal(read.outcome,undefined);assert.match(read.reply.summary,/No outcome has been reported/);assert.match(JSON.stringify(read.reply.sections),new RegExp(last.id));assert.match(read.reply.summary,/check Uber Activity before requesting again/i);assert.deepEqual(read.reply.sources,[]);
+
+ const missing=rideOutcomeTurn({kind:'read'});assert.equal(missing.outcome,undefined);assert.match(missing.reply.summary,/don’t have a recent Uber handoff/i);
+ const stale=rideOutcomeTurn({kind:'report',id:'fedcba9876543210',status:'booked'},last,30);assert.equal(stale.outcome,undefined);assert.match(stale.reply.summary,/not the latest ride handoff/);
+ const saved=rideOutcomeTurn({kind:'report',id:last.id,status:'booked'},last,40);assert.deepEqual(saved.outcome,{...last,status:'booked',updatedAt:40});assert.match(saved.reply.summary,/reported.*booked/i);assert.match(saved.reply.summary,/uber.*not confirmed/i);assert.doesNotMatch(saved.reply.summary,/Uber confirmed/i);
+ const same=rideOutcomeTurn({kind:'report',id:last.id,status:'booked'},saved.outcome,50);assert.equal(same.outcome,undefined);assert.match(same.reply.summary,/already reported/);
+ const bookedRead=rideOutcomeTurn({kind:'read'},saved.outcome,60);assert.equal(bookedRead.outcome,undefined);assert.match(bookedRead.reply.summary,/you reported/i);
+ const instructions=bookedRead.reply.sections[0].items.join(' ');
+ for(const status of ['booked','not booked','unsure'])assert.ok(instructions.includes(`“Ride outcome ${last.id}: ${status}”`),status);
+ const unsure=rideOutcomeTurn({kind:'report',id:last.id,status:'unsure'},last,70);assert.deepEqual(unsure.outcome,{...last,status:'unsure',updatedAt:70});assert.match(unsure.reply.summary,/Check Uber Activity before requesting again/);
+ const notBooked=rideOutcomeTurn({kind:'report',id:last.id,status:'not_booked'},last,80);assert.deepEqual(notBooked.outcome,{...last,status:'not_booked',updatedAt:80});
 });
