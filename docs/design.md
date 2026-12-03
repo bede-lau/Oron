@@ -892,3 +892,7 @@ Replaying the crowded album fixture verifies that the named image reaches the mo
 ## Check Telegram readiness under concurrent setup
 
 Normal signed HTTP fixtures hold provider calls during credential replacement, disconnect and unrelated edits. A stale response returns conflict and leaves the newer connection's readiness untouched. A provider refusal or unknown acknowledgement cannot file a verified local receipt. The exact-retained-image property varies newer upload counts across the former 20-row boundary.
+
+## Verify deferred Telegram settings operations
+
+Exercise the signed Settings API, integration check, and pairing webhook while the provider has not completed. A late token replacement, disconnected link request or obsolete code cannot re-establish the prior pairing. An unrelated preference remains present after verified token replacement. A fresh code pairs the current bot and is then deleted.

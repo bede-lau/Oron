@@ -804,3 +804,7 @@ A named reply no longer uses the bounded list of recent messages. The same curre
 ## Scope Telegram setup readiness to its verified credential
 
 A positive provider readback for a stale connection cannot verify a successor. Registration and disconnect share the scoped settings comparison and merge only their own fields. New disconnect revisions distinguish an acknowledged removal from an absent record. Telegram orders already dispatched requests independently of this local generation.
+
+## Retire Telegram pairing codes with a connection change
+
+Use the local conditional owner update to advance the link revision after verified token replacement or acknowledged disconnect. Retire a previously issued code in the same database batch and compare the revision when issuing or redeeming a current code. The provider orders changes already in flight independently of the local database.
