@@ -744,3 +744,7 @@ Status and report commands previously bypassed selection. Add read and record as
 ## 2026-12-03 · Reopen an expired check for an active plan
 
 Use the existing signed model-selected progress request to issue a fresh readback for the one attempted step blocking the plan. The button binds the exact action revision and reviewed execution. The callback rechecks the original plan and evidence before reading the provider. A verified step can open the next approval through the existing runner. A stopped plan keeps its existing read-only recovery and a new approval still requires its own tap. Already issued unscoped action challenges keep their original behavior until they expire.
+
+## 2026-12-03 · Keep sentence punctuation outside public browser addresses
+
+Use the shared chat URL parser for exact web and Telegram reads. A bare link can end a sentence, and an explicitly delimited link preserves its literal path. Preserve the surrounding task text and keep the existing one-link and approved-origin requirements. This prevents a false browser startup failure when a valid public path is followed by a period in chat.
