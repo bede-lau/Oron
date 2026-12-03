@@ -248,27 +248,41 @@ const cancelWorkflowUpdate = `UPDATE records SET data=json_set(data,'$.status','
   '$.lease.fence',COALESCE(json_extract(data,'$.lease.fence'),0)+1,'$.lease.until',0),updated_at=MAX(updated_at+1,?)
   WHERE owner=? AND kind='workflow-run' AND id=? AND json_extract(data,'$.status') NOT IN (SELECT value FROM json_each(?))`;
 
-/** Cancel atomically revokes any active worker's lease by advancing the fence. */
+function retireWorkflowDrafts(database: D1Database, owner: string, runId: string, now: number) {
+  return database.prepare(`UPDATE records AS action SET data=json_remove(json_set(action.data,'$.status','cancelled',
+    '$.revision',json_extract(action.data,'$.revision')+1),'$.approval'),updated_at=MAX(updated_at+1,?)
+    WHERE action.owner=? AND action.kind='action' AND json_extract(action.data,'$.workflowRunId')=?
+    AND json_extract(action.data,'$.status') IN ('draft','approved') AND json_extract(action.data,'$.executionId') IS NULL
+    AND EXISTS (SELECT 1 FROM records run WHERE run.owner=action.owner AND run.kind='workflow-run' AND run.id=?
+      AND json_extract(run.data,'$.conversationId')=json_extract(action.data,'$.conversationId')
+      AND json_extract(run.data,'$.status')='cancelled')`).bind(now, owner, runId, runId);
+}
+
+/** Revoke the worker's lease and close any of its still-unattempted actions atomically. */
 export async function cancelRun(owner: string, id: string) {
-  const terminal = JSON.stringify(TERMINAL_RUN_STATUSES);
-  const result = await db().prepare(cancelWorkflowUpdate).bind(Date.now(), owner, id, terminal).run();
+  const database = db(), terminal = JSON.stringify(TERMINAL_RUN_STATUSES), now = Date.now();
+  const [result] = await database.batch([
+    database.prepare(cancelWorkflowUpdate).bind(now, owner, id, terminal),
+    retireWorkflowDrafts(database, owner, id, now),
+  ]);
   return result.meta.changes > 0;
 }
 
 export type WorkflowStopChange = {
-  run: Pick<WorkflowRun,'id'|'updatedAt'|'status'|'privacyRevision'>;
+  run: Pick<WorkflowRun,'id'|'conversationId'|'updatedAt'|'status'|'privacyRevision'>;
   telegram?: NonNullable<WorkflowRun['telegramOutcomePair']>;
 };
 
 /** Apply only in the transaction that saved the guarded acknowledgement. */
-export function stopWorkflowStatement(database: D1Database, owner: string, conversationId: string, change: WorkflowStopChange, assistantId: string, now: number) {
+export function stopWorkflowStatements(database: D1Database, owner: string, conversationId: string, change: WorkflowStopChange, assistantId: string, now: number) {
   const run = change.run;
-  return database.prepare(cancelWorkflowUpdate + ` AND updated_at=? AND json_extract(data,'$.conversationId')=?
+  const cancel = database.prepare(cancelWorkflowUpdate + ` AND updated_at=? AND json_extract(data,'$.conversationId')=?
     AND json_extract(data,'$.status')=? AND json_extract(data,'$.privacyRevision')=?
     AND EXISTS (SELECT 1 FROM records message WHERE message.owner=? AND message.kind='message' AND message.id=?
       AND json_extract(message.data,'$.role')='assistant' AND json_extract(message.data,'$.conversationId')=?)`)
-    .bind(now, owner, run.id, JSON.stringify(TERMINAL_RUN_STATUSES), run.updatedAt, conversationId, run.status, run.privacyRevision,
+    .bind(now, owner, run.id, JSON.stringify(TERMINAL_RUN_STATUSES), run.updatedAt, run.conversationId, run.status, run.privacyRevision,
       owner, assistantId, conversationId);
+  return [cancel, retireWorkflowDrafts(database, owner, run.id, now)];
 }
 
 /** SQL guard (prefixed with AND) for an action draft: the run is live, nonterminal and this worker holds its fence. */

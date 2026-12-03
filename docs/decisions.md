@@ -712,3 +712,7 @@ An authenticated owner can link a saved commitment to one explicitly named revie
 ## 2026-12-02 · Route attached booking requests and Calendar review replies through the model
 
 An accepted owner request for a provider booking from a file gets a read-free explanation tool and a clarification option. It cannot select the Calendar review tool. Prepare, correction and cancellation text for an active sourced Calendar review use its existing tool before reloading any evidence or mutating a draft. Keep the original message and its bound review as authority. The selector for those scoped turns receives the owner text with credentials redacted, without file contents, earlier chat or the saved review. Attachment validity and owner identity stay in transport, and Calendar writes still require their separate approval.
+
+## 2026-12-03 · Stop a named reviewed plan from another private chat
+
+The stop tool resolves a unique exact quoted title across authenticated owner chats. “This plan” and “latest” keep the current-chat scope. Save the acknowledgement in the invoking chat while comparing the original chat, review messages, current run, pending action versions and Telegram pair. Cancel the plan and close its unattempted actions in the same transaction. A claimed provider action retains its execution and receipt, and can be checked on demand without restarting the plan.

@@ -255,7 +255,15 @@ export async function sendReply(owner:string,reply:unknown,options:{includeSourc
   }
  }
  const parts=splitTelegram({text:visual.text,entities:visual.entities});
- let sent=0;for(const [index,part] of parts.entries()){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true},...(index===parts.length-1?markup:{})});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
+ let sent=0,lastMessageId:number|undefined;
+ for(const [index,part] of parts.entries()){
+  try{
+   const message=await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true},...(index===parts.length-1?markup:{})}) as Data;
+   lastMessageId=Number.isSafeInteger(message?.message_id)?message.message_id:undefined;
+   sent++;
+  }catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}
+ }
+ return lastMessageId;
 }
 /** First feedback only, never the answer: shows "typing" if the turn is still running after a short delay. Best effort and never awaited. */
 function typingWhileSlow(token:string,chatId:string,delayMs=1200){
@@ -926,12 +934,23 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
     const sendStarted=monotonicNow();
-    await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true,binding:askOptions.telegramCommitmentPair});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}
+    const replyMessageId=await sendReply(owner,reply,{includeSources:includeSource,links:allowed.links,photos:allowed.photos,rich:allowed.plain!==true,binding:askOptions.telegramCommitmentPair});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}
     if(assistantId&&actionIds.length){
      const saved=await get(owner,'message',assistantId);
      // The committed response, rather than the wording of the incoming text, identifies a scoped approval.
      // A missing response cannot be used to issue an ordinary unscoped button.
-     if(saved?.commitmentInventoryReply||saved?.commitmentReviewRef){
+     if(saved?.workflowReceiptCheck){
+      const check=saved.workflowReceiptCheck;
+      if(replyMessageId&&actionIds.length===1&&actionIds[0]===check.id){
+       const action=await ownerActions().get(owner,check.id).catch(()=>null);
+       const target=action&&targetFor(action);
+       if(action&&target&&action.workflowRunId===saved.workflowRunId&&action.revision===check.revision
+        &&(action.status==='unknown'||action.status==='executing')){
+        const challenge=await makeActionChallenge(owner,action,target,pair.chatId,pair.userId,replyMessageId,'reconcile');
+        await attachActionButton(token,pair.chatId,replyMessageId,challenge.callbackData,'Check status');
+       }
+      }
+     }else if(saved?.commitmentInventoryReply||saved?.commitmentReviewRef){
       const presentingMessage={id:assistantId,conversationId:conversation.id};
       const ref=(await import('./commitment-review')).readCommitmentReviewRef(saved.commitmentReviewRef);
       if(ref&&actionIds.length===1&&ref.actionId===actionIds[0])await sendActionReview(owner,ref.actionId,pair.chatId,pair.userId,token,{

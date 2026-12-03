@@ -10,7 +10,7 @@ import {TURN_KIND,contextMessagesGuard,currentPrivacyRevisionSql,turnFenceGuard,
 import {behaviorSuppressionStatement} from "./behavior-suppression.ts";
 import {behaviorSuppressionKeys} from "./behavior-semantic.ts";
 import {attachCompletionPlan,commitmentSnapshotGuard,type CommitmentSnapshot,type CompletionBinding} from "./commitment-outcome-store.ts";
-import {stopWorkflowStatement,type WorkflowStopChange} from "./workflow-store.ts";
+import {stopWorkflowStatements,type WorkflowStopChange} from "./workflow-store.ts";
 import {commitCapturedFollowup,commitmentCaptureGuard,type CommitmentCapture} from "./commitment-capture-store.ts";
 /** Validated lineage refs; malformed entries are dropped, never trusted. */
 export function readContextMessageRefs(value:unknown):ContextMessageRef[]{
@@ -222,7 +222,7 @@ export function conversationStore(database: D1Database) {
     const pairGuard=telegramPair?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.telegramChatId')=? AND json_extract(value,'$.telegramUserId')=?)`:'';
     const progressGuard=details.workflowProgressGuard as {id:string;updatedAt:number;status:string;privacyRevision:number;conversationId?:string}|undefined;
     const run=workflowStop?.run??progressGuard;
-    const runConversation=workflowStop?id:progressGuard?.conversationId??id;
+    const runConversation=run?.conversationId??id;
     if(runConversation!==id&&!turn)return null;
     if(completionPlan?.target===undefined&&completionPlan?.planScope){
       if(!progressGuard||progressGuard.id!==completionPlan.runId||runConversation!==completionPlan.planScope.conversationId)return null;
@@ -301,7 +301,7 @@ export function conversationStore(database: D1Database) {
       ...(capture?[commitCapturedFollowup(database,owner,id,capture,assistantId,now)]:[]),
       ...(completionPlan&&commitment?[attachCompletionPlan(database,owner,commitment,completionPlan,assistantId,now,id)]:[]),
       ...(lumaChange?[signupChangeStatement(database,owner,lumaChange,assistantId,now)]:[]),
-      ...(workflowStop?[stopWorkflowStatement(database,owner,id,workflowStop,assistantId,now)]:[]),
+      ...(workflowStop?stopWorkflowStatements(database,owner,id,workflowStop,assistantId,now):[]),
       // Same transaction: our claim never outlives this batch (no stuck claim). After a committed pair,
       // the saved answer itself blocks every later claim for this request.
       ...(commit?[database.prepare(`DELETE FROM records WHERE owner=? AND kind='workflow-commit' AND id=? AND json_extract(data,'$.nonce')=?`).bind(owner,commitId,nonce)]:[]),
