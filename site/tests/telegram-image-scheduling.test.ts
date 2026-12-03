@@ -34,6 +34,7 @@ const images=await import('../lib/oron/telegram-images.ts');
 const calendar=await import('../lib/oron/attachment-calendar.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
+type RouterRequest={tools:string[];input:Data;instructions:string};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void;setTime:(ms:number)=>void}}};
 const NOW=Date.UTC(2026,11,2,9,0);
 const CHAT=7001,USER=9001;
@@ -64,7 +65,7 @@ function fixture(t:Context,options:{google?:boolean}={}){
  t.after(()=>{globalThis.fetch=original;for(const restore of consoles)restore();delete environment.BUCKET;});
  const files=new Map<string,{unique:string;bytes:Uint8Array;path:string}>();
  const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[],getFile:0,downloads:0,getFileFails:false,rejectSends:0,onGetFile:undefined as undefined|(()=>void)};
- const model={routes:[] as {tools:string[];input:Data}[],extractions:[] as {types:string[];images:string[];request:Data}[],decisions:[] as {name:string;arguments:Data}[],events:[] as (Data|{status:number})[],routerUnavailable:false,other:0};
+ const model={routes:[] as RouterRequest[],extractions:[] as {types:string[];images:string[];request:Data}[],decisions:[] as {name:string;arguments:Data}[],events:[] as (Data|{status:number})[],routerUnavailable:false,other:0};
  const google={inserted:[] as Data[],writes:0,loseAcknowledgement:false,requests:[] as string[]};
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input)),method=init?.method||'GET';
@@ -94,7 +95,7 @@ function fixture(t:Context,options:{google?:boolean}={}){
   if(url.hostname==='api.openai.com'){
    if(body?.tool_choice==='required'){
     const tools=(body.tools as Data[]).map(tool=>String(tool.name));
-    model.routes.push({tools,input:JSON.parse(body.input)});
+    model.routes.push({tools,input:JSON.parse(body.input),instructions:String(body.instructions)});
     if(model.routerUnavailable)return Response.json({}, {status:503});
     const activeTool=tools.find(name=>name==='review_sourced_calendar_event'||name==='explain_attachment_booking_limit');
     const decision=model.decisions.shift()??(activeTool?{name:activeTool,arguments:{}}:null);
@@ -170,6 +171,15 @@ function fixture(t:Context,options:{google?:boolean}={}){
  return {payload,sqlite,objects,storage,telegram,model,google,logs,link,photo,text,replyTo,deliver,status,count,refs,userMessages,lastSent,assertPrivate,addFile,from,chatOf,next:()=>++sequence};
 }
 const reviewTools=(route:{tools:string[]})=>route.tools.toSorted();
+const boundSourcedReview=/Oron matched this owner command to a sourced Calendar review in this conversation\./;
+const acceptedAttachmentReview=/Oron matched the explicit Calendar request to an accepted attachment\./;
+function assertSourcedCalendarControl(route:RouterRequest,message:string){
+ assert.deepEqual(reviewTools(route),['clarify_request','review_sourced_calendar_event']);
+ assert.deepEqual(route.input,{message,recentTurns:[],attachments:[]});
+ assert.match(route.instructions,boundSourcedReview);
+ assert.doesNotMatch(route.instructions,/Materials seminar/,'the source contents stay with the private handler');
+}
+
 
 test('photo with the exact owner caption opens the sourced review with the real bytes, then the existing approval books once',async t=>{
  const f=fixture(t as unknown as Context);await f.link();
@@ -180,6 +190,8 @@ test('photo with the exact owner caption opens the sourced review with the real 
  assert.deepEqual(f.model.routes.map(reviewTools),[['clarify_request','review_sourced_calendar_event']]);
  assert.deepEqual(f.model.routes[0].input.attachments,[{name:`telegram-image-${update.message.message_id}.jpg`,mimeType:'image/jpeg'}]);
  assert.equal(f.model.routes[0].input.message,SCHEDULE);
+ assert.doesNotMatch(f.model.routes[0].instructions,boundSourcedReview);
+ assert.match(f.model.routes[0].instructions,acceptedAttachmentReview);
  assert.equal(f.model.extractions.length,1);
  assert.deepEqual(f.model.extractions[0].types,['input_text','input_text','input_image']);
  assert.deepEqual(f.model.extractions[0].images,['data:image/jpeg;base64,'+base64(jpeg('caption'))],'the complete image bytes reach the model as input_image');
@@ -190,7 +202,7 @@ test('photo with the exact owner caption opens the sourced review with the real 
  assert.deepEqual(f.userMessages().at(-1)?.attachments?.map((file:Data)=>[file.mimeType,file.size]),[['image/jpeg',jpeg('caption').length]]);
  // Existing approval: an explicit draft request, then the Approve & run button.
  assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
- assert.deepEqual(f.model.routes.at(-1)!.input,{message:'Prepare calendar draft',recentTurns:[],attachments:[]});
+ assertSourcedCalendarControl(f.model.routes.at(-1)!,'Prepare calendar draft');
  assert.equal(f.count('action'),1);assert.equal(f.google.writes,0,'a draft is not a booking');
  const [draft]=await ownerActions().list('owner');
  assert.equal(draft.status,'draft');assert.equal(draft.payload.kind,'calendar');
@@ -241,6 +253,21 @@ test('a captionless photo then the immediate owner text is one review; redeliver
  assert.equal(f.lastSent(),'Which event should I schedule?');
  assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
  f.assertPrivate();
+});
+
+test('the captionless image review binds the draft command without sharing the upload or event',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ assert.equal(await f.deliver(f.photo('split-review')),200);
+ assert.equal(await f.deliver(f.text(SCHEDULE)),200);
+ assert.match(f.lastSent(),/Check the event details from your upload/);
+ assert.doesNotMatch(f.model.routes.at(-1)!.instructions,boundSourcedReview);
+ assert.match(f.model.routes.at(-1)!.instructions,acceptedAttachmentReview);
+ assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
+ assertSourcedCalendarControl(f.model.routes.at(-1)!,'Prepare calendar draft');
+ assert.equal(f.model.extractions.length,1);
+ assert.equal(f.count('action'),1);
+ assert.deepEqual(f.telegram.buttons.map(button=>button.label),['Approve & run']);
+ assert.equal(f.google.writes,0);
 });
 
 test('with no image at all the exact phrase keeps the existing no-image behaviour',async t=>{
@@ -354,6 +381,8 @@ test('a provider booking or registration is never replaced by a calendar copy or
  assert.equal(f.model.routes.length,3);
  for(const route of f.model.routes){
   assert.deepEqual(reviewTools(route),['clarify_request','explain_attachment_booking_limit']);
+  assert.doesNotMatch(route.instructions,boundSourcedReview);
+  assert.doesNotMatch(route.instructions,acceptedAttachmentReview);
   assert.deepEqual(route.input.recentTurns,[]);
   assert.deepEqual(route.input.attachments,[]);
  }
@@ -617,8 +646,7 @@ test('the router can pause exact Calendar review commands without mutating the r
  f.model.decisions.push(clarify(confirmDetail));
  assert.equal(await f.deliver(f.text('Calendar detail: it is in room 2')),200);
  assert.equal(f.lastSent(),confirmDetail);
- assert.deepEqual(f.model.routes.at(-1)!.input.attachments,[]);
- assert.deepEqual(f.model.routes.at(-1)!.input.recentTurns,[]);
+ assertSourcedCalendarControl(f.model.routes.at(-1)!,'Calendar detail: it is in room 2');
  assert.equal(f.model.extractions.length,1,'the clarification reads no attached bytes');
  assert.equal(f.count('action'),0);
  assert.equal(await f.deliver(f.text('Calendar detail: it is in room 2')),200);
@@ -633,6 +661,7 @@ test('the router can pause exact Calendar review commands without mutating the r
  f.model.decisions.push(clarify('Should I discard the draft?'));
  assert.equal(await f.deliver(f.text('Cancel calendar draft')),200);
  assert.equal(f.lastSent(),'Should I discard the draft?');
+ assertSourcedCalendarControl(f.model.routes.at(-1)!,'Cancel calendar draft');
  assert.equal((await ownerActions().list('owner'))[0].status,'draft');
  assert.equal(await f.deliver(f.text('Cancel calendar draft')),200);
  assert.equal((await ownerActions().list('owner'))[0].status,'cancelled');
@@ -652,6 +681,7 @@ test('with no review at all the continuation words are an ordinary message for t
  g.model.decisions.push(clarify('Which draft do you mean?'));
  assert.equal(await g.deliver(g.text('Prepare calendar draft')),200);
  assert.equal(g.lastSent(),'Which draft do you mean?');assert.equal(g.count('action'),0);
+ assert.doesNotMatch(g.model.routes.at(-1)!.instructions,boundSourcedReview);
 });
 
 test('only an own, captionless, standalone image can be adopted, and only by a request that points at media',async t=>{

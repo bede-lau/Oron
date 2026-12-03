@@ -741,6 +741,12 @@ Use the existing saved source snapshot as the boundary for wiki traversal. The M
 
 Status and report commands previously bypassed selection. Add read and record as separate workspace tools and send only a neutral task description. The local handler still requires a signed matching instruction, the latest exact handoff and current Telegram pairing. The original wording, places, ID and reported outcome stay private. Clarification or a different choice leaves the local report untouched. The storage format and provider permissions remain the same.
 
+## 2026-12-03 · Give the sourced Calendar router the confirmed review binding
+
+A recognized follow-up for an owner-bound attachment review passes a fixed binding instruction to the router. The scoped model call receives the original redacted control and the existing empty history and attachment list. The handler keeps the event details and validates the review. External Calendar writes still require a separate approval, and provider-booking requests use their separate scope.
+
+For an explicit Calendar request that refers to an accepted attachment, the router also receives a fixed read-only review instruction. This authorizes the existing handler to inspect the attached event before asking for missing fields. It does not prepare a draft or accept an approval.
+
 ## 2026-12-03 · Reopen an expired check for an active plan
 
 Use the existing signed model-selected progress request to issue a fresh readback for the one attempted step blocking the plan. The button binds the exact action revision and reviewed execution. The callback rechecks the original plan and evidence before reading the provider. A verified step can open the next approval through the existing runner. A stopped plan keeps its existing read-only recovery and a new approval still requires its own tap. Already issued unscoped action challenges keep their original behavior until they expire.

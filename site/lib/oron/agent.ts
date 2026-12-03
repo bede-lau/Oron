@@ -32,7 +32,7 @@ import {redactContextRecord,redactCredentials,redactModelContext,redactTurnConte
 import {readGmailBrief,searchGmailHistory,gmailHistoryConnectionGuard,assertGmailHistoryConnection,type GmailHistorySearch} from './gmail-history';
 import {ORON_PERSONA,ORON_PUNCTUATION_GUIDE} from './persona';
 import {asModelContent,loadModelAttachment,type ModelAttachment} from './attachments';
-import {attachmentBookingIntent,calendarPageRequest,readCalendarPage,readSelectedEventSource,extractAttachmentEvent,requestsAttachmentEvent,type AttachmentEventReview} from './attachment-calendar';
+import {attachmentBookingIntent,calendarPageRequest,deicticMediaRequest,readCalendarPage,readSelectedEventSource,extractAttachmentEvent,requestsAttachmentEvent,type AttachmentEventReview} from './attachment-calendar';
 import {MAX_CHAT_HISTORY_ATTACHMENTS,MAX_CHAT_HISTORY_ATTACHMENT_BYTES,validateChatAttachments,validateChatAttachmentBytes} from './attachment-types';
 import type {OronAgentStage} from './agent-ui-contract';
 import {createLatencyTrace,synthesisReasoning,modelUsageCounters,addModelUsageCounters,modelCacheKey,directSourceServiceTier,modelServiceTierCounters} from './latency';
@@ -298,6 +298,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const unsupportedAttachmentBooking=attachments.length>0&&sourceIds===undefined&&!options.generatedPrompt
   &&!options.voiceDerived&&attachmentBookingIntent(message)==='external_booking';
  const ownedEventContinuation=hasEventReview&&!!continuingUpload&&!options.voiceDerived;
+ const sourcedCalendarContext=ownedEventContinuation?'bound_review'
+  :hasEventReview&&newUploadEvent&&!options.voiceDerived&&deicticMediaRequest(message)?'accepted_attachment':undefined;
  const publicOwnerTurn=unscopedOwnerTurn&&options.allowAutoWeb!==false;
  const lastWatchProposal=previousAssistant?.watchProposal as PublicWatchProposal|undefined;
  const watchOrigin=lastWatchProposal&&(typeof previousAssistant?.watchProposalMessageId==='string'
@@ -371,6 +373,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    message:redactCredentials(request),priorTurns:isolateHistory?[]:priorTurns.slice(-4) as Data[],
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
    selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,activeCalendarDraft,
+   ...(sourcedCalendarContext&&tasks.includes('review_sourced_calendar_event')?{sourcedCalendarContext}:{}),
    ...(tasks.includes('continue_workspace_chat')?{groceryReview:groceryReview?.id===previousAssistant?.id?'latest':'earlier'}:{}),
   }));
   workspaceStage=modelStageReceipt('intent_dispatch',selection.model,'completed',{usage:(selection.attempts||1)>1?undefined:selection.usage});

@@ -846,3 +846,7 @@ Retrieval uses the latest saved capture. A local edit is visible after the next 
 | Review | See a link to the selected video and a separate link to the verified channel. | Confirm the exact IDs and explicit public visibility. The watch targets future public uploads. |
 | Confirm | Approve the detected channel and the selected notification destination. | Reuse the existing upload-watch approval, canonical feed and silent baseline. |
 | Alert | See the date and source link for a new upload. | Preserve deduplication, quiet hours, opt-out and recipient isolation. |
+
+## 3 December · Continue a sourced Calendar review
+
+A recognized draft, correction or cancellation control addresses the confirmed review in the same chat. The model selects the sourced Calendar tool with a fixed binding instruction. The handler validates the existing review before preparing or discarding a draft. An approval callback is still a separate action. Caption and split-image tests assert the raw routing context and run a simulated duplicate approval with exactly one Calendar write.
