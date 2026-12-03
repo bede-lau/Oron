@@ -11,7 +11,7 @@ type Pending={action:Approval;expected:AgendaReview|null};
 function matchesSaved(pending:Pending,view:AgendaView){
  if(pending.action.operation==='stop')return !view.enabled;
  const expected=pending.expected;
- return !!expected&&view.enabled&&view.version===expected.version&&view.day===expected.day&&view.time===expected.time&&view.timeZone===expected.timeZone&&view.chatSuffix===expected.chatSuffix&&view.includeCalendar===expected.includeCalendar;
+ return !!expected&&view.enabled&&view.version===expected.version&&view.day===expected.day&&view.time===expected.time&&view.timeZone===expected.timeZone&&view.chatSuffix===expected.chatSuffix&&view.includeCalendar===expected.includeCalendar&&view.includeCommitments===expected.includeCommitments;
 }
 class AgendaError extends Error{constructor(readonly status:number,text:string){super(text);}}
 async function api<T>(body?:object):Promise<T>{
@@ -32,7 +32,7 @@ const receiptNames:Record<NonNullable<AgendaView['latest']>['status'],string>={
 export default function StudentDailyAgenda({timeZone,googleCalendar=false}:{timeZone:string;googleCalendar?:boolean}){
  const [view,setView]=useState<AgendaView|null>(null),[review,setReview]=useState<AgendaReview|null>(null);
  const [day,setDay]=useState<Day>('today'),[time,setTime]=useState('08:00'),[zone,setZone]=useState<string|null>(null);
- const [includeCalendar,setIncludeCalendar]=useState(false);
+ const [includeCalendar,setIncludeCalendar]=useState(false),[includeCommitments,setIncludeCommitments]=useState(false);
  const [editing,setEditing]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [unacknowledged,setUnacknowledged]=useState<Pending|null>(null);
  const seq=useRef(0),mounted=useRef(false),write=useRef(false);
@@ -51,7 +51,7 @@ export default function StudentDailyAgenda({timeZone,googleCalendar=false}:{time
   }
  },[review,view,notice]);
  function resetDraft(next:AgendaView){
-  setDay(next.day??'today');setTime(next.time??'08:00');setZone(next.timeZone??timeZone);setIncludeCalendar(next.includeCalendar===true);setEditing(true);setReview(null);setError('');setNotice('');
+  setDay(next.day??'today');setTime(next.time??'08:00');setZone(next.timeZone??timeZone);setIncludeCalendar(next.includeCalendar===true);setIncludeCommitments(next.includeCommitments===true);setEditing(true);setReview(null);setError('');setNotice('');
  }
  async function refresh(){
   if(write.current)return;
@@ -75,7 +75,7 @@ export default function StudentDailyAgenda({timeZone,googleCalendar=false}:{time
   if(!view||write.current)return;
   const n=++seq.current,start=document.activeElement;setBusy('review');setError('');setNotice('');
   try{
-   const proposal=await api<AgendaReview>({operation:'review',version:view.version,day,time,timeZone:zone??timeZone,...(includeCalendar?{includeCalendar:true}:{})});
+   const proposal=await api<AgendaReview>({operation:'review',version:view.version,day,time,timeZone:zone??timeZone,...(includeCalendar?{includeCalendar:true}:{}),...(includeCommitments?{includeCommitments:true}:{})});
    if(mounted.current&&seq.current===n){origin.current=start;target.current='review';setReview(proposal);}
   }catch(e){if(mounted.current&&seq.current===n){setError(e instanceof Error?e.message:'Could not review the schedule.');if(e instanceof AgendaError&&[401,403,404].includes(e.status)){setReview(null);setView(null);}}}
   finally{if(mounted.current&&seq.current===n)setBusy('');}
@@ -105,12 +105,14 @@ export default function StudentDailyAgenda({timeZone,googleCalendar=false}:{time
   {view&&!review&&<>
     <p>{view.enabled&&view.day&&view.time&&view.timeZone?dayName(view.day)+'’s agenda · Daily at '+view.time+' ('+view.timeZone+') · Private chat ending in '+view.chatSuffix:'Daily agenda is off.'}</p>
     {view.enabled&&view.includeCalendar&&<p>Includes an event count from your reviewed Google Calendar connection.</p>}
+    {view.enabled&&view.includeCommitments&&<p>Includes counts only for unfinished commitments due by the agenda date (including overdue) or follow-ups scheduled that day. Titles and people stay in Your day.</p>}
     {view.enabled&&view.nextAt!=null&&view.timeZone&&<p>Next scheduled check {at(view.nextAt,view.timeZone)}</p>}</>}
   {unacknowledged?<Button type="button" disabled={!!busy} onClick={()=>void apply(unacknowledged.action,unacknowledged.expected)}>{unacknowledged.action.operation==='stop'?'Retry same stop request':'Retry same approval'}</Button>:
    review?<section aria-label="Review daily agenda" className="grid gap-2">
     <h4 ref={reviewHeading} tabIndex={-1}>Review daily agenda</h4>
     <p>{dayName(review.day)}’s agenda · Daily at {review.time} ({review.timeZone}) · Private Telegram chat ending in {review.chatSuffix}</p>
     {review.includeCalendar&&<p>Google Calendar{review.calendarAccount?' account ending in '+review.calendarAccount:''} will be checked at scheduled delivery. The message shows the event count or tells you if Calendar is unavailable.</p>}
+    {review.includeCommitments&&<p>Telegram shows one open-commitment count for deadlines due by the end of the selected day, including overdue items, and follow-ups scheduled that day. Titles and people stay in Your day.</p>}
     <p>Next scheduled check {at(review.nextAt,review.timeZone)}. Quiet hours apply.</p>
     <p>Review expires {at(review.expires,review.timeZone)}.</p>
     <p>Sample for that agenda</p><p className="whitespace-pre-line">{review.sample}</p>
@@ -124,12 +126,14 @@ export default function StudentDailyAgenda({timeZone,googleCalendar=false}:{time
       <label>Daily delivery time<input type="time" required value={time} onChange={e=>setTime(e.target.value)}/></label>
       <label>Agenda time zone<input required maxLength={80} value={zone??timeZone} onChange={e=>setZone(e.target.value)}/></label>
       {(googleCalendar||view.includeCalendar)&&<label><input type="checkbox" checked={includeCalendar} onChange={e=>setIncludeCalendar(e.target.checked)}/> Include a Google Calendar event count</label>}
+      <label><input type="checkbox" aria-describedby="daily-agenda-commitment-scope" checked={includeCommitments} onChange={e=>setIncludeCommitments(e.target.checked)}/> Include counts-only open commitments</label>
+      <p id="daily-agenda-commitment-scope">Counts cover unfinished commitments due by the end of the selected day, including overdue items, and follow-ups scheduled that day.</p>
       <Button type="submit" variant="outline">Review daily agenda</Button>
      </fieldset>
     </form>:view.enabled?<Button type="button" variant="outline" disabled={!!busy} onClick={()=>resetDraft(view)}>Change daily agenda</Button>:<p>Link your private Telegram chat to schedule an agenda.</p>}
    </>}
   {view?.enabled&&unacknowledged?.action.operation!=='stop'&&<Button type="button" variant="outline" disabled={busy==='stop'||busy==='confirm'} onClick={()=>void apply({operation:'stop',version:view.version})}>Stop daily agenda</Button>}
-  {view?.latest&&<p>Last delivery day <time dateTime={view.latest.date}>{view.latest.date}</time> · {receiptNames[view.latest.status]} · {at(view.latest.at,view.timeZone??'UTC')}{view.latest.calendarStatus==='checked'?' · Calendar count checked':view.latest.calendarStatus==='partial'?' · Calendar count may be incomplete':view.latest.calendarStatus==='unavailable'?' · Calendar count unavailable':''}{view.latest.calendarCheckedAt!=null&&<>{' · Calendar checked '}{at(view.latest.calendarCheckedAt,view.timeZone??'UTC')}</>}{view.latest.messageId?' · Telegram message '+view.latest.messageId:''}</p>}
+  {view?.latest&&<p>Last delivery day <time dateTime={view.latest.date}>{view.latest.date}</time> · {receiptNames[view.latest.status]} · {at(view.latest.at,view.timeZone??'UTC')}{view.latest.calendarStatus==='checked'?' · Calendar count checked':view.latest.calendarStatus==='partial'?' · Calendar count may be incomplete':view.latest.calendarStatus==='unavailable'?' · Calendar count unavailable':''}{view.latest.calendarCheckedAt!=null&&<>{' · Calendar checked '}{at(view.latest.calendarCheckedAt,view.timeZone??'UTC')}</>}{view.latest.commitmentStatus==='checked'?' · Open commitments checked':view.latest.commitmentStatus==='unavailable'?' · Open commitments unavailable':''}{view.latest.commitmentCheckedAt!=null&&<>{' · Commitments checked '}{at(view.latest.commitmentCheckedAt,view.timeZone??'UTC')}</>}{view.latest.messageId?' · Telegram message '+view.latest.messageId:''}</p>}
   <Button type="button" variant="outline" disabled={busy==='stop'||busy==='confirm'} onClick={()=>void refresh()}>Refresh agenda status</Button>
  </section>;
 }

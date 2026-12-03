@@ -312,3 +312,7 @@ The local F01 qualification passed 3,660 backend checks (19 opt-in cases skipped
 ### 3 December · F01 keyless YouTube channel push
 
 Sites v386 activated the documented Google callback for exact public channels without a Data API key. The signed-in live preview first showed pending verification, then read the verified Google subscription and found no qualifying uploads. The temporary watch was paused. Across four automatic wakes, the compiled fixture delivered one alert to the intended test chat and suppressed the replay. The original live owner review still promised 50 historical uploads on the keyless path. The follow-up change states the selected coverage and signs the transport into the review before confirmation.
+
+### 3 December · F04 confirmed commitments in the student agenda
+
+The private Day timeline distinguishes an explicitly stored deadline and optional follow-up while preserving the existing scheduled item ID. A reviewed Telegram agenda can include the open-commitment count as a separate opt-in, with titles and people kept in the workspace. Signed fixtures exercise overdue and selected-day counts, peer isolation, a closure during dispatch, and unreadable data. The broader compiled pass uncovered an identity regression for a legacy merchant reminder. The candidate preserves the identity and label for those single-time records. The rerun also uses the corrected Gmail assertion, which checks short provider IDs outside verified ciphertext. Hosted and production evidence will be recorded with the release.
