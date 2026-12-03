@@ -678,3 +678,7 @@ Exact replies look up the retained message identity directly with owner, current
 ## Verify Telegram registrations for the current connection
 
 Registration pins the bot credential, relay configuration and saved connection generation. It checks before each provider call and records verified relay state only in an atomic update of the latest settings. Acknowledged disconnects advance the same generation, including runtime-only connections whose settings row was absent.
+
+## Scope Telegram identity and pairing to one generation
+
+Token replacement captures the current connection before calling Telegram, then atomically updates only that connection and retires its pending pairing code. An integration check caches only the verified username. Pairing issuance and redemption check the current generation and the code remains single use. Previously issued codes retain their original expiry and are retired on successful replacement or disconnection. The Settings API writes only explicitly submitted top-level fields, and Telegram token replacement uses the connection captured on request admission.

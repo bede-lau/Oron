@@ -55,7 +55,7 @@ after(async()=>{
   await worker?.dispose();
 });
 
-function telegramFixture(hold?: 'setWebhook'|'getWebhookInfo'|'deleteWebhook', confirmation?:string, applySetAfterBarrier=false) {
+function telegramFixture(hold?: 'setWebhook'|'getWebhookInfo'|'deleteWebhook'|'getMe', confirmation?:string, applySetAfterBarrier=false, holdBot:keyof typeof tokens='A') {
   const remote = {A:'',B:''};
   const requests: string[] = [];
   const entered = Promise.withResolvers<void>();
@@ -78,9 +78,10 @@ function telegramFixture(hold?: 'setWebhook'|'getWebhookInfo'|'deleteWebhook', c
         break;
       case 'getWebhookInfo': result={url:confirmation??remote[bot],pending_update_count:0}; break;
       case 'deleteWebhook': remote[bot]=''; result=true; break;
+      case 'sendMessage': result={message_id:1}; break;
       default: return assert.fail('unexpected simulated Telegram operation');
     }
-    if(!waiting&&bot==='A'&&hold===method){
+    if(!waiting&&bot===holdBot&&hold===method){
       waiting=true;
       entered.resolve();
       await resume.promise;
@@ -118,25 +119,25 @@ function assertChanged(outcome:Awaited<ReturnType<typeof install>>) {
   assert.equal(outcome.status,409,'a stale registration cannot return active readiness');
   assert.deepEqual(outcome.body,{error:'The linked Telegram connection changed. Check the current connection before enabling instant replies.'});
 }
-function replaceAtSettingsStatement(point:'read'|'stamp') {
+function replaceAtSettingsStatement(point:'read'|'stamp'|'preference',replace:()=>Promise<void>=()=>rotate('B')) {
   runtime.DB = {
     prepare(sql:string){
       const statement = db.prepare(sql);
       return {
         bind(...args:unknown[]){
           const bound = statement.bind(...args);
-          if(point==='read' && sql.startsWith('SELECT value FROM keys WHERE key=') && args[0]==='settings:'+owner.userId){
+          if((point==='read'||point==='preference') && sql.startsWith('SELECT value FROM keys WHERE key=') && args[0]==='settings:'+owner.userId){
             return {first:async()=>{
               const captured = await bound.first();
               runtime.DB = db;
-              await rotate('B');
+              await replace();
               return captured;
             }};
           }
-          if(point==='stamp' && /^\s*(?:UPDATE|INSERT INTO) keys\b/.test(sql) && args[0]==='settings:'+owner.userId){
+          if((point==='stamp'||point==='preference'&&sql.includes('json_set(COALESCE')) && /^\s*(?:UPDATE|INSERT INTO) keys\b/.test(sql) && args[0]==='settings:'+owner.userId){
             return {run:async()=>{
               runtime.DB = db;
-              await rotate('B');
+              await replace();
               return bound.run();
             }};
           }
@@ -282,4 +283,115 @@ test('mismatched Telegram readback remains a provider error and does not stamp r
   assert.equal(outcome.status,502);
   assert.deepEqual(outcome.body,{error:'Telegram did not confirm the instant-reply relay.'});
   assert.equal((await settings(owner.userId)).telegramTransport,undefined);
+});
+
+
+test('a Telegram token save held in identity verification respects a newer disconnect',async()=>{
+  const {entered,resume}=telegramFixture('getMe',undefined,false,'B');
+  await rotate('A');
+  const pending=request('/api/settings',{telegramToken:tokens.B});
+  await entered.promise;
+  try {
+    assert.deepEqual(await disconnect(),{status:200,body:{ok:true}});
+  } finally { resume.resolve(); }
+  assert.equal((await pending).status,409);
+  assert.equal((await settings(owner.userId)).telegramToken,undefined);
+});
+
+test('a Telegram token save preserves preferences changed during remote cleanup',async()=>{
+  const {entered,resume,remote}=telegramFixture('getWebhookInfo');
+  await rotate('A');
+  remote.A=relay;
+  const pending=request('/api/settings',{telegramToken:tokens.B});
+  await entered.promise;
+  try {
+    assert.deepEqual(await request('/api/settings',{briefTime:'08:42'}),{status:200,body:{ok:true}});
+  } finally { resume.resolve(); }
+  assert.deepEqual(await pending,{status:200,body:{ok:true}});
+  const stored=await settings(owner.userId);
+  assert.equal(stored.briefTime,'08:42');
+  assert.equal(await unseal(stored.telegramToken,owner.userId),tokens.B);
+});
+
+test('a Telegram settings check held in identity verification does not overwrite a newly saved token',async()=>{
+  runtime.TELEGRAM_BOT_TOKEN=tokens.A;
+  const {entered,resume}=telegramFixture('getMe');
+  const pending=request<{integrations:{provider:string;status:string}[]}>('/api/integrations/check',{});
+  await entered.promise;
+  try { await rotate('B'); }
+  finally { resume.resolve(); }
+  const outcome=await pending;
+  assert.equal(outcome.status,200);
+  assert.equal(outcome.body.integrations.find(integration=>integration.provider==='telegram')?.status,'needs_attention');
+  const stored=await settings(owner.userId);
+  assert.ok(stored.telegramToken,'the newly saved token must still exist');
+  assert.equal(await unseal(stored.telegramToken,owner.userId),tokens.B);
+  assert.equal(stored.telegramUsername,'fixture_bot_B');
+});
+
+test('a Telegram link request held in identity verification does not issue a code after disconnect',async()=>{
+  runtime.TELEGRAM_BOT_TOKEN=tokens.A;
+  const {entered,resume}=telegramFixture('getMe');
+  const pending=request('/api/telegram/link',{});
+  await entered.promise;
+  try { assert.deepEqual(await disconnect(),{status:200,body:{ok:true}}); }
+  finally { resume.resolve(); }
+  assert.equal((await pending).status,409);
+  assert.equal(await db.prepare("SELECT value FROM keys WHERE key='telegram-link'").first(),null);
+});
+
+
+async function confirmLink(code:string,updateId:number){
+  await db.prepare("INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES ('owner',?,?)").bind(owner.userId,Date.now()).run();
+  const response=await POST(new Request(origin+'/api/telegram/webhook',{
+    method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':String(runtime.TELEGRAM_WEBHOOK_SECRET)},
+    body:JSON.stringify({update_id:updateId,message:{message_id:updateId,from:{id:401,is_bot:false},chat:{id:402,type:'private'},text:'/start '+code}}),
+  }));
+  assert.equal(response.status,200);
+  await Promise.all(background.splice(0));
+}
+
+test('a code for the old Telegram token is retired and the replacement can pair with a fresh code',async()=>{
+  telegramFixture();
+  await rotate('A');
+  const old=await request<{code:string}>('/api/telegram/link',{});
+  assert.equal(old.status,200);
+  await rotate('B');
+  const oldRow=await db.prepare("SELECT key FROM keys WHERE key='telegram-link'").first();
+  await confirmLink(old.body.code,311);
+  const unpaired=await settings(owner.userId);
+  assert.equal(oldRow,null,'rotation must retire the previous code in the same durable operation');
+  assert.equal(unpaired.telegramChatId,null);
+  const fresh=await request<{code:string}>('/api/telegram/link',{});
+  assert.equal(fresh.status,200);
+  await confirmLink(fresh.body.code,312);
+  const paired=await settings(owner.userId);
+  assert.equal(paired.telegramChatId,'402');
+  assert.equal(paired.telegramUserId,'401');
+  assert.equal(await db.prepare("SELECT key FROM keys WHERE key='telegram-link'").first(),null);
+});
+
+
+test('a delayed Settings request cannot overwrite a replacement before token verification begins',async()=>{
+  const {requests}=telegramFixture();
+  await rotate('A');
+  const previousRequests=requests.length;
+  replaceAtSettingsStatement('read');
+  const stale=await request('/api/settings',{telegramToken:tokens.A});
+  assert.equal(stale.status,409);
+  assert.equal(await unseal((await settings(owner.userId)).telegramToken,owner.userId),tokens.B);
+  assert.equal(requests.slice(previousRequests).includes('A:getMe'),false);
+});
+
+test('independent Settings writes compose even when one reads an older row',async()=>{
+  telegramFixture();
+  await rotate('A');
+  replaceAtSettingsStatement('preference', async()=>{
+    assert.deepEqual(await request('/api/settings',{skillImprovementEnabled:true}),{status:200,body:{ok:true}});
+  });
+  assert.deepEqual(await request('/api/settings',{briefTime:'07:29'}),{status:200,body:{ok:true}});
+  const stored=await settings(owner.userId);
+  assert.equal(stored.briefTime,'07:29');
+  assert.equal(stored.skillImprovementEnabled,true);
+  assert.equal(await unseal(stored.telegramToken,owner.userId),tokens.A);
 });

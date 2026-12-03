@@ -1,6 +1,6 @@
 import { actionReviewUrl } from './action-review-link';
 import {directCompletionKinds} from './commitment-action-contract';
-import {db,get,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
+import {db,get,keyGet,keySet,settings,seal,unseal,runtime,type Data} from './store';
 import {ask} from './agent';
 import {renderTelegramVisual,splitTelegram,TELEGRAM_CAPTION_UNITS} from './format';
 import type {TelegramRichMessage} from './telegram-rich';
@@ -158,25 +158,42 @@ const telegramConnectionSql=`json_array(${telegramConnectionFields.map(field=>`j
 const telegramConnectionSnapshot=(value:Data)=>JSON.stringify(telegramConnectionFields.map(field=>value[field]??null));
 
 /** Compare only Telegram state and transform the latest owner settings atomically. */
-function settleTelegramSettings(owner:string,valueSql:string,binding:string,expected:string,equivalent=expected){
+function telegramSettingsUpdate(owner:string,valueSql:string,bindings:string[],expected:string,equivalent=expected){
  const key='settings:'+owner;
  return db().prepare(`INSERT INTO keys (key,value,updated_at)
    SELECT ?,${valueSql},? FROM (SELECT COALESCE((SELECT value FROM keys WHERE key=?),'{}') AS value)
    WHERE ${telegramConnectionSql} IN (?,?)
    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
-  .bind(key,binding,Date.now(),key,expected,equivalent).run();
+  .bind(key,...bindings,Date.now(),key,expected,equivalent);
+}
+const telegramGenerationChanged=()=>new HttpError(409,'The linked Telegram connection changed. Check the current connection again.');
+async function confirmTelegramGeneration(owner:string,expected:string,fallback:string|undefined){
+ if(telegramConnectionSnapshot(await settings(owner))!==expected||
+    (fallback!==undefined&&(runtime().TELEGRAM_BOT_TOKEN||'')!==fallback))throw telegramGenerationChanged();
+}
+async function replaceTelegramGeneration(owner:string,valueSql:string,bindings:string[],expected:string,revision:string){
+ const [settled]=await db().batch([
+  telegramSettingsUpdate(owner,valueSql,bindings,expected),
+  db().prepare(`DELETE FROM keys WHERE key='telegram-link' AND json_extract(value,'$.owner')=?
+   AND (SELECT json_extract(value,'$.telegramLinkRevision') FROM keys WHERE key=?)=?`).bind(owner,'settings:'+owner,revision),
+ ]);
+ return !!settled.meta.changes;
 }
 export async function disconnectBot(owner:string){
- const saved=await settings(owner),expected=telegramConnectionSnapshot(saved);
+ const saved=await settings(owner),expected=telegramConnectionSnapshot(saved),revision=crypto.randomUUID();
  const connectionChanged=()=>new HttpError(409,'The linked Telegram connection changed. Review the current connection before disconnecting.');
+ const fallback=saved.telegramToken?undefined:runtime().TELEGRAM_BOT_TOKEN||'';
  const assertCurrent=async()=>{
-  if(telegramConnectionSnapshot(await settings(owner))!==expected)throw connectionChanged();
+  try{await confirmTelegramGeneration(owner,expected,fallback);}catch(error){
+   if(error instanceof HttpError&&error.status===409)throw connectionChanged();
+   throw error;
+  }
  };
- if(saved.telegramToken||runtime().TELEGRAM_BOT_TOKEN)await deleteWebhookForToken(await resolveToken(owner,saved),assertCurrent);
+ if(saved.telegramToken||fallback)await deleteWebhookForToken(await resolveToken(owner,saved),assertCurrent);
  // A disconnect still changes the generation when a runtime-only connection lacked settings.
- const cleared=await settleTelegramSettings(owner,
-  `json_set(json_remove(value,${telegramPairedFields.map(telegramPath).join(',')}),'$.telegramLinkRevision',?)`,crypto.randomUUID(),expected);
- if(!cleared.meta.changes)throw connectionChanged();
+ const cleared=await replaceTelegramGeneration(owner,
+  `json_set(json_remove(value,${telegramPairedFields.map(telegramPath).join(',')}),'$.telegramLinkRevision',?)`,[revision],expected,revision);
+ if(!cleared)throw connectionChanged();
  await purgeTelegramImageRefs(owner).catch(()=>undefined);
 }
 function configuredWebhookUrl(required=false){
@@ -211,29 +228,54 @@ function webhookSummary(info:Data,expected:string){
   pendingUpdates: typeof info.pending_update_count==='number'&&Number.isSafeInteger(info.pending_update_count)?Math.max(0,info.pending_update_count):0,
  };
 }
-export async function saveBot(owner:string,token:string){
+export async function saveBot(owner:string,token:string,initial?:Data){
  if(!/^\d{5,15}:[A-Za-z0-9_-]{20,100}$/.test(token))throw new HttpError(400,'Enter the full BotFather token.');
- const bot=await call(token,'getMe');const s=await settings(owner);
- const previous=s.telegramToken?await unseal(s.telegramToken,owner):runtime().TELEGRAM_BOT_TOKEN||'';
- if(previous)try{await deleteWebhookForToken(previous);}catch(error){
+ const saved=initial??await settings(owner),expected=telegramConnectionSnapshot(saved);
+ const fallback=saved.telegramToken?undefined:runtime().TELEGRAM_BOT_TOKEN||'';
+ if(initial)await confirmTelegramGeneration(owner,expected,fallback);
+ const bot=await call(token,'getMe') as Data;
+ await confirmTelegramGeneration(owner,expected,fallback);
+ const previous=fallback??await unseal(saved.telegramToken,owner);
+ if(previous)try{await deleteWebhookForToken(previous,()=>confirmTelegramGeneration(owner,expected,fallback));}catch(error){
   // A BotFather rotation can revoke the old token before this replacement reaches us.
   // Its webhook cannot be removed, but a known 401 must not block saving the valid new token.
   if(!(error instanceof TelegramRequestError&&error.telegramStatus===401))throw error;
  }
- delete s.telegramTransport;delete s.telegramWebhookUrl;
- await saveSettings(owner,{...s,telegramToken:await seal(token,owner),telegramUsername:bot.username,telegramChatId:null,telegramUserId:null});return {username:bot.username};
+ const revision=crypto.randomUUID();
+ const replacement=JSON.stringify({telegramToken:await seal(token,owner),telegramUsername:bot?.username??null,
+  telegramTransport:null,telegramWebhookUrl:null,telegramLinkRevision:revision});
+ const stored=await replaceTelegramGeneration(owner,
+  "json_set(json_patch(value,?),'$.telegramChatId',NULL,'$.telegramUserId',NULL)",[replacement],expected,revision);
+ if(!stored)throw telegramGenerationChanged();
+ return {username:bot?.username};
+}
+async function verifyTelegramConnection(owner:string){
+ const saved=await settings(owner),expected=telegramConnectionSnapshot(saved),token=await resolveToken(owner,saved);
+ const fallback=saved.telegramToken?undefined:token;
+ const bot=await call(token,'getMe') as Data;
+ await confirmTelegramGeneration(owner,expected,fallback);
+ if(!saved.telegramUsername&&bot?.username){
+  const updated=await telegramSettingsUpdate(owner,"json_set(value,'$.telegramUsername',?)",[bot.username],expected).run();
+  if(!updated.meta.changes)throw telegramGenerationChanged();
+ }
+ return {saved,expected,token,username:saved.telegramUsername||bot?.username||null};
 }
 /** Checks the saved bot token without reading or processing pending updates. */
 export async function checkBotConnection(owner:string){
- const s=await settings(owner);const token=await resolveToken(owner,s);const bot=await call(token,'getMe') as Data;
- if(!s.telegramUsername&&bot.username)await saveSettings(owner,{...s,telegramUsername:bot.username});
- return {linked:!!s.telegramChatId,username:s.telegramUsername||bot.username||null,tokenSource:s.telegramToken?'settings':'runtime'};
+ const {saved,username}=await verifyTelegramConnection(owner);
+ return {linked:!!saved.telegramChatId,username,tokenSource:saved.telegramToken?'settings':'runtime'};
 }
 export async function linkBot(owner:string){
- const s=await settings(owner);const token=await resolveToken(owner,s);const bot=await call(token,'getMe') as Data;
- if(bot.username&&!s.telegramUsername)await saveSettings(owner,{...s,telegramUsername:bot.username});
+ const {saved,expected,token,username}=await verifyTelegramConnection(owner);
  const code=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
- const expiresAt=Date.now()+10*60*1000;await keySet('telegram-link',JSON.stringify({owner,code,expiresAt}));return {code,username:s.telegramUsername||bot.username,expiresAt};
+ const now=Date.now(),expiresAt=now+10*60*1000;
+ const link=JSON.stringify({owner,code,expiresAt,revision:saved.telegramLinkRevision??null,botId:token.split(':',1)[0]});
+ const issued=await db().prepare(`INSERT INTO keys (key,value,updated_at)
+  SELECT 'telegram-link',?,? FROM (SELECT COALESCE((SELECT value FROM keys WHERE key=?),'{}') AS value)
+  WHERE ${telegramConnectionSql}=?
+  ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(link,now,'settings:'+owner,expected).run();
+ if(!issued.meta.changes)throw telegramGenerationChanged();
+ return {code,username,expiresAt};
 }
 /**
  * Sends one reply. A venue card with a vetted photo goes out as a single photo message (caption, entities and link
@@ -844,14 +886,17 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    await answerActionCallback(token,privateCallback.id,'That action is no longer available.');
   }else if(message.text.startsWith('/start ')){
    const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;
-  if(link&&link.owner===owner&&link.expiresAt>Date.now()&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
+  if(link&&link.owner===owner&&link.expiresAt>Date.now()&&
+     (link.botId===undefined||link.botId===token.split(':',1)[0])&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
     const {noStudentChatSql}=await import('./student-telegram');
     const chat=String(message.chat.id),user=String(message.from.id),at=Date.now();
     const assigned=db().prepare(`INSERT INTO keys(key,value,updated_at)
      SELECT ?,json_set(COALESCE((SELECT value FROM keys WHERE key=?),'{}'),'$.telegramChatId',?,'$.telegramUserId',?,'$.telegramLinkRevision',?),?
-     WHERE (SELECT value FROM keys WHERE key='telegram-link')=? AND ${noStudentChatSql}
+     WHERE (SELECT value FROM keys WHERE key='telegram-link')=? AND (json_type(?,'$.revision') IS NULL OR
+      (SELECT json_extract(value,'$.telegramLinkRevision') FROM keys WHERE key=?) IS json_extract(?,'$.revision'))
+      AND ${noStudentChatSql}
      ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
-     .bind('settings:'+owner,'settings:'+owner,chat,user,crypto.randomUUID(),at,raw,chat);
+     .bind('settings:'+owner,'settings:'+owner,chat,user,crypto.randomUUID(),at,raw,raw,'settings:'+owner,raw,chat);
     const [assignment]=await db().batch([assigned,db().prepare("DELETE FROM keys WHERE key='telegram-link' AND value=? AND (SELECT json_extract(value,'$.telegramChatId') FROM keys WHERE key=?)=?").bind(raw,'settings:'+owner,chat)]);
     if(assignment.meta.changes){if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }
@@ -1082,8 +1127,8 @@ export async function registerWebhook(owner:string){
   throw new HttpError(502,'Telegram did not confirm the instant-reply relay.');
  }
  assertRelayCurrent();
- const stamped=await settleTelegramSettings(owner,
-  "json_set(value,'$.telegramTransport','webhook','$.telegramWebhookUrl',?)",webhookUrl,expected,ready);
+ const stamped=await telegramSettingsUpdate(owner,
+  "json_set(value,'$.telegramTransport','webhook','$.telegramWebhookUrl',?)",[webhookUrl],expected,ready).run();
  if(!stamped.meta.changes)throw connectionChanged();
  return status;
 }
