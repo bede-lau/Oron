@@ -97,6 +97,9 @@ async function journalRoute(request:Request,scope:string,tail:string[],grant?:St
 async function handle(request:Request){
  try{
   const path=new URL(request.url).pathname.replace(/^\/api\//,'').split('/');const method=request.method;
+  if(path.length===4&&path[0]==='youtube'&&path[1]==='websub'){
+   return (await import('@/lib/oron/youtube-websub')).youtubeWebSubCallback(request,path[2],path[3]);
+  }
   if(path[0]==='browser'&&(path[1]==='device'||path[1]==='fixture-submit')){
    const owner=await keyGet('owner');if(!owner)throw new HttpError(409,'Open Oron to link the owner.');
    const browser=browserApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin);

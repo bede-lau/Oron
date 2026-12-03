@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
 import {Log,LogLevel,Miniflare} from 'miniflare';
+import {youtubePushAtom,youtubePushAtomEntry,youtubePushChallengeRequest,youtubePushSubscribeRequest,youtubePushUploadRequest} from './youtube-websub-fixture.ts';
 import {createService,readConfig,STUDENT_TOPIC_WATCH_PATH,TICK_PATH,tickHeaders} from '../../scheduler-service/index.mjs';
 
 // Run from site/ after npm run build. The bot and its recipients exist only in this fixture.
@@ -25,7 +26,7 @@ const concertFeed='https://www.vortexjazz.co.uk/events/?ical=1';
 const postsIdentity=wordpressBase+'terrytao.wordpress.com?fields=ID,name,URL';
 const postsFeed=wordpressBase+'817149/posts/?number=20&order_by=date&order=DESC&fields=ID,site_ID,title,date,URL,status,type,password,excerpt';
 const youtubeChannel='UCsooa4yRKGN_zEE8iknghZA';
-const youtubeFeed='https://www.youtube.com/feeds/videos.xml?channel_id='+youtubeChannel;
+const youtubeHub='https://pubsubhubbub.appspot.com/';
 const youtubeApiKey='synthetic-youtube-provider-fixture';
 const techCrunchFeed='https://techcrunch.com/feed/';
 const govRobots='https://www.gov.uk/robots.txt';
@@ -43,7 +44,7 @@ function venue(ids,observed,start){
  return new Response(['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Vortex Jazz Club - ECPv4.1.3//NONSGML v1.0//EN',
   'X-WR-CALNAME:Vortex Jazz Club',...events,'END:VCALENDAR'].join('\r\n'),{headers:{'content-type':'text/calendar; charset=UTF-8'}});
 }
-async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFeed],openAI,topicWatches=false,videoApiKey){
+async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFeed],openAI,topicWatches=false,videoApiKey,pushHub){
  const compiled=join(process.cwd(),'dist','server');
  const config=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[config.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==config.main&&/\.m?js$/.test(n))]
@@ -57,7 +58,7 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
    STUDENT_TUBE_STATUS_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',...(openAI?{OPENAI_API_KEY:'synthetic-search-provider-key'}:{}),
-   ...(topicWatches?{STUDENT_TOPIC_WATCHES_ENABLED:'true'}:{}),...(videoApiKey?{YOUTUBE_DATA_API_KEY:videoApiKey}:{})},
+   ...(pushHub?{SITE_ORIGIN:origin}:{}),...(topicWatches?{STUDENT_TOPIC_WATCHES_ENABLED:'true'}:{}),...(videoApiKey?{YOUTUBE_DATA_API_KEY:videoApiKey}:{})},
   async outboundService(request){
    const url=new URL(request.url);
    if(openAI&&url.href==='https://api.openai.com/v1/responses'){
@@ -76,9 +77,13 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
     }
     throw new Error('Unexpected fixture Telegram method');
    }
-   assert.equal(request.method,'GET');
    assert.equal(request.headers.has('authorization'),false);
    assert.equal(request.headers.has('cookie'),false);
+   if(pushHub&&url.href===youtubeHub){
+    assert.equal(request.method,'POST');
+    return pushHub(youtubePushSubscribeRequest(await request.text()));
+   }
+   assert.equal(request.method,'GET');
    if(!addresses.includes(url.href)){
     unexpected.push(url.origin+url.pathname);
     throw new Error('Unexpected or redirected provider request');
@@ -945,6 +950,77 @@ test('compiled YouTube video review watches its verified channel and sends one u
  assert.equal(f.sends.length,before+1);
 });
 
+test('compiled keyless YouTube callbacks feed one private alert from the unattended scheduler',{timeout:110_000},async t=>{
+ const subscriptions=[],observed=[],videoId='NewPushVid1';
+ const f=await openWorker(t,()=>{throw new Error('No polling or Data API request expected.');},[],undefined,false,undefined,subscription=>{
+  subscriptions.push(subscription);
+  return new Response(null,{status:202});
+ });
+ await f.link(a,101);
+ const watch=await f.save(a,'youtube-uploads',true,youtubeChannel);
+ assert.deepEqual(subscriptions,[]);
+ const before=f.sends.length;
+ const dispatch=async request=>f.worker.dispatchFetch(request.url,{method:request.method,headers:request.headers,
+  ...(request.method==='POST'?{body:await request.arrayBuffer()}:{})});
+ const dir=await mkdtemp(join(tmpdir(),'oron-youtube-push-worker-'));
+ const cfg=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_AUTOMATION_ID:'fixture-keyless-youtube',ORON_STATE_FILE:join(dir,'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(cfg.problems,[]);
+ let fault,notification;
+ const service=createService(cfg,{log(){},async fetchImpl(url,request){
+  const at=Date.now();
+  try{
+   const response=await f.worker.dispatchFetch(url,request);
+   assert.equal(response.status,200);
+   const current=await f.result(a);
+   observed.push({at,outcome:current.outcome,sends:f.sends.length-before});
+   const subscription=subscriptions[0];
+   if(observed.length===1){
+    assert.ok(subscription?.secret);
+    assert.equal(subscriptions.length,1);
+    assert.equal(subscription.topic,'https://www.youtube.com/xml/feeds/videos.xml?channel_id='+youtubeChannel);
+    assert.equal(new URL(subscription.callback).origin,origin);
+    assert.equal(current.verifiedAt,null);
+    const challenge=youtubePushChallengeRequest({...subscription,challenge:'verified-fixture-challenge',leaseSeconds:7200});
+    const verification=await dispatch(challenge);
+    assert.equal(verification.status,200);
+    assert.equal(await verification.text(),'verified-fixture-challenge');
+   }
+   if(observed.length===2){
+    const entry=youtubePushAtomEntry(youtubeChannel,{id:videoId,title:'One signed public upload',published:new Date().toISOString()});
+    const xml=youtubePushAtom(youtubeChannel,[entry]);
+    notification=()=>youtubePushUploadRequest({callback:subscription.callback,secret:subscription.secret,xml});
+    assert.equal((await dispatch(notification())).status,204);
+    assert.equal((await dispatch(notification())).status,204);
+    assert.equal(f.sends.length,before);
+   }
+   if(observed.length===3)assert.equal((await dispatch(notification())).status,204);
+   if(observed.length<4){
+    const due=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+     .bind(Date.now(),watchKind,watch.id).run();
+    assert.equal(due.meta.changes,1);
+    await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+   }
+   return response;
+  }catch(error){fault=error;throw error;}
+ }});
+ try{
+  await service.start();
+  const deadline=Date.now()+95000;
+  while(service.health().ticks<4&&Date.now()<deadline&&!fault)await delay(100);
+ }finally{await service.stop();}
+ if(fault)throw fault;
+ assert.equal(service.health().failures,0);
+ assert.deepEqual(observed.slice(1).map(check=>[check.outcome,check.sends]),[['Baseline saved',0],['New channel uploads',1],['No change',1]]);
+ assert.ok(observed[3].at-observed[0].at>=44_000);
+ assert.deepEqual(f.sends.slice(before).map(message=>message.chatId),['101']);
+ assert.match(f.sends.at(-1).text,/One signed public upload/);
+ assert.ok(f.sends.at(-1).text.includes('https://www.youtube.com/watch?v='+videoId));
+ assert.deepEqual(await f.api(b,watchPath),{watches:[]});
+ assert.deepEqual(f.unexpected,[]);
+ assert.equal(subscriptions.length,1);
+});
+
 test('compiled YouTube video review verifies a real public video and baselines its channel without sending',{
  timeout:45_000,skip:process.env.ORON_VERIFY_YOUTUBE_VIDEO_WATCH_LIVE!=='1'||!process.env.YOUTUBE_DATA_API_KEY,
 },async t=>{
@@ -971,7 +1047,7 @@ test('compiled YouTube video review verifies a real public video and baselines i
  assert.deepEqual(reads,addresses);assert.deepEqual(f.sends,[]);
 });
 
-test('compiled Worker captures silent baselines from the real Vortex, WordPress and YouTube sources',{
+test('compiled Worker captures silent baselines from the real Vortex and WordPress sources',{
  timeout:45_000,skip:process.env.ORON_VERIFY_PUBLIC_WORKER_LIVE!=='1',
 },async t=>{
  const calls=[];
@@ -980,15 +1056,15 @@ test('compiled Worker captures silent baselines from the real Vortex, WordPress 
   calls.push({address,status:response.status});
   assert.equal(response.status,200);
   return response;
- },[concertFeed,postsIdentity,postsFeed,youtubeFeed]);
- for(const [actor,source,url] of [[a,'vortex-concerts'],[b,'wordpress-posts'],[a,'youtube-uploads',youtubeChannel]]){
+ },[concertFeed,postsIdentity,postsFeed]);
+ for(const [actor,source,url] of [[a,'vortex-concerts'],[b,'wordpress-posts']]){
   const watch=await f.save(actor,source,false,url);
   const result=await f.api(actor,watchPath,{operation:'checkNow',id:watch.id,version:watch.version,requestId:crypto.randomUUID()});
   assert.equal(result.kind,'checked',JSON.stringify(result.watch));
   assert.equal(result.watch.outcome,'Baseline saved');
   assert.ok(Date.now()-result.watch.verifiedAt<20_000);
  }
- assert.deepEqual(calls.map(c=>c.address),[concertFeed,postsIdentity,postsFeed,youtubeFeed]);
+ assert.deepEqual(calls.map(c=>c.address),[concertFeed,postsIdentity,postsFeed]);
  assert.deepEqual(f.unexpected,[]);
  assert.deepEqual(f.sends,[]);
 });
