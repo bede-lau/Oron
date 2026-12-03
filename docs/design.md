@@ -824,6 +824,7 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Return | Ask “Check my last ride handoff” in the same private chat. | Show the latest place labels and report state, even after other conversation turns. |
 | Report | Use one displayed command for booked, not booked or unsure. | Require the exact current ID and stick to the rider’s own reported result. A duplicate leaves the same outcome in place. |
 | Unsure | Check Uber Activity before requesting another ride. | Keep the report available without fetching a fare or asserting a booking. |
+| Clarify | Oron asks a short question if it cannot place the turn. | Model dispatch receives an isolated request. A clarification, rejected operation or forwarded copy cannot record a result. |
 
 ## Linked vault retrieval
 

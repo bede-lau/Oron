@@ -789,11 +789,17 @@ test('compiled ride handoff keeps a rider-reported outcome private across web an
    const body=await req.json();
    if(body.text?.format?.name==='personal_memory_facts')return Response.json({},{status:503});
    const input=JSON.parse(body.input);
-   assert.equal(input.message,'The owner requested or answered an explicit ride handoff review.');
+   const prompts={
+    'The owner requested or answered an explicit ride handoff review.':'prepare_ride_handoff',
+    'The owner asks for the current status of their private ride handoff.':'read_ride_handoff_outcome',
+    'The owner explicitly reports the result of their private ride handoff. The report and its identifier stay local.':'record_ride_handoff_outcome',
+   };
+   const selection=prompts[input.message];
+   assert.ok(selection,'The model gets a neutral task without the route, outcome or ID');
    assert.deepEqual(input.recentTurns,[]);
-   assert.ok(body.tools.some(tool=>tool.name==='prepare_ride_handoff'));
-   selections.push(input.message);
-   return Response.json({output:[{type:'function_call',name:'prepare_ride_handoff',arguments:'{}'}]});
+   assert.ok(body.tools.some(tool=>tool.name===selection));
+   selections.push(selection);
+   return Response.json({output:[{type:'function_call',name:selection,arguments:'{}'}]});
   }
   if(url.hostname==='api.telegram.org'){
    const method=url.pathname.split('/').at(-1);
@@ -838,7 +844,12 @@ test('compiled ride handoff keeps a rider-reported outcome private across web an
  assert.match((await status()).reply.summary,/you reported.*booked/i);
  const persisted=await f.db.prepare("SELECT json_extract(data,'$.rideOutcome.status') AS status FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.rideOutcome.id')=? ORDER BY created_at").bind(owner,id).all();
  assert.deepEqual(persisted.results.map(row=>row.status),['awaiting_report','unsure','booked']);
- assert.equal(selections.length,2);
+ assert.deepEqual(selections,[
+  'prepare_ride_handoff','prepare_ride_handoff',
+  'read_ride_handoff_outcome','read_ride_handoff_outcome',
+  'record_ride_handoff_outcome','read_ride_handoff_outcome',
+  'record_ride_handoff_outcome','read_ride_handoff_outcome',
+ ]);
  assert.deepEqual(f.unexpected,[]);
 });
 

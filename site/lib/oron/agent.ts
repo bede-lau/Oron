@@ -318,22 +318,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const rideApi=unscopedOwnerTurn?await import('./ride-handoff'):null;
  const rideOutcomeIntent=rideApi?.rideOutcomeIntent(message);
  const ridePair=options.ownerTelegramText&&!options.ownerWebChat?options.telegramCommitmentPair:undefined;
- if(rideOutcomeIntent&&rideApi){
-  const trusted=!!options.turn&&!options.voiceDerived&&(options.ownerWebChat||!!ridePair);
-  if(!trusted)return saveDeterministicAnswer({
-   reply:{summary:'Open your private text chat to check or report a ride outcome.',sections:[],sources:[],followUp:null},
-   completion:{status:'needs_input',checks:[],limitations:[]},details:{privateCalculation:true,privateRide:true},
-   reason:'ride_outcome_unavailable',sourceRevisions:[],anchor:false,
-  });
-  const latest=await chats.latestRideOutcome(owner,conversation.id);
-  const scoped=latest&&!(await chats.fencedMessageIds(owner,[latest.id])).has(latest.id)?latest:null;
-  const outcome=rideApi.rideOutcomeTurn(rideOutcomeIntent,scoped?.outcome);
-  const contextMessageRefs=scoped?[{id:scoped.id,conversationId:conversation.id}]:[];
-  return saveDeterministicAnswer({reply:outcome.reply,completion:{status:scoped?'evidence_ready':'needs_input',checks:[],limitations:[]},
-   details:{privateCalculation:true,privateRide:true,...(scoped?{rideOutcomeHead:scoped.id}:{}),
-    ...(outcome.outcome?{rideOutcome:outcome.outcome}:{}),...(ridePair?{commitmentSourcePair:ridePair}:{})},
-   conflict:'The ride handoff changed. Check your last ride handoff again.',reason:'ride_outcome',sourceRevisions:[],contextMessageRefs,anchor:false,preserveSectionText:true});
- }
+
  const ride=rideApi?.rideHandoffTurn(message,handoffState?.rideReview)??null;
  const budget=prefs?budgetCheck(message,Date.now(),ownerTimeZone):null;
  let providerRequests:Partial<Record<WorkspaceTaskTool,boolean>>={};
@@ -414,7 +399,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    read_retail_variants:['retailVariantPending'],
   };
   const details:Data=tasks.includes('prepare_call_handoff')?{privateCalculation:true,privateCall:true}
-   :tasks.includes('prepare_ride_handoff')?{privateCalculation:true,privateRide:true}
+   :tasks.some(tool=>tool==='prepare_ride_handoff'||tool==='read_ride_handoff_outcome'||tool==='record_ride_handoff_outcome')?{privateCalculation:true,privateRide:true}
    :tasks.includes('calculate_owner_budget')?{privateCalculation:true}:{};
   let retainedState=false;
   for(const key of tasks.flatMap(tool=>stateKeys[tool]??[])){
@@ -434,6 +419,34 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return saveDeterministicAnswer({reply:{summary:question,sections:[],sources:[],followUp:null},
    completion:{status:'needs_input',checks:[],limitations:[]},details,contextMessageRefs,reason:'workspace_tool_clarification',sourceRevisions:[],anchor:false});
  };
+ if(rideOutcomeIntent&&rideApi){
+  const trusted=!!options.turn&&!options.voiceDerived&&(options.ownerWebChat||!!ridePair);
+  if(!trusted)return saveDeterministicAnswer({
+   reply:{summary:'Open your private text chat to check or report a ride outcome.',sections:[],sources:[],followUp:null},
+   completion:{status:'needs_input',checks:[],limitations:[]},details:{privateCalculation:true,privateRide:true},
+   reason:'ride_outcome_unavailable',sourceRevisions:[],anchor:false,
+  });
+  const task=rideOutcomeIntent.kind==='read'?'read_ride_handoff_outcome':'record_ride_handoff_outcome';
+  const tasks:WorkspaceTaskTool[]=['read_ride_handoff_outcome','record_ride_handoff_outcome'];
+  const request=rideOutcomeIntent.kind==='read'
+   ?'The owner asks for the current status of their private ride handoff.'
+   :'The owner explicitly reports the result of their private ride handoff. The report and its identifier stay local.';
+  const selection=await routeWorkspace(tasks,request,true);
+  if(selection?.tool==='clarify_request')return workspaceClarification(selection,tasks);
+  if(selection?.tool!==task)return saveDeterministicAnswer({
+   reply:{summary:'I couldn’t check that ride outcome. Try again',sections:[],sources:[],followUp:null},
+   completion:{status:'needs_input',checks:[],limitations:[]},details:{privateCalculation:true,privateRide:true},
+   reason:'ride_outcome_route_unavailable',sourceRevisions:[],anchor:false,
+  });
+  const latest=await chats.latestRideOutcome(owner,conversation.id);
+  const scoped=latest&&!(await chats.fencedMessageIds(owner,[latest.id])).has(latest.id)?latest:null;
+  const outcome=rideApi.rideOutcomeTurn(rideOutcomeIntent,scoped?.outcome);
+  const contextMessageRefs=scoped?[{id:scoped.id,conversationId:conversation.id}]:[];
+  return saveDeterministicAnswer({reply:outcome.reply,completion:{status:scoped?'evidence_ready':'needs_input',checks:[],limitations:[]},
+   details:{privateCalculation:true,privateRide:true,...(scoped?{rideOutcomeHead:scoped.id}:{}),
+    ...(outcome.outcome?{rideOutcome:outcome.outcome}:{}),...(ridePair?{commitmentSourcePair:ridePair}:{})},
+   conflict:'The ride handoff changed. Check your last ride handoff again.',reason:'ride_outcome',sourceRevisions:[],contextMessageRefs,anchor:false,preserveSectionText:true});
+ }
  if(workflowStop&&workflowStopApi&&options.turn&&!ownedEventContinuation){
   const selection=await routeWorkspace(['stop_reviewed_workflow'],'The owner explicitly asked to stop one reviewed plan. The original target stays with the resolver.',true);
   if(selection?.tool==='clarify_request')return workspaceClarification(selection);

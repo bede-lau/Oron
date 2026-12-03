@@ -56,6 +56,8 @@ const WORKSPACE_TASKS = {
   count_saved_sources: 'Read saved source counts for the exact connected sources the owner named. Do not report a total for an entire service unless the provider supplies one.',
   prepare_call_handoff: 'Continue an explicit owner call handoff. For a supported request, use this tool even if a destination detail is missing. It does not place a call.',
   prepare_ride_handoff: 'Continue the owner’s explicit ride handoff. The exact pickup and destination stay with the local handler. It does not confirm or book a ride.',
+  read_ride_handoff_outcome: 'Read the current reported outcome of the owner’s private ride handoff. Use when they ask for its status.',
+  record_ride_handoff_outcome: 'Process an explicit owner report about their private ride handoff. The original wording and identifier stay local. This does not verify or book an Uber ride.',
   scout_grocery_basket: 'Prepare or continue the requested grocery basket review. The owner handles any order and payment.',
   scout_shopping_offers: 'Read supported shops to compare the requested products. This tool can find offers only.',
   read_with_cloud_browser: 'Read the owner’s expressly requested public page with the approved browser reader. Never buy, sign in or submit through this tool.',

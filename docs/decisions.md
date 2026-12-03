@@ -736,3 +736,7 @@ The action receipt watcher now compares its conversation to the saved direct act
 ## Linked Obsidian notes in owner retrieval
 
 Use the existing saved source snapshot as the boundary for wiki traversal. The Markdown adapter builds a request-local index over eligible vault candidates and resolves typed evidence and related links. A deterministic traversal augments the existing keyword search with bounded, connected evidence. This extends source ranking without a new database, remote query, or model setting. The tradeoff is a bounded parse over the vault bodies Oron already reads. The existing import and retrieval limits still apply. Reconsider a persistent index only if profiling shows this work dominates retrieval. Keep vault evidence attached to ordinary source revisions and forgetting guards.
+
+## 2026-12-03 · Dispatch private ride outcomes through the workspace model
+
+Status and report commands previously bypassed selection. Add read and record as separate workspace tools and send only a neutral task description. The local handler still requires a signed matching instruction, the latest exact handoff and current Telegram pairing. The original wording, places, ID and reported outcome stay private. Clarification or a different choice leaves the local report untouched. The storage format and provider permissions remain the same.
