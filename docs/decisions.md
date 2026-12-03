@@ -733,6 +733,10 @@ Store outcomes with the existing private chat messages. A signed text command ca
 
 The action receipt watcher now compares its conversation to the saved direct action scope. It uses the original commitment conversation for links saved without a separate action scope. Reuse the same watch identity and receipt adapters. This keeps both chat lineages intact without copying the commitment or changing records already saved. An independent provider read still controls settlement, and the original Telegram pair and quiet hours still control delivery.
 
+## Linked Obsidian notes in owner retrieval
+
+Use the existing saved source snapshot as the boundary for wiki traversal. The Markdown adapter builds a request-local index over eligible vault candidates and resolves typed evidence and related links. A deterministic traversal augments the existing keyword search with bounded, connected evidence. This extends source ranking without a new database, remote query, or model setting. The tradeoff is a bounded parse over the vault bodies Oron already reads. The existing import and retrieval limits still apply. Reconsider a persistent index only if profiling shows this work dominates retrieval. Keep vault evidence attached to ordinary source revisions and forgetting guards.
+
 ## 2026-12-03 · Dispatch private ride outcomes through the workspace model
 
 Status and report commands previously bypassed selection. Add read and record as separate workspace tools and send only a neutral task description. The local handler still requires a signed matching instruction, the latest exact handoff and current Telegram pairing. The original wording, places, ID and reported outcome stay private. Clarification or a different choice leaves the local report untouched. The storage format and provider permissions remain the same.

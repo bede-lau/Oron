@@ -17,7 +17,7 @@ const GMAIL=new RegExp(`\\b${READ_LEAD}\\b.{0,60}\\bmy\\s+(?:(?:latest|last|rece
 const DRIVE=/\b(?:in|from|on)\s+my\s+(?:google\s+)?drive\b|\bmy\s+drive\s+(?:file|doc|document)\b|\b(?:find|look\s+up|open|search(?:\s+for)?)\b.{0,40}\b(?:in|on)\s+(?:google\s+)?drive\b/i;
 const NOTION=/\b(?:in|from|on)\s+my\s+notion\b|\bmy\s+notion\s+(?:page|note|doc|database|roadmap)\b|\b(?:read|open|summari[sz]e|search)\b.{0,40}\bnotion\b/i;
 const GITHUB=/\b(?:in|from|for|across)\s+(?:my\s+|the\s+|our\s+)?(?:selected\s+|connected\s+|current\s+|this\s+)?(?:repo|repository|repos|codebase|github(?:\s+repo(?:sitory)?)?)\b|\bgithub\s+(?:issues?|pull\s+requests?|prs?|releases?)\b/i;
-const VAULT=/\b(?:my\s+)?(?:second\s+brain|obsidian|vault|notes?\s+vault|vault\s+notes?)\b/i;
+const VAULT=/\b(?:my\s+)?(?:(?:second|2nd)\s+brain|obsidian|vault|notes?\s+vault|vault\s+notes?)\b/i;
 const QUESTION_WORD=/\b(what|which|when|where|who|how\s+(?:many|much|long))\b/i;
 
 /** Conversation-history and preference questions keep the regular context path; they are not fresh source reads. */

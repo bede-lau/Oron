@@ -825,3 +825,15 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Report | Use one displayed command for booked, not booked or unsure. | Require the exact current ID and stick to the rider’s own reported result. A duplicate leaves the same outcome in place. |
 | Unsure | Check Uber Activity before requesting another ride. | Keep the report available without fetching a fare or asserting a booking. |
 | Clarify | Oron asks a short question if it cannot place the turn. | Model dispatch receives an isolated request. A clarification, rejected operation or forwarded copy cannot record a result. |
+
+## Linked vault retrieval
+
+The vault route and an explicitly selected vault scope admit only currently authorized candidates. The adapter reads the Obsidian Markdown captured by the bridge. It resolves path-qualified targets, safe relative targets and unique names or aliases. Body links inside fenced examples, inline code, comments and embeds are ignored. Catalog pages supply no traversal edges. The ranking policy allows three seeds, three hops and 24 visited notes. It reserves up to three of the usual eight context slots for linked passages when lexical matches fill the budget, gives originals priority, and preserves the wider excerpt for a direct match. Declared raw evidence must be present, eligible and at least as old as its wiki summary. Original evidence takes priority in synthesis. A summary and the evidence it cites count as a single line of support.
+
+| Component | Contract and extension | Verification |
+| --- | --- | --- |
+| Vault adapter | Normalizes paths and reads links from imported vault notes. An additional capture format would enter through a separate adapter. | Block and inline properties, nested lists, path ambiguity, and rejected traversal from code and embeds. |
+| Traversal | Expands the authorized shortlist without fetching new documents. It returns existing source records, evidence IDs and optional target headings. | Three-hop evidence found beyond keyword matching, scope caps, absent and changed evidence, cycles, and a 200-note stress case. |
+| Chat and reviewed workflows | Supply bounded passages to the existing private prompt or the saved-source reader. Their citations and provenance use current source revisions. | The chat and reviewed reader tests create real saved notes in SQLite and check citation URLs, strict source selection, revocation, same-path account isolation and a revision change during synthesis. |
+
+Retrieval uses the latest saved capture. A local edit is visible after the next successful import. A rename creates a new capture path, so remove the old capture in Oron when it should stop appearing in answers. Graph resolution is limited to the existing scoped capture window.
