@@ -4,7 +4,9 @@ import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
 import type {StudentWatchView,StudentWatchReview,WatchScheduleReview} from '../lib/oron/student-public-watch.ts';
 import {tickHeaders} from '../../scheduler-service/index.mjs';
+import {youtubePushAtom,youtubePushAtomEntry,youtubePushChallengeRequest,youtubePushSubscribeRequest,youtubePushUploadRequest} from './youtube-websub-fixture.ts';
 const {tickStudentWatches,purgeStudentWatchTombstones}=await import('../lib/oron/student-public-watch.ts');
+const {youtubeWebSubCallback}=await import('../lib/oron/youtube-websub.ts');
 const {POST}=await import('../app/api/[...path]/route.ts');
 const a='student-a',b='student-b',owner='private-owner',url='https://www.gov.uk/student-finance',endpoint='/api/student-workspace/watches';
 async function setup(t:TestContext){
@@ -536,83 +538,111 @@ test('actual current Tube line status matches TfL network listing',{skip:process
  console.log('Verified official no-key TfL state',line.name,s.codes.map(c=>line.lineStatuses.find(x=>x.statusSeverity===c)!.statusSeverityDescription).join(', '),new Date(s.observed).toISOString());
 });
 
-test('two signed student accounts use exact YouTube channel reviews, isolated quiet queues and original upload dates',async t=>{
+test('student YouTube push waits for verification, retains first arrival and delivers per student after signed channel notifications',async t=>{
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'11:00','18:00','Europe/Paris');
- const {atomChannel,otherAtomChannel,atomEntry,atomFeed,atomResponse}=await import('./youtube-atom-fixture.ts');
+ const envRecord=env as unknown as Record<string,unknown>,previousOrigin=envRecord.SITE_ORIGIN,previousKey=envRecord.YOUTUBE_DATA_API_KEY,previousFetch=globalThis.fetch;
+ const subscriptions=new Map<string,ReturnType<typeof youtubePushSubscribeRequest>>();let subscribeCount=0;
+ Object.assign(env,{SITE_ORIGIN:'https://student-fixture.chatgpt.site',YOUTUBE_DATA_API_KEY:undefined});
+ t.after(()=>{globalThis.fetch=previousFetch;Object.assign(env,{SITE_ORIGIN:previousOrigin,YOUTUBE_DATA_API_KEY:previousKey});});
+ globalThis.fetch=(async(input,init)=>{
+  if(String(input)==='https://pubsubhubbub.appspot.com/'&&init?.method==='POST'){
+   const subscription=youtubePushSubscribeRequest(init.body as BodyInit);subscriptions.set(subscription.topic,subscription);if(subscription.mode==='subscribe')subscribeCount++;return new Response(null,{status:202});
+  }
+  return previousFetch(input,init);
+ }) as typeof fetch;
+ const {atomChannel,otherAtomChannel}=await import('./youtube-atom-fixture.ts');
  const home=(channel:string)=>'https://www.youtube.com/channel/'+channel;
  const open=(actor:string,address:string)=>f.api<StudentWatchReview>(actor,{operation:'review',source:'youtube-uploads',url:address,hours:1,telegram:true});
  for(const bad of ['@creator','https://www.youtube.com/@creator',home(atomChannel)+'?state=secret','https://evil.example/channel/'+atomChannel,'https://www.youtube.com/private/../channel/'+atomChannel,'http://www.youtube.com/channel/'+atomChannel])assert.equal((await open(a,bad)).status,400);
  assert.equal((await f.review(a,home(atomChannel))).status,400,'generic public page watch keeps its host restrictions');
  const ia=await open(a,atomChannel);
- assert.equal(ia.data.url,home(atomChannel));assert.match(ia.data.coverage,/original upload date/);assert.equal((await f.save(b,ia.data.token)).status,409);
+ assert.equal(ia.data.url,home(atomChannel));assert.match(ia.data.coverage,/YouTube push/);assert.equal((await f.save(b,ia.data.token)).status,409);
  const say=async(chat:number,msg:string,id:number)=>{await f.hook(f.update(chat,msg,id));return f.sends.at(-1)!.text;};
  const phrase='Watch YouTube channel '+home(otherAtomChannel)+' for new uploads every 1 hour and alert me here';
  const proposal=await say(202,phrase,48001),code=/confirm watch ([a-z0-9]{8})/.exec(proposal)![1];
- assert.match(proposal,/exact channel/);assert.match(proposal,/first check is silent/);
+ assert.match(proposal,/https:\/\/www\.youtube\.com\/channel\/UC[A-Za-z0-9_-]{22}/);assert.match(proposal,/verify the push subscription/);
  assert.match(await say(101,'confirm watch '+code,48002),/unavailable/);
- assert.match(await say(202,'cancel watch '+code,48003),/cancelled/);
- assert.deepEqual(await f.list(b),[]);
+ assert.match(await say(202,'cancel watch '+code,48003),/cancelled/);assert.deepEqual(await f.list(b),[]);
  const nextCode=/confirm watch ([a-z0-9]{8})/.exec(await say(202,phrase,48004))![1];
  assert.match(await say(202,'confirm watch '+nextCode,48005),/Watching/);
- const enrolled=await f.save(a,ia.data.token);assert.equal(enrolled.status,200);
- assert.equal((await f.save(a,(await open(a,home(atomChannel))).data.token)).status,409);
- const before=f.sends.length,original='2026-11-20T13:04:05Z',base=globalThis.fetch;
- const entries=new Map([[atomChannel,[atomEntry('abcdefgh001','A historical upload',original)]],[otherAtomChannel,[atomEntry('xyzdefgh001','B historical upload',original,original,otherAtomChannel)]]]);
- let error:'off-channel'|'unavailable'|'redirect'|null=null;
- globalThis.fetch=async(input,init)=>{
-  const target=new URL(String(input));if(target.hostname!=='www.youtube.com')return base(input,init);
-  const channel=target.searchParams.get('channel_id')||'';
-  assert.ok(entries.has(channel));assert.equal(target.href,'https://www.youtube.com/feeds/videos.xml?channel_id='+channel);
-  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');
-  assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);
-  if(channel===atomChannel&&error==='redirect')return new Response(null,{status:302,headers:{location:'https://other.example/'}});
-  if(channel===atomChannel&&error==='unavailable')return new Response(null,{status:503});
-  if(channel===atomChannel&&error==='off-channel')return atomResponse(atomFeed(entries.get(otherAtomChannel)!,otherAtomChannel));
-  return atomResponse(atomFeed(entries.get(channel)!,channel));
- };
- await f.signed();assert.equal(f.sends.length,before);assert.equal((await f.list(a))[0].outcome,'Baseline saved');assert.equal((await f.list(b))[0].outcome,'Baseline saved');
- f.advance();const published=new Date(Date.now()-300_000).toISOString();
- entries.set(atomChannel,[atomEntry('abcdefgh002','A new lecture',published),atomEntry('abcdefgh003','Old resurfaced video',original,published),atomEntry('abcdefgh001','Edited historic title',original,published)]);
- entries.set(otherAtomChannel,[atomEntry('xyzdefgh002','B new lecture',published,published,otherAtomChannel,true)]);
- error='unavailable';await f.signed();assert.match((await f.list(a))[0].outcome,/previous baseline retained/);
- assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/B new lecture/);
- assert.match(f.sends.at(-1)!.text,/Uploaded 2026-11-25 10:55 UTC/);assert.match(f.sends.at(-1)!.text,/watch\?v=xyzdefgh002/);
- error='off-channel';f.advance(16*60_000);await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal(f.sends.length,before+1);
- error='redirect';f.advance(16*60_000);await f.signed();assert.match((await f.list(a))[0].outcome,/previous baseline retained/);assert.equal(f.sends.length,before+1);
- error=null;f.advance(16*60_000);await f.signed();
- const row=(await f.list(a))[0];assert.equal(row.pending?.count,1);assert.deepEqual(row.news?.map(x=>[x.kind,x.title,x.kind==='Uploaded'?x.published:null]),[['Uploaded','A new lecture',Date.parse(published)]]);
- assert.equal((await f.list(b))[0].news?.[0].title,'B new lecture');
- const dbRow=String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(row.id)!.data);
- for(const privateField of [atomChannel,'abcdefgh002','A new lecture'])assert.ok(!dbRow.includes(privateField));
- assert.equal((await f.api(b,{operation:'stop',id:row.id,version:row.version})).status,409);
- await quiet(f,'00:00','06:00','Europe/London');await f.signed();assert.equal(f.sends.length,before+2);
- assert.equal(f.sends.at(-1)!.chatId,'101');assert.match(f.sends.at(-1)!.text,/A new lecture/);assert.doesNotMatch(f.sends.at(-1)!.text,/histor|resurfaced|B new/i);
- f.advance();entries.set(atomChannel,[atomEntry('abcdefgh002','Retitled lecture',published,new Date(Date.now()).toISOString())]);await f.signed();assert.equal(f.sends.length,before+2);
- const refresh=async()=>(await f.list(a))[0];
- let active=await refresh();const paused=await f.api<StudentWatchView>(a,{operation:'pause',id:active.id,version:active.version});assert.equal(paused.data.status,'paused');
- f.advance();entries.set(atomChannel,[atomEntry('abcdefgh004','During pause',new Date(Date.now()-30000).toISOString())]);
- await f.api(a,{operation:'resume',id:active.id,version:paused.data.version});await f.signed();assert.equal((await refresh()).outcome,'Baseline saved');assert.equal(f.sends.length,before+2);
- active=await refresh();await f.api(a,{operation:'stop',id:active.id,version:active.version});f.advance();await f.signed();assert.equal((await refresh()).status,'stopped');
- assert.equal(f.sends.length,before+2);
-});
+ assert.equal((await f.save(a,ia.data.token)).status,200);assert.equal((await f.save(a,(await open(a,home(atomChannel))).data.token)).status,409);
+ assert.equal(ia.data.youtubeMode,'push');
+ const {seal,unseal}=await import('../lib/oron/store.ts'),{studentWorkspaceScope}=await import('../lib/oron/student-workspace.ts');
+ const {uploadFingerprint}=await import('../lib/oron/youtube-uploads.ts');
+ const [legacyA]=await f.list(a),scopeA=await studentWorkspaceScope(owner,a),contextA=scopeA+':public-watch'+legacyA.id;
+ const storedA=JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(legacyA.id)!.data)),savedA=JSON.parse(await unseal(storedA.config,contextA)) as Record<string,unknown>;
+ assert.equal(savedA.youtubeMode,'push','confirmation must persist the signed transport choice');
+ delete savedA.youtubeMode;
+ storedA.config=await seal(JSON.stringify(savedA),contextA);
+ storedA.baseline=await seal(JSON.stringify({asOf:Date.now()-86400000,seen:[await uploadFingerprint('abcdefgh001')]}),contextA+':news-baseline');
+ f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(storedA),legacyA.id);
 
-test('enrolled student watch silently baselines one real public YouTube channel',{skip:process.env.ORON_VERIFY_STUDENT_YOUTUBE!=='1'},async t=>{
- const publicGet=globalThis.fetch.bind(globalThis);
- const f=await studentTelegramFixture();t.after(f.close);Object.assign(env,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify([a])});
- const channel='UCsooa4yRKGN_zEE8iknghZA',feed='https://www.youtube.com/feeds/videos.xml?channel_id='+channel;
- let calls=0,first='',count=0;
- globalThis.fetch=async(input,init)=>{
-  assert.equal(String(input),feed);assert.equal(init?.credentials,'omit');assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);calls++;
-  const r=await publicGet(input,init);assert.equal(r.status,200);
-  const xml=await r.clone().text();const ids=[...xml.matchAll(/<yt:videoId>([A-Za-z0-9_-]{11})<\/yt:videoId>/g)];count=ids.length;first=ids[0][1];return r;
+ const before=f.sends.length;
+ await f.signed();assert.equal(subscriptions.size,2);
+ const pinnedA=JSON.parse(await unseal(JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(legacyA.id)!.data)).config,contextA)) as Record<string,unknown>;
+ assert.equal(pinnedA.youtubeMode,'push','a saved legacy channel watch should migrate once and pin push');
+ Object.assign(env,{YOUTUBE_DATA_API_KEY:'fixture-key-added-after-review'});
+ const find=(channel:string)=>subscriptions.get('https://www.youtube.com/xml/feeds/videos.xml?channel_id='+channel)!;
+ const callbackToken=(channel:string)=>new URL(find(channel).callback).pathname.split('/').at(-1)!;
+ const activate=async(channel:string)=>{
+  const sub=find(channel);assert.equal(sub.mode,'subscribe');assert.ok(sub.secret);assert.equal(sub.leaseSeconds,604800);
+  const response=await youtubeWebSubCallback(youtubePushChallengeRequest({callback:sub.callback,topic:sub.topic,mode:'subscribe',leaseSeconds:sub.leaseSeconds!,challenge:'fixture-challenge-'+channel}),channel,callbackToken(channel),Date.now());
+  assert.equal(response.status,200);
  };
- const review=await f.request(a,endpoint,'POST',{operation:'review',source:'youtube-uploads',url:channel,hours:6,telegram:false});
- assert.equal(review.status,200);const data=await review.json() as StudentWatchReview;
- const confirm=await f.request(a,endpoint,'POST',{operation:'confirm',token:data.token});assert.equal(confirm.status,200);
- const result=await tickStudentWatches(owner);assert.equal(result.checked,1);assert.equal(result.sent,0);assert.equal(calls,1);assert.ok(count>0);
- const saved=await (await f.request(a,endpoint)).json() as {watches:StudentWatchView[]};
- assert.equal(saved.watches[0].outcome,'Baseline saved');assert.deepEqual(saved.watches[0].news,[]);assert.equal(f.sends.length,0);
- console.log('Verified student Atom baseline',channel,count,'https://www.youtube.com/watch?v='+first);
+ await activate(atomChannel);await activate(otherAtomChannel);
+ const upload=async(channel:string,entries:string[],xmlChannel=channel,signatureSecret=find(channel).secret!)=>{
+  const request=youtubePushUploadRequest({callback:find(channel).callback,secret:signatureSecret,xml:youtubePushAtom(xmlChannel,entries,Date.now())});
+  return youtubeWebSubCallback(request,channel,callbackToken(channel),Date.now());
+ };
+ f.advance(60001);const firstPublished=new Date(Date.now()-1000).toISOString();
+ assert.equal((await upload(atomChannel,[youtubePushAtomEntry(atomChannel,{id:'abcdefgh001',title:'Previously seen upload',published:firstPublished}),youtubePushAtomEntry(atomChannel,{id:'abcdefgh002',title:'A early upload',published:firstPublished})])).status,204);
+ await f.signed();
+ let rowA=(await f.list(a))[0],rowB=(await f.list(b))[0];
+ assert.equal(rowA.outcome,'New channel uploads');assert.equal(rowA.pending?.count,1);assert.match(rowA.news?.[0]?.title??'',/A early upload/);
+ assert.equal(rowB.outcome,'Baseline saved');assert.equal(f.sends.length,before);
+
+ f.advance();const bPublished=new Date(Date.now()-1000).toISOString();
+ assert.equal((await upload(otherAtomChannel,[youtubePushAtomEntry(otherAtomChannel,{id:'xyzdefgh001',title:'B new lecture',published:bPublished})])).status,204);
+ await f.signed();assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'202');
+ assert.match(f.sends.at(-1)!.text,/B new lecture/);assert.match(f.sends.at(-1)!.text,/Uploaded 2026-11-25 11:00 UTC/);assert.match(f.sends.at(-1)!.text,/watch\?v=xyzdefgh001/);
+
+ f.advance();const aPublished=new Date(Date.now()-1000).toISOString();
+ assert.equal((await upload(atomChannel,[
+  youtubePushAtomEntry(atomChannel,{id:'abcdefgh003',title:'A new lecture',published:aPublished}),
+  youtubePushAtomEntry(atomChannel,{id:'abcdefgh004',title:'Old resurfaced video',published:'2026-11-20T13:04:05Z'}),
+  youtubePushAtomEntry(atomChannel,{id:'abcdefgh001',title:'Edited historic title',published:firstPublished,updated:aPublished}),
+ ])).status,204);
+ const wrongChannel=await upload(atomChannel,[youtubePushAtomEntry(otherAtomChannel,{id:'abcdefgh005',title:'Off-channel'})],otherAtomChannel);
+ assert.equal(wrongChannel.status,400);
+ const forged=youtubePushUploadRequest({callback:find(atomChannel).callback,secret:'wrong-signature-secret',xml:youtubePushAtom(atomChannel,[youtubePushAtomEntry(atomChannel,{id:'abcdefgh006',title:'Forged'})],Date.now())});
+ assert.equal((await youtubeWebSubCallback(forged,atomChannel,callbackToken(atomChannel),Date.now())).status,204);
+ await f.signed();rowA=(await f.list(a))[0];rowB=(await f.list(b))[0];
+ assert.equal(rowA.pending?.count,2);assert.deepEqual(rowA.news?.map(item=>[item.kind,item.title,item.kind==='Uploaded'?item.published:null]),[['Uploaded','A new lecture',Date.parse(aPublished)]]);
+ assert.equal(rowB.news?.[0].title,'B new lecture');assert.equal(f.sends.length,before+1);
+ const dbRow=String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(rowA.id)!.data);
+ for(const privateField of [atomChannel,'abcdefgh003','A new lecture'])assert.ok(!dbRow.includes(privateField));
+ assert.equal((await f.api(b,{operation:'stop',id:rowA.id,version:rowA.version})).status,409);
+
+ await quiet(f,'00:00','06:00','Europe/London');await f.signed();assert.equal(f.sends.length,before+2);
+ assert.equal(f.sends.at(-1)!.chatId,'101');assert.match(f.sends.at(-1)!.text,/A new lecture/);assert.doesNotMatch(f.sends.at(-1)!.text,/resurfaced|B new/i);
+ const [active]=await f.list(a),paused=await f.api<StudentWatchView>(a,{operation:'pause',id:active.id,version:active.version});assert.equal(paused.data.status,'paused');
+ f.advance();const duringPause=new Date(Date.now()-1000).toISOString();
+ assert.equal((await upload(atomChannel,[youtubePushAtomEntry(atomChannel,{id:'abcdefgh007',title:'During pause',published:duringPause})])).status,204);
+ const sendsBeforeResume=f.sends.length;await f.api(a,{operation:'resume',id:active.id,version:paused.data.version});await f.signed();
+ rowA=(await f.list(a))[0];assert.equal(rowA.outcome,'Baseline saved');assert.equal(f.sends.length,sendsBeforeResume);
+ await f.api<StudentWatchView>(a,{operation:'stop',id:rowA.id,version:rowA.version});f.advance();await f.signed();
+ assert.equal((await f.list(a))[0].status,'stopped');assert.equal(f.sends.length,sendsBeforeResume);
+
+ const apiReview=await open(a,atomChannel);assert.equal(apiReview.data.youtubeMode,'data-api');
+ const apiSaved=await f.save(a,apiReview.data.token);assert.equal(apiSaved.status,200);
+ const contextApi=scopeA+':public-watch'+apiSaved.data.id,rawApi=JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(apiSaved.data.id)!.data)),apiCfg=JSON.parse(await unseal(rawApi.config,contextApi)) as Record<string,unknown>;
+ delete apiCfg.youtubeMode;apiCfg.youtubeApiOnly=true;rawApi.config=await seal(JSON.stringify(apiCfg),contextApi);
+ f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(rawApi),apiSaved.data.id);
+ const beforeApiOnly=subscribeCount;Object.assign(env,{YOUTUBE_DATA_API_KEY:undefined});f.advance();await f.signed();
+ const apiOnly=(await f.list(a)).find(item=>item.id===apiSaved.data.id)!;
+ assert.equal(apiOnly.failureReason,'The YouTube Data API connection is unavailable.');
+ const pinnedApi=JSON.parse(await unseal(JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(apiSaved.data.id)!.data)).config,contextApi)) as Record<string,unknown>;
+ assert.equal(pinnedApi.youtubeMode,'data-api');assert.equal(subscribeCount,beforeApiOnly,'legacy API-only watches must never register push');
 });
 
 test('official SLC article evidence matches an independent public Content API read',{skip:process.env.ORON_VERIFY_SLC_NEWS!=='1'},async()=>{

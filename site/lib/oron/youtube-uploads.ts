@@ -37,7 +37,7 @@ interface Video {
 export async function readYouTubeUploads(feedId: YouTubeFeedId, apiKey: string | undefined, fetcher: typeof fetch = fetch): Promise<PublisherFeedSnapshot> {
   const feedUrl = youtubeChannelUrl(feedId);
   const channelId = feedId.slice(8);
-  if (!apiKey) return (await import('./youtube-atom')).readYouTubeAtom(feedId, fetcher);
+  if (!apiKey) throw new Error('The YouTube Data API connection is unavailable.');
 
   const signal = AbortSignal.timeout(15_000);
   async function rows<T>(method: 'channels' | 'playlistItems', params: Record<string,string>): Promise<T[]> {
