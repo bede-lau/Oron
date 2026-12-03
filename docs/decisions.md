@@ -712,3 +712,9 @@ An authenticated owner can link a saved commitment to one explicitly named revie
 ## 2026-12-02 · Route attached booking requests and Calendar review replies through the model
 
 An accepted owner request for a provider booking from a file gets a read-free explanation tool and a clarification option. It cannot select the Calendar review tool. Prepare, correction and cancellation text for an active sourced Calendar review use its existing tool before reloading any evidence or mutating a draft. Keep the original message and its bound review as authority. The selector for those scoped turns receives the owner text with credentials redacted, without file contents, earlier chat or the saved review. Attachment validity and owner identity stay in transport, and Calendar writes still require their separate approval.
+
+## 2 December · Save a selected public deadline as a private commitment
+
+Nextcloud Tasks models a task with its own due date. Oron uses the existing private commitment for that deadline and lets the student separately choose a follow-up. A selected public source supplies dated evidence, while the student supplies the task and approves the editable fields. Show the original evidence alongside any corrected dates. [Nextcloud Tasks](https://github.com/nextcloud/tasks)
+
+Read one supported HTTPS page after consent. Check robots, text size and response type, and keep separate publisher rows separate during extraction. A clock needs explicit time evidence. The same expiring, student-bound review controls save, replacement and discard. A saved item can appear in Your day without having a scheduled follow-up. Save the selected excerpt, source URL and checked time alongside the encrypted private commitment.

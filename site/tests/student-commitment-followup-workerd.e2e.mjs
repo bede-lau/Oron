@@ -12,8 +12,9 @@ const dateIn=days=>new Date(Date.now()+days*86_400_000).toISOString().slice(0,10
 const timestamp=(date,time)=>Date.parse(date+'T'+time+':00Z');
 const deadline={date:dateIn(6),time:'16:00',timeZone:'UTC'};
 const followUp={date:dateIn(2),time:'15:00',timeZone:'Asia/Kolkata'};
+const deadlinePage='https://discoveruni.gov.uk/how-apply/';
 
-async function setup(t,{groupPilot=false}={}){
+async function setup(t,{groupPilot=false,deadlineHtml,liveDeadline=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const config=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[config.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==config.main&&/\.m?js$/.test(n))]
@@ -23,7 +24,22 @@ async function setup(t,{groupPilot=false}={}){
   d1Databases:['DB'],log:new Log(LogLevel.WARN),bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,57).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,
    ...(groupPilot?{GROUP_COORDINATION_PREVIEW:'true',GROUP_COORDINATION_PILOT_PARTICIPANTS:roster}:{})},
-  async outboundService(request){outbound.push(new URL(request.url).host);throw new Error('Unexpected external request');},
+  async outboundService(request){
+   const address=new URL(request.url);
+   if((deadlineHtml||liveDeadline)&&address.origin===new URL(deadlinePage).origin){
+    const robots=address.pathname==='/robots.txt';
+    assert.equal(address.href,robots?address.origin+'/robots.txt':deadlinePage);
+    assert.equal(request.method,'GET');
+    for(const field of ['authorization','cookie','referer'])assert.equal(request.headers.has(field),false);
+    outbound.push(address.href);
+    if(liveDeadline){
+     const response=await fetch(address.href,{redirect:'manual',signal:AbortSignal.timeout(12_000),headers:{'User-Agent':'OronWatch'}});
+     return new Response(response.body,{status:response.status,headers:{'content-type':response.headers.get('content-type')??''}});
+    }
+    return new Response(robots?'User-agent: *\nAllow: /':deadlineHtml,{headers:{'content-type':robots?'text/plain':'text/html'}});
+   }
+   outbound.push(address.host);throw new Error('Unexpected external request');
+  },
  });
  t.after(()=>worker.dispose());
  const db=await worker.getD1Database('DB');
@@ -57,6 +73,72 @@ async function setup(t,{groupPilot=false}={}){
  }
  return {api,day,action,review,confirm,capture,change,apply,outbound,db};
 }
+
+test('compiled public deadline uses selected evidence for one private commitment with a separately approved follow-up',{timeout:30_000},async t=>{
+ const date=dateIn(52),when=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(date+'T12:00:00Z'));
+ const quote='The application deadline is 16:00 GMT on '+when+'.';
+ const f=await setup(t,{deadlineHtml:'<main><p>'+quote+'</p><p>unrelated private fixture text</p></main>'});
+ const read={operation:'read-public-deadlines',url:deadlinePage,consent:true};
+ await f.action('outside-student',read,404);
+ await f.action(a,{...read,consent:false},400);
+ await f.action(a,{...read,url:deadlinePage+'?session=private'},400);
+ assert.deepEqual(f.outbound,[]);
+ const input=await f.action(a,read);
+ assert.equal(input.url,deadlinePage);assert.ok(Number.isFinite(input.checkedAt));
+ const {candidates}=input;
+ assert.equal(candidates.length,1);
+ assert.equal(candidates[0].date,date);assert.equal(candidates[0].time,'16:00');
+ assert.match(candidates[0].quote,/application deadline/);assert.ok(!candidates[0].quote.includes('unrelated'));
+ assert.deepEqual((await f.day(a)).commitments,[]);
+ const fixed={task:'Submit my course application',person:'',personState:'none',date,time:'16:00',timeZone:'UTC',followUp};
+ const review={operation:'review-public-deadline',token:input.token,selection:0,fields:fixed};
+ await f.action(b,review,409);
+ await f.action(a,{...review,selection:1},400);
+ const original=await f.action(a,review);
+ const corrected=await f.action(a,{...review,fields:{...fixed,time:'15:30'}});
+ assert.equal(corrected.source.quote,candidates[0].quote);
+ assert.deepEqual((await f.day(a)).commitments,[]);
+ const save={operation:'confirm-public-deadline',token:corrected.token,approved:true};
+ await f.action(a,{...save,token:original.token},409);
+ await f.action(b,save,409);
+ await f.action(a,{...save,approved:false},400);
+ assert.deepEqual(await f.action(a,save),{saved:true});
+ assert.deepEqual(await f.action(a,save),{saved:true});
+ const view=await f.day(a);
+ assert.equal(view.commitments.length,1);
+ const [saved]=view.commitments;
+ assert.equal(saved.fields.time,'15:30');
+ assert.deepEqual(saved.fields.followUp,followUp);
+ assert.deepEqual(saved.source,{url:deadlinePage,quote:candidates[0].quote,checkedAt:input.checkedAt});
+ assert.deepEqual((await f.day(b)).commitments,[]);
+ const edit=await f.change(a,saved,'edit',{...saved.fields,task:'File my corrected application'});
+ await f.apply(a,edit);
+ assert.deepEqual((await f.day(a)).commitments[0].source,saved.source);
+ const newRead=await f.action(a,read);
+ const unused=await f.action(a,{...review,token:newRead.token,fields:{...fixed,followUp:null}});
+ assert.deepEqual(await f.action(a,{operation:'discard-public-deadline',token:unused.token}),{discarded:true});
+ await f.action(a,{...save,token:unused.token},409);
+ assert.equal((await f.day(a)).commitments.length,1);
+ assert.deepEqual(f.outbound,['https://discoveruni.gov.uk/robots.txt',deadlinePage,'https://discoveruni.gov.uk/robots.txt',deadlinePage]);
+});
+
+test('compiled student reads real Discover Uni deadline evidence without saving a commitment',{
+ timeout:30_000,skip:process.env.ORON_VERIFY_PUBLIC_DEADLINE_LIVE!=='1',
+},async t=>{
+ const f=await setup(t,{liveDeadline:true});
+ const read=await f.action(a,{operation:'read-public-deadlines',url:deadlinePage,consent:true});
+ const pgce=read.candidates.find(candidate=>candidate.date==='2026-12-15');
+ assert.ok(pgce,'the page needs a usable PGCE deadline');
+ assert.equal(pgce.time,'18:00');assert.equal(pgce.timeZone,'Europe/London');
+ assert.match(pgce.quote,/PGCE/);
+ const undergraduate=read.candidates.find(candidate=>candidate.date==='2027-01-13');
+ assert.ok(undergraduate,'the page needs a separate undergraduate deadline');
+ assert.equal(undergraduate.time,'18:00');assert.equal(undergraduate.timeZone,'Europe/London');
+ assert.match(undergraduate.quote,/most undergraduate courses/i);
+ assert.doesNotMatch(undergraduate.quote,/PGCE/);
+ assert.deepEqual((await f.day(a)).commitments,[]);
+ assert.deepEqual(f.outbound,['https://discoveruni.gov.uk/robots.txt',deadlinePage]);
+});
 
 test('compiled shared task completion shows a joined peer the note and removes it when its author leaves',{timeout:30_000},async t=>{
  const f=await setup(t,{groupPilot:true}),groups='/api/group-coordination';

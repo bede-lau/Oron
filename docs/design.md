@@ -795,3 +795,12 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Snapshot | See the verified title, times and published venue with a source link and checked time. | A single bounded exact page and the publisher’s robots controls determine eligibility. Public status and scheduled structured evidence are required for Luma. |
 | Review and save | Correct the fields, approve a calendar download or open the separate Google Calendar review. | Current actor, active revision and expiry gate export and provider writes. Snapshot metadata stays in review. Google receives only approved private event fields. |
 | Expired or unavailable | Select a fresh listing if the page or publisher access changes. | Replaced, revoked, ambiguous or unavailable sources yield no usable review. |
+
+## 2 December · Review a public education deadline
+
+| Stage | Student interaction | Implementation contract |
+| --- | --- | --- |
+| Read | Paste a public education deadline page and choose to check it. | Fetch the supported, exact page after consent. Separate distinct published deadlines. |
+| Select | Choose a source excerpt, enter the task, then check or correct the date, local time and time zone. Pick a follow-up if useful. | Keep the publisher's evidence unchanged. Missing times remain blank in the candidate. Bind all editable fields to the selected source and current student. |
+| Approve | Save the exact private commitment or cancel the review. | Keep one active approval. Reject expired, replaced and cross-student tokens. Retrying an accepted approval keeps one commitment. |
+| Reopen | Open the saved commitment to see its source, excerpt and check time. | The approved task and follow-up use their existing lifecycle. Corrections preserve the original source evidence. |
