@@ -12,6 +12,7 @@ import {behaviorSuppressionKeys} from "./behavior-semantic.ts";
 import {attachCompletionPlan,commitmentSnapshotGuard,type CommitmentSnapshot,type CompletionBinding} from "./commitment-outcome-store.ts";
 import {stopWorkflowStatement,type WorkflowStopChange} from "./workflow-store.ts";
 import {commitCapturedFollowup,commitmentCaptureGuard,type CommitmentCapture} from "./commitment-capture-store.ts";
+import type {RideOutcome} from "./ride-handoff.ts";
 /** Validated lineage refs; malformed entries are dropped, never trusted. */
 export function readContextMessageRefs(value:unknown):ContextMessageRef[]{
   if(!Array.isArray(value))return [];
@@ -22,10 +23,14 @@ export type Conversation = { id: string; title: string; preview: string; message
 export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string;contactsConnectionId?:string};
 export type NotionConnectionGuard = {field:'notionToken';value:string};
 export type ConnectionCredentialGuard = GoogleConnectionGuard|NotionConnectionGuard;
-export type Message = { privateCalculation?: boolean; attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[];gmailMessageIds?:string[];researchResourceUrls?:string[];taskCaptureId?:string;completion?:{checks?:{id:string;status:string}[]}; sourceRevisions?: SourceRevisionRef[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
+export type Message = { privateCalculation?: boolean; privateRide?: boolean; attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[];gmailMessageIds?:string[];researchResourceUrls?:string[];taskCaptureId?:string;completion?:{checks?:{id:string;status:string}[]}; sourceRevisions?: SourceRevisionRef[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
 type Row = { id: string; data: string; created_at: number; updated_at: number };
 type Cursor = { time: number; id: string };
 const decode = <T>(row: Row): T => ({ ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at });
+const latestRideOutcomeQuery = `FROM records WHERE owner=? AND kind='message'
+  AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.role')='assistant'
+  AND json_extract(data,'$.privateRide')=1 AND json_type(data,'$.rideOutcome')='object'
+  ORDER BY created_at DESC,id DESC LIMIT 1`;
 const encodeCursor = (time: number, id: string) => btoa(JSON.stringify({ time, id }));
 function cursor(value?: string | null): Cursor | null {
   if (!value) return null;
@@ -182,6 +187,11 @@ export function conversationStore(database: D1Database) {
     const oldest = visible.at(-1);
     return { conversation, messages: visible.reverse().map(row => decode<Message>(row)), olderCursor: rows.length > count && oldest ? encodeCursor(oldest.created_at, oldest.id) : null };
   }
+  async function latestRideOutcome(owner: string, conversationId: string) {
+    const row = await database.prepare(`SELECT id,json_extract(data,'$.rideOutcome') AS outcome ${latestRideOutcomeQuery}`)
+      .bind(owner,conversationId).first<{id:string;outcome:string}>();
+    return row ? {id:row.id,outcome:JSON.parse(row.outcome) as RideOutcome} : null;
+  }
   /**
    * `commit` (internal, workflow-only): a head-bound direct request commits its single answer
    * through a transactional claim. The claim is inserted only while the conversation's PRE-PAIR
@@ -253,6 +263,8 @@ export function conversationStore(database: D1Database) {
     const contactsId=connectionGuard && 'contactsConnectionId' in connectionGuard ? connectionGuard.contactsConnectionId : undefined;
     const contactsClause=contactsId ? " AND json_extract(value,'$.googleConnectionId')=? AND EXISTS (SELECT 1 FROM json_each(json_extract(keys.value,'$.googleScopes')) scope WHERE scope.value IN ('https://www.googleapis.com/auth/contacts','https://www.googleapis.com/auth/contacts.readonly'))" : '';
     const connectionClause=connectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? ${connectionGuard.field!=='notionToken'?`AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>''`:''} AND json_extract(value,?)=?${contactsClause})`:'';
+    const rideOutcomeHead=typeof details.rideOutcomeHead==='string'?details.rideOutcomeHead:undefined;
+    const rideOutcomeGuard=rideOutcomeHead?` AND (SELECT id ${latestRideOutcomeQuery})=?`:'';
     const provenanceGuard = `AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
       WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
@@ -266,17 +278,17 @@ export function conversationStore(database: D1Database) {
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind='action' AND a.id=json_extract(ref.value,'$.id') AND json_extract(a.data,'$.revision')=json_extract(ref.value,'$.revision') AND json_extract(a.data,'$.status')=json_extract(ref.value,'$.status')))
-      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}${runGuard}${pairGuard}${captureGuard.sql}${commitmentGuard.sql}${proofClaimSql}${lumaGuard?.sql??''}`;
+      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}${runGuard}${pairGuard}${captureGuard.sql}${commitmentGuard.sql}${proofClaimSql}${lumaGuard?.sql??''}${rideOutcomeGuard}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,runConversation,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(proofClaimId?[owner,proofClaimId]:[]),...(lumaGuard?.bindings??[])];
+    const provenanceBindings=[sourceRevisions,owner,now,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,runConversation,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(proofClaimId?[owner,proofClaimId]:[]),...(lumaGuard?.bindings??[]),...(rideOutcomeHead?[owner,id,rideOutcomeHead]:[])];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings, ...claimBindings);
-    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;delete safeDetails.workflowProgressPair;delete safeDetails.workflowStopChange;delete safeDetails.commitmentSnapshot;delete safeDetails.commitmentCapture;delete safeDetails.commitmentSourcePair;delete safeDetails.commitmentCompletionPlan;delete safeDetails.commitmentProofGuard;delete safeDetails.lumaSignupChange;delete safeDetails.lumaSignupGuard;
+    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;delete safeDetails.workflowProgressPair;delete safeDetails.workflowStopChange;delete safeDetails.commitmentSnapshot;delete safeDetails.commitmentCapture;delete safeDetails.commitmentSourcePair;delete safeDetails.commitmentCompletionPlan;delete safeDetails.commitmentProofGuard;delete safeDetails.lumaSignupChange;delete safeDetails.lumaSignupGuard;delete safeDetails.rideOutcomeHead;
     const claim=commit?[database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'workflow-commit',json_object('nonce',?,'conversationId',?),?,? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}
         AND COALESCE((SELECT h.id FROM records h WHERE h.owner=? AND h.kind='message' AND json_extract(h.data,'$.conversationId')=? ORDER BY h.created_at DESC,h.id DESC LIMIT 1),'')=?
@@ -532,5 +544,5 @@ export function conversationStore(database: D1Database) {
   }
   const forgetMemories=(owner:string,ids:string[],operationId?:string,sourceFence?:SourceRevocationFence)=>forgetDerived(owner,ids,'memoryIds',operationId,sourceFence);
   const forgetWiki=(owner:string,ids:string[],operationId?:string,sourceFence?:SourceRevocationFence)=>forgetDerived(owner,ids,'wikiIds',operationId,sourceFence);
-  return { get, ensureLegacy, create, defaultConversation, list, messages, append, remove, search, fencedMessageIds, forgetSources, forgetMemories, forgetWiki, attachment };
+  return { get, ensureLegacy, create, defaultConversation, list, messages, latestRideOutcome, append, remove, search, fencedMessageIds, forgetSources, forgetMemories, forgetWiki, attachment };
 }

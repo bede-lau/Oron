@@ -2,7 +2,8 @@ import type {AssistantReply} from './format';
 
 type Place={label:string;latitude?:number;longitude?:number;station?:boolean};
 export type RideReview={pickup?:Place;destination?:Place;expires:number};
-type Answer={reply:AssistantReply;pending?:RideReview};
+export type RideOutcome={id:string;pickup:string;destination:string;status:'awaiting_report'|'booked'|'not_booked'|'unsure';updatedAt:number};
+type Answer={reply:AssistantReply;pending?:RideReview;outcome?:RideOutcome};
 const base='https://m.uber.com/looking';
 const reply=(summary:string,sections:AssistantReply['sections']=[],sources:AssistantReply['sources']=[]):AssistantReply=>({summary,sections,sources,followUp:null});
 // TfL Unified API StopPoint reference coordinates are station markers. The rider chooses a legal pickup point in Uber.
@@ -12,6 +13,8 @@ const stations:Record<string,[number,number]>={
 };
 const request=/^(?:(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:(?:get|find|order|book|request|call|arrange|grab|take|prepare)(?: me)?\s+|(?:i (?:need|want|would like)|i’d like)\s+)(?:(?:a|an|the)\s+)?(?:uber(?: ride)?|taxi|cab|ride)|uber(?: ride)?\s+(?=(?:from|to)\b))(?=$|\s|[?!.])/i;
 const confirm=/^(?:prepare (?:the |my )?uber link|confirm (?:the |my )?uber handoff)[.!]?$/i;
+function rideOutcomeId(){return Array.from(crypto.getRandomValues(new Uint8Array(8)),byte=>byte.toString(16).padStart(2,'0')).join('');}
+function outcomeInstructions(id:string){return `Update with “Ride outcome ${id}: booked”, “Ride outcome ${id}: not booked”, or “Ride outcome ${id}: unsure”. These are reports from you. Oron cannot verify Uber’s booking result.`;}
 function place(raw:string):Place|null{
  const text=raw.trim().normalize('NFC');
  if(!text||text.length>180||/[\p{Cc}\p{Cf}<>@]/u.test(text)||/(?:https?:|www\.|\b(?:door|gate|access|entry)\s*(?:code|pin)|\b(?:password|phone|card number|CVV)\b|\b\d{13,19}\b)/i.test(text))return null;
@@ -53,8 +56,10 @@ export function rideHandoffTurn(message:string,previous?:RideReview,now=Date.now
   if(!draft.pickup||!draft.destination)return review(draft);
   const url=new URL(base),both=pins(draft.pickup)&&pins(draft.destination);
   if(both){url.searchParams.set('pickup',location(draft.pickup));url.searchParams.set('drop[0]',location(draft.destination));}
-  return {reply:reply(both?'Open Uber to share the two reviewed pins and labels. Confirm pickup, destination, fare and ride in Uber.':'Open Uber and enter the two reviewed places yourself. Confirm the fare and ride in Uber.',[
+  const outcome:RideOutcome={id:rideOutcomeId(),pickup:draft.pickup.label,destination:draft.destination.label,status:'awaiting_report',updatedAt:now};
+  return {outcome,reply:reply(both?'Open Uber to share the two reviewed pins and labels. Confirm pickup, destination, fare and ride in Uber. Oron cannot verify Uber’s booking result.':'Open Uber and enter the two reviewed places yourself. Confirm the fare and ride in Uber. Oron cannot verify Uber’s booking result.',[
    {title:'Reviewed places',items:['Pickup · '+preview(draft.pickup),'Destination · '+preview(draft.destination)]}
+   ,{title:'Ride outcome',items:['Handoff ID · '+outcome.id,'After checking Uber, '+outcomeInstructions(outcome.id)]}
   ],[{title:both?'Open Uber with the reviewed route':'Open Uber to enter the route',url:url.href}])};
  }
  const remainder=(start?text.slice(start[0].length):text).trim().replace(/[?!.]$/,'');
@@ -80,4 +85,27 @@ export function rideHandoffTurn(message:string,previous?:RideReview,now=Date.now
   const value=place(remainder);if(value)draft[missing]=value;
  }
  return review(draft);
+}
+
+export type RideOutcomeIntent={kind:'read'}|{kind:'report';id:string;status:'booked'|'not_booked'|'unsure'};
+export function rideOutcomeIntent(message:string):RideOutcomeIntent|null{
+ const text=message.trim();
+ if(/^(?:check my last ride handoff|show my ride status)[.!?]?$/i.test(text))return {kind:'read'};
+ const match=/^ride outcome ([a-f0-9]{16}): (booked|not booked|unsure)[.!]?$/i.exec(text);
+ if(!match)return null;
+ return {kind:'report',id:match[1].toLowerCase(),status:match[2].toLowerCase()==='not booked'?'not_booked':match[2].toLowerCase() as 'booked'|'unsure'};
+}
+
+export function rideOutcomeTurn(intent:RideOutcomeIntent,last?:RideOutcome,now=Date.now()):{reply:AssistantReply;outcome?:RideOutcome}{
+ if(!last)return {reply:reply('I don’t have a recent Uber handoff to check. Start a new ride request to review a route.')};
+ if(intent.kind==='read'){
+  const status=last.status==='awaiting_report'?'No outcome has been reported yet.':last.status==='booked'?'You reported this ride as booked. Uber has not confirmed it to Oron.':last.status==='not_booked'?'You reported that this ride was not booked. Oron cannot check Uber’s result.':'You reported an unsure result. Check Uber Activity before requesting again.';
+  const recovery=last.status==='awaiting_report'?' Oron cannot verify Uber’s booking result. If the result is unclear, check Uber Activity before requesting again.':'';
+  return {reply:reply(status+recovery,[{title:'Latest ride handoff',items:['Handoff ID · '+last.id,'Pickup · '+last.pickup,'Destination · '+last.destination,outcomeInstructions(last.id)]}])};
+ }
+ if(intent.id!==last.id)return {reply:reply('That ID is not the latest ride handoff I can update. Say “Check my last ride handoff” to see its ID and status.')};
+ if(intent.status===last.status)return {reply:reply('That matches the status you already reported for handoff '+last.id+'. Oron cannot verify Uber’s booking result.')};
+ const outcome:RideOutcome={...last,status:intent.status,updatedAt:now};
+ const text=intent.status==='booked'?'You reported this ride as booked. Uber has not confirmed it to Oron.':intent.status==='not_booked'?'You reported that this ride was not booked. Oron cannot check Uber’s result.': 'You reported an unsure result. Check Uber Activity before requesting again.';
+ return {outcome,reply:reply(text,[{title:'Latest ride handoff',items:['Handoff ID · '+outcome.id,'Pickup · '+outcome.pickup,'Destination · '+outcome.destination,outcomeInstructions(outcome.id)]}])};
 }
