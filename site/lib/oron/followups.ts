@@ -4,6 +4,7 @@ import { db, get, list, put, remove, runtime, settings, type RecordItem } from '
 import { deliverySchedule, isQuietTime, quietHoursEnd, type QuietHours } from './schedule-time';
 import { sendPlainText } from './telegram';
 import { refreshPublicWatchSource } from './public-watch-store';
+import {YouTubePushUnavailable} from './youtube-websub';
 import { formatWatchAlert, updatedPageExcerpt, formatApplePriceAlert, formatGovNewsAlert, formatPublicSearchDigest, formatPublisherFeedAlert, formatMastodonDigest, formatBlueskyDigest } from './watch-alert';
 import { changedSearchWatchItems, qualifySearchWatchItem, type SearchWatchItem, type SearchWatchSnapshot } from './public-search-watch';
 import { claimMonitorFetch, releaseMonitorFetch } from './monitor-limits';
@@ -172,7 +173,8 @@ export async function resumeWatch(owner: string, id: string) {
   if (!['stopped', 'snoozed'].includes(watch.status)) throw new TypeError('Only a paused or snoozed watch can be resumed.');
   const source = typeof watch.sourceId === 'string' ? await get(owner, 'source', watch.sourceId) : null;
   if (!source || (source.status !== 'ready' && !(['public-page','apple-price','gov-news','web-search-watch','publisher-feed','mastodon-account','bluesky-account'].includes(source.provider) && source.status === 'stale')) || source.accessStatus === 'revoked') throw new TypeError('Reconnect the watched source before resuming.');
-  if (!await saveWatchProgress(owner, watch, { status: 'active', dueAt: Date.now(), snoozedUntil: null, stoppedAt: null, stopReason: null, monitorState: 'watching' })) {
+  const now=Date.now();
+  if (!await saveWatchProgress(owner, watch, { status: 'active', dueAt: now, snoozedUntil: null, stoppedAt: null, stopReason: null, monitorState: 'watching', ...(isYouTubeFeedId(watch.feedId)?{youtubeNotBefore:now}:{}) })) {
     throw new TypeError('The watch changed. Refresh it and try again.');
   }
   return get(owner, 'watch', id);
@@ -542,7 +544,8 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
     const latest=await get(owner,'watch',item.id);
     if(!latest||latest.status!=='active'||latest.condition!=='publisher_feed'||latest.sourceId!==source.id||latest.feedId!==item.feedId)return {checked:false,notified:false,reason:'The feed watch changed before its check began.'};
     let content: string | undefined;
-    const refreshed=await refreshPublicWatchSource(owner,source,undefined,value=>{ content=value; });
+    const push=youtube?{reference:{scope:owner,watchId:latest.id,kind:'watch' as const},notBefore:Math.max(latest.createdAt,Number(latest.youtubeNotBefore)||0),now}:undefined;
+    const refreshed=await refreshPublicWatchSource(owner,source,undefined,value=>{ content=value; },push);
     const snapshot=publisherSnapshot(content);if(!snapshot||snapshot.feedId!==feedId){await deferWatchRetry(owner,latest,now,'The publisher feed returned invalid data.');return {checked:false,notified:false,reason:'The publisher feed returned invalid data.'};}
     const query=typeof latest.query==='string'?latest.query:null;
     const matches=snapshot.items.filter(feedItem=>venue?vortexMatches(feedItem,query):wordpress?wordPressPostMatches(feedItem,query):publisherMatches(feedItem,query));
@@ -582,9 +585,19 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
       const recorded=await recordAcceptedWatch(receiptKey,now,()=>saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,observationVersion:Number(latest.observationVersion||0)+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed));
       return {checked:true,notified:true,reason:recorded?(manual?`Sent a requested ${publisher} feed digest.`:`Sent new ${publisher} feed items.`):'Telegram accepted the feed digest. Watch bookkeeping will reconcile on the next check.',matchCount:previewItems.length,preview};
     }
-    const saved=await saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,monitorState:snapshot.items.length?'watching':'partial',lastCheckedAt:now,dueAt:now+interval*60_000,partialReason:snapshot.items.length?null:'The feed returned an empty snapshot; prior item IDs were preserved.'},refreshed);
+    const observed=snapshot.items.length>0||refreshed.youtubeMode==='push';
+    const saved=await saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,monitorState:observed?'watching':'partial',lastCheckedAt:now,lastCheckError:null,dueAt:now+interval*60_000,partialReason:observed?null:'The feed returned an empty snapshot; prior item IDs were preserved.'},refreshed);
     return {checked:saved,notified:false,reason:`No new ${publisher} feed items matched this watch.`,matchCount:0,preview:[]};
-  } catch(error) {if(isOverloadError(error))throw error;const reason=`The ${publisher} feed could not be refreshed.`;await deferWatchRetry(owner,item,now,reason);return {checked:false,notified:false,reason};}
+  } catch(error) {
+    if(isOverloadError(error))throw error;
+    if(error instanceof YouTubePushUnavailable){
+      await saveWatchProgress(owner,item,{monitorState:'subscription_pending',lastCheckAttemptAt:now,lastCheckError:error.message,dueAt:error.retryAt});
+      return {checked:false,notified:false,reason:error.message};
+    }
+    const reason=`The ${publisher} feed could not be refreshed.`;
+    await deferWatchRetry(owner,item,now,reason);
+    return {checked:false,notified:false,reason};
+  }
   finally {await releaseMonitorFetch(item.id,lease);}
 }
 async function runMastodonWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number):Promise<PublicWatchRunResult> {
@@ -815,7 +828,8 @@ export async function checkDuePublicWatches(owner:string,now=Date.now()):Promise
   if(!row)return {checked:0,notified:0};
   let item={...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at} as RecordItem;
   if(item.status==='snoozed') {
-    if(!await saveWatchProgress(owner,item,{status:'active',snoozedUntil:null}))return {checked:0,notified:0};
+    const resumedAt=isYouTubeFeedId(item.feedId)?{youtubeNotBefore:Number(item.snoozedUntil)||now}:{};
+    if(!await saveWatchProgress(owner,item,{status:'active',snoozedUntil:null,...resumedAt}))return {checked:0,notified:0};
     const resumed=await get(owner,'watch',item.id);if(!resumed)return {checked:0,notified:0};item=resumed;
   }
   const { timeZone, quietHours } = deliverySchedule(await settings(owner));

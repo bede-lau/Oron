@@ -15,6 +15,7 @@ type Watch = {
   feedId?: string;
   detail?: string;
   monitorState?: string;
+  lastCheckError?: string | null;
   evidenceLevel?: string;
   coverage?: string;
   lastMatchCount?: number;
@@ -90,6 +91,7 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
   const monitorMessage = (watch: Watch): string | null => {
     switch (watch.monitorState) {
       case "rate_limited": return "The source is busy or has reached its request limit. Oron will retry when the watch is due.";
+      case "subscription_pending": return watch.lastCheckError || "Waiting for YouTube to verify the subscription.";
       case "source_check_failed": return "The last source check failed. Oron will retry when the watch is due.";
       case "waiting_for_source": return "The source is unavailable. Check its connection before the next attempt.";
       case "delivery_failed": return "The last notification failed. Oron will retry when the watch is due.";

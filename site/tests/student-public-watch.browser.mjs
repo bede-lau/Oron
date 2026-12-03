@@ -11,7 +11,7 @@ let playwright;
 try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
 test('two Chromium students review independent public watches, pause, resume and stop', {timeout:60_000},async t=>{
- const f=await studentTelegramFixture();t.after(f.close);Object.assign(env,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
+ const f=await studentTelegramFixture();t.after(f.close);Object.assign(env,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify(['student-a','student-b']),SITE_ORIGIN:'https://student-fixture.chatgpt.site'});
  const entry='/private-watch.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},
   plugins:[react(),{name:'public-watch-fixture',resolveId(id){if(id===entry)return '\0private-watch';},
@@ -45,8 +45,10 @@ test('two Chromium students review independent public watches, pause, resume and
  const start=Date.parse('2026-11-25T21:05:00Z');let now=start,revision='Baseline';
  t.mock.method(Date,'now',()=>now);
  await f.link('student-a',101);
- const {atomChannel,atomEntry,atomFeed,atomResponse}=await import('./youtube-atom-fixture.ts');
- let xml=atomFeed([]),tubeSeverity=10,wpPosts=[];
+ const {youtubePushAtom,youtubePushAtomEntry,youtubePushChallengeRequest,youtubePushSubscribeRequest,youtubePushUploadRequest}=await import('./youtube-websub-fixture.ts');
+ const {GET,POST}=await import('../app/api/[...path]/route.ts');
+ const youtubeChannel='UC_x5XG1OV2P6uZZ5FSM9Ttw';
+ let subscription,tubeSeverity=10,wpPosts=[];
  const blogHome='https://terrytao.wordpress.com/';
  const techCrunchFeed='https://techcrunch.com/feed/',techCrunchStory='https://techcrunch.com/2026/11/26/fixture-campus-search/';
  let techCrunchReads=0,newHeadline=false;
@@ -63,7 +65,12 @@ test('two Chromium students review independent public watches, pause, resume and
   }
   if(String(target).startsWith('https://public-api.wordpress.com/rest/v1.1/sites/terrytao.wordpress.com?'))return Response.json({ID:817149,name:"What's new",URL:blogHome});
   if(String(target).startsWith('https://public-api.wordpress.com/rest/v1.1/sites/817149/posts/?'))return Response.json({posts:wpPosts});
-  if(String(target)==='https://www.youtube.com/feeds/videos.xml?channel_id='+atomChannel)return atomResponse(xml);
+  if(String(target)==='https://pubsubhubbub.appspot.com/'){
+   assert.equal(init?.method,'POST');
+   subscription=youtubePushSubscribeRequest(init.body);
+   return new Response(null,{status:202});
+  }
+  if(String(target).startsWith('https://www.youtube.com/'))throw new Error('A keyless watch must not poll YouTube.');
   if(String(target)==='https://api.tfl.gov.uk/Line/victoria/Status')return Response.json([{id:'victoria',name:'Victoria',modeName:'tube',lineStatuses:[{statusSeverity:tubeSeverity,statusSeverityDescription:tubeSeverity===10?'Good Service':'Minor Delays',validityPeriods:[]}]}],{headers:{date:new Date(now).toUTCString(),age:'0'}});
   if(String(target).startsWith('https://api.telegram.org/'))return priorFetch(target,init);
   if(String(target).endsWith('/robots.txt'))return new Response('User-agent: *\nAllow: /',{headers:{'Content-Type':'text/plain'}});
@@ -122,20 +129,29 @@ test('two Chromium students review independent public watches, pause, resume and
  const slc=a.getByRole('article',{name:'https://www.gov.uk/government/organisations/student-loans-company'});await slc.getByRole('link',{name:'Student Loans Company news'}).waitFor();
  await b.reload();assert.equal(await b.getByRole('link',{name:'Student Loans Company news'}).count(),0);
  await slc.getByRole('button',{name:'Stop watch'}).click();await slc.getByText(/stopped ·/).waitFor();
- await a.getByLabel('Watch source').selectOption('youtube-uploads');await a.getByLabel('YouTube channel URL or ID').fill(atomChannel);
+ await a.getByLabel('Watch source').selectOption('youtube-uploads');await a.getByLabel('YouTube channel URL or ID').fill(youtubeChannel);
  await a.getByRole('checkbox',{name:/Alert my verified/}).uncheck();await a.getByRole('button',{name:'Review channel watch'}).click();
- const channelReview=a.getByRole('region',{name:'Review channel watch'});await channelReview.getByText(/original upload date/).waitFor();
- await channelReview.getByText('https://www.youtube.com/channel/'+atomChannel,{exact:true}).waitFor();
+ const channelReview=a.getByRole('region',{name:'Review channel watch'});await channelReview.getByText(/through YouTube push/).waitFor();
+ await channelReview.getByText('https://www.youtube.com/channel/'+youtubeChannel,{exact:true}).waitFor();
  await channelReview.getByRole('button',{name:'Confirm watch'}).click();
- const channel=a.getByRole('article',{name:'https://www.youtube.com/channel/'+atomChannel});await channel.getByText('Awaiting first check').waitFor();
+ const channel=a.getByRole('article',{name:'https://www.youtube.com/channel/'+youtubeChannel});await channel.getByText('Awaiting first check').waitFor();
+ await tickStudentWatches('private-owner',now);
+ assert.ok(subscription?.secret);
+ const verified=await GET(youtubePushChallengeRequest({...subscription,leaseSeconds:12_000,challenge:'browser-provider-challenge'}));
+ assert.equal(await verified.text(),'browser-provider-challenge');
+ const result=await f.request('student-a','/api/student-workspace/watches');
+ const watched=(await result.json()).watches.find(watch=>watch.url==='https://www.youtube.com/channel/'+youtubeChannel);
+ now=watched.nextAt;
  await tickStudentWatches('private-owner',now);
  await a.getByRole('button',{name:'Refresh watch status'}).click();await channel.getByText(/Baseline saved/).waitFor();
  now+=3600_000;const published=new Date(now-60000).toISOString();
- xml=atomFeed([atomEntry('abcdefgh012','An original upload',published)]);
+ const xml=youtubePushAtom(youtubeChannel,[youtubePushAtomEntry(youtubeChannel,{id:'abcdefgh012',title:'An original upload',published})],now);
+ const accepted=await POST(youtubePushUploadRequest({callback:subscription.callback,secret:subscription.secret,xml}));
+ assert.equal(accepted.status,204);
  await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
  const upload=channel.getByRole('link',{name:'An original upload'});await upload.waitFor();assert.equal(await upload.getAttribute('href'),'https://www.youtube.com/watch?v=abcdefgh012');
  await channel.getByText('Uploaded '+published.slice(0,16).replace('T',' ')+' UTC',{exact:false}).waitFor();
- await b.reload();assert.equal(await b.getByRole('article',{name:'https://www.youtube.com/channel/'+atomChannel}).count(),0);
+ await b.reload();assert.equal(await b.getByRole('article',{name:'https://www.youtube.com/channel/'+youtubeChannel}).count(),0);
  await channel.getByRole('button',{name:'Stop watch'}).click();await channel.getByText(/stopped ·/).waitFor();
  await a.getByLabel('Watch source').selectOption('tfl-line');await a.getByLabel('Tube line',{exact:true}).selectOption('victoria');
  await a.getByLabel('Check frequency').selectOption(String(5/60));await a.getByRole('button',{name:'Review Tube watch'}).click();

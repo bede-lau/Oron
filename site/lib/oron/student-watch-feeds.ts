@@ -8,8 +8,8 @@ import {observeSlcNews,readStudentSlcNews,slcCoverage,slcUrl,studentNewsLabel,ty
 import {swishVariantUrl,type PriceTerms} from './retail-variants';
 import {observeStudentPrice,priceCoverage} from './student-price-watch';
 import {readWordPressPosts,wordPressFeedFromUrl,wordPressHome} from './wordpress-posts';
-import {readYouTubeAtom} from './youtube-atom';
 import {readYouTubeVideoChannel} from './youtube-video-channel';
+import {readYouTubePushUploads,type YouTubePushReference} from './youtube-websub';
 import {HttpError} from './auth';
 import {runtime} from './store';
 import {GOV_APPRENTICESHIPS_FEED,readGovApprenticeshipNews} from './gov-news';
@@ -43,7 +43,7 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'techcrunch-news':'New items in TechCrunch’s official RSS feed. Alerts include the original publication date and article link. Items indexed late or outside the latest 50 can be missed.',
  'govuk-apprenticeships':'New announcements in the official GOV.UK apprenticeships, traineeships and internships news feed. Includes the headline, GOV.UK link and feed date for up to 20 recent entries. Individual vacancies require a separate search. The first successful check sets a quiet baseline.',
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
- 'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
+ 'youtube-uploads':'New public uploads from this exact YouTube channel. Alerts show the original upload date and video link. Title-only edits are ignored. YouTube can delay or miss updates.',
  'lemmy-community':'Checks the latest 20 posts returned for this community. Only public local posts are shown. Federated, removed, deleted, and NSFW posts are excluded.',
 };
 export const studentFeedNames:Record<StudentFeedSource,string>={'google-news':'Google News','public-topic':'Public topic search','premier-league-results':'Premier League results','premier-league-fixtures':'Premier League fixtures','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','govuk-apprenticeships':'GOV.UK apprenticeship news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status','lemmy-community':'Lemmy.World community'};
@@ -137,7 +137,7 @@ export async function verifyStudentLemmy(grant:StudentGrant,url:string):Promise<
  if(studentLemmyUrl(url)!==url)throw new Error('Choose one exact Lemmy.World community page.');
  return publisherRead(grant,reader=>verifyLemmy(url,reader));
 }
-export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms,secBinding?:string,phrase?:string,blog?:StudentWordPressBinding,lemmy?:StudentLemmyBinding,youtubeApiOnly=false):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean}>{
+export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms,secBinding?:string,phrase?:string,blog?:StudentWordPressBinding,lemmy?:StudentLemmyBinding,youtubeApiOnly=false,youtubeMode?:'push'|'data-api',youtubeNotBefore?:number,youtubePushReference?:YouTubePushReference):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean}>{
  const scope=grant.scope;
  if(source==='sec-filings')return observeSecWatch(grant,url,raw,secBinding);
  if(source==='retail-price')return observeStudentPrice(scope,url,terms,raw,now);
@@ -166,19 +166,22 @@ export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSo
   if(source==='vortex-concerts')return observeConcerts(raw,await readVortex(boundedRead,now),phrase);
   if(lemmySource)return observeLemmy(lemmy!,url,raw,boundedRead,now);
   const youtubeKey=source==='youtube-uploads'?runtime().YOUTUBE_DATA_API_KEY:undefined;
-  if(youtubeApiOnly&&!youtubeKey)throw new Error('The YouTube Data API connection is unavailable.');
+  const resolvedYoutubeMode=source==='youtube-uploads'?(youtubeApiOnly?'data-api':youtubeMode??(youtubeKey?'data-api':'push')):undefined;
+  if(source==='youtube-uploads'&&resolvedYoutubeMode==='data-api'&&!youtubeKey)throw new Error('The YouTube Data API connection is unavailable.');
+  if(source==='youtube-uploads'&&resolvedYoutubeMode==='push'&&!youtubePushReference)throw new Error('A saved YouTube watch is required for the official push subscription.');
   const snapshot=wordpress
    ?await readWordPressPosts(blogId!,boundedRead,binding!.siteId,new URL(url).origin)
    :techcrunch
    ?await readPublisherFeed('techcrunch',boundedRead)
    :googleNews
    ?await readGoogleNewsFeed(googleQuery!,boundedRead)
-   :youtubeKey?await readYouTubeUploads(channel!,youtubeKey,boundedRead):await readYouTubeAtom(channel!,boundedRead);
+   :resolvedYoutubeMode==='push'?await readYouTubePushUploads(channel!,now,youtubeNotBefore??0,youtubePushReference!,boundedRead)
+   :await readYouTubeUploads(channel!,youtubeKey!,boundedRead);
   const previous:{asOf:number;seen:string[];urls?:string[]}=raw?JSON.parse(raw):{asOf:now,seen:[]};
   const seen=new Set(previous.seen),urls=new Set(techcrunch||googleNews?previous.urls??[]:[]),changes:Publication[]=[];
   for(const item of snapshot.items){
    const published=Date.parse(item.publishedAt!);
-   if(raw && !seen.has(item.id) && (!(techcrunch||googleNews)||!urls.has(item.url)) && published>previous.asOf && published<=now)
+   if((raw||resolvedYoutubeMode==='push') && !seen.has(item.id) && (!(techcrunch||googleNews)||!urls.has(item.url)) && (resolvedYoutubeMode==='push'||published>previous.asOf) && published<=now)
     changes.push({kind:wordpress||techcrunch||googleNews?'Posted':'Uploaded',id:item.id,url:item.url,title:item.title,published,...(techcrunch?{publisher:'techcrunch' as const}:googleNews?{publisher:'google-news' as const,...(item.sourceName?{sourceName:item.sourceName}:{})}:{})});
    seen.delete(item.id);seen.add(item.id);
    if(techcrunch||googleNews){urls.delete(item.url);urls.add(item.url);}

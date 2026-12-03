@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readYouTubeUploads, youtubeFeedFromUrl } from '../lib/oron/youtube-uploads.ts';
+import {readYouTubeAtom} from '../lib/oron/youtube-atom.ts';
 import { atomEntry,atomFeed,atomResponse,otherAtomChannel } from './youtube-atom-fixture.ts';
 import { parseSpecialWatchRequest } from '../lib/oron/special-watch-requests.ts';
 
@@ -28,11 +29,11 @@ test('a configured Data API key never falls back when the provider returns a dif
   assert.equal(calls,1);
 });
 
-test('unkeyed reads validate every Atom identity and both official URL forms',async()=>{
+test('legacy parser preserves exact Atom identity checks for old fixtures',async()=>{
  const old='2025-01-01T12:30:00Z', updated='2026-01-01T12:30:00Z';
  const first=atomEntry('abcdefgh001','Fish &amp; chips',old,updated);
  const short=atomEntry('abcdefgh002','A short',old,updated,channel,true);
- const read=(xml:string)=>readYouTubeUploads(id,undefined,async(input,init)=>{
+ const read=(xml:string)=>readYouTubeAtom(id,async(input,init)=>{
    assert.equal(String(input),'https://www.youtube.com/feeds/videos.xml?channel_id='+channel);
    assert.equal(init?.redirect,'manual');assert.equal(init?.credentials,'omit');
    assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);
@@ -58,17 +59,14 @@ test('unkeyed reads validate every Atom identity and both official URL forms',as
    atomFeed([first]).replace('</feed>',''), '<!DOCTYPE feed>'+atomFeed([]),
    atomFeed(Array.from({length:51},()=>first)), ' '.repeat(300_001),
  ]) await assert.rejects(read(bad));
- await assert.rejects(readYouTubeUploads(id,undefined,async()=>new Response(null,{status:503})));
+ await assert.rejects(readYouTubeAtom(id,async()=>new Response(null,{status:503})));
  assert.deepEqual((await read(atomFeed([atomEntry('abcdefgh003','Future','2999-04-01T10:00:00Z')]))).items,[]);
 });
 
-test('two independent public channel Atom feeds qualify without credentials',{skip:process.env.ORON_VERIFY_YOUTUBE_ATOM!=='1'},async()=>{
- for(const ch of [channel,otherAtomChannel]){
-   const data=await readYouTubeUploads(`youtube:${ch}`,undefined);
-   assert.equal(data.feedUrl,'https://www.youtube.com/channel/'+ch);
-   assert.ok(data.items.length>0); assert.equal(new Set(data.items.map(x=>x.id)).size,data.items.length);
-   console.log(ch,data.items.length,data.items[0].url,data.items[0].publishedAt);
- }
+test('the Data API adapter makes no provider call without its credential',async()=>{
+ let calls=0;
+ await assert.rejects(readYouTubeUploads(id,undefined,async()=>{calls++;return new Response(null,{status:503});}),/connection is unavailable/);
+ assert.equal(calls,0);
 });
 
 test('unverifiable public video ownership, invalid IDs and missing dates reject the entire snapshot', async () => {
