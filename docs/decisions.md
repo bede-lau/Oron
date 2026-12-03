@@ -764,3 +764,7 @@ Use the shared chat URL parser for exact web and Telegram reads. A bare link can
 ## 2026-12-03 · Recover Google Tasks in the approved list
 
 Send the one approved write to the inspected list ID and use the same list for recovery after a lost response. The mutable default alias stays in the saved draft. A complete marker scan supplies a candidate, and a direct read confirms the same non-deleted ID, title, notes, execution marker and due date before the original workflow advances. Use the web link returned for that task when present. Keep the Google Tasks dashboard as the existing fallback when Google supplies no exact link. [Google Tasks get](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks/get) · [Task resource](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks)
+
+## 2026-12-03 · Bind quoted Calendar edits to the full provider title
+
+Persist the exact quote in the existing Calendar task state. Remove quoted content when interpreting the date and requested operation. Separate exact matching from the conversational person matcher, and recheck the raw provider title on the exact event before drafting. Scope model selection to the existing Calendar edit operation while retaining the owner’s title, date and location in the handler. Preserve the legacy edit path for requests that name a person without a quoted event title.

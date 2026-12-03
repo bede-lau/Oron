@@ -65,7 +65,8 @@ import {formatCalendarAgendaReply,type AgendaRowShape} from './calendar-agenda-r
 import {exactPublicUrl} from './telegram-rich-layouts';
 import {coordinatedCalendarOmissions} from './calendar-location';
 import {currentClassReply,isCurrentClassQuestion} from './calendar-class';
-import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
+import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarEditRequest,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
+import {quotedCalendarTarget} from './owner-authority';
 import {bookingConflictReply,describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,latestBookingConflict,looksLikeBookingRequest,parseBookingRequest,requestsPrivateCalendarEvent,priorPendingBooking,isoWithOffset,slotLabel,type BookingSlot,type PendingBooking,type BookingPlan} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
@@ -1397,9 +1398,18 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  const compound=workflowEligible(message,{hasAttachments:attachments.length>0,continuation:!!eventChain,controlIntent:false,generatedPrompt:options.generatedPrompt===true,linkedResearch:wantsLinkedResearch(message)});
  const inferredSourceRead=!explicitCalendarRead&&sourceIds===undefined&&attachments.length===0&&(!modelFirst||!compound)?isHighConfidenceSourceRead(message):null;
+ const priorCalendarTask=parseCalendarTask((priorTurns.findLast(turn=>turn.role==='assistant') as Data|undefined)?.calendarTask);
+ const priorExactEdit=priorCalendarTask?.operation==='update'?priorCalendarTask:priorCalendarTask?.paused;
+ const boundCalendarDecision=priorExactEdit?.hint.exactTitle?decideCalendarTurn(message,{task:priorCalendarTask,now:Date.now(),timeZone:routingZone,
+  cancel:false,eventbriteLinked:false,legacyPending:false,completeNamedEdit:false}):null;
+ const boundExactEdit=boundCalendarDecision?.kind==='update'&&!!boundCalendarDecision.hint.exactTitle&&
+  (boundCalendarDecision.hint.exactTitle===priorExactEdit?.hint.exactTitle||boundCalendarDecision.base===priorExactEdit);
+ const scopedCalendarUpdate=sourceIds===undefined&&attachments.length===0&&!options.generatedPrompt&&!compound&&
+  ((!!quotedCalendarTarget(message)&&isCalendarEditRequest(message))||boundExactEdit);
  let scope:TurnScope|undefined=namedDraftCancellation?{calendar:'cancelDraft'}:undefined;
  if(!scope&&!compound){
-  if(exactCalendarPlan)scope={calendar:'booking'};
+  if(scopedCalendarUpdate)scope={calendar:'update'};
+  else if(exactCalendarPlan)scope={calendar:'booking'};
   else if(currentClassRead||explicitCalendarRead||(activeConflict&&conflictReply==='explain'))scope={calendar:'agenda'};
   else if(inferredSourceRead)scope={personalSource:inferredSourceRead.provider};
  }
@@ -1423,7 +1433,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    contextMessageRefs:anchorId?[{id:anchorId,conversationId:conversation.id}]:[],modelAccounting:{stages:dispatchReceipts}});
  };
  const draftEdit=!eventChain&&initialVenueAnchor?exactTitleCorrection:null;
- if(modelFirst&&draftEdit&&initialVenueAnchor){
+ if(modelFirst&&!scopedCalendarUpdate&&draftEdit&&initialVenueAnchor){
   const anchor=initialVenueAnchor;
   const action=await ownerActions().get(owner,anchor.actionId).catch(error=>{
    if(error instanceof ActionError&&[404,409].includes(error.status))return null;
@@ -1467,7 +1477,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    }
   }
  }
- if(modelFirst&&admittedVenueReview&&initialVenueAnchor){
+ if(modelFirst&&!scopedCalendarUpdate&&admittedVenueReview&&initialVenueAnchor){
   // Route the operation without copying a private event, a private location, or a saved action into the model input.
   const selected=await routeWorkspace(['continue_calendar_venue_review'],
    'The owner asked to continue or replied to the active Calendar venue review.',true);
@@ -1486,8 +1496,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   };
   const freshBooking=isFreshCalendarScheduleRequest(message);
   try{
-   const confirmedCommitment = await commitmentOutcomeApi?.confirmedCommitmentName(owner,conversation.id,routeInput.message) ?? null;
-   dispatch=await select({...routeInput,scope,confirmedCommitment});
+   const confirmedCommitment = scopedCalendarUpdate?null:await commitmentOutcomeApi?.confirmedCommitmentName(owner,conversation.id,routeInput.message) ?? null;
+   dispatch=await select(scopedCalendarUpdate
+    ?{message:'The owner asked to review an exact edit to an existing Calendar event.',priorTurns:[],attachments:[],timeZone:routingZone,webAllowed:false,selectedSources:false,scope}
+    :{...routeInput,scope,confirmedCommitment});
    const {tool,arguments:args}=dispatch;
    const activeTitleReply=eventChain&&args.contextMode==='continue_event'&&literalEventTitleReply(args.title,message);
    const badStandaloneBooking=standaloneHint&&tool==='prepare_calendar_booking'&&!separateEventRequest&&!activeTitleReply;

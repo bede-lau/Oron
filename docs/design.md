@@ -603,6 +603,14 @@ Make a fresh booking request with the title and time after Oron verifies the can
 | Workspace selector | Registers an empty-argument return-to-chat tool only for a possible response to a grocery review. The selector receives the owner message and the relative position of the review. It follows the existing authority policy and enters the normal selector for a different request. | Signed owner chat exercises both the detour choice and selecting the grocery tool on a later size reply. The scoped selector receives no prior messages. |
 | Conversation state and grocery adapter | Resolve one same-thread review marker before checking expiry and privacy fences. A different task neither copies the basket nor refreshes its expiry. The grocery adapter rechecks the selected merchant variant and uses the existing explicit request for a handoff link. Older unmarked reviews can still continue directly from the previous message. | Signed fixture checks exact selected pack, quote, official handoff URL, one successful handoff, expired review and no grocery metadata copied to the detour. |
 
+### Review an update by exact Calendar title
+
+| Step | Contract | Verification |
+| --- | --- | --- |
+| Identify | Use the complete quoted title and the event’s date. A missing date asks one question, and a missed match accepts a corrected title or day. | Similar titles stay out of the review. Shorthand, weekdays and punctuation inside an exact title stay literal. |
+| Review | Show the current event and proposed change. Preserve a quoted replacement venue separately from the title. Retain prior request fields through the follow-up. | Signed Telegram checks an exact title and date over two turns, with no provider call until the date is known. A suggested different event or time from the model cannot replace the original fields. |
+| Verify | One approved conditional write for the reviewed event. Keep a linked commitment open during an uncertain response, then finish it when Google verifies the update. | Signed Telegram checks one PATCH and a current receipt from the exact event ID after a stale read. |
+
 ### Calendar update and cancellation as commitment outcomes
 
 | Component | Contract and extension | Regression evidence |
