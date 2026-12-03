@@ -85,16 +85,19 @@ export async function readWorkflowProgress(owner: string, conversationId: string
   const verifiedCount = receipts.filter(Boolean).length;
   const confirmed = verifiedCount === 1
     ? `I verified the ${names[steps[receipts.findIndex(Boolean)].kind]}.` : `I verified ${verifiedCount} actions.`;
-  const uncertain = run.status === 'cancelled' && steps.find(({action}) => action?.status === 'unknown' || action?.status === 'executing');
-  const receiptCheck = args.operation === 'review' && uncertain && uncertain.action?.executionId
-    ? { id: uncertain.action.id, revision: uncertain.action.revision } : undefined;
-  const summary = uncertain ? `Plan stopped. The ${names[uncertain.kind]} still needs checking`
+  const stopped = run.status === 'cancelled';
+  const needsCheck = ({action}: ActionSnapshot) => action?.status === 'unknown' || action?.status === 'executing';
+  const uncertain = stopped ? steps.find(needsCheck)
+    : next && ['running','awaiting_approval','paused_unknown'].includes(run.status) && needsCheck(next) ? next : undefined;
+  const receiptCheck = args.operation === 'review' && uncertain?.action?.executionId
+    ? { id: uncertain.action.id, revision: uncertain.action.revision, stopped } : undefined;
+  const summary = stopped && uncertain ? `Plan stopped. The ${names[uncertain.kind]} still needs checking`
     : next && verifiedCount && run.status !== 'cancelled' ? `${confirmed} ${describe(run, next)}` : describe(run, next);
   return {
     reply: reply(summary, sources),
     actionIds: receiptCheck ? [receiptCheck.id] : args.operation === 'review' && pending ? [pending] : [],
     receiptCheck,
-    completion: pending ? 'approval_required' as const : run.status === 'succeeded' && !next || run.status === 'cancelled' && !uncertain ? 'evidence_ready' as const : 'incomplete' as const,
+    completion: pending && !receiptCheck ? 'approval_required' as const : run.status === 'succeeded' && !next || run.status === 'cancelled' && !uncertain ? 'evidence_ready' as const : 'incomplete' as const,
     provenance: {
       guard, memoryRevisions, autoMemoryGuards, wikiRevisions: lineage.wikiRevisions ?? [], sourceRevisions: lineage.sourceRevisions,
       contextMessageRefs: [originId, anchorId].map(id => ({ id, conversationId: run.conversationId })).concat(lineage.contextMessageRefs),

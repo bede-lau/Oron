@@ -947,8 +947,9 @@ test('compiled Telegram routes attachment requests before reading image evidence
  assert.deepEqual(wire.unexpected,[]);
 });
 
-for(const stopAfterCalendar of [false,true]){
-test(stopAfterCalendar?'compiled Telegram stops a named web plan and keeps its verified Calendar receipt'
+for(const mode of ['complete','stop','reopen']){
+test(mode==='stop'?'compiled Telegram stops a named web plan and keeps its verified Calendar receipt'
+ :mode==='reopen'?'compiled Telegram reopens an expired readback for an active named plan'
  :'compiled Telegram closes a separately saved commitment after both steps of a named web plan',{timeout:30_000},async t=>{
  const title='Fixture project handoff', task='Fixture review slides';
  const commitmentTitle='Deliver the fixture project', mailId='fixture-project-confirmation';
@@ -958,6 +959,7 @@ test(stopAfterCalendar?'compiled Telegram stops a named web plan and keeps its v
  const commitmentStatus='What’s the status of my commitment “'+commitmentTitle+'”? Include exact sources.';
  const date=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
  const request='First create a private, no-guests Calendar event called “'+title+'” on '+date+' from 7 to 7:15 pm UTC. Then draft a Google Task called “'+task+'” in my default list.';
+ const reopen='Reopen the status check for my plan “'+title+'”';
  const show='Show the next approval for my plan “'+title+'”';
  const status='Did my plan “'+title+'” finish? Include exact sources.';
  const stop='Stop the plan “'+title+'”';
@@ -997,7 +999,7 @@ test(stopAfterCalendar?'compiled Telegram stops a named web plan and keeps its v
    }
    if(msg===openCommitment||msg===commitmentStatus)
     return router('read_owner_commitments',{operation:msg===openCommitment?'named_review':'named_status',position:null,title:commitmentTitle});
-   assert.ok([show,status,latest,partial].includes(msg),msg);
+   assert.ok([show,status,latest,partial,reopen].includes(msg),msg);
    assert.ok(body.tools.some(tool=>tool.name==='read_workflow_progress'));
    return router('read_workflow_progress',{operation:msg===status?'status':'review',
     target:msg===latest?'latest':'named',title:msg===latest?null:msg===partial?'Fixture project':title});
@@ -1013,6 +1015,7 @@ test(stopAfterCalendar?'compiled Telegram stops a named web plan and keeps its v
   if(url.hostname==='www.googleapis.com'){
    if(url.pathname===paths.calendar&&req.method==='POST'){
     writes.push({kind:'calendar',data:await req.json()});
+    if(mode==='reopen')return new Response(null,{status:503});
     return Response.json({id:writes[0].data.id});
    }
    if(writes.length&&url.pathname===paths.calendar+'/'+writes[0].data.id){
@@ -1101,7 +1104,28 @@ test(stopAfterCalendar?'compiled Telegram stops a named web plan and keeps its v
   await wire.hook(callback);
   assert.equal(writes.length,index+1,'only the approved step writes once');
   assert.equal((await saved()).status,index===0?'active':'completed','the first receipt cannot settle the commitment');
-  if(stopAfterCalendar&&index===0){
+  if(mode==='reopen'&&index===0){
+   const checks=()=>calls.filter(c=>c.method==='editMessageReplyMarkup'&&c.reply_markup.inline_keyboard[0][0].text==='Check status');
+   const expired=checks().at(-1);
+   assert.ok(expired);
+   const key='telegram-action-challenge:'+tap(expired,46004).callback_query.data.slice(3);
+   const expiredRow=await wire.db.prepare("UPDATE keys SET value=json_set(value,'$.expiresAt',?) WHERE key=?")
+    .bind(Date.now()-1000,key).run();
+   assert.equal(expiredRow.meta.changes,1);
+   await wire.hook(tap(expired,46004));
+   assert.deepEqual(reads,[]);
+   await say(reopen);
+   const fresh=checks().at(-1);
+   assert.ok(fresh&&fresh.message_id!==expired.message_id);
+   assert.deepEqual(reads,[]);
+   const check=tap(fresh,46005);
+   await wire.hook(check);
+   await wire.hook(check);
+   assert.deepEqual(reads,['calendar']);
+   assert.equal(writes.length,1);
+   assert.equal(approvals().length,4,'readback opens the existing next approval');
+  }
+  if(mode==='stop'&&index===0){
    const previousCard=approvals()[3];
    assert.ok(previousCard,'the plan presented the next draft after the Calendar receipt');
    const stopUpdate=wire.update(901,{text:stop});

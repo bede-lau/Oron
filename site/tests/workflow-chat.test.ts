@@ -1290,14 +1290,16 @@ test('empty public research suggests a better public query and leaves dependent 
  assert.deepEqual(result.actionIds,[]);
 });
 
-for (const mode of ['normal', 'resume named web plan', 'stop named web plan before approval', 'stop named web plan after attempt', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch', 'unrelated inbox refresh', 'invitation changed on refresh', 'invitation removed on refresh', 'implicit cross-app request', 'model chooses not to launch', 'model invents a write'] as const) {
+for (const mode of ['normal', 'resume named web plan', 'reopen active workflow check', 'reopen active workflow check after source change', 'stop named web plan before approval', 'stop named web plan after attempt', 'post rate limited', 'post response lost', 'posting interrupted', 'button rate limited', 'button response lost', 'relinked while waiting', 'web approval', 'web approval then cancel', 'web approval then relink', 'Telegram then cancel', 'Telegram stop before approval', 'Telegram stop during relink', 'Telegram approval during quiet hours', 'web approval during quiet hours', 'web approval on an older plan', 'web approval verified immediately', 'web approval verified immediately in quiet hours', 'web approval verified immediately then relinked', 'web approval verified immediately with prearmed watch', 'unrelated inbox refresh', 'invitation changed on refresh', 'invitation removed on refresh', 'implicit cross-app request', 'model chooses not to launch', 'model invents a write'] as const) {
 test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (${mode})`, async t => {
  const viaWeb=mode.startsWith('web approval');
  const immediate=mode.startsWith('web approval verified immediately');
  const prearmed=mode.endsWith('prearmed watch');
- const refreshCase=mode.endsWith('refresh');
+ const activeCheck=mode.startsWith('reopen active workflow check');
+ const refreshAfterCheck=mode.endsWith('after source change');
+ const refreshCase=mode.endsWith('refresh')||refreshAfterCheck;
  const namedStop=mode.startsWith('stop named web plan');
- const resumeWebPlan=mode==='resume named web plan'||namedStop;
+ const resumeWebPlan=mode==='resume named web plan'||namedStop||activeCheck;
  let refresh=false;
  const start=Date.UTC(2031,3,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
@@ -1324,6 +1326,7 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
   :resumeWebPlan?'Find “Example Expo” in my Gmail, add it to my calendar and email the summary to friend@example.test.'
    :'Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
  const resumeNamedPlan='Show the next approval for my plan “Example Expo”';
+ const reopenActiveCheck='Reopen the status check for my plan “Example Expo”';
  const reopenEarlierCheck='Show me the earlier action from my stopped plan “Example Expo”';
  const readNamedPlan='What’s the status of my plan “Example Expo”? Include exact sources.';
  const readCurrentPlan='What’s the status of this plan?';
@@ -1333,11 +1336,11 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
   const url=new URL(String(input)),method=init?.method??'GET';
   const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
   const inputMessage=body?.tools&&JSON.parse(String(body.input)).message;
-  if(resumeWebPlan&&[resumeNamedPlan,reopenEarlierCheck,readNamedPlan,readCurrentPlan].includes(inputMessage)){
+  if(resumeWebPlan&&[resumeNamedPlan,reopenEarlierCheck,reopenActiveCheck,readNamedPlan,readCurrentPlan].includes(inputMessage)){
    assert.ok(body!.tools.some((tool:Data)=>tool.name==='read_workflow_progress'));
    recoveries++;
    return Response.json({output:[{type:'function_call',name:'read_workflow_progress',arguments:JSON.stringify({
-    operation:inputMessage===resumeNamedPlan||inputMessage===reopenEarlierCheck?'review':'status', target:inputMessage===readCurrentPlan?'latest':'named',
+    operation:[resumeNamedPlan,reopenEarlierCheck,reopenActiveCheck].includes(inputMessage)?'review':'status', target:inputMessage===readCurrentPlan?'latest':'named',
     title:inputMessage===readCurrentPlan?null:'Example Expo',
    })}]});
   }
@@ -1427,7 +1430,7 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
    }
    if(url.pathname.endsWith('/messages/unrelated'))return Response.json({id:'unrelated',threadId:'new',internalDate:String(start),
     payload:{mimeType:'text/plain',headers:[{name:'Subject',value:'Unrelated email'}],body:{data:Buffer.from('A different invitation.').toString('base64url')}}});
-   if(refresh&&mode==='invitation changed on refresh'&&url.pathname.endsWith('/messages/expo1')){
+   if(refresh&&(mode==='invitation changed on refresh'||refreshAfterCheck)&&url.pathname.endsWith('/messages/expo1')){
     const original=await (await delegated(input,init)).json() as Data;
     original.payload.body.data=Buffer.from('The Example Expo moved to another date.').toString('base64url');
     return Response.json(original);
@@ -1474,7 +1477,7 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
  assert.equal(buttons('Approve & run').length,1);
  assert.deepEqual([calendar.length,mail.length],[0,0]);
  const approval=callback(702,buttons('Approve & run')[0].body);
- if(refreshCase){
+ if(refreshCase&&!refreshAfterCheck){
   const sourceRefs=(await getRun('owner',runId))?.lineage.sourceRevisions;
   assert.deepEqual(sourceRefs?.[0].gmailProof?.documents.map(doc=>doc.id),['gmail:expo1']);
   assert.deepEqual(f.rows('action')[0].sourceRevisions[0].gmailProof,sourceRefs?.[0].gmailProof);
@@ -1488,6 +1491,36 @@ test(`Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readb
    assert.equal((await chatModule.advanceWorkflowRun('owner',runId))?.status,'stale');
    return;
   }
+ }
+
+ if(activeCheck){
+  await deliver(approval);
+  assert.equal(f.rows('action')[0]?.status,'unknown');
+  assert.deepEqual([calendar.length,calGets,mail.length],[1,0,0]);
+  const expired=buttons('Check status').at(-1);
+  assert.ok(expired);
+  t.mock.timers.setTime(start+11*60_000);
+  calendarVisible=true;
+  await deliver(callback(718,expired.body));
+  assert.equal(calGets,0,'the original button has expired');
+  await say(719,readNamedPlan);
+  assert.match(sendTexts().at(-1)??'',/don’t have a verified result for the Calendar event/);
+  assert.equal(buttons('Check status').length,1,'an ordinary status question stays read-free');
+  await say(720,reopenActiveCheck);
+  const fresh=buttons('Check status').at(-1);
+  assert.ok(fresh&&fresh.body.message_id!==expired.body.message_id,'the active plan offers a new status check');
+  assert.deepEqual([calendar.length,calGets,mail.length,buttons('Approve & run').length],[1,0,0,1]);
+  if(refreshAfterCheck){
+   refresh=true;
+   assert.notEqual((await syncSource('owner','mail')).revision,originalRevision);
+  }
+  await deliver(callback(721,fresh.body));
+  await deliver(callback(722,fresh.body));
+  assert.deepEqual([calendar.length,calGets,mail.length],[1,refreshAfterCheck?0:1,0]);
+  assert.equal(f.rows('action')[0]?.status,refreshAfterCheck?'unknown':'succeeded');
+  assert.equal(buttons('Approve & run').length,refreshAfterCheck?1:2,'only a verified result opens the next review');
+  assert.equal(emailPosts,refreshAfterCheck?0:1);
+  return;
  }
 
  const stop=async(id:number,text='Stop this plan')=>deliver({update_id:id,message:{message_id:id,chat,from,text}});
