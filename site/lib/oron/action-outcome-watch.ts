@@ -297,7 +297,8 @@ async function replace(owner: string, row: Row, watch: Watch, now: number): Prom
 
 async function nextReview(owner: string, runId: string, conversationId: string, actionId: string) {
   const { advanceWorkflowRun } = await import('./workflow-chat');
-  const run = await advanceWorkflowRun(owner, runId);
+  const run = await advanceWorkflowRun(owner, runId).catch(() => undefined);
+  if (run === undefined) return { retry: true };
   if (run?.conversationId !== conversationId || !run.actionIds.includes(actionId)) return {};
   const steps = run.plan.steps.map(step => run.steps[step.id]);
   const after = steps.findIndex(step => step?.actionId === actionId);
