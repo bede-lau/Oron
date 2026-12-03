@@ -658,3 +658,9 @@ The student web panel explicitly chooses a channel-upload watch. Both chat surfa
 ### YouTube channel push boundary
 
 The public API route implements only Google's callback challenge and notification transport on an opaque channel capability. The WebSub protocol adapter verifies signature and exact public channel/video evidence. The D1 lease and local inbox adapter returns the same publisher snapshot used by the polling adapters. Watch ownership, relevance, snoozing, quiet hours, approved destinations and delivery receipts remain in the owner and student watch runners. The callback has no path to a recipient or messaging transport. It stores bounded public event evidence for an eligible saved watch. The main scheduler processes at most one due provider maintenance action per invocation and reuses the existing signed scheduler budget.
+
+### Student commitments in the agenda
+
+The private Day projection reads confirmed workspace commitments through the existing commitment lifecycle. It renders separately scheduled follow-ups and deadlines from the saved timestamps. A coincident deadline and follow-up yields one row. The on-demand Telegram brief still omits these private rows.
+
+The recurring Telegram agenda can explicitly include an aggregate. Its local reader scans one bounded set of the student's existing goal and commitment records, applies the selected civil day, and returns a count or an unavailable status. The signed scheduler owns rechecking, quiet hours, the same verified chat, repeated-dispatch suppression and the dated receipt. Calendar metadata and the commitment aggregate remain independent sources.

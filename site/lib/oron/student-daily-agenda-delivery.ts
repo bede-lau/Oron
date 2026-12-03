@@ -61,9 +61,11 @@ export async function deliverDailyAgenda(g:StudentGrant,binding:StudentDeliveryB
  const calendar=config.calendarVersion?await calendarCount(g,config.calendarVersion,config.day,config.timeZone,date,takeCalendarRead):null;
  if(config.calendarVersion&&!calendar)return none;
  const calendarDetails=calendar?{calendarStatus:calendar.status,...(calendar.checkedAt!==undefined?{calendarCheckedAt:calendar.checkedAt}:{})}:{};
- const receipt={...latest,...calendarDetails};
+ const commitments=counts.commitmentCount;
+ const commitmentDetails=commitments?{commitmentStatus:commitments.status,...(commitments.checkedAt!==undefined?{commitmentCheckedAt:commitments.checkedAt}:{})}:{};
+ const receipt={...latest,...calendarDetails,...commitmentDetails};
  const witness={sql:gate.sql+counts.guard.sql+(calendar?.guard?.sql??''),bindings:[...gate.bindings,...counts.guard.bindings,...(calendar?.guard?.bindings??[])]};
- if(!counts.count&&!calendar?.notable){
+ if(!counts.count&&!calendar?.notable&&commitments?.status!=='unavailable'){
   const saved=await writeAgenda(g,raw,{...advanced,latest:{...receipt,status:'empty'}},witness,now);
   return {status:saved?'empty':null,attempted:false};
  }

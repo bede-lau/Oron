@@ -774,3 +774,9 @@ A server-only lease per channel holds an opaque callback capability and a sealed
 ## 2026-12-03 · Bind quoted Calendar edits to the full provider title
 
 Persist the exact quote in the existing Calendar task state. Remove quoted content when interpreting the date and requested operation. Separate exact matching from the conversational person matcher, and recheck the raw provider title on the exact event before drafting. Scope model selection to the existing Calendar edit operation while retaining the owner’s title, date and location in the handler. Preserve the legacy edit path for requests that name a person without a quoted event title.
+
+## 3 December · Add confirmed commitments to the student agenda
+
+Use the existing private commitment projection to show deadlines and distinct follow-ups in Your day. Keep the existing full unfinished list for items outside the selected day. Home Assistant's Todoist calendar uses explicit due windows and separates task state from presentation. Reuse Oron's saved local times, status, source identity and private workspace controls. [Home Assistant Todoist calendar](https://github.com/home-assistant/core/blob/dev/homeassistant/components/todoist/calendar.py)
+
+Extend the reviewed Telegram agenda with a separate, default-off commitment count. Count each currently unfinished commitment once when its deadline falls before the end of the chosen local day, or its scheduled follow-up falls during that day. Include earlier unfinished deadlines so they remain visible. Only the aggregate leaves the private workspace. Existing agenda schedules, reminder counts, Calendar access and on-demand Telegram privacy keep their previous behavior. Recheck the owner's enrolled workspace, reviewed private chat and exact selected record revisions before handing off. A commitment source that cannot be checked gets an unavailable label, never a zero count. [Zulip digest](https://github.com/zulip/zulip/blob/main/zerver/lib/digest.py)

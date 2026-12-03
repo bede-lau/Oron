@@ -872,3 +872,13 @@ A saved direct-channel watch registers a bounded local reference on its first au
 | Settings and source views | An exact keyless channel review shows that push must be verified. Existing video-link and keyed watchers continue through the official Data API. Older saved channels can adopt a verified push source on a successful check. The original video link and date appear for an accepted public event. | Browser flow and opt-in production callback check. |
 
 Signed push events report first-seen videos with a publication time after the active watch cutoff. Google does not attach an event type or guarantee that an item is still public by the time an alert appears. The alert preserves the source link and publication date. Receiving the provider's challenge proves subscription verification. A real qualifying notification is needed to establish live end-to-end delivery.
+
+### Reviewed open-commitment counts and private timeline
+
+The agenda review, confirmation receipt and encrypted schedule represent commitment inclusion as an optional true flag. Existing schedules without the flag continue with the same eligibility and copy. A reviewed schedule sends only an aggregate into its bound private Telegram chat. It exports no commitment details. The independent private Day projection continues to show the original commitments and uses their confirmed deadline or follow-up in the selected day.
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Private timeline | Only unfinished saved commitments. Render a deadline and a distinctly timed follow-up in the selected time zone. An equal timestamp has one row. Keep the original commitment lifecycle and stable identity. | Signed Day fixture, selected-date conversion, edit or close and peer isolation. |
+| Scheduled count | Count each still-open commitment at most once. Include deadlines before the end of the chosen day, including overdue ones, and follow-ups inside the day. Keep separate reminder, study goal and workout counts. | Signed review, overlapping times, overdue and tomorrow, explicit opt-in, older schedule, completed and dismissed exclusion. |
+| Consent and delivery | The count is evaluated at the scheduler's attempt, respecting the reviewed chat, grants, quiet hours and per-day receipt. A change to the scoped record set suppresses the old observation. If an unreadable private record can affect the aggregate, label it unavailable and keep the ordinary available counts. | Late change, checked zero, unavailable status, peer denial, two unattended wakes and duplicate suppression. |

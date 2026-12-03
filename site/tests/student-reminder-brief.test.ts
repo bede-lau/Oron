@@ -103,6 +103,33 @@ test('an exact person-bearing web reminder can be deliberately converted into a 
  assert.ok(!f.sends.some(item=>item.chatId==='202'));
 });
 
+test('the private Day timeline shows commitment deadlines and distinct follow-ups without duplicates or Telegram disclosure',async t=>{
+ const f=await setup(t);
+ const save=async(task:string,followUp:{date:string;time:string;timeZone:string}|null,deadlineTime='16:00')=>{
+  const captured=await f.call(one,{operation:'review-pasted-commitment',text:task,timeZone:'UTC',version:null});
+  assert.equal(captured.data.stage,'pending');
+  const reviewed=await f.call(one,{operation:'review-commitment',version:captured.data.version,fields:{task,person:'Maya',personState:'named',date:'2026-11-26',time:deadlineTime,timeZone:'UTC',followUp}});
+  assert.equal(reviewed.data.stage,'review');
+  assert.equal((await f.call(one,{text:'confirm reminder',version:reviewed.data.version})).data.stage,'saved');
+ };
+ await save('ask Maya about the group project',{date:'2026-11-26',time:'18:00',timeZone:'UTC'});
+ await save('send Maya the final slides',{date:'2026-11-26',time:'16:00',timeZone:'UTC'});
+ await save('return Maya’s borrowed book',null,'20:00');
+ const brief=(await f.brief(one,'tomorrow','UTC')).data;
+ assert.deepEqual(brief.items?.map(item=>[item.title,item.kind,item.at]),[
+  ['ask Maya about the group project','Commitment deadline',Date.parse('2026-11-26T16:00:00Z')],
+  ['send Maya the final slides','Commitment deadline',Date.parse('2026-11-26T16:00:00Z')],
+  ['ask Maya about the group project','Commitment follow-up',Date.parse('2026-11-26T18:00:00Z')],
+  ['return Maya’s borrowed book','Commitment deadline',Date.parse('2026-11-26T20:00:00Z')],
+ ]);
+ assert.equal(brief.commitments?.length,3,'the existing unfinished commitment list remains available');
+ assert.equal(brief.reminders?.length,2,'the existing reminder list remains available');
+ assert.equal((await f.brief(two,'tomorrow','UTC')).data.items?.length,0,'another student cannot see these private timeline rows');
+ await f.link(one,101);
+ const telegram=await f.say(101,'show me my brief for tomorrow');
+ assert.doesNotMatch(telegram,/ask Maya about the group project|send Maya the final slides|return Maya’s borrowed book/,'on-demand Telegram briefs do not disclose private commitment details');
+});
+
 test('an explicitly submitted pasted note opens only a private commitment review',async t=>{
  const f=await setup(t);
  const note='what is on my calendar tomorrow';

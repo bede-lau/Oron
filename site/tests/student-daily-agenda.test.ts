@@ -5,9 +5,12 @@ import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
 import {setupAgendaCalendar} from './student-agenda-calendar-fixture.ts';
 import type {AgendaReview,AgendaView} from '../lib/oron/student-daily-agenda.ts';
+import type {CommitmentChangeReview,CommitmentItem} from '../lib/oron/student-commitment-lifecycle.ts';
+import type {CommitmentTime} from '../lib/oron/student-commitment-capture.ts';
+import type {StudentDayResult} from '../lib/oron/student-reminder-brief.ts';
 import type {StudentStudyGoal,StudyGoalReview} from '../lib/oron/student-study-goals.ts';
 const {nextAgenda}=await import('../lib/oron/student-daily-agenda.ts');
-const a='student-a',b='student-b',path='/api/student-workspace/daily-agenda',study='/api/student-workspace/study-goals';
+const a='student-a',b='student-b',path='/api/student-workspace/daily-agenda',study='/api/student-workspace/study-goals',dayPath='/api/student-workspace/day';
 const iso=(clock:string)=>Date.parse('2027-01-18T'+clock+':00Z');
 async function ok<T>(r:Response){assert.equal(r.status,200,await r.clone().text());return await r.json() as T;}
 async function setup(t:TestContext){
@@ -22,6 +25,23 @@ async function setup(t:TestContext){
   if(!notify)return goal;
   return ok<StudentStudyGoal>(await f.request(who,study,'POST',{operation:'enableTelegram',id:goal.id,version:goal.version}));
  };
+ const commit=async(who:string,task:string,date:string,time:string,followUp:CommitmentTime|null=null)=>{
+  const post=(body:object)=>f.request(who,dayPath,'POST',body).then(ok<StudentDayResult>);
+  const capture=await post({text:'Capture a commitment: '+task,timeZone:'Europe/London'});
+  assert.equal(capture.stage,'pending');
+  const review=await post({operation:'review-commitment',version:capture.version,fields:{task,person:'Private Person',personState:'named',date,time,timeZone:'Europe/London',followUp}});
+  assert.equal(review.stage,'review',review.message);
+  assert.equal((await post({text:'confirm reminder',version:review.version})).stage,'saved');
+  const result=await ok<StudentDayResult>(await f.request(who,dayPath+'?day=today&zone=Europe%2FLondon'));
+  const item=result.commitments?.find(c=>c.fields.task===task);
+  assert.ok(item);
+  return item;
+ };
+ const closeCommitment=async(who:string,item:CommitmentItem,action:'complete'|'dismiss')=>{
+  const review=await ok<CommitmentChangeReview>(await f.request(who,dayPath,'POST',{operation:'review-commitment-change',id:item.id,version:item.version,action}));
+  const {id,version,review:revision,token}=review;
+  return ok(await f.request(who,dayPath,'POST',{operation:'confirm-commitment-change',id,version,review:revision,token}));
+ };
  const secret='student-agenda-fixture-only-'.repeat(3);Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true'});
  const {POST}=await import('../app/api/[...path]/route.ts');
  const tick=async()=>{
@@ -31,7 +51,7 @@ async function setup(t:TestContext){
   const run=await POST(new Request('http://localhost'+ingress,{method:'POST',body:'{}',headers:{'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,'x-oron-scheduler-caller':identity,authorization:'Oron-HMAC-v2 '+sig}}));
   assert.equal(run.status,200);
  };
- return {...f,api,view,review,confirm,save,tick,set:(n:number)=>{now=n;}};
+ return {...f,api,view,review,confirm,save,commit,closeCommitment,tick,set:(n:number)=>{now=n;}};
 }
 test('two signed student schedules send only bound counts after quiet hours, skip empty and retain exact acknowledgement',async t=>{
  const f=await setup(t);await f.link(a,101);await f.link(b,202);
@@ -213,4 +233,80 @@ test('signed daily agenda counts only enabled workout routines and withholds nam
  await ok(await f.confirm(a,review.token));
  f.set(iso('08:00'));await f.tick();await f.tick();
  assert.deepEqual(f.sends,[{chatId:'101',text:review.sample}]);
+});
+
+
+test('selected commitment counts use confirmed deadlines and follow-ups, with one count per private item',async t=>{
+ const f=await setup(t);
+ await f.link(a,101);await f.link(b,202);
+ await f.commit(a,'Earlier deadline','2027-01-18','06:15');
+ await f.commit(a,'On day and also followed up','2027-01-18','16:00',{date:'2027-01-18',time:'11:00',timeZone:'Europe/London'});
+ await f.commit(a,'Later deadline with follow-up today','2027-01-20','16:00',{date:'2027-01-18',time:'12:00',timeZone:'Europe/London'});
+ await f.commit(a,'Tomorrow only','2027-01-19','16:00');
+ await f.closeCommitment(a,await f.commit(a,'Completed item','2027-01-18','16:00'),'complete');
+ await f.closeCommitment(a,await f.commit(a,'Dismissed item','2027-01-18','16:00'),'dismiss');
+ await f.commit(b,'Peer private item','2027-01-18','16:00');
+ await f.save(a,'14:00','Workspace reminder, not a commitment',false,true);
+
+ const untouched=await f.review(a);
+ assert.equal(untouched.includeCommitments,undefined);
+ assert.doesNotMatch(untouched.sample,/commitment/);
+ const tomorrow=await f.review(a,{day:'tomorrow',includeCommitments:true});
+ assert.match(tomorrow.sample,/2027-01-19.*3 open commitments$/);
+ const review=await f.review(a,{includeCommitments:true});
+ assert.equal(review.sample,'2027-01-18 · 0 reminders · 0 study goals · 3 open commitments');
+ assert.equal(review.includeCommitments,true);
+ assert.equal((await f.confirm(b,review.token)).status,409);
+ assert.equal((await f.api(a,{operation:'confirm',token:review.token,includeCommitments:false})).status,400);
+ assert.equal((await f.api(a,{operation:'review',version:null,day:'today',time:'08:00',timeZone:'UTC',includeCommitments:'true'})).status,400);
+ assert.equal((await ok<AgendaView>(await f.confirm(a,review.token))).includeCommitments,true);
+ assert.equal((await ok<AgendaView>(await f.confirm(b,(await f.review(b)).token))).includeCommitments,undefined);
+ f.set(iso('06:50'));await f.tick();assert.deepEqual(f.sends,[]);
+ f.set(iso('07:00'));await Promise.all([f.tick(),f.tick()]);await f.tick();
+ assert.deepEqual(f.sends,[{chatId:'101',text:review.sample}]);
+ const saved=await f.view();
+ assert.equal(saved.latest?.status,'sent');
+ assert.equal(saved.latest?.commitmentStatus,'checked');
+ assert.equal(saved.latest?.commitmentCheckedAt,iso('07:00'));
+ assert.equal((await f.view(b)).latest?.status,'empty');
+ assert.doesNotMatch(JSON.stringify({preview:review.sample,sends:f.sends,receipt:saved.latest}),/Private Person|Earlier deadline|Peer private|Later deadline|Tomorrow only/);
+});
+
+test('a commitment resolved at the send fence suppresses a stale agenda and the fresh empty result stays quiet',async t=>{
+ const f=await setup(t);await f.link(a,101);
+ const item=await f.commit(a,'Race boundary','2027-01-18','16:00');
+ await ok(await f.confirm(a,(await f.review(a,{includeCommitments:true})).token));
+ const row=f.sqlite.prepare("SELECT data FROM records WHERE id=? AND kind='student-study-goal'").get(item.id)!;
+ const data=JSON.parse(String(row.data));
+ const {seal,unseal}=await import('../lib/oron/store.ts');
+ const {studentWorkspace}=await import('../lib/oron/student-workspace.ts');
+ const access=await studentWorkspace(a);
+ assert.equal(access.mode,'student');
+ const context=access.grant.scope+':study-goal:'+item.id;
+ const before=JSON.parse(await unseal(data.payload,context));
+ const payload=await seal(JSON.stringify({...before,status:'stopped',lastCheckedAt:iso('07:00'),nextDueAt:null}),context);
+ f.onNext("SELECT 1 AS ok FROM records WHERE owner=? AND id=? AND kind=? AND json_extract(data,'$.generation')",()=>{
+  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.version','closed-after-count','$.payload',?) WHERE id=?").run(payload,item.id);
+ });
+ f.set(iso('07:00'));
+ await f.tick();
+ assert.equal(f.sends.length,0);
+ await f.tick();
+ assert.equal((await f.view()).latest?.status,'empty');
+ assert.equal((await f.view()).latest?.commitmentStatus,'checked');
+ assert.equal(f.sends.length,0);
+});
+
+test('unreadable private commitment data reports unavailable without suppressing available goal counts',async t=>{
+ const f=await setup(t);await f.link(a,101);
+ const item=await f.commit(a,'Unreadable private title','2027-01-18','16:00');
+ await f.save(a,'15:00','Valid local study goal');
+ await ok(await f.confirm(a,(await f.review(a,{includeCommitments:true})).token));
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.payload','unreadable') WHERE id=?").run(item.id);
+ f.set(iso('07:00'));await f.tick();await f.tick();
+ assert.deepEqual(f.sends,[{chatId:'101',text:'2027-01-18 · 0 reminders · 1 study goal · Open commitments unavailable'}]);
+ const receipt=(await f.view()).latest;
+ assert.equal(receipt?.status,'sent');
+ assert.equal(receipt?.commitmentStatus,'unavailable');
+ assert.equal(receipt?.commitmentCheckedAt,undefined);
 });

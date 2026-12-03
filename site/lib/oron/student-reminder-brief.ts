@@ -12,7 +12,7 @@ import {studentMutationGuard,type StudentGrant} from './student-workspace';
 import {db,keyGet,seal,unseal} from './store';
 
 export const studentChatHelp='I can show your private brief for today or tomorrow, set a one-time reminder, or help with a study goal. Try “Remind me to return my book tomorrow at 16:00 Europe/London”.';
-export type DayItem={id:string;version:string;title:string;kind:'Reminder'|'Study goal'|'Workout routine'|'Imported calendar';time:string;at:number;file?:string};
+export type DayItem={id:string;version:string;title:string;kind:'Reminder'|'Study goal'|'Workout routine'|'Commitment deadline'|'Commitment follow-up'|'Imported calendar';time:string;at:number;file?:string};
 type ReminderCommitmentCandidate=Pick<CommitmentFields,'person'|'date'|'time'|'timeZone'>;
 export type StudentDayResult={message:string;commitments?:CommitmentItem[];captureText?:string;commitmentFields?:CommitmentFields;reminderCommitment?:ReminderCommitmentCandidate;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean;workspaceOnly?:true;overdue?:boolean;commitment?:{person:string|null}}[];date?:string;timeZone?:string;calendarVersion?:string|null};
 type Options={commitmentFields?:CommitmentFields;reviewReminderAsCommitment?:boolean;pastedCommitment?:boolean;sourceGuard?:ReturnType<typeof studentMutationGuard>;binding?:StudentDeliveryBinding;updateId?:number;version?:string|null;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
@@ -37,7 +37,22 @@ export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',
  const start=zonedTimeToUtc(date,'00:00',zone),end=zonedTimeToUtc(addLocalDays(date,1),'00:00',zone);
  const items:DayItem[]=[];
  for(const g of goals){
-  if(g.status!=='active'||g.nextDueAt===null)continue;
+  if(g.status!=='active')continue;
+  const commitment=commitmentItem(g,now);
+  if(commitment){
+   if(commitment.status!=='Unfinished')continue;
+   const addTimelineItem=(kind:'Commitment deadline'|'Commitment follow-up',at:number)=>{
+    if(at>=start&&at<end)items.push({id:g.id+'-'+(kind==='Commitment deadline'?'deadline':'follow-up'),version:g.version,title:commitment.fields.task,kind,time:localDateTime(at,zone).time,at});
+   };
+   addTimelineItem('Commitment deadline',commitment.deadlineAt);
+   const followUp=commitment.fields.followUp;
+   if(followUp){
+    const followUpAt=zonedTimeToUtc(followUp.date,followUp.time,followUp.timeZone);
+    if(followUpAt!==commitment.deadlineAt)addTimelineItem('Commitment follow-up',followUpAt);
+   }
+   continue;
+  }
+  if(g.nextDueAt===null)continue;
   const regular=nextStudentGoalOccurrence(g.schedule,g.timeZone,Math.max(start-1,g.nextDueAt-1));
   const times=g.deferredFrom!==undefined?[g.nextDueAt,regular]:[regular];
   for(const at of times){
