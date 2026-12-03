@@ -100,7 +100,9 @@ const properties={title:nullableText,start:nullableText,end:nullableText,timeZon
 
 const CALENDAR_COPY_SELECTION=/^(?:(?:just|only)\s+)?(?:an?\s+|the\s+|my\s+)?calendar copy(?:\s+(?:only|please))*[\s.!]*$/i;
 const CALENDAR_COPY_COMMAND=/^(?:(?:can|could|would) you\s+)?(?:(?:please|just|only)\s+)*(?:add|put|copy)\s+(.+?)\s+(?:to|on|in|onto)\s+(?:(?:my|the|our|google|primary|personal)\s+)*calendar(?:\s+(?:only|please))*[.!?]*$/i;
-const MIXED_BOOKING_COMMAND=/(?:\b(?:and|or|then|also|plus)\b|,)\s*(?:(?:then|also|please)\s+)*(?:book|reserve|register|enrol+|rsvp|sign|buy|get|pay)\b/i;
+const COORDINATED_ACTION=/(?:\b(?:and|or|then|also|plus)\b|[,.:–—])\s*(?:(?:then|also|please)\s+)*(?:add|put|copy|schedule|create|save|note|book|reserve|register|enrol+|rsvp|sign|buy|get|join|pay)\b/i;
+const PROVIDER_LIST_DESTINATION=/\b(?:to|on|onto|in)\s+(?:[\p{L}\p{N}'’-]+\s+){0,4}(?:wait(?:ing)?[ -]?list|guest[ -]?list|booking list|registration list)\b/iu;
+const NON_EVENT_SELECTION=/^(?:(?:just|only)\s+)*(?:me|us|myself|ourselves|no|none|nothing|neither)\b|\bnor\b/i;
 
 /** Resolve an offered slot from the owner's latest explicit Calendar-only instruction. */
 function selectsCalendarCopy(answer:string){
@@ -108,7 +110,7 @@ function selectsCalendarCopy(answer:string){
  const command=ownerDirectiveText(answer);
  if(!command||ADVICE.test(command)||NEGATED.test(command))return false;
  const selectedEvent=CALENDAR_COPY_COMMAND.exec(command)?.[1];
- return !!selectedEvent&&!/[.;!?]/.test(selectedEvent)&&!MIXED_BOOKING_COMMAND.test(selectedEvent);
+ return !!selectedEvent&&!/[;!?]/.test(selectedEvent)&&!NON_EVENT_SELECTION.test(selectedEvent)&&!COORDINATED_ACTION.test(selectedEvent)&&!PROVIDER_LIST_DESTINATION.test(selectedEvent);
 }
 export const SLOT_INTENT_QUESTION='For a calendar copy to review, reply “Calendar detail: calendar copy”. For the actual booking, send me the provider link';
 

@@ -903,4 +903,4 @@ Whole signed workspace responses retain their ordered, exact evidence. Synthetic
 
 ## Verify a natural Calendar follow-up
 
-Send a signed Telegram schedule request with an ambiguous offered poster. Mixed provider booking and Calendar instructions, as well as negated requests, retain the intent question. A single explicit Calendar instruction shows the selected session from the same image. Verify zero writes and no action before Prepare, followed by a draft that still requires approval.
+Send a signed Telegram schedule request with an ambiguous offered poster. Mixed provider booking and Calendar instructions retain the intent question, including a waitlist and Calendar that share one verb. Negated or empty selections also retain the question. Ordinary periods in a time or venue name preserve a valid selection. A single explicit Calendar instruction shows the selected session from the same image. Verify zero writes and no action before Prepare, followed by a draft that still requires approval.
