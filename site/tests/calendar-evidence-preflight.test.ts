@@ -21,8 +21,8 @@ registerHooks({
   return next(specifier,context);
  },
  load(url,context,next){
-  if(url==='oron-evidence:env')return {format:'module',source:'export const env=globalThis.__oronEvidenceEnv;',shortCircuit:true};
-  if(url==='oron-evidence:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};
+  if(url==='oron-evidence:env')return {format:'module',source:'export const env=globalThis.__oronEvidenceEnv; export function waitUntil(work){globalThis.__oronEvidenceDeferred?.push(work);}',shortCircuit:true};
+  if(url==='oron-evidence:identity')return {format:'module',source:'export async function getChatGPTUser(){return globalThis.__oronEvidenceOwner??null;}',shortCircuit:true};
   return next(url,context);
  }
 });
@@ -316,6 +316,72 @@ const APPLICATION_RECEIPT:Mail={
  ...ACCEPTANCE,id:'m-application',subject:'Application received: DevDay Community Hackathon: London',
  body:'We received your application to the OpenAI Codex hackathon. We will contact you to confirm attendance.\n\nSunday, November 1\n9:00 AM - 7:30 PM GMT\n\nLocation\nHoxton Docks',
 };
+
+test('the signed owner invitation route keeps Calendar changes behind exact approval',async t=>{
+ const cancelled={...ACCEPTANCE,id:'m-cancel',ics:ICS.replace('METHOD:REQUEST','METHOD:CANCEL')};
+ const scenarios=[
+  {name:'acceptance attachment',mail:[{...ACCEPTANCE,icsAttachment:true}],completion:'approval_required',run:true},
+  {name:'accepted event already present',mail:[ACCEPTANCE],existing:true,completion:'evidence_ready'},
+  {name:'pending letter before the acceptance in the provider result',mail:[{...APPLICATION_RECEIPT,threadId:'same',receivedAt:NOW-1000},{...ACCEPTANCE,threadId:'same',receivedAt:NOW-2000}],completion:'needs_input'},
+  {name:'pending letter after the acceptance in the provider result',mail:[{...ACCEPTANCE,threadId:'same',receivedAt:NOW-2000},{...APPLICATION_RECEIPT,threadId:'same',receivedAt:NOW-1000}],completion:'needs_input'},
+  {name:'cancelled calendar attachment',mail:[cancelled,ACCEPTANCE],completion:'needs_input'},
+  {name:'failed Gmail request',mail:[ACCEPTANCE],gmailStatus:503,completion:'needs_input'},
+ ];
+ const {POST}=await import('../app/api/[...path]/route.ts');
+ for(const scenario of scenarios)await t.test(scenario.name,async child=>{
+  const f=fixture(child);await f.connect();
+  const globals=globalThis as unknown as Data;
+  const deferred:Promise<unknown>[]=[];
+  globals.__oronEvidenceOwner={userId:'owner',fullName:'Fixture Owner',email:'owner@example.test'};
+  globals.__oronEvidenceDeferred=deferred;
+  child.after(()=>{delete globals.__oronEvidenceOwner;delete globals.__oronEvidenceDeferred;});
+  f.sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('owner','owner',NOW);
+  f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('invitation-chat','owner','conversation',JSON.stringify({title:'Invitation',preview:'',messageCount:0}),NOW,NOW);
+  f.mailbox.push(...scenario.mail);
+  if(scenario.existing)f.events.push(INVITE);
+  if(scenario.gmailStatus)f.gmailStatus=scenario.gmailStatus;
+  const exchanges:Data[]=[];
+  const normalize=(value:unknown)=>JSON.parse(JSON.stringify(value,(key,item)=>{
+   if(key==='performance')return undefined;
+   if(key==='lookupIdentity'&&item?.hash)return {...item,hash:'fixture-connection-witness'};
+   return typeof item==='string'?item.replace(/\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/gi,'fixture-uuid'):item;
+  }));
+  const post=async(path:string,body:object)=>{
+   const response=await POST(new Request('https://oron.example/api/'+path,{method:'POST',headers:{origin:'https://oron.example','content-type':'application/json'},body:JSON.stringify(body)}));
+   const result=await response.json() as Data;
+   while(deferred.length)await Promise.allSettled(deferred.splice(0));
+   exchanges.push({path:normalize(path),status:response.status,headers:Object.fromEntries(response.headers),body:normalize(result)});
+   assert.equal(response.status,200,JSON.stringify(result));
+   return result;
+  };
+  const turn={message:LIVE,conversationId:'invitation-chat',requestId:'00000000-0000-4000-8000-000000001670'};
+  const result=await post('chat',turn);
+  assert.equal(result.completion.status,scenario.completion);
+  assert.equal(f.inserted.length,0);
+  assert.equal(f.actionCount(),scenario.run?1:0);
+  assert.ok(f.gmailListCalls()>0);
+  if(scenario.run){
+   const drafts=await ownerActions().list('owner'),draft=drafts[0];
+   assert.deepEqual(draft.payload,EXPECTED);
+   const calls=f.requests.length;
+   const replay=await post('chat',turn);
+   assert.equal(replay.replayed,true);
+   assert.equal(f.requests.length,calls);
+   const actionPath='actions/'+draft.id+'/';
+   const inspected=await post(actionPath+'inspect',{revision:draft.revision});
+   const approved=await post(actionPath+'approve',{revision:inspected.revision});
+   assert.equal(approved.status,'approved');
+   assert.equal(f.inserted.length,0);
+   const done=await post(actionPath+'execute',{revision:approved.revision});
+   assert.equal(done.status,'succeeded');
+   assert.equal(done.receipt?.verified,true);
+   assert.equal(inspected.lookupIdentity.hash,approved.lookupIdentity.hash);
+   assert.equal(approved.lookupIdentity.hash,done.lookupIdentity.hash);
+   assert.equal(f.inserted.length,1);
+  }
+  if(process.env.ORON_INVITATION_ROUTE_TRACE==='1')console.log('oron.invitation.route '+JSON.stringify(normalize({name:scenario.name,exchanges,requests:f.requests.map(({url,method,body})=>({url:url.href,method,body})),inserted:f.inserted})));
+ });
+});
 
 test('an application receipt with usable dates and an attached invite does not verify registration or draft a calendar event',async t=>{
  const f=fixture(t);await f.connect();f.mailbox.push(APPLICATION_RECEIPT);

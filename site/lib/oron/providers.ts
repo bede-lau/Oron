@@ -161,30 +161,24 @@ function decodeHtmlEntities(value: string): string {
   });
 }
 
-/** Converts a bounded Gmail HTML part to inert readable text. It never interprets markup as code or fetches links. */
-function htmlToText(html: string, limit: number): string {
-  const output: string[] = [];
-  const anchors: {href: string; start: number}[] = [];
+type VisibleHtmlToken = {kind: "text"; value: string} | {kind: "bare"} | {kind: "tag"; name: string; closing: boolean; attributes: string};
+
+function visitVisibleHtml(html: string, limit: number, visit: (token: VisibleHtmlToken) => void, complete?: () => boolean): void {
   const suppressed: string[] = [];
-  let length = 0;
-  const append = (text: string): void => {
-    if (length >= limit + 1 || !text) return;
-    const remaining = limit + 1 - length;
-    const bounded = text.slice(0, remaining);
-    output.push(bounded);
-    length += bounded.length;
-  };
   const tokens = html.slice(0, Math.min(html.length, Math.max(8192, (limit + 1) * 8)))
     .match(/<!--[\s\S]*?-->|<\/?[a-zA-Z][^>]*>|[^<]+|</g) ?? [];
   for (const token of tokens) {
-    if (length >= limit + 1) break;
+    if (complete?.()) break;
     if (!token.startsWith("<")) {
-      if (!suppressed.length) append(decodeHtmlEntities(token));
+      if (!suppressed.length) visit({kind: "text", value: token});
       continue;
     }
     if (token.startsWith("<!--")) continue;
     const tag = token.match(/^<\s*(\/?)\s*([a-zA-Z][\w:-]*)\b([^>]*)>/);
-    if (!tag) { if (!suppressed.length && token === "<") append(token); continue; }
+    if (!tag) {
+      if (!suppressed.length && token === "<") visit({kind: "bare"});
+      continue;
+    }
     const closing = Boolean(tag[1]);
     const name = tag[2].toLowerCase();
     if (suppressed.length) {
@@ -199,24 +193,43 @@ function htmlToText(html: string, limit: number): string {
       if (!/\/\s*>$/.test(token)) suppressed.push(name);
       continue;
     }
+    visit({kind: "tag", name, closing, attributes: tag[3]});
+  }
+}
+
+function gmailAnchorHref(attributes: string): string {
+  const href = attributes.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  if (!href) return "";
+  try {
+    const url = new URL(decodeHtmlEntities(href[1] ?? href[2] ?? href[3] ?? ""));
+    return url.protocol === "https:" && !url.username && !url.password && url.href.length <= 2048 ? url.href : "";
+  } catch { return ""; }
+}
+
+/** Converts a bounded Gmail HTML part to inert readable text. It never interprets markup as code or fetches links. */
+function htmlToText(html: string, limit: number): string {
+  const output: string[] = [];
+  const anchors: {href: string; start: number}[] = [];
+  let length = 0;
+  const append = (text: string): void => {
+    if (length >= limit + 1 || !text) return;
+    const bounded = text.slice(0, limit + 1 - length);
+    output.push(bounded);
+    length += bounded.length;
+  };
+  visitVisibleHtml(html, limit, token => {
+    if (token.kind === "text") { append(decodeHtmlEntities(token.value)); return; }
+    if (token.kind === "bare") { append("<"); return; }
+    const {name, closing, attributes} = token;
     if (name === "a") {
-      if (!closing) {
-        const href = tag[3].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-        let safeHref = "";
-        if (href) {
-          try {
-            const url = new URL(decodeHtmlEntities(href[1] ?? href[2] ?? href[3] ?? ""));
-            if (url.protocol === "https:" && !url.username && !url.password && url.href.length <= 2048) safeHref = url.href;
-          } catch { /* Invalid or relative destinations are omitted. */ }
-        }
-        anchors.push({href: safeHref, start: length});
-      } else {
+      if (!closing) anchors.push({href: gmailAnchorHref(attributes), start: length});
+      else {
         const anchor = anchors.pop();
         if (anchor?.href && length > anchor.start) append(` (${anchor.href})`);
       }
     }
     if (BLOCK_HTML_TAGS.has(name)) append("\n");
-  }
+  }, () => length >= limit + 1);
   return output.join("").replace(/[\t\f\v ]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
@@ -224,48 +237,19 @@ function htmlToText(html: string, limit: number): string {
 function htmlLinksMissingFromPlaintext(html: string, plaintext: string, limit: number): string {
   const links: {href: string; label: string}[] = [];
   const anchors: {href: string; label: string}[] = [];
-  const suppressed: string[] = [];
-  const tokens = html.slice(0, Math.min(html.length, Math.max(8192, (limit + 1) * 8)))
-    .match(/<!--[\s\S]*?-->|<\/?[a-zA-Z][^>]*>|[^<]+|</g) ?? [];
-  for (const token of tokens) {
-    if (!token.startsWith("<")) {
-      if (!suppressed.length && anchors.length) anchors[anchors.length - 1].label += decodeHtmlEntities(token);
-      continue;
+  visitVisibleHtml(html, limit, token => {
+    if (token.kind === "text") {
+      if (anchors.length) anchors[anchors.length - 1].label += decodeHtmlEntities(token.value);
+      return;
     }
-    if (token.startsWith("<!--")) continue;
-    const tag = token.match(/^<\s*(\/?)\s*([a-zA-Z][\w:-]*)\b([^>]*)>/);
-    if (!tag) continue;
-    const closing = Boolean(tag[1]);
-    const name = tag[2].toLowerCase();
-    if (suppressed.length) {
-      if (!closing && SUPPRESSED_HTML_TAGS.has(name) && !/\/\s*>$/.test(token)) suppressed.push(name);
-      else if (closing) {
-        const index = suppressed.lastIndexOf(name);
-        if (index >= 0) suppressed.splice(index);
-      }
-      continue;
-    }
-    if (!closing && SUPPRESSED_HTML_TAGS.has(name)) {
-      if (!/\/\s*>$/.test(token)) suppressed.push(name);
-      continue;
-    }
-    if (name !== "a") continue;
-    if (!closing) {
-      const href = tag[3].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-      let safeHref = "";
-      if (href) {
-        try {
-          const url = new URL(decodeHtmlEntities(href[1] ?? href[2] ?? href[3] ?? ""));
-          if (url.protocol === "https:" && !url.username && !url.password && url.href.length <= 2048) safeHref = url.href;
-        } catch { /* Invalid or relative destinations are omitted. */ }
-      }
-      anchors.push({href: safeHref, label: ""});
-    } else {
+    if (token.kind !== "tag" || token.name !== "a") return;
+    if (!token.closing) anchors.push({href: gmailAnchorHref(token.attributes), label: ""});
+    else {
       const anchor = anchors.pop();
       const label = anchor?.label.replace(/[\t\f\v\r\n ]+/g, " ").trim() ?? "";
       if (anchor?.href && label && !plaintext.includes(anchor.href)) links.push({href: anchor.href, label});
     }
-  }
+  });
   const seen = new Set<string>();
   const output: string[] = [];
   let length = 0;
@@ -280,7 +264,8 @@ function htmlLinksMissingFromPlaintext(html: string, plaintext: string, limit: n
   return output.join("\n");
 }
 
-function collectHtmlParts(part: unknown, out: string[]): void {
+function collectMessageTextParts(part: unknown): {plain: string[]; html: string[]} {
+  const plain: string[] = [], html: string[] = [];
   const pending: {part: unknown; depth: number}[] = [{part, depth: 0}];
   let visited = 0;
   while (pending.length && visited++ < 1000) {
@@ -288,26 +273,10 @@ function collectHtmlParts(part: unknown, out: string[]): void {
     if (current.depth > 32) continue;
     const value = plainObject(current.part);
     const body = plainObject(value.body);
-    if (value.mimeType === "text/html" && typeof body.data === "string") {
-      try { out.push(decodeBase64Url(body.data)); } catch { /* Ignore malformed individual MIME parts. */ }
-    }
-    if (Array.isArray(value.parts)) {
-      for (let index = value.parts.length - 1; index >= 0; index--) pending.push({part: value.parts[index], depth: current.depth + 1});
-    }
-  }
-}
-
-function collectPlainParts(part: unknown, out: string[]): void {
-  const pending: {part: unknown; depth: number}[] = [{part, depth: 0}];
-  let visited = 0;
-  while (pending.length && visited++ < 1000) {
-    const current = pending.pop()!;
-    if (current.depth > 32) continue;
-    const value = plainObject(current.part);
-    const body = plainObject(value.body);
-    if (value.mimeType === "text/plain" && typeof body.data === "string") {
+    const output = value.mimeType === "text/plain" ? plain : value.mimeType === "text/html" ? html : null;
+    if (output && typeof body.data === "string") {
       try {
-        out.push(decodeBase64Url(body.data));
+        output.push(decodeBase64Url(body.data));
       } catch {
         // Ignore malformed individual MIME parts; the message snippet remains available.
       }
@@ -316,6 +285,7 @@ function collectPlainParts(part: unknown, out: string[]): void {
       for (let index = value.parts.length - 1; index >= 0; index--) pending.push({part: value.parts[index], depth: current.depth + 1});
     }
   }
+  return {plain, html};
 }
 
 /** A Gmail detail batch drains its active requests. Keep a confirmed access loss
@@ -1135,13 +1105,10 @@ export class GoogleClient extends ReadOnlyProvider {
     const authenticatedLumaRegistration = Boolean(lumaSender && /^mx\.google\.com\s*;/i.test(lumaAuthentication)
       && [...lumaAuthentication.matchAll(/;\s*dkim=pass[^;]*\bheader\.i=@([a-z.-]+)(?=\s|;|$)/gi)].some(match => match[1].toLowerCase() === lumaSender)
       && /;\s*dmarc=pass[^;]*\bheader\.from=([a-z.-]+)(?=\s|;|$)/i.exec(lumaAuthentication)?.[1].toLowerCase() === lumaSender);
-    const bodyParts: string[] = [];
-    collectPlainParts(message.payload, bodyParts);
+    const {plain: bodyParts, html: htmlParts} = collectMessageTextParts(message.payload);
     const snippet = typeof message.snippet === "string" ? cleanText(message.snippet, 2000) : "";
     const hasPlaintext = bodyParts.length > 0;
     let bodyCoverage: "plaintext" | "html" | "snippet_only" = bodyParts.length ? "plaintext" : "snippet_only";
-    const htmlParts: string[] = [];
-    collectHtmlParts(message.payload, htmlParts);
     if (!hasPlaintext) {
       if (htmlParts.length) {
         const rendered = htmlToText(htmlParts.join("\n"), Math.max(1, this.maxContentChars - snippet.length));
