@@ -16,12 +16,20 @@ export const COMPUTER_CHAT_DISPATCH = 'computer-chat-dispatch';
 function explicitPublicRead(message: string): ComputerReadTask | null {
   const direct = /^(?:please )?use (?:the )?cloud (?:computer|browser) to (read|inspect|summari[sz]e) ([^\n]+)$/i.exec(message.trim());
   if (direct) {
-    const urls = direct[2]?.match(/https?:\/\/[^\s<>"'\x60]+/gi) ?? [];
-    if (urls.length !== 1) return null;
+    const body = direct[2];
+    const links = [...body.matchAll(/https?:\/\/[^\s<>"'\x60]+/gi)];
+    if (links.length !== 1) return null;
+    const link = links[0];
+    const raw = link[0], offset = link.index ?? 0, end = offset + raw.length;
+    const before = body[offset - 1], after = body[end];
+    const delimited = before === '<' && after === '>' || ['"', "'", '`'].includes(before) && before === after;
+    // A bare link in a sentence can be followed by prose punctuation. Explicit delimiters preserve the literal URL.
+    const address = delimited ? raw : raw.replace(/[.,;:!?]+$/, '');
     try {
-      const url = new URL(urls[0] ?? '');
+      const url = new URL(address);
       if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null;
-      return { siteName: url.hostname, instruction: `${direct[1]} ${direct[2]}`, startUrl: url.href, kind: 'general' };
+      const instruction = address === raw ? body : `${body.slice(0, offset)}<${address}>${raw.slice(address.length)}${body.slice(end)}`;
+      return { siteName: url.hostname, instruction: `${direct[1]} ${instruction}`, startUrl: url.href, kind: 'general' };
     } catch { return null; }
   }
   return null;
