@@ -778,3 +778,7 @@ Persist the exact quote in the existing Calendar task state. Remove quoted conte
 ## 2026-12-03 · Bind Google observations to the action’s original approval
 
 Apply the Google Tasks grant check to Gmail reply follow-ups through the observer adapter. Before token acquisition and provider reads, match the connection and permissions recorded in the approved action. At proof, source and notice time, use that action’s approval hash even for older Gmail proof rows. A different grant keeps unverified work open, suppresses evidence and discloses the connection issue in status. Reusing the exact original grant preserves ordinary retry. This keeps provider and scheduler responsibilities intact and leaves verified completion history intact.
+
+## 2026-12-03 · Require Gmail receiver authentication for recipient replies
+
+Use one receiver-reported Gmail DMARC pass for the exact From domain in the reply and decision providers. The shared header check rejects absent or ambiguous Gmail results. The provider still checks the exact mailbox address, original Sent receipt, thread and execution reference. Older completed commitments keep their saved state. A requested legacy source requires an exact fresh read under the original grant. Automatic notices require stored evidence of the new check. [Gmail thread metadata](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/get) · [Authentication-Results](https://www.rfc-editor.org/rfc/rfc8601.html)

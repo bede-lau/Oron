@@ -161,7 +161,12 @@ export async function readDirectCompletion(owner:string, conversationId:string, 
   const confirmed = item.status === 'completed' && plan.state === 'verified' && evidence.verified;
   const observer = contract.observation ? commitmentObservers[contract.observation] : null;
   const observedProof = confirmed && observer ? plan.observation?.proof : undefined;
-  const connectionGuard = observedProof ? await approvedObservationConnectionGuard(owner, action, observedProof.connection) : null;
+  let connectionGuard = observedProof ? await approvedObservationConnectionGuard(owner, action, observedProof.connection) : null;
+  if (observer && observedProof && connectionGuard && !observer.verified(observedProof)) {
+    const refreshed = await observer.read(owner, action).catch(() => null);
+    connectionGuard = refreshed?.id === observedProof.id && observer.verified(refreshed)
+      ? await approvedObservationConnectionGuard(owner, action, refreshed.connection) : null;
+  }
   const proofGuard = connectionGuard ? combined(connectionGuard,guard) : guard;
   const url = observer ? observedProof && connectionGuard ? observer.source(observedProof) : undefined
     : confirmed ? (contract.receiptSource ? contract.receiptSource(action) : action.receipt?.url) : undefined;
@@ -255,7 +260,7 @@ export async function settleObservedCommitmentOutcomes(owner: string, now: numbe
     if (!claim) return;
     // Failed reads and services with no reply remain due on a later tick.
     const proof = await commitmentObservers[observation].read(owner, evidence.action).catch(() => null);
-    if (!proof) return;
+    if (!proof || !commitmentObservers[observation].verified(proof)) return;
     const connection = await approvedObservationConnectionGuard(owner, evidence.action, proof.connection);
     if (!connection) return;
     const current = planGuard(owner, { ...item, updatedAt:claim.updated_at }, claimedPlan, "'active','snoozed'");
@@ -286,7 +291,7 @@ export async function deliverObservedCommitmentNotices(owner: string, now: numbe
     if (!observation) continue;
     const where = planGuard(owner, item, plan, "'completed'");
     const evidence = item.title === plan.commitmentTitle ? await currentDirectEvidence(owner, String(item.commitment.conversationId), plan, now) : null;
-    const connection = evidence?.verified
+    const connection = evidence?.verified && commitmentObservers[observation].verified(watch.proof)
       ? await approvedObservationConnectionGuard(owner, evidence.action, watch.proof.connection) : null;
     const pair = telegramPairGuard(owner,watch.telegram);
     const guard = evidence?.verified && connection ? combined(connection,pair,evidence.guard) : null;

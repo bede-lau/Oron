@@ -9,6 +9,7 @@ type GoogleRef = NonNullable<Awaited<ReturnType<typeof googleConnection>>>['ref'
 export type ObservationProof = {
   id: string;
   url?: string;
+  gmailDomainVerified?: true;
   connection: Pick<GoogleRef, 'field' | 'fingerprint'> & { approvalHash?: string };
 };
 
@@ -56,7 +57,7 @@ async function observeGmailReply(owner: string, action: ActionRecord): Promise<O
     token: access.token, sentId: action.receipt.externalId, executionId: action.executionId,
     sender: action.target.id, recipient: action.payload.to,
   });
-  return id ? { id, connection: access.connection } : null;
+  return id ? { id, connection: access.connection, gmailDomainVerified: true } : null;
 }
 
 async function observeTaskCompletion(owner: string, action: ActionRecord): Promise<ObservationProof | null> {
@@ -75,11 +76,13 @@ async function observeTaskCompletion(owner: string, action: ActionRecord): Promi
 export const commitmentObservers = {
   'gmail-thread-reply': {
     read: observeGmailReply,
+    verified: (proof: ObservationProof) => proof.gmailDomainVerified === true,
     source: (proof: ObservationProof) => 'https://mail.google.com/mail/u/0/#all/' + encodeURIComponent(proof.id),
     notice: (title: string) => `Gmail shows a reply. I marked “${title}” done`,
   },
   'google-task-complete': {
     read: observeTaskCompletion,
+    verified: () => true,
     source: (proof: ObservationProof) => proof.url,
     notice: (title: string) => `Google Tasks shows it’s complete. I marked “${title}” done`,
   },

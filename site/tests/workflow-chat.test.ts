@@ -2368,6 +2368,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
     threadReads++;
     assert.equal(method,'GET');
     assert.equal(url.searchParams.get('format'),'metadata');
+    assert.ok(url.searchParams.getAll('metadataHeaders').includes('Authentication-Results'));
     assert.doesNotMatch(url.searchParams.get('fields')!,/body|snippet/);
     if(failThread)return new Response(null,{status:503});
     if(swapGoogleConnection){
@@ -2375,9 +2376,11 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
      await saveSettings('owner',{...await settings('owner'),googleRefreshToken:replacement});
     }
     const marker=sent[0].headers.find((field:Data)=>field.name==='Message-ID').value;
-    const received=(id:string,from:string,reference:string,options:{auto?:string;label?:string;time?:number}={})=>({
+    const received=(id:string,from:string,reference:string,options:{auto?:string;label?:string;time?:number;noAuthentication?:boolean}={})=>({
      id,threadId:'gmail-private-thread',internalDate:String(options.time??start+5_000),labelIds:[options.label??'INBOX'],
      payload:{headers:[{name:'From',value:from},{name:'References',value:reference},
+      {name:'Authentication-Results',value:'mail.example.test; dmarc=pass header.from=example.test'},
+      ...(options.noAuthentication?[]:[{name:'Authentication-Results',value:'mx.google.com;\r\n dkim=pass header.i=@example.test; dmarc=pass (p=REJECT) header.from=example.test'}]),
       ...(options.auto?[{name:'Auto-Submitted',value:options.auto}]:[])]},
     });
     const from='Maya <maya@example.test>';
@@ -2389,6 +2392,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
      received('my-own-send',from,marker,{label:'SENT'}),
      received('discarded',from,marker,{label:'SPAM'}),
      received('older',from,marker,{time:start-1}),
+     received('missing-authentication',from,marker,{noAuthentication:true,time:start+3_000}),
      ...(genuineReply?[received('exact-recipient-reply',from,'<earlier@example.test> '+marker)]:[]),
     ]});
    }
@@ -2482,7 +2486,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  failThread=false;
  await advance(48);
  assert.deepEqual([metadataReads,threadReads],[2,2],'overlapping ticks share the same claim');
- assert.equal((await commitment(replyTitle)).status,'active','old, unrelated, discarded and automatic messages cannot finish the follow-up');
+ assert.equal((await commitment(replyTitle)).status,'active','old, unrelated, discarded, automated and unauthenticated messages cannot finish the follow-up');
  assert.equal(telegram.filter(call=>call.body?.text===replyNotice).length,0);
  genuineReply=true;
  await saveSettings('owner',{...await settings('owner'),quietHours:{start:'12:00',end:'15:00'}});
@@ -2504,6 +2508,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  const completed=await commitment(replyTitle);
  assert.equal(completed.status,'completed');
  assert.equal(completed.commitment.completionPlan.observation.proof.id,'exact-recipient-reply');
+ assert.equal(completed.commitment.completionPlan.observation.proof.gmailDomainVerified,true);
  assert.equal(telegram.filter(call=>call.body?.text===replyNotice).length,0,'quiet hours defer the notice without blocking verification');
  f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.commitment.completionPlan.observation.proof.connection.approvalHash') WHERE id=?").run(completed.id);
  const legacyObservation=(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(completed.id) as {data:string}).data;
@@ -2514,7 +2519,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  const {deliverObservedCommitmentNotices}=await import('../lib/oron/commitment-action-outcome.ts');
  const attemptedNotices: string[]=[];
  await deliverObservedCommitmentNotices('owner',start+140*60_000,async message=>{attemptedNotices.push(message);});
- assert.deepEqual(attemptedNotices,[],'a legacy proof cannot send a notice under a replacement grant');
+ assert.equal(attemptedNotices.length,0,'a legacy proof cannot send a notice under a replacement grant');
  assert.ok((await commitment(replyTitle)).commitment.completionPlan.observation.noticeClaimedAt);
  f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(legacyObservation,completed.id);
  await saveSettings('owner',{...await settings('owner'),googleConnectionId:originalConnectionId});
@@ -2527,6 +2532,17 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  assert.deepEqual(sourceLinks,['https://mail.google.com/mail/u/0/#all/exact-recipient-reply']);
  await say(1049,replyStatus);
  assert.doesNotMatch(last().text,/Sources/);
+ f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.commitment.completionPlan.observation.proof.gmailDomainVerified','$.commitment.completionPlan.observation.noticeClaimedAt') WHERE id=?").run(completed.id);
+ await deliverObservedCommitmentNotices('owner',Date.now(),async message=>{attemptedNotices.push(message);});
+ assert.equal(attemptedNotices.length,0,'legacy evidence alone cannot trigger an automatic notice on the original grant');
+ genuineReply=false;
+ await say(1055,replyStatus+' Include exact sources.');
+ assert.match(last().text,/marked done/);
+ assert.doesNotMatch(JSON.stringify(last()),/Gmail shows a reply|exact-recipient-reply/);
+ genuineReply=true;
+ await say(1056,replyStatus+' Include exact sources.');
+ assert.deepEqual(last().entities.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url),sourceLinks);
+ assert.deepEqual([metadataReads,threadReads],[6,6],'a legacy source is read again before it can be cited');
  assert.equal(sent.length,1,'checking or repairing a commitment never repeats the send');
 });
 
