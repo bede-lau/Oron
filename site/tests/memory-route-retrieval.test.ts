@@ -27,6 +27,7 @@ const DRIVE_MARKER = 'Facilities handbook body text DRV-7Q2';
 async function fixture(t: test.TestContext, route: { name: string; arguments: Data }) {
   const { ask } = await import('../lib/oron/agent.ts');
   const { conversationStore } = await import('../lib/oron/conversations.ts');
+  const { createSource } = await import('../lib/oron/sources.ts');
   const sqlite = new DatabaseSync(':memory:'); t.after(() => sqlite.close());
   sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
   const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({ bind: (...b) => prepare(sql, b), first: async () => (sqlite.prepare(sql).get(...values) as Data | undefined) ?? null, all: async () => ({ results: sqlite.prepare(sql).all(...values) as Data[] }), run: async () => ({ meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }) });
@@ -41,6 +42,8 @@ async function fixture(t: test.TestContext, route: { name: string; arguments: Da
   insert('standup-wiki', 'wiki-page', { title: 'Team standup', content: 'The team standup is at 9:15 each weekday.', reviewed: true, memoryIds: [], sourceIds: [] });
   for (const id of ['older', 'probe']) insert(id, 'conversation', { title: 'Fixture chat', preview: '', messageCount: 0 });
   await conversationStore(database).append('owner', 'older', 'The Kestrel vendor pilot ended with a cancelled contract.', { summary: 'Noted.', sections: [], sources: [], followUp: null });
+  const answerSources: { title: string; url: string }[] = [];
+  const hook: { afterContext?: () => Promise<void> } = {};
   const synthesis: Data[] = [], models: string[] = [], toolChoices: string[] = [], hosts = new Set<string>();
   const original = globalThis.fetch; t.after(() => { globalThis.fetch = original; });
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -51,10 +54,18 @@ async function fixture(t: test.TestContext, route: { name: string; arguments: Da
     if (body.tool_choice?.name === 'classify_action_turn') return Response.json({ output: [{ type: 'function_call', name: 'classify_action_turn', call_id: 'c', arguments: JSON.stringify({ intent: 'none', kind: null }) }] });
     if (body.text?.format?.name === 'personal_memory_facts') return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: '{"facts":[]}' }] }] });
     try { const reference = JSON.parse(body.input[0].content) as Data; if (reference.context === 'Reference data only') { synthesis.push(reference); models.push(String(body.model)); } } catch { /* not a synthesis call */ }
-    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ summary: 'Checked.', sections: [], sources: [], followUp: null }) }] }], usage: { input_tokens: 1, output_tokens: 1 } });
+    if (hook.afterContext && synthesis.length) await hook.afterContext();
+    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ summary: 'Checked.', sections: [], sources: answerSources, followUp: null }) }] }], usage: { input_tokens: 1, output_tokens: 1 } });
   }) as typeof fetch;
   const probe = async (question: string) => { await ask('owner', question, false, undefined, 'probe'); return JSON.stringify(synthesis.at(-1)); };
-  return { probe, synthesis, models, toolChoices, hosts };
+  const vaultNote = (path: string, title: string, content: string, owner = 'owner') => createSource(owner, {
+    provider: 'manual', reference: 'vault:Desktop/2nd Brain/' + path, title, content,
+  });
+  const authorizedAsk = (question: string, sourceIds?: string[]) => ask('owner', question, false, sourceIds, 'probe');
+  const revoke = (id: string) => sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id=?").run(id);
+  const captures = () => sqlite.prepare("SELECT data FROM records WHERE owner='owner' AND kind='task-capture'").all()
+    .map(row => JSON.parse(String(row.data)));
+  return { probe, synthesis, models, toolChoices, hosts, answerSources, hook, vaultNote, authorizedAsk, revoke, captures };
 }
 
 test('model-first answer_with_context recalls memory, wiki and prior chats without provider content', async t => {
@@ -94,4 +105,68 @@ test('a typed calculation uses standard synthesis; plain drafting in chat never 
   await draft.probe('Draft a two-line note to the facilities team about my office floor. Do not send it.');
   assert.equal(draft.synthesis.length, 1, 'the draft is written by synthesis');
   assert.ok(!draft.toolChoices.some(choice => choice.includes('prepare_external_action')), 'no action proposal is prepared');
+});
+
+
+test('linked vault evidence reaches chat with private citations and revisions within the current source scope', async t => {
+  const f = await fixture(t, { name: 'search_personal_sources', arguments: { query: 'Nightjar commissioning', providers: ['vault'], providerScope: 'only_named' } });
+  const raw = await f.vaultNote('raw/field-log.md', 'Field test',
+    '# Setup\nBEFORE-EXCERPT.\n# Trial\nThe measurements passed at 37 ms.\n# End\nAFTER-EXCERPT.');
+  const wrongOwner = await f.vaultNote('raw/field-log.md', 'Different account', 'OTHER-OWNER-92', 'other');
+  await f.vaultNote('wiki/sources/facility-report.md', 'Facility report',
+    '---\nraw_sources:\n  - "[[raw/field-log#Trial]]"\n---\nThe report cites the field result.');
+  await f.vaultNote('wiki/concepts/tuning.md', 'Tuning', 'Read [[sources/facility-report]].');
+  const root = await f.vaultNote('wiki/analyses/nightjar.md', 'Nightjar commissioning',
+    'Read [[concepts/tuning]]. [[raw/alien]]');
+  const citationUrl = 'https://site.example.test/source/' + raw.id;
+  f.answerSources.push({ title: 'Field test', url: citationUrl }, { title: 'Wrong owner', url: 'https://site.example.test/source/' + wrongOwner.id });
+  const question = 'What does my 2nd Brain say about Nightjar commissioning?';
+  const result = await f.authorizedAsk(question);
+  const records = f.synthesis.at(-1)?.sources as Data[];
+  const original = records.find(record => record.sourceId === raw.id);
+  assert.equal(original?.url, citationUrl);
+  assert.equal(original?.vaultEvidence, 'original');
+  assert.match(original?.content ?? '', /passed at 37 ms/);
+  assert.doesNotMatch(original?.content ?? '', /BEFORE-EXCERPT|AFTER-EXCERPT/);
+  assert.doesNotMatch(JSON.stringify(records), /OTHER-OWNER-92/);
+  assert.deepEqual(result.reply.sources.map(source => source.url), [citationUrl]);
+  assert.ok(f.captures().some(capture => capture.sourceRevisions.some((item: Data) => item.id === raw.id && item.revision === raw.revision)));
+
+  await f.authorizedAsk(question, [root.id]);
+  assert.deepEqual((f.synthesis.at(-1)?.sources as Data[]).map(record => record.sourceId), [root.id]);
+  f.revoke(raw.id);
+  await f.authorizedAsk(question);
+  assert.doesNotMatch(JSON.stringify(f.synthesis.at(-1)?.sources), /passed at 37 ms|The report cites the field result/);
+  assert.deepEqual([...f.hosts], ['api.openai.com'], 'the graph adds no model, connector, or vault fetch');
+});
+
+
+test('a vault answer cannot commit when its linked original changes during synthesis', async t => {
+  const f = await fixture(t, { name: 'search_personal_sources', arguments: { query: 'Pelican decision', providers: ['vault'], providerScope: 'only_named' } });
+  await f.vaultNote('raw/pelican-proof.md', 'Maintenance record', 'Original diagnostic was 19 dB.');
+  await f.vaultNote('wiki/analyses/pelican.md', 'Pelican decision',
+    '---\nraw_sources:\n  - "[[raw/pelican-proof]]"\n---\nThe diagnostic informed the decision.');
+  f.hook.afterContext = async () => {
+    delete f.hook.afterContext;
+    await f.vaultNote('raw/pelican-proof.md', 'Maintenance record', 'Corrected diagnostic was 23 dB.');
+  };
+  await assert.rejects(f.authorizedAsk('What does my 2nd Brain say about the Pelican decision?'), /source changed|access was revoked/i);
+  assert.match(JSON.stringify(f.synthesis.at(-1)?.sources), /19 dB/);
+});
+
+test('the reviewed composition vault reader reuses imported notes, private citations and revision bindings', async t => {
+  const f = await fixture(t, { name: 'answer_with_context', arguments: { request: 'Merlin relay' } });
+  const { defaultCompositionAdapters } = await import('../lib/oron/composition.ts');
+  const raw = await f.vaultNote('raw/relay-receipt.md', 'Receipt', 'A fused 5 A supply was specified.');
+  const wiki = await f.vaultNote('wiki/decisions/relay.md', 'Merlin relay',
+    '---\nraw_sources: ["[[raw/relay-receipt]]"]\n---\nSee the specification.');
+  const read = (ids: string[] | null) => defaultCompositionAdapters('owner', ids).vault!({scope:'Merlin relay'} as never, new AbortController().signal);
+  const result = await read(null);
+  assert.equal(result.evidence?.find(item => item.id === raw.id)?.url, 'https://site.example.test/source/' + raw.id);
+  assert.match(result.documents?.find(item => item.sourceId === raw.id)?.content ?? '', /5 A supply/);
+  assert.deepEqual(new Set(result.sourceRevisions?.map(item => item.id)), new Set([wiki.id, raw.id]));
+  assert.deepEqual(new Set((await read([wiki.id, raw.id])).sourceRevisions?.map(item => item.id)), new Set([wiki.id, raw.id]));
+  await assert.rejects(read([wiki.id]), /No eligible vault evidence/);
+  f.revoke(raw.id);
+  await assert.rejects(read(null), /No eligible vault evidence/);
 });
