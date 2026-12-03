@@ -1,9 +1,9 @@
 import {parsePublicWatchRequest, type PublicWatchProposal} from './public-watch-store';
-import {parseSpecialWatchRequest, type SpecialWatchRequest} from './special-watch-requests';
+import {parseSpecialWatchRequest, type SpecialWatchRequest, type YouTubeVideoWatchRequest} from './special-watch-requests';
 
 type WatchAdmission =
  | {kind:'confirm'}
- | {kind:'special'; request:SpecialWatchRequest}
+ | {kind:'special'; request:SpecialWatchRequest|YouTubeVideoWatchRequest}
  | {kind:'page'; request:NonNullable<ReturnType<typeof parsePublicWatchRequest>>}
  | {kind:'needs_link'}
  | {kind:'unavailable'; summary:string};

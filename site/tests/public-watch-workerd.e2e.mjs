@@ -26,6 +26,7 @@ const postsIdentity=wordpressBase+'terrytao.wordpress.com?fields=ID,name,URL';
 const postsFeed=wordpressBase+'817149/posts/?number=20&order_by=date&order=DESC&fields=ID,site_ID,title,date,URL,status,type,password,excerpt';
 const youtubeChannel='UCsooa4yRKGN_zEE8iknghZA';
 const youtubeFeed='https://www.youtube.com/feeds/videos.xml?channel_id='+youtubeChannel;
+const youtubeApiKey='synthetic-youtube-provider-fixture';
 const techCrunchFeed='https://techcrunch.com/feed/';
 const govRobots='https://www.gov.uk/robots.txt';
 const apprenticeshipFeed='https://www.gov.uk/search/news-and-communications.atom?topic=aaeb7f58-d410-4c42-8775-05b0bdeceeea';
@@ -42,7 +43,7 @@ function venue(ids,observed,start){
  return new Response(['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Vortex Jazz Club - ECPv4.1.3//NONSGML v1.0//EN',
   'X-WR-CALNAME:Vortex Jazz Club',...events,'END:VCALENDAR'].join('\r\n'),{headers:{'content-type':'text/calendar; charset=UTF-8'}});
 }
-async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFeed],openAI,topicWatches=false){
+async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFeed],openAI,topicWatches=false,videoApiKey){
  const compiled=join(process.cwd(),'dist','server');
  const config=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[config.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==config.main&&/\.m?js$/.test(n))]
@@ -56,7 +57,7 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
    STUDENT_TUBE_STATUS_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',...(openAI?{OPENAI_API_KEY:'synthetic-search-provider-key'}:{}),
-   ...(topicWatches?{STUDENT_TOPIC_WATCHES_ENABLED:'true'}:{})},
+   ...(topicWatches?{STUDENT_TOPIC_WATCHES_ENABLED:'true'}:{}),...(videoApiKey?{YOUTUBE_DATA_API_KEY:videoApiKey}:{})},
   async outboundService(request){
    const url=new URL(request.url);
    if(openAI&&url.href==='https://api.openai.com/v1/responses'){
@@ -823,6 +824,151 @@ test('compiled student watch deletion clears one queued alert and prevents an ol
  assert.equal(reads,seen);
  assert.deepEqual(f.sends.slice(before).map(send=>send.chatId),['202']);
  assert.deepEqual(f.unexpected,[]);
+});
+
+function youtubeVideoApi(id){
+ const params=new URLSearchParams({part:'snippet,status',id,fields:'items(id,snippet(title,channelId,channelTitle),status(privacyStatus))'});
+ return 'https://youtube.googleapis.com/youtube/v3/videos?'+params;
+}
+function youtubeChannelApi(id){
+ const params=new URLSearchParams({part:'contentDetails',id,fields:'items(id,contentDetails/relatedPlaylists/uploads)'});
+ return 'https://www.googleapis.com/youtube/v3/channels?'+params;
+}
+function youtubeUploadApi(id){
+ const params=new URLSearchParams({part:'snippet,contentDetails,status',playlistId:id,maxResults:'50',fields:'items(snippet(title,channelId,videoOwnerChannelId,resourceId),contentDetails(videoId,videoPublishedAt),status/privacyStatus)'});
+ return 'https://www.googleapis.com/youtube/v3/playlistItems?'+params;
+}
+
+test('compiled YouTube video review reports a missing Data API connection without a provider read',{timeout:30_000},async t=>{
+ const f=await openWorker(t,()=>{throw new Error('No publisher read expected.');},[]);
+ const response=await f.api(a,watchPath,{operation:'review',source:'youtube-uploads',hours:1,telegram:false,url:'https://youtu.be/StudyVideo1'},503);
+ assert.match(response.error,/connected YouTube Data API/i);
+ assert.deepEqual(f.unexpected,[]);assert.deepEqual(f.sends,[]);
+});
+
+test('compiled YouTube video review watches its verified channel and sends one unattended upload alert',{timeout:100_000},async t=>{
+ const videoId='StudyVideo1',freshId='StudyVideo2';
+ const video='https://www.youtube.com/watch?v='+videoId;
+ const freshUrl='https://www.youtube.com/watch?v='+freshId;
+ const channel='https://www.youtube.com/channel/'+youtubeChannel;
+ const playlist='UU'+youtubeChannel.slice(2);
+ const videoApi=youtubeVideoApi(videoId),channelApi=youtubeChannelApi(youtubeChannel),uploadApi=youtubeUploadApi(playlist);
+ const beforeAt=Date.now()-60_000,calls=[];
+ let arrival=0;
+ const entry=(id,title,at)=>({snippet:{title,channelId:youtubeChannel,videoOwnerChannelId:youtubeChannel,resourceId:{kind:'youtube#video',videoId:id}},
+  contentDetails:{videoId:id,videoPublishedAt:new Date(at).toISOString()},status:{privacyStatus:'public'}});
+ const f=await openWorker(t,(address,request)=>{
+  calls.push(address);assert.equal(request.headers.has('referer'),false);
+  assert.ok(request.headers.get('x-goog-api-key')===youtubeApiKey,'use the server API key only on Google APIs');
+  if(address===videoApi)return Response.json({items:[{id:videoId,snippet:{title:'Original study video',channelId:youtubeChannel,channelTitle:'Fixture Study Channel'},status:{privacyStatus:'public'}}]});
+  if(address===channelApi)return Response.json({items:[{id:youtubeChannel,contentDetails:{relatedPlaylists:{uploads:playlist}}}]});
+  assert.equal(address,uploadApi);
+  return Response.json({items:[...(arrival?[entry(freshId,'New study video',arrival)]:[]),entry(videoId,'Original study video',beforeAt)]});
+ },[videoApi,channelApi,uploadApi],body=>{
+  const name=body.tools?.find(tool=>['prepare_public_watch','confirm_public_watch'].includes(tool.name))?.name;
+  assert.ok(name,'the owner chat must select the watch capability explicitly');
+  return Response.json({output:[{type:'function_call',name,arguments:'{}'}]});
+ },false,youtubeApiKey);
+ await f.link(a,101);
+ await f.link(b,202);
+ const input={operation:'review',source:'youtube-uploads',hours:1,telegram:false,url:'https://youtu.be/'+videoId};
+ await f.api(a,watchPath,{...input,hours:2},400);
+ assert.match(await f.message(202,62001,'watch '+video+' every 1 hour'),/for new uploads/i);
+ assert.match(await f.message(202,62002,'watch '+video+' for new uploads every 1 hour',{forward_date:1}),/type the YouTube watch request/i);
+ assert.deepEqual(calls,[]);
+ const reviewed=await f.api(a,watchPath,input);
+ assert.equal(reviewed.url,channel);
+ assert.deepEqual(reviewed.youtubeVideo,{url:video,channelUrl:channel,channelName:'Fixture Study Channel',title:'Original study video',checkedAt:reviewed.youtubeVideo.checkedAt});
+ assert.ok(Number.isFinite(reviewed.youtubeVideo.checkedAt));
+ await f.api(b,watchPath,{operation:'confirm',token:reviewed.token},409);
+ assert.deepEqual(await f.api(a,watchPath),{watches:[]});
+ const reply=await f.message(202,62003,'watch '+video+' for new uploads every 1 hour and alert me here');
+ assert.match(reply,/future YouTube uploads/i);
+ assert.ok(reply.includes(video)&&reply.includes(channel));
+ const code=reply.match(/confirm watch ([a-f0-9]{8})/i)?.[1];
+ assert.ok(code);
+ await f.message(202,62004,'confirm watch '+code);
+ const watch=await f.result(b);
+ assert.equal(watch.url,channel);assert.equal(watch.status,'active');
+ assert.equal(watch.youtubeVideo,undefined);
+ assert.deepEqual(calls,[videoApi,videoApi]);
+ const before=f.sends.length,observed=[];
+ const dir=await mkdtemp(join(tmpdir(),'oron-youtube-upload-worker-'));
+ const cfg=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_AUTOMATION_ID:'fixture-youtube-uploads',ORON_STATE_FILE:join(dir,'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(cfg.problems,[]);
+ let fault;
+ const service=createService(cfg,{log(){},async fetchImpl(url,request){
+  const at=Date.now();
+  try{
+   const response=await f.worker.dispatchFetch(url,request);
+   assert.equal(response.status,200);
+   const current=await f.result(b);
+   observed.push({at,outcome:current.outcome,sends:f.sends.length-before});
+   if(observed.length===1)arrival=Math.max(Date.now(),current.verifiedAt+1);
+   if(observed.length<3){
+    const next=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+     .bind(Date.now(),watchKind,watch.id).run();
+    assert.equal(next.meta.changes,1);
+    await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+   }
+   return response;
+  }catch(e){fault=e;throw e;}
+ }});
+ try{
+  await service.start();
+  const deadline=Date.now()+75000;
+  while(service.health().ticks<3&&Date.now()<deadline&&!fault)await delay(100);
+ }finally{await service.stop();}
+ if(fault)throw fault;
+ assert.equal(service.health().failures,0);
+ assert.deepEqual(observed.map(x=>[x.outcome,x.sends]),[['Baseline saved',0],['New channel uploads',1],['No change',1]]);
+ assert.ok(observed[2].at-observed[0].at>=29_000);
+ assert.deepEqual(f.sends.slice(before).map(s=>s.chatId),['202']);
+ assert.match(f.sends.at(-1).text,/New study video/);assert.ok(f.sends.at(-1).text.includes(freshUrl));
+ assert.deepEqual(await f.api(a,watchPath),{watches:[]});
+ assert.deepEqual(calls.slice(2),[channelApi,uploadApi,channelApi,uploadApi,channelApi,uploadApi]);
+ assert.deepEqual(f.unexpected,[]);
+
+ const room=await f.api(owner,'/api/conversations',{},201);
+ const say=message=>f.api(owner,'/api/chat',{conversationId:room.id,message,requestId:crypto.randomUUID()});
+ const review=await say('Watch '+video+' for new uploads hourly');
+ assert.match(review.reply.summary,/future public uploads from Fixture Study Channel/i);
+ assert.deepEqual(review.reply.sources.map(s=>s.url),[channel,video]);
+ const ownerWatches=()=>f.db.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='watch'").bind(owner).first();
+ assert.equal((await ownerWatches()).count,0);
+ assert.deepEqual(calls.slice(8),[videoApi]);
+ const confirmed=await say('Confirm watch');
+ assert.match(confirmed.reply.summary,/YouTube upload watch saved/i);
+ assert.equal((await ownerWatches()).count,1);
+ assert.deepEqual(calls.slice(8),[videoApi,channelApi,uploadApi]);
+ assert.equal(f.sends.length,before+1);
+});
+
+test('compiled YouTube video review verifies a real public video and baselines its channel without sending',{
+ timeout:45_000,skip:process.env.ORON_VERIFY_YOUTUBE_VIDEO_WATCH_LIVE!=='1'||!process.env.YOUTUBE_DATA_API_KEY,
+},async t=>{
+ const id='WN5O4vWCa54',channelId='UC_x5XG1OV2P6uZZ5FSM9Ttw';
+ const video='https://www.youtube.com/watch?v='+id,channel='https://www.youtube.com/channel/'+channelId;
+ const addresses=[youtubeVideoApi(id),youtubeChannelApi(channelId),youtubeUploadApi('UU'+channelId.slice(2))];
+ const apiKey=process.env.YOUTUBE_DATA_API_KEY;
+ const reads=[];
+ const f=await openWorker(t,async (url,request)=>{
+  assert.ok(request.headers.get('x-goog-api-key')===apiKey);
+  const response=await fetch(url,{redirect:'manual',headers:{'X-Goog-Api-Key':apiKey,Accept:'application/json'},signal:AbortSignal.timeout(12_000)});
+  reads.push(url);
+  assert.equal(response.status,200);
+  return response;
+ },addresses,undefined,false,apiKey);
+ const review=await f.api(a,watchPath,{operation:'review',source:'youtube-uploads',url:video,hours:1,telegram:false});
+ assert.equal(review.youtubeVideo.url,video);
+ assert.equal(review.youtubeVideo.channelName,'Google for Developers');
+ assert.equal(review.url,channel);
+ assert.deepEqual(reads,addresses.slice(0,1));
+ const watch=await f.api(a,watchPath,{operation:'confirm',token:review.token});
+ const result=await f.api(a,watchPath,{operation:'checkNow',id:watch.id,version:watch.version,requestId:crypto.randomUUID()});
+ assert.equal(result.watch.outcome,'Baseline saved');
+ assert.deepEqual(reads,addresses);assert.deepEqual(f.sends,[]);
 });
 
 test('compiled Worker captures silent baselines from the real Vortex, WordPress and YouTube sources',{

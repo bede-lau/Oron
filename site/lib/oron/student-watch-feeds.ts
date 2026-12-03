@@ -9,8 +9,11 @@ import {swishVariantUrl,type PriceTerms} from './retail-variants';
 import {observeStudentPrice,priceCoverage} from './student-price-watch';
 import {readWordPressPosts,wordPressFeedFromUrl,wordPressHome} from './wordpress-posts';
 import {readYouTubeAtom} from './youtube-atom';
+import {readYouTubeVideoChannel} from './youtube-video-channel';
+import {HttpError} from './auth';
+import {runtime} from './store';
 import {GOV_APPRENTICESHIPS_FEED,readGovApprenticeshipNews} from './gov-news';
-import {isYouTubeFeedId,youtubeChannelUrl,youtubeFeedFromUrl,type YouTubeFeedId} from './youtube-uploads';
+import {isYouTubeFeedId,readYouTubeUploads,youtubeChannelUrl,youtubeFeedFromUrl,type YouTubeFeedId} from './youtube-uploads';
 import {PUBLISHER_FEEDS,googleNewsFeedUrl,readGoogleNewsFeed,readPublisherFeed} from './publisher-feed';
 import type {PremierLeagueFixture,PremierLeagueResult} from './student-premier-league';
 import {observeStudentLemmy as observeLemmy,studentLemmyUrl,verifyStudentLemmy as verifyLemmy,type StudentLemmyBinding,type StudentLemmyPost} from './student-lemmy-watch';
@@ -124,11 +127,17 @@ export async function verifyStudentWordPress(grant:StudentGrant,url:string):Prom
  const value=await publisherRead(grant,reader=>readWordPressPosts(id,reader,undefined,new URL(url).origin));
  return {siteId:value.siteId,title:value.feedTitle};
 }
+export async function verifyStudentYouTubeVideo(grant:StudentGrant,url:string){
+ if(!studentWatchEnabled(grant.actor)||!await studentGrantCurrent(grant))throw new Error('Student watch unavailable.');
+ const apiKey=runtime().YOUTUBE_DATA_API_KEY;
+ if(!apiKey)throw new HttpError(503,'YouTube video-link watches need a connected YouTube Data API.');
+ return publisherRead(grant,fetcher=>readYouTubeVideoChannel(url,{apiKey,fetcher}));
+}
 export async function verifyStudentLemmy(grant:StudentGrant,url:string):Promise<StudentLemmyBinding>{
  if(studentLemmyUrl(url)!==url)throw new Error('Choose one exact Lemmy.World community page.');
  return publisherRead(grant,reader=>verifyLemmy(url,reader));
 }
-export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms,secBinding?:string,phrase?:string,blog?:StudentWordPressBinding,lemmy?:StudentLemmyBinding):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean}>{
+export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms,secBinding?:string,phrase?:string,blog?:StudentWordPressBinding,lemmy?:StudentLemmyBinding,youtubeApiOnly=false):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean}>{
  const scope=grant.scope;
  if(source==='sec-filings')return observeSecWatch(grant,url,raw,secBinding);
  if(source==='retail-price')return observeStudentPrice(scope,url,terms,raw,now);
@@ -156,13 +165,15 @@ export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSo
  return publisherRead(grant,async boundedRead=>{
   if(source==='vortex-concerts')return observeConcerts(raw,await readVortex(boundedRead,now),phrase);
   if(lemmySource)return observeLemmy(lemmy!,url,raw,boundedRead,now);
+  const youtubeKey=source==='youtube-uploads'?runtime().YOUTUBE_DATA_API_KEY:undefined;
+  if(youtubeApiOnly&&!youtubeKey)throw new Error('The YouTube Data API connection is unavailable.');
   const snapshot=wordpress
    ?await readWordPressPosts(blogId!,boundedRead,binding!.siteId,new URL(url).origin)
    :techcrunch
    ?await readPublisherFeed('techcrunch',boundedRead)
    :googleNews
    ?await readGoogleNewsFeed(googleQuery!,boundedRead)
-   :await readYouTubeAtom(channel!,boundedRead);
+   :youtubeKey?await readYouTubeUploads(channel!,youtubeKey,boundedRead):await readYouTubeAtom(channel!,boundedRead);
   const previous:{asOf:number;seen:string[];urls?:string[]}=raw?JSON.parse(raw):{asOf:now,seen:[]};
   const seen=new Set(previous.seen),urls=new Set(techcrunch||googleNews?previous.urls??[]:[]),changes:Publication[]=[];
   for(const item of snapshot.items){
