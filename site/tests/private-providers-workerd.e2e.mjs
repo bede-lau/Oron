@@ -928,7 +928,9 @@ test('compiled Telegram routes attachment requests before reading image evidence
  assert.deepEqual(wire.unexpected,[]);
 });
 
-test('compiled Telegram closes a separately saved commitment after both steps of a named web plan',{timeout:30_000},async t=>{
+for(const stopAfterCalendar of [false,true]){
+test(stopAfterCalendar?'compiled Telegram stops a named web plan and keeps its verified Calendar receipt'
+ :'compiled Telegram closes a separately saved commitment after both steps of a named web plan',{timeout:30_000},async t=>{
  const title='Fixture project handoff', task='Fixture review slides';
  const commitmentTitle='Deliver the fixture project', mailId='fixture-project-confirmation';
  const link='Mark my commitment “'+commitmentTitle+'” done once the plan “'+title+'” is verified.';
@@ -939,6 +941,7 @@ test('compiled Telegram closes a separately saved commitment after both steps of
  const request='First create a private, no-guests Calendar event called “'+title+'” on '+date+' from 7 to 7:15 pm UTC. Then draft a Google Task called “'+task+'” in my default list.';
  const show='Show the next approval for my plan “'+title+'”';
  const status='Did my plan “'+title+'” finish? Include exact sources.';
+ const stop='Stop the plan “'+title+'”';
  const latest='Show the next approval for my latest plan';
  const partial='Show the next approval for my plan “Fixture project”';
  const paths={calendar:'/calendar/v3/calendars/primary/events',tasks:'/tasks/v1/lists/%40default/tasks'};
@@ -961,6 +964,10 @@ test('compiled Telegram closes a separately saved commitment after both steps of
    }
    if(body.text?.format?.name==='personal_memory_facts')return Response.json({error:{message:'fixture skipped learning'}},{status:503});
    const msg=JSON.parse(body.input).message;
+   if(body.tools.some(tool=>tool.name==='stop_reviewed_workflow')){
+    assert.doesNotMatch(body.input,new RegExp(title));
+    return router('stop_reviewed_workflow',{});
+   }
    if(msg===request)return router('plan_reviewed_workflow',{actions:[
     {kind:'calendar',instruction:'create a private, no-guests Calendar event called'},
     {kind:'task',instruction:'draft a Google Task called'},
@@ -1075,6 +1082,29 @@ test('compiled Telegram closes a separately saved commitment after both steps of
   await wire.hook(callback);
   assert.equal(writes.length,index+1,'only the approved step writes once');
   assert.equal((await saved()).status,index===0?'active':'completed','the first receipt cannot settle the commitment');
+  if(stopAfterCalendar&&index===0){
+   const previousCard=approvals()[3];
+   assert.ok(previousCard,'the plan presented the next draft after the Calendar receipt');
+   const stopUpdate=wire.update(901,{text:stop});
+   await wire.hook(stopUpdate);
+   await wire.hook(stopUpdate);
+   assert.match(last()?.text??'',/Stopped the remaining steps/);
+   await wire.hook(tap(previousCard,46003));
+   const run=await wire.db.prepare("SELECT id,data FROM records WHERE kind='workflow-run'").first();
+   assert.equal(JSON.parse(run.data).status,'cancelled');
+   const rows=(await wire.db.prepare("SELECT data FROM records WHERE kind='action' ORDER BY created_at,id").all()).results.map(row=>JSON.parse(row.data));
+   assert.equal(rows.find(action=>action.payload.kind==='task').status,'cancelled');
+   assert.equal(rows.find(action=>action.payload.kind==='calendar').receipt.verified,true);
+   assert.deepEqual([writes.map(x=>x.kind),reads],[['calendar'],['calendar']]);
+   assert.equal((await saved()).status,'active');
+   await say(status);
+   assert.match(last()?.text??'',/plan was cancelled/i);
+   assert.deepEqual(last().entities.filter(e=>e.type==='text_link').map(e=>e.url),[
+    'https://calendar.google.com/event?eid='+writes[0].data.id,
+   ]);
+   assert.deepEqual(wire.unexpected,[]);
+   return;
+  }
  }
  assert.deepEqual(reads,['calendar','tasks']);
  await say(status);
@@ -1090,6 +1120,7 @@ test('compiled Telegram closes a separately saved commitment after both steps of
  assert.equal(planned,1);
  assert.deepEqual(wire.unexpected,[]);
 });
+}
 
 test('compiled Telegram action can finish a commitment saved in a separate private chat',{timeout:30_000},async t=>{
  const eventsPath='/calendar/v3/calendars/primary/events',mailId='synthetic-gmail-source';

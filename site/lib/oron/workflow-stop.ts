@@ -17,9 +17,12 @@ export function workflowStopRequest(message: string): StopRequest | null {
 }
 
 export async function reviewWorkflowStop(owner: string, conversationId: string, request: StopRequest, telegram?: WorkflowStopChange['telegram']) {
-  const candidates = await committedReviewedRuns(owner, conversationId, request.kind === 'named' ? request.title : null, request.kind === 'named', request.kind === 'current');
-  if (!candidates.length) return { summary: 'I couldn’t find a matching plan in this chat' };
-  if (candidates.length > 1 && request.kind !== 'latest') return { summary: 'Which plan should I stop? Send its exact name or say “stop my latest plan”' };
+  const named = request.kind === 'named';
+  const candidates = await committedReviewedRuns(owner, named ? null : conversationId, named ? request.title : null, named, request.kind === 'current');
+  if (!candidates.length) return { summary: named ? 'I couldn’t find a saved plan with that exact name' : 'I couldn’t find a matching plan in this chat' };
+  if (candidates.length > 1 && request.kind !== 'latest') return { summary: named
+    ? 'More than one plan has that name. Open the right chat and ask me to stop that plan'
+    : 'Which plan should I stop? Send its exact name or say “stop my latest plan”' };
   const { run, anchorId, originId } = candidates[0];
   if (TERMINAL_RUN_STATUSES.includes(run.status)) {
     return { summary: run.status === 'cancelled' ? 'That plan is already stopped' : 'That plan has already ended' };
@@ -27,13 +30,13 @@ export async function reviewWorkflowStop(owner: string, conversationId: string, 
   const knownActions = (await readWorkflowActionSteps(owner, run)).flatMap(step => step.action ? [step.action] : []);
   const uncertain = knownActions.some(action => action.status === 'executing' || action.status === 'unknown');
   const change: WorkflowStopChange = {
-    run: { id: run.id, updatedAt: run.updatedAt, status: run.status, privacyRevision: run.privacyRevision },
+    run: { id: run.id, conversationId: run.conversationId, updatedAt: run.updatedAt, status: run.status, privacyRevision: run.privacyRevision },
     ...(telegram ? { telegram } : {}),
   };
   return {
     summary: uncertain ? 'Stopped the remaining steps. The earlier action still needs checking' : 'Stopped the remaining steps',
     change,
-    refs: [{ id: anchorId, conversationId }, { id: originId, conversationId }],
+    refs: [anchorId, originId].map(id => ({ id, conversationId: run.conversationId })),
     actionGuards: knownActions.map(({id, revision, status}) => ({ id, revision, status })),
   };
 }

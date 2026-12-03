@@ -510,9 +510,9 @@ Updates finish only when the existing verified receipt matches the exact reviewe
 
 ## Stop a reviewed workflow from Telegram or web chat
 
-The owner’s explicit stop instruction admits a private workspace tool. The model sees only that operation. The server resolves the original text to one committed, current same-conversation reviewed plan. The durable chat write checks its review anchors and current run and action snapshots. A Telegram turn also checks its exact pairing. The same transaction saves the acknowledgement and revokes the plan lease. The pending provider action can no longer be approved or claimed. Provider work that was already attempted keeps its receipt and uncertainty state.
+The owner’s explicit stop instruction admits a private workspace tool. The model sees only that operation. The original text resolves a unique exact quoted name across the owner’s private chats. “This plan” and “latest” stay in the current chat. The durable chat write checks the plan’s original conversation, review anchors and current run and action snapshots. A Telegram turn also checks its exact pairing. The same transaction saves the acknowledgement, revokes the plan lease and retires unattempted actions. The exact web cancel route uses the same retirement. Provider work already attempted retains its receipt and uncertainty state.
 
-The scheduler can use verified results to prepare the next approval while quiet hours are active. The Telegram outcome watch stops operating on a cancelled plan, and quiet hours defer the status and approval card to the original current pair.
+The scheduler can use verified results to prepare the next approval while quiet hours are active. Cancelling stops the outcome watch and all later steps. The owner can reopen an expired check for the earlier action from the stopped plan. Telegram binds a fresh read-only Check status button to the committed reply and exact unresolved action revision. A tap can record the provider result without reactivating the plan.
 
 ## Save the confirmation and commitment together
 

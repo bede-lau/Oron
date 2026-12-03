@@ -85,11 +85,16 @@ export async function readWorkflowProgress(owner: string, conversationId: string
   const verifiedCount = receipts.filter(Boolean).length;
   const confirmed = verifiedCount === 1
     ? `I verified the ${names[steps[receipts.findIndex(Boolean)].kind]}.` : `I verified ${verifiedCount} actions.`;
-  const summary = next && verifiedCount && run.status !== 'cancelled' ? `${confirmed} ${describe(run, next)}` : describe(run, next);
+  const uncertain = run.status === 'cancelled' && steps.find(({action}) => action?.status === 'unknown' || action?.status === 'executing');
+  const receiptCheck = args.operation === 'review' && uncertain && uncertain.action?.executionId
+    ? { id: uncertain.action.id, revision: uncertain.action.revision } : undefined;
+  const summary = uncertain ? `Plan stopped. The ${names[uncertain.kind]} still needs checking`
+    : next && verifiedCount && run.status !== 'cancelled' ? `${confirmed} ${describe(run, next)}` : describe(run, next);
   return {
     reply: reply(summary, sources),
-    actionIds: args.operation === 'review' && pending ? [pending] : [],
-    completion: pending ? 'approval_required' as const : run.status === 'succeeded' && !next || run.status === 'cancelled' ? 'evidence_ready' as const : 'incomplete' as const,
+    actionIds: receiptCheck ? [receiptCheck.id] : args.operation === 'review' && pending ? [pending] : [],
+    receiptCheck,
+    completion: pending ? 'approval_required' as const : run.status === 'succeeded' && !next || run.status === 'cancelled' && !uncertain ? 'evidence_ready' as const : 'incomplete' as const,
     provenance: {
       guard, memoryRevisions, autoMemoryGuards, wikiRevisions: lineage.wikiRevisions ?? [], sourceRevisions: lineage.sourceRevisions,
       contextMessageRefs: [originId, anchorId].map(id => ({ id, conversationId: run.conversationId })).concat(lineage.contextMessageRefs),
