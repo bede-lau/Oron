@@ -837,3 +837,12 @@ The vault route and an explicitly selected vault scope admit only currently auth
 | Chat and reviewed workflows | Supply bounded passages to the existing private prompt or the saved-source reader. Their citations and provenance use current source revisions. | The chat and reviewed reader tests create real saved notes in SQLite and check citation URLs, strict source selection, revocation, same-path account isolation and a revision change during synthesis. |
 
 Retrieval uses the latest saved capture. A local edit is visible after the next successful import. A rename creates a new capture path, so remove the old capture in Oron when it should stop appearing in answers. Graph resolution is limited to the existing scoped capture window.
+
+## 3 December · Follow the channel that published a YouTube video
+
+| Stage | User interaction | Implementation contract |
+| --- | --- | --- |
+| Choose | Select YouTube channel uploads and paste a public video link, or ask in chat to watch a video link for new uploads. | Check the format, cadence and destination before reading the video. An ambiguous chat request asks the user to name the desired upload watch. |
+| Review | See a link to the selected video and a separate link to the verified channel. | Confirm the exact IDs and explicit public visibility. The watch targets future public uploads. |
+| Confirm | Approve the detected channel and the selected notification destination. | Reuse the existing upload-watch approval, canonical feed and silent baseline. |
+| Alert | See the date and source link for a new upload. | Preserve deduplication, quiet hours, opt-out and recipient isolation. |

@@ -3,6 +3,7 @@ import {wordPressFeedFromUrl} from './wordpress-posts';
 import {filingWatchRequest} from './sec-filings';
 import {marketWatchRequest} from './ecb-market';
 import { youtubeFeedFromUrl } from './youtube-uploads';
+import { youtubeWatchVideoUrl } from './youtube-video-channel';
 import type { PublisherFeedId } from './publisher-feed';
 import { appleProductId } from './apple-price';
 import { GOV_NEWS_FEED } from './gov-news';
@@ -15,9 +16,10 @@ export type SpecialWatchRequest =
   | { condition: 'mastodon_account'; username: string; intervalMinutes: number }
   | { condition: 'bluesky_account'; username: string; intervalMinutes: number }
   | { condition: 'topic_watch'; query: string; intervalMinutes: number };
+export type YouTubeVideoWatchRequest={condition:'youtube_video_channel';url:string;intervalMinutes:number};
 
 /** Narrow explicit requests only: never infer price, currency, topic or consent. */
-export function parseSpecialWatchRequest(message: string): SpecialWatchRequest | null {
+export function parseSpecialWatchRequest(message: string): SpecialWatchRequest | YouTubeVideoWatchRequest | null {
   const text = message.trim();
   if (!/^(?:(?:please|can you|could you|would you)\s+)*(?:watch|monitor|track|let me know|notify me(?:\s+when)?|alert(?: me)?(?:\s+when)?)\b/i.test(text) || /\b(?:don't|do not|never|hypothetically)\b/i.test(text)) return null;
   const frequency = /\b(?:daily|every day)\b/i.test(text) ? 1440 : /\b(?:weekly|every week)\b/i.test(text) ? 10080 : /\b(?:hourly|every hour)\b/i.test(text) ? 60 : 360;
@@ -47,9 +49,14 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
     const targets=[...links,...bareChannelIds];
     const raw=targets.length===1?targets[0].replace(/[.,;!?)]*$/,''):'';
     const feedId=raw?youtubeFeedFromUrl(bareChannelIds.length?'https://www.youtube.com/channel/'+raw:raw):null;
-    if (!feedId) throw new TypeError('Provide one exact YouTube channel ID or a URL in the form https://www.youtube.com/channel/UC…');
     const criteria = text.replace(raw || '', '');
+    const video=feedId?null:youtubeWatchVideoUrl(raw);
     if (/\b(?:only|about|matching|shorts|live streams?|reels|titles? contain|keywords?)\b/i.test(criteria)) throw new TypeError('This channel watch checks all new public uploads. Topic and format filters are unavailable.');
+    if (video) {
+      if (!/\b(?:new|future) (?:public )?uploads\b/i.test(criteria)) throw new TypeError('To follow its channel, ask me to watch this YouTube video for new uploads.');
+      return {condition:'youtube_video_channel',url:video,intervalMinutes:minutes};
+    }
+    if (!feedId) throw new TypeError('Provide one exact YouTube channel ID, its channel URL or a public video link.');
     return {condition:'publisher_feed', feedId, query:null, intervalMinutes:minutes};
   }
   const accountAddresses = [...text.matchAll(/(?:^|\s)@([A-Za-z0-9_][A-Za-z0-9_.-]{0,29})@mastodon\.social\b/giu)];

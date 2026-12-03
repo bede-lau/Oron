@@ -5,12 +5,12 @@ import {isCalendarCancellationRequest,prepareCalendarCancellation} from './calen
 import {vortexId,vortexListing,vortexLookup,vortexMatches,readVortex} from './vortex-events';
 import {isWordPressFeedId,wordPressHome} from './wordpress-posts';
 import {callInterpretation,InterpretationModelError,TERRA_MODEL_ID} from './interpretation-model';
-import {confirmPublicWatch,type PublicWatchProposal} from './public-watch-store';
+import {confirmPublicWatch,verifyOwnerYouTubeWatchVideo,type PublicWatchProposal} from './public-watch-store';
 import {admitPublicWatchTurn} from './public-watch-conversation';
 import {filingWatchRequest,readFilings} from './sec-filings';
 import {ecbNewsId,marketLabel,marketLookup,readFxRate} from './ecb-market';
 import {sportsWatchRequest, resolveSportsTeam, isSportsFeedId} from './openliga-watch';
-import {isYouTubeFeedId, youtubeChannelUrl} from './youtube-uploads';
+import {isYouTubeFeedId, youtubeChannelUrl, youtubeFeedFromUrl} from './youtube-uploads';
 import {hasStrongMemoryMatch,mergeMemoryMatches,selectMemoriesByMeaning} from './memory-select';
 import {list,get,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
@@ -1005,7 +1005,26 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    return await saveWatchReply({summary,sections:[],sources:[],followUp:null});
   }
   if(watchAdmission?.kind==='special'&&allowsWorkspace('prepare_public_watch')){
-   let special=watchAdmission.request;
+   const request=watchAdmission.request;
+   if(request.condition==='youtube_video_channel'){
+    if(!options.turn||options.voiceDerived||options.telegramCommitmentPair&&!options.ownerTelegramText){
+     return saveWatchReply({summary:'Type the YouTube watch request directly in your private chat.',sections:[],sources:[],followUp:null});
+    }
+    try{
+     const video=await verifyOwnerYouTubeWatchVideo(owner,request.url);
+     const feedId=youtubeFeedFromUrl(video.channelUrl);
+     if(!feedId||video.url!==request.url)throw new Error('YouTube channel evidence changed.');
+     const proposal:PublicWatchProposal={condition:'publisher_feed',feedId,query:null,intervalMinutes:request.intervalMinutes,youtubeApiOnly:true,
+      id:crypto.randomUUID(),expiresAt:Date.now()+30*60_000};
+     return saveWatchReply({summary:`Watch future public uploads from ${video.channelName} every ${proposal.intervalMinutes} minutes. The first check builds the baseline quietly.`,
+      sections:[],sources:[{title:'Watched channel',url:video.channelUrl},{title:'Verified source video',url:video.url}],
+      followUp:'Reply “confirm watch” to start.'},proposal);
+    }catch(error){
+     const summary=error instanceof HttpError&&(error.status===429||error.status===503)?error.message:'YouTube could not verify the public video and its channel. Try another public video.';
+     return saveWatchReply({summary,sections:[],sources:[],followUp:null});
+    }
+   }
+   let special=request;
    try{
     if(special.condition==='topic_watch'){
      const request=sportsWatchRequest(special.query);
