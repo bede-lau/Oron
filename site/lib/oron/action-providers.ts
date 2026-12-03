@@ -1,5 +1,5 @@
 import {isNotionBlockId, notionBlockUrl} from './notion-action-link';
-import {decodeMailHeader} from './mail-header';
+import {decodeMailHeader, gmailAuthenticatesFrom} from './mail-header';
 import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, CalendarUpdateAction, TaskAction, NotionAction } from "./action-types";
 import {assertOperation, operationForAction} from './integration-operations';
 import {deleteReviewedCalendarEvent,readCalendarCancellationSnapshot,verifyCalendarCancellation} from './calendar-cancellation-provider';
@@ -256,7 +256,7 @@ function mailMetadata(url: URL, headers: string[], fields: string) {
 }
 
 const threadReplyFields = ['From', 'In-Reply-To', 'References', 'Auto-Submitted', 'Precedence', 'List-Id',
-  'X-Autoreply', 'X-Autorespond', 'Return-Path'];
+  'X-Autoreply', 'X-Autorespond', 'Return-Path', 'Authentication-Results'];
 const mailFields = 'id,threadId,internalDate,labelIds,payload(headers)';
 
 /** A read-only observation of a reply to this exact Oron send. No bodies or subject searches. */
@@ -298,6 +298,7 @@ export async function readReviewedGmailReply(input: {
       || headers.get('precedence')?.some(value => /^(?:bulk|list|junk|auto[_-]reply)\b/i.test(value));
     const references = [...(headers.get('in-reply-to') ?? []), ...(headers.get('references') ?? [])];
     if (automated || singleMailbox(headers, 'from') !== toward
+      || !gmailAuthenticatesFrom(headers.get('authentication-results') ?? [], toward)
       || !references.some(value => value.match(/<[^<>\s]+>/g)?.includes(marker))) continue;
     if (!earliest || receivedAt < earliest.receivedAt || (receivedAt === earliest.receivedAt && message.id < earliest.id)) {
       earliest = { id: message.id, receivedAt };
