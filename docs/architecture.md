@@ -634,3 +634,9 @@ An encrypted, grant-bound source token carries the bounded evidence. A short-liv
 After explicit route review, the prepared link shares approved pins only when the rider opens it. The assistant message stores a local handoff ID, reviewed place labels and a report state. The existing private-message tag excludes this content from memory and model context. A typed status command reads the most recent private ride outcome in the same owner conversation. The text and ID stay in the local handler.
 
 The signed turn retains the exact source message lineage and requires that outcome to remain the latest in the atomic conversation append. A changed report adds one private outcome snapshot and a receipt for the local save. Retrying the same report preserves its original status. Telegram requires the current user and chat pairing. A rider report never creates a provider receipt or triggers a provider request.
+
+## Resolve a YouTube video to its upload channel
+
+An explicit student review or selected owner watch task can use one public video to resolve a channel. Canonicalize the exact video URL locally and ask the official Data API for its ID, title, privacy status and channel. Require the same video ID, a valid channel ID and explicit public visibility. Use the video link as review evidence. The existing approval token binds the canonical channel and requires the official API for that watch's scheduled reads.
+
+The student web panel explicitly chooses a channel-upload watch. Both chat surfaces require future-upload wording for a bare video link. The student preview rechecks admission and the publisher read budget at each read. The owner preview uses the same source budget and the existing signed watch confirmation. The upload scheduler and evidence format stay shared with the channel-ID entry point.

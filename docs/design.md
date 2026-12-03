@@ -813,3 +813,12 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Return | Ask “Check my last ride handoff” in the same private chat. | Show the latest place labels and report state, even after other conversation turns. |
 | Report | Use one displayed command for booked, not booked or unsure. | Require the exact current ID and stick to the rider’s own reported result. A duplicate leaves the same outcome in place. |
 | Unsure | Check Uber Activity before requesting another ride. | Keep the report available without fetching a fare or asserting a booking. |
+
+## 3 December · Follow the channel that published a YouTube video
+
+| Stage | User interaction | Implementation contract |
+| --- | --- | --- |
+| Choose | Select YouTube channel uploads and paste a public video link, or ask in chat to watch a video link for new uploads. | Check the format, cadence and destination before reading the video. An ambiguous chat request asks the user to name the desired upload watch. |
+| Review | See a link to the selected video and a separate link to the verified channel. | Confirm the exact IDs and explicit public visibility. The watch targets future public uploads. |
+| Confirm | Approve the detected channel and the selected notification destination. | Reuse the existing upload-watch approval, canonical feed and silent baseline. |
+| Alert | See the date and source link for a new upload. | Preserve deduplication, quiet hours, opt-out and recipient isolation. |
