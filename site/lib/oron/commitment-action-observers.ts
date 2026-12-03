@@ -31,35 +31,44 @@ export async function observationConnectionGuard(owner: string, ref: Observation
   };
 }
 
+export async function approvedObservationConnectionGuard(owner: string, action: ActionRecord, ref?: ObservationProof['connection']) {
+  const approvalHash = action.approval?.connectionHash;
+  if (!approvalHash) return null;
+  const connection = ref ?? (await googleConnection(owner))?.ref;
+  return connection ? observationConnectionGuard(owner, { ...connection, approvalHash }) : null;
+}
+
+async function approvedObservationAccess(owner: string, action: ActionRecord) {
+  const original = await googleConnection(owner);
+  if (!original || !await approvedObservationConnectionGuard(owner, action, original.ref)) return null;
+  const token = await googleToken(owner);
+  if (!await approvedObservationConnectionGuard(owner, action, original.ref)) return null;
+  const { field, fingerprint } = original.ref;
+  return { token, connection: { field, fingerprint, approvalHash: action.approval?.connectionHash } };
+}
+
 async function observeGmailReply(owner: string, action: ActionRecord): Promise<ObservationProof | null> {
   if (action.payload.kind !== 'email' || action.receipt?.provider !== 'gmail' || !action.executionId
     || action.target?.type !== 'account' || !action.target.id) return null;
-  const connection = await googleConnection(owner);
-  if (!connection) return null;
-  const token = await googleToken(owner);
-  const current = await googleConnection(owner);
-  if (!current || current.ref.field !== connection.ref.field || current.ref.fingerprint !== connection.ref.fingerprint) return null;
+  const access = await approvedObservationAccess(owner, action);
+  if (!access) return null;
   const id = await readReviewedGmailReply({
-    token, sentId: action.receipt.externalId, executionId: action.executionId,
+    token: access.token, sentId: action.receipt.externalId, executionId: action.executionId,
     sender: action.target.id, recipient: action.payload.to,
   });
-  return id ? { id, connection: { field: current.ref.field, fingerprint: current.ref.fingerprint } } : null;
+  return id ? { id, connection: access.connection } : null;
 }
 
 async function observeTaskCompletion(owner: string, action: ActionRecord): Promise<ObservationProof | null> {
   if (action.payload.kind !== 'task' || action.receipt?.provider !== 'tasks' || !action.executionId
-    || !action.approval?.connectionHash || action.target?.type !== 'account' || !action.target.id) return null;
-  const original = await googleConnection(owner);
-  if (!original) return null;
-  const connection = { field: original.ref.field, fingerprint: original.ref.fingerprint, approvalHash: action.approval.connectionHash };
-  if (!await observationConnectionGuard(owner, connection)) return null;
-  const token = await googleToken(owner);
-  if (!await observationConnectionGuard(owner, connection)) return null;
+    || action.target?.type !== 'account' || !action.target.id) return null;
+  const access = await approvedObservationAccess(owner, action);
+  if (!access) return null;
   const proof = await readReviewedTaskCompletion({
     action: action.payload, listId: action.target.id, id: action.receipt.externalId, executionId: action.executionId,
-    since: action.executionStartedAt ?? action.createdAt, token,
+    since: action.executionStartedAt ?? action.createdAt, token: access.token,
   });
-  return proof ? { ...proof, connection } : null;
+  return proof ? { ...proof, connection: access.connection } : null;
 }
 
 /** Register another provider observation without changing the commitment scheduler. */
