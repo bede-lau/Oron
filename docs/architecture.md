@@ -670,3 +670,7 @@ The public API route implements only Google's callback challenge and notificatio
 The private Day projection reads confirmed workspace commitments through the existing commitment lifecycle. It renders separately scheduled follow-ups and deadlines from the saved timestamps. A coincident deadline and follow-up yields one row. The on-demand Telegram brief still omits these private rows.
 
 The recurring Telegram agenda can explicitly include an aggregate. Its local reader scans one bounded set of the student's existing goal and commitment records, applies the selected civil day, and returns a count or an unavailable status. The signed scheduler owns rechecking, quiet hours, the same verified chat, repeated-dispatch suppression and the dated receipt. Calendar metadata and the commitment aggregate remain independent sources.
+
+## Telegram temporary image authority
+
+Exact replies look up the retained message identity directly with owner, current pairing, privacy revision and expiry guards. Implicit reuse tests eligibility before determining uniqueness. Time-of-claim and cleanup apply the current database state. Disconnect fences its provider dispatch and local settlement against the original pairing revision.

@@ -145,19 +145,27 @@ async function downloadTelegramFile(token:string,path:string,limit:number){
  try{for(;;){const {value,done}=await reader.read();if(done)break;length+=value.byteLength;if(length>limit)throw new HttpError(413,'Use an image under 4 MB.');chunks.push(value);}}catch(error){await reader.cancel().catch(()=>undefined);throw error;}
  const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;
 }
-async function deleteWebhookForToken(token:string){
+async function deleteWebhookForToken(token:string,beforeDelete?:()=>Promise<void>){
  const info=await call(token,'getWebhookInfo') as Data;
+ await beforeDelete?.();
  if(typeof info.url==='string'&&info.url)return call(token,'deleteWebhook',{drop_pending_updates:false});
  return null;
 }
-/** Remove Telegram's remote callback before the local credentials are replaced or removed. */
-export async function removeWebhook(owner:string){return deleteWebhookForToken(await resolveToken(owner));}
+const telegramConnectionFields=['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl','telegramLinkRevision'] as const;
+const telegramConnectionPaths=telegramConnectionFields.map(field=>"'$."+field+"'");
+const telegramConnectionSql=`json_array(${telegramConnectionPaths.map(path=>`json_extract(value,${path})`).join(',')})`;
+const telegramConnectionSnapshot=(value:Data)=>JSON.stringify(telegramConnectionFields.map(field=>value[field]??null));
 export async function disconnectBot(owner:string){
- const saved=await settings(owner);
- if(saved.telegramToken||runtime().TELEGRAM_BOT_TOKEN)await removeWebhook(owner);
- for(const key of ['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl'])delete saved[key];
- await purgeTelegramImageRefs(owner,null).catch(()=>undefined);
- await saveSettings(owner,saved);
+ const saved=await settings(owner),expected=telegramConnectionSnapshot(saved);
+ const assertCurrent=async()=>{
+  if(telegramConnectionSnapshot(await settings(owner))!==expected)throw new HttpError(409,'The linked Telegram connection changed. Review the current connection before disconnecting.');
+ };
+ if(saved.telegramToken||runtime().TELEGRAM_BOT_TOKEN)await deleteWebhookForToken(await resolveToken(owner,saved),assertCurrent);
+ // The atomic update checks only Telegram's connection fields and removes them from the latest settings.
+ const cleared=await db().prepare(`UPDATE keys SET value=json_remove(value,${telegramConnectionPaths.join(',')}),updated_at=?
+  WHERE key=? AND ${telegramConnectionSql}=?`).bind(Date.now(),'settings:'+owner,expected).run();
+ if(!cleared.meta.changes)await assertCurrent();
+ await purgeTelegramImageRefs(owner).catch(()=>undefined);
 }
 function configuredWebhookUrl(required=false){
  const raw=runtime().TELEGRAM_WEBHOOK_URL?.trim()||'';
@@ -708,7 +716,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
       if(await imageUpdateInFlight(pair.chatId,update.update_id)){await finishImage(TELEGRAM_IMAGE_ARRIVING);return;}
       const recent=await recentTelegramImages(owner,pair,{beforeMessageId:messageId,updateId:update.update_id});
       if(recent.length>1){await finishImage(TELEGRAM_IMAGE_WHICH);return;}
-      if(recent.length===1&&await claimTelegramImage(owner,recent[0].id,update.update_id))bound=recent[0].messageId;
+      if(recent.length===1&&await claimTelegramImage(owner,recent[0].id,update.update_id,true))bound=recent[0].messageId;
      }
      if(bound)command=message.text;
     }
@@ -828,10 +836,10 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     const {noStudentChatSql}=await import('./student-telegram');
     const chat=String(message.chat.id),user=String(message.from.id),at=Date.now();
     const assigned=db().prepare(`INSERT INTO keys(key,value,updated_at)
-     SELECT ?,json_set(COALESCE((SELECT value FROM keys WHERE key=?),'{}'),'$.telegramChatId',?,'$.telegramUserId',?),?
+     SELECT ?,json_set(COALESCE((SELECT value FROM keys WHERE key=?),'{}'),'$.telegramChatId',?,'$.telegramUserId',?,'$.telegramLinkRevision',?),?
      WHERE (SELECT value FROM keys WHERE key='telegram-link')=? AND ${noStudentChatSql}
      ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
-     .bind('settings:'+owner,'settings:'+owner,chat,user,at,raw,chat);
+     .bind('settings:'+owner,'settings:'+owner,chat,user,crypto.randomUUID(),at,raw,chat);
     const [assignment]=await db().batch([assigned,db().prepare("DELETE FROM keys WHERE key='telegram-link' AND value=? AND (SELECT json_extract(value,'$.telegramChatId') FROM keys WHERE key=?)=?").bind(raw,'settings:'+owner,chat)]);
     if(assignment.meta.changes){if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }

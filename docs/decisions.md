@@ -796,3 +796,7 @@ Use one action lookup for saved IDs and stable draft keys. Return missing only f
 ## 2026-12-03 · Continue restaurant detail questions from ordinary Telegram messages
 
 Keep a short-lived pointer to the most recently delivered dining message for each linked pair. Offer a dedicated model operation only for an open detail question. The router sees which field is missing, and the handler owns the original values. Recheck the exact pointer, pair and workflow revision before recording the owner's text. Confirming or declining a proposal, consenting to a search and checking an approval still require their existing reply bindings.
+
+## Retained Telegram lookup and disconnect settlement
+
+A named reply no longer uses the bounded list of recent messages. The same current-state predicates authorize direct lookup, implicit adoption, and background expiry. A disconnect removes its own local fields in a single conditional write while preserving unrelated settings and any newer pairing.
