@@ -65,6 +65,64 @@ test("Calendar uses deterministic safe ID and verifies event fields", async () =
   });
 });
 
+test("Google Tasks recovery treats a list match as a lead and requires the exact current task", async () => {
+  const action: ActionPayload = { kind: "task", taskListId: "reviewed-list", title: "Review slides", notes: "Check figures.", due: "2026-12-08" };
+  const task = {
+    id: "review-task", title: action.title, notes: action.notes + "\noron-action-task-proof", due: "2026-12-08T00:00:00Z",
+    webViewLink: "https://tasks.google.com/task/review-task",
+  };
+  let scenario = "verified";
+  await withFetch((url, init) => {
+    assert.equal(url.hostname, "tasks.googleapis.com");
+    assert.equal(init.method ?? "GET", "GET");
+    if (url.pathname === "/tasks/v1/lists/reviewed-list/tasks") {
+      if (url.searchParams.has("pageToken")) return json({ items: [{ ...task, id: "another-task" }] });
+      return json({
+        items: [{ ...task, ...(scenario === "deleted in list" ? { deleted: true } : {}) }],
+        ...(scenario === "duplicate" ? { nextPageToken: "page-two" } : {}),
+      });
+    }
+    assert.equal(url.pathname, "/tasks/v1/lists/reviewed-list/tasks/review-task");
+    if (scenario === "missing") return json({}, 404);
+    if (scenario === "temporary outage") return json({}, 503);
+    return json({
+      ...task,
+      ...(scenario === "deleted on read" ? { deleted: true } : {}),
+      ...(scenario === "changed notes" ? { notes: "Different notes" } : {}),
+      ...(scenario === "wrong ID" ? { id: "another-task" } : {}),
+    });
+  }, async calls => {
+    const recover = () => reconcileProviderAction(action, { googleAccessToken: "fixture-token" }, "task-proof");
+    const match = await recover();
+    assert.equal(match?.externalId, task.id);
+    assert.equal(match?.url, task.webViewLink);
+    assert.equal(match?.verified, true);
+    assert.equal(calls.length, 2);
+    for (const [name, count] of [["deleted in list", 1], ["duplicate", 2], ["missing", 2],
+      ["deleted on read", 2], ["changed notes", 2], ["wrong ID", 2]] as const) {
+      scenario = name;
+      const previous: number = calls.length;
+      assert.equal(await recover(), null, name);
+      assert.equal(calls.length - previous, count, name);
+    }
+    scenario = "temporary outage";
+    await assert.rejects(recover(), /rejected the action or verification request/);
+  });
+});
+
+test("Google Tasks create stays uncertain if the independent read sees a deleted task", async () => {
+  const action: ActionPayload = { kind: "task", taskListId: "reviewed-list", title: "Review slides", notes: "", due: null };
+  await withFetch((url, init) => {
+    if (init.method === "POST") return json({ id: "review-task" });
+    assert.equal(url.pathname, "/tasks/v1/lists/reviewed-list/tasks/review-task");
+    return json({ id: "review-task", title: action.title, notes: "oron-action-task-proof", deleted: true });
+  }, async calls => {
+    await assert.rejects(executeProviderAction(action, { googleAccessToken: "fixture-token" }, "task-proof"),
+      error => error instanceof ActionProviderError && error.outcome === "unknown");
+    assert.equal(calls.filter(call => call.init.method === "POST").length, 1);
+  });
+});
+
 test("Calendar update preflights its exact version, PATCHes only requested fields, and never retries", async () => {
   const action: ActionPayload = { kind: "calendar-update", calendarId: "primary", eventId: "event-1", title: "Dinner", timeZone: "Europe/London", start: "2026-10-23T16:30:00.000Z", end: "2026-10-23T18:00:00.000Z", location: "Yakiniku", previous: { start: "2026-10-23T18:00:00.000Z", end: "2026-10-23T19:30:00.000Z", location: "", etag: '"v1"', updated: "2026-10-20T10:00:00Z" } };
   let patched = false;

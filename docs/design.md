@@ -260,7 +260,7 @@ queued -> leasing -> running -> finishing -> done | blocked | failed | cancelled
                          \________________ teardown always runs ________________/
 ```
 
-1. **Dispatch.** An owner-authenticated request or an eligible chat turn creates a job with a caller-supplied or generated idempotency key. The same owner and key return the same job. The feature gate, model setting, provider and per-owner concurrency are checked before anything is created.
+1. **Dispatch.** An owner-authenticated request or an eligible chat turn creates a job with a caller-supplied or generated idempotency key. The same owner and key return the same job. The feature gate, model setting, provider and per-owner concurrency are checked before anything is created. A bare chat link at the end of a sentence opens the same page as the link typed on its own. Wrap a link in angle brackets if its path ends with literal punctuation.
 2. **Lease.** The first valid `create_sandbox_vm` writes the lease record (deterministic ID per job, so a duplicate cannot insert), then calls the provider with a provider-side TTL. If creation fails part-way, any external ID already known is destroyed and the lease is marked failed.
 3. **Run.** `run_computer_task` runs the inner computer loop within the action, turn, byte and time caps. Each batch of actions is policy-checked before any of it runs.
 4. **Finish.** The model's final structured answer is treated as claims. Links are filtered by the allow list and then verified by the existing reader where one applies.
@@ -727,6 +727,7 @@ Save a commitment in one private chat, then link it to a reviewed action in anot
 | Check | Expected result |
 | --- | --- |
 | Lost Notion or Calendar readback after approval | Reconcile the original action. Never repeat the write. |
+| Lost Google Tasks response after approval | Search the approved list for one matching execution marker, then verify the live task by ID. A deleted, changed, unavailable or ambiguous Task keeps the plan open. Report the exact provider link when available. |
 | Verified result during quiet hours | Settle the commitment and send one notice after quiet hours. |
 | Original commitment chat forgotten | Perform no recovery read and send no result notice. |
 | Action and commitment in the same chat | Use the existing watch and preserve its receipt. |

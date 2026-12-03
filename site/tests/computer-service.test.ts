@@ -14,7 +14,7 @@ import { gateRules } from '../../computer-executor/vm-files.ts';
 import { ORIGIN, PRODUCTS, START, happyScript, scriptedOpenAI } from './computer-harness.mjs';
 import type { ComputerReadReceipt } from '../lib/oron/computer/verification.ts';
 import { normalizeModelReply } from '../lib/oron/format.ts';
-import { computerReadTask } from '../lib/oron/computer/chat.ts';
+import { computerReadTask, telegramComputerReadTask } from '../lib/oron/computer/chat.ts';
 import type { ShopMerchant } from '../lib/oron/shopping.ts';
 
 test('owner chat starts a public read only with one explicit HTTPS link without session data', () => {
@@ -31,6 +31,22 @@ test('owner chat starts a public read only with one explicit HTTPS link without 
   }
 });
 
+test('public browser reads separate sentence punctuation from the exact page in web and Telegram', () => {
+  const merchant = {} as ShopMerchant;
+  const prose = 'Use the cloud browser to read https://www.iana.org/help/example-domains. What are example domains for?';
+  const exact = 'https://www.iana.org/help/example-domains';
+  for (const task of [computerReadTask(prose, merchant), telegramComputerReadTask(prose)]) {
+    assert.equal(task?.startUrl, exact);
+    assert.equal(task?.instruction, `read <${exact}>. What are example domains for?`);
+  }
+  const marked = `Use the cloud browser to inspect <${exact}.> and report its heading.`;
+  assert.equal(computerReadTask(marked, merchant)?.startUrl, exact + '.');
+  assert.equal(telegramComputerReadTask(marked)?.startUrl, exact + '.');
+  assert.equal(telegramComputerReadTask(`Use the cloud browser to read ${exact}?session=value.`), null);
+  assert.equal(telegramComputerReadTask(`Use the cloud browser to read ${exact}#section.`), null);
+  assert.equal(computerReadTask(`Use the cloud browser to read ${exact}. And https://example.com/.`, merchant), null);
+});
+
 /* Offline: Site entry point -> signed request -> service -> orchestrator -> scripted model -> fixture provider. */
 const SECRET = 'test-secret-test-secret-test-secret-0001';
 const ENV = { COMPUTER_EXECUTOR: 'on', COMPUTER_EXECUTOR_URL: 'https://executor.internal', COMPUTER_EXECUTOR_SECRET: SECRET };
@@ -44,6 +60,21 @@ function stack(steps = happyScript(), extra: Partial<Parameters<typeof computerA
   const read = (action: string, owner = 'owner-1') => api.ownerRequest(owner, new Request(`https://oron.test/api/computer/${action}`), action.split('?')[0]);
   return { api, service, fixture, work, seen, post, read, openai };
 }
+
+test('a Telegram public read signs and dispatches the exact address from a sentence', async () => {
+  const s = stack();
+  const exact = ORIGIN + '/shop-fixture/';
+  const task = telegramComputerReadTask(`Use the cloud browser to read ${exact}. What is the main heading?`);
+  assert.ok(task);
+  const inputs = { kind: task.kind, startUrl: task.startUrl, instruction: task.instruction, key: 'telegram-public-read' };
+  const job = await s.api.start('telegram-owner', inputs);
+  await Promise.all(s.work);
+  assert.match(job.id, /^cj_/);
+  assert.equal(s.seen.length, 1);
+  const sent = JSON.parse(await s.seen[0].text());
+  assert.equal(sent.input.startUrl, exact);
+  assert.equal(sent.input.instruction, `read <${exact}>. What is the main heading?`);
+});
 
 test('independent verification checks the visited product once and preserves the first owner receipt', async () => {
   let reads = 0;

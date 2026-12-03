@@ -757,6 +757,14 @@ RSSHub dispatches YouTube subscriptions through an exact channel ID. Use the sam
 
 YouTube restricts automated reading of watch pages, and its robots policy disallows polling the common channel Atom URL. Use Data API `videos.list` to match the exact video ID, explicit public status and channel ID. Require a server-configured key. A video-derived watch retains its API-only setting and uses the existing Data API uploads reader to establish a silent baseline. Meta and X recurring source access have separate approval and credential requirements. [YouTube terms](https://www.youtube.com/t/terms) · [YouTube robots policy](https://www.youtube.com/robots.txt) · [Video API](https://developers.google.com/youtube/data/reference/rest/v3/videos/list) · [Facebook Page access](https://developers.facebook.com/docs/graph-api/reference/page/) · [X post search](https://docs.x.com/x-api/posts/search/introduction)
 
+## 2026-12-03 · Keep sentence punctuation outside public browser addresses
+
+Use the shared chat URL parser for exact web and Telegram reads. A bare link can end a sentence, and an explicitly delimited link preserves its literal path. Preserve the surrounding task text and keep the existing one-link and approved-origin requirements. This prevents a false browser startup failure when a valid public path is followed by a period in chat.
+
+## 2026-12-03 · Recover Google Tasks in the approved list
+
+Send the one approved write to the inspected list ID and use the same list for recovery after a lost response. The mutable default alias stays in the saved draft. A complete marker scan supplies a candidate, and a direct read confirms the same non-deleted ID, title, notes, execution marker and due date before the original workflow advances. Use the web link returned for that task when present. Keep the Google Tasks dashboard as the existing fallback when Google supplies no exact link. [Google Tasks get](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks/get) · [Task resource](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks)
+
 ## 3 December · Move keyless YouTube channel watches to Google push
 
 Use the documented Google PubSubHubbub subscription for an exact public channel when a saved watch has no Data API credential. Keep the video-link verification and keyed channel integrations on the Data API. Add a signed callback adapter that produces the existing publisher snapshot contract from D1. The callback owns provider verification and ingestion only. The owner and student schedulers retain consent, cutoff, quiet hours, deduplication, recipient binding and delivery receipts.
