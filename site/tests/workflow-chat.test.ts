@@ -2623,11 +2623,14 @@ for(const crossChat of [false,true])test('Telegram follows the exact reviewed Go
 
 for(const scenario of ['Telegram','web','Telegram with a new pairing','web with a forgotten chat',
  'web verified immediately','web verified during quiet hours','web verified before relink','web verified before forget',
- 'web verified and claimed manually','web verified before the commitment was linked'] as const)
+ 'web verified and claimed manually','web verified before the commitment was linked',
+ 'cross-chat web','cross-chat web verified during quiet hours','cross-chat web with a forgotten chat'] as const)
 test(`A reviewed Notion commitment keeps exact receipt and channel boundaries with ${scenario}`,async t=>{
- const viaWeb=scenario.startsWith('web');
- const immediate=scenario.startsWith('web verified');
- const lateLink=scenario.endsWith('was linked');
+ const crossChat=scenario.startsWith('cross-chat ');
+ const modeName=scenario.replace(/^cross-chat /,'');
+ const viaWeb=modeName.startsWith('web');
+ const immediate=modeName.startsWith('web verified');
+ const lateLink=modeName.endsWith('was linked');
  const start=Date.UTC(2026,11,1,12);
  t.mock.timers.enable({apis:['Date'],now:start});
  const f=await captureFixture(t);
@@ -2729,8 +2732,22 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
   if(viaWeb)await Promise.all([tickScheduled('owner',now),tickScheduled('owner',now)]);
   else await tickScheduled('owner',now);
  };
- await say(1301,'Can you keep track of my promise to log the design decision?');
- await say(1302,'confirm commitment');
+ const capture='Can you keep track of my promise to log the design decision?';
+ const origin='notion-commitment-other-chat';
+ if(crossChat){
+  const {db}=await import('../lib/oron/store.ts');
+  const {executeTurn,turnAskOptions,turnFingerprint}=await import('../lib/oron/turns.ts');
+  await conversationStore(db()).create('owner',origin);
+  for(const [index,text] of [capture,'confirm commitment'].entries()){
+   const result=await executeTurn({owner:'owner',conversationId:origin,key:'test-cross-note-'+index,channel:'web',
+    requestHash:await turnFingerprint({text,index})},
+    turn=>ask('owner',text,false,undefined,origin,turnAskOptions('owner',turn,{ownerWebChat:true})));
+   assert.equal(result.kind,'completed');
+  }
+ }else{
+  await say(1301,capture);
+  await say(1302,'confirm commitment');
+ }
  await say(1303,link);
  assert.match(last().text,/couldn’t find a reviewed note/);
  await say(1304,draft);
@@ -2747,6 +2764,11 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
   assert.match(last().text,/once I’ve verified the note on that Notion page/);
   assert.equal(current().commitment.completionPlan.actionId,action.id);
   assert.equal(current().commitment.completionPlan.target,'notion-append');
+  if(crossChat){
+   assert.equal(current().commitment.conversationId,origin);
+   assert.equal(current().commitment.completionPlan.actionScope.conversationId,action.conversationId);
+   assert.notEqual(action.conversationId,origin);
+  }
  }
  writingSecond=true;
  await say(1320,secondDraft);
@@ -2830,9 +2852,9 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
  assert.equal(notices().length,0);
  await advance(14);
  assert.equal(lists,0,'allow time for the original execution to finish');
- if(scenario==='web with a forgotten chat'){
+ if(modeName==='web with a forgotten chat'){
   const {db}=await import('../lib/oron/store.ts');
-  assert.ok(await conversationStore(db()).remove('owner',approvedNote().conversationId));
+  assert.ok(await conversationStore(db()).remove('owner',crossChat?origin:approvedNote().conversationId));
   mode='verified';
   await advance(30);
   assert.deepEqual([lists,reads,writes.length,approvedNote().status,notices().length],[0,1,1,'unknown',0]);
@@ -2847,10 +2869,10 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
  mode='trashed';
  await advance(32);
  assert.deepEqual([lists,reads,current().status],[3,2,'active']);
- if(scenario==='web')await saveSettings('owner',{...await settings('owner'),quietHours:{start:'12:00',end:'13:00'}});
+ if(modeName==='web')await saveSettings('owner',{...await settings('owner'),quietHours:{start:'12:00',end:'13:00'}});
  mode='verified';
  await advance(48);
- if(scenario==='web'||scenario==='Telegram with a new pairing')assert.equal(notices().length,0);
+ if(modeName==='web'||scenario==='Telegram with a new pairing')assert.equal(notices().length,0);
  if(scenario==='Telegram with a new pairing'){
   await saveSettings('owner',{...await settings('owner'),telegramChatId:'123',telegramUserId:'456'});
  }

@@ -67,7 +67,10 @@ const invitationIsCurrent = `(json_extract(w.data,'$.inviteCommitmentId') IS NUL
 const commitmentIsCurrent = `EXISTS (
   SELECT 1 FROM records f WHERE f.owner=w.owner AND f.kind='followup'
     AND f.id=json_extract(w.data,'$.commitment.id')
-    AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.conversationId')=json_extract(w.data,'$.conversationId')
+    AND CASE WHEN json_valid(f.data) THEN COALESCE(
+      json_extract(f.data,'$.commitment.completionPlan.actionScope.conversationId'),
+      json_extract(f.data,'$.commitment.conversationId')
+    )=json_extract(w.data,'$.conversationId')
     AND json_extract(f.data,'$.commitment.completionPlan.actionId')=json_extract(w.data,'$.actionId')
     AND json_extract(f.data,'$.commitment.completionPlan.payloadHash')=json_extract(w.data,'$.payloadHash')
     AND json_extract(f.data,'$.commitment.completionPlan.instructionMessageId')=json_extract(w.data,'$.commitment.instructionId')

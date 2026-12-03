@@ -720,6 +720,17 @@ Status: implemented and verified with fixtures only (synthetic JPEG and PNG byte
 | Binding and approval | The current acknowledgement and original commitment revision commit together. A temporary D1 claim evaluates the exact compound proof within that transaction. For a cross-chat link each proof retains its own starting conversation. The existing one-use approval checks that linkage and the exact action at execution time. | Removing the commitment’s original conversation after reopening its scoped approval blocks the old button. A valid replay writes one event. |
 | Settlement and observation | Readback and notifications reuse both scopes and the original paired chat. The owner can stop or restart a direct watch in its linked action chat. | Signed fixtures recover a lost Calendar result with readback only and quote both exact sources on request. A paired Task watch ignores mismatched provider records, supports stopping, and completes once the original account reports success. |
 
+### Recover a direct action linked across private chats
+
+Save a commitment in one private chat, then link it to a reviewed action in another. If a web approval leaves the provider result uncertain, the scheduler checks the exact action after the existing grace period. It marks the commitment done only when the original receipt verifies the chosen finish condition. Telegram sends one notice to the original paired chat after quiet hours. An already verified receipt can settle the commitment without another provider read. Forgetting either chat’s evidence stops recovery.
+
+| Check | Expected result |
+| --- | --- |
+| Lost Notion or Calendar readback after approval | Reconcile the original action. Never repeat the write. |
+| Verified result during quiet hours | Settle the commitment and send one notice after quiet hours. |
+| Original commitment chat forgotten | Perform no recovery read and send no result notice. |
+| Action and commitment in the same chat | Use the existing watch and preserve its receipt. |
+
 ### Review a linked commitment in ordinary language
 
 | Component | Contract | Verification |
