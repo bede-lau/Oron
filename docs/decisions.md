@@ -800,3 +800,7 @@ Keep a short-lived pointer to the most recently delivered dining message for eac
 ## Retained Telegram lookup and disconnect settlement
 
 A named reply no longer uses the bounded list of recent messages. The same current-state predicates authorize direct lookup, implicit adoption, and background expiry. A disconnect removes its own local fields in a single conditional write while preserving unrelated settings and any newer pairing.
+
+## Scope Telegram setup readiness to its verified credential
+
+A positive provider readback for a stale connection cannot verify a successor. Registration and disconnect share the scoped settings comparison and merge only their own fields. New disconnect revisions distinguish an acknowledged removal from an absent record. Telegram orders already dispatched requests independently of this local generation.

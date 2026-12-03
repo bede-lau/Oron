@@ -915,21 +915,23 @@ test('an unlink while the attachment is being stored removes that upload',async 
 });
 
 
-test('an exact Telegram image reply keeps its retained target behind newer uploads',async t=>{
- const context=t as unknown as Context,f=fixture(context);await f.link();
- const named=f.photo('retained-target');
- assert.equal(await f.deliver(named),200);
- for(let i=1;i<=24;i++){
-  context.mock.timers.setTime(NOW+i*100);
-  assert.equal(await f.deliver(f.photo('newer-'+i)),200);
- }
- assert.equal(f.refs().length,25);
- assert.equal(await f.deliver(f.replyTo(named,SCHEDULE)),200);
- assert.deepEqual(f.model.extractions.map(item=>item.images),[['data:image/jpeg;base64,'+base64(jpeg('retained-target'))]]);
- assert.match(f.lastSent(),/Check the event details from your upload/);
- assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
- f.assertPrivate();
-});
+for(const newerCount of [0,1,19,20,21,24,40]){
+ test(`an exact Telegram image reply keeps its retained target behind ${newerCount} uploads`,async t=>{
+  const context=t as unknown as Context,f=fixture(context);await f.link();
+  const named=f.photo('retained-target');
+  assert.equal(await f.deliver(named),200);
+  for(let i=1;i<=newerCount;i++){
+   context.mock.timers.setTime(NOW+i*100);
+   assert.equal(await f.deliver(f.photo('newer-'+i)),200);
+  }
+  assert.equal(f.refs().length,newerCount+1);
+  assert.equal(await f.deliver(f.replyTo(named,SCHEDULE)),200);
+  assert.deepEqual(f.model.extractions.map(item=>item.images),[['data:image/jpeg;base64,'+base64(jpeg('retained-target'))]]);
+  assert.match(f.lastSent(),/Check the event details from your upload/);
+  assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+  f.assertPrivate();
+ });
+}
 
 test('ineligible newer Telegram images cannot hide an eligible alternative from implicit selection',async t=>{
  const context=t as unknown as Context,f=fixture(context);await f.link();

@@ -888,3 +888,7 @@ The agenda review, confirmation receipt and encrypted schedule represent commitm
 ## Retained image and disconnect checks
 
 Replaying the crowded album fixture verifies that the named image reaches the model with no automatic write. Link-race fixtures cover delayed deletion, same-account re-pairing, unrelated settings, and unknown provider acknowledgement. Provider state after an in-flight same-token race remains subject to actual Telegram operation ordering.
+
+## Check Telegram readiness under concurrent setup
+
+Normal signed HTTP fixtures hold provider calls during credential replacement, disconnect and unrelated edits. A stale response returns conflict and leaves the newer connection's readiness untouched. A provider refusal or unknown acknowledgement cannot file a verified local receipt. The exact-retained-image property varies newer upload counts across the former 20-row boundary.
