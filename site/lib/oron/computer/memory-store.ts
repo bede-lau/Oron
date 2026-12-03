@@ -9,7 +9,7 @@ const copy = <T>(value: T): T => structuredClone(value);
 export function memoryJobStore(options: MemoryStoreOptions = {}): JobStore {
   const jobs = new Map<string, ComputerJob>(), leases = new Map<string, ComputerLease>();
   const maxJobs = options.maxJobs ?? 200, retentionMs = options.retentionMs ?? 24 * 60 * 60_000, now = options.now ?? Date.now;
-  const active = (job: ComputerJob) => job.status === 'queued' || job.status === 'running';
+  const active = (job: ComputerJob) => job.status === 'queued' || job.status === 'running' || job.status === 'awaiting_owner';
   /** A finished job can be forgotten only once its sandbox is known to be gone; a failed cleanup is kept until reconciled. */
   const removable = (job: ComputerJob) => { const lease = job.leaseId ? leases.get(job.leaseId) : undefined; return !active(job) && (!lease || lease.status === 'released' || !lease.externalId); };
   const drop = (job: ComputerJob) => { jobs.delete(job.id); if (job.leaseId) leases.delete(job.leaseId); };

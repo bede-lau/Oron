@@ -82,7 +82,7 @@ test('owner entry point: start, poll to done, cleanup visible, nothing private i
   assert.match(started.job.id, /^cj_/);
   await Promise.all(s.work);
   const { job } = await s.read(`job?id=${started.job.id}`) as { job: Parameters<typeof handoffLeads>[0] };
-  assert.equal(job.status, 'done'); assert.deepEqual(job.cleanup, { status: 'released', error: null });
+  assert.equal(job.status, 'done'); assert.deepEqual(job.cleanup, { status: 'released', error: null, verified: true });
   assert.deepEqual(handoffLeads(job).map(lead => lead.url), [`${ORIGIN}${PRODUCTS[0].path}`]);
   const view = JSON.stringify(job);
   for (const hidden of ['owner-1', 'own_', 'fx_1', 'start-key-0001', SECRET]) assert.ok(!view.includes(hidden), hidden);

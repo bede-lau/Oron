@@ -921,6 +921,12 @@ async function handle(request:Request){
     const session=await shop.start(person,{message:`${input.query} from ${store}`,assume:true}),results:{url:string;ok:boolean;note:string}[]=[];
     for(const url of input.urls){try{await shop.addLink(person,{id:session.id,url});results.push({url,ok:true,note:'Sent to Shopping to read the product page'});}catch(error){results.push({url,ok:false,note:error instanceof ShoppingError?error.message:'Shopping could not read this page'});}}
     return {sessionId:session.id,results};
+   },readProjection:async(person,input)=>{
+    // A hand-off reading enters Shopping exactly like a page the owner opened: Shopping's reader decides what it is worth.
+    const store=shopping.testShop.host.replace(/:\d+$/,'')===input.site?shopping.testShop.name:input.site,p=input.projection;
+    const session=await shop.start(person,{message:`${input.query} from ${store}`,assume:true});
+    const read=await shop.deviceRead(person,'cloud-computer',{sessionId:session.id,capture:{url:p.url,title:p.title,h1:p.title,slots:{title:p.title,price:p.priceText,listPrice:p.listPriceText,availability:p.stockText,delivery:p.deliveryText},options:p.variant.map(item=>({name:item.name,kind:'select',control:'',values:[{label:item.value,value:item.value,selected:true,available:true}]}))}});
+    return {sessionId:session.id,ok:read.ok,note:read.summary};
    }}).ownerRequest(owner,request,path[1]||''));
   }
   if(path[0]==='shopping')return json(await shoppingApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin).ownerRequest(owner,request,path[1]||''));
