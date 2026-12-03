@@ -26,6 +26,8 @@ test('signed students choose and explicitly review exact pages and recurring pub
  const errors=[],searchRequests=[],watchRequests=[];let delayedResolve,delayedStartedResolve;
  const delayedStarted=new Promise(resolve=>{delayedStartedResolve=resolve;});
  const watchableUrl='https://www.gov.uk/free-pop-up-market',openOnlyUrl='https://news.bbc.co.uk/community-pop-ups';
+ const videoUrl='https://www.youtube.com/watch?v=abcdefghijk',videoChannelUrl='https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw';
+ const videoProof={url:videoUrl,channelUrl:videoChannelUrl,channelName:'Synthetic Science Channel',title:'Synthetic public video',checkedAt:Date.parse('2026-12-03T08:00:00Z')};
  const transport=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   const url=String(input);
@@ -57,8 +59,11 @@ test('signed students choose and explicitly review exact pages and recurring pub
    const req=route.request(),url=new URL(req.url()).pathname,body=req.postData()?req.postDataJSON():undefined;
    if(url===searchPath){searchRequests.push({actor,body});}
    if(url===watchPath&&body?.operation==='review')watchRequests.push({actor,body});
-   const response=await f.request(actor,url,req.method(),body);
+   const videoWatchReview=url===watchPath&&body?.operation==='review'&&body.source==='youtube-uploads'&&body.url===videoUrl;
+   const routedBody=videoWatchReview?{...body,url:videoChannelUrl}:body;
+   const response=await f.request(actor,url,req.method(),routedBody);
    let responseBody=await response.text();
+   if(videoWatchReview&&response.status===200){const data=JSON.parse(responseBody);data.youtubeVideo=videoProof;responseBody=JSON.stringify(data);}
    if(url===watchPath&&req.method()==='GET'&&response.status===200){
     const data=JSON.parse(responseBody);
     for(const watch of data.watches??[])if(watch.source==='govuk-apprenticeships')watch.news=[{kind:'Posted',id:'govuk-apprenticeship-story',url:'https://www.gov.uk/government/news/apprenticeship-guidance',title:'New apprenticeship guidance announced',published:Date.parse('2026-11-30T00:00:00Z'),publisher:'govuk'}];
@@ -157,5 +162,22 @@ test('signed students choose and explicitly review exact pages and recurring pub
  assert.equal(await b.getByRole('article',{name:topic,exact:true}).count(),0);
  assert.deepEqual(await saved('student-b'),[]);
  assert.equal(searchRequests.length,3,'Topic review and save do not search');
+ await a.getByLabel('Watch source').selectOption('youtube-uploads');
+ const youtubeInput=a.getByLabel('YouTube channel URL or ID');await youtubeInput.fill(videoUrl);
+ await a.getByText(/future public uploads from that channel, not edits to the video/i).waitFor();
+ const beforeYoutube=(await saved('student-a')).filter(row=>row.source==='youtube-uploads');assert.equal(beforeYoutube.length,0);
+ await a.getByRole('button',{name:'Review channel watch'}).click();
+ const youtubeReview=a.getByRole('region',{name:'Review channel watch'});
+ const originalVideo=youtubeReview.getByRole('link',{name:'Synthetic public video'}),verifiedChannel=youtubeReview.getByRole('link',{name:'Synthetic Science Channel'});
+ await originalVideo.waitFor();await verifiedChannel.waitFor();
+ assert.equal(await originalVideo.getAttribute('href'),videoUrl);assert.equal(await verifiedChannel.getAttribute('href'),videoChannelUrl);
+ await youtubeReview.getByText(/future public uploads from this channel/i).waitFor();await youtubeReview.getByText(/changes to the selected video are outside this watch/i).waitFor();
+ assert.equal(await youtubeReview.locator('iframe,video').count(),0,'video link is not auto-embedded or played');
+ assert.equal((await saved('student-a')).filter(row=>row.source==='youtube-uploads').length,0,'review does not create the watch');
+ assert.equal(watchRequests.at(-1).body.url,videoUrl,'review request preserves the pasted video link');
+ await youtubeReview.getByRole('button',{name:'Confirm watch'}).click();
+ await a.getByRole('article',{name:videoChannelUrl}).waitFor();
+ const savedYoutube=(await saved('student-a')).filter(row=>row.source==='youtube-uploads');assert.equal(savedYoutube.length,1);
+ assert.equal(savedYoutube[0].url,videoChannelUrl,'saved monitor uses the verified channel URL');
  assert.deepEqual(errors,[]);
 });

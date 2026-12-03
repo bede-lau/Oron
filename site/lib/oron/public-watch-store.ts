@@ -21,7 +21,7 @@ import { PUBLISHER_FEEDS, isPublisherFeedId, publisherFeedUrl, readPublisherFeed
 import { readMastodonAccount, MastodonWatchError } from './mastodon-watch';
 import { readBlueskyAccount, BlueskyWatchError, isBlueskyHandle } from './bluesky-watch';
 
-export type PublicWatchProposal = ({ url: string; intervalMinutes: number; condition: 'page_change' } | SpecialWatchRequest) & { id: string; expiresAt: number };
+export type PublicWatchProposal = ({ url: string; intervalMinutes: number; condition: 'page_change' } | SpecialWatchRequest) & { id: string; expiresAt: number; youtubeApiOnly?:true };
 export type ParsedPublicWatchRequest = { url:string;intervalMinutes:number } | { condition:'topic_watch';query:string;intervalMinutes:number };
 
 function safePublicSearchTarget(input:string):string|null{
@@ -98,7 +98,8 @@ export function monitorProviderKey(provider: string, url: string): 'apple' | 'go
   return 'gov';
 }
 
-async function readMonitorSource(owner: string, provider: string, url: string, topic?: string, feedId?: PublisherFeedId, watchStartedAt=Date.now()-60_000, identity?: string, wordPressSiteId?: number) {
+async function readMonitorSource(owner: string, provider: string, url: string, topic?: string, feedId?: PublisherFeedId,
+  {watchStartedAt=Date.now()-60_000,identity,wordPressSiteId,youtubeApiOnly=false}:{watchStartedAt?:number;identity?:string;wordPressSiteId?:number;youtubeApiOnly?:boolean}={}) {
   const key = monitorProviderKey(provider, url); const lockKey = `provider:${key}`;
   const lease = await claimMonitorFetch(lockKey, Date.now(), provider === 'web-search-watch' ? 240_000 : 60_000);
   if (!lease) throw new HttpError(429, 'The source is busy. Please retry shortly.');
@@ -193,7 +194,9 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
         return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage};
       }
       if (isYouTubeFeedId(feedId)) {
-        const value = await readYouTubeUploads(feedId, runtime().YOUTUBE_DATA_API_KEY);
+        const apiKey=runtime().YOUTUBE_DATA_API_KEY;
+        if(youtubeApiOnly&&!apiKey)throw new HttpError(503,'The YouTube Data API connection is unavailable.');
+        const value = await readYouTubeUploads(feedId, apiKey);
         return {title:value.feedTitle, url:value.feedUrl, content:JSON.stringify(value), checkedAt:value.checkedAt, coverage:value.coverage};
       }
       if (feedId !== 'techcrunch' && feedId !== ecbNewsId) throw new TypeError('Choose a supported publisher feed.');
@@ -208,9 +211,26 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
 /** Same robots, redirect, provider lease and quota rules as the original owner watch. */
 export function readStudentPublicPage(scope:string,url:string){return readMonitorSource(scope,'public-page',publicWatchUrl(url));}
 
+export async function verifyOwnerYouTubeWatchVideo(owner:string,url:string){
+  const apiKey=runtime().YOUTUBE_DATA_API_KEY;
+  if(!apiKey)throw new HttpError(503,'YouTube video-link watches need a connected YouTube Data API.');
+  const lockKey='provider:publisher';
+  const lease=await claimMonitorFetch(lockKey,Date.now(),60_000);
+  if(!lease)throw new HttpError(429,'The publisher is busy. Try again shortly.');
+  try{
+    const {readYouTubeVideoChannel}=await import('./youtube-video-channel');
+    const fetcher:typeof fetch=async(address,options)=>{
+      if(!await reserveMonitorRead('publisher',Date.now(),owner))throw new HttpError(429,'The publisher is busy. Try again shortly.');
+      return fetch(address,options);
+    };
+    return await readYouTubeVideoChannel(url,{apiKey,fetcher});
+  }finally{await releaseMonitorFetch(lockKey,lease);}
+}
+
 /** Confirmed chat proposals produce one source and watch, fenced to the exact turn and proposal message. */
 export async function confirmPublicWatch(owner: string, conversationId: string, proposalMessageId: string, proposal: PublicWatchProposal, turn: TurnFence | undefined) {
   if (!turn || turn.conversationId !== conversationId) throw new HttpError(409, 'Please confirm this watch in the current conversation.');
+  if(proposal.youtubeApiOnly&&(proposal.condition!=='publisher_feed'||!isYouTubeFeedId(proposal.feedId)))throw new HttpError(400,'Review one verified YouTube channel.');
   if (!/^[0-9a-f-]{36}$/i.test(proposal.id) || !Number.isInteger(proposal.intervalMinutes) || proposal.intervalMinutes < 60 || proposal.intervalMinutes > 10080 || !Number.isFinite(proposal.expiresAt) || proposal.expiresAt <= Date.now()) throw new HttpError(409, 'That watch proposal has expired. Please ask again.');
   const provider = proposal.condition === 'apple_price' ? 'apple-price' : proposal.condition === 'gov_news' ? 'gov-news' : proposal.condition === 'topic_watch' ? 'web-search-watch' : proposal.condition === 'publisher_feed' ? 'publisher-feed' : proposal.condition === 'mastodon_account' ? 'mastodon-account' : proposal.condition === 'bluesky_account' ? 'bluesky-account' : 'public-page';
   if (proposal.condition === 'page_change') publicWatchUrl(proposal.url);
@@ -230,11 +250,11 @@ export async function confirmPublicWatch(owner: string, conversationId: string, 
   const deferredSearch=proposal.condition==='topic_watch';
   const snapshot = deferredSearch
     ? {title:`Public search: ${proposal.query.slice(0,120)}`,url:sourceUrl,content:JSON.stringify({items:[],checkedAt:now,query:proposal.query,coverage:'Initial public search baseline is pending.',evidenceLevel:'search_cited',limitation:'The first scheduled check establishes the baseline without alerting on existing results.'} satisfies SearchWatchSnapshot),checkedAt:now,coverage:'Initial public search baseline is pending.',receipts:[],partialReason:'The first scheduled check establishes the baseline without alerting on existing results.'}
-    : await readMonitorSource(owner, provider, sourceUrl, topic,proposal.condition==='publisher_feed'?proposal.feedId:undefined);
+    : await readMonitorSource(owner, provider, sourceUrl, topic,proposal.condition==='publisher_feed'?proposal.feedId:undefined,{youtubeApiOnly:proposal.youtubeApiOnly});
   const observedHash = await digest(snapshot.content);
   // YouTube responses stay in the active read. Persist only the configured URL and an opaque watch baseline.
   const savedContent = proposal.condition === 'publisher_feed' && isYouTubeFeedId(proposal.feedId) ? '' : snapshot.content;
-  const source = { ...('wordPressSiteId' in snapshot ? {wordPressSiteId:snapshot.wordPressSiteId} : {}), provider, title:snapshot.title, url:snapshot.url, content:savedContent, status:'ready', accessStatus:'available', revision:1, syncedAt:snapshot.checkedAt, syncMode:'watch-only', coverage:snapshot.coverage, receipts:snapshot.receipts || [], partialReason:snapshot.partialReason || null, ...(proposal.condition === 'gov_news' ? {topic:proposal.topic} : {}), ...(proposal.condition === 'topic_watch' ? {query:proposal.query} : {}), ...(proposal.condition === 'publisher_feed' ? {feedId:proposal.feedId,query:proposal.query} : {}), ...(proposal.condition === 'mastodon_account' || proposal.condition === 'bluesky_account' ? {username:proposal.username} : {}), ...(proposal.condition === 'bluesky_account' ? {did:(snapshot as typeof snapshot & {did?:string}).did} : {}) };
+  const source = { ...('wordPressSiteId' in snapshot ? {wordPressSiteId:snapshot.wordPressSiteId} : {}), ...(proposal.youtubeApiOnly?{youtubeApiOnly:true}:{}), provider, title:snapshot.title, url:snapshot.url, content:savedContent, status:'ready', accessStatus:'available', revision:1, syncedAt:snapshot.checkedAt, syncMode:'watch-only', coverage:snapshot.coverage, receipts:snapshot.receipts || [], partialReason:snapshot.partialReason || null, ...(proposal.condition === 'gov_news' ? {topic:proposal.topic} : {}), ...(proposal.condition === 'topic_watch' ? {query:proposal.query} : {}), ...(proposal.condition === 'publisher_feed' ? {feedId:proposal.feedId,query:proposal.query} : {}), ...(proposal.condition === 'mastodon_account' || proposal.condition === 'bluesky_account' ? {username:proposal.username} : {}), ...(proposal.condition === 'bluesky_account' ? {did:(snapshot as typeof snapshot & {did?:string}).did} : {}) };
   const baseline = proposal.condition === 'apple_price' ? { thresholdPence:proposal.thresholdPence, priceMatched:JSON.parse(snapshot.content).pricePence < proposal.thresholdPence, lastPricePence:JSON.parse(snapshot.content).pricePence } : proposal.condition === 'gov_news' ? { seenNewsIds:JSON.parse(snapshot.content).map((item:{id:string})=>item.id) } : proposal.condition === 'topic_watch' ? { searchSnapshot:JSON.parse(snapshot.content), searchItemHashes:JSON.parse(snapshot.content).items.map((item:{id:string;contentHash:string})=>[item.id,item.contentHash]), query:proposal.query, baselinePending:true } : proposal.condition==='publisher_feed'?{feedId:proposal.feedId,publisherItemIds:JSON.parse(snapshot.content).items.map((item:{id:string})=>item.id),query:proposal.query}:proposal.condition==='mastodon_account'?{mastodonStatusHashes:JSON.parse(snapshot.content).items.map((item:{id:string;contentHash:string})=>[item.id,item.contentHash]),username:proposal.username}:proposal.condition==='bluesky_account'?{blueskyPostHashes:JSON.parse(snapshot.content).items.map((item:{id:string;contentHash:string})=>[item.id,item.contentHash]),username:proposal.username,did:(snapshot as typeof snapshot & {did?:string}).did}:{};
   const watch = { title:source.title.slice(0,240), detail:source.coverage, kind:'watch', condition:proposal.condition, sourceUrl:snapshot.url, sourceId, observedHash, intervalMinutes:proposal.intervalMinutes, lastCheckedAt:deferredSearch?null:snapshot.checkedAt, dueAt:deferredSearch?now:now+proposal.intervalMinutes*60_000, status:'active', createdBy:'owner', monitorState:deferredSearch?'baseline_pending':'watching', ...baseline };
   const fence = turnFenceGuard(owner, turn);
@@ -254,7 +274,10 @@ export async function refreshPublicWatchSource(owner: string, source: RecordItem
   const prior = storedData(source);
   const raw = await db().prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").bind(owner, source.id).first<{data:string}>();
   if (!raw || JSON.stringify(JSON.parse(raw.data)) !== JSON.stringify(prior)) throw new HttpError(409, 'The watched source changed before refresh.');
-  const snapshot = await readMonitorSource(owner, source.provider, source.url, source.topic || source.query || source.username,source.provider==='publisher-feed'?source.feedId as PublisherFeedId:undefined,watchStartedAt,source.provider==='bluesky-account'&&typeof source.did==='string'?source.did:undefined,source.wordPressSiteId);
+  const snapshot = await readMonitorSource(owner, source.provider, source.url, source.topic || source.query || source.username,source.provider==='publisher-feed'?source.feedId as PublisherFeedId:undefined,{
+    watchStartedAt,identity:source.provider==='bluesky-account'&&typeof source.did==='string'?source.did:undefined,
+    wordPressSiteId:source.wordPressSiteId,youtubeApiOnly:source.youtubeApiOnly===true,
+  });
   if(source.provider==='mastodon-account'){
     let previous:unknown,current:unknown;
     try{previous=JSON.parse(String(source.content||'')).items;current=JSON.parse(snapshot.content).items;}catch{throw new HttpError(503,'Mastodon returned an invalid snapshot. The previous baseline was kept.');}
