@@ -812,3 +812,7 @@ Use the local conditional owner update to advance the link revision after verifi
 ## Retire unregistered booking and polling code
 
 Delete the unused invitation prototypes and former direct YouTube Atom reader while preserving their original tests in a pinned Git archive. Production invitations use the signed chat and reviewed Calendar actions. Current source and evidence behavior is covered through those signed entry points.
+
+## Admit a natural Calendar-only instruction for an offered event
+
+Use the latest affirmative instruction and an explicit Calendar destination. Keep the short Calendar copy command and reject mixed and negated directives. An ambiguity or missing details still requires clarification before an owner can prepare a draft.

@@ -652,6 +652,63 @@ test('an unbooked provider slot stays unresolved until the explicit calendar-cop
  assert.equal(f.count('action'),1);assert.equal(f.google.writes,0);
 });
 
+test('an explicit Calendar-only follow-up resolves an offered session without authorizing booking or a write',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const session={...EVENT,start:'2026-12-15T14:00:00+00:00',end:'2026-12-15T15:00:00+00:00',offersBooking:true};
+ const offer={...session,start:null,end:null,clarification:'Which session should I use?'};
+ const conflictingAnswers=[
+  'Book the afternoon session and add it to my calendar',
+  'Add the afternoon session to my calendar and book it',
+  'Add this and reserve it on my calendar',
+  'Add me to the waitlist and put the class on my calendar',
+  'Add my name to the waitlist, then note the class on my calendar',
+  'Add my name to the waiting list and the class to my calendar',
+  'Add my daughter to the waitlist and the class to my calendar',
+  'Add my name to the waitlist, then mark the class on my calendar',
+  'Do not add the afternoon session to my calendar',
+  'Add neither the morning nor afternoon session to my calendar',
+  'Add no session to my calendar',
+  'Add nothing to my calendar',
+  '“Add the afternoon session to my calendar”',
+ ];
+ for(const [index,text] of conflictingAnswers.entries()){
+  f.model.events.push(offer,session);
+  assert.equal(await f.deliver(f.photo('conflict-'+index,{caption:SCHEDULE})),200);
+  assert.match(f.lastSent(),/Nothing is booked/);
+  assert.equal(await f.deliver(f.text('Calendar detail: '+text)),200,text);
+  assert.match(f.lastSent(),/Nothing is booked/,text);
+ }
+ f.model.events.push(offer,session);
+ assert.equal(await f.deliver(f.photo('two-sessions',{caption:SCHEDULE})),200);
+ assert.match(f.lastSent(),/Nothing is booked/);
+ const correction='Add only the afternoon session on Tuesday 15 December at 2 pm London time to my calendar';
+ assert.equal(await f.deliver(f.text('Calendar detail: '+correction)),200);
+ assert.deepEqual(f.model.extractions.at(-1)?.images,['data:image/jpeg;base64,'+base64(jpeg('two-sessions'))]);
+ assert.match(f.lastSent(),/Check the event details from your upload/);
+ assert.match(f.lastSent(),/15 Dec.*2pm to 3pm/);
+ assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+ assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
+ assert.equal(f.count('action'),1);
+ assert.equal(f.google.writes,0);
+});
+
+test('Calendar-only follow-ups preserve ordinary time abbreviations and names with periods',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const offered={...EVENT,offersBooking:true};
+ for(const [label,answer] of [
+  ['time','Add the 2 p.m. session to my calendar'],
+  ['name','Put the St. John’s session on my calendar'],
+ ]){
+  f.model.events.push(offered,offered);
+  assert.equal(await f.deliver(f.photo('offered-'+label,{caption:SCHEDULE})),200);
+  assert.match(f.lastSent(),/Nothing is booked/);
+  assert.equal(await f.deliver(f.text('Calendar detail: '+answer)),200);
+  assert.match(f.lastSent(),/Check the event details from your upload/);
+  assert.equal(f.count('action'),0);
+  assert.equal(f.google.writes,0);
+ }
+});
+
 test('the router can pause exact Calendar review commands without mutating the review or reading the image',async t=>{
  const context=t as unknown as Context,f=fixture(context);await f.link();
  assert.equal(await f.deliver(f.photo('owned',{caption:SCHEDULE})),200);
