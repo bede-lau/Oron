@@ -2519,7 +2519,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  const {deliverObservedCommitmentNotices}=await import('../lib/oron/commitment-action-outcome.ts');
  const attemptedNotices: string[]=[];
  await deliverObservedCommitmentNotices('owner',start+140*60_000,async message=>{attemptedNotices.push(message);});
- assert.deepEqual(attemptedNotices,[],'a legacy proof cannot send a notice under a replacement grant');
+ assert.equal(attemptedNotices.length,0,'a legacy proof cannot send a notice under a replacement grant');
  assert.ok((await commitment(replyTitle)).commitment.completionPlan.observation.noticeClaimedAt);
  f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(legacyObservation,completed.id);
  await saveSettings('owner',{...await settings('owner'),googleConnectionId:originalConnectionId});
@@ -2534,7 +2534,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  assert.doesNotMatch(last().text,/Sources/);
  f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.commitment.completionPlan.observation.proof.gmailDomainVerified','$.commitment.completionPlan.observation.noticeClaimedAt') WHERE id=?").run(completed.id);
  await deliverObservedCommitmentNotices('owner',Date.now(),async message=>{attemptedNotices.push(message);});
- assert.deepEqual(attemptedNotices,[],'legacy evidence alone cannot trigger an automatic notice on the original grant');
+ assert.equal(attemptedNotices.length,0,'legacy evidence alone cannot trigger an automatic notice on the original grant');
  genuineReply=false;
  await say(1055,replyStatus+' Include exact sources.');
  assert.match(last().text,/marked done/);
