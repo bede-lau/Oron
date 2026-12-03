@@ -2,6 +2,7 @@ import { observationConnectionGuard } from './commitment-action-observers';
 import { redactCredentials } from './credential-guard';
 import { googleToken } from './google';
 import { assertOperation } from './integration-operations';
+import { gmailAuthenticatesFrom } from './mail-header';
 import { createOpenAIDecisionsApi, type DecisionQuestion } from './openai-decisions-api';
 import { GoogleClient } from './providers';
 import { runtime, settings, type Data } from './store';
@@ -73,11 +74,7 @@ function matchesSender(message: Data, sender: string) {
   const raw = header(message, 'from');
   const from = decisionMailbox(/^[^<>]*<([^<>]+)>$/.exec(raw)?.[1] ?? raw);
   if (from !== sender) return false;
-  const domain = sender.split('@')[1];
-  const authentication = header(message, 'authentication-results');
-  // Require Gmail's authentication metadata for the selected sender domain.
-  const aligned = /;\s*dmarc=pass[^;]*\bheader\.from=([a-z0-9.-]+)(?=\s|;|$)/i.exec(authentication)?.[1].toLowerCase();
-  if (!/^mx\.google\.com\s*;/i.test(authentication) || aligned !== domain) return false;
+  if (!gmailAuthenticatesFrom(headerValues(message, 'authentication-results'), sender)) return false;
   return !['list-id', 'x-autoreply', 'x-autorespond'].some(name => headerValues(message, name).length)
     && !headerValues(message, 'auto-submitted').some(value => !/^no(?:\s*;|$)/i.test(value))
     && !headerValues(message, 'precedence').some(value => /^(?:bulk|list|junk|auto[_-]reply)\b/i.test(value))
