@@ -38,18 +38,18 @@ export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',
  const items:DayItem[]=[];
  for(const g of goals){
   if(g.status!=='active')continue;
-  const commitment=commitmentItem(g,now);
+  // Single-date legacy reminders share the commitment lifecycle. Keep their
+  // existing timeline identity and label when no separate deadline was saved.
+  const commitment=g.commitment?.deadline?commitmentItem(g,now):null;
   if(commitment){
-   if(commitment.status!=='Unfinished')continue;
-   const addTimelineItem=(kind:'Commitment deadline'|'Commitment follow-up',at:number)=>{
-    if(at>=start&&at<end)items.push({id:g.id+'-'+(kind==='Commitment deadline'?'deadline':'follow-up'),version:g.version,title:commitment.fields.task,kind,time:localDateTime(at,zone).time,at});
+   const addTimelineItem=(id:string,kind:'Commitment deadline'|'Commitment follow-up',at:number)=>{
+    if(at>=start&&at<end)items.push({id,version:g.version,title:commitment.fields.task,kind,time:localDateTime(at,zone).time,at});
    };
-   addTimelineItem('Commitment deadline',commitment.deadlineAt);
    const followUp=commitment.fields.followUp;
-   if(followUp){
-    const followUpAt=zonedTimeToUtc(followUp.date,followUp.time,followUp.timeZone);
-    if(followUpAt!==commitment.deadlineAt)addTimelineItem('Commitment follow-up',followUpAt);
-   }
+   const followUpAt=followUp?zonedTimeToUtc(followUp.date,followUp.time,followUp.timeZone):null;
+   const distinct=followUpAt!==null&&followUpAt!==commitment.deadlineAt;
+   addTimelineItem(distinct?g.id+'-deadline':g.id,'Commitment deadline',commitment.deadlineAt);
+   if(distinct)addTimelineItem(g.id,'Commitment follow-up',followUpAt);
    continue;
   }
   if(g.nextDueAt===null)continue;

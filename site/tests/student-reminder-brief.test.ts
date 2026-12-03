@@ -123,6 +123,13 @@ test('the private Day timeline shows commitment deadlines and distinct follow-up
   ['return Maya’s borrowed book','Commitment deadline',Date.parse('2026-11-26T20:00:00Z')],
  ]);
  assert.equal(brief.commitments?.length,3,'the existing unfinished commitment list remains available');
+ const commitmentIds=new Map(brief.commitments?.map(item=>[item.fields.task,item.id]));
+ assert.deepEqual(brief.items?.map(item=>item.id),[
+  commitmentIds.get('ask Maya about the group project')+'-deadline',
+  commitmentIds.get('send Maya the final slides'),
+  commitmentIds.get('ask Maya about the group project'),
+  commitmentIds.get('return Maya’s borrowed book'),
+ ],'only the new, distinct timeline row uses a different id');
  assert.equal(brief.reminders?.length,2,'the existing reminder list remains available');
  assert.equal((await f.brief(two,'tomorrow','UTC')).data.items?.length,0,'another student cannot see these private timeline rows');
  await f.link(one,101);
