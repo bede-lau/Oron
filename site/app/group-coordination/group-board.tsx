@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import SharedTasks from './shared-tasks';
+import GroupQuestionPanel from './group-question-panel';
 import type {GroupTaskOperation} from '@/lib/oron/group-tasks';
 import type { GroupView, MeetingFormat } from "@/lib/oron/group-coordination";
 
@@ -144,7 +145,6 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   const pending = useRef(false);
   const path = `${api}/${encodeURIComponent(initial.id)}`;
   const requestVersion=useRef(0);
-
   const reconcileMembership = useCallback(async (currentRequest: number) => {
     try{
       const latest=await requestGroup<unknown>(path);
@@ -575,6 +575,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
       </section>
       <SharedTasks tasks={view.tasks} joined={view.members.filter(member=>member.state==='joined').map(member=>member.actor)}
         actor={actor} owner={view.access==='owner'} busy={busy} change={change}/>
+      <GroupQuestionPanel key={`${actor}:${view.id}:${view.revision}`} groupId={view.id} revision={view.revision}/>
       {handoff&&(view.access==='owner'||handoff.to===actor)&&<section className="space-y-3" aria-label="Ownership handoff">
         <h2 className="text-lg font-semibold">Ownership handoff</h2>
         {view.access==='owner'?<>

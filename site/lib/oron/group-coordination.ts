@@ -5,7 +5,7 @@ import {studentDeliveryBinding} from './student-telegram';
 import {studentGroupNoticeActors,studentWorkspace} from './student-workspace';
 import {calendarTimestamp,calendarText,calendarLines} from './calendar-file';
 import { HttpError } from './auth';
-import { containsCredential } from './credential-guard';
+import { containsCredential,redactWithContext } from './credential-guard';
 import {hash} from './student-google-provider';
 import { db, put, type Data } from './store';
 
@@ -34,6 +34,7 @@ export type GroupView =
   | (GroupPreview & { access: 'owner' | 'member'; pilotPaused?:true; members: (Omit<Member,'notices'|'telegram'> & {pilotAdmissionEnded?:true})[]; tasks: SharedTask[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: VisiblePlan | null; ownerHandoff?:OwnerHandoff });
 export type GroupDirectoryEntry={id:string;title:string;access:'owner'|'member'|'invited';expiresAt?:number};
 export type GroupDirectory={entries:GroupDirectoryEntry[];next:string|null};
+export type GroupAnswerSnapshot={id:string;revision:string;raw:string;plan:{title:string;start:number;end:number;agreed:boolean;format?:'online'|'in-person';place?:string}|null;tasks:{title:string;status:'open'|'done';assignee:'you'|'owner'|'member'|'unassigned'}[]};
 
 const unavailable = () => new HttpError(404,'Group or invitation not found.');
 const stale = () => new HttpError(409,'The group changed. Refresh it before trying again.');
@@ -279,6 +280,31 @@ export async function readGroup(actor: string, id: string, now = Date.now()) {
     }
   }
   return view;
+}
+
+/** Read only the current, explicitly shared plan and task facts for a private group answer. */
+export async function groupAnswerSnapshot(actor:string,id:string,revision:unknown,now=Date.now()):Promise<GroupAnswerSnapshot>{
+ requireGroupPilot(actor);
+ if(typeof revision!=='string')throw stale();
+ const {row,group}=await loadGroup(id);
+ if(membership(group,actor,now)!=='joined')throw unavailable();
+ if(pilotPaused(group)||group.revision!==revision)throw stale();
+ const planView=visiblePlan(group,groupOverlap(group.members,now),actor);
+ const plan=planView&&!containsCredential(planView.title)?{title:planView.title,start:planView.start,end:planView.end,agreed:planView.agreed,
+  ...(planView.format?{format:planView.format}:{}),...(planView.place&&redactWithContext(planView.title,planView.place)===planView.place?{place:planView.place}:{})}:null;
+ const joined=group.members.filter(member=>member.state==='joined').map(member=>member.actor);
+ const tasks=group.tasks.filter(task=>typeof task.title==='string'&&!containsCredential(task.title)&&(task.status==='open'||task.status==='done'))
+  .map(task=>({title:task.title,status:task.status,assignee:!task.assignee||!joined.includes(task.assignee)?'unassigned':task.assignee===actor?'you':task.assignee===row.owner?'owner':'member'} as const));
+ return {id:row.id,revision:group.revision,raw:row.data,plan,tasks};
+}
+
+/** Verify access and the exact record after a slow, read-only model call. */
+export async function assertGroupAnswerCurrent(actor:string,snapshot:Pick<GroupAnswerSnapshot,'id'|'revision'|'raw'|'plan'>,now=Date.now()){
+ requireGroupPilot(actor);
+ const {row,group}=await loadGroup(snapshot.id);
+ if(membership(group,actor,now)!=='joined')throw unavailable();
+ if(pilotPaused(group)||group.revision!==snapshot.revision||row.data!==snapshot.raw)throw stale();
+ if(snapshot.plan&&!visiblePlan(group,groupOverlap(group.members,now),actor))throw stale();
 }
 
 /** Minimal, uncached group index derived only from the caller's current membership. */

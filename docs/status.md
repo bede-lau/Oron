@@ -322,3 +322,9 @@ The private Day timeline distinguishes an explicitly stored deadline and optiona
 The study group page lists owned groups, joined groups and pending invitations for the signed-in pilot participant. Each result links to the existing board or invitation review. Leaving, declining, revocation and expiry remove the entry from the next read. Loading the list leaves membership unchanged.
 
 Both synthetic students can discover their own groups and a pending invitation without knowing the board URL. The compiled app verified that the list exposes no shared task content, a link is denied after leaving, malformed page cursors fall back safely, and both surfaces return 404 with the pilot flag off. Existing group acceptance, availability, planning and ownership flows passed alongside the directory checks. Independent student acceptance and shared-answer privacy validation remain open.
+
+## 10 December · F08 private questions about a study group
+
+A current group member can ask about the shared plan and tasks. Oron sends one bounded fact-selection request and displays the matching board details only in the requester’s view. The answer uses the same current board version and leaves the board unchanged.
+
+Signed, compiled and browser fixtures exercised the study plan’s exact time and place, task ownership, invalid provider selections, cancellation and revision changes. Two synthetic students proved that private workspace, other groups and delivery canaries stay out of the model request. The reply was discarded when the requester left or was removed while the provider was working. The pilot still requires admitted accounts. A real provider and independent student acceptance remain unverified for this feature.
