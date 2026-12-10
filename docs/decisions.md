@@ -824,3 +824,9 @@ Require the captured conflict when recording an accepted version or updating a m
 ## Publish complete Mac vault snapshots
 
 The Mac can read the vault and the hosted Worker can verify which evidence is current. Filesystem events alone can be missed during sleep, file replacement, or reboots. Poll the enrolled vault on the Mac and publish a snapshot through the existing authenticated service. A short staging lease, immutable batches, a manifest digest and one transaction keep incomplete and reordered runs from retiring valid captures. A rename replaces its path identity and the old citation stops resolving. For a missing path, erase its capture and retain a content-free retired revision. Existing lineage guards prevent reusing the withdrawn evidence and historical chats stay readable. The bridge writes only its own exports and state. Polling has a bounded delay while the Mac is awake and connected.
+
+## 10 December · Scope dining follow-up receipts to each student
+
+D1 requires record IDs to be unique across workspaces. Derive the durable follow-up ID from the reviewed dining plan and the student’s stable private scope. Bind temporary reviews to the current access generation so revoking access stops old approvals while preserving reminders and their removal markers. A separate confirmation still controls whether Oron saves a reminder.
+
+Keep historical receipts and removal markers under their original IDs. Only look up an older ID in the student’s own workspace, and check it again in the guarded insert so a retry cannot restore a removed reminder or duplicate an existing one. An older, still-valid approval can save to the student-scoped ID after verifying that the sealed proposal creates the same private reminder. This preserves already saved reminders and pending approvals without a data migration or provider write.

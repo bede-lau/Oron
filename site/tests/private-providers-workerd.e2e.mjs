@@ -599,6 +599,21 @@ test('compiled student dining verifies an exact live-shaped slot and saves one p
  assert.equal(direct.kind,'direct');assert.deepEqual(direct.slots,[]);
  const reviewedDirect=await f.api(a,dining,{operation:'review',token:direct.token,slot:null});
  assert.equal(reviewedDirect.availability,'not-checked');assert.equal(reviewedDirect.bookingUrl,dish);
+ const sameVenue=(await f.api(b,dining,search)).venues.find(item=>item.name===name);
+ assert.ok(sameVenue?.token);
+ const sameSlot=await f.api(b,dining,{...check,token:sameVenue.token});
+ const samePlan=await f.api(b,dining,{...plan,token:sameSlot.token});
+ const readsBeforePeerApproval=calls.length;
+ const sameReminder=await f.api(b,dining,{...followUp,token:samePlan.token});
+ const peerSaved=await f.api(b,dining,{...consent,token:sameReminder.token});
+ assert.equal(peerSaved.kind,'follow-up-saved');
+ assert.notEqual(peerSaved.reminder.id,saved.reminder.id);
+ assert.deepEqual(await f.api(b,dining,{operation:'followUpStatus',token:sameReminder.token}),peerSaved);
+ assert.equal((await day(b)).reminders[0].id,peerSaved.reminder.id);
+ assert.equal((await day(a)).reminders[0].id,saved.reminder.id);
+ assert.equal(calls.length,readsBeforePeerApproval);
+ // The independent outage and stale-read cases start in the next provider quota window.
+ await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',0) WHERE key='monitor-rate:dining' OR key GLOB 'monitor-rate-owner:dining:*'").run();
  directory='outage';
  const fallback=await f.api(b,dining,search);
  assert.equal(fallback.coverage,'unavailable');
