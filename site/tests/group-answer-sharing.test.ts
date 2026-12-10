@@ -120,7 +120,11 @@ test('a shared plan reference expires with its selected plan without a board wri
  const {readGroup}=await import('../lib/oron/group-coordination.ts'),current=await readGroup('sam',id);
  if(current.access!=='owner')throw new Error('Expected the owner board view.');
  assert.equal(current.sharedAnswer?.plan?.title,'Chemistry review');
- const afterPlanEnd=await readGroup('sam',id,end+1);
+ const duringPlan=await readGroup('mira',id,start+60_001);
+ if(duringPlan.access!=='member')throw new Error('Expected the member board view during the meeting.');
+ assert.equal(duringPlan.plan,null,'the regular plan controls are no longer available');
+ assert.equal(duringPlan.sharedAnswer?.plan?.title,'Chemistry review','the reviewed card remains readable during the meeting');
+ const afterPlanEnd=await readGroup('sam',id,end);
  if(afterPlanEnd.access!=='owner')throw new Error('Expected the owner board view after plan expiry.');
  assert.equal(afterPlanEnd.sharedAnswer,undefined);
  assert.equal((f.sqlite.prepare("SELECT data FROM records WHERE id=? AND kind='coordination-group'").get(id) as {data:string}).data,receiptData,'expiry is evaluated on read without a write');

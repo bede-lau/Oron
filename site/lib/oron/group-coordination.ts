@@ -246,7 +246,10 @@ function sharedAnswerView(group:Group,actor:string,owner:string,now:number){
  const receipt=group.sharedAnswer;
  if(!receipt||receipt.revision!==group.revision||!Number.isSafeInteger(receipt.createdAt)||!Number.isSafeInteger(receipt.expiresAt)||receipt.expiresAt<=now||
   !Array.isArray(receipt.taskIds)||new Set(receipt.taskIds).size!==receipt.taskIds.length)return undefined;
- const facts=answerFacts(group,actor,owner,now);
+ const plan=group.plan;
+ // A published plan stays readable during the meeting. The receipt's end-time check still applies.
+ const factsAt=plan&&plan.id===receipt.planId?Math.min(now,plan.start):now;
+ const facts=answerFacts(group,actor,owner,factsAt);
  if(receipt.planId!==null&&receipt.planId!==facts.planId)return undefined;
  const selected=receipt.taskIds.map(id=>facts.taskIds.indexOf(id));
  if(selected.some(index=>index<0)||(!receipt.planId&&!selected.length))return undefined;

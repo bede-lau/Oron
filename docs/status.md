@@ -390,3 +390,5 @@ Signed and compiled fixtures verified that cancelling writes nothing, the review
 ### 10 December · Combined group release candidate
 
 This candidate combines #271, #272 and #273 on the verified #280 workflow branch. Both versions of decision and status additions are preserved. The signed fixture checks that an earlier share approval stays invalid after a revoked member rejoins. The Chromium fixture checks that access loss after a shared card was loaded clears the card and question panel even when an older answer is still pending. The compiled application checks group activity and Calendar opt-in through their normal routes. Independent student acceptance and publication remain pending.
+
+ZCode identified a meeting-time boundary mismatch. A signed regression reproduced the shared card disappearing while the meeting was underway. The corrected projection preserves the card through the selected meeting and hides it at the exact end. The regular plan actions stay closed during the meeting, and the receipt and board data stay unchanged on read.
