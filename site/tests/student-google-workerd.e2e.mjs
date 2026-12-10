@@ -1013,6 +1013,72 @@ test('compiled day Inbox check stays scoped, uses metadata only and leaves other
  assert.deepEqual(f.modelRequests,[]);assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled Calendar day brief requires a current opt-in and drops a response after opt-out',{timeout:45_000},async t=>{
+ const f=await setup(t,{study:true}),dayPath=base+'/day',calendarPath=lanes.calendar.path;
+ const version=await f.connect(a,lanes.calendar);
+ const peerVersion=await f.connect(b,lanes.calendar);
+ const reminder='bring the seminar handout';
+ const draft=await f.request(a,dayPath,{text:'Remind me to '+reminder+' tomorrow at 16:00 UTC',timeZone:'UTC'});
+ assert.equal((await f.request(a,dayPath,{text:'confirm reminder',version:draft.version})).stage,'saved');
+ const local=await f.request(a,dayPath+'?day=tomorrow&zone=UTC');
+ const manual={operation:'calendar-brief',day:'tomorrow',zone:'UTC',expectedDate:local.date};
+ const setting={operation:'set-day-brief-preference',version,revision:null,enabled:true};
+ const eventReads=()=>f.calls.filter(call=>call==='calendar').length;
+ const before=eventReads();
+ assert.deepEqual((await f.request(a,calendarPath)).dayBriefPreference,{enabled:false,revision:null});
+ assert.deepEqual((await f.request(b,calendarPath)).dayBriefPreference,{enabled:false,revision:null});
+ await f.request(a,dayPath,{...manual,automaticRevision:'00000000-0000-4000-8000-000000000001'},409);
+ await f.request(b,calendarPath,setting,409);
+ const enabled=await f.request(a,calendarPath,setting);
+ assert.equal(enabled.dayBriefPreference.enabled,true);
+ const revision=enabled.dayBriefPreference.revision;
+ assert.equal(typeof revision,'string');
+ await f.request(a,calendarPath,{...setting,enabled:false},409);
+ const automatic={...manual,automaticRevision:revision};
+ await f.request(b,dayPath,automatic,409);
+ assert.equal(eventReads(),before,'only reading the selected day with current consent may query events');
+ const checked=await f.request(a,dayPath,automatic);
+ assert.equal(checked.googleCalendar.state,'checked');
+ assert.ok(Number.isFinite(checked.googleCalendar.checkedAt));
+ assert.deepEqual(checked.googleCalendar.events,[{title:'Seminar '+a,time:'00:00'}]);
+ assert.equal(checked.items[0].title,reminder);
+ const peer=await f.request(b,dayPath,manual);
+ assert.deepEqual(peer.googleCalendar.events,[{title:'Seminar '+b,time:'00:00'}]);
+ assert.deepEqual(peer.items,[]);
+
+ f.blocked.add('calendar');
+ const unavailable=await f.request(a,dayPath,automatic);
+ assert.deepEqual(unavailable.googleCalendar,{state:'unavailable'});
+ assert.equal(unavailable.items[0].title,reminder);
+ f.blocked.delete('calendar');
+ const hold=f.holdCalendarRead(),pending=f.request(a,dayPath,automatic,409);
+ await Promise.race([hold.started,pending.then(()=>assert.fail('Automatic read did not reach the fixture provider'))]);
+ try{
+  const disabled=await f.request(a,calendarPath,{...setting,revision,enabled:false});
+  assert.equal(disabled.dayBriefPreference.enabled,false);
+  assert.notEqual(disabled.dayBriefPreference.revision,revision);
+ }finally{hold.release();}
+ const retired=await pending;
+ assert.equal(retired.googleCalendar,undefined);
+ const afterDisable=eventReads();
+ await f.request(a,dayPath,automatic,409);
+ assert.equal(eventReads(),afterDisable);
+ assert.equal((await f.request(a,dayPath+'?day=tomorrow&zone=UTC')).items[0].title,reminder);
+ assert.equal((await f.request(a,dayPath,manual)).googleCalendar.state,'checked');
+ const current=await f.request(a,calendarPath);
+ const reenabled=await f.request(a,calendarPath,{...setting,revision:current.dayBriefPreference.revision});
+ await f.request(a,calendarPath,{operation:'disconnect',version});
+ const nextVersion=await f.connect(a,lanes.calendar);
+ assert.notEqual(nextVersion,version);
+ assert.deepEqual((await f.request(a,calendarPath)).dayBriefPreference,{enabled:false,revision:null});
+ const afterReconnect=eventReads();
+ await f.request(a,dayPath,{...manual,automaticRevision:reenabled.dayBriefPreference.revision},409);
+ assert.equal(eventReads(),afterReconnect);
+ assert.equal((await f.request(b,calendarPath)).version,peerVersion);
+ assert.deepEqual((await f.request(b,calendarPath)).dayBriefPreference,{enabled:false,revision:null});
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled signed self-leave disconnects one student and restoration requires a fresh connection',{timeout:45_000},async t=>{
  const f=await setup(t),self=base+'/self-access',admin='/api/student-workspace-access',owner='fixture-owner';
  await f.connect(a,lanes.gmail);await f.connect(b,lanes.gmail);
