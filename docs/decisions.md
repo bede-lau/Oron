@@ -831,6 +831,14 @@ Use the existing reviewed retail watch for a second merchant. Accept a public Ho
 
 The one-time catalogue search already verifies parent and child products but searches several products. Scheduled monitoring reads the one approved child instead, with a separate merchant lease and the existing bounded read allowance. Keep legacy SwiSh records and targets readable. Follow the Store API’s published product and variation contract and keep the source adapter separate from the shared price history. [WooCommerce Store API](https://developer.woocommerce.com/docs/apis/store-api/resources-endpoints/products) · [PriceWatch](https://github.com/ikergoncalves/PriceWatch)
 
+## Keep commitment read permission tied to the active revision
+
+Recheck the revision, action evidence and approval grant before acquiring Google credentials and before each provider request. A scheduler claim limits duplicates but cannot authorize a read after a signed stop. Status checks of legacy proofs use the existing revision guard because equivalent stored JSON can serialize differently. The final completion still requires the exact claimed plan and verified provider result.
+
+## Bind Luma follow-up reads to the reviewed Gmail connection
+
+Use the claimed record, original review, consent and read scope before resolving a token and again before the private Gmail search. The storage claim still limits duplicate reads, and the guarded save confirms the proof belongs to the original review. A reconnect during the claim can otherwise cause a query in the new mailbox even when the save rejects its result.
+
 ## Publish complete Mac vault snapshots
 
 The Mac can read the vault and the hosted Worker can verify which evidence is current. Filesystem events alone can be missed during sleep, file replacement, or reboots. Poll the enrolled vault on the Mac and publish a snapshot through the existing authenticated service. A short staging lease, immutable batches, a manifest digest and one transaction keep incomplete and reordered runs from retiring valid captures. A rename replaces its path identity and the old citation stops resolving. For a missing path, erase its capture and retain a content-free retired revision. Existing lineage guards prevent reusing the withdrawn evidence and historical chats stay readable. The bridge writes only its own exports and state. Polling has a bounded delay while the Mac is awake and connected.

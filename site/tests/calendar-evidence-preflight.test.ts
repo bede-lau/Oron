@@ -1187,7 +1187,9 @@ test('signed Telegram links a reviewed free Luma handoff to the exact Gmail regi
  environment.MODEL_FIRST_ROUTER='true';
  t.after(()=>{environment.MODEL_FIRST_ROUTER='false';});
  await saveSettings('owner',{...await settings('owner'),timeZone:'Europe/London',telegramChatId:'123',telegramUserId:'456',
-  quietHours:{start:'22:00',end:'23:45'},googleExpires:NOW+12*3_600_000});
+  quietHours:{start:'22:00',end:'01:00'},googleExpires:NOW+12*3_600_000,
+  googleClientId:'fixture-client',googleClientSecret:await seal('fixture-secret','owner'),
+  googleRefreshToken:await seal('fixture-refresh','owner')});
  const eventUrl='https://luma.com/oron-fixture-event', alt='https://luma.com/unrelated-event';
  const title=INVITE.summary;
  const review='Review my free Luma signup at '+eventUrl;
@@ -1240,24 +1242,66 @@ test('signed Telegram links a reviewed free Luma handoff to the exact Gmail regi
   mail('missing-invite',NOW+2_000,'approved',eventUrl),
   {...mail('forged-auth',NOW+3_000,'approved',eventUrl,true),authentication:auth('other.example')},
   mail('luma-pending-receipt',NOW+4_000,'pending approval',eventUrl));
+ const approvedSettings=await settings('owner');
+ const replacement={...approvedSettings,googleAccessToken:await seal('replacement-mailbox','owner'),
+  googleRefreshToken:await seal('replacement-refresh','owner'),googleConnectionId:'replacement'};
+ const prepare=environment.DB.prepare as (sql:string)=>Statement;
+ let reconnected=false;
+ environment.DB.prepare=(sql:string)=>{
+  const statement=prepare(sql);
+  if(!sql.startsWith('UPDATE records SET data=?')||!sql.includes("kind='luma-signup'"))return statement;
+  return {...statement,bind:(...values:SQLInputValue[])=>{
+   const bound=statement.bind(...values);
+   return {...bound,run:async()=>{
+    const result=await bound.run();
+    if(result.meta.changes&&!reconnected){
+     reconnected=true;
+     await saveSettings('owner',replacement);
+    }
+    return result;
+   }};
+  }};
+ };
+ try{await tick(2);}finally{environment.DB.prepare=prepare;}
+ assert.equal(reconnected,true,'Gmail was replaced after the watch claimed its scheduled check');
+ assert.equal(f.gmailListCalls(),0,'the old consent never starts a search in the replacement mailbox');
+ assert.equal(watch()?.state,'checking');
+
+ let refreshes=0;
+ const fetchProvider=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  if(String(input)!=='https://oauth2.googleapis.com/token')return fetchProvider(input,init);
+  refreshes++;
+  assert.equal(init?.method,'POST');
+  assert.equal(new URLSearchParams(String(init?.body)).get('refresh_token'),'fixture-refresh');
+  return Response.json({access_token:'calendar-only-access',scope:'https://www.googleapis.com/auth/calendar.events',expires_in:3600});
+ };
+ await saveSettings('owner',{...approvedSettings,googleExpires:NOW});
+ try{await tick(32);}finally{globalThis.fetch=fetchProvider;}
+ assert.equal(refreshes,1,'the original mailbox was still bound when token refresh started');
+ assert.deepEqual((await settings('owner')).googleScopes,['https://www.googleapis.com/auth/calendar.events']);
+ assert.equal(f.gmailListCalls(),0,'the refreshed token lost Gmail read scope before the mailbox query');
+ assert.equal(watch()?.state,'checking');
+ await saveSettings('owner',approvedSettings);
+
  f.gmailStatus=503;
- await tick(2);
+ await tick(62);
  assert.equal(watch()?.state,'checking','temporary provider failure does not confirm a signup');
  f.gmailStatus=200;
- await tick(32);
+ await tick(92);
  assert.equal(watch()?.state,'waiting','older, unverified and wrong-event evidence did not clear the wait');
  assert.equal(f.gmailListCalls(),2,'duplicates share a single Gmail claim each tick');
  const waiting=await fresh(807,status,'status');
  assert.match(waiting.text,/still has you waiting/);
  assert.ok(!waiting.entities?.some((part:Data)=>part.type==='text_link'));
 
- f.mailbox.push(mail('exact-luma-proof',NOW+33*60_000,'approved',eventUrl,true));
- await tick(65);
+ f.mailbox.push(mail('exact-luma-proof',NOW+93*60_000,'approved',eventUrl,true));
+ await tick(123);
  assert.equal(watch()?.state,'confirmed');
  assert.equal(watch()?.proof.id,'exact-luma-proof');
  assert.equal(f.telegram.filter(call=>call.body.text===notice).length,0,'quiet hours defer the notice but not verification');
- await tick(99);
- await tick(129);
+ await tick(169);
+ await tick(199);
  assert.equal(f.telegram.filter(call=>call.body.text===notice).length,1,'one final notice across duplicate ticks');
  const confirmed=await fresh(808,status+' Include exact sources.','status');
  assert.match(confirmed.text,/confirmed for/);
@@ -1268,7 +1312,7 @@ test('signed Telegram links a reviewed free Luma handoff to the exact Gmail regi
  assert.ok(!ordinary.entities?.some((part:Data)=>part.type==='text_link'));
  assert.match((await fresh(810,'Stop checking my Luma signup','stop')).text,/turned off updates/);
  assert.equal(watch()?.state,'confirmed','stopping future notices keeps the independently verified result');
- await tick(160);
+ await tick(230);
  assert.equal(f.gmailListCalls(),3);
  assert.equal(f.actionCount(),0);
  assert.ok(f.requests.every(request=>['api.telegram.org','api.openai.com'].includes(request.url.hostname)||request.method==='GET'));
