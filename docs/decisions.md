@@ -824,3 +824,7 @@ Require the captured conflict when recording an accepted version or updating a m
 ## Keep commitment read permission tied to the active revision
 
 Recheck the revision, action evidence and approval grant before acquiring Google credentials and before each provider request. A scheduler claim limits duplicates but cannot authorize a read after a signed stop. Status checks of legacy proofs use the existing revision guard because equivalent stored JSON can serialize differently. The final completion still requires the exact claimed plan and verified provider result.
+
+## Bind Luma follow-up reads to the reviewed Gmail connection
+
+Use the claimed record, original review, consent and read scope before resolving a token and again before the private Gmail search. The storage claim still limits duplicate reads, and the guarded save confirms the proof belongs to the original review. A reconnect during the claim can otherwise cause a query in the new mailbox even when the save rejects its result.
