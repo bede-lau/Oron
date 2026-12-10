@@ -77,7 +77,9 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(assist==='runtime')Object.assign(bindings,{ORON_AGENT_RUNTIME_URL:draftRelay,ORON_AGENT_RUNTIME_SECRET:relaySecret});
  else if(assist||summary||groupAnswers)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
  if(groupAnswers)bindings.OPENAI_MODEL_INTERPRETATION='gpt-6.1-terra';
- const modelRequests=[];
+ const liveGroupModelKey=groupAnswers==='live'?process.env.OPENAI_API_KEY?.trim():undefined;
+ if(liveGroupModelKey)bindings.OPENAI_API_KEY=liveGroupModelKey;
+ const modelRequests=[],liveGroupStatuses=[];
  for(const lane of Object.values(lanes).filter(lane=>(content||lane!==lanes.gmailContent)&&
   (draftWrite||lane!==lanes.gmailDraft)&&(labelWrite||lane!==lanes.gmailLabel)))Object.assign(bindings,{
   [lane.env+'PROJECT_NUMBER']:lane.project,[lane.env+'CLIENT_ID']:client(lane),[lane.env+'CLIENT_SECRET']:secret(lane),
@@ -133,10 +135,24 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
      assert.equal(envelope.method,'POST');
      input=JSON.parse(envelope.body);
     }else{
-     assert.equal(auth,'Bearer synthetic-openai-draft-credential');
+     assert.ok(auth==='Bearer '+(liveGroupModelKey??'synthetic-openai-draft-credential'),'the model request used the configured fixture connection');
      input=JSON.parse(raw);
     }
     modelRequests.push(input);
+    if(liveGroupModelKey){
+     try{
+      const upstream=await fetch('https://api.openai.com/v1/responses',{
+       method:'POST',redirect:'error',headers:{Authorization:'Bearer '+liveGroupModelKey,'Content-Type':'application/json'},
+       body:raw,signal:AbortSignal.timeout(20_000),
+      });
+      liveGroupStatuses.push(upstream.status);
+      if(upstream.ok)return new Response(await upstream.text(),{status:upstream.status,headers:{'Content-Type':'application/json'}});
+      return Response.json({error:'The live fixture model returned an error.'},{status:upstream.status});
+     }catch{
+      liveGroupStatuses.push('connection-error');
+      return Response.json({error:'The live fixture could not reach the model.'},{status:502});
+     }
+    }
     if(groupAnswers){
      const gate=groupAnswerGate;
      if(gate){groupAnswerGate=undefined;gate.markStarted();await gate.response;}
@@ -458,7 +474,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const groupPage=(path,actor)=>worker.dispatchFetch(origin+path,{redirect:'manual',headers:actor?
   {'oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'}:{}});
  return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,gmailBodies,changedInbox,archivedInbox,
-  holdCalendarRead,holdGroupAnswer,modelRequests,sendTelegram,linkTelegram,dayReads,telegramSends,tick,labelWrites,groupPage,receivedAt:new Date(Number(received)).toISOString()};
+  holdCalendarRead,holdGroupAnswer,modelRequests,liveGroupStatuses,sendTelegram,linkTelegram,dayReads,telegramSends,tick,labelWrites,groupPage,receivedAt:new Date(Number(received)).toISOString()};
 }
 
 test('compiled student Gmail applies one exact label and recovers a lost response with a read',{timeout:45_000},async t=>{
@@ -1362,6 +1378,38 @@ test('compiled group answers use only current shared facts and discard a reply a
  assert.equal(discarded.tasks,undefined);
  assert.equal(f.modelRequests.length,4);
  assert.deepEqual(f.telegramSends,[]);assert.deepEqual(f.calls,[]);assert.deepEqual(f.unexpected,[]);
+});
+
+test('optional live model selects exact facts for a synthetic study group', {
+ timeout:60_000,skip:process.env.ORON_TEST_LIVE_GROUP_ANSWER!=='1'||!process.env.OPENAI_API_KEY?.trim(),
+},async t=>{
+ const f=await setup(t,{groups:true,groupAnswers:'live'});
+ const endpoint='/api/group-coordination',title='Algebra study session',place='Library table 7',taskTitle='Bring the algebra practice sheet';
+ const group=await f.request(a,endpoint,{title:'Synthetic algebra group'},201),path=endpoint+'/'+group.id;
+ let revision=group.revision;
+ async function change(actor,input){
+  const result=await f.request(actor,path,{...input,revision});
+  revision=result.revision;
+  return result;
+ }
+ await change(a,{operation:'invite',participant:b});
+ await change(b,{operation:'join'});
+ const start=Math.ceil((Date.now()+86_400_000)/60_000)*60_000,end=start+3_600_000;
+ for(const actor of [a,b])await change(actor,{operation:'share-availability',start,end});
+ const proposed=await change(a,{operation:'propose-plan',title,start,end,format:'in-person',place});
+ for(const actor of [a,b])await change(actor,{operation:'accept-plan',planId:proposed.plan.id});
+ await change(a,{operation:'add-task',title:taskTitle});
+ await change(b,{operation:'add-task',title:'Print the geometry handout'});
+ const before=await f.db.prepare('SELECT data FROM records WHERE id=?').bind(group.id).first();
+ try{
+  const answer=await f.request(b,path+'/ask',{revision,question:'When and where is our agreed algebra study session, and who is bringing the algebra practice sheet?'});
+  assert.deepEqual(answer,{revision,kind:'answer',plan:{title,start,end,agreed:true,format:'in-person',place},tasks:[{title:taskTitle,status:'open',assignee:'owner'}]});
+  const unrelated=await f.request(b,path+'/ask',{revision,question:'What time does my private train leave for Brighton?'});
+  assert.deepEqual(unrelated,{revision,kind:'no-match',plan:null,tasks:[]});
+ }finally{t.diagnostic('Provider statuses '+JSON.stringify(f.liveGroupStatuses));}
+ assert.deepEqual(f.liveGroupStatuses,[200,200]);
+ assert.deepEqual(await f.db.prepare('SELECT data FROM records WHERE id=?').bind(group.id).first(),before);
+ assert.deepEqual(f.unexpected,[]);
 });
 
 test('compiled agreed group plan verifies one private event and fences a changed meeting place',{timeout:45_000},async t=>{
