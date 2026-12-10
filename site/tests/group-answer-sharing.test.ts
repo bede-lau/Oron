@@ -92,8 +92,16 @@ test('stale and revoked source cannot be shared after private review',async t=>{
  const nextAnswer=await privateAnswer(f,id,current),revocation=String(nextAnswer.shareToken);
  await change('sam',{operation:'revoke',participant:'mira'});
  assert.equal((await f.request('mira',id+'/share-answer',{token:revocation,approved:true})).status,404);
+ await change('sam',{operation:'invite',participant:'mira'});
+ const invitation=await f.request('mira',id);
+ assert.equal((await invitation.json() as Data).access,'invited');
+ assert.equal((await f.request('mira',id+'/share-answer',{token:revocation,approved:true})).status,404);
+ await change('mira',{operation:'join'});
+ assert.equal((await f.request('mira',id+'/share-answer',{token:revocation,approved:true})).status,409,'rejoining does not revive the earlier review');
  const row=f.sqlite.prepare("SELECT data FROM records WHERE id=? AND kind='coordination-group'").get(id) as {data:string};
  assert.equal((JSON.parse(row.data) as Data).sharedAnswer,undefined);
+ const fresh=await privateAnswer(f,id,setupResult.revision);
+ assert.equal((await f.request('mira',id+'/share-answer',{token:fresh.shareToken,approved:true})).status,200);
 });
 
 test('a shared plan reference expires with its selected plan without a board write',async t=>{

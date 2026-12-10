@@ -41,7 +41,9 @@ test('group questions stay private until reviewed sharing publishes only selecte
    if(url.pathname==='/group-test')return route.fulfill({contentType:'text/html',body:`<!doctype html><main id="root"></main><body data-actor="${actor}"></body><script type="module" src="${entry}"></script>`});
    if(url.pathname===entry)return route.fulfill({contentType:'application/javascript',body:script});
    if(url.pathname===`/api/group-coordination/${groupId}`&&request.method()==='GET'){
-    const current=views.get(actor),answer=sharedAnswerState?{...sharedAnswerState,tasks:sharedAnswerState.tasks.map(task=>({...task,assignee:task.owner===actor?'you':task.owner==='student-a'?'owner':'member'}))}:null;
+    const current=views.get(actor);
+    if(!current)return route.fulfill({status:404,contentType:'application/json',body:'{"error":"Group unavailable"}'});
+    const answer=sharedAnswerState?{...sharedAnswerState,tasks:sharedAnswerState.tasks.map(task=>({...task,assignee:task.owner===actor?'you':task.owner==='student-a'?'owner':'member'}))}:null;
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(answer?{...current,sharedAnswer:answer}:current)});
    }
    if(url.pathname===`/api/group-coordination/${groupId}/ask`&&request.method()==='POST'){
@@ -144,5 +146,18 @@ test('group questions stay private until reviewed sharing publishes only selecte
  await owner.getByRole('alert').getByText('The group changed before sharing.').waitFor();
  await ownerPanel.getByRole('button',{name:'Cancel sharing review'}).click();
  assert.deepEqual(requests.map(call=>call.body.revision),['revision-one','shared-revision-1','shared-revision-1','revision-two','revision-two','revision-two','shared-revision-3']);
+ const peerPanel=peer.getByRole('region',{name:'Ask this group'});
+ const revokedAnswer=holdNextAnswer();
+ await peerCard.getByText(/Bring the formula sheet/).waitFor();
+ await peerPanel.getByLabel('Your question').fill('What does the latest plan say?');
+ await peerPanel.getByRole('button',{name:'Ask privately'}).click();
+ await revokedAnswer.started;
+ views.delete('student-b');
+ await peer.getByRole('button',{name:'Refresh group'}).click();
+ await peer.getByRole('alert').getByText('This group or invitation is no longer available to this account.').waitFor();
+ revokedAnswer.release();await revokedAnswer.finished;
+ assert.equal(await peerCard.count(),0,'membership loss removes the already visible shared card');
+ assert.equal(await peerPanel.count(),0,'membership loss removes the question panel');
+ assert.equal(await peer.getByRole('region',{name:'Private group answer'}).count(),0,'a late answer cannot restore content after membership loss');
  for(const {context} of pages)await context.close();
 });

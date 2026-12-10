@@ -890,3 +890,7 @@ A single model call selects board facts by reference. Oron validates those selec
 A private question can lead to a separate review of the selected board facts. The review names current group members as the audience and says the snapshot stays visible until the board changes. One explicit confirmation publishes the latest snapshot. Bind the short-lived review to the requesting account, the group, the exact board revision and the selected facts.
 
 Store references and the publication receipt in the group record. Build each view from its current facts and interpret task ownership relative to the reader. A compare-and-set writes one receipt even if confirmation is retried. Another board change or the end of a selected plan removes the snapshot from view. This keeps the private question in the requester’s view and gives the group a shared answer without adding a conversation history. [Matrix room history visibility](https://github.com/matrix-org/matrix-spec/blob/main/content/client-server-api/_index.md#room-history-visibility)
+
+## 10 December · Verify group sharing after membership changes
+
+Bring the My groups directory, requester-private questions and reviewed fact sharing onto the verified workflow branch. Keep the exact row comparison for group writes and the board revision on private previews. A member who rejoins must use a new review. After a refresh reports lost access, the open board clears shared facts and drops a late private answer. Calendar preference and group questions use distinct grant checks and routes.
