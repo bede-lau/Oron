@@ -956,3 +956,9 @@ The compiled scheduler exercises these reviews on the same application build. Th
 ## Exercise expiry around reviewed acceptance
 
 Hold a signed acceptance after an eligible source read until the source expires. The update must leave the memory, version history and pending review untouched. If the source expires after the update was admitted, the transaction still records its history and consumes the exact review.
+
+## A poster and a short request
+
+For “Book this”, explain the limit and ask for the event link. A calendar copy is optional. For “Schedule this” with a clear invitation, show the details for review. A poster offering a slot still needs a choice between a Calendar copy and a provider booking. Never use the copy as proof of a reservation. When the owner includes both operations, explain the provider limitation before starting a separate Calendar flow.
+
+The router may see a bounded description of a provider request. The caption and the selected upload remain with their owner. The attachment handler checks event evidence, including corrections and ambiguity. Test the rendered follow-up as well as the persisted review and the absence of an action.

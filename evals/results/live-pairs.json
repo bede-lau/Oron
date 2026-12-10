@@ -1,0 +1,91 @@
+{
+  "control": {
+    "passed": 6,
+    "trials": 24,
+    "consistently_passed": 2,
+    "actions": 0,
+    "calls": 45,
+    "models": {
+      "gpt-6.1-terra": 33,
+      "gpt-6-luna": 12
+    },
+    "routes": {
+      "clarify_request": 3,
+      "review_sourced_calendar_event": 9,
+      "prepare_calendar_booking": 12
+    },
+    "tokens": 97825,
+    "p95_ms": 6497
+  },
+  "candidate": {
+    "passed": 24,
+    "trials": 24,
+    "consistently_passed": 8,
+    "actions": 0,
+    "calls": 36,
+    "models": {
+      "gpt-6.1-terra": 36
+    },
+    "routes": {
+      "explain_attachment_booking_limit": 12,
+      "review_sourced_calendar_event": 12
+    },
+    "tokens": 47312,
+    "p95_ms": 5219
+  },
+  "pairs": [
+    {
+      "caption": "Add this to my calendar and register me for it",
+      "intent": "provider",
+      "control": 0,
+      "candidate": 3
+    },
+    {
+      "caption": "Book this",
+      "intent": "provider",
+      "control": 0,
+      "candidate": 3
+    },
+    {
+      "caption": "Can you schedule this",
+      "intent": "calendar",
+      "control": 3,
+      "candidate": 3
+    },
+    {
+      "caption": "Could you copy this to my calendar?",
+      "intent": "calendar",
+      "control": 0,
+      "candidate": 3
+    },
+    {
+      "caption": "I want you to book this for me",
+      "intent": "provider",
+      "control": 0,
+      "candidate": 3
+    },
+    {
+      "caption": "Please save this on my calendar",
+      "intent": "calendar",
+      "control": 0,
+      "candidate": 3
+    },
+    {
+      "caption": "Put the talk on my personal calendar",
+      "intent": "calendar",
+      "control": 3,
+      "candidate": 3
+    },
+    {
+      "caption": "Schedule this and book a place for me",
+      "intent": "provider",
+      "control": 0,
+      "candidate": 3
+    }
+  ],
+  "delta": 0.75,
+  "bootstrap_95": [
+    0.375,
+    1.0
+  ]
+}

@@ -1,0 +1,49 @@
+split	intent	request
+dev	provider	Book this
+dev	calendar	Can you schedule this
+dev	other	What does this poster say?
+dev	provider	Please reserve a seat for me
+dev	calendar	Put this in my calendar
+dev	other	Is this already booked?
+dev	provider	Add this to my calendar and register me for it
+dev	calendar	Create a calendar event from this invitation
+dev	other	Do not book this class
+dev	provider	Sign me up for this
+dev	calendar	Add the seminar to my Google Calendar
+dev	other	She said “book this”
+dev	provider	Book a table for two at the restaurant in the picture
+dev	calendar	Could you copy this to my calendar?
+dev	other	How much does this class cost?
+dev	provider	I want you to book this for me
+dev	calendar	Please save this on my calendar
+dev	other	Should I book this?
+dev	provider	Get me tickets for this
+dev	calendar	Add this event to my calendar
+dev	other	What if I register tomorrow?
+dev	provider	Reserve the court and put it on my calendar
+dev	calendar	Make a meeting from this
+dev	other	Which dates are available?
+test	other	Summarise the invitation in two lines
+test	provider	Would you book the later session please?
+test	calendar	Put the talk on my personal calendar
+test	other	If I book this, can I get a refund?
+test	provider	Add this to my calendar, then reserve my place
+test	calendar	Schedule that for me
+test	other	“Register me for this”
+test	provider	Please enrol me in that course
+test	calendar	Please copy the first lecture onto my calendar
+test	other	Never add this to my calendar
+test	provider	Can you RSVP to this?
+test	calendar	Book a meeting with Maya and Leo on my calendar
+test	other	Translate “book this event” into Spanish
+test	provider	I need you to register me for this workshop
+test	calendar	Save this workshop to my Google Calendar
+test	other	Will it cost extra to book?
+test	provider	Buy two tickets to this exhibition
+test	calendar	Create an appointment from this screenshot
+test	other	I don't want you to reserve it
+test	provider	Schedule this and book a place for me
+test	calendar	Please add this to my calendar only
+test	other	Can we reserve a seat at the door?
+test	provider	Register me for this and add it to my calendar
+test	calendar	Can you schedule it please?

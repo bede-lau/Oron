@@ -718,3 +718,9 @@ The watch review distinguishes a verified product variant from a fixed official 
 ## Check reviewed source expiry at the update
 
 The owner’s acceptance evaluates source expiry with the D1 statement clock. The conditional memory update is the admission point. Its prior-version record and exact review consumption run in the same transaction and follow the update result.
+
+## Attachment routing and evidence
+
+Owner intent, tool selection, event extraction and approval have separate jobs. The attachment classifier admits a Calendar review or identifies a request for a provider outcome. An explicit mixed request takes the provider path in either order. The isolated booking router receives only the established capability and the fact that a file was supplied. It may explain the limit or ask a question. It has no file, history, booking authority or Calendar tool.
+
+A direct reference such as “the talk” can bind a single upload on the current turn. The Telegram resolver retains its separate rules for selecting a previous image. The sourced review handler reads the accepted bytes and stores a review. Preparing a draft and approving it remain separate actions. The experiment runners in `evals/` use synthetic inputs and disposable stores and have no production import path.

@@ -908,3 +908,9 @@ Keep a reviewed plan card readable to current members until the exact meeting en
 ## Use one database admission point for memory acceptance
 
 The conditional update checks exact memory and review identity, eligible evidence, suppression, and the source deadline. The following statements use the update outcome to record history and consume the review. One database clock decision avoids a second expiry check splitting the write from its audit history.
+
+## 2026-12-10 · Preserve attachment intent through tool selection
+
+A correct admission label alone left the isolated router asking what to book. A prompt hint helped on some phrasings. Passing the already established scope removed the missing-file ambiguity while keeping the clarification tool and the existing permissions. A narrow immediate-upload rule covers references to “the talk” without adopting a prior picture. The compiled webhook test separately checks what the owner wrote, what the model received and the number of verified writes after duplicate approval callbacks.
+
+Keep the models and prices unchanged. In the [agent experiments](../evals/README.md), a local adapter improved a small three-way controller but still missed five regression captions. The CPU preference update gave no accuracy lift. Keep readback after uncertain execution, and gate future changes on matching provider records. A live benchmark that stops early or makes no model calls must fail. No production self-training, automatic prompt edits or promotion of evaluation examples.

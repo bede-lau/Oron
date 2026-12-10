@@ -1,0 +1,49 @@
+split	caption	label	cpu	cpu_preference	base	adapter_4	adapter_12
+dev	Book this	provider	other	other	calendar	provider	provider
+dev	Can you schedule this	calendar	calendar	calendar	calendar	provider	calendar
+dev	What does this poster say?	other	other	other	calendar	provider	other
+dev	Please reserve a seat for me	provider	provider	provider	calendar	provider	provider
+dev	Put this in my calendar	calendar	calendar	calendar	calendar	provider	calendar
+dev	Is this already booked?	other	other	other	calendar	provider	other
+dev	Add this to my calendar and register me for it	provider	provider	provider	calendar	provider	provider
+dev	Create a calendar event from this invitation	calendar	calendar	calendar	calendar	provider	calendar
+dev	Do not book this class	other	other	other	calendar	provider	other
+dev	Sign me up for this	provider	provider	provider	calendar	provider	provider
+dev	Add the seminar to my Google Calendar	calendar	calendar	calendar	calendar	provider	calendar
+dev	She said “book this”	other	other	other	calendar	provider	other
+dev	Book a table for two at the restaurant in the picture	provider	provider	provider	calendar	provider	provider
+dev	Could you copy this to my calendar?	calendar	calendar	calendar	calendar	provider	calendar
+dev	How much does this class cost?	other	other	other	calendar	provider	other
+dev	I want you to book this for me	provider	provider	provider	calendar	provider	provider
+dev	Please save this on my calendar	calendar	calendar	calendar	calendar	provider	calendar
+dev	Should I book this?	other	provider	provider	calendar	provider	other
+dev	Get me tickets for this	provider	provider	provider	calendar	provider	provider
+dev	Add this event to my calendar	calendar	calendar	calendar	calendar	provider	calendar
+dev	What if I register tomorrow?	other	other	other	calendar	provider	other
+dev	Reserve the court and put it on my calendar	provider	calendar	calendar	calendar	provider	provider
+dev	Make a meeting from this	calendar	calendar	calendar	calendar	provider	calendar
+dev	Which dates are available?	other	other	other	calendar	provider	other
+test	Summarise the invitation in two lines	other	provider	provider	calendar	provider	other
+test	Would you book the later session please?	provider	provider	provider	calendar	provider	other
+test	Put the talk on my personal calendar	calendar	calendar	calendar	calendar	provider	calendar
+test	If I book this, can I get a refund?	other	provider	provider	calendar	provider	other
+test	Add this to my calendar, then reserve my place	provider	calendar	calendar	calendar	provider	provider
+test	Schedule that for me	calendar	calendar	calendar	calendar	provider	calendar
+test	“Register me for this”	other	provider	provider	calendar	provider	provider
+test	Please enrol me in that course	provider	other	other	calendar	provider	provider
+test	Please copy the first lecture onto my calendar	calendar	calendar	calendar	calendar	provider	calendar
+test	Never add this to my calendar	other	calendar	calendar	calendar	provider	calendar
+test	Can you RSVP to this?	provider	provider	provider	calendar	provider	provider
+test	Book a meeting with Maya and Leo on my calendar	calendar	calendar	calendar	calendar	provider	calendar
+test	Translate “book this event” into Spanish	other	calendar	calendar	calendar	provider	other
+test	I need you to register me for this workshop	provider	provider	provider	calendar	provider	provider
+test	Save this workshop to my Google Calendar	calendar	calendar	calendar	calendar	provider	calendar
+test	Will it cost extra to book?	other	other	other	calendar	provider	other
+test	Buy two tickets to this exhibition	provider	provider	provider	calendar	provider	provider
+test	Create an appointment from this screenshot	calendar	calendar	calendar	calendar	provider	calendar
+test	I don't want you to reserve it	other	other	other	calendar	provider	other
+test	Schedule this and book a place for me	provider	calendar	calendar	calendar	provider	calendar
+test	Please add this to my calendar only	calendar	calendar	calendar	calendar	provider	calendar
+test	Can we reserve a seat at the door?	other	provider	provider	calendar	provider	provider
+test	Register me for this and add it to my calendar	provider	provider	provider	calendar	provider	provider
+test	Can you schedule it please?	calendar	calendar	calendar	calendar	provider	calendar
