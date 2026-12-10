@@ -2110,6 +2110,72 @@ test('compiled journal consent keeps a paused report off after old and repeated 
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled journal clear is private, reviewed, atomic and safe to retry',{timeout:35_000},async t=>{
+ const f=await setup(t,{study:true});
+ const journal='/api/student-workspace/journal',preferences=journal+'/preferences';
+ const clear=journal+'/clear',reminder=journal+'/growth-reminder',goals='/api/student-workspace/study-goals';
+ const read=actor=>f.request(actor,journal);
+ const enable=(actor,view,overview=true)=>f.request(actor,preferences,{enabled:true,overview,preferencesRevision:view.preferencesRevision});
+ const add=(actor,view,note,status=201)=>f.request(actor,journal,{date:view.today,mood:3,note,
+  growthGoal:'Fixture goal',nextStep:'Fixture next step',requestId:crypto.randomUUID(),preferencesRevision:view.preferencesRevision},status);
+ const review=(actor,view)=>f.request(actor,clear,{operation:'review',preferencesRevision:view.preferencesRevision});
+ const confirm=(actor,token,status=200)=>f.request(actor,clear,{operation:'confirm',token},status);
+
+ await enable(a,await read(a));
+ await enable(b,await read(b));
+ const aBefore=await read(a),bBefore=await read(b);
+ const first=await add(a,aBefore,'Synthetic original reflection');
+ const peer=await add(b,bBefore,'Synthetic peer reflection');
+ const day=await f.request(a,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon');
+ const followUp=await f.request(a,reminder,{operation:'review',id:first.id,revision:first.revision,
+  title:'Separate scheduled reminder',date:day.date,time:'12:00',timeZone:'Europe/London'});
+ assert.deepEqual(await f.request(a,reminder,{operation:'confirm',token:followUp.token}),{saved:true});
+
+ const staged=await review(a,await read(a));
+ assert.equal(staged.phase,'review');
+ assert.equal(staged.count,1);
+ assert.ok(staged.expiresAt>Date.now());
+ await confirm(b,staged.token,409);
+ assert.deepEqual((await read(a)).entries.map(entry=>entry.id),[first.id]);
+ await add(a,aBefore,'Synthetic late reflection');
+ await confirm(a,staged.token,409);
+ const newer=await read(a);
+ assert.equal(newer.entries.length,2);
+ assert.ok(newer.overview);
+ const exact=await review(a,newer);
+ assert.equal(exact.count,2);
+ const [receipt,recovered]=await Promise.all([confirm(a,exact.token),confirm(a,exact.token)]);
+ assert.equal(receipt.phase,'cleared');
+ assert.ok(Number.isFinite(receipt.clearedAt));
+ assert.deepEqual(recovered,receipt);
+ assert.deepEqual(Object.keys(receipt).sort(),['clearedAt','phase']);
+
+ const cleared=await read(a);
+ assert.deepEqual(cleared.preferences,{enabled:false,overview:false});
+ assert.deepEqual(cleared.entries,[]);
+ assert.equal(cleared.overview,null);
+ assert.deepEqual((await read(b)).entries.map(entry=>entry.id),[peer.id]);
+ assert.deepEqual((await f.request(a,goals)).goals.map(item=>item.title),['Separate scheduled reminder']);
+ await enable(a,cleared,false);
+ await add(a,aBefore,'Stale browser reflection',409);
+ const resumed=await read(a);
+ const fresh=await add(a,resumed,'Synthetic new reflection');
+ assert.deepEqual(await confirm(a,exact.token),receipt);
+ assert.deepEqual((await read(a)).entries.map(entry=>entry.id),[fresh.id]);
+
+ for(let index=1;index<200;index++)await add(a,resumed,'Synthetic capacity reflection '+index);
+ const full=await review(a,await read(a));
+ assert.equal(full.count,200);
+ const second=await confirm(a,full.token);
+ assert.equal(second.phase,'cleared');
+ assert.ok(second.clearedAt>receipt.clearedAt);
+ assert.deepEqual(await confirm(a,exact.token),receipt);
+ assert.deepEqual((await read(a)).entries,[]);
+ assert.deepEqual((await read(b)).entries.map(entry=>entry.id),[peer.id]);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled journal withdrawal removes exact evidence and invalidates its unapproved reminder',{timeout:35_000},async t=>{
  const f=await setup(t,{study:true});
  const journal='/api/student-workspace/journal';

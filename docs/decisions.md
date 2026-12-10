@@ -918,3 +918,9 @@ Keep the models and prices unchanged. In the [agent experiments](../evals/README
 ## 10 December · Qualify reviewed memory, Gmail evidence and attachment intent together
 
 Keep evidence expiry inside the guarded database update. Record the earlier memory version and consume the exact approval only when that update succeeds. A Gmail follow-up also verifies the connection and scope from its review before searching. For a provider booking requested with an attachment, preserve the action intent and tell the user what is available. A separate Calendar instruction can still prepare a reviewed event. Test these changes on the same candidate as the published group receipt behavior before release.
+
+## 3 December · Review before clearing a private journal
+
+Pause keeps saved entries and turns off reports. A separate journal action lets the person open a review of the current entry count, export a copy, and confirm erasing the entries and pausing the journal. The confirmation binds the current enrolment, consent revision and exact entry set. The store can clear only that reviewed diary and returns a receipt with no entry data. Existing growth reminders are separately saved workspace items with their own controls.
+
+Use the reviewed Health import's separation of clear and disconnect with a journal-specific transactional fence. A new journal generation prevents a stale read or write from bringing back cleared entries. Prefer the existing revision-based preference and request-recovery patterns. Ediurnum separates entry clearing, full reset and local export. The Journal project keeps deletion markers so old synchronization state cannot restore deleted content. [Ediurnum](https://github.com/ZZELAV/ediurnum) · [Journal](https://github.com/olisimmonds/journal)

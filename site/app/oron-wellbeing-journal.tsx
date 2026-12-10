@@ -9,6 +9,7 @@ import { request } from "./oron-shared";
 import StudentGrowthReminder from "./student-growth-reminder";
 
 type RatedDays = NonNullable<JournalView["overview"]>["evidence"];
+type JournalClearReview = { phase:"review"; token:string; count:number; expiresAt:number };
 function journalView(value:unknown):value is JournalView {
   if (!value||typeof value!=="object"||Array.isArray(value)) return false;
   const row=value as Record<string,unknown>,preferences=row.preferences;
@@ -70,6 +71,14 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
   const [reportView,setReportView]=useState<JournalView|null>(null);
   const [reportRefresh,setReportRefresh]=useState(0);
   const reportReadVersion=useRef(0);
+  const [clearReview,setClearReview]=useState<JournalClearReview|null>(null);
+  const [clearError,setClearError]=useState("");
+  const [clearRetryAvailable,setClearRetryAvailable]=useState(false);
+  const [clearOutcomeUncertain,setClearOutcomeUncertain]=useState(false);
+  const clearHeading=useRef<HTMLHeadingElement|null>(null);
+  const clearTrigger=useRef<HTMLButtonElement|null>(null);
+
+  useEffect(()=>{if(clearReview)clearHeading.current?.focus();},[clearReview]);
 
   function applyFreshJournal(next:JournalView,editing=entry) {
     setView(next);
@@ -83,6 +92,7 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
   const applyRead = useEffectEvent((next:JournalView) => {
     applyFreshJournal(next);
     setDate(previous => previous || next.today);
+    if(clearOutcomeUncertain&&!clearReview){setClearOutcomeUncertain(false);requestAnimationFrame(()=>clearTrigger.current?.focus());}
   });
 
   useEffect(() => () => exportController.current?.abort(), []);
@@ -156,12 +166,62 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
     );
   }
 
+  async function reviewJournalClear() {
+    if (!view||busy||exportController.current) return;
+    const version=++readVersion.current;
+    setBusy(true);setError("");setNotice("");setClearError("");setClearRetryAvailable(false);setClearOutcomeUncertain(false);
+    try {
+      const review=await request<JournalClearReview>(apiPath+"/clear",{
+        method:"POST",body:JSON.stringify({operation:"review",preferencesRevision:view.preferencesRevision??null}),
+      });
+      if (readVersion.current!==version) return;
+      if (review.phase!=="review"||typeof review.token!=="string"||!review.token||!Number.isSafeInteger(review.count)||review.count<0||!Number.isFinite(review.expiresAt)) {
+        throw Error("The journal clear review could not be verified. Refresh your journal and try again.");
+      }
+      setClearReview(review);
+    } catch(reason) {
+      if(readVersion.current===version)setError(reason instanceof Error?reason.message:"The journal clear review could not be loaded.");
+    } finally {if(readVersion.current===version)setBusy(false);}
+  }
+
+  async function confirmJournalClear() {
+    if (!clearReview||busy||exportController.current) return;
+    const version=++readVersion.current,token=clearReview.token;
+    setBusy(true);setError("");setNotice("");setClearError("");
+    try {
+      const result=await request<{phase:"cleared";clearedAt:number}>(apiPath+"/clear",{
+        method:"POST",body:JSON.stringify({operation:"confirm",token}),
+      });
+      if (readVersion.current!==version) return;
+      if (result.phase!=="cleared"||!Number.isFinite(result.clearedAt)) throw Error("The clear receipt could not be verified.");
+      createRequest.current=null;
+      setClearReview(null);setClearRetryAvailable(false);setClearOutcomeUncertain(false);
+      setEntry(null);setDate(view?.today??"");setMood("");setNote("");setPrompt("");setGrowthGoal("");setNextStep("");
+      setGrowthReminderEntry(null);setSelectedHistoryGoal("");setReportChoice("");setReportThrough("");setReportView(null);
+      setView(null);setNotice("Journal cleared and paused. Weekly reports are off. Separately saved reminders remain.");
+      setRefresh(previous=>previous+1);
+    } catch(reason) {
+      if(readVersion.current===version){
+        setClearRetryAvailable(true);setClearOutcomeUncertain(true);
+        setView(null);setEntry(null);setMood("");setNote("");setPrompt("");setGrowthGoal("");setNextStep("");
+        setGrowthReminderEntry(null);setSelectedHistoryGoal("");setReportChoice("");setReportThrough("");setReportView(null);
+        setClearError(`${reason instanceof Error?reason.message:"The clear result could not be confirmed."} Retry the same confirmation to check its status, or cancel to refresh the journal.`);
+      }
+    } finally {if(readVersion.current===version)setBusy(false);}
+  }
+
+  function cancelJournalClear() {
+    setClearReview(null);setClearError("");setClearRetryAvailable(false);
+    if(clearOutcomeUncertain){setRefresh(previous=>previous+1);}
+    else requestAnimationFrame(()=>clearTrigger.current?.focus());
+  }
+
   function saveEntry(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setGrowthReminderEntry(null);
     setSelectedHistoryGoal("");
     if (!entry) createRequest.current ??= crypto.randomUUID();
-    const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,prompt,growthGoal,nextStep,...(entry ? {revision:entry.revision} : {requestId:createRequest.current})});
+    const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,prompt,growthGoal,nextStep,preferencesRevision:view?.preferencesRevision??null,...(entry ? {revision:entry.revision} : {requestId:createRequest.current})});
     const target = entry ? `${apiPath}/${encodeURIComponent(entry.id)}` : apiPath;
     void change(() => request(target,{method:entry?"PATCH":"POST",body}),"Entry saved.",true);
   }
@@ -227,7 +287,18 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
       }}>Refresh journal</Button></div>}
     {notice && <p role="status">{notice}</p>}
     {!view && !error && <p role="status">Loading your journal…</p>}
-    {view && <>
+    {clearReview && <section className="settings-card space-y-3" aria-labelledby="oron-journal-clear-title">
+      <h3 id="oron-journal-clear-title" ref={clearHeading} tabIndex={-1}>Review journal clear</h3>
+      <p>This will erase {clearReview.count} saved {clearReview.count===1?"entry":"entries"}, pause the journal and turn off weekly reports. This cannot be undone.</p>
+      <p>Export your entries first if you want a copy. Separately saved growth reminders remain in Your day and can be managed there.</p>
+      {clearError&&<p role="alert">{clearError}</p>}
+      <div className="settings-actions">
+        <Button type="button" variant="outline" disabled={busy||!view||clearOutcomeUncertain||view.entries.length===0} onClick={()=>void exportEntries()}>Export entries before clearing</Button>
+        <Button type="button" disabled={busy} onClick={()=>void confirmJournalClear()}>{busy?"Clearing…":clearRetryAvailable?"Retry same clear request":"Delete entries and pause journal"}</Button>
+        <Button type="button" variant="ghost" disabled={busy} onClick={cancelJournalClear}>Cancel</Button>
+      </div>
+    </section>}
+    {view && !clearReview && <>
       {!view.preferences.enabled ? <Button type="button" disabled={busy} onClick={()=>storePreferences(true,false)}>Enable journal</Button> :
         <>
           <div className="settings-actions">
@@ -359,6 +430,11 @@ function JournalPanel({apiPath,growthReminders}:{apiPath:JournalPath;growthRemin
           <Button type="button" variant="ghost" disabled={busy} onClick={()=>removeEntry(item)}>Remove <span className="sr-only">entry from {item.date}</span></Button>
         </li>)}</ul>
       </section>}
+      <section aria-label="Journal data controls">
+        <h3>Journal data</h3>
+        <p>Pausing keeps your entries. Clearing them is a separate, reviewed action.</p>
+        <Button ref={clearTrigger} type="button" variant="outline" disabled={busy} onClick={()=>void reviewJournalClear()}>Review clearing all entries</Button>
+      </section>
     </>}
   </Card>;
 }

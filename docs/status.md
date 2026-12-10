@@ -396,3 +396,8 @@ ZCode identified a meeting-time boundary mismatch. A signed regression reproduce
 ### 10 December · Combined reviewed memory and attachment candidate
 
 This candidate combines #263, #267 and #270 on the study-group branch. It retains the reviewed memory expiry check, exact Gmail connection binding in follow-ups, and the intent of booking or Calendar requests with attachments. The attachment evaluation artifacts are included with the original contribution. The sections on architecture, design and decisions were reconciled. Signed checks cover evidence expiry, follow-up recovery, Telegram attachment intent and group sharing. Local browser/build and hosted verification remain pending.
+
+
+### 3 December · F06 reviewed journal clearing
+
+The next journal slice adds an explicit entry-clear review, current count, optional export and a receipt. Ordinary pause retains entries. A confirmed clear pauses the journal and removes its own evidence for reports. Separately saved growth reminders keep their normal workspace controls. Verification uses synthetic owner and student data. Apple Watch remains deferred.
