@@ -3,6 +3,8 @@ import test from 'node:test';
 import {env} from 'cloudflare:workers';
 import {studentFixture} from './student-workspace-fixture.ts';
 import type {LedgerReview, SpendingLedger} from '../lib/oron/spending-ledger.ts';
+import {unseal} from '../lib/oron/store.ts';
+import {studentWorkspaceScope} from '../lib/oron/student-workspace.ts';
 
 const endpoint='/api/student-workspace/spending-ledger';
 const student='student-a', peer='student-b', owner='private-owner';
@@ -37,8 +39,16 @@ test('student ledger scopes reviews, receipts and totals to one student and prev
  assert.equal((await view(student)).totals[0].recordedExpense,1280);
  assert.equal((await view(peer)).entries.length,0);
  assert.equal((await view(owner,'/api/spending-ledger')).entries.length,0);
- const raw=f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'private-manual-ledger:v1:*'").get();
- assert.doesNotMatch(String(raw?.value),/Books|GBP/);
+ const scope=await studentWorkspaceScope(owner,student);
+ const peerScope=await studentWorkspaceScope(owner,peer);
+ const raw=f.sqlite.prepare('SELECT value FROM keys WHERE key=?').get('private-manual-ledger:v1:'+scope)?.value;
+ assert.ok(typeof raw==='string'&&raw.length>0,'Expected a sealed record in the student ledger');
+ const contents=JSON.parse(await unseal(raw,'private-manual-ledger/v1/'+scope+'/entries'));
+ assert.equal(contents.entries.length,1);
+ assert.equal(contents.entries[0].id,saved.id);
+ assert.equal(contents.entries[0].category,fields.category);
+ assert.equal(contents.entries[0].currency,fields.currency);
+ await assert.rejects(unseal(raw,'private-manual-ledger/v1/'+peerScope+'/entries'));
  const change={operation:'edit',id:saved.id,expectedVersion:saved.version,fields:{...fields,basis:'estimated'}};
  const pending=await review(student,change);
  const inactive=await roster(false,null);
