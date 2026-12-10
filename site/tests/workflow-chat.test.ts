@@ -2344,6 +2344,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  const replyNotice='Gmail shows a reply. I marked “get Maya’s agenda reply” done';
  const telegram:Data[]=[], sent:Data[]=[];
  let exactSentMessage=false, reads=0, metadataReads=0, threadReads=0, genuineReply=false, failThread=true, swapGoogleConnection=false;
+ let afterSentMetadata:(()=>Promise<void>)|undefined;
  const delegated=captureFetch({planner:0,writes:0,gmail:0});
  globalThis.fetch=(async(input,init)=>{
   const url=new URL(String(input)), method=init?.method??'GET';
@@ -2388,6 +2389,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
      metadataReads++;
      assert.deepEqual(url.searchParams.getAll('metadataHeaders'),['Message-ID','From','To']);
      assert.doesNotMatch(url.searchParams.get('fields')!,/body|snippet/);
+     await afterSentMetadata?.();
      return Response.json({id:'gmail-agenda-receipt',threadId:'gmail-private-thread',internalDate:String(start),labelIds:['SENT'],payload:{headers:message.headers}});
     }
     reads++;
@@ -2504,37 +2506,63 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
   t.mock.timers.setTime(at);
   await Promise.all([tickScheduled('owner',at),tickScheduled('owner',at)]);
  };
- await say(1050,'Stop checking my commitment “get Maya’s agenda reply”.');
+ const prepare=environment.DB.prepare as (sql:string)=>Stmt;
+ let stoppedAfterClaim=false;
+ environment.DB.prepare=(sql:string)=>{
+  const statement=prepare(sql);
+  if(!sql.startsWith("UPDATE records SET data=json_set(data,'$.commitment.completionPlan',json(?))")
+    ||!sql.endsWith(' RETURNING updated_at'))return statement;
+  return {...statement,bind:(...values:SQLInputValue[])=>{
+   const bound=statement.bind(...values);
+   return {...bound,first:async()=>{
+    const result=await bound.first();
+    if(result&&!stoppedAfterClaim){
+     stoppedAfterClaim=true;
+     await say(1050,'Stop checking my commitment “get Maya’s agenda reply”.');
+    }
+    return result;
+   }};
+  }};
+ };
+ try{await advance(47);}finally{environment.DB.prepare=prepare;}
+ assert.equal(stoppedAfterClaim,true,'the signed stop arrived after the due watch was claimed');
  assert.match(last().text,/stop checking for a reply.*commitment stays open/);
  assert.equal((await commitment(replyTitle)).commitment.completionPlan.state,'stopped');
- await advance(47);
- assert.deepEqual([metadataReads,threadReads],[1,1],'a stopped watch does not call Gmail after it comes due');
+ assert.deepEqual([metadataReads,threadReads],[1,1],'a stop after claim blocks both private Gmail reads');
  await say(1051,replyStatus);
  assert.match(last().text,/Still open.*stopped checking/);
  await say(1052,'Track my commitment “get Maya’s agenda reply” and let me know when the recipient replies to the email with subject “Oron QA agenda”.');
  assert.match(last().text,/once Gmail shows a reply from the recipient/);
- failThread=false;
+ afterSentMetadata=async()=>{
+  afterSentMetadata=undefined;
+  await say(1057,'Stop checking my commitment “get Maya’s agenda reply”.');
+ };
  await advance(48);
- assert.deepEqual([metadataReads,threadReads],[2,2],'overlapping ticks share the same claim');
+ assert.equal((await commitment(replyTitle)).commitment.completionPlan.state,'stopped');
+ assert.deepEqual([metadataReads,threadReads],[2,1],'a stop while the Sent read was in flight blocks the next thread read');
+ await say(1058,'Track my commitment “get Maya’s agenda reply” and let me know when the recipient replies to the email with subject “Oron QA agenda”.');
+ failThread=false;
+ await advance(49);
+ assert.deepEqual([metadataReads,threadReads],[3,2],'overlapping ticks share the same claim');
  assert.equal((await commitment(replyTitle)).status,'active','old, unrelated, discarded, automated and unauthenticated messages cannot finish the follow-up');
  assert.equal(telegram.filter(call=>call.body?.text===replyNotice).length,0);
  genuineReply=true;
  await saveSettings('owner',{...await settings('owner'),quietHours:{start:'12:00',end:'15:00'}});
  const originalConnectionId=(await settings('owner')).googleConnectionId;
  await saveSettings('owner',{...await settings('owner'),googleConnectionId:'replacement-google-grant'});
- await advance(78);
- assert.deepEqual([metadataReads,threadReads],[2,2],'an approval from a prior Google grant must not read either Gmail endpoint');
+ await advance(79);
+ assert.deepEqual([metadataReads,threadReads],[3,2],'an approval from a prior Google grant must not read either Gmail endpoint');
  assert.equal((await commitment(replyTitle)).status,'active','a reply found in the replacement grant cannot close the commitment');
  await say(1054,replyStatus);
  assert.match(last().text,/Still open.*current Google connection/);
  await saveSettings('owner',{...await settings('owner'),googleConnectionId:originalConnectionId});
  const originalGoogleRefresh=(await settings('owner')).googleRefreshToken;
  swapGoogleConnection=true;
- await advance(109);
+ await advance(110);
  assert.equal((await commitment(replyTitle)).status,'active','a connection change during the provider read cannot settle old evidence');
  await saveSettings('owner',{...await settings('owner'),googleRefreshToken:originalGoogleRefresh});
  swapGoogleConnection=false;
- await advance(140);
+ await advance(141);
  const completed=await commitment(replyTitle);
  assert.equal(completed.status,'completed');
  assert.equal(completed.commitment.completionPlan.observation.proof.id,'exact-recipient-reply');
@@ -2548,7 +2576,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  assert.doesNotMatch(JSON.stringify(last()),/Gmail shows a reply|exact-recipient-reply/,'saved evidence from an older release still requires the original approval grant');
  const {deliverObservedCommitmentNotices}=await import('../lib/oron/commitment-action-outcome.ts');
  const attemptedNotices: string[]=[];
- await deliverObservedCommitmentNotices('owner',start+140*60_000,async message=>{attemptedNotices.push(message);});
+ await deliverObservedCommitmentNotices('owner',start+141*60_000,async message=>{attemptedNotices.push(message);});
  assert.equal(attemptedNotices.length,0,'a legacy proof cannot send a notice under a replacement grant');
  assert.ok((await commitment(replyTitle)).commitment.completionPlan.observation.noticeClaimedAt);
  f.sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(legacyObservation,completed.id);
@@ -2556,7 +2584,7 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  await advance(181);
  await advance(216);
  assert.equal(telegram.filter(call=>call.body?.text===replyNotice).length,1,'verification delivers one concise notice to the original Telegram chat');
- assert.deepEqual([metadataReads,threadReads],[4,4],'no provider polls after verification');
+ assert.deepEqual([metadataReads,threadReads],[5,4],'no provider polls after verification');
  await say(1048,replyStatus+' Include exact sources.');
  const sourceLinks=last().entities.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url);
  assert.deepEqual(sourceLinks,['https://mail.google.com/mail/u/0/#all/exact-recipient-reply']);
@@ -2571,8 +2599,9 @@ test('Telegram verifies the approved Gmail send and the exact recipient reply as
  assert.doesNotMatch(JSON.stringify(last()),/Gmail shows a reply|exact-recipient-reply/);
  genuineReply=true;
  await say(1056,replyStatus+' Include exact sources.');
- assert.deepEqual(last().entities.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url),sourceLinks);
- assert.deepEqual([metadataReads,threadReads],[6,6],'a legacy source is read again before it can be cited');
+ assert.deepEqual([metadataReads,threadReads],[7,6],'a legacy source is read again before it can be cited');
+ assert.deepEqual(last().entities.filter((entity:Data)=>entity.type==='text_link').map((entity:Data)=>entity.url),sourceLinks,
+  'a legacy receipt must still expose its exact source after re-verification');
  assert.equal(sent.length,1,'checking or repairing a commitment never repeats the send');
 });
 
