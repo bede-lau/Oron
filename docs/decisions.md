@@ -820,3 +820,7 @@ Use the latest affirmative instruction and an explicit Calendar destination. Kee
 ## Resolve a memory conflict in one storage transaction
 
 Require the captured conflict when recording an accepted version or updating a memory. Consume the conflict only after the scoped update succeeds in the same batch. Keep uses the same exact conflict identity. Read status with a grouped job inventory and bounded snapshots while retaining the existing evidence checks and legacy bindings.
+
+## Bind Luma follow-up reads to the reviewed Gmail connection
+
+Use the claimed record, original review, consent and read scope before resolving a token and again before the private Gmail search. The storage claim still limits duplicate reads, and the guarded save confirms the proof belongs to the original review. A reconnect during the claim can otherwise cause a query in the new mailbox even when the save rejects its result.
