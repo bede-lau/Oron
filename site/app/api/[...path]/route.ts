@@ -400,6 +400,22 @@ async function handle(request:Request){
    if(!studentDiningEnabled(actor.userId)||!await studentGrantCurrent(scope.grant))throw new HttpError(404,'Restaurant planning is unavailable for this workspace.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/rail-journey'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentRailJourneyEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentRailJourneyEnabled(actor.userId))throw new HttpError(404,'Student rail planning is unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use the rail journey controls.');
+   const {studentRailJourney}=await import('@/lib/oron/student-rail-journey');
+   try{
+    const result=await studentRailJourney(access.grant,await jsonBody(request));
+    if(!studentRailJourneyEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student rail planning is unavailable.');
+    return json(result);
+   }catch(error){
+    if(!studentRailJourneyEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student rail planning is unavailable.');
+    throw error;
+   }
+  }
   if(path.join('/')==='student-workspace/appointments'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentAppointmentsEnabled}=await import('@/lib/oron/student-workspace');
