@@ -42,7 +42,7 @@ const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-2000
 const lumaListing='https://luma.com/fixture-lse-workshop';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,groupAnswers=false,telegram=false,ledger=false,capture=false,publicEvent=null,publicEventLive=false,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false,eventCancel=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,dynamicGroupMembers=false,groupAnswers=false,telegram=false,ledger=false,capture=false,publicEvent=null,publicEventLive=false,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false,eventCancel=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -64,7 +64,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(study||telegram)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
  if(ledger)bindings.STUDENT_LEDGER_PARTICIPANTS=roster;
  if(capture)bindings.STUDENT_CALENDAR_CAPTURE_PARTICIPANTS=roster;
- if(groups)Object.assign(bindings,{GROUP_COORDINATION_PREVIEW:'pilot',GROUP_COORDINATION_PILOT_PARTICIPANTS:roster});
+ if(groups)Object.assign(bindings,{GROUP_COORDINATION_PREVIEW:'pilot',GROUP_COORDINATION_PILOT_PARTICIPANTS:dynamicGroupMembers?JSON.stringify([a]):roster});
  if(groups&&telegram)bindings.STUDENT_GROUP_TELEGRAM_PARTICIPANTS=roster;
  if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
   TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
@@ -1380,6 +1380,51 @@ test('compiled My groups shows only the current student’s live memberships and
  assert.equal(refreshed.status,200);
  assert.doesNotMatch(await refreshed.text(),new RegExp(groupA.id+'|'+privateTask));
  assert.equal((await f.groupPage(page+'/'+groupA.id,b)).status,404);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled My groups binds an F00 invitee to the signed group invitation and current workspace grant',{timeout:60_000},async t=>{
+ const f=await setup(t,{groups:true,dynamicGroupMembers:true});
+ const endpoint='/api/group-coordination',page='/group-coordination',studentOwner='fixture-owner';
+ const invitee='student-c',stranger='student-d',taskTitle='GROUP_SHARED_TASK_CANARY';
+ const enrol=async(actor)=>{
+  const issued=await f.request(studentOwner,'/api/student-invitations',{operation:'create',email:actor+'@example.invalid'});
+  const code=issued.code;
+  await f.request(actor,'/api/student-workspace/invitation',{operation:'preview',code});
+  await f.request(actor,'/api/student-workspace/invitation',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+ };
+ await enrol(invitee);await enrol(stranger);
+ const group=await f.request(a,endpoint,{title:'Dynamic invitation study group'},201),path=endpoint+'/'+group.id;
+ assert.deepEqual(await f.request(invitee,endpoint),{entries:[],next:null},'F00 consent alone does not show any group');
+ const beforeInvite=await f.groupPage(page,invitee);
+ assert.equal(beforeInvite.status,200);
+ assert.doesNotMatch(await beforeInvite.text(),new RegExp(group.id));
+ const task=await f.request(a,path,{operation:'add-task',revision:group.revision,title:taskTitle});
+ const invitation=await f.request(a,path,{operation:'invite',revision:task.revision,participant:invitee});
+ const pending=await f.request(invitee,path);
+ assert.equal(pending.access,'invited');
+ assert.deepEqual(Object.keys(pending).sort(),['access','expiresAt','id','revision','title']);
+ assert.doesNotMatch(JSON.stringify(pending),new RegExp(taskTitle));
+ const invitedGroups=await f.request(invitee,endpoint);
+ assert.deepEqual(invitedGroups.entries,[{id:group.id,title:'Dynamic invitation study group',access:'invited',expiresAt:pending.expiresAt}]);
+ const invitedPage=await f.groupPage(page,invitee);
+ assert.equal(invitedPage.status,200);
+ assert.match(await invitedPage.text(),new RegExp('href="'+page+'/'+group.id+'"'));
+ assert.deepEqual(await f.request(stranger,endpoint),{entries:[],next:null});
+ await f.request(stranger,path,undefined,404);
+ await f.request(stranger,path+'/ask',{revision:invitation.revision,question:'What is the task?'},404);
+ const joined=await f.request(invitee,path,{operation:'join',revision:invitation.revision});
+ assert.equal(joined.access,'member');
+ const shared=await f.request(invitee,path);
+ assert.ok(shared.tasks.some(item=>item.title===taskTitle),'the shared task becomes visible after exact join');
+ assert.deepEqual(f.modelRequests,[]);assert.deepEqual(f.unexpected,[]);
+
+ const access=await f.request(studentOwner,'/api/student-workspace-access');
+ const member=access.participants.find(item=>item.actor===invitee);
+ assert.ok(member);
+ await f.request(studentOwner,'/api/student-workspace-access',{actor:invitee,active:false,generation:member.generation});
+ await f.request(invitee,path,undefined,404);
+ assert.equal((await f.groupPage(page+'/'+group.id,invitee)).status,404,'compiled group page stops serving the board after F00 revocation');
  assert.deepEqual(f.unexpected,[]);
 });
 

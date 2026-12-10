@@ -263,3 +263,42 @@ test('window withdrawal preserves previously sent and uncertain delivery receipt
  await f.post(a,{operation:'withdraw-availability-window',start:noon+48*hour,end:noon+54*hour});f.respond(undefined);await f.tick();
  assert.deepEqual(f.receipts().map(r=>r.status).sort(),['sent','sent','uncertain']);assert.equal(f.sends.length,3);
 });
+
+test('a mixed board sends only separately opted-in generic notices and fences a revoked invitation grant at send time',async t=>{
+ t.mock.method(Date,'now',()=>noon);
+ const f=await fixture();t.after(f.close);
+ const invited='dynamic-group-recipient';
+ const issue=await f.request(owner,'/api/student-invitations','POST',{operation:'create',email:invited+'@example.test'});
+ assert.equal(issue.status,200);
+ const {code}=await issue.json() as {code:string};
+ const joined=await f.request(invited,'/api/student-workspace/invitation','POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+ assert.equal(joined.status,200);
+ await f.post(a,{operation:'invite',participant:invited});await f.post(invited,{operation:'join'});
+ await f.post(invited,{operation:'share-availability',start:noon+48*hour,end:noon+54*hour});
+ await f.link(invited,303);
+ await f.post(invited,{operation:'set-plan-notices',enabled:true});
+ assert.equal((await f.get(invited)).telegramEligible,false);
+ await f.post(invited,{operation:'set-telegram-notices',enabled:true,binding:'unavailable'},404);
+ Object.assign(env,{STUDENT_GROUP_TELEGRAM_PARTICIPANTS:JSON.stringify([a,b,invited])});
+ assert.equal((await f.get(invited)).telegramEnabled,false);
+ await f.enable(invited);await f.enable(b);
+ const plan=(await f.propose()).plan;
+ const wake=await signedWake();assert.equal((await wake()).status,200);
+ assert.deepEqual(f.sends.map(message=>message.chatId).sort(),['202','303']);
+ assert.ok(f.sends.every(message=>message.text===f.groupNoticeMessage));
+ assert.equal((await (await signedWake())()).status,200);assert.equal(f.sends.length,2);
+ assert.doesNotMatch(JSON.stringify((await f.get(a)).members),/student-journal:|invitation|generation/);
+
+ await f.post(a,{operation:'accept-plan',planId:plan.id});
+ const {studentWorkspace}=await import('../lib/oron/student-workspace.ts');
+ const access=await studentWorkspace(invited);assert.equal(access.mode,'student');
+ f.onNext('SELECT 1 AS ok FROM records WHERE id=? AND owner=? AND kind=? AND data=?',()=>{
+  f.sqlite.prepare('INSERT INTO keys(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+   .run('student-workspace-access:'+access.grant.scope,'revoked:'+crypto.randomUUID(),noon);
+ });
+ assert.equal((await (await signedWake())()).status,200);
+ assert.equal((await (await signedWake())()).status,200);
+ assert.equal(f.sends.length,2,'neither recipient receives a queued notice for a paused board');
+ assert.equal((await f.request(invited,path+'/'+f.group.id)).status,404);
+ assert.equal((await f.get(a)).pilotPaused,true);
+});

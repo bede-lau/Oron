@@ -15,6 +15,7 @@ const {GET, POST} = await import('../app/api/[...path]/route.ts');
 export function groupPlanFixture() {
   const store = new DatabaseSync(':memory:');
   store.exec('CREATE TABLE records(id TEXT PRIMARY KEY, owner TEXT, kind TEXT, data TEXT, created_at INTEGER, updated_at INTEGER)');
+  store.exec('CREATE TABLE keys(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)');
   Object.assign(env, {GROUP_COORDINATION_PREVIEW:'true', GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify(['sam','mira','jay','owner','member']), DB:{
     prepare: (sql: string) => ({bind: (...args: SQLInputValue[]) => ({
       first: async () => store.prepare(sql).get(...args) ?? null,

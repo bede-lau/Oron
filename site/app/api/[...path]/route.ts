@@ -894,10 +894,11 @@ async function handle(request:Request){
    return result;
   }
   if(path[0]==='group-coordination'){
-   const {groupPreviewEnabled,groupPilotAllowed}=await import('@/lib/oron/group-access');
+   const {groupPreviewEnabled}=await import('@/lib/oron/group-access');
    if(!groupPreviewEnabled())throw new HttpError(404,'Not found.');
    const actor=(await authenticatedRequest(request)).userId;
-   if(!groupPilotAllowed(actor))throw new HttpError(404,'Group or invitation not found.');
+   const {groupAdmission}=await import('@/lib/oron/group-membership-access');
+   if(!await groupAdmission(actor))throw new HttpError(404,'Group or invitation not found.');
    const groups=await import('@/lib/oron/group-coordination');
    if(method==='POST'&&path[1]&&path[2]==='ask'&&!path[3]){
     const {answerGroupQuestion}=await import('@/lib/oron/group-answer');

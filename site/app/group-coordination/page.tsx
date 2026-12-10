@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireChatGPTUser } from "@/app/chatgpt-auth";
-import { groupPilotAllowed, groupPreviewEnabled } from "@/lib/oron/group-access";
+import { groupPreviewEnabled } from "@/lib/oron/group-access";
+import { groupAdmission } from "@/lib/oron/group-membership-access";
 import { isGroupDirectoryCursor, listStudentGroups, type GroupDirectory } from "@/lib/oron/group-coordination";
 import { GroupStart } from "./group-board";
 
@@ -47,7 +48,8 @@ function GroupDirectoryList({ directory }: { directory: GroupDirectory }) {
 export default async function GroupStartPage({ searchParams }: { searchParams: SearchParams }) {
   if (!groupPreviewEnabled()) notFound();
   const { userId } = await requireChatGPTUser("/group-coordination");
-  if (!groupPilotAllowed(userId)) notFound();
+  const admission = await groupAdmission(userId);
+  if (!admission) notFound();
   const query = await searchParams;
   const directory = await listStudentGroups(userId, isGroupDirectoryCursor(query?.after) ? query.after : null);
 
@@ -57,10 +59,10 @@ export default async function GroupStartPage({ searchParams }: { searchParams: S
       <p>Open a group you own, have joined or have been invited to.</p>
     </div>
     <GroupDirectoryList directory={directory} />
-    <section aria-labelledby="start-study-group-heading" className="space-y-3">
+    {admission.canHost && <section aria-labelledby="start-study-group-heading" className="space-y-3">
       <h2 id="start-study-group-heading" className="text-lg font-medium">Start a study group</h2>
       <GroupStart />
-    </section>
+    </section>}
     <Link className="inline-block text-sm underline underline-offset-2" href="/group-coordination/access">My pilot access</Link>
   </main>;
 }
