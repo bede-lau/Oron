@@ -4,7 +4,7 @@ import type {PublisherFeedSnapshot} from './publisher-feed';
 import {earliestVenueInstant,vortexMatches,vortexObservation,vortexWords} from './vortex-events';
 
 export const vortexCoverage='Upcoming timed listings at Vortex Jazz Club, 11 Gillett Square, from its official calendar. An optional phrase matches consecutive words in the listing title. The first check is silent. Later checks report newly seen listings, remembering up to 500 event IDs. Recurring and all-day entries can be omitted. The calendar start is London local time and can be the door time. Check the event page for admission. Telegram includes up to three upcoming matches per alert.';
-export type ConcertListing={kind:'Listed';id:string;url:string;title:string;listedStart:string};
+export type ConcertListing={kind:'Listed';id:string;url:string;title:string;listedStart:string;timeLabel?:'doors'};
 
 export function concertPhrase(value:unknown):string|undefined{
  if(value===undefined||value==='')return;
@@ -14,12 +14,13 @@ export function concertPhrase(value:unknown):string|undefined{
 }
 
 // Keep short artist names out of enumerable database indexes as well as the saved configuration.
-export async function concertFilterHash(scope:string,phrase?:string){
+export async function concertFilterHash(scope:string,phrase?:string,source:'vortex-concerts'|'hope-anchor-concerts'='vortex-concerts'){
  const secret=runtime().TOKEN_ENCRYPTION_KEY;
  if(!secret)throw new Error('Private storage is not configured.');
  const bytes=new TextEncoder();
  const key=await crypto.subtle.importKey('raw',bytes.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
- const signed=await crypto.subtle.sign('HMAC',key,bytes.encode(JSON.stringify(['student-vortex-filter-v1',scope,vortexWords(phrase??'')])));
+ const namespace=source==='vortex-concerts'?'student-vortex-filter-v1':'student-hope-anchor-filter-v1';
+ const signed=await crypto.subtle.sign('HMAC',key,bytes.encode(JSON.stringify([namespace,scope,vortexWords(phrase??'')])));
  return Array.from(new Uint8Array(signed),byte=>byte.toString(16).padStart(2,'0')).join('');
 }
 
