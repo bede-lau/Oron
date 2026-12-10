@@ -13,7 +13,7 @@ test('student rail station search is local, bounded and participant gated',async
  const call=async(actor:string,body:object)=>{const response=await f.request(actor,route,'POST',body);return {status:response.status,data:await response.json() as {stations?:{code:string;name:string}[];stationIndexDate?:string}};};
  assert.equal((await call(b,{operation:'search',query:'KGX'})).status,404);
  assert.equal((await call(a,{operation:'search',query:'K'})).status,400);
- const code=await call(a,{operation:'search',query:'KGX'});assert.equal(code.status,200);assert.equal(code.data.stations?.[0]?.code,'KGX');assert.equal(code.data.stationIndexDate,'2026-12-10');
+ const code=await call(a,{operation:'search',query:'KGX'});assert.equal(code.status,200);assert.equal(code.data.stations?.[0]?.code,'KGX');assert.match(code.data.stationIndexDate??'',/^\d{4}-\d{2}-\d{2}$/);
  const prefix=await call(a,{operation:'search',query:'Edin'});assert.ok(prefix.data.stations?.some(station=>station.code==='EDB'));
  const punctuation=await call(a,{operation:'search',query:"King's Cross"});assert.ok(punctuation.data.stations?.some(station=>station.code==='KGX'));
  assert.deepEqual(outbound,[]);

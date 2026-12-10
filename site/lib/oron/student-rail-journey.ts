@@ -41,7 +41,8 @@ async function departure(g:StudentGrant,input:Data,now:number):Promise<Journey>{
 function claimToken(value:unknown,max=12_000):value is string{return typeof value==='string'&&value.length>0&&value.length<=max;}
 async function journeyId(g:StudentGrant,from:Station,to:Station,date:string,time:string){
  const secret=runtime().TOKEN_ENCRYPTION_KEY;if(!secret)throw new Error('Private storage is not configured.');
- const source=JSON.stringify(['student-rail-journey-receipt-v1',g.scope,g.generation,from.code,to.code,date,time]);
+ // Restoring access invalidates prior approvals but retains the student's reminders.
+ const source=JSON.stringify(['student-rail-journey-receipt-v1',g.scope,from.code,to.code,date,time]);
  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
  const digest=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(source));
  return 'student-rail-journey:'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');

@@ -592,6 +592,21 @@ test('compiled student rail handoff keeps exact stations and saves only one appr
  assert.notEqual(peerSaved.reminder.id,saved.reminder.id);
  assert.equal((await agenda(a)).reminders[0].id,saved.reminder.id);
  assert.equal((await agenda(b)).reminders[0].id,peerSaved.reminder.id);
+ const accessPath='/api/student-workspace-access';
+ const accessChange=async(active,generation)=>{
+  const roster=await f.api(owner,accessPath,{actor:a,active,generation});
+  return roster.participants.find(participant=>participant.actor===a);
+ };
+ const revoked=await accessChange(false,null);
+ await f.api(a,path,status,404);
+ const restored=await accessChange(true,revoked.generation);
+ assert.equal(restored.active,true);assert.notEqual(restored.generation,revoked.generation);
+ await f.api(a,path,confirm,409);
+ const reopened=await f.api(a,path,preview);
+ const restoredReceipt=await f.api(a,path,{...followUp,token:reopened.token});
+ assert.equal(restoredReceipt.kind,'follow-up-saved');
+ assert.deepEqual(restoredReceipt.reminder,saved.reminder);
+ assert.equal((await agenda(a)).reminders.length,1);
  assert.deepEqual(f.unexpected,[]);
 });
 
