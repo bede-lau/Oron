@@ -449,7 +449,7 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    <label>Check frequency<select aria-label="Check frequency" value={hours} onChange={e=>setHours(Number(e.target.value))}>{(source==='tfl-line'?[5/60,0.25,1]:source==='premier-league-fixtures'?[6,24]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
    <label>Watch through (optional)<input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)}/></label>
    {endDate&&<label>End date time zone<input required value={endZone} onChange={e=>setEndZone(e.target.value)} placeholder="Europe/London"/></label>}
-   {source==='vortex-concerts'&&!canNotify&&<p>Concert updates appear in your workspace.</p>}
+   {venueSource(source)&&!canNotify&&<p>Concert updates appear in your workspace.</p>}
    {source==='sec-filings'&&!canNotify&&<p>Filing updates appear in your workspace.</p>}
    {canNotify&&<label><input type="checkbox" checked={notify} onChange={e=>setNotify(e.target.checked)}/> Alert my verified private Telegram when this watch changes</label>}
    <Button type="submit" disabled={busy||(source==='public-topic'&&!topicWatches)||(source==='google-news'&&!newsQuery.trim())||(footballSource(source)&&!premierLeagueTeams?.teams.some(item=>String(item.id)===premierLeagueTeamId))}>{reviewNames[source]}</Button>

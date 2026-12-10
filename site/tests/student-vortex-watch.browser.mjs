@@ -143,6 +143,8 @@ test('two student workspaces review independent venue watches and only the linke
  const hopeCard=page=>page.getByRole('article',{name:hopeLabel('Blue Room'),exact:true});
  await selectHope(a,'Blue Room');await telegram(a).check();
  await selectHope(b,'Copper Trio');
+ await b.getByText('Concert updates appear in your workspace.',{exact:true}).waitFor();
+ assert.equal(await a.getByText('Concert updates appear in your workspace.',{exact:true}).count(),0);
  await a.getByRole('button',{name:'Review Hope & Anchor watch'}).click();
  await hopeReview(a).getByText(hopeLabel('Blue Room'),{exact:true}).waitFor();
  const official=hopeReview(a).getByRole('link',{name:'Hope & Anchor, Islington'});
