@@ -36,6 +36,10 @@ export const studentWatchActors=()=>participants('STUDENT_PUBLIC_WATCH_PARTICIPA
 export const studentWatchEnabled=(actor:string)=>studentWatchActors().includes(actor);
 export const studentDeliveryActors=()=>participants('STUDENT_TELEGRAM_PARTICIPANTS').filter(studentStudyEnabled);
 export const studentTelegramEnabled=(actor:string)=>studentDeliveryActors().includes(actor);
+export const studentTelegramGrantEnabled=(grant:StudentGrant)=>!!grant.invitation||studentTelegramEnabled(grant.actor);
+export async function studentMessagingActors(owner:string){
+ return [...new Set([...studentDeliveryActors(),...await acceptedStudentActors(owner)])].filter(actor=>actor!==owner);
+}
 export const studentShoeComparisonEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_SHOE_COMPARISON_PARTICIPANTS').includes(actor);
 export const studentWebSocialReadEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_WEB_SOCIAL_READ_PARTICIPANTS').includes(actor);
 export const studentSocialReadEnabled=(actor:string)=>studentTelegramEnabled(actor)&&participants('STUDENT_SOCIAL_READ_PARTICIPANTS').includes(actor);
@@ -77,7 +81,7 @@ export async function studentAccessList(owner:string){
  return Promise.all([...new Set([...participants(),...invited])].filter(id=>id!==owner).map(async actor=>{
   const value=await keyGet(studentWorkspaceAccessKey(await studentWorkspaceScope(owner,actor)));
   return {actor,active:activeGrant(value),generation:value,...(value?.startsWith('left:')?{canRestore:false}:{}),
-   studyGoals:studentStudyEnabled(actor)||invited.includes(actor),telegram:studentTelegramEnabled(actor),publicWatches:studentWatchEnabled(actor),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor),calendarCapture:studentCaptureEnabled(actor),grocery:studentGroceryEnabled(actor),tubeTimetable:studentTubeEnabled(actor),railJourney:studentRailJourneyEnabled(actor),contacts:studentContactsEnabled(actor),appointments:studentAppointmentsEnabled(actor),secFilings:studentSecFilingsEnabled(actor)};
+   studyGoals:studentStudyEnabled(actor)||invited.includes(actor),telegram:studentTelegramEnabled(actor)||invited.includes(actor),publicWatches:studentWatchEnabled(actor),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor),calendarCapture:studentCaptureEnabled(actor),grocery:studentGroceryEnabled(actor),tubeTimetable:studentTubeEnabled(actor),railJourney:studentRailJourneyEnabled(actor),contacts:studentContactsEnabled(actor),appointments:studentAppointmentsEnabled(actor),secFilings:studentSecFilingsEnabled(actor)};
  }));
 }
 export async function updateStudentAccess(owner:string,actor:string,active:boolean,generation:string|null,studentLeft=false){

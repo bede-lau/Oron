@@ -11,14 +11,20 @@ let playwright;
 try{playwright=require('playwright');}
 catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
-test('two Chromium sessions independently review their private Telegram account, link or cancel, and unlink', {timeout:60_000},async t=>{
+test('Chromium students independently review private Telegram accounts, including an invited student', {timeout:60_000},async t=>{
  const fixture=await studentTelegramFixture();t.after(fixture.close);
  const current=Date.now;let now=Date.parse('2026-11-25T17:45:00Z');Date.now=()=>now;t.after(()=>{Date.now=current;});
+ const invited='student-invited-browser';
+ const issue=await fixture.request('private-owner','/api/student-invitations','POST',{operation:'create',email:invited+'@example.test'});
+ assert.equal(issue.status,200);
+ const {code}=await issue.json();
+ const consent=await fixture.request(invited,'/api/student-workspace/invitation','POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+ assert.equal(consent.status,200);
  const entry='/telegram-browser.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},
   plugins:[react(),{name:'student-channel-browser',resolveId(id){if(id===entry)return '\0student-channel';},
    load(id){if(id==='\0student-channel')return `import React from 'react';import {createRoot} from 'react-dom/client';
-    import StudentJournal from '/app/student-journal.tsx';createRoot(document.getElementById('root')).render(React.createElement(StudentJournal,{studyGoals:true,telegram:true}));`;}}],
+    import StudentJournal from '/app/student-journal.tsx';const props=JSON.parse(document.getElementById('student-props').textContent);createRoot(document.getElementById('root')).render(React.createElement(StudentJournal,props));`;}}],
   build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const js=(Array.isArray(bundle)?bundle[0]:bundle).output.find(x=>x.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
@@ -29,7 +35,9 @@ test('two Chromium sessions independently review their private Telegram account,
   await page.route('https://student.example.test/',async route=>{
    const pageState=await fixture.landing(actor);
    assert.equal(pageState.props.telegram,true);
-   await route.fulfill({contentType:'text/html',body:'<!doctype html><div id="root"></div><script type="module" src="'+entry+'"></script>'});
+   if(actor===invited)assert.equal(pageState.props.invitedStudy,true);
+   const props=JSON.stringify(pageState.props).replace(/</g,'\\u003c');
+   await route.fulfill({contentType:'text/html',body:'<!doctype html><div id="root"></div><script id="student-props" type="application/json">'+props+'</script><script type="module" src="'+entry+'"></script>'});
   });
   await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:js}));
   await page.route('**/api/student-workspace/**',async r=>{
@@ -46,7 +54,11 @@ test('two Chromium sessions independently review their private Telegram account,
   await page.getByRole('button',{name:'Check Telegram connection'}).click();
   await page.getByText(new RegExp('Telegram returned @fixture'+chatId)).waitFor();
  }
- const [a,b]=await Promise.all([open('student-a'),open('student-b')]);
+ const [a,b,c]=await Promise.all([open('student-a'),open('student-b'),open(invited)]);
+ await c.getByRole('heading',{name:/daily agenda/i}).waitFor();
+ await offer(c,303);
+ await c.getByRole('button',{name:'Confirm my Telegram account'}).click();
+ await c.getByText(/Linked to @fixture303/).waitFor();
  const quiet=page=>page.getByRole('region',{name:'Notification quiet hours'});
  await quiet(a).getByLabel('Quiet hours start').fill('12:15');
  await quiet(a).getByLabel('Quiet hours end').fill('13:45');

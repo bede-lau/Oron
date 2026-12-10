@@ -18,6 +18,7 @@ import StudentCalendarCapture from './student-calendar-capture';
 import StudentMemoryPanel from './student-memory';
 import StudentGoogleCalendar from './student-google-calendar';
 import StudentDay from './student-day';
+import StudentDailyAgenda from './student-daily-agenda';
 import HealthKitReview from './oron-healthkit-review';
 import StudentWatches from './student-public-watches';
 import StudentTelegram from './student-telegram';
@@ -32,6 +33,7 @@ export default function StudentJournal({scope,socialRead=false,appointments=fals
    <h1 className="text-2xl font-semibold">Your student workspace</h1>
    {(studyGoals||invitedStudy)&&<StudentWebChat/>}
    {telegram&&<StudentTelegram/>}
+   {invitedStudy&&telegram&&<StudentDailyAgenda timeZone="Europe/London"/>}
    {socialRead&&<StudentSocialRead/>}
    {watches&&<StudentWatches telegram={telegram} secFilings={secFilings} studyGoals={studyGoals}/>}
    {studyGoals&&<StudentDay telegram={telegram} googleCalendar={googleCalendar} gmail={gmail}/>}

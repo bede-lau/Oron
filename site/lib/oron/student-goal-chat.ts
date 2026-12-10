@@ -1,7 +1,7 @@
 import {accountabilityGoalInput, accountabilitySetupFromTurn, type AccountabilitySetupDraft} from './accountability-conversation';
 import {confirmStudyGoal, reviewStudyGoal} from './student-study-goals';
 import {studentDeliveryGuard, type StudentDeliveryBinding} from './student-telegram';
-import {studentDeliveryActors,studentStudyEnabled,studentWorkspaceScope,type StudentGrant} from './student-workspace';
+import {studentMessagingActors,studentStudyGrantEnabled,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {workoutSetupIntent,workoutSetupTurn,type WorkoutDraft} from './student-workout-chat';
 import {db, keyGet, seal, unseal} from './store';
 
@@ -16,7 +16,7 @@ function isWorkout(draft:SetupDraft|undefined):draft is WorkoutDraft{return draf
 
 export async function studentGoalChat(grant: StudentGrant, binding: StudentDeliveryBinding,
   updateId: number, text: string, forwarded=false): Promise<string | null> {
-  if (!studentStudyEnabled(grant.actor)||!Number.isSafeInteger(updateId) || updateId < 0 || !text.trim() || text.length > 3000 || text.startsWith('/')) return null;
+  if (!studentStudyGrantEnabled(grant)||!Number.isSafeInteger(updateId) || updateId < 0 || !text.trim() || text.length > 3000 || text.startsWith('/')) return null;
   const key = 'student-goal-chat:' + grant.scope;
   const context = JSON.stringify(['student-goal-chat',grant.scope,grant.generation,binding.version]);
   const raw = await keyGet(key);
@@ -96,12 +96,12 @@ export async function studentGoalChat(grant: StudentGrant, binding: StudentDeliv
 export async function purgeExpiredStudentGoalChats(now = Date.now(), owner?:string) {
   const database=db();
   const statements=[database.prepare("DELETE FROM keys WHERE (key GLOB 'student-goal-chat:*' OR key GLOB 'student-reminder-chat:*') AND json_extract(value,'$.expires')<=?").bind(now)];
-  const scopes=owner?await Promise.all(studentDeliveryActors().filter(actor=>actor!==owner).map(actor=>studentWorkspaceScope(owner,actor))):[];
+  const scopes=owner?await Promise.all((await studentMessagingActors(owner)).map(actor=>studentWorkspaceScope(owner,actor))):[];
   if(scopes.length)statements.push(database.prepare(`UPDATE records SET data=json_set(data,'$.telegram.latest.nextStepReview',
       json_object('updateId',json_extract(data,'$.telegram.latest.nextStepReview.updateId')))
-      WHERE owner IN (${scopes.map(()=>'?').join(',')}) AND kind='student-study-goal' AND json_valid(data)
+      WHERE owner IN (SELECT value FROM json_each(?)) AND kind='student-study-goal' AND json_valid(data)
       AND json_type(data,'$.telegram.latest.nextStepReview.token')='text'
-      AND json_extract(data,'$.telegram.latest.nextStepReview.expires')<=?`).bind(...scopes,now));
+      AND json_extract(data,'$.telegram.latest.nextStepReview.expires')<=?`).bind(JSON.stringify(scopes),now));
   const results=await database.batch(statements);
   return results.reduce((total,result)=>total+Number(result.meta.changes),0);
 }

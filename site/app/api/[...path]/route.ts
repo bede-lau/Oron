@@ -768,15 +768,15 @@ async function handle(request:Request){
   }
   if(path.join('/')==='student-workspace/daily-agenda'){
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentTelegramEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentTelegramGrantEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(actor.userId);
-   if(access.mode!=='student'||!studentTelegramEnabled(actor.userId))throw new HttpError(404,'Student daily agenda unavailable.');
+   if(access.mode!=='student'||!studentTelegramGrantEnabled(access.grant))throw new HttpError(404,'Student daily agenda unavailable.');
    const api=await import('@/lib/oron/student-daily-agenda');
    let data;
    if(method==='GET')data=await api.dailyAgendaView(access.grant);
    else if(method==='POST')data=await api.dailyAgendaAction(access.grant,await jsonBody(request));
    else throw new HttpError(405,'Use the daily agenda controls.');
-   if(!studentTelegramEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student daily agenda unavailable.');
+   if(!studentTelegramGrantEnabled(access.grant)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student daily agenda unavailable.');
    return json(data);
   }
   if(path.join('/')==='student-workspace/chat'){
@@ -840,15 +840,15 @@ async function handle(request:Request){
   }
   if(path.join('/')==='student-workspace/notification-preferences'){
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentTelegramEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentTelegramGrantEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(actor.userId);
-   if(access.mode!=='student'||!studentTelegramEnabled(actor.userId))throw new HttpError(404,'Student notification preferences unavailable.');
+   if(access.mode!=='student'||!studentTelegramGrantEnabled(access.grant))throw new HttpError(404,'Student notification preferences unavailable.');
    const prefs=await import('@/lib/oron/student-notification-preferences');
    let data;
    if(method==='GET')data=await prefs.studentNotificationPreferences(access.grant);
    else if(method==='POST')data=await prefs.saveStudentNotificationPreferences(access.grant,await jsonBody(request));
    else throw new HttpError(405,'Use the quiet-hour settings controls.');
-   if(!await studentGrantCurrent(access.grant)||!studentTelegramEnabled(actor.userId))throw new HttpError(404,'Student notification preferences unavailable.');
+   if(!await studentGrantCurrent(access.grant)||!studentTelegramGrantEnabled(access.grant))throw new HttpError(404,'Student notification preferences unavailable.');
    return json(data);
   }
   if(path.join('/')==='student-workspace/journal/growth-reminder'){
@@ -864,9 +864,9 @@ async function handle(request:Request){
   if(path[0]==='student-workspace'){
    if(path[1]!=='journal' && !(['study-goals','telegram'].includes(path[1]) && path.length===2))throw new HttpError(404,'Student workspace operation not found.');
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentGrantCurrent,studentStudyGrantEnabled,studentTelegramEnabled}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGrantCurrent,studentStudyGrantEnabled,studentTelegramGrantEnabled}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(actor.userId);
-   if(access.mode!=='student' || (path[1]==='study-goals'&&!studentStudyGrantEnabled(access.grant)) || (path[1]==='telegram'&&!studentTelegramEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
+   if(access.mode!=='student' || (path[1]==='study-goals'&&!studentStudyGrantEnabled(access.grant)) || (path[1]==='telegram'&&!studentTelegramGrantEnabled(access.grant)))throw new HttpError(404,'Student workspace unavailable.');
    let result:Response;
    if(path[1]==='journal')result=await journalRoute(request,access.grant.scope,path.slice(2),access.grant);
    else if(path[1]==='telegram'){
@@ -890,7 +890,7 @@ async function handle(request:Request){
      else result=json(await goals.changeStudyGoal(access.grant,input));
     }else throw new HttpError(405,'Use the study goal controls.');
    }
-   if(!await studentGrantCurrent(access.grant) || (path[1]==='study-goals'&&!studentStudyGrantEnabled(access.grant)) || (path[1]==='telegram'&&!studentTelegramEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
+   if(!await studentGrantCurrent(access.grant) || (path[1]==='study-goals'&&!studentStudyGrantEnabled(access.grant)) || (path[1]==='telegram'&&!studentTelegramGrantEnabled(access.grant)))throw new HttpError(404,'Student workspace unavailable.');
    return result;
   }
   if(path[0]==='group-coordination'){

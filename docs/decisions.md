@@ -952,3 +952,9 @@ Keep route, fare band, contactless restrictions and TfL notes together. Display 
 Invite codes expire and are shared manually. Oron stores only the random code digest and encrypts the recipient address. Read the current signed email and actor before they review or accept the fixed private scope. D1 pins the owner, versioned consent and invitation state at acceptance. Admission and workspace writes remain bound to the accepted actor. Existing separately enabled provider and group grants stay independent.
 
 Owner-initiated revocation can be restored. Invited students who voluntarily withdraw consent cannot be restored by the owner. After voluntary withdrawal, a fresh invitation and the student’s consent are required for re-entry. D1 rotates the same workspace’s access generation, supersedes the earlier approval and preserves saved work. Saved private data follows the existing retention behavior. [Authentik invitations](https://docs.goauthentik.io/users-sources/user/invitations/)
+
+## 10 December · Keep invited student Telegram pairing separate from enrollment
+
+The invited student can open the existing private Telegram pairing and confirm the exact account after a one-time direct bot start. Merely opening the workspace or enrolling starts no message delivery. Google, social and group features retain their separate admission. Schedule setup and quiet hours remain explicit controls.
+
+The scheduler discovers bounded candidates from accepted invitations and static rosters. Current enrollment, binding generation, recipient, bot and occurrence claim still control every actual send. Revocation drops the private binding, and re-entry requires a fresh connection. [Telegram deep links](https://core.telegram.org/bots/features#deep-linking) · [Bot API webhook](https://core.telegram.org/bots/api#setwebhook)

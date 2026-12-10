@@ -73,7 +73,10 @@ test('owner issues one private invite and only the right student can review and 
  assert.equal((await f.landing(student)).props.invitedStudy,true);
  assert.equal((await f.request(student,chat)).status,200);
  assert.equal((await f.request(peer,chat)).status,404);
- assert.equal((await f.request(student,'/api/student-workspace/telegram')).status,404);
+ const availableTelegram=await f.request(student,'/api/student-workspace/telegram');
+ assert.equal(availableTelegram.status,200);
+ assert.equal((await availableTelegram.json()).status,'off');
+ assert.equal((await f.request(peer,'/api/student-workspace/telegram')).status,404);
  assert.equal(requests.filter(item=>item.path===joinPath&&item.operation==='accept'&&item.status===200).length,1);
  await admin.reload();
  const revoke=admin.getByRole('button',{name:'Revoke '+student});
