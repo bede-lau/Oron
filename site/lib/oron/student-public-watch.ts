@@ -369,7 +369,7 @@ async function edit(g:StudentGrant,row:RecordItem,next:RowState,now:number,chann
   .bind(JSON.stringify(next),...(claim?[JSON.stringify(claim)]:[]),now,g.scope,KIND,row.id,row.version,...(finishReceipt?[]:[Math.max(now,Date.now())]),...permission.bindings).run();
  return Boolean(result.meta.changes);
 }
-type WatchSchedule={hours:number;end?:WatchEnd};
+type WatchSchedule={hours:number;end?:WatchEnd;targetPence?:number};
 export type WatchScheduleReview={before:WatchSchedule;after:WatchSchedule;url:string;status:string;nextAt:number|null;token:string};
 type ScheduleApproval={watch:string;version:string;generation:string|null;receipt:string;expires:number;after:WatchSchedule};
 function scheduleEditable(row:RecordItem,now:number){
@@ -378,7 +378,7 @@ function scheduleEditable(row:RecordItem,now:number){
 }
 export async function reviewWatchSchedule(g:StudentGrant,input:Data,now=Date.now()):Promise<WatchScheduleReview>{
  await access(g);
- if(Object.keys(input).some(k=>!['operation','id','version','hours','endDate','endZone'].includes(k)))throw new HttpError(400,'Only the check frequency and optional end date can change here.');
+ if(Object.keys(input).some(k=>!['operation','id','version','hours','endDate','endZone','target'].includes(k)))throw new HttpError(400,'Only the check frequency and optional end date can change here.');
  if(typeof input.id!=='string'||typeof input.version!=='string')throw changed();
  const row=await get(g.scope,KIND,input.id);
  if(!row||row.generation!==g.generation||row.version!==input.version)throw changed();
@@ -386,8 +386,15 @@ export async function reviewWatchSchedule(g:StudentGrant,input:Data,now=Date.now
  const cfg=await configOf(g,row);
  if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding))throw new HttpError(409,secWatchChanged);
  if(!intervals(cfg.source).includes(input.hours))throw new HttpError(400,'Choose a supported check frequency for this source.');
- const end=watchEnd(input,now),before:WatchSchedule={hours:cfg.hours,...(cfg.end?{end:cfg.end}:{})},after:WatchSchedule={hours:input.hours,...(end?{end}:{})};
- if(before.hours===after.hours&&before.end?.date===end?.date&&before.end?.zone===end?.zone)throw new HttpError(400,'Choose a different frequency or end date to review.');
+ const end=watchEnd(input,now),currentTarget=cfg.source==='retail-price'?cfg.terms?.targetPence:undefined;
+ let targetPence=currentTarget;
+ if(Object.hasOwn(input,'target')){
+  if(cfg.source!=='retail-price'||!cfg.terms)throw new HttpError(400,'A price target can only change on a saved retail-price watch.');
+  targetPence=priceTarget(input.target)??undefined;
+  if(!targetPence)throw new HttpError(400,'Choose a positive GBP price target with up to two decimal places.');
+ }
+ const before:WatchSchedule={hours:cfg.hours,...(cfg.end?{end:cfg.end}:{}),...(currentTarget!==undefined?{targetPence:currentTarget}:{})},after:WatchSchedule={hours:input.hours,...(end?{end}:{}),...(targetPence!==undefined?{targetPence}:{})};
+ if(before.hours===after.hours&&before.end?.date===end?.date&&before.end?.zone===end?.zone&&before.targetPence===after.targetPence)throw new HttpError(400,cfg.source==='retail-price'?'Choose a different frequency, end date, or retail price target to review.':'Choose a different frequency or end date to review.');
  const approval:ScheduleApproval={watch:row.id,version:row.version,generation:g.generation,receipt:crypto.randomUUID(),expires:now+600_000,after};
  return {before,after,url:cfg.url,status:row.status,nextAt:row.nextAt!=null&&(!end||row.nextAt<end.at)?row.nextAt:null,token:await seal(JSON.stringify(approval),aad(g)+':schedule-review')};
 }
@@ -407,17 +414,22 @@ export async function confirmWatchSchedule(g:StudentGrant,input:Data,now=Date.no
  const cfg=await configOf(g,row),channel=cfg.channel?await studentDeliveryBinding(g):null;
  if(cfg.channel&&channel?.version!==cfg.channel)throw changed();
  if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding))throw new HttpError(409,secWatchChanged);
- const settings={...cfg,hours:p.after.hours,end:p.after.end};
+ const approvedTarget=p.after.targetPence??cfg.terms?.targetPence;
+ if(cfg.source==='retail-price'&&(!cfg.terms||!verifiedTerms({...cfg.terms,targetPence:approvedTarget!}))||cfg.source!=='retail-price'&&p.after.targetPence!==undefined)throw changed();
+ const targetChanged=cfg.source==='retail-price'&&approvedTarget!==cfg.terms?.targetPence;
+ const settings={...cfg,hours:p.after.hours,end:p.after.end,...(targetChanged?{terms:{...cfg.terms!,targetPence:approvedTarget!}}:{})};
  const config=await seal(JSON.stringify(settings),aad(g)+row.id);
  const writeAt=Math.max(now,Date.now());
  if(p.expires<=writeAt||p.after.end&&p.after.end.at<=writeAt)throw new HttpError(409,'The review or proposed end date passed. Review the schedule again.');
  // Preserve the next ordinary check, quiet-hour release, and any existing snooze.
  // The worker applies the new interval after its next successful source check.
  const permission=gate(g,channel??undefined),version=crypto.randomUUID();
- const updated=await db().prepare(`UPDATE records SET data=json_set(data,'$.config',?,'$.endAt',?,'$.version',?,'$.lastScheduleReview',?),updated_at=?
+ const clearedCaption='Price target changed · queued alert cleared';
+ const targetState=targetChanged?`,'$.pending',NULL${row.pending?",'$.alert',?":''}`:'';
+ const updated=await db().prepare(`UPDATE records SET data=json_set(data,'$.config',?,'$.endAt',?,'$.version',?,'$.lastScheduleReview',?${targetState}),updated_at=?
   WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND ${beforeEndSql}${permission.sql}`)
-  .bind(config,p.after.end?.at??null,version,p.receipt,writeAt,g.scope,KIND,row.id,p.version,writeAt,...permission.bindings).run();
- if(updated.meta.changes)return view(g,{...row,config,endAt:p.after.end?.at??null,version,lastScheduleReview:p.receipt});
+  .bind(config,p.after.end?.at??null,version,p.receipt,...(targetChanged&&row.pending?[clearedCaption]:[]),writeAt,g.scope,KIND,row.id,p.version,writeAt,...permission.bindings).run();
+ if(updated.meta.changes)return view(g,{...row,config,endAt:p.after.end?.at??null,version,lastScheduleReview:p.receipt,...(targetChanged?{pending:null,...(row.pending?{alert:clearedCaption}:{})}:{})});
  const current=await get(g.scope,KIND,p.watch);
  if(current?.generation===g.generation&&current.lastScheduleReview===p.receipt)return view(g,current);
  throw changed();

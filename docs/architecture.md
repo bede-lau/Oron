@@ -694,3 +694,7 @@ A pending sourced review accepts an explicit owner instruction to add, put or co
 ## Bind memory conflict decisions to the captured review
 
 A memory conflict decision uses the owner, exact conflict row, stored timestamp, memory revision and supporting evidence. Accept records the old version, changes the memory and removes the same conflict in one D1 transaction. Keep conditionally removes only its captured conflict. The status endpoint reads the newest fifty conflicts in their existing order and checks exact owner-scoped anchors and snapshots in bounded batches.
+
+### Reviewed price watch edits
+
+The watch settings review accepts an optional GBP threshold for an existing exact UK retail variant. The sealed review binds the new condition to the saved watch, enrollment, revision and expiry. Confirmation writes a single new revision. It retains the product, variant, cadence unless edited, destination, last verified price and delivery history. A changed threshold clears an alert held under its previous condition. Verification, stock gaps, quiet hours and transport settlement continue through the existing provider adapter and scheduler. The settings edit makes no retailer request.

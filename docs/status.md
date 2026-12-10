@@ -316,3 +316,9 @@ Sites v386 activated the documented Google callback for exact public channels wi
 ### 3 December · F04 confirmed commitments in the student agenda
 
 The private Day timeline distinguishes an explicitly stored deadline and optional follow-up while preserving the existing scheduled item ID. A reviewed Telegram agenda can include the open-commitment count as a separate opt-in, with titles and people kept in the workspace. Signed fixtures exercise overdue and selected-day counts, peer isolation, a closure during dispatch, and unreadable data. The broader compiled pass uncovered an identity regression for a legacy merchant reminder. The candidate preserves the identity and label for those single-time records. The rerun also uses the corrected Gmail assertion, which checks short provider IDs outside verified ciphertext. Hosted and production evidence will be recorded with the release.
+
+### 10 December · F01 edit an existing price target
+
+The candidate adds a reviewed target change to a saved exact-variant SwiSh watch. It keeps the same watch, product, size, previous observation and delivery receipt. A changed target clears any unsent alert held under the old condition. The user sees the old and new target before confirming.
+
+The earlier compiled build returned 400 for this operation. In the candidate, five actual scheduler wakes silently checked an already qualifying unchanged quote, observed a later rise, delivered one subsequent crossing, and suppressed a duplicate. A separate public read matched the exact variant and GBP price across SwiSh readers. The Telegram check used two signed fixture students. Real student rollout and release verification remain open.

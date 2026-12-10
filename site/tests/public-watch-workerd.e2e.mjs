@@ -31,6 +31,7 @@ const youtubeApiKey='synthetic-youtube-provider-fixture';
 const techCrunchFeed='https://techcrunch.com/feed/';
 const govRobots='https://www.gov.uk/robots.txt';
 const apprenticeshipFeed='https://www.gov.uk/search/news-and-communications.atom?topic=aaeb7f58-d410-4c42-8775-05b0bdeceeea';
+const swishPriceEndpoint='https://swishbasketball.co.uk/api/2026-10/graphql.json';
 
 function post(id,published){
  return {ID:id,site_ID:817149,title:'Mathematics post '+id,date:new Date(published).toISOString(),
@@ -83,7 +84,7 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
     assert.equal(request.method,'POST');
     return pushHub(youtubePushSubscribeRequest(await request.text()));
    }
-   assert.equal(request.method,'GET');
+   assert.equal(request.method,url.href===swishPriceEndpoint?'POST':'GET');
    if(!addresses.includes(url.href)){
     unexpected.push(url.origin+url.pathname);
     throw new Error('Unexpected or redirected provider request');
@@ -237,6 +238,91 @@ test('compiled unattended agenda sends only one opted-in private commitment coun
  assert.ok(Number.isFinite(observations[0].left.commitmentCheckedAt));
  assert.equal(observations[0].right.commitmentStatus,undefined);
  assert.deepEqual(f.sends.slice(before).map(({chatId,text})=>[chatId,text]),[['101',target+' · 0 reminders · 0 study goals · 1 open commitment']]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled scheduler uses a revised shoe price target and delivers one actual crossing',{timeout:110_000},async t=>{
+ const home='https://swishbasketball.co.uk/products/nike-fixture',url=home+'?variant=12345';
+ let amount='80.00',reads=0;
+ const f=await openWorker(t,async(_address,request)=>{
+  const {variables}=await request.json();
+  assert.equal(variables.id,'gid://shopify/ProductVariant/12345');
+  assert.equal(request.headers.get('cookie'),null);
+  reads++;
+  return Response.json({data:{localization:{country:{isoCode:'GB'}},node:{__typename:'ProductVariant',
+   id:variables.id,selectedOptions:[{name:'UK Shoe Size',value:'9'}],availableForSale:true,currentlyNotInStock:false,
+   price:{amount,currencyCode:'GBP'},product:{id:'gid://shopify/Product/4321',handle:'nike-fixture',
+    title:'Nike Fixture Basketball Shoe',onlineStoreUrl:home,productType:'Footwear - Mens'}}}},
+   {headers:{date:new Date().toUTCString()}});
+ },[swishPriceEndpoint]);
+ await f.link(a,101);
+ await f.link(b,202);
+ const initial=await f.api(a,watchPath,{operation:'review',source:'retail-price',url,size:'9',
+  target:'50.00',currency:'GBP',region:'GB',hours:1,telegram:true});
+ await f.api(a,watchPath,{operation:'confirm',token:initial.token});
+ const watch=await f.result(a),start=f.sends.length;
+ const settings={operation:'reviewSchedule',id:watch.id,hours:1,target:'85.00'};
+ const due=async()=>{
+  const result=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+   .bind(Date.now()-1,watchKind,watch.id).run();
+  assert.equal(result.meta.changes,1);
+ };
+ const outcomes=[];
+ const dir=await mkdtemp(join(tmpdir(),'oron-price-target-worker-'));
+ const config=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_AUTOMATION_ID:'fixture-price-target',ORON_STATE_FILE:join(dir,'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(config.problems,[]);
+ let failure;
+ const service=createService(config,{log(){},async fetchImpl(href,request){
+  try{
+   const response=await f.worker.dispatchFetch(href,request);
+   assert.equal(response.status,200);
+   const current=await f.result(a);
+   outcomes.push({version:current.version,outcome:current.outcome,alerts:f.sends.length-start,at:Date.now()});
+   if(outcomes.length===1){
+    assert.match(current.outcome,/Baseline saved/);
+    const priorReads=reads;
+    const edit=await f.api(a,watchPath,{...settings,version:current.version});
+    assert.equal(edit.before.targetPence,5000);
+    assert.equal(edit.after.targetPence,8500);
+    const confirmation={operation:'confirmSchedule',confirmed:true,token:edit.token};
+    await f.api(b,watchPath,confirmation,409);
+    const result=await f.api(a,watchPath,confirmation);
+    assert.equal(result.id,watch.id);
+    assert.equal(result.terms.targetPence,8500);
+    assert.equal(result.terms.productId,watch.terms.productId);
+    assert.equal(result.terms.size,'9');
+    assert.equal(reads,priorReads);
+    await due();
+   }else if(outcomes.length===2){
+    assert.equal(outcomes[1].alerts,0);
+    assert.match(current.outcome,/No change/);
+    amount='95.00';
+    await due();
+   }else if(outcomes.length===3){
+    assert.equal(outcomes[2].alerts,0);
+    amount='70.00';
+    await due();
+   }else if(outcomes.length===4){
+    assert.equal(outcomes[3].alerts,1);
+    await due();
+   }
+   return response;
+  }catch(error){failure=error;throw error;}
+ }});
+ try{
+  await due();
+  await service.start();
+  const deadline=Date.now()+90_000;
+  while(service.health().ticks<5&&Date.now()<deadline&&!failure)await delay(100);
+ }finally{await service.stop();}
+ if(failure)throw failure;
+ assert.equal(service.health().failures,0);
+ assert.deepEqual(outcomes.map(row=>row.alerts),[0,0,0,1,1]);
+ assert.ok(outcomes[4].at-outcomes[0].at>=56_000);
+ assert.deepEqual(f.sends.slice(start).map(row=>row.chatId),['101']);
+ assert.match(f.sends[start].text,/£95.00 to £70.00 GBP · target £85.00/);
+ assert.equal(await f.result(b),undefined);
  assert.deepEqual(f.unexpected,[]);
 });
 
