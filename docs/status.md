@@ -316,3 +316,9 @@ Sites v386 activated the documented Google callback for exact public channels wi
 ### 3 December · F04 confirmed commitments in the student agenda
 
 The private Day timeline distinguishes an explicitly stored deadline and optional follow-up while preserving the existing scheduled item ID. A reviewed Telegram agenda can include the open-commitment count as a separate opt-in, with titles and people kept in the workspace. Signed fixtures exercise overdue and selected-day counts, peer isolation, a closure during dispatch, and unreadable data. The broader compiled pass uncovered an identity regression for a legacy merchant reminder. The candidate preserves the identity and label for those single-time records. The rerun also uses the corrected Gmail assertion, which checks short provider IDs outside verified ciphertext. Hosted and production evidence will be recorded with the release.
+
+## 10 December · F01 Hope & Anchor concert watch
+
+Students can ask Oron to watch Hope & Anchor gigs from the workspace or a linked Telegram chat. Review controls the title filter, schedule and private destination. The first complete check establishes a silent baseline. New matching listings can show a direct venue link and the published London doors time.
+
+The compiled app read the real official API, which returned 32 listings on one page, and saved a silent baseline. In a separate test with two synthetic students, four unattended scheduler wakes delivered one alert to its linked test chat. A listing cancelled during quiet hours stayed out, later checks sent no duplicate, and replying “pause watch” paused the watch. The signed suite passed 72 cases, with four pre-existing optional skips. The browser fixture covers separate student title filters and both the new feed and the existing Vortex watch. Production publication and independent student acceptance remain pending. [Hope & Anchor developer documentation](https://hopeandanchor.info/developers/)

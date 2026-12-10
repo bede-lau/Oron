@@ -1,5 +1,6 @@
 import {observeConcerts,vortexCoverage,type ConcertListing} from './student-vortex-watch';
 import {readVortex,vortexListing} from './vortex-events';
+import {hopeAnchorCoverage,hopeAnchorListing,observeHopeAnchor} from './student-hope-anchor-watch';
 import {secIssuerPage} from './sec-filings';
 import {observeSecWatch,secWatchCoverage,secWatchIssuer,type StudentFilingNotice} from './student-sec-watch';
 import {studentGrantCurrent,studentWatchEnabled,type StudentGrant} from './student-workspace';
@@ -26,7 +27,7 @@ import {exactTubeLine,tubeApiUrl} from './tube-lines';
 export const studentBlogHome='https://terrytao.wordpress.com/';
 export type StudentWordPressBinding={siteId:number;title:string};
 const legacyStudentBlog:StudentWordPressBinding={siteId:817149,title:'What’s new by Terence Tao'};
-export type StudentFeedSource='google-news'|'slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'techcrunch-news'|'govuk-apprenticeships'|'retail-price'|'sec-filings'|'vortex-concerts'|'public-topic'|'premier-league-results'|'premier-league-fixtures'|'lemmy-community';
+export type StudentFeedSource='google-news'|'slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'techcrunch-news'|'govuk-apprenticeships'|'retail-price'|'sec-filings'|'vortex-concerts'|'hope-anchor-concerts'|'public-topic'|'premier-league-results'|'premier-league-fixtures'|'lemmy-community';
 type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number;publisher?:'techcrunch'|'google-news'|'govuk';sourceName?:string};
 type TopicChange={kind:'Topic';id:string;url:string;title:string;observed:number};
 export type StudentFeedChange=TopicChange|StudentNewsChange|Publication|TubeObservation|StudentFilingNotice|ConcertListing|PremierLeagueResult|PremierLeagueFixture|StudentLemmyPost;
@@ -36,6 +37,7 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'premier-league-results':'Final Premier League scores for one selected team from the current and previous round. OpenLigaDB data is community-maintained and can be delayed. The first successful check sets a quiet baseline.',
  'premier-league-fixtures':'Upcoming Premier League fixtures and schedule changes for one club in the current and next matchweeks. OpenLigaDB is community-maintained, and fixture times can change or arrive late. The first successful check sets a quiet baseline.',
  'vortex-concerts':vortexCoverage,
+ 'hope-anchor-concerts':hopeAnchorCoverage,
  'sec-filings':secWatchCoverage,
  'slc-news':slcCoverage,
  'retail-price':priceCoverage,
@@ -46,7 +48,7 @@ export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'youtube-uploads':'New public uploads from this exact YouTube channel. Alerts show the original upload date and video link. Title-only edits are ignored. YouTube can delay or miss updates.',
  'lemmy-community':'Checks the latest 20 posts returned for this community. Only public local posts are shown. Federated, removed, deleted, and NSFW posts are excluded.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'google-news':'Google News','public-topic':'Public topic search','premier-league-results':'Premier League results','premier-league-fixtures':'Premier League fixtures','vortex-concerts':'Vortex Jazz Club listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','govuk-apprenticeships':'GOV.UK apprenticeship news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status','lemmy-community':'Lemmy.World community'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'google-news':'Google News','public-topic':'Public topic search','premier-league-results':'Premier League results','premier-league-fixtures':'Premier League fixtures','vortex-concerts':'Vortex Jazz Club listings','hope-anchor-concerts':'Hope & Anchor listings','sec-filings':'SEC issuer filings','retail-price':'SwiSh UK price watch','wordpress-posts':'WordPress.com blog posts','techcrunch-news':'TechCrunch news','govuk-apprenticeships':'GOV.UK apprenticeship news','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status','lemmy-community':'Lemmy.World community'};
 export const govApprenticeshipAttribution='GOV.UK · Contains public sector information licensed under the Open Government Licence v3.0 · https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/';
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
@@ -59,6 +61,7 @@ export function studentChannelId(input:unknown):YouTubeFeedId|null {
 export function studentFeedUrl(source:unknown,input:unknown):string|null {
  if(source==='google-news'){if(typeof input!=='string')return null;try{return googleNewsFeedUrl(input);}catch{return null;}}
  if(source==='vortex-concerts')return input===undefined||input===vortexListing?vortexListing:null;
+ if(source==='hope-anchor-concerts')return input===undefined||input===hopeAnchorListing?hopeAnchorListing:null;
  if(source==='sec-filings'){const issuer=secWatchIssuer(input);return issuer?secIssuerPage(issuer):null;}
  if(source==='retail-price')return swishVariantUrl(input);
  if(source==='wordpress-posts'){
@@ -87,7 +90,7 @@ export function studentFeedLabel(item:StudentFeedChange) {
  if(item.kind==='Topic')return 'Public search result · '+(/https?:\/\/|www\.|(?:^|\s)@[\w]+/i.test(item.title)?'Source':item.title);
  if(item.kind==='Listed'){
   const title=/https?:\/\/|www\.|(?:^|\s)@[\w]+|\b[a-z\d-]+\.[a-z]{2,}\b/i.test(item.title)?'Venue listing':item.title;
-  return title+' · Calendar start '+item.listedStart+' (London)';
+  return title+' · '+(item.timeLabel==='doors'?'Doors ':'Calendar start ')+item.listedStart+' (London)';
  }
  if(item.kind==='Filed')return item.issuer+' Form '+item.form+' · Filed '+item.filedDate;
  if(item.kind==='Observed')return item.title+' · Observed '+new Date(item.observed).toISOString().slice(0,16).replace('T',' ')+' UTC';
@@ -143,6 +146,10 @@ export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSo
  if(source==='retail-price')return observeStudentPrice(scope,url,terms,raw,now);
  if(source==='tfl-line')return observeStudentTube(scope,url,raw,now);
  if(source==='slc-news')return observeSlcNews(raw,await readStudentSlcNews(scope,now),now);
+ if(source==='hope-anchor-concerts'){
+  if(url!==hopeAnchorListing)throw new Error('Invalid public venue address.');
+  return publisherRead(grant,fetcher=>observeHopeAnchor(raw,now,phrase,fetcher));
+ }
  if(source==='govuk-apprenticeships'){
   if(url!==GOV_APPRENTICESHIPS_FEED)throw new Error('Invalid public publisher address.');
   const snapshot=await publisherRead(grant,reader=>readGovApprenticeshipNews(reader));
