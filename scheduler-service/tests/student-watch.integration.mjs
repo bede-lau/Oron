@@ -24,7 +24,6 @@ test('real timer and signed HTTP observe two quiet-hour page changes and one sim
  const {code}=await invitation.json();
  const accepted=await f.request(actor,'/api/student-workspace/invitation','POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
  assert.equal(accepted.status,200,await accepted.clone().text());
- await f.link(actor,101);
  const telegram=globalThis.fetch;
  let content='Initial publication',pageReads=0;
  globalThis.fetch=async(target,init)=>{
@@ -34,7 +33,16 @@ test('real timer and signed HTTP observe two quiet-hour page changes and one sim
   assert.equal(String(target),page);pageReads++;
   return new Response('<main>'+content+'</main>',{headers:{'Content-Type':'text/html'}});
  };
- await f.link(actor,101);
+ const channel=await f.channel(actor);
+ assert.equal(channel.status,200,JSON.stringify(channel.data));
+ const start=await f.channel(actor,{operation:'start',consent:true,version:channel.data.version});
+ assert.equal(start.status,200,JSON.stringify(start.data));
+ const token=new URL(start.data.url).searchParams.get('start');assert.ok(token);
+ await f.hook(f.update(101,'/start '+token));
+ const account=await f.channel(actor);
+ assert.equal(account.status,200,JSON.stringify(account.data));assert.equal(account.data.status,'review');
+ const linked=await f.channel(actor,{operation:'confirm',version:account.data.version});
+ assert.equal(linked.status,200,JSON.stringify(linked.data));assert.equal(linked.data.status,'linked');
  async function api(input){
   const response=await f.request(actor,'/api/student-workspace/watches',input?'POST':'GET',input);
   assert.equal(response.status,200);return response.json();

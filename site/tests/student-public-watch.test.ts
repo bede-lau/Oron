@@ -1340,7 +1340,7 @@ test('an invited student explicitly creates a private Telegram watch and revokin
  const actor='watch-invitee',peer='watch-peer',invitations='/api/student-invitations',join='/api/student-workspace/invitation';
  async function invite(student:string){
   const issue=await f.request(owner,invitations,'POST',{operation:'create',email:student+'@example.test'});
-  assert.equal(issue.status,200);const {code}=await issue.json();
+  assert.equal(issue.status,200);const {code}=await issue.json() as {code:string};
   assert.equal((await f.api(student)).status,404);
   const pending=await f.request(student,join,'POST',{operation:'preview',code});
   assert.equal(pending.status,200);assert.equal((await f.api(student)).status,404);
@@ -1351,7 +1351,7 @@ test('an invited student explicitly creates a private Telegram watch and revokin
  assert.deepEqual(await f.list(actor),[]);assert.deepEqual(await f.list(peer),[]);
  assert.equal((await f.api(owner)).status,404);
  assert.equal((await f.api(actor,{operation:'review',source:'sec-filings',url:'https://www.sec.gov/edgar/browse/?CIK=320193',hours:1})).status,404);
- await f.signed();assert.deepEqual(f.reads,[]);assert.deepEqual(f.sends,[]);
+ await f.signed();assert.equal(f.reads.length,0);assert.equal(f.sends.length,0);
  await f.link(actor,101);await f.link(peer,202);
  await f.hook(f.update(101,'Watch '+url+' every 1 hour and alert me here',55201));
  const code=/confirm watch ([a-z0-9]{8})/.exec(f.sends.at(-1)!.text)?.[1];
@@ -1371,9 +1371,14 @@ test('an invited student explicitly creates a private Telegram watch and revokin
  assert.match(f.sends.at(-1)!.text,/https:\/\/www\.gov\.uk\/student-finance/);
  assert.equal((await f.api(peer,{operation:'pause',id:changed.id,version:changed.version})).status,409);
 
- const access='/api/student-workspace-access',roster=await f.request(owner,access);
- assert.equal(roster.status,200);
- const record=(await roster.json()).participants.find((student:{actor:string})=>student.actor===actor);
+ const access='/api/student-workspace-access';
+ async function accessRow(){
+  const roster=await f.request(owner,access);assert.equal(roster.status,200);
+  const {participants}=await roster.json() as {participants:{actor:string;generation:string|null;active:boolean;publicWatches:boolean}[]};
+  const participant=participants.find(student=>student.actor===actor);assert.ok(participant);
+  return participant;
+ }
+ const record=await accessRow();
  assert.equal(record.publicWatches,true);
  const revoke=await f.request(owner,access,'POST',{actor,active:false,generation:record.generation});
  assert.equal(revoke.status,200);
@@ -1382,7 +1387,7 @@ test('an invited student explicitly creates a private Telegram watch and revokin
  assert.equal((await f.api(actor)).status,404);assert.equal(f.reads.length,reads);
  assert.equal(f.sends.length,chatReplies+1);
  assert.deepEqual(await f.list(peer),[]);
- const revoked=(await (await f.request(owner,access)).json()).participants.find((student:{actor:string})=>student.actor===actor);
+ const revoked=await accessRow();
  assert.equal(revoked.active,false);
  assert.equal((await f.request(owner,access,'POST',{actor,active:true,generation:revoked.generation})).status,200);
  assert.equal((await f.list(actor))[0].status,'revoked','restoring a workspace does not reactivate a watch from the previous generation');

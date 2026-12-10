@@ -759,9 +759,9 @@ export async function checkStudentWatchNow(g:StudentGrant,input:Data):Promise<Ch
  if(checking(current,Date.now())||inDelivery(current,Date.now()))return result(current,'checking',Date.now()+1000);
  throw changed();
 }
-async function tickStudentWatchLane(owner:string,now:number,topic:boolean){
+async function tickStudentWatchLane(owner:string,now:number,topic:boolean,scheduledActors?:readonly string[]){
  if(topic&&!studentTopicWatchesEnabled())throw new HttpError(503,'Public topic watches are unavailable.');
- const actors=await studentWatchActors(owner);
+ const actors=scheduledActors??await studentWatchActors(owner);
  const scopes=new Map(await Promise.all(actors.map(async actor=>[await studentWorkspaceScope(owner,actor),actor] as const)));
  const result:TickReport={checked:0,changes:0,sent:0,failed:0};
  if(!scopes.size)return result;
@@ -782,7 +782,7 @@ async function tickStudentWatchLane(owner:string,now:number,topic:boolean){
  return result;
 }
 
-export const tickStudentWatches=(owner:string,now=Date.now())=>tickStudentWatchLane(owner,now,false);
+export const tickStudentWatches=(owner:string,now=Date.now(),actors?:readonly string[])=>tickStudentWatchLane(owner,now,false,actors);
 export const tickStudentTopicWatches=(owner:string,now=Date.now())=>tickStudentWatchLane(owner,now,true);
 
 export const studentTopicWatchIntent=(text:string)=>/^(?:please\s+)?(?:watch|monitor)\s+public\s+topic:/i.test(text.trim());

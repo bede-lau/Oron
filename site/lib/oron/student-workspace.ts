@@ -32,12 +32,12 @@ export const studentStudyEnabled=(actor:string)=>studentEnrolled(actor)&&partici
 export const studentStudyGrantEnabled=(grant:StudentGrant)=>!!grant.invitation||studentStudyEnabled(grant.actor);
 export const studentLedgerEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_LEDGER_PARTICIPANTS').includes(actor);
 export const studentHealthEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_HEALTH_IMPORT_PARTICIPANTS').includes(actor);
-const configuredWatchActors=()=>participants('STUDENT_PUBLIC_WATCH_PARTICIPANTS').filter(studentEnrolled);
-const studentWatchEnabled=(actor:string)=>configuredWatchActors().includes(actor);
+export const configuredStudentWatchActors=()=>participants('STUDENT_PUBLIC_WATCH_PARTICIPANTS').filter(studentEnrolled);
+const studentWatchEnabled=(actor:string)=>configuredStudentWatchActors().includes(actor);
 export const studentWatchGrantEnabled=(grant:StudentGrant)=>!!grant.invitation||studentWatchEnabled(grant.actor);
 export async function studentWatchActors(owner:string){
  const invited=(await acceptedStudentActors(owner)).filter(actor=>!studentEnrolled(actor));
- return [...new Set([...configuredWatchActors(),...invited])].filter(actor=>actor!==owner);
+ return [...new Set([...configuredStudentWatchActors(),...invited])].filter(actor=>actor!==owner);
 }
 export const studentDeliveryActors=()=>participants('STUDENT_TELEGRAM_PARTICIPANTS').filter(studentStudyEnabled);
 export const studentTelegramEnabled=(actor:string)=>studentDeliveryActors().includes(actor);
