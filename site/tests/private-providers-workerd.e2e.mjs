@@ -713,6 +713,42 @@ test('compiled student monthly budgets stay distinct across months, currencies, 
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled student expense batch commits the reviewed rows once and retains its receipt through an edit',{timeout:60_000},async t=>{
+ const f=await openWorker(t,async()=>{throw new Error('Private CSV import must stay in this workspace.');});
+ const ledger='/api/student-workspace/spending-ledger',reviewPath=ledger+'/import-batch-review',confirmPath=ledger+'/import-batch-confirm';
+ const digest='8'.repeat(64);
+ const expense=(row,amount,currency='GBP')=>({row,fields:{date:'2031-06-04',amount,currency,category:'Field trip'}});
+ const selected=[expense(3,'7.50'),expense(8,'7.50'),expense(11,'2.875','KWD')];
+ const review=await f.api(a,reviewPath,{digest,rows:selected});
+ assert.deepEqual(review.entries.map(({row,fields})=>[row,fields.amountMinor,fields.currency]),[[3,750,'GBP'],[8,750,'GBP'],[11,2875,'KWD']]);
+ assert.deepEqual((await f.api(a,ledger)).entries,[]);
+ const overlapping=await f.api(a,reviewPath,{digest,rows:[selected[0],expense(12,'4.25')]});
+ const approve=token=>({confirmed:true,token});
+ await f.api(b,confirmPath,approve(review.token),409);
+ const [committed,replayed]=await Promise.all([f.api(a,confirmPath,approve(review.token)),f.api(a,confirmPath,approve(review.token))]);
+ assert.deepEqual(replayed,committed);
+ assert.equal(committed.entries.length,3);
+ assert.equal(new Set(committed.entries.map(entry=>entry.id)).size,3);
+ await f.api(a,confirmPath,approve(overlapping.token),409);
+ const first=committed.entries.find(entry=>entry.source.row===3);
+ const correction=await f.api(a,ledger+'/review',{operation:'edit',id:first.id,expectedVersion:first.version,fields:{...selected[0].fields,category:'Materials',kind:'expense',basis:'recorded'}});
+ const edited=await f.api(a,ledger+'/confirm',approve(correction.token));
+ assert.deepEqual(await f.api(a,confirmPath,approve(review.token)),edited);
+ assert.equal(edited.entries.find(entry=>entry.id===first.id).category,'Materials');
+ assert.deepEqual(edited.entries.map(entry=>entry.source.row).sort((x,y)=>x-y),[3,8,11]);
+ assert.deepEqual((await f.api(b,ledger)).entries,[]);
+
+ const scopeHash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,a])));
+ const scope='student-journal:'+Buffer.from(scopeHash).toString('hex');
+ const raw=await f.db.prepare('SELECT value FROM keys WHERE key=?').bind('private-manual-ledger:v1:'+scope).first();
+ assert.ok(raw?.value);assert.doesNotMatch(raw.value,/Field trip|Materials|2031-06-04|amountMinor/);
+ const pending=await f.api(a,reviewPath,{digest,rows:[expense(16,'12.50'),expense(18,'3.25')]});
+ await f.db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('student-workspace-access:'+scope,'revoked:'+crypto.randomUUID(),Date.now()).run();
+ await f.api(a,confirmPath,approve(pending.token),404);
+ assert.equal((await f.db.prepare('SELECT value FROM keys WHERE key=?').bind('private-manual-ledger:v1:'+scope).first()).value,raw.value);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled grocery recipe preview preserves ingredients and leaves the basket untouched',{timeout:30_000},async t=>{
  const path='/blogs/recipes/carlin-pea-pearl-barley-and-tomato-stew',url=grocer+path;
  const reads=[];

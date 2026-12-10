@@ -3,6 +3,7 @@ import test from 'node:test';
 import {env} from 'cloudflare:workers';
 import {studentFixture} from './student-workspace-fixture.ts';
 import type {LedgerReview, SpendingLedger} from '../lib/oron/spending-ledger.ts';
+import {seal,unseal} from '../lib/oron/store.ts';
 
 const endpoint='/api/student-workspace/spending-ledger';
 const student='student-a', peer='student-b', owner='private-owner';
@@ -119,4 +120,81 @@ test('CSV expense review is one-row, private, scope-deduped and remains editable
  assert.equal((await confirm(pending.token)).status,409,'old generation cannot confirm after re-enrollment');
  const raw=JSON.stringify(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'private-manual-ledger:v1:*'").all());
  assert.doesNotMatch(raw,/a8{4}|bc{4}|Private merchant|statement\.csv|description/);
+});
+
+test('CSV batch review is scope-bound, all-or-nothing, replay-safe and preserves concurrent ledger changes',async t=>{
+ const f=studentFixture();t.after(f.close);
+ Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:JSON.stringify([student,peer])});
+ const call=(actor:string|null,path=endpoint,body?:object)=>f.request(actor,path,body?'POST':'GET',body);
+ const batchReview='/api/student-workspace/spending-ledger/import-batch-review',batchConfirm='/api/student-workspace/spending-ledger/import-batch-confirm';
+ const digest='cd'.repeat(32),rows=[
+  {row:4,fields:{date:'2026-11-28',amount:'13',currency:'JPY',category:'Transit'}},
+  {row:3,fields:{date:'2026-11-27',amount:'12.80',currency:'GBP',category:'Books'}},
+ ];
+ const review=async(actor:string|null,items=rows,digestValue=digest)=>{
+  const response=await call(actor,batchReview,{digest:digestValue,rows:items});
+  assert.equal(response.status,200,await response.clone().text());
+  return await response.json() as {entries:{row:number;fields:{date:string;amountMinor:number;currency:string;kind:string;basis:string;category:string}}[];token:string};
+ };
+ const confirm=(actor:string|null,token:string)=>call(actor,batchConfirm,{confirmed:true,token});
+ for(const [actor,status] of [[null,401],['private-owner',404],['outsider',404]] as const)assert.equal((await call(actor,batchReview,{digest,rows})).status,status);
+ for(const invalid of [
+  {digest,rows:[rows[0]]},
+  {digest,rows:Array.from({length:21},(_,i)=>({row:i+2,fields:rows[0].fields}))},
+  {digest,rows:[rows[0],rows[0]]},
+  {digest,rows:[rows[0],{row:3,fields:{...rows[1].fields,amount:'0'}}]},
+  {digest,rows:[rows[0],{row:3,fields:{...rows[1].fields,currency:'GBP',amount:'12.80',merchant:'Private'}}]},
+  {digest,rows:[rows[0],{row:3,fields:{...rows[1].fields,category:null}}]},
+  {digest,rows,filename:'private.csv'},
+ ])assert.equal((await call(student,batchReview,invalid)).status,400);
+
+ const single=await call(student,endpoint+'/review',{operation:'add',id:crypto.randomUUID(),expectedVersion:null,fields:{date:'2026-11-20',amount:'1.00',currency:'GBP',kind:'expense',basis:'recorded',category:'Manual'}});
+ assert.equal(single.status,200);const singleReview=await single.json() as LedgerReview;
+ assert.equal((await call(student,endpoint+'/confirm',{confirmed:true,token:singleReview.token})).status,200);
+ const preview=await review(student);
+ assert.deepEqual(preview.entries.map(entry=>entry.row),[3,4],'review output has stable ascending source rows');
+ assert.deepEqual(preview.entries.map(entry=>[entry.fields.amountMinor,entry.fields.currency,entry.fields.kind,entry.fields.basis]),[[1280,'GBP','expense','recorded'],[13,'JPY','expense','recorded']]);
+ assert.equal(((await (await call(student)).json()) as SpendingLedger).entries.length,1,'review does not write selected rows');
+ assert.equal((await confirm(peer,preview.token)).status,409,'a peer cannot confirm another student’s token');
+ const rawBefore=String(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'private-manual-ledger:v1:*'").get()?.value);
+ assert.doesNotMatch(rawBefore,/Books|Transit|cd{8}/,'batch preview and receipt data remain encrypted');
+
+ // Simulate an unrelated manual ledger write after the batch read and before its CAS.
+ const ledgerKey=String(f.sqlite.prepare("SELECT key FROM keys WHERE key GLOB 'private-manual-ledger:v1:*'").get()?.key),scope=ledgerKey.slice('private-manual-ledger:v1:'.length);
+ const binding='private-manual-ledger/v1/'+scope+'/entries';
+ const contents=JSON.parse(await unseal(rawBefore,binding)) as {entries:Record<string,unknown>[];removed:unknown[]};
+ contents.entries.push({id:crypto.randomUUID(),version:crypto.randomUUID(),lastReview:crypto.randomUUID(),date:'2026-11-26',amountMinor:300,currency:'GBP',kind:'expense',basis:'recorded',category:'Concurrent manual'});
+ const concurrent=await seal(JSON.stringify(contents),binding);
+ f.onNext('INSERT INTO keys(key,value,updated_at) SELECT ?,?,?',()=>f.sqlite.prepare('UPDATE keys SET value=? WHERE key=? AND value=?').run(concurrent,ledgerKey,rawBefore));
+ const results=await Promise.all([confirm(student,preview.token),confirm(student,preview.token)]);
+ for(const result of results)assert.equal(result.status,200,await result.clone().text());
+ const afterRace=await (await call(student)).json() as SpendingLedger;
+ assert.equal(afterRace.entries.length,4,'two rows are added once and unrelated concurrent ledger data survives');
+ assert.equal(afterRace.entries.filter(entry=>entry.source?.kind==='csv').length,2);
+ assert.equal(afterRace.entries.some(entry=>entry.category==='Concurrent manual'),true);
+ assert.deepEqual(afterRace.totals.find(total=>total.currency==='GBP')&&[afterRace.totals.find(total=>total.currency==='GBP')!.recordedExpense,afterRace.totals.find(total=>total.currency==='JPY')!.recordedExpense],[1680,13]);
+ const duplicateReview=await call(student,batchReview,{digest,rows});assert.equal(duplicateReview.status,409);assert.match(await duplicateReview.text(),/CSV rows 3, 4 were already recorded/);
+
+ const csvRows=afterRace.entries.filter(entry=>entry.source?.kind==='csv').sort((a,b)=>a.source!.row-b.source!.row);
+ const edit=await call(student,endpoint+'/review',{operation:'edit',id:csvRows[0].id,expectedVersion:csvRows[0].version,fields:{date:csvRows[0].date,amount:'14.00',currency:csvRows[0].currency,kind:'expense',basis:'recorded',category:'Edited batch row'}});
+ assert.equal(edit.status,200);const editReview=await edit.json() as LedgerReview;
+ assert.equal((await call(student,endpoint+'/confirm',{confirmed:true,token:editReview.token})).status,200);
+ const latest=await (await call(student)).json() as SpendingLedger,remove=latest.entries.find(entry=>entry.source?.kind==='csv'&&entry.source.row===4)!;
+ const forget=await call(student,endpoint+'/review',{operation:'forget',id:remove.id,expectedVersion:remove.version});assert.equal(forget.status,200);
+ assert.equal((await call(student,endpoint+'/confirm',{confirmed:true,token:(await forget.json() as LedgerReview).token})).status,200);
+ const receiptReplay=await confirm(student,preview.token);assert.equal(receiptReplay.status,200,'receipt survives an edited and a forgotten batch row');
+ assert.equal(((await receiptReplay.json()) as SpendingLedger).entries.some(entry=>entry.id===remove.id),false,'replay does not restore a removed row');
+ assert.equal(((await (await call(student)).json()) as SpendingLedger).entries.length,3,'replay does not duplicate rows');
+
+ const partial=await review(student,[{row:7,fields:{date:'2026-11-29',amount:'2.00',currency:'GBP',category:'One'}},{row:8,fields:{date:'2026-11-30',amount:'3.00',currency:'GBP',category:'Two'}}]);
+ const singleRow=await call(student,endpoint+'/import-review',{digest,row:8,fields:{date:'2026-11-30',amount:'3.00',currency:'GBP',category:'Two'}});assert.equal(singleRow.status,200);
+ assert.equal((await call(student,endpoint+'/confirm',{confirmed:true,token:(await singleRow.json() as LedgerReview).token})).status,200);
+ const blocked=await confirm(student,partial.token);assert.equal(blocked.status,409,'one pre-existing selected row blocks the whole batch');assert.match(await blocked.text(),/CSV row 8 was already recorded/);
+ const afterPartial=await (await call(student)).json() as SpendingLedger;
+ assert.equal(afterPartial.entries.some(entry=>entry.source?.kind==='csv'&&entry.source.row===7),false,'no partial row is written');
+ const row8=afterPartial.entries.find(entry=>entry.source?.kind==='csv'&&entry.source.row===8)!;
+ const forgotten=await call(student,endpoint+'/review',{operation:'forget',id:row8.id,expectedVersion:row8.version});assert.equal(forgotten.status,200);
+ assert.equal((await call(student,endpoint+'/confirm',{confirmed:true,token:(await forgotten.json() as LedgerReview).token})).status,200);
+ assert.equal((await call(student,endpoint+'/import-review',{digest,row:8,fields:{date:'2026-11-30',amount:'3.00',currency:'GBP',category:'Two'}})).status,409,'recently forgotten row cannot be silently re-imported');
+ assert.equal((await call(peer)).status,200);assert.equal(((await (await call(peer)).json()) as SpendingLedger).entries.length,0,'all writes stay scoped to the confirming student');
 });
