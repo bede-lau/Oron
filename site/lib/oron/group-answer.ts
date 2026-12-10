@@ -3,12 +3,15 @@ import {containsCredential} from './credential-guard';
 import {fetchOpenAI} from './openai-runtime-fetch';
 import {interpretationModel} from './interpretation-model';
 import {assertGroupAnswerCurrent,groupAnswerSnapshot,type GroupAnswerSnapshot} from './group-coordination';
-import {runtime} from './store';
+import {commitGroupAnswerShare,type GroupAnswerShareClaims} from './group-coordination';
+import {runtime,seal,unseal} from './store';
 import {agentRuntimeConfig} from './agent-runtime-client';
+import {hash} from './student-google-provider';
 import type {Data} from './store';
 
-export type GroupAnswer={revision:string;kind:'answer'|'no-match';plan:GroupAnswerSnapshot['plan'];tasks:GroupAnswerSnapshot['tasks']};
+export type GroupAnswer={revision:string;kind:'answer'|'no-match';plan:GroupAnswerSnapshot['plan'];tasks:GroupAnswerSnapshot['tasks'];shareToken?:string};
 const schema={type:'object',additionalProperties:false,properties:{includePlan:{type:'boolean'},taskIndexes:{type:'array',items:{type:'integer',minimum:0,maximum:39},maxItems:40}},required:['includePlan','taskIndexes']};
+const shareTokenAad=(actor:string,id:string)=>JSON.stringify(['group-answer-share',actor,id]);
 const invalid=()=>new HttpError(400,'Enter a short group-board question without account secrets.');
 const failed=()=>new HttpError(502,'Oron couldn’t verify the group answer. Try again.');
 
@@ -56,5 +59,29 @@ export async function answerGroupQuestion(actor:string,id:string,body:unknown,re
  if(data.status!=='completed')throw failed();
  await assertGroupAnswerCurrent(actor,source);
  const chosen=selection(data,source),tasks=chosen.indexes.map(index=>source.tasks[index]!);
- return {revision:source.revision,kind:chosen.includePlan||tasks.length?'answer':'no-match',plan:chosen.includePlan?source.plan:null,tasks};
+ const hasAnswer=chosen.includePlan||tasks.length>0;
+ if(!hasAnswer)return {revision:source.revision,kind:'no-match',plan:null,tasks:[]};
+ let shareToken:string|undefined;
+ try{
+  const claims:GroupAnswerShareClaims={kind:'group-answer-share',groupId:id,actor,revision:source.revision,digest:await hash(source.raw),
+   planId:chosen.includePlan?source.planId:null,taskIds:chosen.indexes.map(index=>source.taskIds[index]!),shareId:crypto.randomUUID(),expiresAt:Date.now()+15*60_000};
+  shareToken=await seal(JSON.stringify(claims),shareTokenAad(actor,id));
+ }catch{/* Keep private answers available if encrypted sharing tokens are not configured. */}
+ await assertGroupAnswerCurrent(actor,source);
+ return {revision:source.revision,kind:'answer',plan:chosen.includePlan?source.plan:null,tasks,...(shareToken?{shareToken}:{})};
+}
+
+const shareUnavailable=()=>new HttpError(409,'This group answer expired or the board changed. Ask again before sharing.');
+export async function shareGroupAnswer(actor:string,id:string,body:unknown):Promise<{id:string;revision:string}>{
+ if(!body||typeof body!=='object'||Array.isArray(body))throw new HttpError(400,'Confirm the exact group facts you want to share.');
+ const input=body as Data;
+ if(Object.keys(input).length!==2||typeof input.token!=='string'||!input.token||input.token.length>10_000||input.approved!==true)throw new HttpError(400,'Confirm the exact group facts you want to share.');
+ let claims:GroupAnswerShareClaims;
+ try{
+  const parsed=JSON.parse(await unseal(input.token,shareTokenAad(actor,id))) as unknown;
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error();
+  claims=parsed as GroupAnswerShareClaims;
+  if(Object.keys(claims).length!==9||claims.kind!=='group-answer-share'||claims.actor!==actor||claims.groupId!==id||claims.expiresAt<=Date.now())throw new Error();
+ }catch{throw shareUnavailable();}
+ return commitGroupAnswerShare(actor,claims);
 }

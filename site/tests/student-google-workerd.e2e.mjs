@@ -1380,6 +1380,43 @@ test('compiled group answers use only current shared facts and discard a reply a
  assert.deepEqual(f.telegramSends,[]);assert.deepEqual(f.calls,[]);assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled group fact sharing confirms an exact snapshot once for current joined members',{timeout:60_000},async t=>{
+ const f=await setup(t,{groups:true,groupAnswers:true});
+ const groups='/api/group-coordination',title='Prepare the biology worksheet',question='Do I need to prepare the biology worksheet?';
+ const group=await f.request(a,groups,{title:'Biology lab group'},201),path=groups+'/'+group.id;
+ const task=await f.request(a,path,{operation:'add-task',revision:group.revision,title});
+ const taskId=task.tasks[0].id;
+ const invited=await f.request(a,path,{operation:'invite',revision:task.revision,participant:b});
+ const joined=await f.request(b,path,{operation:'join',revision:invited.revision});
+ const answer=await f.request(a,path+'/ask',{revision:joined.revision,question});
+ assert.equal(answer.kind,'answer');assert.equal(typeof answer.shareToken,'string');assert.ok(answer.shareToken.length>32);
+ assert.equal((await f.request(b,path)).sharedAnswer,undefined);
+ assert.equal((await f.request(a,path)).revision,joined.revision);
+ const confirm=token=>({approved:true,token});
+ await f.request(a,path+'/share-answer',{approved:false,token:answer.shareToken},400);
+ await f.request(b,path+'/share-answer',confirm(answer.shareToken),409);
+ assert.equal((await f.request(b,path)).sharedAnswer,undefined);
+ const [first,replay]=await Promise.all([
+  f.request(a,path+'/share-answer',confirm(answer.shareToken)),
+  f.request(a,path+'/share-answer',confirm(answer.shareToken)),
+ ]);
+ assert.deepEqual(replay,first);assert.notEqual(first.revision,joined.revision);
+ const own=await f.request(a,path),peer=await f.request(b,path);
+ assert.equal(own.revision,first.revision);assert.equal(own.sharedAnswer.id,first.id);assert.equal(peer.sharedAnswer.id,first.id);
+ assert.deepEqual(own.sharedAnswer.tasks,[{title,status:'open',assignee:'you'}]);
+ assert.deepEqual(peer.sharedAnswer.tasks,[{title,status:'open',assignee:'owner'}]);
+ assert.equal(peer.sharedAnswer.plan,null);
+ assert.doesNotMatch(JSON.stringify(peer),new RegExp(question.slice(0,-1)));
+ const raw=await f.db.prepare('SELECT data FROM records WHERE id=?').bind(group.id).first();
+ const stored=JSON.parse(raw.data).sharedAnswer;
+ assert.ok(stored);assert.doesNotMatch(JSON.stringify(stored),new RegExp(title+'|Do I need to|Authorization'));
+ const completed=await f.request(a,path,{operation:'complete-task',taskId,revision:first.revision});
+ assert.equal(completed.sharedAnswer,undefined);
+ await f.request(a,path+'/share-answer',confirm(answer.shareToken),409);
+ assert.equal((await f.request(b,path)).sharedAnswer,undefined);
+ assert.equal(f.modelRequests.length,1);assert.deepEqual(f.telegramSends,[]);assert.deepEqual(f.unexpected,[]);
+});
+
 test('optional live model selects exact facts for a synthetic study group', {
  timeout:60_000,skip:process.env.ORON_TEST_LIVE_GROUP_ANSWER!=='1'||!process.env.OPENAI_API_KEY?.trim(),
 },async t=>{
@@ -1403,7 +1440,9 @@ test('optional live model selects exact facts for a synthetic study group', {
  const before=await f.db.prepare('SELECT data FROM records WHERE id=?').bind(group.id).first();
  try{
   const answer=await f.request(b,path+'/ask',{revision,question:'When and where is our agreed algebra study session, and who is bringing the algebra practice sheet?'});
-  assert.deepEqual(answer,{revision,kind:'answer',plan:{title,start,end,agreed:true,format:'in-person',place},tasks:[{title:taskTitle,status:'open',assignee:'owner'}]});
+  const {shareToken,...facts}=answer;
+  assert.ok(typeof shareToken==='string'&&shareToken.length>32);
+  assert.deepEqual(facts,{revision,kind:'answer',plan:{title,start,end,agreed:true,format:'in-person',place},tasks:[{title:taskTitle,status:'open',assignee:'owner'}]});
   const unrelated=await f.request(b,path+'/ask',{revision,question:'What time does my private train leave for Brighton?'});
   assert.deepEqual(unrelated,{revision,kind:'no-match',plan:null,tasks:[]});
  }finally{t.diagnostic('Provider statuses '+JSON.stringify(f.liveGroupStatuses));}
