@@ -874,3 +874,19 @@ Easy!Appointments and Cal.com both offer a direct booking read separate from can
 Integrate dining isolation before rail because both use the reviewed study reminder writer. Use a different stable record ID for each feature and student. Only dining can recover an older approval whose original ID needs to be replaced at creation. Both workflows keep existing receipts and require current workspace authority for a new approval.
 
 Keep the Google Calendar preference on its exact connection and the appointment receipt on its exact sandbox customer and provider instance. Combine the four existing drafts on the qualified watch branch so the same routed and compiled application verifies these boundaries. Leave the original review drafts available.
+
+## 10 December · Find study groups through current membership
+
+The study group dashboard lists the signed-in pilot participant’s owned and joined groups, with a separate section for pending invitations. The directory reads current membership records and returns only the group ID, title, access label and pending invitation expiry. A direct group link still checks access on the server. Keep the default-off pilot gate on both the page and the collection read. Use a bounded cursor so the directory stays available as more groups are added. [Outline collection access policy](https://github.com/outline/outline/blob/main/server/policies/collection.ts)
+
+## 10 December · Answer a study group question from its shared board
+
+Matrix uses current room membership to authorize access. Mattermost distinguishes who can request an agent from the channels it can read. Reuse Oron’s current pilot admission, group membership and board revision as the boundary for an explicitly submitted question. Send the question and the relevant data types from that group’s current shared plan and tasks. Use role labels for task ownership. Keep personal memory, calendars, mail, other groups and delivery details outside the request.
+
+A single model call selects board facts by reference. Oron validates those selections and renders the facts from the same board snapshot. A second membership and revision check before delivery discards answers from a board that changed during the call. Keep the result in the requester’s view and use the existing group actions for decisions that change the board, send messages or create calendar events. [Matrix room membership](https://github.com/matrix-org/matrix-spec/blob/main/content/client-server-api/_index.md#room-membership) · [Mattermost agent access configuration](https://github.com/mattermost/docs/blob/master/source/administration-guide/configure/plugins-configuration-settings.rst)
+
+## 10 December · Share reviewed board facts with current group members
+
+A private question can lead to a separate review of the selected board facts. The review names current group members as the audience and says the snapshot stays visible until the board changes. One explicit confirmation publishes the latest snapshot. Bind the short-lived review to the requesting account, the group, the exact board revision and the selected facts.
+
+Store references and the publication receipt in the group record. Build each view from its current facts and interpret task ownership relative to the reader. A compare-and-set writes one receipt even if confirmation is retried. Another board change or the end of a selected plan removes the snapshot from view. This keeps the private question in the requester’s view and gives the group a shared answer without adding a conversation history. [Matrix room history visibility](https://github.com/matrix-org/matrix-spec/blob/main/content/client-server-api/_index.md#room-history-visibility)

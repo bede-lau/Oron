@@ -368,3 +368,21 @@ The signed browser fixture verifies that opening the panel makes no provider req
 ### 10 December · Combined dining, rail, Calendar and appointment candidate
 
 The candidate includes separate follow-up reminders for students with identical dining plans, a reviewed National Rail journey and private reminder, optional Google Calendar entries in Your day, and recovery of an existing sandbox appointment after access restoration. The watch release is its base. All four parent source changes merged cleanly, with both versions of the appended decisions and progress notes preserved. Signed HTTP, browser and compiled Worker verification cover the combined application. Production publication and independent student testing remain pending.
+
+## 10 December · F08 My groups and pending invitations
+
+The study group page lists owned groups, joined groups and pending invitations for the signed-in pilot participant. Each result links to the existing board or invitation review. Leaving, declining, revocation and expiry remove the entry from the next read. Loading the list leaves membership unchanged.
+
+Both synthetic students can discover their own groups and a pending invitation without knowing the board URL. The compiled app verified that the list exposes no shared task content, a link is denied after leaving, malformed page cursors fall back safely, and both surfaces return 404 with the pilot flag off. Existing group acceptance, availability, planning and ownership flows passed alongside the directory checks. Independent student acceptance and shared-answer privacy validation remain open.
+
+## 10 December · F08 private questions about a study group
+
+A current group member can ask about the shared plan and tasks. Oron sends one bounded fact-selection request and displays the matching board details only in the requester’s view. The answer uses the same current board version and leaves the board unchanged.
+
+Signed, compiled and browser fixtures exercised the study plan’s exact time and place, task ownership, invalid provider selections, cancellation and revision changes. Two synthetic students proved that private workspace, other groups and delivery canaries stay out of the model request. The reply was discarded when the requester left or was removed while the provider was working. The compiled API also called OpenAI twice for a synthetic group. Both requests returned HTTP 200. The model selected the exact time, place and one relevant task, returned no match for an unrelated private question, and left the group record unchanged. The pilot still requires admitted accounts. Independent student acceptance remains unverified.
+
+## 10 December · F08 reviewed sharing of study-group facts
+
+A member can review selected facts from a private question, then confirm sharing them on the current group board. Readers see the same selected plan and tasks with ownership labels relative to themselves. A group change or the end of a selected meeting hides the snapshot.
+
+Signed and compiled fixtures verified that cancelling writes nothing, the review belongs to its original requester and group, and two simultaneous confirmations produce one receipt. The first signed concurrency test found a retry path that returned stale after the first request saved. Projection now uses the already loaded record and the compare-and-set handles concurrent replay. Eight independent repetitions of that signed scenario passed. The browser fixture verified peer visibility, the absence of the question in the board and retry after an error. Tests used synthetic group members. Production publication and independent student acceptance remain pending.
