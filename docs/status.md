@@ -316,3 +316,11 @@ Sites v386 activated the documented Google callback for exact public channels wi
 ### 3 December · F04 confirmed commitments in the student agenda
 
 The private Day timeline distinguishes an explicitly stored deadline and optional follow-up while preserving the existing scheduled item ID. A reviewed Telegram agenda can include the open-commitment count as a separate opt-in, with titles and people kept in the workspace. Signed fixtures exercise overdue and selected-day counts, peer isolation, a closure during dispatch, and unreadable data. The broader compiled pass uncovered an identity regression for a legacy merchant reminder. The candidate preserves the identity and label for those single-time records. The rerun also uses the corrected Gmail assertion, which checks short provider IDs outside verified ciphertext. Hosted and production evidence will be recorded with the release.
+
+## 10 December · F04 include Google Calendar in Your day by choice
+
+Students can enable automatic inclusion for the primary Calendar they already connected. Your day still shows workspace reminders while waiting for Google. The preference starts off and is tied to the current connection. Changing or disconnecting that connection invalidates its prior automatic consent. Manual inclusion remains available.
+
+The compiled fixtures verified no event read before opt-in, a current signed preference, a different student’s isolated events, provider outages, an opt-out during an in-flight read and a fresh connection with its setting off. The signed Chromium fixture verified foreground date changes and reload, a separate workspace freshness timestamp, the original manual flow, and dropping late Calendar results without clearing local items. Production publication and independent student acceptance remain pending.
+
+The broader browser run caught a lost screen-reader live region for reminders in the unified timeline. The candidate restores that region. The existing disconnect test now verifies that Calendar entries and freshness disappear while the local reminder remains available. The two focused browser flows, 30 adjacent signed checks, and six compiled Calendar, Inbox and agenda cases passed.
