@@ -88,7 +88,7 @@ async function openWorker(t,handle,allowCancellation=false){
  return {api,db,update,hook,link,tick,unexpected};
 }
 
-test('compiled owner invitation requires exact student consent and never grants optional providers',{timeout:35_000},async t=>{
+test('compiled owner invitation requires exact student consent and keeps Telegram unlinked until opted in',{timeout:35_000},async t=>{
  const fixture=await openWorker(t,async()=>undefined);
  const actor='invited-pilot-student',peer='uninvited-pilot-student';
  const invitations='/api/student-invitations',join='/api/student-workspace/invitation';
@@ -103,7 +103,8 @@ test('compiled owner invitation requires exact student consent and never grants 
  assert.deepEqual(first,duplicate);
  assert.equal(first.status,'accepted');
  assert.deepEqual(await fixture.api(actor,chat),{messages:[],review:null});
- await fixture.api(actor,'/api/student-workspace/telegram',undefined,404);
+ assert.equal((await fixture.api(actor,telegram)).status,'off');
+ await fixture.api(actor,'/api/student-workspace/google-calendar',undefined,404);
  const role=(await fixture.api(owner,access)).participants.find(student=>student.actor===actor);
  assert.equal(role.active,true);
  assert.equal(role.studyGoals,true);
@@ -130,6 +131,65 @@ test('compiled owner invitation requires exact student consent and never grants 
  assert.equal(receipts.find(item=>item.id===issued.invitation.id).status,'superseded');
  assert.equal(receipts.find(item=>item.id===replacement.invitation.id).actor,actor);
  await fixture.api(actor,join,accept,409);
+ assert.deepEqual(fixture.unexpected,[]);
+});
+
+test('compiled invited student confirms an exact private Telegram link and receives one scheduled check-in',{timeout:40_000},async t=>{
+ const sends=[],calls=[];
+ const fixture=await openWorker(t,async(request,url)=>{
+  if(url.origin!=='https://api.telegram.org')return;
+  const method=url.pathname.split('/').at(-1);
+  calls.push(method);
+  if(method==='getMe')return Response.json({ok:true,result:{id:123456,is_bot:true,username:'PrivateFixtureBot'}});
+  if(method==='getWebhookInfo')return Response.json({ok:true,result:{url:webhook}});
+  if(method==='sendMessage'){
+   const {chat_id,text}=await request.json(),id=sends.length+1000;
+   sends.push({chatId:String(chat_id),text,id});
+   return Response.json({ok:true,result:{message_id:id,chat:{id:Number(chat_id),type:'private'}}});
+  }
+ });
+ const actor='invited-telegram-pilot',goals='/api/student-workspace/study-goals';
+ const invite=await fixture.api(owner,'/api/student-invitations',{operation:'create',email:actor+'@example.invalid'});
+ await fixture.api(actor,'/api/student-workspace/invitation',{operation:'accept',code:invite.code,consentVersion:'student-workspace-consent-v1'});
+ assert.equal((await fixture.api(actor,telegram)).status,'off');
+ assert.deepEqual(calls,[]);
+ await fixture.link(b,202);
+ const started=await fixture.api(actor,telegram,{operation:'start',version:null,consent:true});
+ const text='/start '+new URL(started.url).searchParams.get('start');
+ await fixture.hook(fixture.update(901,{text}));
+ assert.equal((await fixture.api(actor,telegram)).status,'pending','the owner chat cannot claim a student link');
+ await fixture.hook(fixture.update(101,{text}));
+ const review=await fixture.api(actor,telegram);
+ assert.equal(review.status,'review');
+ assert.equal(review.chatSuffix,'101');
+ await fixture.api(b,telegram,{operation:'confirm',version:review.version},409);
+ assert.equal((await fixture.api(actor,telegram,{operation:'confirm',version:review.version})).status,'linked');
+ assert.deepEqual(sends,[]);
+
+ const offset=12-new Date().getUTCHours();
+ const zone=offset===0?'UTC':'Etc/GMT'+(offset>0?'-':'+')+Math.abs(offset);
+ const proposed=await fixture.api(actor,goals,{operation:'review',title:'Invited student chemistry',nextStep:'Review one experiment',schedule:{type:'daily',time:'18:00'},timeZone:zone,tone:'gentle'});
+ const saved=await fixture.api(actor,goals,{operation:'confirm',token:proposed.token});
+ const enabled=await fixture.api(actor,goals,{operation:'enableTelegram',id:saved.id,version:saved.version});
+ const due=Date.now()-1000;
+ await fixture.db.prepare("UPDATE records SET data=json_set(data,'$.telegram.dueAt',?,'$.telegram.readyAt',?) WHERE id=?").bind(due,due,enabled.id).run();
+ await fixture.tick();
+ assert.deepEqual(sends.map(send=>send.chatId),['101']);
+ assert.match(sends[0].text,/Invited student chemistry/);
+ assert.doesNotMatch(JSON.stringify((await fixture.api(b,goals)).goals),/Invited student chemistry/);
+ const delivered=(await fixture.api(actor,goals)).goals.find(goal=>goal.id===saved.id);
+ assert.equal(delivered.telegram.latest.status,'sent');
+ assert.equal(delivered.telegram.latest.messageId,sends[0].id);
+ await fixture.tick();
+ assert.equal(sends.length,1,'a second signed wake cannot resend the same occurrence');
+
+ const rosterPath='/api/student-workspace-access';
+ const participant=(await fixture.api(owner,rosterPath)).participants.find(user=>user.actor===actor);
+ await fixture.api(owner,rosterPath,{actor,active:false,generation:participant.generation});
+ await fixture.api(actor,telegram,undefined,404);
+ await fixture.db.prepare("UPDATE records SET data=json_set(data,'$.telegram.dueAt',?,'$.telegram.readyAt',?) WHERE id=?").bind(due,due,enabled.id).run();
+ await fixture.tick();
+ assert.equal(sends.length,1,'revocation suppresses a newly due wake');
  assert.deepEqual(fixture.unexpected,[]);
 });
 

@@ -5,7 +5,7 @@ import {agendaConfig,agendaCounts,agendaId,agendaKind,agendaState,nextAgenda,wri
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
 import {studentGoogleDayCount,studentReadBinding} from './student-google-calendar';
 import {sendStudentCheckin,studentDeliveryGuard,type StudentDeliveryBinding} from './student-telegram';
-import {studentGoogleEnabled,studentTelegramEnabled,type StudentGrant} from './student-workspace';
+import {studentGoogleEnabled,studentTelegramGrantEnabled,type StudentGrant} from './student-workspace';
 
 type Outcome={status:'sent'|'failed'|'uncertain'|'deferred'|'missed'|'empty'|null;attempted:boolean};
 const none:Outcome={status:null,attempted:false};
@@ -84,7 +84,7 @@ export async function deliverDailyAgenda(g:StudentGrant,binding:StudentDeliveryB
    if(calendar?.guard&&(!studentGoogleEnabled(g.actor)||!await studentReadBinding(g,config.calendarVersion!).catch(()=>null)))return false;
    const ok=await db().prepare('SELECT 1 AS ok FROM records'+where+active+witness.sql).bind(...pins,row.version,...witness.bindings).first();
    const fresh=Date.now();
-   if(!ok||!studentTelegramEnabled(g.actor)||localDateTime(fresh,config.timeZone).date!==date||fresh>grace||studentQuietUntil(fresh,policy)!==null)return false;
+   if(!ok||!studentTelegramGrantEnabled(g)||localDateTime(fresh,config.timeZone).date!==date||fresh>grace||studentQuietUntil(fresh,policy)!==null)return false;
    handedOff=true;return true;
   },true);
   await settle('sent',sent.messageId);

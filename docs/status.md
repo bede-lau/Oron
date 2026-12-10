@@ -431,3 +431,9 @@ The focused verification passed 15 signed checks and three Chromium flows, inclu
 Candidate adds owner-issued invitations, review by the intended signed-in account, and explicit consent for the private core. The signed and Chromium fixture flows use only synthetic accounts. The existing optional provider and group gates stay separate. Production Site audience and two real consenting student accounts still need independent verification.
 
 Final focused evidence covers 17 signed tests, four Chromium flows, and both compiled invitation and chat cases. Re-entry uses a fresh invitation and consent after voluntary withdrawal. It preserves the student’s existing private records while rotating their access and chat generation. The owner sees the invited account email alongside its access control. Exact TypeScript, lint and production build passed; broader checks are running.
+
+### 10 December · Invited student Telegram check-ins
+
+A signed student invited into the private workspace can separately pair Telegram, choose quiet hours and configure a goal or local agenda. Synthetic Chromium, compiled Worker and the real scheduler service timer exercised the new route from invitation to one delivered study check-in and a private reply. Production and real student acceptance remain pending.
+
+Exact local verification passed 50 focused signed cases, all 74 Chromium tests, 3,813 backend tests with 19 optional skips, both compiled cases, both unattended scheduler fixtures, TypeScript, lint and build. The invited synthetic chat received one scheduled reminder and its own reply was recorded after the real service timer woke. No messages were sent through a real Telegram account.

@@ -46,6 +46,7 @@ test('consent admits only the invited signed-in account and grants private journ
  await call('invitee','/api/student-workspace/journal', 'GET',undefined,404);
  await call('invitee','/api/student-workspace/memory', 'GET',undefined,404);
  await call('invitee','/api/student-workspace/chat', 'GET',undefined,404);
+ await call('invitee','/api/student-workspace/telegram','GET',undefined,404);
  await call('private-owner',resolve,'POST',{operation:'preview',code},409);
  await call('wrong-account',resolve,'POST',{operation:'preview',code},409);
  const preview=await call('invitee',resolve,'POST',{operation:'preview',code});
@@ -56,6 +57,7 @@ test('consent admits only the invited signed-in account and grants private journ
  assert.equal(accepted.data?.status,'accepted');assert.deepEqual(accepted.data?.features,preview.data?.features);
  const landing=await f.landing('invitee');assert.equal(landing.branch,'StudentShell');assert.equal(landing.props.invitedStudy,true);
  assert.equal(landing.props.studyGoals,undefined,'the invited lane does not imply the optional legacy study pilot');
+ assert.equal((await call('invitee','/api/student-workspace/telegram')).data?.status,'off','the accepted invited lane offers a consent-gated Telegram connection');
  await call('invitee','/api/student-workspace/journal/preferences','POST',{enabled:true,overview:false});
  await call('invitee','/api/student-workspace/journal','POST',{date:'2026-12-10',mood:4,note:'Invitee private journal marker'},201);
  const peer=await create('second@example.test');
@@ -144,6 +146,7 @@ test('a student can rejoin after voluntary leave with a fresh invitation on the 
  await call(owner,access,'POST',{actor:'returning',active:true,generation:left!.generation},409);
  await call('returning',resolve,'POST',{operation:'accept',code:oldCode,consentVersion:'student-workspace-consent-v1'},409);
  await call('returning','/api/student-workspace/journal','GET',undefined,404);
+ await call('returning','/api/student-workspace/telegram','GET',undefined,404);
 
  const renewed=await create(' RETURNING@example.test '),newCode=renewed.code;
  assert.notEqual(newCode,oldCode);
@@ -164,7 +167,7 @@ test('a student can rejoin after voluntary leave with a fresh invitation on the 
  const transcript=await call('returning','/api/student-workspace/chat');
  assert.equal(transcript.data?.messages?.length,2,'a fresh private chat can be started after renewed consent');
  await call('returning','/api/student-workspace/google-calendar','GET',undefined,404);
- await call('returning','/api/student-workspace/telegram','GET',undefined,404);
+ assert.equal((await call('returning','/api/student-workspace/telegram')).data?.status,'off','a renewed invitation starts with Telegram disconnected');
  await call('returning',resolve,'POST',{operation:'preview',code:oldCode},409);
  const invites=(await call(owner,endpoint)).data?.invitations;
  assert.equal(invites?.find(item=>item.id===first.invitation.id)?.status,'superseded');

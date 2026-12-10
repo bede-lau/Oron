@@ -1,7 +1,7 @@
 import {HttpError} from './auth';
 import {db,seal,unseal} from './store';
 import {deliverySchedule,validClockTime,validTimeZone,type QuietHours} from './schedule-time';
-import {studentGrantCurrent,studentMutationGuard,studentTelegramEnabled,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentMutationGuard,studentTelegramGrantEnabled,type StudentGrant} from './student-workspace';
 
 type Settings={timeZone:string|null;quietHours:QuietHours};
 export type StudentNotificationPreferences=Settings&{version:string|null;grantVersion:string|null};
@@ -13,7 +13,7 @@ const version=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-
 const object=(v:unknown):Record<string,unknown>=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};
 const stale=()=>new HttpError(409,'Your settings changed. Refresh quiet hours and review the current times.');
 async function authorized(grant:StudentGrant){
-  if(!studentTelegramEnabled(grant.actor)||!await studentGrantCurrent(grant))throw new HttpError(404,'Student notification preferences are unavailable.');
+  if(!studentTelegramGrantEnabled(grant)||!await studentGrantCurrent(grant))throw new HttpError(404,'Student notification preferences are unavailable.');
 }
 function settings(input:unknown):Settings{
   const {timeZone,quietHours}=object(input),{start,end}=object(quietHours);
@@ -53,7 +53,7 @@ export async function saveStudentNotificationPreferences(grant:StudentGrant,body
   const encrypted=await seal(JSON.stringify(next),binding(grant.scope)+'/'+revision);
   const value=JSON.stringify({version:revision,sealed:encrypted});
   const access=studentMutationGuard(grant);
-  if(!studentTelegramEnabled(grant.actor))throw new HttpError(404,'Student notification preferences are unavailable.');
+  if(!studentTelegramGrantEnabled(grant))throw new HttpError(404,'Student notification preferences are unavailable.');
   const updated=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1'+access.sql+guard.sql+
     ' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
     .bind(key(grant.scope),value,Date.now(),...access.bindings,...guard.bindings).run();
