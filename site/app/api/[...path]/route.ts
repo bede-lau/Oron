@@ -254,6 +254,12 @@ async function handle(request:Request){
    if(!studentEventEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar event creation is unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/invitation'){
+   const student=await authenticatedRequest(request);
+   if(method!=='POST')throw new HttpError(405,'Use the student invitation controls.');
+   const {resolveStudentInvitation}=await import('@/lib/oron/student-invitations');
+   return json(await resolveStudentInvitation(student,await jsonBody(request)));
+  }
   if(path.join('/')==='student-workspace/self-access'){
    const actor=(await authenticatedRequest(request)).userId;
    const {studentWorkspace}=await import('@/lib/oron/student-workspace');
@@ -775,9 +781,9 @@ async function handle(request:Request){
   }
   if(path.join('/')==='student-workspace/chat'){
    const user=await authenticatedRequest(request);
-   const {studentWorkspace,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentStudyGrantEnabled}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(user.userId);
-   if(access.mode!=='student'||!studentStudyEnabled(user.userId))throw new HttpError(404,'Student chat unavailable.');
+   if(access.mode!=='student'||!studentStudyGrantEnabled(access.grant))throw new HttpError(404,'Student chat unavailable.');
    if(method!=='GET'&&method!=='POST')throw new HttpError(405,'Use the student chat controls.');
    const {studentWebChat}=await import('@/lib/oron/student-web-chat');
    return json(await studentWebChat(access.grant,method==='POST'?await jsonBody(request):undefined,request.signal));
@@ -858,9 +864,9 @@ async function handle(request:Request){
   if(path[0]==='student-workspace'){
    if(path[1]!=='journal' && !(['study-goals','telegram'].includes(path[1]) && path.length===2))throw new HttpError(404,'Student workspace operation not found.');
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled,studentTelegramEnabled}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGrantCurrent,studentStudyGrantEnabled,studentTelegramEnabled}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(actor.userId);
-   if(access.mode!=='student' || (path[1]==='study-goals'&&!studentStudyEnabled(actor.userId)) || (path[1]==='telegram'&&!studentTelegramEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
+   if(access.mode!=='student' || (path[1]==='study-goals'&&!studentStudyGrantEnabled(access.grant)) || (path[1]==='telegram'&&!studentTelegramEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
    let result:Response;
    if(path[1]==='journal')result=await journalRoute(request,access.grant.scope,path.slice(2),access.grant);
    else if(path[1]==='telegram'){
@@ -884,7 +890,7 @@ async function handle(request:Request){
      else result=json(await goals.changeStudyGoal(access.grant,input));
     }else throw new HttpError(405,'Use the study goal controls.');
    }
-   if(!await studentGrantCurrent(access.grant) || (path[1]==='study-goals'&&!studentStudyEnabled(actor.userId)) || (path[1]==='telegram'&&!studentTelegramEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
+   if(!await studentGrantCurrent(access.grant) || (path[1]==='study-goals'&&!studentStudyGrantEnabled(access.grant)) || (path[1]==='telegram'&&!studentTelegramEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
    return result;
   }
   if(path[0]==='group-coordination'){
@@ -920,6 +926,12 @@ async function handle(request:Request){
    if(method==='POST')return json(await access.setVaultSyncAccess(owner,(await jsonBody(request))?.fingerprint));
    if(method==='DELETE')return json(await access.setVaultSyncAccess(owner,null));
    throw new HttpError(405,'Choose a vault sync access operation.');
+  }
+  if(path.join('/')==='student-invitations'){
+   const {manageStudentInvitations}=await import('@/lib/oron/student-invitations');
+   if(method==='GET')return json(await manageStudentInvitations(user));
+   if(method==='POST')return json(await manageStudentInvitations(user,await jsonBody(request)));
+   throw new HttpError(405,'Use the student invitation settings.');
   }
   if(path[0]==='student-workspace-access' && path.length===1){
    const student=await import('@/lib/oron/student-workspace');

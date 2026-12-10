@@ -3,7 +3,7 @@ import {HttpError} from './auth';
 import {nextStudentGoalOccurrence,previousStudentGoalOccurrence,validateStudentGoalFields,workoutSessionAt,type StudentGoalFields} from './student-workout-routine';
 import type {GoalRunSourcePath} from './jobs';
 import {db,get,list,seal,unseal,type Data,type RecordItem} from './store';
-import {studentCaptureEnabled,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentCaptureEnabled,studentMutationGuard,studentStudyEnabled,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 import type {CommitmentTime,PublicDeadlineEvidence} from './student-commitment-capture';
 
 const KIND='student-study-goal';
@@ -26,7 +26,7 @@ export type StudyGoalReview={fields:Fields;token:string;nextDueAt:number;telegra
 const aad=(grant:StudentGrant,purpose:string)=>grant.scope+':study-goal:'+purpose;
 
 function requireGoalAccess(grant:StudentGrant){
- if(!studentStudyEnabled(grant.actor))throw new HttpError(404,'Student study goals unavailable.');
+ if(!studentStudyGrantEnabled(grant))throw new HttpError(404,'Student study goals unavailable.');
 }
 function mutationGuard(grant:StudentGrant){
  requireGoalAccess(grant);

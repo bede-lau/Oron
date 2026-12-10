@@ -425,3 +425,9 @@ Seven signed cases passed, including an otherwise usable incomplete model respon
 The candidate checks adult pay as you go single prices after explicit selection of both Tube stops. A signed local Oron session using synthetic enrollment reached TfL, found all three Heathrow stop options and returned the default and three alternate route prices for Walthamstow Central to Heathrow Terminals 2 & 3. Production acceptance and the licensed National Rail fare feed are separate outstanding items.
 
 The focused verification passed 15 signed checks and three Chromium flows, including the London midnight edge, provider rate limit, source outage, and expired station tokens. Compiled Worker fare and arrivals checks passed against synthetic TfL responses. The full backend and Chromium suites and final build are completing.
+
+### 10 December · F00 invitation and consent
+
+Candidate adds owner-issued invitations, review by the intended signed-in account, and explicit consent for the private core. The signed and Chromium fixture flows use only synthetic accounts. The existing optional provider and group gates stay separate. Production Site audience and two real consenting student accounts still need independent verification.
+
+Final focused evidence covers 17 signed tests, four Chromium flows, and both compiled invitation and chat cases. Re-entry uses a fresh invitation and consent after voluntary withdrawal. It preserves the student’s existing private records while rotating their access and chat generation. The owner sees the invited account email alongside its access control. Exact TypeScript, lint and production build passed; broader checks are running.

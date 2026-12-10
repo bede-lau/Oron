@@ -946,3 +946,9 @@ A reminder moves from draft through exact review to a claimed approval. A claim 
 The signed Tube pilot uses the existing bounded TfL transport and the same provider station search as arrivals. Scope, generation, purpose and expiry protect station selections. The UI requires an exact stop at each end and a London travel date. Only the TfL route pair is sent with the fare request. Oron checks the travel date against the response validity ranges.
 
 Keep route, fare band, contactless restrictions and TfL notes together. Display adult pay as you go single fares in the Tube category. Show an empty result for a date with no eligible price and clear earlier prices after a new check. Booking and National Rail remain separate capabilities. [TfL FareTo example](https://content.tfl.gov.uk/example-api-requests.pdf#page=3) · [TfL route validation](https://tfl.gov.uk/corporate/transparency/freedom-of-information/foi-request-detail?referenceId=FOI-1357-2425)
+
+## 10 December · Bind onboarding to the invited account and explicit consent
+
+Invite codes expire and are shared manually. Oron stores only the random code digest and encrypts the recipient address. Read the current signed email and actor before they review or accept the fixed private scope. D1 pins the owner, versioned consent and invitation state at acceptance. Admission and workspace writes remain bound to the accepted actor. Existing separately enabled provider and group grants stay independent.
+
+Owner-initiated revocation can be restored. Invited students who voluntarily withdraw consent cannot be restored by the owner. After voluntary withdrawal, a fresh invitation and the student’s consent are required for re-entry. D1 rotates the same workspace’s access generation, supersedes the earlier approval and preserves saved work. Saved private data follows the existing retention behavior. [Authentik invitations](https://docs.goauthentik.io/users-sources/user/invitations/)
