@@ -349,6 +349,8 @@ test('compiled unattended Hoopsfix watch checks one approved clothing size and a
  const watch=await f.result(a),start=f.sends.length;
  const due=()=>f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
   .bind(Date.now()-1,watchKind,watch.id).run();
+ // The saved watch checks hourly. Keep the fixture's compressed wakes out of its setup minute.
+ await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
  await due();
  const config=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
   ORON_AUTOMATION_ID:'fixture-hoopsfix',ORON_STATE_FILE:join(await mkdtemp(join(tmpdir(),'oron-hoopsfix-')),'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
