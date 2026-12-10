@@ -201,13 +201,23 @@ cd telegram-relay
 node --test tests/telegram-relay.test.mjs
 ```
 
-**Vault bridge**, from `site/`:
+**2nd Brain vault sync**, from `site/` on the Mac that holds `~/Desktop/2nd Brain`:
 
 ```sh
 node scripts/vault-sync.mjs --check
+node scripts/vault-sync-macos.mjs --prepare
 ```
 
-`--check` counts notes under the configured Desktop/2nd Brain scope and uploads nothing. An authorized sync takes a fresh private Sites service token on stdin. It does not accept the token as a command-line argument. Original vault Markdown is not modified.
+`--check` counts Markdown captures without uploading. Paste the fingerprint printed by `--prepare` into **Oron → Sources → 2nd Brain vault → Pair Mac** while signed in as the owner. The Mac keeps the pairing secret in a file readable only by its account. The Site stores its fingerprint.
+
+```sh
+node scripts/vault-sync-macos.mjs --install
+node scripts/vault-sync-macos.mjs --status
+```
+
+The Mac job checks at login and every five minutes while awake and connected. A complete scan updates renamed paths and retires deleted captures and their old citation links. Remove the Mac's ability to sync in Sources with **Disconnect Mac**, or stop the local job with `--stop`. A replaced vault directory needs a new enrollment because a missing mount or another folder must never be interpreted as deleting every note. Original Obsidian files stay on the Mac. They are read by the bridge and uploaded to Oron as private source captures.
+
+For the existing bidirectional Oron export workflow, run `node scripts/vault-sync.mjs` and pass the paired vault token as `vaultToken` in the hidden stdin JSON. Scheduled runs sync source captures only.
 
 **Personal WhatsApp bridge** (`site/scripts/personal-inbox-bridge/`, Node 22.13+):
 

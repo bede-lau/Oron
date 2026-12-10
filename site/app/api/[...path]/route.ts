@@ -167,15 +167,19 @@ async function handle(request:Request){
     return json({status:result.status,query:result.query,coverage:result.coverage,messages:result.documents.map(document=>({id:document.id,title:document.title,url:document.url,partial:document.partial}))});
    }
    if(path[1]==='scheduler'){const b=await jsonBody(request);if(typeof b.automationId!=='string'||!b.automationId||b.automationId.length>200)throw new HttpError(400,'Choose the verified schedule.');await markSchedulerConnected(owner,b.automationId);return json({ok:true});}
-   if(path[1]==='state')return json({brief:await getBriefStatus(owner),vault:await vaultStore(db()).export(owner),sources:(await list(owner,'source',200)).map(sourceMetadata)});
-   if(path[1]==='vault'){
+   if(path[1]==='state'||path[1]==='vault'){
+    const {requireVaultSyncAccess}=await import('@/lib/oron/vault-sync-access');
+    const credential=await requireVaultSyncAccess(owner,request);
+    if(path[1]==='state'&&path.length===2)return json({vault:await vaultStore(db()).export(owner)});
+    if(path[1]!=='vault')throw new HttpError(404,'Unknown vault sync operation.');
     const body=await jsonBody(request);
+    if(path.length===3)return json(await (await import('@/lib/oron/vault-snapshot')).vaultSnapshotRequest(owner,credential,path[2],body));
+    if(path.length!==2)throw new HttpError(404,'Unknown vault sync operation.');
     if(body.files!==undefined&&!Array.isArray(body.files))throw new HttpError(400,'Choose an array of vault edits.');
     if(!Array.isArray(body.sources)||body.sources.length>20)throw new HttpError(400,'Sync at most 20 local notes per batch.');
-    const imported=[];
-    for(const source of body.sources){if(typeof source.reference!=='string'||!source.reference.startsWith('vault:Desktop/2nd Brain/')||source.reference.includes('..'))throw new HttpError(400,'Use the configured 2nd Brain vault.');imported.push(await createSource(owner,{provider:'manual',title:source.title,content:source.content,reference:source.reference}));}
+    if(body.sources.length)throw new HttpError(409,'Use the current vault bridge to sync local notes.');
     const edits=body.files?.length?await vaultStore(db()).import(owner,body.files):{imported:[],conflicts:[]};
-    return json({sourceIds:imported.filter(s=>!s.ignored).map(s=>s.id),skipped:imported.filter(s=>s.ignored).length,edits});
+    return json({edits});
    }
    throw new HttpError(404,'Not found.');
   }
@@ -839,6 +843,13 @@ async function handle(request:Request){
    throw new HttpError(404,'Group operation not found.');
   }
   const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
+  if(path.join('/')==='vault-sync/access'){
+   const access=await import('@/lib/oron/vault-sync-access');
+   if(method==='GET')return json(await access.vaultSyncAccessStatus(owner));
+   if(method==='POST')return json(await access.setVaultSyncAccess(owner,(await jsonBody(request))?.fingerprint));
+   if(method==='DELETE')return json(await access.setVaultSyncAccess(owner,null));
+   throw new HttpError(405,'Choose a vault sync access operation.');
+  }
   if(path[0]==='student-workspace-access' && path.length===1){
    const student=await import('@/lib/oron/student-workspace');
    if(method==='POST'){

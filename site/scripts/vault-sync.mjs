@@ -1,37 +1,62 @@
-import {readFile,readdir,mkdir,realpath,lstat,open,rename,unlink} from 'node:fs/promises';
+import {readdir,mkdir,realpath,lstat,open,rename,unlink} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join,resolve,relative} from 'node:path';
+import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {createInterface} from 'node:readline';
 
-const VAULT='/Users/bedelau/Desktop/2nd Brain';
+export const VAULT=join(homedir(),'Desktop','2nd Brain');
 const ORIGIN='https://oron-assistant-260929.bedelau59.chatgpt.site';
 const hash=text=>createHash('sha256').update(text).digest('hex');
+export async function vaultIdentity(root=VAULT){
+ const info=await lstat(root);
+ if(info.isSymbolicLink()||!info.isDirectory())throw new Error('The configured vault must be an ordinary directory.');
+ return `${info.dev}:${info.ino}`;
+}
 export async function collectVaultNotes(root=VAULT){
- const base=await realpath(root),notes=[];
+ const identity=await vaultIdentity(root),base=await realpath(root),notes=[];
  async function visit(directory){
+  if(await realpath(directory)!==directory)throw new Error('A vault folder was moved during the scan.');
   for(const item of (await readdir(directory,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
    if(item.name.startsWith('.')||item.name==='Oron'||item.name==='AGENTS.md')continue;
    const path=join(directory,item.name);
    if(item.isSymbolicLink())continue;
    if(item.isDirectory())await visit(path);
    else if(item.isFile()&&item.name.endsWith('.md')){
-    const content=await readFile(path,'utf8');
+    const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    let content;
+    try{
+     const before=await file.stat();
+     if(!before.isFile()||before.size>240000)throw new Error('A vault note exceeds the source limit; split it before sync.');
+     content=await file.readFile('utf8');
+     const after=await lstat(path);
+     if(await realpath(path)!==path||before.ino!==after.ino||before.dev!==after.dev||before.size!==after.size||before.mtimeMs!==after.mtimeMs||before.ctimeMs!==after.ctimeMs)
+      throw new Error('A vault note changed during the scan.');
+    }finally{await file.close();}
     if(!content.trim())continue;
     if(content.length>60000)throw new Error('A vault note exceeds the source limit; split it before sync.');
-    notes.push({title:item.name.replace(/\.md$/,''),content,reference:'vault:Desktop/2nd Brain/'+relative(base,path).split('\\').join('/')});
+    const reference='vault:Desktop/2nd Brain/'+relative(base,path);
+    const title=item.name.slice(0,-3).slice(0,160);
+    if(reference.length>1024||/[\\:\x00-\x1f]/.test(relative(base,path))||!title.trim())throw new Error('A vault note has an unsupported path.');
+    notes.push({title,content,reference});
    }
    if(notes.length>200)throw new Error('The bridge limit is 200 notes. Select a smaller vault scope.');
   }
  }
- await visit(base);return notes;
+ await visit(base);
+ if(await vaultIdentity(root)!==identity)throw new Error('The configured vault changed during the scan.');
+ return notes;
 }
-export async function syncVault(token,fetcher=fetch,root=VAULT){
- if(typeof token!=='string'||!token||/[\r\n]/.test(token))throw new Error('Provide private Site service access through stdin.');
+const inventoryDigest=notes=>hash(JSON.stringify(notes.map(({reference,title,content})=>[reference,hash(JSON.stringify([title,content]))])
+ .sort(([a],[b])=>a<b?-1:a>b?1:0)));
+export async function syncVault(token,fetcher=fetch,root=VAULT,{expectedIdentity,sourcesOnly=false}={}){
+ if(typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))throw new Error('Provide the paired Oron vault token through stdin.');
  const request=async(path,data)=>{
-  const response=await fetcher(ORIGIN+'/api/service/'+path,{method:'POST',headers:{'Content-Type':'application/json','OAI-Sites-Authorization':'Bearer '+token},body:JSON.stringify(data),redirect:'error',signal:AbortSignal.timeout(90000)});
+  const response=await fetcher(ORIGIN+'/api/service/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Oron-Vault-Token':token},body:JSON.stringify(data),redirect:'error',signal:AbortSignal.timeout(90000)});
   const result=await response.json();if(!response.ok)throw new Error(result.error||'Vault service request failed. No local notes were overwritten.');return result;
  };
+ const rootIdentity=await vaultIdentity(root);
+ if(expectedIdentity!==undefined&&expectedIdentity!==rootIdentity)throw new Error('The enrolled vault is missing or was replaced.');
  const base=await realpath(root),stateDir=join(base,'Oron'),manifestPath=join(stateDir,'.sync-state.json');
  const within=path=>path===base||path.startsWith(base+'/');
  async function safeDirectory(path){
@@ -57,14 +82,42 @@ export async function syncVault(token,fetcher=fetch,root=VAULT){
   try{file=await open(temp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);await file.writeFile(content);await file.close();file=undefined;await rename(temp,path);}
   finally{await file?.close();await unlink(temp).catch(()=>{});}
  }
- await safeDirectory(stateDir);
  let manifest={written:{}};
- const savedManifest=await safeRead(manifestPath);if(savedManifest){manifest=JSON.parse(savedManifest);if(!manifest||typeof manifest.written!=='object'||!manifest.written)throw new Error('Invalid vault sync manifest.');}
- const sources=await collectVaultNotes(root);let batch=[];let size=0;
+ if(!sourcesOnly){
+  await safeDirectory(stateDir);
+  const savedManifest=await safeRead(manifestPath);if(savedManifest){manifest=JSON.parse(savedManifest);if(!manifest||!manifest.written||typeof manifest.written!=='object'||Array.isArray(manifest.written))throw new Error('Invalid vault sync manifest.');}
+ }
+ const sources=await collectVaultNotes(root);
  const encoded=sources.map(source=>({source,length:Buffer.byteLength(JSON.stringify(source),'utf8')}));
  if(encoded.some(item=>item.length>125000))throw new Error('A vault note exceeds the request byte limit; split it before sync.');
- for(const {source,length} of encoded){if(batch.length&&(batch.length===20||size+length>125000)){await request('vault',{sources:batch});batch=[];size=0;}batch.push(source);size+=length;}
- if(batch.length)await request('vault',{sources:batch});
+ const digest=inventoryDigest(sources);
+ const scan=await request('vault/begin',{digest,count:sources.length});
+ if(scan.status==='staging'&&typeof scan.scanId==='string'){
+  const scanId=scan.scanId;
+  try{
+   let batch=[],size=0;
+   for(const {source,length} of encoded){
+    if(batch.length&&(batch.length===20||size+length>125000)){await request('vault/stage',{scanId,sources:batch});batch=[];size=0;}
+    batch.push(source);size+=length;
+   }
+   if(batch.length)await request('vault/stage',{scanId,sources:batch});
+   if(await vaultIdentity(root)!==rootIdentity||inventoryDigest(await collectVaultNotes(root))!==digest)
+    throw new Error('The vault changed during sync. Its previous snapshot is still current.');
+   const receipt=await request('vault/commit',{scanId});
+   if(receipt.status!=='current'||receipt.count!==sources.length)throw new Error('The vault snapshot could not be verified.');
+  }catch(error){
+   await request('vault/abort',{scanId}).catch(()=>{});
+   throw error;
+  }
+ }else if(scan.status!=='unchanged'||scan.count!==sources.length)throw new Error('The Site did not accept the vault snapshot protocol.');
+ let remaining=true;
+ for(let batch=0;remaining&&batch<50;batch++){
+  const cleanup=await request('vault/cleanup',{});
+  if(typeof cleanup.remaining!=='boolean')throw new Error('The Site did not confirm vault cleanup progress.');
+  remaining=cleanup.remaining;
+ }
+ if(remaining)throw new Error('Vault cleanup will resume on the next sync.');
+ if(sourcesOnly)return {sources:sources.length,originalVaultFilesChanged:0};
  let state=await request('state',{}),edits=[];
  for(const file of state.vault.files){
   if(!/^pages\/[-\w]+\.md$/.test(file.path))throw new Error('The Site returned an invalid vault path.');
@@ -89,7 +142,8 @@ export async function syncVault(token,fetcher=fetch,root=VAULT){
   if(local!==undefined&&local!==file.content){
    const previousHash=hash(local),history=join(stateDir,'.history',previousHash+'.md');await safeDirectory(join(stateDir,'.history'));await safeWrite(history,local);
   }
-  await safeWrite(path,file.content);manifest.written[file.path]=hash(file.content);
+  if(local!==file.content)await safeWrite(path,file.content);
+  manifest.written[file.path]=hash(file.content);
  }
  await safeWrite(manifestPath,JSON.stringify(manifest));
  return {sources:sources.length,exported:state.vault.files.length,conflicts:conflicts.length,originalVaultFilesChanged:0};
@@ -100,6 +154,6 @@ if(process.argv[1]&&resolve(process.argv[1])===resolve(new URL(import.meta.url).
   // Credential is never a command argument or a saved file. Disable terminal echo for a PTY.
   if(process.stdin.isTTY){const {execFileSync}=await import('node:child_process');execFileSync('stty',['-echo'],{stdio:['inherit','ignore','ignore']});}
   console.log('Ready for private vault sync JSON on stdin (input is hidden).');
-  const lines=createInterface({input:process.stdin});for await(const line of lines){try{const input=JSON.parse(line);console.log(JSON.stringify(await syncVault(input.serviceToken)));}catch{console.error('Vault sync failed. Review the private Site connection and preserved conflicts.');process.exitCode=1;}finally{lines.close();if(process.stdin.isTTY){const {execFileSync}=await import('node:child_process');execFileSync('stty',['echo'],{stdio:['inherit','ignore','ignore']});}}break;}
+  const lines=createInterface({input:process.stdin});for await(const line of lines){try{const input=JSON.parse(line);console.log(JSON.stringify(await syncVault(input.vaultToken)));}catch{console.error('Vault sync failed. Review the Mac pairing and preserved conflicts.');process.exitCode=1;}finally{lines.close();if(process.stdin.isTTY){const {execFileSync}=await import('node:child_process');execFileSync('stty',['echo'],{stdio:['inherit','ignore','ignore']});}}break;}
  }
 }
