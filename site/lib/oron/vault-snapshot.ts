@@ -1,6 +1,6 @@
 import { HttpError } from './auth';
-import { db, keyGet } from './store';
-import { invalidateSource, referenceTombstoneKey } from './sources';
+import { db, deleteCaptures, keyGet } from './store';
+import { referenceTombstoneKey } from './sources';
 import { sha256Hex } from './workflow-contracts';
 
 const PREFIX = 'vault:Desktop/2nd Brain/';
@@ -114,10 +114,8 @@ async function commit(owner: string, scanId: string) {
     AND (SELECT count(*) FROM records staged WHERE ${stagedFor})=?
    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
    .bind(currentKey(owner),JSON.stringify(published),now,leaseKey(owner),scanId,now,owner,scanId,lease.count),
-  db().prepare(`UPDATE records AS old SET data=json_set(json_remove(old.data,'$.content','$.captureKey','$.links','$.documents'),
-    '$.status','revoking','$.accessStatus','revoked','$.internalOnly',1,'$.vaultSyncRetired',1,
-    '$.revision',COALESCE(old.data->>'$.revision',0)+1,'$.revokedConnectionId',NULL,
-    '$.error','This path is no longer in the synced vault.'),updated_at=?
+  db().prepare(`UPDATE records AS old SET data=json_object('status','revoked','accessStatus','revoked',
+    'internalOnly',1,'vaultSyncRetired',1,'vaultCleanupPending',1,'revision',COALESCE(old.data->>'$.revision',0)+1),updated_at=?
    WHERE old.owner=? AND ${isVault('old')} AND COALESCE(old.data->>'$.forgetRequested',0)<>1
     AND old.data->>'$.status' NOT IN ('revoking','revoked') AND ${didPublish}
     AND NOT EXISTS(SELECT 1 FROM records staged WHERE ${stagedFor} AND (${existing})=old.id)`)
@@ -149,11 +147,11 @@ async function commit(owner: string, scanId: string) {
 async function cleanup(owner: string) {
  const database=db();
  const {results}=await database.prepare(`SELECT id FROM records WHERE owner=? AND kind='source'
-  AND data->>'$.vaultSyncRetired'=1 ORDER BY id LIMIT 5`).bind(owner).all<{id:string}>();
+  AND data->>'$.vaultCleanupPending'=1 ORDER BY id LIMIT 5`).bind(owner).all<{id:string}>();
  for(const {id} of results.slice(0,4)){
-  await invalidateSource(owner,id);
-  await database.prepare(`DELETE FROM records WHERE owner=? AND kind='source' AND id=?
-   AND data->>'$.vaultSyncRetired'=1 AND data->>'$.status'='revoked'`).bind(owner,id).run();
+  await deleteCaptures(owner,id);
+  await database.prepare(`UPDATE records SET data=json_remove(data,'$.vaultCleanupPending')
+   WHERE owner=? AND kind='source' AND id=? AND data->>'$.vaultSyncRetired'=1`).bind(owner,id).run();
  }
  return {remaining:results.length>4};
 }

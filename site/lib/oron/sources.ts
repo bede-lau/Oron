@@ -258,7 +258,7 @@ async function completeSourceForget(owner:string,source:Data){
  return false;
 }
 export async function forgetSource(owner:string,id:string){
- const source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');
+ const source=await get(owner,'source',id);if(!source||source.vaultSyncRetired===1)throw new HttpError(404,'Source not found.');
  if(typeof source.reference==='string'&&source.reference)await keySet(await referenceTombstoneKey(owner,source.reference),source.id);
  const requested=await db().prepare("UPDATE records SET data=json_set(data,'$.forgetRequested',1),updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?").bind(Date.now(),owner,id,Number(source.revision||0)).run();
  if(!requested.meta.changes){const current=await get(owner,'source',id);if(!current)throw new HttpError(404,'Source not found.');if(!hasForgetIntent(current))throw new HttpError(409,'Source changed during Forget. Retry with current permissions.');}

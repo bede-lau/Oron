@@ -19,7 +19,7 @@ async function fixture(t){
  const options=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[options.main,...(await readdir(compiled,{recursive:true})).filter(path=>path!==options.main&&/\.m?js$/.test(path))]
   .map(path=>({type:'ESModule',path:join(compiled,path)}));
- const calls=[];
+ const calls=[],routes=[];
  const worker=new Miniflare({
   modules,modulesRoot:compiled,compatibilityFlags:options.compatibility_flags,compatibilityDate:options.compatibility_date,
   d1Databases:['DB'],r2Buckets:['BUCKET'],log:new Log(LogLevel.WARN),
@@ -28,9 +28,12 @@ async function fixture(t){
   async outboundService(request){
    assert.equal(new URL(request.url).origin,'https://api.openai.com');
    const payload=await request.json();
-   if(payload.tool_choice==='required')return Response.json({output:[{type:'function_call',name:'search_personal_sources',arguments:JSON.stringify({
-    query:'Condor bench trial',providers:['vault'],providerScope:'only_named',needsCalculation:false,
-   })}]});
+   if(payload.tool_choice==='required'){
+    routes.push(payload.input);
+    return Response.json({output:[{type:'function_call',name:'search_personal_sources',arguments:JSON.stringify({
+     query:'Condor bench trial',providers:['vault'],providerScope:'only_named',needsCalculation:false,
+    })}]});
+   }
    if(payload.tool_choice?.name==='classify_action_turn')return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:'{"intent":"none","kind":null}'}]});
    if(payload.text?.format?.name==='personal_memory_facts')return Response.json({output:[{type:'message',content:[{type:'output_text',text:'{"facts":[]}'}]}]});
    const evidence=JSON.parse(payload.input[0].content);
@@ -80,10 +83,10 @@ async function fixture(t){
   const id=conversationId??(await api('/api/conversations',{body:{},status:201})).id;
   return {id,result:await api('/api/chat',{body:{conversationId:id,message:question}})};
  };
- return {root,database,api,bridge,bridgeFetch,citation,chat,service,calls};
+ return {root,database,api,bridge,bridgeFetch,citation,chat,service,calls,routes};
 }
 
-test('compiled bridge follows a rename, retires deleted originals and removes old chat evidence',{timeout:35_000},async t=>{
+test('compiled vault bridge retires old paths without erasing chat history or using it as active evidence',{timeout:35_000},async t=>{
  const f=await fixture(t);
  const legacy=await f.api('/api/sources',{body:{provider:'manual',title:'Pre-snapshot note',
   reference:'vault:Desktop/2nd Brain/Legacy.md',content:'OLD-COPY-901'}});
@@ -137,6 +140,9 @@ test('compiled bridge follows a rename, retires deleted originals and removes ol
  const after=await f.chat(first.id);
  assert.equal(after.result.reply.sources.length,0);
  assert.doesNotMatch(JSON.stringify(f.calls.at(-1)),/42 dB|OLD-COPY|Bench report/);
+ assert.doesNotMatch(JSON.stringify(f.routes.at(-1)),/42 dB|OLD-COPY/);
+ const history=await f.api('/api/conversations/'+first.id);
+ assert.match(JSON.stringify(history.messages),/The original reports 42 dB/, 'the historical messages remain visible');
  await rm(join(root,'Condor Overview.md'));
  await rm(wiki);
  assert.equal((await f.bridge()).sources,0,'an actual empty enrolled vault is valid');
