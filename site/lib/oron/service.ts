@@ -1,4 +1,4 @@
-import {studentWatchActors,studentGroupNoticeActors} from './student-workspace';
+import {studentGroupNoticeActors} from './student-workspace';
 import {HttpError} from './auth';
 import {db,runtime,keyGet,keySet,settings,saveSettings} from './store';
 import {syncAllSources} from './sources';
@@ -92,7 +92,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  if(budgeted){await proactiveEmail();await telegram();await sources();await delivery();await jobs();}
  const tasks=budgeted?[events,whatsappAdvisories,voicePurge,telegramImagePurge,skillPurge,inbox,workflows,memoryLearning]:[proactiveEmail,telegram,sources,delivery,jobs,events,whatsappAdvisories,voicePurge,telegramImagePurge,skillPurge,inbox,workflows,memoryLearning];
  if(schedulerCredential&&studentGroupNoticeActors().length)tasks.push(async()=>{result.groupNotices=await segment('student-group-notices',async()=>(await import('./group-notice-delivery')).tickGroupNotices(owner),{error:'Private group notices need attention.'});});
- if(studentWatchActors().length)tasks.push(async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner),{error:'Student watches need attention.'});});
+ tasks.push(async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner),{error:'Student watches need attention.'});});
  if(runtime().SITE_ORIGIN&&runtime().TOKEN_ENCRYPTION_KEY)tasks.push(async()=>{
   result.youtubePush=await segment('youtube-push',async()=>(await import('./youtube-websub')).maintainYouTubePush(owner),{error:'YouTube push subscriptions could not be checked.'});
  });

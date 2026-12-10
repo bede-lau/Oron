@@ -3,7 +3,7 @@ import {readVortex,vortexListing} from './vortex-events';
 import {hopeAnchorCoverage,hopeAnchorListing,observeHopeAnchor} from './student-hope-anchor-watch';
 import {secIssuerPage} from './sec-filings';
 import {observeSecWatch,secWatchCoverage,secWatchIssuer,type StudentFilingNotice} from './student-sec-watch';
-import {studentGrantCurrent,studentWatchEnabled,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentWatchGrantEnabled,type StudentGrant} from './student-workspace';
 import {claimMonitorFetch,releaseMonitorFetch,reserveMonitorRead} from './monitor-limits';
 import {observeSlcNews,readStudentSlcNews,slcCoverage,slcUrl,studentNewsLabel,type StudentNewsChange} from './student-loans-news';
 import {observeStudentPrice,priceCoverage,priceVariantUrl,type PriceTerms} from './student-price-watch';
@@ -107,7 +107,7 @@ export function studentFeedLabel(item:StudentFeedChange) {
  return (item.kind==='Posted'&&item.publisher==='google-news'?'Google News'+(item.sourceName?' · '+item.sourceName:'')+' · ':'')+item.kind+' '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
 }
 async function publisherRead<T>(grant:StudentGrant,read:(fetcher:typeof fetch)=>Promise<T>){
- const allowed=async()=>studentWatchEnabled(grant.actor)&&await studentGrantCurrent(grant);
+ const allowed=async()=>studentWatchGrantEnabled(grant)&&await studentGrantCurrent(grant);
  if(!await allowed())throw new Error('Student watch unavailable.');
  const lock='provider:publisher',lease=await claimMonitorFetch(lock,Date.now(),60_000);
  if(!lease)throw new Error('The publisher is busy.');
@@ -130,7 +130,7 @@ export async function verifyStudentWordPress(grant:StudentGrant,url:string):Prom
  return {siteId:value.siteId,title:value.feedTitle};
 }
 export async function verifyStudentYouTubeVideo(grant:StudentGrant,url:string){
- if(!studentWatchEnabled(grant.actor)||!await studentGrantCurrent(grant))throw new Error('Student watch unavailable.');
+ if(!studentWatchGrantEnabled(grant)||!await studentGrantCurrent(grant))throw new Error('Student watch unavailable.');
  const apiKey=runtime().YOUTUBE_DATA_API_KEY;
  if(!apiKey)throw new HttpError(503,'YouTube video-link watches need a connected YouTube Data API.');
  return publisherRead(grant,fetcher=>readYouTubeVideoChannel(url,{apiKey,fetcher}));

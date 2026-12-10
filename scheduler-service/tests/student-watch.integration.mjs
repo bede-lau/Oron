@@ -15,8 +15,16 @@ test('real timer and signed HTTP observe two quiet-hour page changes and one sim
  const base=Date.parse('2026-11-25T21:10:00Z'),started=realClock();
  let timeOffset=0;
  Date.now=()=>base+timeOffset+realClock()-started;t.after(()=>{Date.now=realClock;});
- const actor='student-a',page='https://www.gov.uk/student-finance',secret='student-public-watch-timer-fixture-secret';
- Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true',STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify([actor])});
+ const actor='watch-invitee',page='https://www.gov.uk/student-finance',secret='student-public-watch-timer-fixture-secret';
+ Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true',STUDENT_PUBLIC_WATCH_PARTICIPANTS:'[]',STUDENT_TELEGRAM_PARTICIPANTS:'[]',STUDENT_STUDY_GOAL_PARTICIPANTS:'[]'});
+ assert.deepEqual(JSON.parse(env.STUDENT_PUBLIC_WATCH_PARTICIPANTS),[]);
+ assert.deepEqual(JSON.parse(env.STUDENT_TELEGRAM_PARTICIPANTS),[]);
+ const invitation=await f.request('private-owner','/api/student-invitations','POST',{operation:'create',email:actor+'@example.test'});
+ assert.equal(invitation.status,200,await invitation.clone().text());
+ const {code}=await invitation.json();
+ const accepted=await f.request(actor,'/api/student-workspace/invitation','POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+ assert.equal(accepted.status,200,await accepted.clone().text());
+ await f.link(actor,101);
  const telegram=globalThis.fetch;
  let content='Initial publication',pageReads=0;
  globalThis.fetch=async(target,init)=>{
