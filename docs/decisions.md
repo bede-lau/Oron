@@ -934,3 +934,9 @@ Actual Budget supports column mapping and duplicate reconciliation. For Oron’s
 Confirm a journal clear only if D1 sees its exact entry set, unchanged consent, current workspace access and a review that has time remaining. The first statement admits the clear. The following statements remove the reviewed entries and record the confirmed action within that batch. Keep the existing receipt so a retry can recover a clear that already committed.
 
 A CSV expense batch uses the same database clock for its one guarded ledger write. Sealing the preview, validating rows or retrying a conflict cannot carry the review beyond its deadline. The ledger keeps its existing scoped receipt, duplicate detection and all-or-nothing write. Synthetic tests advance time at the first write for both paths.
+
+## 10 December · Keep student web chat replies and reminder approvals separate
+
+The student study pilot opens a signed chat inside its web workspace. Scope and enrollment generation come from the session. One encrypted history holds up to 24 messages. The tool-free Responses adapter sends up to eight recent chat messages. Workspace agenda text and save receipts stay out of that input. The existing local day brief serves explicit schedule requests.
+
+A reminder moves from draft through exact review to a claimed approval. A claim protects against a cancel operation racing with the save. The existing study-goal write checks scope and approval expiry during SQL admission. Retry after a successful write returns the original receipt. Access is checked again after provider calls. The owner and Telegram entry points retain their existing routing and access.

@@ -755,6 +755,15 @@ async function handle(request:Request){
    if(!studentTelegramEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student daily agenda unavailable.');
    return json(data);
   }
+  if(path.join('/')==='student-workspace/chat'){
+   const user=await authenticatedRequest(request);
+   const {studentWorkspace,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentStudyEnabled(user.userId))throw new HttpError(404,'Student chat unavailable.');
+   if(method!=='GET'&&method!=='POST')throw new HttpError(405,'Use the student chat controls.');
+   const {studentWebChat}=await import('@/lib/oron/student-web-chat');
+   return json(await studentWebChat(access.grant,method==='POST'?await jsonBody(request):undefined,request.signal));
+  }
   if(path.join('/')==='student-workspace/day'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');

@@ -21,6 +21,7 @@ import HealthKitReview from './oron-healthkit-review';
 import StudentWatches from './student-public-watches';
 import StudentTelegram from './student-telegram';
 import StudentStudyGoals from './student-study-goals';
+import StudentWebChat from './student-web-chat';
 import WellbeingJournal from './oron-wellbeing-journal';
 import StudentWorkspaceAccessShell from './student-workspace-access-shell';
 
@@ -28,6 +29,7 @@ export default function StudentJournal({scope,socialRead=false,appointments=fals
  return <main className="mx-auto w-full max-w-2xl space-y-5 px-4 py-10 sm:px-8">
   <StudentWorkspaceAccessShell scope={scope}>
    <h1 className="text-2xl font-semibold">Your student workspace</h1>
+   {studyGoals&&<StudentWebChat/>}
    {telegram&&<StudentTelegram/>}
    {socialRead&&<StudentSocialRead/>}
    {watches&&<StudentWatches telegram={telegram} secFilings={secFilings} studyGoals={studyGoals}/>}
