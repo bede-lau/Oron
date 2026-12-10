@@ -8,6 +8,7 @@ import {youtubePushAtom,youtubePushAtomEntry,youtubePushChallengeRequest,youtube
 const {tickStudentWatches,purgeStudentWatchTombstones}=await import('../lib/oron/student-public-watch.ts');
 const {youtubeWebSubCallback}=await import('../lib/oron/youtube-websub.ts');
 const {POST}=await import('../app/api/[...path]/route.ts');
+const originalTransport=globalThis.fetch;
 const a='student-a',b='student-b',owner='private-owner',url='https://www.gov.uk/student-finance',endpoint='/api/student-workspace/watches';
 async function setup(t:TestContext){
  const f=await studentTelegramFixture();t.after(f.close);
@@ -543,7 +544,8 @@ test('student YouTube push waits for verification, retains first arrival and del
  const envRecord=env as unknown as Record<string,unknown>,previousOrigin=envRecord.SITE_ORIGIN,previousKey=envRecord.YOUTUBE_DATA_API_KEY,previousFetch=globalThis.fetch;
  const subscriptions=new Map<string,ReturnType<typeof youtubePushSubscribeRequest>>();let subscribeCount=0;
  Object.assign(env,{SITE_ORIGIN:'https://student-fixture.chatgpt.site',YOUTUBE_DATA_API_KEY:undefined});
- t.after(()=>{globalThis.fetch=previousFetch;Object.assign(env,{SITE_ORIGIN:previousOrigin,YOUTUBE_DATA_API_KEY:previousKey});});
+ // setup owns fetch teardown. Restoring its temporary mock after f.close leaks it to the next test.
+ t.after(()=>{Object.assign(env,{SITE_ORIGIN:previousOrigin,YOUTUBE_DATA_API_KEY:previousKey});});
  globalThis.fetch=(async(input,init)=>{
   if(String(input)==='https://pubsubhubbub.appspot.com/'&&init?.method==='POST'){
    const subscription=youtubePushSubscribeRequest(init.body as BodyInit);subscriptions.set(subscription.topic,subscription);if(subscription.mode==='subscribe')subscribeCount++;return new Response(null,{status:202});
@@ -643,6 +645,10 @@ test('student YouTube push waits for verification, retains first arrival and del
  assert.equal(apiOnly.failureReason,'The YouTube Data API connection is unavailable.');
  const pinnedApi=JSON.parse(await unseal(JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(apiSaved.data.id)!.data)).config,contextApi)) as Record<string,unknown>;
  assert.equal(pinnedApi.youtubeMode,'data-api');assert.equal(subscribeCount,beforeApiOnly,'legacy API-only watches must never register push');
+});
+
+test('YouTube push teardown restores the original transport for subsequent providers',()=>{
+ assert.equal(globalThis.fetch,originalTransport);
 });
 
 test('official SLC article evidence matches an independent public Content API read',{skip:process.env.ORON_VERIFY_SLC_NEWS!=='1'},async()=>{

@@ -702,3 +702,9 @@ The Mac bridge owns filesystem scanning and sends an authenticated snapshot to t
 The owner pairs one device in Sources. The Site stores the fingerprint of its random vault credential and uses it only for the vault and its export routes. Existing publication access, chat identity and other integrations remain independent.
 
 A staged inventory is separate from source records used in retrieval. The Site validates its digest and path count before publishing it in a D1 transaction. That transaction advances the snapshot, imports updates and makes missing source IDs ineligible. Retirement clears the old source body and queues its archived captures for removal. A content-free revision marker fences the old ID during routing and synthesis. Historical conversations remain readable. The retrieval and citation code keep using owner-scoped source IDs and revision fences.
+
+## Attachment routing and evidence
+
+Owner intent, tool selection, event extraction and approval have separate jobs. The attachment classifier admits a Calendar review or identifies a request for a provider outcome. An explicit mixed request takes the provider path in either order. The isolated booking router receives only the established capability and the fact that a file was supplied. It may explain the limit or ask a question. It has no file, history, booking authority or Calendar tool.
+
+A direct reference such as “the talk” can bind a single upload on the current turn. The Telegram resolver retains its separate rules for selecting a previous image. The sourced review handler reads the accepted bytes and stores a review. Preparing a draft and approving it remain separate actions. The experiment runners in `evals/` use synthetic inputs and disposable stores and have no production import path.

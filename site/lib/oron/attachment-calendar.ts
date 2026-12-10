@@ -18,10 +18,15 @@ export type AttachmentEventReview = {
  bookingIntent?:'unresolved'|'calendar_copy'; createdActionId?:string; webPage?:{url:string;contentHash:string}; savedSource?:{id:string;revision:number;url:string;title:string};
 };
 
-export function requestsAttachmentEvent(message:string) {
+function attachmentDirective(message:string) {
  const command=ownerDirectiveText(message);
- if(!command || ADVICE.test(command) || NEGATED.test(command))return false;
- const directive=command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'');
+ if(!command || ADVICE.test(command) || NEGATED.test(command))return '';
+ return command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would|will) you\s+|i (?:want|need|would like) you to\s+)?(?:please\s+)?/i,'');
+}
+
+export function requestsAttachmentEvent(message:string) {
+ const directive=attachmentDirective(message);
+ if(!directive || mixedProviderRequest(directive))return false;
  const calendarDestination=/\b(?:to|on|in|onto)\s+(?:(?:my|the|our|google|primary|personal)\s+)*calendar\b/i;
  const eventObject=/^(?:add|create|draft|prepare|make|schedule|book)\s+(?:(?:an?|the|this|that|new|google|calendar|attached)\s+)*(?:event|meeting|appointment|workshop|seminar|class|lecture)\b/i;
  // A provider verb (book, reserve, enrol, register) asks for the provider's outcome. It is a calendar
@@ -30,26 +35,30 @@ export function requestsAttachmentEvent(message:string) {
  // so the booking itself is still asked for and is not answered with a copy. A conjunction that only joins
  // names ("a meeting with Ada and Ben on my calendar") starts no second instruction.
  if(EXTERNAL_BOOKING.test(directive)){const destination=calendarDestination.exec(directive);return !!destination&&!/(?:\b(?:and|then|plus)|[,;])\s+(?:(?:then|also|please)\s+)*(?:put|add|schedule|save|mark|note|copy|place|block|pop|stick|enter|log|create|make|draft|prepare|set|record|write|keep|include|drop|slot|have|get)\b/i.test(directive.slice(0,destination.index));}
- return eventObject.test(directive) || /^(?:add|schedule|put)\b/i.test(directive)&&calendarDestination.test(directive) || DEICTIC_SCHEDULE.test(directive);
+ return eventObject.test(directive) || /^(?:add|schedule|put|copy|save)\b/i.test(directive)&&calendarDestination.test(directive) || DEICTIC_SCHEDULE.test(directive);
 }
 // "Schedule this" names no event of its own: it only means something beside one supplied file or source.
 const DEICTIC_SCHEDULE=/^schedule\s+(?:this|that|it)(?:\s+(?:event|one))?(?:\s+(?:in|for me|please))*[\s?.!]*$/i;
 const EXTERNAL_BOOKING=/^(?:book|reserve|register|rsvp|enrol+|sign\s+(?:me\s+)?up|buy|get\s+(?:me\s+)?(?:an?\s+|the\s+)?tickets?)\b/i;
+// Calendar and provider operations can appear in either order. A mixed request
+// must never enter a Calendar-only flow on the strength of its first clause.
+function mixedProviderRequest(directive:string){
+ if(!/^(?:add|schedule|put|copy|save|make|draft|prepare|create|book|reserve)\b/i.test(directive))return false;
+ const clauses=directive.split(/(?:\b(?:and|then|plus|also)\b|[,;])\s*(?:(?:then|also|please)\s+)*/i);
+ return clauses.slice(1).some(clause=>EXTERNAL_BOOKING.test(clause)) || PROVIDER_LIST_DESTINATION.test(directive);
+}
 function deicticScheduleRequest(message:string){
- const command=ownerDirectiveText(message);
- return !!command&&DEICTIC_SCHEDULE.test(command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,''));
+ return DEICTIC_SCHEDULE.test(attachmentDirective(message));
 }
 const MEDIA_NOUN=/\b(?:this|that|the|attached)\s+(?:image|photo|picture|screenshot|poster|flyer|flier|invite|invitation|attachment)\b/i;
-const BARE_DEICTIC=/^(?:schedule|add|put|book|reserve|rsvp(?:\s+(?:to|for))?|register(?:\s+me)?(?:\s+for)?|enrol+(?:\s+me)?(?:\s+(?:in|for))?|sign\s+(?:me\s+)?up(?:\s+(?:to|for))?|(?:buy|get)(?:\s+me)?(?:\s+(?:an?|the))?\s+tickets?\s+(?:to|for))\s+(?:this|that|it)(?:\s+(?:event|one))?(?=\s*(?:$|[?.!,])|\s+(?:to|on|in|onto|for me|please)\b)/i;
+const BARE_DEICTIC=/^(?:schedule|add|put|copy|save|book|reserve|rsvp(?:\s+(?:to|for))?|register(?:\s+me)?(?:\s+for)?|enrol+(?:\s+me)?(?:\s+(?:in|for))?|sign\s+(?:me\s+)?up(?:\s+(?:to|for))?|(?:buy|get)(?:\s+me)?(?:\s+(?:an?|the))?\s+tickets?\s+(?:to|for))\s+(?:this|that|it)(?:\s+(?:event|one))?(?=\s*(?:$|[?.!,])|\s+(?:to|on|in|onto|for me|please)\b)/i;
 /**
  * True only when the owner's request points at supplied media instead of naming its own subject:
  * a bare "this", "that" or "it" as the object, or an explicit image noun. "Schedule a call with Ada
  * tomorrow" is a complete request of its own and is never a media reference.
  */
 export function deicticMediaRequest(message:string){
- const command=ownerDirectiveText(message);
- if(!command||ADVICE.test(command)||NEGATED.test(command))return false;
- const directive=command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'');
+ const directive=attachmentDirective(message);
  return BARE_DEICTIC.test(directive)||MEDIA_NOUN.test(directive);
 }
 /**
@@ -58,10 +67,8 @@ export function deicticMediaRequest(message:string){
  */
 export function attachmentBookingIntent(message:string):'calendar_copy'|'external_booking'|null{
  if(requestsAttachmentEvent(message))return 'calendar_copy';
- const command=ownerDirectiveText(message);
- if(!command || ADVICE.test(command) || NEGATED.test(command))return null;
- const directive=command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'');
- return EXTERNAL_BOOKING.test(directive)?'external_booking':null;
+ const directive=attachmentDirective(message);
+ return EXTERNAL_BOOKING.test(directive)||mixedProviderRequest(directive)?'external_booking':null;
 }
 
 /** Reuse public-watch host, path, redirect, robots and byte limits. */

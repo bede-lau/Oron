@@ -300,7 +300,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   &&!options.voiceDerived&&attachmentBookingIntent(message)==='external_booking';
  const ownedEventContinuation=hasEventReview&&!!continuingUpload&&!options.voiceDerived;
  const sourcedCalendarContext=ownedEventContinuation?'bound_review'
-  :hasEventReview&&newUploadEvent&&!options.voiceDerived&&deicticMediaRequest(message)?'accepted_attachment':undefined;
+  :hasEventReview&&newUploadEvent&&!options.voiceDerived&&(deicticMediaRequest(message)
+    ||(attachments.length===1&&/^(?:please\s+)?(?:put|add|save|copy)\s+the\s+(?:talk|event|meeting|lecture|seminar|workshop|appointment)\s+(?:on|in|to|onto)\s+(?:(?:my|the|personal|google|primary)\s+)*calendar[.!?]*$/i.test(message.trim())))
+    ?'accepted_attachment':undefined;
  const publicOwnerTurn=unscopedOwnerTurn&&options.allowAutoWeb!==false;
  const lastWatchProposal=previousAssistant?.watchProposal as PublicWatchProposal|undefined;
  const watchOrigin=lastWatchProposal&&(typeof previousAssistant?.watchProposalMessageId==='string'
@@ -503,7 +505,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   workspaceCandidates.push('continue_workspace_chat');
  const boundPrivateSourceReview=!!commitment&&!!(commitmentAnchor?.commitmentProposal?.documentSource
   ||commitmentAnchor?.commitmentProposal?.gmailSource?.bodyWitness);
- const workspaceChoice=scopedAttachmentTasks.length?await routeWorkspace(scopedAttachmentTasks,message,true):documentCapture
+ // The isolated router sees no file metadata. Pass the scope already established
+ // by the owner directive, so an absent filename cannot look like a missing input.
+ const scopedRequest=unsupportedAttachmentBooking
+  ?'The owner supplied an attachment for a provider booking. Explain the attachment booking limit and ask for the provider link.'
+  :message;
+ const workspaceChoice=scopedAttachmentTasks.length?await routeWorkspace(scopedAttachmentTasks,scopedRequest,true):documentCapture
   ?await routeWorkspace(['review_document_commitment'],documentCapture.mode==='body'
    ?'The owner asks to identify one commitment inside a selected private Notion or Drive document. Only the private handler can open it.'
    :'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
