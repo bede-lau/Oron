@@ -8,7 +8,10 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "start": "node server.ts"
+    "start": "node server.ts",
+    "start:local": "node start-local.mjs",
+    "check:local": "node start-local.mjs --check",
+    "verify:teardown": "node verify-teardown.mjs"
   },
   "dependencies": {
     "@e2b/desktop": "2.5.0",

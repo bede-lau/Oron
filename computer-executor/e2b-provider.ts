@@ -3,8 +3,8 @@
 // Commands in this file are fixed strings run by this adapter to set the sandbox up and inspect its page.
 // Nothing from a model, a web page or an owner is ever interpolated into a command except validated integers.
 import { setTimeout as sleep } from 'node:timers/promises';
-import { SandboxCreateError, type HitTarget, type ListedSandbox, type PageGuard, type SandboxDriver, type SandboxProvider, type SandboxSpec, type ScopedAction } from '../site/lib/oron/computer/contracts.ts';
-import { CDP_SCRIPT, CHROME_LAUNCH_SCRIPT, GATE_WORKER, checkAssetHosts, gateManifest, gateRules } from './vm-files.ts';
+import { SandboxCreateError, type HandoffWindow, type HitTarget, type HumanHandoff, type ListedSandbox, type PageGuard, type SandboxDriver, type SandboxProvider, type SandboxSpec, type ScopedAction } from '../site/lib/oron/computer/contracts.ts';
+import { CDP_SCRIPT, CHROME_LAUNCH_SCRIPT, GATE_CONTROL, GATE_WORKER, checkAssetHosts, gateManifest, gateRules, windowRules } from './vm-files.ts';
 
 type CommandResult = { exitCode: number; stdout: string; stderr: string };
 export type Desktop = {
@@ -16,7 +16,17 @@ export type Desktop = {
   files: { write(path: string, data: string): Promise<unknown> };
   commands: { run(command: string, options?: { background?: boolean; timeoutMs?: number; envs?: Record<string, string> }): Promise<unknown> };
   display?: string;
+  /** Only used by the owner hand-off. */
+  stream?: { start(options: { requireAuth: boolean }): Promise<void>; stop(): Promise<void>; getUrl(options: { authKey?: string }): string; getAuthKey(): string };
+  updateNetwork?(network: { allowOut: string[]; denyOut: string[] }): Promise<void>;
+  trafficAccessToken?: string;
 };
+/** Carries the owner's browser to the sandbox's private stream. Implemented by the service; the adapter never serves anything itself. */
+export interface StreamRelay { issue(target: { upstream: string; headers: Record<string, string>; secret: string; ttlMs: number }): { url: string; revoke(): void } }
+/** Where a store keeps the fields of its product page: CSS selectors only. */
+export type PageProfile = { slots: Record<string, string[]> };
+/** Extra hosts reachable only while the owner has a window, per start host. Without an entry for a host, that host gets no hand-off. */
+export type E2bHandoff = { relay: StreamRelay; signInHosts: Record<string, string[]>; checkoutHosts?: Record<string, string[]>; /** Per start host. A host without one is read from single-offer structured data only. */ profiles?: Record<string, PageProfile> };
 export type DesktopSdk = {
   SandboxNotFoundError: new (...args: never[]) => Error;
   Sandbox: {
@@ -32,7 +42,14 @@ export type E2bOptions = {
   assetHosts?: Record<string, string[]>;
   /** Metadata tag separating this deployment's sandboxes from anything else on the account. */
   tag?: string;
+  /** Owner sign-in hand-off. Absent means this adapter offers none. */
+  handoff?: E2bHandoff;
+  /** Told about every hand-off stage, for finding a provider hang. Fixed words, numbers and ids only. */
+  onStage?: (stage: HandoffStage) => void;
 };
+/** One provider stage of a hand-off step. `error` is a class of failure and `word` the sandbox script's own short error word:
+ *  never a message, an address, a token or a password. */
+export type HandoffStage = { leaseId: string; sandboxId: string; step: 'open' | 'close' | 'project'; stage: string; ok: boolean; ms: number; error?: string; exitCode?: number; word?: string };
 const DIR = '/home/user/oron';
 const raceAbort = <T>(work: Promise<T>, signal: AbortSignal, onLate?: (value: T) => void): Promise<T> => new Promise((resolve, reject) => {
   if (signal.aborted) { work.then(value => onLate?.(value), () => undefined); return reject(signal.reason); }
@@ -101,6 +118,9 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
       const start = new URL(spec.startUrl), host = start.hostname;
       if (start.protocol !== 'https:') throw new SandboxCreateError('The E2B adapter only opens https sites.');
       const assets = checkAssetHosts(options.assetHosts?.[host] ?? []);
+      // A hand-off is prepared only for a job that asked, on a host with configured sign-in hosts.
+      const extra = spec.handoff && options.handoff?.signInHosts[host] ? { sign_in: checkAssetHosts(options.handoff.signInHosts[host]), checkout: checkAssetHosts([...options.handoff.signInHosts[host], ...(options.handoff.checkoutHosts?.[host] ?? [])]) } : null;
+      const readOnly = { allowOut: [host, ...assets], denyOut: ['0.0.0.0/0'] };
       signal.throwIfAborted();
       let desktop: Desktop;
       try {
@@ -110,7 +130,7 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
           lifecycle: { onTimeout: 'kill', autoResume: false },
           // Network edge: only the task's host and its configured asset hosts are reachable from the VM.
           // No public ingress: the sandbox's ports (including the browser's debugging port) are never reachable from outside.
-          network: { allowOut: [host, ...assets], denyOut: ['0.0.0.0/0'], allowPublicTraffic: false },
+          network: { ...readOnly, allowPublicTraffic: false },
         }), AbortSignal.timeout(15_000), destroyLate);
       } catch (error) {
         if (signal.aborted) throw signal.reason;
@@ -123,13 +143,18 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
         const run = (command: string, extra: { background?: boolean; timeoutMs?: number } = {}) => raceAbort(desktop.commands.run(command, { timeoutMs: 15_000, ...extra, envs: { DISPLAY: desktop.display ?? ':0' } }), signal);
         await raceAbort(desktop.files.write(`${DIR}/cdp.py`, CDP_SCRIPT), signal);
         await raceAbort(desktop.files.write(`${DIR}/launch.py`, CHROME_LAUNCH_SCRIPT), signal);
-        await raceAbort(desktop.files.write(`${DIR}/gate/manifest.json`, gateManifest()), signal);
+        await raceAbort(desktop.files.write(`${DIR}/gate/manifest.json`, gateManifest(!!extra)), signal);
+        if (extra) await raceAbort(desktop.files.write(`${DIR}/profile.json`, JSON.stringify(options.handoff?.profiles?.[host] ?? {})), signal);
+        if (extra) for (const name of ['sign_in', 'checkout'] as const) await raceAbort(desktop.files.write(`${DIR}/gate/${name}.json`, windowRules(start.origin, assets, extra[name])), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/rules.json`, gateRules(start.origin, assets)), signal);
         await raceAbort(desktop.files.write(`${DIR}/gate/gate.js`, GATE_WORKER), signal);
+        await raceAbort(desktop.files.write(`${DIR}/gate/control.html`, GATE_CONTROL), signal);
         await raceAbort(desktop.files.write(`${DIR}/start-url.txt`, start.href), signal);
         // Kiosk mode: no address bar, tabs or menus, and the page fills the screen so screen and page coordinates agree.
         // The browser starts on a blank page: nothing external is requested until the gate has been verified.
-        await run(`python3 ${DIR}/launch.py ${Math.round(spec.screen.width)} ${Math.round(spec.screen.height)}`, { background: true });
+        // The launcher lives as long as the browser (it holds Chrome's install pipe), so it has no command deadline: the default 15 s
+        // would end it and Chrome with it. The sandbox's own lifetime and Oron's teardown still bound it.
+        await run(`python3 ${DIR}/launch.py ${Math.round(spec.screen.width)} ${Math.round(spec.screen.height)}`, { background: true, timeoutMs: 0 });
         // Fail closed: the loaded extension must report that reads on the exact origin are allowed and that writes and
         // other sites hit the block rule. The probe asks the rule engine; it sends no request to any site.
         const check = await run(`python3 ${DIR}/cdp.py gatecheck ${start.origin}`, { timeoutMs: 40_000 }) as CommandResult;
@@ -141,8 +166,57 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
         const reason = signal.aborted ? 'The task ended during E2B setup.' : 'The E2B sandbox started but its browser guard could not be verified.';
         throw new SandboxCreateError(reason, desktop.sandboxId, { cause: error });
       }
+      const relay = options.handoff?.relay;
+      let revoke: (() => void) | null = null;
+      const step = async (command: string, inner: AbortSignal, timeoutMs = 15_000) => { const result = await raceAbort(desktop.commands.run(command, { timeoutMs, envs: { DISPLAY: desktop.display ?? ':0' } }), inner) as CommandResult; if (result.exitCode !== 0) throw Object.assign(new Error('A hand-off step failed in the sandbox.'), { exitCode: result.exitCode, stderr: (result as { stderr?: unknown }).stderr }); return result.stdout.slice(0, 20_000); };
+      const sets = (text: string) => { const value = (JSON.parse(text) as { sets?: unknown }).sets; return Array.isArray(value) ? value.join(',') : ''; };
+      /** Times one stage and reports how it ended. The report never carries an error's text. */
+      const staged = async <T>(name: HandoffStage['step'], stage: string, inner: AbortSignal, work: () => Promise<T> | T): Promise<T> => {
+        const started = Date.now(), tell = (rest: Partial<HandoffStage> & { ok: boolean }) => { try { options.onStage?.({ leaseId: spec.leaseId, sandboxId: desktop.sandboxId, step: name, stage, ms: Date.now() - started, ...rest }); } catch { /* observers never affect a hand-off */ } };
+        try { const value = await work(); tell({ ok: true }); return value; }
+        catch (error) {
+          const detail = error as { name?: unknown; exitCode?: unknown; stderr?: unknown } | null;
+          // The sandbox script writes "ErrorClass:short words". Kept only when it is exactly that shape, so no address, number or token can pass.
+          const word = typeof detail?.stderr === 'string' ? /^[A-Za-z]{1,40}:[a-z]{1,20}(?: [a-z]{1,20}){0,3}$/.exec(detail.stderr.trim())?.[0] ?? '' : '';
+          tell({ ok: false, error: inner.aborted ? 'aborted' : typeof detail?.exitCode === 'number' ? 'exit' : String(detail?.name && detail.name !== 'Error' ? detail.name : (error as { constructor?: { name?: unknown } } | null)?.constructor?.name ?? 'Error').replace(/[^A-Za-z]/g, '').slice(0, 40) || 'Error', ...(typeof detail?.exitCode === 'number' ? { exitCode: detail.exitCode } : {}), ...(word ? { word } : {}) });
+          throw error;
+        }
+      };
+      // Offered only when everything it needs is present; otherwise the job stops at sign-in as before.
+      const handoff: HumanHandoff | undefined = extra && relay && desktop.stream && desktop.updateNetwork && desktop.trafficAccessToken ? {
+        async open(window: HandoffWindow, ttlMs: number, inner: AbortSignal) {
+          const stream = desktop.stream as NonNullable<Desktop['stream']>;
+          // Browser rules first, then the VM's network edge, then the stream: the person never sees a wider network than the window's.
+          const switched = await staged('open', 'gate_mode', inner, () => step(`python3 ${DIR}/cdp.py gatemode ${window}`, inner, 40_000));
+          await staged('open', 'gate_mode_check', inner, () => { if (sets(switched) !== window) throw new Error('The window rules could not be switched on.'); });
+          await staged('open', 'network', inner, () => raceAbort((desktop.updateNetwork as NonNullable<Desktop['updateNetwork']>)({ allowOut: [host, ...assets, ...extra[window]], denyOut: ['0.0.0.0/0'] }), inner));
+          await staged('open', 'stream_start', inner, () => raceAbort(stream.start({ requireAuth: true }), inner));
+          // `updateNetwork` replaces outbound rules only (SDK 2.5.0 has no ingress field there), so the private ingress set at creation is untouched.
+          // Public ingress stays off: the stream answers only with the sandbox's traffic token, which the relay adds and the owner's browser never sees.
+          revoke?.();
+          const target = await staged('open', 'stream_address', inner, () => ({ upstream: new URL(stream.getUrl({})).origin, secret: stream.getAuthKey() }));
+          const issued = await staged('open', 'grant', inner, () => relay.issue({ ...target, headers: { 'e2b-traffic-access-token': desktop.trafficAccessToken as string }, ttlMs }));
+          revoke = issued.revoke;
+          return { url: issued.url, expiresAt: Date.now() + ttlMs };
+        },
+        async close(inner: AbortSignal) {
+          revoke?.(); revoke = null;
+          await staged('close', 'stream_stop', inner, () => raceAbort((desktop.stream as NonNullable<Desktop['stream']>).stop(), inner));
+          await staged('close', 'network', inner, () => raceAbort((desktop.updateNetwork as NonNullable<Desktop['updateNetwork']>)(readOnly), inner));
+          await staged('close', 'gate_mode', inner, () => step(`python3 ${DIR}/cdp.py gatemode gate`, inner, 40_000));
+          // The same proof as at start: the loaded extension must answer exactly as the read-only gate does.
+          await staged('close', 'gate_check', inner, async () => { if (!gateVerified(JSON.parse(await step(`python3 ${DIR}/cdp.py gatecheck ${start.origin}`, inner, 40_000)))) throw new Error('The read-only gate could not be verified after the hand-off.'); });
+        },
+        async project(inner: AbortSignal) {
+          const pages = await staged('project', 'location', inner, async () => JSON.parse(await step(`python3 ${DIR}/cdp.py location`, inner)).pages);
+          // One page, on the store's own origin; anything else is not read.
+          if (!Array.isArray(pages) || pages.length !== 1 || typeof pages[0] !== 'string' || new URL(pages[0]).origin !== start.origin) return null;
+          return staged('project', 'read', inner, async () => JSON.parse(await step(`python3 ${DIR}/cdp.py project ${DIR}/profile.json`, inner)));
+        },
+      } : undefined;
       return {
         externalId: desktop.sandboxId,
+        ...(handoff ? { handoff } : {}),
         guard: guardFor(desktop, spec.screen),
         screenshot: inner => raceAbort(desktop.screenshot(), inner),
         async act(action: ScopedAction, inner: AbortSignal) {
@@ -156,6 +230,12 @@ export function e2bProvider(options: E2bOptions): SandboxProvider {
       };
     },
     destroy,
+    /** Provider evidence, independent of the kill call: the sandbox is absent from this deployment's tagged list and a direct lookup says not found. */
+    async verifyDestroyed(externalId, signal) {
+      if ((await this.list(signal)).some(item => item.externalId === externalId)) return false;
+      try { await raceAbort(sdk.Sandbox.getInfo(externalId, connection), signal); return false; }
+      catch (error) { if (signal.aborted) throw signal.reason; if (error instanceof sdk.SandboxNotFoundError) return true; throw error; }
+    },
     async list(signal): Promise<ListedSandbox[]> {
       const found: ListedSandbox[] = [], pages = sdk.Sandbox.list({ apiKey, query: { metadata: { oron: tag } } });
       for (let page = 0; pages.hasNext && page < 10; page++) for (const item of await raceAbort(pages.nextItems(), signal)) {

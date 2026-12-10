@@ -255,6 +255,23 @@ Contracts are in [architecture.md](architecture.md), lifecycle and verification 
 - **Shopping scope.** Read-only discovery and hand-off links verified by the existing shopping reader. The owner-reviewed basket and payment boundary is unchanged.
 - **Default.** Off. With the gate off, chat and shopping behave as before.
 
+## 2026-11-28: Owner sign-in hand-off for the cloud computer
+
+- **Decision.** Add an optional, provider-owned hand-off so the owner can sign in inside the same sandbox, after which Oron takes one structured reading of the product page. Off by default; unsupported providers fail closed.
+- **Contract change (recorded here first).** `SandboxDriver.handoff?`, `SandboxProvider.verifyDestroyed?`, `JobStatus` `awaiting_owner`, and optional `handoff` and `projection` fields. All additions; no existing member changed.
+- **One way only.** After the stop no screenshot, action or model call happens in that job. A signed-in desktop is never captured.
+- **Reading, not serialising.** Only short product fields leave the sandbox, under strict rules, and they stay unverified until Shopping's reader has judged them. No cookie, storage or account text is read.
+- **Private stream by relay.** E2B's stream needs a header token when ingress is private, so the executor service relays it for the owner rather than opening public ingress. Rejected: public ingress with a password link, a general proxy, copying the owner's cookies into the sandbox.
+- **Evidence.** Deletion is confirmed with the provider where it can say so. Verified with fixtures and stand-ins only; the real E2B and Temu run needs the owner's key and machine.
+
+
+## 2026-11-30: Hand-off merged with the early release on main
+
+- **Overlap.** Main releases a job's cloud computer as soon as its one computer task ends and ends the lease at the job deadline with no provider grace. The hand-off needs that same computer after a sign-in or verification stop.
+- **Decision (recorded before the orchestrator edit).** The early release stays the rule. The one exception: a job that asked for a hand-off, on a service that offers one, whose computer task stopped at sign-in or verification on a provider whose driver offers the hand-off, keeps its computer for the hold. That stop already ends the model loop, so no model call follows it.
+- **Lifetime.** Lease and provider lifetime are the job deadline counted from the job's start, plus the hand-off allowance only for a job that asked. The removed provider grace is not restored.
+- **Evidence.** `verifyDestroyed` uses main's control-plane lookup and its `SandboxNotFoundError`. Fixture and stand-in tests only; no live run is claimed.
+
 ## Playwright computer reads (30 November 2026)
 
 - Register Playwright alongside E2B at the executor composition root. A trusted browser runtime owns per-job browser allocation, enforced egress, provider-side expiry, and cleanup. The executor uses the existing provider and driver contracts. The Playwright adapter navigates to the same concrete link it inspected and reads the current page again after the operation.
@@ -291,9 +308,37 @@ Recompute the current local occurrence separately from the delivery queue. The w
 
 The first tracked action is a single Gmail invitation → Calendar draft. Use the existing typed interpretation, read-only invitation preflight, action approval and scheduler boundaries. The committed Telegram turn is the conversation anchor. Keep tracking state separate from profile facts, and close it only on verified Calendar evidence for the linked action. Other tracked operations will require their own verifier. Existing transport callbacks and provider authorization remain the source of write authority. Treat an uncertain write as read-only reconciliation work, bound reminders to explicit consent and stop at the event or on cancellation. This entry records the contract before implementation.
 
+## 2026-11-30: Hand-off request deadlines and stage timing
+
+- **Live finding.** On a real E2B job the Site gave up on `handoff-open` after its ordinary 10 s while the service allows a hand-off step 60 s. A slow but successful open would have lost the single-use window address; a release sent next waited behind the open and also timed out.
+- **Decision (recorded before the orchestrator and service edits).** One contract in `contracts.ts`: `HANDOFF_STEP_MS` is the service's bound for one provider step, and `handoffCallMs(mark)` is how long the Site waits for a mark: its provider steps (open 1, resume 2, checkout 1, release 1 plus the two steps of a mark it may queue behind) times the step bound, plus a margin. The orchestrator uses the same constant. Every other signed request keeps 10 s.
+- **Undelivered window.** The service passes the requester's connection state to open and checkout. If the requester has gone before the address can be returned, the step is aborted and the hand-off fails closed: window revoked, sandbox removed. No retry hands out a second address.
+- **Diagnostics.** The E2B adapter reports each hand-off stage (name, ok or a fixed error class, exit code, the sandbox script's own short error word, elapsed ms) through an option set at the composition root. The hand-off policy reports each step the same way. No message text, address, token or password is logged.
+- **Evidence.** Fixture and stand-in tests only. The live provider failure behind the first open is not yet identified.
+
+## 2026-11-30: Hand-off and the Playwright provider kept apart at the composition root
+
+- **Context.** Main added a read-only Playwright provider beside the E2B desktop provider, selected by `COMPUTER_PROVIDER`.
+- **Decision.** Both are kept as they are. The hand-off options and stage reporting are passed only to the E2B desktop provider. `COMPUTER_HANDOFF=on` with `COMPUTER_PROVIDER=playwright` is refused at start, so a Temu desktop hand-off is never routed through Playwright.
+- **Evidence.** The refusal was run locally with placeholder settings; tests are fixture and stand-in only.
+
+
 ## 2026-11-30 · Shared model dispatch for Gmail invitation commitments
 
 Offer the tracked invitation command to the shared turn router for owner Telegram text. Remove the Gmail-specific keyword gate and direct provider write from Telegram. The model chooses a typed operation and can use the last valid commitment’s title and status. The commitment handler validates authority and source evidence after selection. The action service still requires an exact approval callback for a Calendar write. This also protects ordinary “add it to my calendar” phrasing without requiring the user to request tracking. Existing records and action receipts need no migration. Other specialized transport routes migrate independently.
+
+## 2026-11-30: The gate no longer depends on its service worker
+
+- **Live finding.** On a real E2B desktop the window opened and the owner stream worked. On resume, stream stop and the read-only network restore passed, then `close.gate_mode` failed after 30 s with `RuntimeError:timeout`: Chrome had stopped the gate extension's service worker during the window and the inspector only waited for it. The hand-off failed closed and the sandbox was removed.
+- **Decision.** The extension has a fixed public key in its manifest, so its id is one known value (`GATE_ID`); the launcher refuses any other id. The extension carries a private page, `control.html`, that loads the same gate functions. The inspector uses the worker when it is running at exactly `chrome-extension://<GATE_ID>/gate.js`; otherwise it opens exactly `chrome-extension://<GATE_ID>/control.html` in the background through the loopback DevTools endpoint, checks the target id, address and functions, makes the one call, and closes it. No waiting for a worker and no keep-alive is relied on.
+- **Boundaries kept.** The page is not web accessible: a store page cannot fetch, frame or navigate to it. Any extension page still open is closed before and after a gate call, and the call fails if one remains, so the exactly-one-store-page check is unchanged and an extension page is never accepted as the store page. The read-only proof after the window is the same `gatecheck` as at start; if it cannot be made the hand-off fails closed.
+- **Evidence.** `tests/computer-handoff-gate.e2e.mjs` in real Chromium: the worker is stopped by force, then the switch to read-only, its proof, the request refusals and the page count are checked, as are the three refusals from a store page and a stray control page. The launcher's id check was run once by hand against Chromium (pinned id accepted, a manifest without the key rejected). Not yet run on E2B or Google Chrome in the VM.
+
+## 2026-11-30: The browser launcher has no command deadline
+
+- **Live finding (from the lead's observer inside the exact VM).** After a job reached the owner stop, the loopback DevTools port refused connections. The launcher was started as a background command with the adapter's default 15 s command deadline; it holds Chrome's install pipe for the browser's lifetime, so ending it ended Chrome.
+- **Decision.** `launch.py` runs with `{ background: true, timeoutMs: 0 }`. Every other sandbox command stays foreground with a deadline. The sandbox lifetime, Oron's cancel and teardown are unchanged; no network rule changed.
+- **Evidence.** `tests/computer-e2b-handoff.test.ts` asserts the launcher's exact options and that no other command is unbounded (SDK stand-in). Afterwards the owner's signed-out run on real E2B at `1c1c07c` passed window open, return to the read-only gate and release (docs/design.md, live status).
 
 ## 2026-11-30 · Review WhatsApp-sourced Calendar meetings
 
