@@ -896,3 +896,27 @@ The agenda review, confirmation receipt and encrypted schedule represent commitm
 | Private timeline | Only unfinished saved commitments. Render an explicitly stored deadline and a distinctly timed follow-up in the selected time zone. Equal timestamps yield one row. Preserve the original identity at the scheduled time and keep the reminder label for legacy records that store only one reminder time. | Signed Day fixture, selected-date conversion, edit or close and peer isolation. |
 | Scheduled count | Count each still-open commitment at most once. Include deadlines before the end of the chosen day, including overdue ones, and follow-ups inside the day. Keep separate reminder, study goal and workout counts. | Signed review, overlapping times, overdue and tomorrow, explicit opt-in, older schedule, completed and dismissed exclusion. |
 | Consent and delivery | The count is evaluated at the scheduler's attempt, respecting the reviewed chat, grants, quiet hours and per-day receipt. A change to the scoped record set suppresses the old observation. If an unreadable private record can affect the aggregate, label it unavailable and keep the ordinary available counts. | Late change, checked zero, unavailable status, peer denial, two unattended wakes and duplicate suppression. |
+
+## Retained image and disconnect checks
+
+Replaying the crowded album fixture verifies that the named image reaches the model with no automatic write. Link-race fixtures cover delayed deletion, same-account re-pairing, unrelated settings, and unknown provider acknowledgement. Provider state after an in-flight same-token race remains subject to actual Telegram operation ordering.
+
+## Check Telegram readiness under concurrent setup
+
+Normal signed HTTP fixtures hold provider calls during credential replacement, disconnect and unrelated edits. A stale response returns conflict and leaves the newer connection's readiness untouched. A provider refusal or unknown acknowledgement cannot file a verified local receipt. The exact-retained-image property varies newer upload counts across the former 20-row boundary.
+
+## Verify deferred Telegram settings operations
+
+Exercise the signed Settings API, integration check, and pairing webhook while the provider has not completed. A late token replacement, disconnected link request or obsolete code cannot re-establish the prior pairing. An unrelated preference remains present after verified token replacement. A fresh code pairs the current bot and is then deleted. The signed Settings handler preserves simultaneous unrelated writes and rejects token replacement if its captured generation changed before the provider check.
+
+## Verify workspace evidence and provider compatibility
+
+Whole signed workspace responses retain their ordered, exact evidence. Synthetic owner Gmail and Calendar replay exercises incomplete and approved invitations, MIME traversal limits, and redirects. The current YouTube subscription receives signed WebSub callbacks or uses the configured Data API.
+
+## Verify a natural Calendar follow-up
+
+Send a signed Telegram schedule request with an ambiguous offered poster. Mixed provider booking and Calendar instructions retain the intent question, including a waitlist and Calendar that share one verb. Negated or empty selections also retain the question. Ordinary periods in a time or venue name preserve a valid selection. A single explicit Calendar instruction shows the selected session from the same image. Verify zero writes and no action before Prepare, followed by a draft that still requires approval.
+
+## Verify memory conflict status and resolution
+
+Exercise the signed memory learning status with current, retained, foreign and stale evidence, and verify the visible results within the fifty-conflict window. Hold an acceptance or dismissal before its write and let the opposite decision commit. The stale request fails without changing the memory or recording another version. A failed transaction leaves both the conflict and the original memory available.

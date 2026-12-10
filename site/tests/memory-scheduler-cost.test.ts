@@ -29,7 +29,7 @@ type Cleanup={after:(fn:()=>void|Promise<void>)=>void};
 const originalFetch=globalThis.fetch;
 const counterKeys=['enqueued','processed','saved','updated','conflicts','rejected'] as const;
 const counters=(r:Data)=>Object.fromEntries(counterKeys.map(k=>[k,r[k]]));
-const statusGroup=(o:Operation)=>o.sql.includes("AS status,count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job'");
+const statusGroup=(o:Operation)=>o.method==='all'&&o.sql.includes("kind='memory-learning-job'")&&o.sql.includes('GROUP BY status');
 function clock(t:Cleanup){const original=Date.now;let now=original();Date.now=()=>now;t.after(()=>{Date.now=original;});return {now:()=>now,advance:(n:number)=>{now+=n;}};}
 function fixture(t:Cleanup,now:number){
  const sqlite=new DatabaseSync(':memory:');sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
@@ -55,7 +55,7 @@ test('enabled core statements, writes, counters and model requests match full re
  const c=clock(t);let baseline:{seen:Operation[];rows:ReturnType<ReturnType<typeof fixture>['rows']>;calls:Data[];result:Data}|undefined;
  for(const mode of ['full','light'] as const){const f=fixture(t,c.now());f.settings(true);chat(f);const result=await memory.refreshAutoMemoryForTick('owner',mode==='full'?{limit:4,budgetMs:15000}:lightweight);const snap={seen:f.seen.slice(),rows:f.rows(),calls:f.calls.slice(),result};
   if(mode==='full'){baseline=snap;assert.equal(result.saved,1);assert.ok(result.status);assert.equal(typeof result.remaining,'number');}
-  else {assert.ok(baseline);const index=baseline.seen.findIndex(statusGroup);assert.ok(index>0);assert.equal(baseline.seen[index-1].sql,'SELECT value FROM keys WHERE key=?');const core=baseline.seen.slice(0,index-1);assert.deepEqual(snap.seen,core);assert.equal(baseline.seen.length-snap.seen.length,7);assert.deepEqual(snap.rows,baseline.rows);assert.deepEqual(snap.calls,baseline.calls);assert.deepEqual(counters(result),counters(baseline.result));assert.deepEqual({remaining:result.remaining,hasMore:result.hasMore,status:result.status},{remaining:null,hasMore:null,status:null});assert.equal('skippedReason' in result,false);assert.equal(core.filter(o=>o.sql==='SELECT value FROM keys WHERE key=?').length,3,'two entry settings reads plus model settings');}
+  else {assert.ok(baseline);const index=baseline.seen.findIndex(statusGroup);assert.ok(index>0);assert.equal(baseline.seen[index-1].sql,'SELECT value FROM keys WHERE key=?');const core=baseline.seen.slice(0,index-1);assert.deepEqual(snap.seen,core);assert.equal(baseline.seen.length-snap.seen.length,5);assert.deepEqual(snap.rows,baseline.rows);assert.deepEqual(snap.calls,baseline.calls);assert.deepEqual(counters(result),counters(baseline.result));assert.deepEqual({remaining:result.remaining,hasMore:result.hasMore,status:result.status},{remaining:null,hasMore:null,status:null});assert.equal('skippedReason' in result,false);assert.equal(core.filter(o=>o.sql==='SELECT value FROM keys WHERE key=?').length,3,'two entry settings reads plus model settings');}
  }
 });
 

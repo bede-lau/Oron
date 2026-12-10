@@ -70,11 +70,19 @@ async function privacyRevision(owner:string){
 }
 const parse=(row:{id:string;data:string}):TelegramImageRef=>({...JSON.parse(row.data),id:row.id});
 
-/** Delete references that expired, belong to a chat that is no longer the linked one, or predate a privacy change. */
-export async function purgeTelegramImageRefs(owner:string,pair:{chatId:string;userId:string}|null,now=Date.now()){
- const result=pair
-  ?await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}' AND (json_extract(data,'$.expiresAt')<=? OR json_extract(data,'$.chatId')<>? OR json_extract(data,'$.userId')<>? OR json_extract(data,'$.privacyRevision')<>${currentPrivacyRevisionSql('records.owner')})`).bind(owner,now,pair.chatId,pair.userId).run()
-  :await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}'`).bind(owner).run();
+const linkedImagePair=`EXISTS (SELECT 1 FROM keys pairing WHERE pairing.key='settings:'||records.owner
+ AND CAST(json_extract(pairing.value,'$.telegramChatId') AS TEXT)=json_extract(records.data,'$.chatId')
+ AND CAST(json_extract(pairing.value,'$.telegramUserId') AS TEXT)=json_extract(records.data,'$.userId'))`;
+const activeImageRef=`typeof(json_extract(data,'$.expiresAt')) IN ('integer','real') AND json_extract(data,'$.expiresAt')>? AND json_extract(data,'$.privacyRevision')=${currentPrivacyRevisionSql('records.owner')}
+ AND ${linkedImagePair}`;
+const currentImagePair=`owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}' AND json_extract(data,'$.chatId')=? AND json_extract(data,'$.userId')=?`;
+const implicitImageWindow=`json_type(data,'$.implicit')='true'
+ AND typeof(json_extract(data,'$.implicitUntil')) IN ('integer','real') AND json_extract(data,'$.implicitUntil')>?`;
+
+/** The deletion checks the durable link at execution time, never a caller's older snapshot. */
+export async function purgeTelegramImageRefs(owner:string,now=Date.now()){
+ const result=await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}'
+  AND (${activeImageRef}) IS NOT TRUE`).bind(owner,now).run();
  return result.meta.changes;
 }
 const MEDIA_PAYLOAD="(json_type(payload,'$.message.photo') IS NOT NULL OR json_type(payload,'$.message.document') IS NOT NULL OR json_type(payload,'$.message.reply_to_message.photo') IS NOT NULL OR json_type(payload,'$.message.reply_to_message.document') IS NOT NULL)";
@@ -90,8 +98,8 @@ export async function scrubTelegramMediaPayloads(now=Date.now(),updateId?:number
  return {retired:stale.meta.changes,scrubbed:finished.meta.changes};
 }
 /** Scheduler and forget cleanup: literal deletion, independent of any later lookup or upload. */
-export async function sweepTelegramImages(owner:string,pair:{chatId:string;userId:string}|null,now=Date.now()){
- return {references:await purgeTelegramImageRefs(owner,pair,now),...await scrubTelegramMediaPayloads(now)};
+export async function sweepTelegramImages(owner:string,now=Date.now()){
+ return {references:await purgeTelegramImageRefs(owner,now),...await scrubTelegramMediaPayloads(now)};
 }
 /** An image update from this chat that arrived before `beforeUpdateId` and has not finished: its image cannot be judged yet. */
 export async function imageUpdateInFlight(chatId:string,beforeUpdateId:number){
@@ -102,7 +110,7 @@ export async function imageUpdateInFlight(chatId:string,beforeUpdateId:number){
 export async function rememberTelegramImage(owner:string,input:{chatId:string;userId:string;messageId:number;updateId:number;image:TelegramImage;forwarded:boolean;album:boolean;captioned:boolean;claimId:string;privacyRevision:number;now?:number}){
  const now=input.now??Date.now();
  if(!Number.isSafeInteger(input.messageId)||input.messageId<=0)return null;
- await purgeTelegramImageRefs(owner,{chatId:input.chatId,userId:input.userId},now);
+ await purgeTelegramImageRefs(owner,now);
  const id=refId(input.chatId,input.messageId);
  const {claimId,privacyRevision:admitted}=input;
  const data={...input.image,chatId:input.chatId,userId:input.userId,messageId:input.messageId,updateId:input.updateId,forwarded:input.forwarded,album:input.album,implicit:!input.forwarded&&!input.album&&!input.captioned,privacyRevision:admitted,implicitUntil:now+TELEGRAM_IMAGE_LIMITS.implicitMs,expiresAt:now+TELEGRAM_IMAGE_LIMITS.retentionMs,claimedBy:null};
@@ -117,28 +125,34 @@ export async function rememberTelegramImage(owner:string,input:{chatId:string;us
  return id;
 }
 
-async function currentRefs(owner:string,pair:{chatId:string;userId:string},now:number){
- const revision=await privacyRevision(owner);
- const rows=(await db().prepare(`SELECT id,data FROM records WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}' AND json_extract(data,'$.chatId')=? AND json_extract(data,'$.userId')=? AND json_extract(data,'$.expiresAt')>? ORDER BY created_at DESC LIMIT 20`).bind(owner,pair.chatId,pair.userId,now).all<{id:string;data:string}>()).results||[];
- return rows.map(parse).filter(ref=>ref.privacyRevision===revision);
-}
-/** The reference of one replied-to message, only while it is bound to this pair and privacy revision. */
+/** Exact replies can name any retained image of the current owner pair. */
 export async function telegramImageRefFor(owner:string,pair:{chatId:string;userId:string},messageId:number,now=Date.now()){
- return (await currentRefs(owner,pair,now)).find(ref=>ref.messageId===messageId)??null;
+ const row=await db().prepare(`SELECT id,data FROM records WHERE id=? AND ${currentImagePair} AND ${activeImageRef}`)
+  .bind(refId(pair.chatId,messageId),owner,pair.chatId,pair.userId,now).first<{id:string;data:string}>();
+ return row?parse(row):null;
 }
 /** The image this update already adopted, read without windows so a retry of a committed turn can still name it. */
 export async function claimedTelegramImage(owner:string,updateId:number){
  const row=await db().prepare(`SELECT id,data FROM records WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}' AND json_extract(data,'$.claimedBy')=? LIMIT 1`).bind(owner,updateId).first<{id:string;data:string}>();
  return row?parse(row):null;
 }
-/** Images typed text may adopt: explicitly eligible (standalone, captionless, own), inside the short window, earlier than the text, and unclaimed or claimed by this same update. */
+/** Two eligible rows suffice to distinguish an exact implicit choice from ambiguity. */
 export async function recentTelegramImages(owner:string,pair:{chatId:string;userId:string},input:{beforeMessageId:number;updateId:number;now?:number}){
  const now=input.now??Date.now();
- return (await currentRefs(owner,pair,now)).filter(ref=>ref.implicit===true&&ref.implicitUntil>now&&ref.messageId<input.beforeMessageId&&(ref.claimedBy===null||ref.claimedBy===input.updateId));
+ const rows=await db().prepare(`SELECT id,data FROM records WHERE ${currentImagePair} AND ${activeImageRef}
+  AND ${implicitImageWindow} AND json_extract(data,'$.messageId')<?
+  AND (json_type(data,'$.claimedBy')='null' OR (typeof(json_extract(data,'$.claimedBy')) IN ('integer','real') AND json_extract(data,'$.claimedBy')=?))
+  ORDER BY created_at DESC,id LIMIT 2`).bind(owner,pair.chatId,pair.userId,now,now,input.beforeMessageId,input.updateId).all<{id:string;data:string}>();
+ return (rows.results||[]).map(parse);
 }
 /** One update owns an adopted image. A retry of that update keeps it; another update cannot take it. */
-export async function claimTelegramImage(owner:string,id:string,updateId:number){
- const result=await db().prepare(`UPDATE records SET data=json_set(data,'$.claimedBy',?),updated_at=? WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}' AND id=? AND (json_extract(data,'$.claimedBy') IS NULL OR json_extract(data,'$.claimedBy')=?)`).bind(updateId,Date.now(),owner,id,updateId).run();
+export async function claimTelegramImage(owner:string,id:string,updateId:number,implicit=false){
+ const now=Date.now();
+ const result=await db().prepare(`UPDATE records SET data=json_set(data,'$.claimedBy',?),updated_at=?
+  WHERE owner=? AND kind='${TELEGRAM_IMAGE_REF_KIND}' AND id=? AND ${activeImageRef}
+  AND (?=0 OR (${implicitImageWindow}))
+  AND (json_extract(data,'$.claimedBy') IS NULL OR json_extract(data,'$.claimedBy')=?)`)
+  .bind(updateId,now,owner,id,now,Number(implicit),now,updateId).run();
  return !!result.meta.changes;
 }
 

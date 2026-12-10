@@ -30,6 +30,7 @@ async function suppressionIds(owner:string,factKey:string,details:SuppressionDet
  * materialised by D1 (67M rows read), so the per-kind scalar lists are used. */
 export const UNQUEUED_ANCHOR_SQL="((r.kind='message' AND r.id NOT IN (SELECT json_extract(j.data,'$.anchorId') FROM records j WHERE j.owner=? AND j.kind='memory-learning-job' AND json_extract(j.data,'$.anchorKind')='message' AND json_extract(j.data,'$.anchorId') IS NOT NULL)) OR (r.kind='source-document' AND r.id NOT IN (SELECT json_extract(j.data,'$.anchorId') FROM records j WHERE j.owner=? AND j.kind='memory-learning-job' AND json_extract(j.data,'$.anchorKind')='source-document' AND json_extract(j.data,'$.anchorId') IS NOT NULL)))";
 export const QUEUED_ANCHOR_NOT_EXISTS_SQL="NOT EXISTS (SELECT 1 FROM records j WHERE j.owner=r.owner AND j.kind='memory-learning-job' AND json_extract(j.data,'$.anchorId')=r.id AND json_extract(j.data,'$.anchorKind')=r.kind)";
+const backfillCandidateSql=`((r.kind='message' AND json_extract(r.data,'$.role')='user' AND COALESCE(json_extract(r.data,'$.privateCalculation'),0)<>1 AND COALESCE(json_extract(r.data,'$.generatedPrompt'),0)<>1 AND COALESCE(json_extract(r.data,'$.memoryPendingDelivery'),0)<>1 AND json_type(r.data,'$.content')='text' AND json_extract(r.data,'$.content') NOT LIKE '/%' AND json_extract(r.data,'$.content')<>'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.' AND ${SYNTHETIC_QA_SQL_EXCLUSION('r')}) OR (r.kind='source-document' AND ((json_extract(r.data,'$.ownerAuthored')=1 AND json_extract(r.data,'$.provider')='gmail') OR json_extract(r.data,'$.provider') IN ('notion','drive')) AND ${SYNTHETIC_QA_SQL_EXCLUSION('r')} AND NOT EXISTS (SELECT 1 FROM records ps WHERE ps.owner=r.owner AND ps.kind='source' AND ps.id=json_extract(r.data,'$.sourceId') AND json_extract(ps.data,'$.syntheticQa')=1)))`;
 const noSuppressionSql="NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory-suppression' AND id IN (SELECT value FROM json_each(?)))";
 const limitOf=(limit?:number)=>Math.max(1,Math.min(20,Number.isFinite(limit)?Math.floor(limit!):8));
 
@@ -42,34 +43,82 @@ export async function setMemoryLearning(owner:string,enabled:boolean,ownerName?:
  return memoryLearningStatus(owner);
 }
 export async function memoryLearningStatus(owner:string){
- const prefs=await settings(owner),groups=(await db().prepare("SELECT json_extract(data,'$.status') AS status,count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' GROUP BY status").bind(owner).all<{status:string;count:number}>()).results||[];
- const queue={queued:0,running:0,done:0,skipped:0,failed:0};for(const row of groups)if(row.status in queue)queue[row.status as keyof typeof queue]=Number(row.count);
- const counts=await db().prepare("SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory' AND json_extract(data,'$.origin')='auto'").bind(owner).first<{count:number}>();
- const conflicts=(await db().prepare("SELECT id,data,created_at FROM records WHERE owner=? AND kind='memory-conflict' ORDER BY created_at DESC LIMIT 50").bind(owner).all<Row>()).results||[];
- const validConflicts=await Promise.all(conflicts.map(async row=>{
-  const c=JSON.parse(row.data) as Data;
-  const [evidence,memory]=await Promise.all([anchor(owner,c.anchorKind,c.anchorId),db().prepare("SELECT data FROM records WHERE owner=? AND kind='memory' AND id=?").bind(owner,c.memoryId).first<{data:string}>()]);
-  return evidence&&typeof c.candidateEvidence?.[0]?.quote==='string'&&evidence.content.includes(c.candidateEvidence[0].quote)&&memory?.data===c.memorySnapshot?row:null;
+ const store=db();
+ const [prefs,jobStats,counts,conflicts,pending]=await Promise.all([
+  settings(owner),
+  store.prepare(`SELECT status,count(*) AS count,
+    max(max(CASE WHEN status IN ('done','failed','skipped') THEN updated_at END)) OVER () AS last,
+    count(CASE WHEN status='failed' AND coalesce(attempts,0)<3 THEN 1 END) AS retryable
+   FROM (SELECT json_extract(data,'$.status') AS status,json_extract(data,'$.attempts') AS attempts,updated_at
+    FROM records WHERE owner=? AND kind='memory-learning-job')
+   GROUP BY status`).bind(owner).all<{status:string;count:number;last:number|null;retryable:number}>(),
+  store.prepare("SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory' AND json_extract(data,'$.origin')='auto'").bind(owner).first<{count:number}>(),
+  store.prepare("SELECT id,data,created_at FROM records WHERE owner=? AND kind='memory-conflict' ORDER BY created_at DESC LIMIT 50").bind(owner).all<Row>(),
+  store.prepare(`SELECT count(*) AS count FROM records r WHERE r.owner=? AND r.kind IN ('message','source-document') AND ${backfillCandidateSql} AND ${UNQUEUED_ANCHOR_SQL}`).bind(owner,owner,owner).first<{count:number}>(),
+ ]);
+ const jobs=jobStats.results||[],queue={queued:0,running:0,done:0,skipped:0,failed:0};
+ for(const row of jobs)if(row.status in queue)queue[row.status as keyof typeof queue]=Number(row.count);
+ const visible=await visibleMemoryConflicts(owner,conflicts.results||[]);
+ const remaining=queue.queued+queue.running+Number(pending?.count||0)+(jobs.find(row=>row.status==='failed')?.retryable??0);
+ return {enabled:prefs.memoryLearning?.enabled===true,updatedAt:prefs.memoryLearning?.updatedAt??null,model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',queue,backfill:{complete:remaining===0,remaining},lastRunAt:jobs[0]?.last??null,counts:{active:Number(counts?.count||0),conflicts:visible.length},conflicts:visible};
+}
+async function readMemorySnapshots(owner:string,ids:string[]):Promise<{id:string;data:string}[]>{
+ if(!ids.length)return [];
+ try{
+  return (await db().prepare(`WITH requested_memory_snapshots AS (SELECT value AS id FROM json_each(?))
+   SELECT m.id,m.data FROM requested_memory_snapshots r CROSS JOIN records m ON m.id=r.id AND m.owner=? AND m.kind='memory'`)
+   .bind(JSON.stringify(ids),owner).all<{id:string;data:string}>()).results||[];
+ }catch(error){
+  if(ids.length<2||!memoryReadTooLarge(error))throw error;
+  const middle=Math.floor(ids.length/2);
+  return [...await readMemorySnapshots(owner,ids.slice(0,middle)),...await readMemorySnapshots(owner,ids.slice(middle))];
+ }
+}
+const batchMemoryId=(value:unknown):value is string=>typeof value==='string'&&value.isWellFormed();
+const memoryReadTooLarge=(error:unknown)=>error instanceof Error&&error.message.includes('D1 query result exceeded the maximum response size limit');
+async function visibleMemoryConflicts(owner:string,rows:Row[]){
+ const conflicts=rows.map(row=>({row,c:JSON.parse(row.data) as Data}));
+ const requests=new Map<string,MemoryAnchorRequest>(),memoryIds=new Set<string>();
+ for(const {c} of conflicts){
+  if((c.anchorKind==='message'||c.anchorKind==='source-document')&&batchMemoryId(c.anchorId)){
+   requests.set(memoryAnchorKey(c.anchorKind,c.anchorId),{kind:c.anchorKind,id:c.anchorId});
+  }
+  if(batchMemoryId(c.memoryId))memoryIds.add(c.memoryId);
+ }
+ const [anchors,snapshots]=await Promise.all([loadMemoryAnchors(owner,requests),readMemorySnapshots(owner,[...memoryIds])]);
+ const memories=new Map(snapshots.map(row=>[row.id,row.data]));
+ const checked=await Promise.all(conflicts.map(async({row,c})=>{
+  const evidence=(c.anchorKind==='message'||c.anchorKind==='source-document')&&batchMemoryId(c.anchorId)
+   ?anchors.get(memoryAnchorKey(c.anchorKind,c.anchorId)):await anchor(owner,c.anchorKind,c.anchorId);
+  const raw=batchMemoryId(c.memoryId)?memories.get(c.memoryId):(await db().prepare("SELECT data FROM records WHERE owner=? AND kind='memory' AND id=?").bind(owner,c.memoryId).first<{data:string}>())?.data;
+  const quote=c.candidateEvidence?.[0]?.quote;
+  return evidence&&typeof quote==='string'&&evidence.content.includes(quote)&&raw===c.memorySnapshot
+   ?{id:row.id,memoryId:c.memoryId,title:c.title,current:c.current,candidate:c.candidate,candidateEvidence:c.candidateEvidence,createdAt:row.created_at}:null;
  }));
- const visibleConflicts=validConflicts.filter((row):row is Row=>row!==null);
- const last=await db().prepare("SELECT max(updated_at) AS last FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status') IN ('done','failed','skipped')").bind(owner).first<{last:number|null}>();
- const pending=await db().prepare(`SELECT count(*) AS count FROM records r WHERE r.owner=? AND ((r.kind='message' AND json_extract(r.data,'$.role')='user' AND COALESCE(json_extract(r.data,'$.privateCalculation'),0)<>1 AND COALESCE(json_extract(r.data,'$.generatedPrompt'),0)<>1 AND COALESCE(json_extract(r.data,'$.memoryPendingDelivery'),0)<>1 AND json_type(r.data,'$.content')='text' AND json_extract(r.data,'$.content') NOT LIKE '/%' AND json_extract(r.data,'$.content')<>'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.' AND ${SYNTHETIC_QA_SQL_EXCLUSION('r')}) OR (r.kind='source-document' AND ((json_extract(r.data,'$.ownerAuthored')=1 AND json_extract(r.data,'$.provider')='gmail') OR json_extract(r.data,'$.provider') IN ('notion','drive')) AND ${SYNTHETIC_QA_SQL_EXCLUSION('r')} AND NOT EXISTS (SELECT 1 FROM records ps WHERE ps.owner=r.owner AND ps.kind='source' AND ps.id=json_extract(r.data,'$.sourceId') AND json_extract(ps.data,'$.syntheticQa')=1))) AND ${UNQUEUED_ANCHOR_SQL}`).bind(owner,owner,owner).first<{count:number}>();
- const retryable=await db().prepare("SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status')='failed' AND COALESCE(json_extract(data,'$.attempts'),0)<3").bind(owner).first<{count:number}>();
- const remaining=queue.queued+queue.running+Number(pending?.count||0)+Number(retryable?.count||0);
- return {enabled:prefs.memoryLearning?.enabled===true,updatedAt:prefs.memoryLearning?.updatedAt??null,model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',queue,backfill:{complete:remaining===0,remaining},lastRunAt:last?.last??null,counts:{active:Number(counts?.count||0),conflicts:visibleConflicts.length},conflicts:visibleConflicts.map(x=>{const c=JSON.parse(x.data);return {id:x.id,memoryId:c.memoryId,title:c.title,current:c.current,candidate:c.candidate,candidateEvidence:c.candidateEvidence,createdAt:x.created_at};})};
+ return checked.flatMap(item=>item?[item]:[]);
 }
 export async function resolveMemoryConflict(owner:string,id:string,decision:'keep'|'accept'){
  const row=await db().prepare("SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='memory-conflict' AND id=?").bind(owner,id).first<Row>();if(!row)throw new HttpError(404,'Conflict not found.');
- if(decision==='keep'){await db().prepare("DELETE FROM records WHERE owner=? AND kind='memory-conflict' AND id=? AND data=?").bind(owner,id,row.data).run();return memoryLearningStatus(owner);}
+ const conflictMatch="owner=? AND kind='memory-conflict' AND id=? AND data=? AND updated_at=?";
+ const conflictValues=[owner,id,row.data,row.updated_at] as const;
+ if(decision==='keep'){
+  const removed=await db().prepare(`DELETE FROM records WHERE ${conflictMatch}`).bind(...conflictValues).run();
+  if(!removed.meta.changes)throw new HttpError(409,'This memory review changed.');
+  return memoryLearningStatus(owner);
+ }
  const c=JSON.parse(row.data) as Data,a=await anchor(owner,c.anchorKind,c.anchorId);if(!a||!a.content.includes(c.candidateEvidence?.[0]?.quote||'\0'))throw new HttpError(409,'The supporting evidence changed.');
  const prior=JSON.parse(c.memorySnapshot),guard=anchorGuard(a),now=Date.now(),version=Number(prior.learned?.version||0)+1;
  const suppressed=JSON.stringify(await suppressionIds(owner,String(c.candidateFact.factKey||''),{factKeys:typeof prior.learned?.factKey==='string'?[prior.learned.factKey]:[],title:c.candidateFact.title,content:c.candidate,quotes:(c.candidateEvidence||[]).map((e:Data)=>e.quote).filter((q:unknown):q is string=>typeof q==='string')}));
  const next={...prior,title:c.candidateFact.title,content:c.candidate,reviewed:true,sourceIds:a.sourceId?[a.sourceId]:[],learned:{...prior.learned,...c.candidateFact,status:'active',version,observedAt:a.observedAt,evidence:c.candidateEvidence}};
  const noForget="NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='forget-tombstone' AND json_extract(data,'$.targetKind')='memory' AND json_extract(data,'$.targetId')=?)";
- const snapshot=db().prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-version',?,?,? WHERE ${guard.sql} AND ${noForget} AND ${noSuppressionSql} AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=?)`).bind(crypto.randomUUID(),owner,JSON.stringify({...prior,memoryId:c.memoryId,reason:'conflict accepted'}),now,now,owner,...guard.values,owner,c.memoryId,owner,suppressed,owner,c.memoryId,c.memorySnapshot,c.memoryUpdatedAt);
- const update=db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=? AND ${guard.sql} AND ${noForget} AND ${noSuppressionSql}`).bind(JSON.stringify(next),now,owner,c.memoryId,c.memorySnapshot,c.memoryUpdatedAt,owner,...guard.values,owner,c.memoryId,owner,suppressed);
- const writes=await db().batch([snapshot,update]);if(!writes[1]?.meta.changes)throw new HttpError(409,'The memory or evidence changed.');
- await db().prepare("DELETE FROM records WHERE owner=? AND kind='memory-conflict' AND id=? AND data=?").bind(owner,id,row.data).run();return memoryLearningStatus(owner);
+ const admitted=`EXISTS (SELECT 1 FROM records WHERE ${conflictMatch})`;
+ const snapshot=db().prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-version',?,?,? WHERE ${admitted} AND ${guard.sql} AND ${noForget} AND ${noSuppressionSql} AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=?)`).bind(crypto.randomUUID(),owner,JSON.stringify({...prior,memoryId:c.memoryId,reason:'conflict accepted'}),now,now,...conflictValues,owner,...guard.values,owner,c.memoryId,owner,suppressed,owner,c.memoryId,c.memorySnapshot,c.memoryUpdatedAt);
+ const update=db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=? AND ${admitted} AND ${guard.sql} AND ${noForget} AND ${noSuppressionSql}`).bind(JSON.stringify(next),now,owner,c.memoryId,c.memorySnapshot,c.memoryUpdatedAt,...conflictValues,owner,...guard.values,owner,c.memoryId,owner,suppressed);
+ // Consume this exact review only if the immediately preceding update succeeded in the same batch.
+ const consume=db().prepare(`DELETE FROM records WHERE ${conflictMatch} AND changes()=1`).bind(...conflictValues);
+ const writes=await db().batch([snapshot,update,consume]);
+ if(!writes[1]?.meta.changes)throw new HttpError(409,'The memory, review or evidence changed.');
+ return memoryLearningStatus(owner);
 }
 
 /** Jobs contain only identifiers. The evidence is re-read immediately before extraction. */
@@ -99,21 +148,28 @@ export async function enqueueMemorySource(owner:string,sourceId:string){
  for(const row of rows)await enqueueMemoryAnchor(owner,'source-document',row.id);
 }
 async function enqueueBackfill(owner:string,limit:number){
- const rows=(await db().prepare(`SELECT r.id,r.kind FROM records r WHERE r.owner=? AND ((r.kind='message' AND json_extract(r.data,'$.role')='user' AND COALESCE(json_extract(r.data,'$.privateCalculation'),0)<>1 AND COALESCE(json_extract(r.data,'$.generatedPrompt'),0)<>1 AND COALESCE(json_extract(r.data,'$.memoryPendingDelivery'),0)<>1 AND json_type(r.data,'$.content')='text' AND json_extract(r.data,'$.content') NOT LIKE '/%' AND json_extract(r.data,'$.content')<>'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.' AND ${SYNTHETIC_QA_SQL_EXCLUSION('r')}) OR (r.kind='source-document' AND ((json_extract(r.data,'$.ownerAuthored')=1 AND json_extract(r.data,'$.provider')='gmail') OR json_extract(r.data,'$.provider') IN ('notion','drive')) AND ${SYNTHETIC_QA_SQL_EXCLUSION('r')} AND NOT EXISTS (SELECT 1 FROM records ps WHERE ps.owner=r.owner AND ps.kind='source' AND ps.id=json_extract(r.data,'$.sourceId') AND json_extract(ps.data,'$.syntheticQa')=1))) AND ${UNQUEUED_ANCHOR_SQL} ORDER BY r.created_at DESC LIMIT ?`).bind(owner,owner,owner,limit).all<{id:string;kind:'message'|'source-document'}>()).results||[];
+ const rows=(await db().prepare(`SELECT r.id,r.kind FROM records r WHERE r.owner=? AND ${backfillCandidateSql} AND ${UNQUEUED_ANCHOR_SQL} ORDER BY r.created_at DESC LIMIT ?`).bind(owner,owner,owner,limit).all<{id:string;kind:'message'|'source-document'}>()).results||[];
  let n=0;for(const row of rows)if(await enqueueMemoryAnchor(owner,row.kind,row.id))n++;return n;
 }
+type AnchorParent = {sourceKey:string;id:string|null;data:string|null};
 async function anchor(owner:string,kind:string,id:string):Promise<Anchor|null>{
- const row=await db().prepare('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<Row>();if(!row)return null;const data=JSON.parse(row.data) as Data;
+ const row=await db().prepare('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<Row>();
+ return row ? anchorFromRow(owner,kind,row) : null;
+}
+async function anchorFromRow(owner:string,kind:string,row:Row,parent?:AnchorParent):Promise<Anchor|null>{
+ const id=row.id,data=JSON.parse(row.data) as Data;
  if(kind==='message'){
   if(data.role!=='user'||typeof data.content!=='string'||!data.content.trim()||data.content.startsWith('/')||data.generatedPrompt===true||data.privateCalculation===true||data.memoryPendingDelivery===true||data.syntheticQa===true||data.content==='Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.')return null;
   // Explicit habits enter the two-conversation, human-reviewed pathway. Do not
   // let the general extractor create an unreviewed preference from one turn.
   if(observeBehaviorCorrection({messageId:id,conversationId:String(data.conversationId||''),content:data.content,observedAt:row.created_at}))return null;
-  const conversation=await db().prepare("SELECT id FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner,data.conversationId).first();const origin=runtime().SITE_ORIGIN;if(!conversation||!origin)return null;
+  const conversation=parent&&parent.sourceKey===data.conversationId ? parent.id!==null : !!(await db().prepare("SELECT id FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner,data.conversationId).first());
+  const origin=runtime().SITE_ORIGIN;if(!conversation||!origin)return null;
   return {id,kind:'chat',content:data.content,ownerAuthored:true,observedAt:row.created_at,url:new URL('/chat-source/'+encodeURIComponent(id),origin).toString(),conversationId:data.conversationId,raw:row.data};
  }
  if(kind!=='source-document'||data.syntheticQa===true||!['gmail','drive','notion'].includes(data.provider)||(data.provider==='gmail'&&data.ownerAuthored!==true)||typeof data.learningBody!=='string'||!data.learningBody.trim()||typeof data.url!=='string'||!/^https:\/\//.test(data.url))return null;
- const parent=await db().prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").bind(owner,data.sourceId).first<{data:string}>();if(!parent)return null;const p=JSON.parse(parent.data);
+ const parentData=parent&&parent.sourceKey===data.sourceId ? parent.data : (await db().prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").bind(owner,data.sourceId).first<{data:string}>())?.data??null;
+ if(parentData===null)return null;const p=JSON.parse(parentData);
  // A machine-flagged synthetic source (or document) is never learning evidence.
  if(p.syntheticQa===true)return null;
  const expiry=typeof p.expiresAt==='number'?p.expiresAt:typeof p.expiresAt==='string'?(Date.parse(p.expiresAt)||Number(p.expiresAt)):Infinity;
@@ -122,7 +178,7 @@ async function anchor(owner:string,kind:string,id:string):Promise<Anchor|null>{
 }
 function anchorGuard(a:Anchor){
  if(a.kind==='chat')return {sql:"EXISTS (SELECT 1 FROM records a JOIN records c ON c.owner=a.owner AND c.kind='conversation' AND c.id=json_extract(a.data,'$.conversationId') WHERE a.owner=? AND a.kind='message' AND a.id=? AND a.data=?)",values:[a.id,a.raw]};
- return {sql:"EXISTS (SELECT 1 FROM records a JOIN records p ON p.owner=a.owner AND p.kind='source' AND p.id=json_extract(a.data,'$.sourceId') WHERE a.owner=? AND a.kind='source-document' AND a.id=? AND a.data=? AND json_extract(p.data,'$.revision')=json_extract(a.data,'$.parentRevision') AND json_extract(p.data,'$.docSyncToken')=json_extract(a.data,'$.syncToken') AND json_extract(p.data,'$.status') IN ('ready','stale') AND COALESCE(json_extract(p.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_extract(p.data,'$.expiresAt') IS NULL OR (CASE WHEN json_type(p.data,'$.expiresAt')='text' AND length(json_extract(p.data,'$.expiresAt'))>=20 THEN json_extract(p.data,'$.expiresAt')>? ELSE CAST(json_extract(p.data,'$.expiresAt') AS REAL)>? END)))",values:[a.id,a.raw,new Date().toISOString(),Date.now()]};
+ return {sql:"EXISTS (SELECT 1 FROM records a JOIN records p ON p.owner=a.owner AND p.kind='source' AND p.id=json_extract(a.data,'$.sourceId') WHERE a.owner=? AND a.kind='source-document' AND a.id=? AND a.data=? AND json_extract(p.data,'$.revision')=json_extract(a.data,'$.parentRevision') AND json_extract(p.data,'$.docSyncToken')=json_extract(a.data,'$.syncToken') AND json_type(p.data,'$.syntheticQa') IS NOT 'true' AND json_extract(p.data,'$.status') IN ('ready','stale') AND COALESCE(json_extract(p.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_extract(p.data,'$.expiresAt') IS NULL OR (CASE WHEN json_type(p.data,'$.expiresAt')='text' AND length(json_extract(p.data,'$.expiresAt'))>=20 THEN json_extract(p.data,'$.expiresAt')>? ELSE CAST(json_extract(p.data,'$.expiresAt') AS REAL)>? END)))",values:[a.id,a.raw,new Date().toISOString(),Date.now()]};
 }
 async function extract(owner:string,a:Anchor){
  if(!runtime().OPENAI_API_KEY)throw new Error('Model unavailable');
@@ -153,9 +209,11 @@ async function saveFact(owner:string,a:Anchor,fact:ReturnType<typeof parseMemory
  if(prior&&Number(prior.learned?.observedAt||0)>a.observedAt)return 'rejected';
  if(prior&&(prior.reviewed===true||prior.origin!=='auto'||(previous?.kind==='chat'&&a.kind!=='chat')||(distinctSources&&!duplicate))){
   if(prior.content===fact.content)return 'rejected';
-  const conflictId='memory-conflict-'+await hash(owner+'\0'+id+'\0'+a.id+'\0'+fact.content);
   const conflict={memoryId:id,title:prior.title,current:prior.content,candidate:fact.content,candidateEvidence:[evidence],candidateFact:fact,anchorKind:a.kind==='chat'?'message':'source-document',anchorId:a.id,memorySnapshot:existing!.data,memoryUpdatedAt:existing!.updated_at,sourceIds:[...new Set([...(Array.isArray(prior.sourceIds)?prior.sourceIds:[]),...(a.sourceId?[a.sourceId]:[])])]};
-  const created=await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-conflict',?,?,? WHERE ${enabled} AND ${guard.sql} AND ${noSuppressionSql} AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='forget-tombstone' AND json_extract(data,'$.targetKind')='memory' AND json_extract(data,'$.targetId')=?) AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=?)`).bind(conflictId,owner,JSON.stringify(conflict),now,now,...enabledBindings,owner,...guard.values,owner,suppressed,owner,id,owner,id,existing!.data,existing!.updated_at).run();
+  const raw=JSON.stringify(conflict);
+  // A detached card keeps its original URL when a changed proposal is issued.
+  const [versioned,legacy]=await Promise.all([hash('v2\0'+owner+'\0'+raw),hash(owner+'\0'+id+'\0'+a.id+'\0'+fact.content)]);
+  const created=await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-conflict',?,?,? WHERE ${enabled} AND ${guard.sql} AND ${noSuppressionSql} AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='forget-tombstone' AND json_extract(data,'$.targetKind')='memory' AND json_extract(data,'$.targetId')=?) AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=?) AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory-conflict' AND id=? AND data=?)`).bind('memory-conflict-'+versioned,owner,raw,now,now,...enabledBindings,owner,...guard.values,owner,suppressed,owner,id,owner,id,existing!.data,existing!.updated_at,owner,'memory-conflict-'+legacy,raw).run();
   return created.meta.changes?'conflict':'rejected';
  }
  // A correction must be newer when it comes from the same document or chat.
@@ -181,18 +239,77 @@ async function saveFact(owner:string,a:Anchor,fact:ReturnType<typeof parseMemory
 }
 export async function suppressAutoMemory(owner:string,factKey:string,details:SuppressionDetails={}){const ids=await suppressionIds(owner,factKey,details),now=Date.now();if(ids.length)await db().batch(ids.map(id=>db().prepare("INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'memory-suppression','{}',?,?)").bind(id,owner,now,now)));}
 
+type MemoryAnchorRequest = {id:string;kind:'message'|'source-document'};
+type MemoryAnchorRow = Row & {kind:string;parentId:string|null;parentData:string|null;parentKey:string|null};
+const MEMORY_EVIDENCE_BATCH_KEYS=100;
+const memoryParentPath="CASE a.kind WHEN 'message' THEN '$.conversationId' ELSE '$.sourceId' END";
+const memoryAnchorKey=(kind:string,id:string)=>JSON.stringify([kind,id]);
+
+async function readMemoryAnchorRows(owner:string,requests:MemoryAnchorRequest[]):Promise<MemoryAnchorRow[]>{
+ try{
+  // The eligibility check uses learningBody, not the duplicated document content or source aggregate.
+  return (await db().prepare(`WITH requested_memory_evidence AS (
+    SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.kind') AS kind FROM json_each(?)
+  )
+  SELECT a.id,a.kind,a.created_at,a.updated_at,p.id AS parentId,
+    CASE WHEN json_type(a.data,${memoryParentPath})='text' THEN json_extract(a.data,${memoryParentPath}) END AS parentKey,
+    CASE WHEN a.kind='source-document' AND json_valid(a.data) THEN json_remove(a.data,'$.content') ELSE a.data END AS data,
+    CASE WHEN a.kind='source-document' THEN
+      CASE WHEN json_valid(p.data) THEN json_remove(p.data,'$.content','$.captureKey') ELSE p.data END
+    END AS parentData
+  FROM requested_memory_evidence r CROSS JOIN records a ON a.id=r.id AND a.kind=r.kind AND a.owner=?
+  LEFT JOIN records p ON p.owner=a.owner
+    AND p.kind=CASE a.kind WHEN 'message' THEN 'conversation' ELSE 'source' END
+    AND p.id=json_extract(a.data,${memoryParentPath})
+    AND json_type(a.data,${memoryParentPath})='text'`)
+   .bind(JSON.stringify(requests),owner).all<MemoryAnchorRow>()).results||[];
+ }catch(error){
+  // An oversized read is safe to split. All other database errors still propagate.
+  if(requests.length<2||!memoryReadTooLarge(error))throw error;
+  const middle=Math.floor(requests.length/2);
+  return [...await readMemoryAnchorRows(owner,requests.slice(0,middle)),...await readMemoryAnchorRows(owner,requests.slice(middle))];
+ }
+}
+
+async function loadMemoryAnchors(owner:string,requests:Map<string,MemoryAnchorRequest>){
+ const anchors=new Map<string,Anchor|null>(),keys:MemoryAnchorRequest[]=[];
+ for(const [key,request] of requests){
+  if(batchMemoryId(request.id))keys.push(request);
+  else anchors.set(key,await anchor(owner,request.kind,request.id));
+ }
+ for(let start=0;start<keys.length;start+=MEMORY_EVIDENCE_BATCH_KEYS){
+  const rows=await readMemoryAnchorRows(owner,keys.slice(start,start+MEMORY_EVIDENCE_BATCH_KEYS));
+  for(const row of rows){
+   // Preserve the driver's original binding affinity for unusual legacy references.
+   const parent=batchMemoryId(row.parentKey) ? {sourceKey:row.parentKey,id:row.parentId,data:row.parentData} : undefined;
+   anchors.set(memoryAnchorKey(row.kind,row.id),await anchorFromRow(owner,row.kind,row,parent));
+  }
+ }
+ return anchors;
+}
+
 /** Fail closed if the exact original capture or owner message no longer exists. */
 export async function filterEligibleAutoMemories<T extends Data>(owner:string,memories:T[]):Promise<T[]>{
  const behaviorRows=await behaviorEvidenceRowsForMemories(owner,memories.filter(isBehaviorMemory));
- const checked=await Promise.all(memories.map(async memory=>{
-  // Machine-flagged synthetic QA records are never eligible for normal recall or lineage.
+ const requests=new Map<string,MemoryAnchorRequest>();
+ const proofs=memories.map(memory=>{
   if(isSyntheticQaRecord(memory))return false;
   if(isBehaviorMemory(memory))return !!behaviorRows.get(memory);
   if(!memory.learned?.evidence?.length)return memory.origin!=='auto';
-  const evidence=memory.learned?.evidence?.[0];if(!evidence||typeof evidence.anchorId!=='string'||typeof evidence.quote!=='string')return false;
-  const a=await anchor(owner,evidence.kind==='chat'?'message':'source-document',evidence.anchorId);
-  return !!a&&a.content.includes(evidence.quote)&&a.url===evidence.url&&await hash(a.content)===evidence.contentHash;
- }));return memories.filter((_,i)=>checked[i]);
+  const evidence=memory.learned.evidence[0];
+  if(!evidence||typeof evidence.anchorId!=='string'||typeof evidence.quote!=='string')return false;
+  const kind=evidence.kind==='chat'?'message':'source-document';
+  const key=memoryAnchorKey(kind,evidence.anchorId);
+  requests.set(key,{id:evidence.anchorId,kind});
+  return {key,quote:evidence.quote,url:evidence.url,contentHash:evidence.contentHash};
+ });
+ const anchors=await loadMemoryAnchors(owner,requests);
+ const checked=await Promise.all(proofs.map(async proof=>{
+  if(typeof proof==='boolean')return proof;
+  const a=anchors.get(proof.key);
+  return !!a&&a.content.includes(proof.quote)&&a.url===proof.url&&await hash(a.content)===proof.contentHash;
+ }));
+ return memories.filter((_,i)=>checked[i]);
 }
 /** Reviewed habits remain usable only while every exact owner correction still exists. */
 const isBehaviorMemory=(memory:Data)=>memory.origin==='behavior-correction'||memory.behaviorKey!==undefined||memory.learned?.reviewedBehavior===true;

@@ -797,6 +797,30 @@ Use one action lookup for saved IDs and stable draft keys. Return missing only f
 
 Keep a short-lived pointer to the most recently delivered dining message for each linked pair. Offer a dedicated model operation only for an open detail question. The router sees which field is missing, and the handler owns the original values. Recheck the exact pointer, pair and workflow revision before recording the owner's text. Confirming or declining a proposal, consenting to a search and checking an approval still require their existing reply bindings.
 
+## Retained Telegram lookup and disconnect settlement
+
+A named reply no longer uses the bounded list of recent messages. The same current-state predicates authorize direct lookup, implicit adoption, and background expiry. A disconnect removes its own local fields in a single conditional write while preserving unrelated settings and any newer pairing.
+
+## Scope Telegram setup readiness to its verified credential
+
+A positive provider readback for a stale connection cannot verify a successor. Registration and disconnect share the scoped settings comparison and merge only their own fields. New disconnect revisions distinguish an acknowledged removal from an absent record. Telegram orders already dispatched requests independently of this local generation.
+
+## Retire Telegram pairing codes with a connection change
+
+Use the local conditional owner update to advance the link revision after verified token replacement or acknowledged disconnect. Retire a previously issued code in the same database batch and compare the revision when issuing or redeeming a current code. The provider orders changes already in flight independently of the local database. Field-scoped Settings writes avoid restoring a stale connection and preserve complete values for submitted objects.
+
+## Retire unregistered booking and polling code
+
+Delete the unused invitation prototypes and former direct YouTube Atom reader while preserving their original tests in a pinned Git archive. Production invitations use the signed chat and reviewed Calendar actions. Current source and evidence behavior is covered through those signed entry points.
+
+## Admit a natural Calendar-only instruction for an offered event
+
+Use the latest affirmative instruction and an explicit Calendar destination. Keep the short Calendar copy command and reject mixed and negated directives. An ambiguity or missing details still requires clarification before an owner can prepare a draft.
+
+## Resolve a memory conflict in one storage transaction
+
+Require the captured conflict when recording an accepted version or updating a memory. Consume the conflict only after the scoped update succeeds in the same batch. Keep uses the same exact conflict identity. Read status with a grouped job inventory and bounded snapshots while retaining the existing evidence checks and legacy bindings.
+
 ## 3 December · Review before clearing a private journal
 
 Pause keeps saved entries and turns off reports. A separate journal action lets the person open a review of the current entry count, export a copy, and confirm erasing the entries and pausing the journal. The confirmation binds the current enrolment, consent revision and exact entry set. The store can clear only that reviewed diary and returns a receipt with no entry data. Existing growth reminders are separately saved workspace items with their own controls.

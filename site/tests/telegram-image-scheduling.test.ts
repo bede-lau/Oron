@@ -49,8 +49,21 @@ function fixture(t:Context,options:{google?:boolean}={}){
  const sqlite=new DatabaseSync(':memory:');
  t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
- const storage={putFailures:0,missing:false,onPut:undefined as undefined|(()=>Promise<void>),onRefInsert:undefined as undefined|(()=>Promise<void>)};
- const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...bound)=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)??null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>{if(storage.onRefInsert&&sql.startsWith('INSERT OR IGNORE INTO records')){const hook=storage.onRefInsert;storage.onRefInsert=undefined;await hook();}return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
+ const storage={putFailures:0,missing:false,onPut:undefined as undefined|(()=>Promise<void>),onRefInsert:undefined as undefined|(()=>Promise<void>),onRefPurge:undefined as undefined|(()=>Promise<void>)};
+ const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({
+  bind:(...bound)=>prepare(sql,bound),
+  first:async()=>sqlite.prepare(sql).get(...values)??null,
+  all:async()=>({results:sqlite.prepare(sql).all(...values)}),
+  run:async()=>{
+   if(storage.onRefInsert&&sql.startsWith('INSERT OR IGNORE INTO records')){
+    const hook=storage.onRefInsert;storage.onRefInsert=undefined;await hook();
+   }
+   if(storage.onRefPurge&&sql.startsWith('DELETE FROM records')&&sql.includes("kind='telegram-image-ref'")){
+    const hook=storage.onRefPurge;storage.onRefPurge=undefined;await hook();
+   }
+   return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};
+  },
+ });
  environment.DB={prepare,batch:async(statements:Statement[])=>{sqlite.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.run());sqlite.exec('COMMIT');return result;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
  const objects=new Map<string,Uint8Array>();
  const bucket={
@@ -64,7 +77,7 @@ function fixture(t:Context,options:{google?:boolean}={}){
  const consoles=(['log','info','warn','error','debug'] as const).map(name=>{const previous=console[name];console[name]=((...args:unknown[])=>{logs.push(args.map(arg=>typeof arg==='string'?arg:JSON.stringify(arg)).join(' '));}) as typeof console.log;return ()=>{console[name]=previous;};});
  t.after(()=>{globalThis.fetch=original;for(const restore of consoles)restore();delete environment.BUCKET;});
  const files=new Map<string,{unique:string;bytes:Uint8Array;path:string}>();
- const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[],getFile:0,downloads:0,getFileFails:false,rejectSends:0,onGetFile:undefined as undefined|(()=>void)};
+ const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[],getFile:0,downloads:0,getFileFails:false,rejectSends:0,onGetFile:undefined as undefined|(()=>void),webhookUrl:'',deletedWebhooks:0,beforeWebhookInfo:undefined as undefined|(()=>Promise<void>),beforeWebhookDelete:undefined as undefined|(()=>Promise<void>)};
  const model={routes:[] as RouterRequest[],extractions:[] as {types:string[];images:string[];request:Data}[],decisions:[] as {name:string;arguments:Data}[],events:[] as (Data|{status:number})[],routerUnavailable:false,other:0};
  const google={inserted:[] as Data[],writes:0,loseAcknowledgement:false,requests:[] as string[]};
  globalThis.fetch=async(input,init)=>{
@@ -88,8 +101,9 @@ function fixture(t:Context,options:{google?:boolean}={}){
    if(name==='sendMessage'){const message_id=1000+telegram.sent.length;telegram.sent.push({message_id,text:String(body!.text)});return Response.json({ok:true,result:{message_id}});}
    if(name==='editMessageReplyMarkup'){const button=body!.reply_markup.inline_keyboard[0][0];telegram.buttons.push({message_id:Number(body!.message_id),callback_data:String(button.callback_data),label:String(button.text)});return Response.json({ok:true,result:true});}
    if(name==='answerCallbackQuery'){telegram.answers.push(String(body!.text));return Response.json({ok:true,result:true});}
-   if(name==='sendChatAction'||name==='getMe'||name==='deleteWebhook')return Response.json({ok:true,result:true});
-   if(name==='getWebhookInfo')return Response.json({ok:true,result:{url:''}});
+   if(name==='sendChatAction'||name==='getMe')return Response.json({ok:true,result:true});
+   if(name==='deleteWebhook'){telegram.deletedWebhooks++;await telegram.beforeWebhookDelete?.();return Response.json({ok:true,result:true});}
+   if(name==='getWebhookInfo'){await telegram.beforeWebhookInfo?.();return Response.json({ok:true,result:{url:telegram.webhookUrl}});}
    throw new Error('Unexpected Telegram method '+name);
   }
   if(url.hostname==='api.openai.com'){
@@ -638,6 +652,63 @@ test('an unbooked provider slot stays unresolved until the explicit calendar-cop
  assert.equal(f.count('action'),1);assert.equal(f.google.writes,0);
 });
 
+test('an explicit Calendar-only follow-up resolves an offered session without authorizing booking or a write',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const session={...EVENT,start:'2026-12-15T14:00:00+00:00',end:'2026-12-15T15:00:00+00:00',offersBooking:true};
+ const offer={...session,start:null,end:null,clarification:'Which session should I use?'};
+ const conflictingAnswers=[
+  'Book the afternoon session and add it to my calendar',
+  'Add the afternoon session to my calendar and book it',
+  'Add this and reserve it on my calendar',
+  'Add me to the waitlist and put the class on my calendar',
+  'Add my name to the waitlist, then note the class on my calendar',
+  'Add my name to the waiting list and the class to my calendar',
+  'Add my daughter to the waitlist and the class to my calendar',
+  'Add my name to the waitlist, then mark the class on my calendar',
+  'Do not add the afternoon session to my calendar',
+  'Add neither the morning nor afternoon session to my calendar',
+  'Add no session to my calendar',
+  'Add nothing to my calendar',
+  '“Add the afternoon session to my calendar”',
+ ];
+ for(const [index,text] of conflictingAnswers.entries()){
+  f.model.events.push(offer,session);
+  assert.equal(await f.deliver(f.photo('conflict-'+index,{caption:SCHEDULE})),200);
+  assert.match(f.lastSent(),/Nothing is booked/);
+  assert.equal(await f.deliver(f.text('Calendar detail: '+text)),200,text);
+  assert.match(f.lastSent(),/Nothing is booked/,text);
+ }
+ f.model.events.push(offer,session);
+ assert.equal(await f.deliver(f.photo('two-sessions',{caption:SCHEDULE})),200);
+ assert.match(f.lastSent(),/Nothing is booked/);
+ const correction='Add only the afternoon session on Tuesday 15 December at 2 pm London time to my calendar';
+ assert.equal(await f.deliver(f.text('Calendar detail: '+correction)),200);
+ assert.deepEqual(f.model.extractions.at(-1)?.images,['data:image/jpeg;base64,'+base64(jpeg('two-sessions'))]);
+ assert.match(f.lastSent(),/Check the event details from your upload/);
+ assert.match(f.lastSent(),/15 Dec.*2pm to 3pm/);
+ assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+ assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
+ assert.equal(f.count('action'),1);
+ assert.equal(f.google.writes,0);
+});
+
+test('Calendar-only follow-ups preserve ordinary time abbreviations and names with periods',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const offered={...EVENT,offersBooking:true};
+ for(const [label,answer] of [
+  ['time','Add the 2 p.m. session to my calendar'],
+  ['name','Put the St. John’s session on my calendar'],
+ ]){
+  f.model.events.push(offered,offered);
+  assert.equal(await f.deliver(f.photo('offered-'+label,{caption:SCHEDULE})),200);
+  assert.match(f.lastSent(),/Nothing is booked/);
+  assert.equal(await f.deliver(f.text('Calendar detail: '+answer)),200);
+  assert.match(f.lastSent(),/Check the event details from your upload/);
+  assert.equal(f.count('action'),0);
+  assert.equal(f.google.writes,0);
+ }
+});
+
 test('the router can pause exact Calendar review commands without mutating the review or reading the image',async t=>{
  const context=t as unknown as Context,f=fixture(context);await f.link();
  assert.equal(await f.deliver(f.photo('owned',{caption:SCHEDULE})),200);
@@ -787,7 +858,7 @@ test('stored media payloads and references have a bounded life; tombstones stay 
  await f.deliver(f.photo('sweep'));
  assert.equal(f.refs().length,2);
  context.mock.timers.setTime(Date.now()+images.TELEGRAM_IMAGE_LIMITS.retentionMs+60_000);
- const swept=await images.sweepTelegramImages('owner',{chatId:String(CHAT),userId:String(USER)});
+ const swept=await images.sweepTelegramImages('owner');
  assert.equal(swept.references,2);assert.equal(f.refs().length,0);
  // Forget: deleting the chat removes waiting references in the same transaction as the privacy change.
  await f.deliver(f.photo('forgotten'));
@@ -898,4 +969,152 @@ test('an unlink while the attachment is being stored removes that upload',async 
  assert.equal(await f.deliver(update),200);
  assert.equal(f.objects.size,0);assert.equal(f.model.extractions.length,0);assert.equal(f.model.routes.length,0);
  assert.equal(f.status(update.update_id),'done');
+});
+
+
+for(const newerCount of [0,1,19,20,21,24,40]){
+ test(`an exact Telegram image reply keeps its retained target behind ${newerCount} uploads`,async t=>{
+  const context=t as unknown as Context,f=fixture(context);await f.link();
+  const named=f.photo('retained-target');
+  assert.equal(await f.deliver(named),200);
+  for(let i=1;i<=newerCount;i++){
+   context.mock.timers.setTime(NOW+i*100);
+   assert.equal(await f.deliver(f.photo('newer-'+i)),200);
+  }
+  assert.equal(f.refs().length,newerCount+1);
+  assert.equal(await f.deliver(f.replyTo(named,SCHEDULE)),200);
+  assert.deepEqual(f.model.extractions.map(item=>item.images),[['data:image/jpeg;base64,'+base64(jpeg('retained-target'))]]);
+  assert.match(f.lastSent(),/Check the event details from your upload/);
+  assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+  f.assertPrivate();
+ });
+}
+
+test('ineligible newer Telegram images cannot hide an eligible alternative from implicit selection',async t=>{
+ const context=t as unknown as Context,f=fixture(context);await f.link();
+ assert.equal(await f.deliver(f.photo('earlier-eligible')),200);
+ for(let i=1;i<=24;i++){
+  context.mock.timers.setTime(NOW+i*100);
+  assert.equal(await f.deliver(f.photo('forward-'+i,{forward_origin:{type:'hidden_user',sender_user_name:'Fixture',date:Math.floor(Date.now()/1000)}})),200);
+ }
+ context.mock.timers.setTime(NOW+2500);
+ assert.equal(await f.deliver(f.photo('later-eligible')),200);
+ assert.equal(f.refs().length,26);
+ assert.equal(await f.deliver(f.text(SCHEDULE)),200);
+ assert.equal(f.lastSent(),images.TELEGRAM_IMAGE_WHICH);
+ assert.equal(f.telegram.getFile,0);assert.equal(f.model.extractions.length,0);
+ assert.equal(f.refs().filter(ref=>ref.claimedBy!==null).length,0);
+ assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+ f.assertPrivate();
+});
+
+test('a delayed older Telegram image cleanup preserves references from the newly linked chat',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const wasLinked=f.photo('previous-chat');
+ assert.equal(await f.deliver(wasLinked),200);
+ const stale=f.photo('stale-cleanup');
+ const newChat={chat:f.chatOf(7002),from:f.from(9002)};
+ const fresh=f.photo('freshly-linked',newChat);
+ f.storage.onRefPurge=async()=>{
+  await f.link(7002,9002);
+  assert.equal(await f.deliver(fresh),200);
+  assert.deepEqual(f.refs().map(ref=>ref.fileId),['fileid_freshly-linked']);
+ };
+ assert.equal(await f.deliver(stale),200);
+ assert.deepEqual(f.refs().map(ref=>ref.fileId),['fileid_freshly-linked']);
+ assert.equal(await f.deliver(f.text(SCHEDULE,{...newChat,reply_to_message:fresh.message})),200);
+ assert.deepEqual(f.model.extractions.map(item=>item.images),[['data:image/jpeg;base64,'+base64(jpeg('freshly-linked'))]]);
+ assert.equal(f.google.writes,0);
+ f.assertPrivate();
+});
+
+
+test('implicit Telegram selection ignores malformed retained timestamps and non-boolean flags',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const valid=f.photo('valid-typed-reference');
+ await f.deliver(valid);
+ const corruptions:Array<(data:Data)=>void>=[
+  data=>{data.implicit=1;},
+  data=>{data.implicitUntil='invalid time';},
+  data=>{data.expiresAt='invalid time';},
+  data=>{delete data.claimedBy;},
+ ];
+ for(const [i,corrupt] of corruptions.entries()){
+  const upload=f.photo('malformed-'+i);
+  await f.deliver(upload);
+  const id='tgimg:'+CHAT+':'+upload.message.message_id;
+  const row=f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(id) as {data:string};
+  const data=JSON.parse(row.data);
+  corrupt(data);
+  f.sqlite.prepare("UPDATE records SET data=? WHERE id=? AND kind='telegram-image-ref'").run(JSON.stringify(data),id);
+ }
+ await f.deliver(f.text(SCHEDULE));
+ assert.deepEqual(f.model.extractions.map(item=>item.images),[['data:image/jpeg;base64,'+base64(jpeg('valid-typed-reference'))]]);
+ assert.equal(f.telegram.getFile,1);assert.equal(f.google.writes,0);
+ assert.equal(f.refs().filter(ref=>ref.claimedBy!==null&&ref.claimedBy!==undefined).length,1);
+ // The shared fixture assertion checks the shape of ordinary newly written rows.
+ f.sqlite.prepare("DELETE FROM records WHERE kind='telegram-image-ref' AND json_extract(data,'$.fileId') LIKE 'fileid_malformed-%'").run();
+ f.assertPrivate();
+});
+
+
+for(const timing of ['before provider delete','while provider delete is in flight'] as const){
+ test(`Telegram disconnect preserves a newer link and retained image ${timing}`,async t=>{
+  const f=fixture(t as unknown as Context);await f.link();
+  f.telegram.webhookUrl='https://synthetic.example/relay';
+  const updatePair=async()=>{
+   await f.link(7002,9002);
+   assert.equal(await f.deliver(f.photo('fresh-disconnect-ref',{chat:f.chatOf(7002),from:f.from(9002)})),200);
+   assert.deepEqual(f.refs().map(ref=>ref.chatId),['7002']);
+  };
+  if(timing==='before provider delete')f.telegram.beforeWebhookInfo=updatePair;
+  else f.telegram.beforeWebhookDelete=updatePair;
+  await assert.rejects(disconnectBot('owner'),error=>error instanceof Error&&'status' in error&&error.status===409);
+  const row=f.sqlite.prepare("SELECT value FROM keys WHERE key='settings:owner'").get() as {value:string};
+  assert.equal(JSON.parse(row.value).telegramChatId,'7002');
+  assert.deepEqual(f.refs().map(ref=>ref.chatId),['7002']);
+  assert.equal(f.telegram.deletedWebhooks,Number(timing==='while provider delete is in flight'));
+ });
+}
+
+test('Telegram disconnect leaves an unrelated settings edit made while remote removal is in flight',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ f.telegram.webhookUrl='https://synthetic.example/relay';
+ f.telegram.beforeWebhookDelete=async()=>{
+  f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.timeZone',?) WHERE key='settings:owner'").run('Pacific/Auckland');
+ };
+ await disconnectBot('owner');
+ const {value}=f.sqlite.prepare("SELECT value FROM keys WHERE key='settings:owner'").get() as {value:string};
+ assert.equal(JSON.parse(value).telegramChatId,undefined);
+ assert.equal(JSON.parse(value).timeZone,'Pacific/Auckland');
+ assert.equal(f.telegram.deletedWebhooks,1);
+});
+
+test('Telegram disconnect detects a fresh pairing of the same actor through the signed start command',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ f.telegram.webhookUrl='https://synthetic.example/relay';
+ f.telegram.beforeWebhookInfo=async()=>{
+  f.sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('telegram-link',JSON.stringify({owner:'owner',code:'synthetic-relink',expiresAt:NOW+60_000}),NOW);
+  assert.equal(await f.deliver(f.text('/start synthetic-relink')),200);
+  assert.equal(f.sqlite.prepare("SELECT value FROM keys WHERE key='telegram-link'").get(),undefined,'the real pairing command consumed its code');
+ };
+ await assert.rejects(disconnectBot('owner'),error=>error instanceof Error&&'status' in error&&error.status===409);
+ const {value}=f.sqlite.prepare("SELECT value FROM keys WHERE key='settings:owner'").get() as {value:string};
+ assert.equal(JSON.parse(value).telegramChatId,String(CHAT));
+ assert.equal(f.telegram.deletedWebhooks,0);
+});
+
+
+test('Telegram leaves the exact active connection unchanged if the remote disconnect response is lost',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ assert.equal(await f.deliver(f.photo('remote-disconnect-uncertain')),200);
+ f.telegram.webhookUrl='https://synthetic.example/relay';
+ f.telegram.beforeWebhookDelete=async()=>{throw new TypeError('fixture lost the remote response');};
+ const exact=()=>f.sqlite.prepare("SELECT value FROM keys WHERE key='settings:owner'").get();
+ const before=exact();
+ await assert.rejects(disconnectBot('owner'));
+ assert.deepEqual(exact(),before);
+ assert.equal(f.refs().length,1);
+ assert.equal(f.telegram.deletedWebhooks,1);
+ assert.equal(f.google.writes,0);
 });

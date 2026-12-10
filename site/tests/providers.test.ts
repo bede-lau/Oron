@@ -489,6 +489,33 @@ function databaseRow(id: string, name: string, amount: string) {
   } };
 }
 
+async function testOversizedGmailCalendarThreadsStopBeforeMessageReads() {
+  for (const size of [9, 24]) {
+    const { fetcher, calls } = mockFetcher(url => {
+      assert.ok(url.pathname.endsWith('/threads/thread-1'));
+      const messages = Array.from({ length: size }, (_, index) => ({ id: `message-${index}`, threadId: 'thread-1' }));
+      return json({ id: 'thread-1', messages });
+    });
+    const client = new GoogleClient('token', { fetcher });
+    await assert.rejects(client.getGmailThreadWithCalendarParts('thread-1'), /incomplete or oversized thread/i);
+    assert.equal(calls.length, 1);
+  }
+}
+
+async function testDeepGmailCalendarAttachmentsDiscloseIncompleteInspection() {
+  const invitation = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:fixture\r\nEND:VEVENT\r\nEND:VCALENDAR';
+  for (const levels of [34, 45]) {
+    let payload: Record<string, unknown> = { mimeType: 'text/calendar', body: { data: Buffer.from(invitation).toString('base64url') } };
+    for (let depth = 0; depth < levels; depth++) payload = { mimeType: 'multipart/mixed', parts: [payload] };
+    const { fetcher } = mockFetcher(url => url.pathname.endsWith('/messages')
+      ? json({ messages: [{ id: 'deep-message' }] })
+      : json({ id: 'deep-message', payload }));
+    const [document] = await new GoogleClient('token', { fetcher }).listGmailWithCalendarParts('subject:fixture', 1);
+    assert.equal(document.metadata.calendarPartsIncomplete, true);
+    assert.deepEqual(document.metadata.calendarParts, []);
+  }
+}
+
 await testNotionSearchAndBoundedBlockRead();
 await testNotionRejectsInvalidPageIdBeforeNetwork();
 await testNotionFetchesRootPaginationBeforeChildrenAndRendersTreeOrder();
@@ -497,6 +524,8 @@ await testConnectionChecksUseMetadataEndpointsOnly();
 await testGmailInboxMetadataAndBase64UrlBody();
 await testGmailHistoryProfileAndMessageAddedPagination();
 await testGmailCalendarSearchExposesIncompleteEmptyPages();
+await testOversizedGmailCalendarThreadsStopBeforeMessageReads();
+await testDeepGmailCalendarAttachmentsDiscloseIncompleteInspection();
 await testGmailDetailReadsAreBoundedOrderedAndStopAfterFailure();
 await testExplicitGmailSpamTrashScope();
 await testDriveListAndPlaintextExport();

@@ -43,15 +43,21 @@ function fixture(t: { after: (fn: () => void) => void }) {
   const failOnce = (match: (sql: string) => boolean, onFire?: () => void) => { failures.push({ match, onFire }); };
   const beforeRun: Array<{ match: (sql: string) => boolean; fn: () => void }> = [];
   const onceBeforeRun = (match: (sql: string) => boolean, fn: () => void) => { beforeRun.push({ match, fn }); };
+  const checkReadFailure = (sql: string) => {
+    const index = failures.findIndex(item => item.match(sql));
+    if (index >= 0) { const [failure] = failures.splice(index, 1); failure.onFire?.(); throw new Error('injected read failure'); }
+  };
   const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
     sql, values,
     bind: (...bound) => prepare(sql, bound),
     first: async () => {
-      const index = failures.findIndex(item => item.match(sql));
-      if (index >= 0) { const [failure] = failures.splice(index, 1); failure.onFire?.(); throw new Error('injected read failure'); }
+      checkReadFailure(sql);
       return sqlite.prepare(sql).get(...values) as Data || null;
     },
-    all: async () => ({ results: sqlite.prepare(sql).all(...values) as Data[] }),
+    all: async () => {
+      checkReadFailure(sql);
+      return { results: sqlite.prepare(sql).all(...values) as Data[] };
+    },
     run: async () => {
       const index = beforeRun.findIndex(item => item.match(sql));
       if (index >= 0) beforeRun.splice(index, 1)[0].fn();
@@ -1213,6 +1219,11 @@ test('with retrieval running, valid history citing a source outside the loaded/r
   assert.equal((saved.sourceRevisions as Data[]).find(ref => ref.id === 'src-h')?.revision, 3, 'committed under its validated history source revision');
 });
 
+function learnedEvidenceRead(sql:string){
+  return sql.startsWith('WITH requested_memory_evidence AS (') ||
+    sql.startsWith('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?');
+}
+
 test('a one-off evidence lookup failure never deletes a draft; a stale cleanup never deletes a concurrently changed row', async t => {
   const { insert, sqlite, failOnce, onceBeforeRun } = fixture(t);
   ownerSession(t, sqlite);
@@ -1224,7 +1235,7 @@ test('a one-off evidence lookup failure never deletes a draft; a stale cleanup n
   const draft = await store.create('owner', email, { ...context, autoMemoryGuards: await autoMemorySnapshots('owner', [memory]) });
   const exists = (id: string) => Number((sqlite.prepare('SELECT COUNT(*) AS n FROM records WHERE id=?').get(id) as { n: number }).n) === 1;
   // Operational uncertainty: the evidence anchor read fails once.
-  failOnce(sql => sql.startsWith('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?'));
+  failOnce(learnedEvidenceRead);
   const uncertain = await ROUTE_GET(new Request(`https://oron.test/api/actions/${draft.id}`));
   assert.equal(uncertain.status, 503, 'fails closed');
   assert.doesNotMatch(await uncertain.text(), /TRANSIENT_CANARY/);
@@ -1286,7 +1297,7 @@ test('an operational failure on the second evidence-anchor read is uncertainty, 
   const before = row();
   // The eligibility read succeeds; the snapshot read (second anchor lookup) fails once.
   let anchorReads = 0;
-  failOnce(sql => sql.startsWith('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?') && ++anchorReads === 2);
+  failOnce(sql => learnedEvidenceRead(sql) && ++anchorReads === 2);
   const uncertain = await ROUTE_GET(new Request(`https://oron.test/api/actions/${draft.id}`));
   assert.equal(uncertain.status, 503);
   assert.doesNotMatch(await uncertain.text(), /SECOND_READ_CANARY/);

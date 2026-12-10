@@ -676,3 +676,27 @@ The public API route implements only Google's callback challenge and notificatio
 The private Day projection reads confirmed workspace commitments through the existing commitment lifecycle. It renders separately scheduled follow-ups and deadlines from the saved timestamps. A coincident deadline and follow-up yields one row. The on-demand Telegram brief still omits these private rows.
 
 The recurring Telegram agenda can explicitly include an aggregate. Its local reader scans one bounded set of the student's existing goal and commitment records, applies the selected civil day, and returns a count or an unavailable status. The signed scheduler owns rechecking, quiet hours, the same verified chat, repeated-dispatch suppression and the dated receipt. Calendar metadata and the commitment aggregate remain independent sources.
+
+## Telegram temporary image authority
+
+Exact replies look up the retained message identity directly with owner, current pairing, privacy revision and expiry guards. Implicit reuse tests eligibility before determining uniqueness. Time-of-claim and cleanup apply the current database state. Disconnect fences its provider dispatch and local settlement against the original pairing revision.
+
+## Verify Telegram registrations for the current connection
+
+Registration pins the bot credential, relay configuration and saved connection generation. It checks before each provider call and records verified relay state only in an atomic update of the latest settings. Acknowledged disconnects advance the same generation, including runtime-only connections whose settings row was absent.
+
+## Scope Telegram identity and pairing to one generation
+
+Token replacement captures the current connection before calling Telegram, then atomically updates only that connection and retires its pending pairing code. An integration check caches only the verified username. Pairing issuance and redemption check the current generation and the code remains single use. Previously issued codes retain their original expiry and are retired on successful replacement or disconnection. The Settings API writes only explicitly submitted top-level fields, and Telegram token replacement uses the connection captured on request admission.
+
+## Batch workspace evidence and share provider projection
+
+The workspace checks a bounded batch of owner-scoped typed anchors and their exact current parents before serving learned memory. Linked evidence keeps the existing privacy and source constraints. The current Gmail and Calendar adapters share bounded MIME and HTML traversal.
+
+## Resolve a Calendar-only follow-up on an offered slot
+
+A pending sourced review accepts an explicit owner instruction to add, put or copy the selected event to a personal calendar. Its image and review stay bound to the original request. Advance to details review only. Preparing the action and approving it remain separate.
+
+## Bind memory conflict decisions to the captured review
+
+A memory conflict decision uses the owner, exact conflict row, stored timestamp, memory revision and supporting evidence. Accept records the old version, changes the memory and removes the same conflict in one D1 transaction. Keep conditionally removes only its captured conflict. The status endpoint reads the newest fifty conflicts in their existing order and checks exact owner-scoped anchors and snapshots in bounded batches.
