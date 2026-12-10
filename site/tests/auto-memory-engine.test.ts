@@ -134,3 +134,41 @@ test('learned chat memory is recalled in a separate conversation with its exact 
  globalThis.fetch=async (url,init)=>{assert.equal(String(url),'https://api.openai.com/v1/responses');const body=JSON.parse(String(init?.body));if(Array.isArray(body.tools)&&body.tools.some((x:Data)=>x.name==='classify_action_turn'))return Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'classifier',arguments:JSON.stringify({intent:'none',kind:null})}]});const data=JSON.parse(body.input[0].content);assert.equal(data.memories[0].evidence[0].quote,'My emails are usually short.');return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({summary:'You prefer short emails.',sections:[],sources:[{title:'Invented',url:'https://invented.test/fact'}],followUp:null}),annotations:[{type:'url_citation',url:'https://invented.test/fact'}]}]}]});};
  const result=await ask('owner','What do you remember about my email preferences?',false,undefined,'current');assert.equal(result.reply.sources[0]?.url,'https://oron.example/chat-source/evidence');assert.equal(result.reply.sources.length,1,'output annotations cannot authorize an invented citation');const saved=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get(result.id)?.data));assert.ok(saved.memoryIds.includes(memory.id));
 });
+
+test('reissuing a memory conflict on a changed memory creates a distinct review for old clients',async t=>{
+ const {insert,rows,sqlite}=fixture(t);
+ insert('conversation','conversation',{title:'Chat'});
+ insert('message','message',{role:'user',conversationId:'conversation',content:'My emails are usually short.'});
+ insert('manual','memory',{title:'Email length',content:'The owner prefers detailed emails.',origin:'user',reviewed:true});
+ await setMemoryLearning('owner',true,'Bede Lau');
+ fakeModel(t);
+ assert.equal((await refreshAutoMemory('owner')).conflicts,1);
+ const original=rows('memory-conflict')[0].id;
+ await resolveMemoryConflict('owner',original,'keep');
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','The owner prefers moderately long emails.'),updated_at=updated_at+1 WHERE id='manual'").run();
+ sqlite.prepare("DELETE FROM records WHERE kind='memory-learning-job'").run();
+ assert.equal((await refreshAutoMemory('owner')).conflicts,1);
+ const replacements=rows('memory-conflict');
+ assert.equal(replacements.length,1);
+ assert.notEqual(replacements[0].id,original);
+ await assert.rejects(resolveMemoryConflict('owner',original,'accept'),/Conflict not found/);
+ assert.equal(rows('memory')[0].content,'The owner prefers moderately long emails.');
+ assert.deepEqual(rows('memory-version'),[]);
+});
+
+test('an identical pending legacy conflict is retained during an extraction retry',async t=>{
+ const {insert,rows,sqlite}=fixture(t);
+ insert('conversation','conversation',{title:'Chat'});
+ insert('message','message',{role:'user',conversationId:'conversation',content:'My emails are usually short.'});
+ insert('manual','memory',{title:'Email length',content:'The owner prefers detailed emails.',origin:'user',reviewed:true});
+ await setMemoryLearning('owner',true,'Bede Lau');
+ fakeModel(t);
+ assert.equal((await refreshAutoMemory('owner')).conflicts,1);
+ const original=rows('memory-conflict')[0];
+ const legacyText=['owner','manual','message',original.candidate].join('\0');
+ const legacyId='memory-conflict-'+Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(legacyText))).toString('hex');
+ sqlite.prepare("UPDATE records SET id=? WHERE id=?").run(legacyId,original.id);
+ sqlite.prepare("DELETE FROM records WHERE kind='memory-learning-job'").run();
+ assert.equal((await refreshAutoMemory('owner')).conflicts,0);
+ assert.deepEqual(rows('memory-conflict').map(row=>row.id),[legacyId]);
+});
