@@ -20,6 +20,16 @@ const asPence=(v:unknown)=>{
 };
 const cap=(pence:number,r:Request)=>pence>0&&(r.inclusive?pence<=r.maxPence:pence<r.maxPence);
 const garmentSizes:Record<string,string>={s:'S',small:'S',m:'M',medium:'M',l:'L',large:'L',xl:'XL',xxl:'XXL'};
+export type RetailClothingCategory='shorts'|'t-shirt'|'hoodie';
+export function retailClothingSize(value:unknown):string|null{
+ if(typeof value!=='string')return null;
+ const key=value.toLowerCase();return Object.hasOwn(garmentSizes,key)?garmentSizes[key]:null;
+}
+export function retailClothingCategory(value:unknown):RetailClothingCategory|null{
+ const matches=rows(value).flatMap(row=>Object.entries(categories).filter(([,category])=>row.id===category.id&&row.slug===category.slug).map(([name])=>name as RetailClothingCategory));
+ return matches.length===1?matches[0]:null;
+}
+export function safeRetailProductName(value:unknown):value is string{return safeName(value);}
 const cash=(pence:number)=>'£'+(pence/100).toFixed(2);
 const answer=(summary:string,status:Result['status'],pending?:string):Result=>({reply:{summary,sections:[],sources:[],followUp:null},status,...(pending?{pending}:{})});
 

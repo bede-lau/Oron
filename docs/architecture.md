@@ -695,6 +695,14 @@ A pending sourced review accepts an explicit owner instruction to add, put or co
 
 A memory conflict decision uses the owner, exact conflict row, stored timestamp, memory revision and supporting evidence. Accept records the old version, changes the memory and removes the same conflict in one D1 transaction. Keep conditionally removes only its captured conflict. The status endpoint reads the newest fifty conflicts in their existing order and checks exact owner-scoped anchors and snapshots in bounded batches.
 
+### Reviewed price watch edits
+
+The watch settings review accepts an optional GBP threshold for an existing exact UK retail variant. The sealed review binds the new condition to the saved watch, enrollment, revision and expiry. Confirmation writes a single new revision. It retains the product, variant, cadence unless edited, destination, last verified price and delivery history. A changed threshold clears an alert held under its previous condition. Verification, stock gaps, quiet hours and transport settlement continue through the existing provider adapter and scheduler. The settings edit makes no retailer request.
+
+### Exact product variants in retail watches
+
+The approved retail source lane selects an adapter from the exact retailer URL. The SwiSh adapter retains existing numeric catalogue variants. The Hoopsfix Store API adapter resolves and verifies the public clothing parent and one selected child during review. A saved Hoopsfix watch reads the same child only and checks its reviewed parent, URL, size, freshness, GBP item price and stock. One lease per merchant and one existing publisher allowance reservation per request keep reads bounded. Both adapters return the same price observation to the existing baseline and crossing logic. The watch retains control of quiet hours, recipient binding and receipt settlement.
+
 ## Synchronizing the owner's local vault
 
 The Mac bridge owns filesystem scanning and sends an authenticated snapshot to the Site. A login LaunchAgent invokes the same bounded scanner every five minutes. The installer pins the vault directory identity and the runner keeps a single last-run receipt. An alternate local scheduler can invoke the same one-shot entry point.
@@ -702,3 +710,7 @@ The Mac bridge owns filesystem scanning and sends an authenticated snapshot to t
 The owner pairs one device in Sources. The Site stores the fingerprint of its random vault credential and uses it only for the vault and its export routes. Existing publication access, chat identity and other integrations remain independent.
 
 A staged inventory is separate from source records used in retrieval. The Site validates its digest and path count before publishing it in a D1 transaction. That transaction advances the snapshot, imports updates and makes missing source IDs ineligible. Retirement clears the old source body and queues its archived captures for removal. A content-free revision marker fences the old ID during routing and synthesis. Historical conversations remain readable. The retrieval and citation code keep using owner-scoped source IDs and revision fences.
+
+### Keep retailer and venue watch identities independent
+
+The watch review distinguishes a verified product variant from a fixed official concert feed and its optional title filter. Both use the existing watch record, scheduled read limits and private delivery receipt. For concert watches, Vortex keeps its existing source digest. Hope & Anchor adds its venue identity to the digest, so the same title filter can be saved for both venues without sharing a baseline or alert.

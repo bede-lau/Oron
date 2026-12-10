@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
 import {Log,LogLevel,Miniflare} from 'miniflare';
+import {hoopsfixChild,hoopsfixParent,hoopsfixQuote,hoopsfixXL} from './hoopsfix-watch-fixture.mjs';
 import {youtubePushAtom,youtubePushAtomEntry,youtubePushChallengeRequest,youtubePushSubscribeRequest,youtubePushUploadRequest} from './youtube-websub-fixture.ts';
 import {createService,readConfig,STUDENT_TOPIC_WATCH_PATH,TICK_PATH,tickHeaders} from '../../scheduler-service/index.mjs';
 
@@ -23,6 +24,8 @@ const watchKind='student-public-page-watch';
 const wordpressBase='https://public-api.wordpress.com/rest/v1.1/sites/';
 const postHome='https://terrytao.wordpress.com/';
 const concertFeed='https://www.vortexjazz.co.uk/events/?ical=1';
+const hopeHome='https://hopeandanchor.info/';
+const hopeFeed=hopeHome+'api/v1/events?status=all&limit=100';
 const postsIdentity=wordpressBase+'terrytao.wordpress.com?fields=ID,name,URL';
 const postsFeed=wordpressBase+'817149/posts/?number=20&order_by=date&order=DESC&fields=ID,site_ID,title,date,URL,status,type,password,excerpt';
 const youtubeChannel='UCsooa4yRKGN_zEE8iknghZA';
@@ -31,6 +34,7 @@ const youtubeApiKey='synthetic-youtube-provider-fixture';
 const techCrunchFeed='https://techcrunch.com/feed/';
 const govRobots='https://www.gov.uk/robots.txt';
 const apprenticeshipFeed='https://www.gov.uk/search/news-and-communications.atom?topic=aaeb7f58-d410-4c42-8775-05b0bdeceeea';
+const swishPriceEndpoint='https://swishbasketball.co.uk/api/2026-10/graphql.json';
 
 function post(id,published){
  return {ID:id,site_ID:817149,title:'Mathematics post '+id,date:new Date(published).toISOString(),
@@ -83,7 +87,7 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
     assert.equal(request.method,'POST');
     return pushHub(youtubePushSubscribeRequest(await request.text()));
    }
-   assert.equal(request.method,'GET');
+   assert.equal(request.method,url.href===swishPriceEndpoint?'POST':'GET');
    if(!addresses.includes(url.href)){
     unexpected.push(url.origin+url.pathname);
     throw new Error('Unexpected or redirected provider request');
@@ -237,6 +241,149 @@ test('compiled unattended agenda sends only one opted-in private commitment coun
  assert.ok(Number.isFinite(observations[0].left.commitmentCheckedAt));
  assert.equal(observations[0].right.commitmentStatus,undefined);
  assert.deepEqual(f.sends.slice(before).map(({chatId,text})=>[chatId,text]),[['101',target+' · 0 reminders · 0 study goals · 1 open commitment']]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled scheduler uses a revised shoe price target and delivers one actual crossing',{timeout:110_000},async t=>{
+ const home='https://swishbasketball.co.uk/products/nike-fixture',url=home+'?variant=12345';
+ let amount='80.00',reads=0;
+ const f=await openWorker(t,async(_address,request)=>{
+  const {variables}=await request.json();
+  assert.equal(variables.id,'gid://shopify/ProductVariant/12345');
+  assert.equal(request.headers.get('cookie'),null);
+  reads++;
+  return Response.json({data:{localization:{country:{isoCode:'GB'}},node:{__typename:'ProductVariant',
+   id:variables.id,selectedOptions:[{name:'UK Shoe Size',value:'9'}],availableForSale:true,currentlyNotInStock:false,
+   price:{amount,currencyCode:'GBP'},product:{id:'gid://shopify/Product/4321',handle:'nike-fixture',
+    title:'Nike Fixture Basketball Shoe',onlineStoreUrl:home,productType:'Footwear - Mens'}}}},
+   {headers:{date:new Date().toUTCString()}});
+ },[swishPriceEndpoint]);
+ await f.link(a,101);
+ await f.link(b,202);
+ const initial=await f.api(a,watchPath,{operation:'review',source:'retail-price',url,size:'9',
+  target:'50.00',currency:'GBP',region:'GB',hours:1,telegram:true});
+ await f.api(a,watchPath,{operation:'confirm',token:initial.token});
+ const watch=await f.result(a),start=f.sends.length;
+ const settings={operation:'reviewSchedule',id:watch.id,hours:1,target:'85.00'};
+ const due=async()=>{
+  const result=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+   .bind(Date.now()-1,watchKind,watch.id).run();
+  assert.equal(result.meta.changes,1);
+ };
+ const outcomes=[];
+ const dir=await mkdtemp(join(tmpdir(),'oron-price-target-worker-'));
+ const config=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_AUTOMATION_ID:'fixture-price-target',ORON_STATE_FILE:join(dir,'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(config.problems,[]);
+ let failure;
+ const service=createService(config,{log(){},async fetchImpl(href,request){
+  try{
+   const response=await f.worker.dispatchFetch(href,request);
+   assert.equal(response.status,200);
+   const current=await f.result(a);
+   outcomes.push({version:current.version,outcome:current.outcome,alerts:f.sends.length-start,at:Date.now()});
+   if(outcomes.length===1){
+    assert.match(current.outcome,/Baseline saved/);
+    const priorReads=reads;
+    const edit=await f.api(a,watchPath,{...settings,version:current.version});
+    assert.equal(edit.before.targetPence,5000);
+    assert.equal(edit.after.targetPence,8500);
+    const confirmation={operation:'confirmSchedule',confirmed:true,token:edit.token};
+    await f.api(b,watchPath,confirmation,409);
+    const result=await f.api(a,watchPath,confirmation);
+    assert.equal(result.id,watch.id);
+    assert.equal(result.terms.targetPence,8500);
+    assert.equal(result.terms.productId,watch.terms.productId);
+    assert.equal(result.terms.size,'9');
+    assert.equal(reads,priorReads);
+    await due();
+   }else if(outcomes.length===2){
+    assert.equal(outcomes[1].alerts,0);
+    assert.match(current.outcome,/No change/);
+    amount='95.00';
+    await due();
+   }else if(outcomes.length===3){
+    assert.equal(outcomes[2].alerts,0);
+    amount='70.00';
+    await due();
+   }else if(outcomes.length===4){
+    assert.equal(outcomes[3].alerts,1);
+    await due();
+   }
+   return response;
+  }catch(error){failure=error;throw error;}
+ }});
+ try{
+  await due();
+  await service.start();
+  const deadline=Date.now()+90_000;
+  while(service.health().ticks<5&&Date.now()<deadline&&!failure)await delay(100);
+ }finally{await service.stop();}
+ if(failure)throw failure;
+ assert.equal(service.health().failures,0);
+ assert.deepEqual(outcomes.map(row=>row.alerts),[0,0,0,1,1]);
+ assert.ok(outcomes[4].at-outcomes[0].at>=56_000);
+ assert.deepEqual(f.sends.slice(start).map(row=>row.chatId),['101']);
+ assert.match(f.sends[start].text,/£95.00 to £70.00 GBP · target £85.00/);
+ assert.equal(await f.result(b),undefined);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled unattended Hoopsfix watch checks one approved clothing size and alerts once',{timeout:85_000},async t=>{
+ let pence='4000';
+ const reads=[];
+ const f=await openWorker(t,(url,request)=>{
+  assert.equal(request.method,'GET');
+  reads.push(url);
+  return hoopsfixQuote(url,Date.now(),{pence});
+ },[hoopsfixParent,hoopsfixChild]);
+ await f.link(a,101);
+ await f.link(b,202);
+ const input={operation:'review',source:'retail-price',url:hoopsfixXL,size:'XL',target:'35.00',region:'GB',currency:'GBP',hours:1,telegram:true};
+ const review=await f.api(a,watchPath,input);
+ assert.equal(review.terms.productId,'503');
+ assert.equal(review.terms.variantId,'508');
+ assert.deepEqual(reads,[hoopsfixParent,hoopsfixChild]);
+ await f.api(b,watchPath,{operation:'confirm',token:review.token},409);
+ await f.api(a,watchPath,{operation:'confirm',token:review.token});
+ const watch=await f.result(a),start=f.sends.length;
+ const due=()=>f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+  .bind(Date.now()-1,watchKind,watch.id).run();
+ // The saved watch checks hourly. Keep the fixture's compressed wakes out of its setup minute.
+ await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+ await due();
+ const config=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_AUTOMATION_ID:'fixture-hoopsfix',ORON_STATE_FILE:join(await mkdtemp(join(tmpdir(),'oron-hoopsfix-')),'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(config.problems,[]);
+ const outcomes=[];
+ let fault;
+ const service=createService(config,{log(){},async fetchImpl(href,request){
+  try{
+   const response=await f.worker.dispatchFetch(href,request);
+   assert.equal(response.status,200);
+   outcomes.push({at:Date.now(),alerts:f.sends.length-start,outcome:(await f.result(a)).outcome});
+   if(outcomes.length<3){pence='3200';await due();}
+   return response;
+  }catch(error){fault=error;throw error;}
+ }});
+ try{
+  await service.start();
+  const deadline=Date.now()+65_000;
+  while(service.health().ticks<3&&Date.now()<deadline&&!fault)await delay(100);
+ }finally{await service.stop();}
+ if(fault)throw fault;
+ assert.equal(service.health().failures,0);
+ assert.deepEqual(outcomes.map(row=>row.alerts),[0,1,1]);
+ assert.ok(outcomes[2].at-outcomes[0].at>=28_000);
+ assert.equal(outcomes[0].outcome,'Baseline saved');
+ assert.equal(outcomes[1].outcome,'Price crossed your target');
+ assert.equal(outcomes[2].outcome,'No change');
+ assert.deepEqual(f.sends.slice(start).map(row=>row.chatId),['101']);
+ assert.match(f.sends[start].text,/Hoopsfix UK price watch/);
+ assert.match(f.sends[start].text,/UK size XL.*£40.00 to £32.00 GBP/);
+ assert.match(f.sends[start].text,/attribute_pa_size=xl/);
+ assert.equal(await f.result(b),undefined);
+ assert.deepEqual(reads,[hoopsfixParent,hoopsfixChild,hoopsfixChild,hoopsfixChild,hoopsfixChild]);
  assert.deepEqual(f.unexpected,[]);
 });
 
@@ -1149,6 +1296,113 @@ test('compiled TechCrunch watch seeds a silent baseline from its official RSS fe
   assert.equal(result.kind,'checked',JSON.stringify(result.watch));
   assert.equal(result.watch.outcome,'Baseline saved');
   assert.equal(reads,1);assert.deepEqual(f.sends,[]);assert.deepEqual(f.unexpected,[]);
+});
+
+test('Hope & Anchor concert watch sends one unattended alert and drops the cancelled gig',{timeout:100_000},async t=>{
+ const title='Blue Room headline show',stopTitle='Blue Room opening act';
+ const tomorrow=new Date(Date.now()+36*3_600_000).toISOString().slice(0,10);
+ const older=Date.now()-3600_000,requests=[];
+ const row=(id,title,status,updated)=>({
+  id,title,slug:'fixture-gig-'+id,date:tomorrow,doors_time:'19:30',status,updated_at:new Date(updated).toISOString(),
+  web_url:hopeHome+'#event/'+id,api_url:hopeHome+'api/v1/events/'+id,description:'fixture private-looking text outside the alert',
+ });
+ let phase=0,postedAt=Date.now();
+ const f=await openWorker(t,(address,request)=>{
+  requests.push([phase,address]);
+  assert.equal(request.headers.get('accept'),'application/json');
+  const rows=[row(701,'Blue Room earlier listing','upcoming',older)];
+  if(phase>0)rows.push(row(702,stopTitle,phase===1?'upcoming':'cancelled',postedAt));
+  if(phase>1)rows.push(row(703,title,'upcoming',postedAt));
+  if(phase>1)rows.push(row(704,'Other artist','upcoming',postedAt));
+  return Response.json({api_version:'1.0',data:rows,pagination:{total:rows.length,count:rows.length,limit:100,offset:0,next:null},
+   links:{self:hopeFeed,documentation:hopeHome+'developers/',venue:hopeHome+'api/v1/venue'}},
+   {headers:{date:new Date().toUTCString(),'cache-control':'public, max-age=60, s-maxage=300'}});
+ },[hopeFeed]);
+ await f.link(a,101);await f.link(b,202);
+ await f.api(a,watchPath,{operation:'review',source:'hope-anchor-concerts',url:concertFeed,hours:1,telegram:false},400);
+ const reply=await f.message(101,58801,'watch new gigs at Hope & Anchor in Islington matching Blue Room every hour and alert me here');
+ assert.match(reply,/Hope & Anchor listings matching “Blue Room”/);
+ assert.match(reply,/first check is silent/i);
+ const code=reply.match(/confirm watch [a-f0-9]{8}/i)?.[0];
+ assert.ok(code);
+ assert.match(await f.message(202,58802,code),/unavailable/i);
+ assert.match(await f.message(101,58803,code),/Watching Hope & Anchor listings matching “Blue Room”/);
+ const watch=await f.result(a);
+ assert.equal(watch.source,'hope-anchor-concerts');assert.equal(watch.url,hopeHome);assert.equal(watch.hours,1);
+ assert.deepEqual(await f.api(b,watchPath),{watches:[]});assert.deepEqual(requests,[]);
+ async function quiet(on){
+  const path='/api/student-workspace/notification-preferences';
+  const {version,grantVersion}=await f.api(a,path),now=Date.now();
+  const time=value=>new Date(value).toISOString().slice(11,16);
+  await f.api(a,path,{version,grantVersion,timeZone:'UTC',quietHours:{start:time(now+(on?-60:60)*60_000),end:time(now+120*60_000)}});
+ }
+ await quiet(true);
+ const dir=await mkdtemp(join(tmpdir(),'oron-hope-anchor-workerd-'));
+ const cfg=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_AUTOMATION_ID:'fixture-hope-anchor-venue',ORON_STATE_FILE:join(dir,'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(cfg.problems,[]);
+ const before=f.sends.length,checks=[];
+ let fault;
+ const service=createService(cfg,{log(){},async fetchImpl(url,request){
+  try{
+   const at=Date.now(),response=await f.worker.dispatchFetch(url,request);
+   assert.equal(response.status,200);
+   const current=await f.result(a);
+   checks.push({at,current,sends:f.sends.length-before});
+   phase++;
+   if(phase===1)postedAt=Date.now();
+   if(phase===2)await quiet(false);
+   if(phase<4){
+    const next=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+     .bind(Date.now(),watchKind,current.id).run();
+    assert.equal(next.meta.changes,1);
+    await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+   }
+   return response;
+  }catch(error){fault=error;throw error;}
+ }});
+ try{
+  await service.start();
+  const deadline=Date.now()+88_000;
+  while(service.health().ticks<4&&Date.now()<deadline&&!fault)await delay(100);
+ }finally{await service.stop();}
+ if(fault)throw fault;
+ assert.equal(service.health().failures,0);assert.equal(checks.length,4);
+ assert.ok(checks[3].at-checks[0].at>=44_000);
+ assert.equal(checks[0].current.outcome,'Baseline saved');
+ assert.equal(checks[1].current.alert,'Waiting for quiet hours to end');
+ assert.equal(checks[2].current.outcome,'New Hope & Anchor listings');
+ assert.equal(checks[3].current.outcome,'No change');
+ assert.deepEqual(checks.map(check=>check.sends),[0,0,1,1]);
+ const [alert]=f.sends.slice(before);
+ assert.equal(alert.chatId,'101');
+ assert.match(alert.text,/Hope & Anchor listings · 1 new listing/);
+ assert.match(alert.text,/Blue Room headline show · Doors .* 19:30 \(London\)/);
+ assert.ok(alert.text.includes(hopeHome+'#event/703'));
+ assert.doesNotMatch(alert.text,/opening act|earlier listing|Other artist|private-looking text/);
+ assert.deepEqual(requests,[[0,hopeFeed],[1,hopeFeed],[2,hopeFeed],[3,hopeFeed]]);
+ assert.deepEqual(f.unexpected,[]);
+ assert.match(await f.message(101,58804,'pause watch',{reply_to_message:{
+  message_id:alert.messageId,chat:{id:101,type:'private'},from:{id:123456,is_bot:true},
+ }}),/Watch paused/);
+ assert.equal((await f.result(a)).status,'paused');
+});
+
+test('compiled Hope & Anchor watch reads its official event API and sets a silent baseline',{
+ timeout:45_000,skip:process.env.ORON_TEST_LIVE_HOPE_ANCHOR!=='1',
+},async t=>{
+ const statuses=[];
+ const f=await openWorker(t,async address=>{
+  const response=await fetch(address,{method:'GET',redirect:'error',signal:AbortSignal.timeout(12_000)});
+  statuses.push(response.status);
+  return response;
+ },[hopeFeed]);
+ await f.save(a,'hope-anchor-concerts');
+ const tick=await f.worker.dispatchFetch(origin+TICK_PATH,{method:'POST',headers:tickHeaders(schedulerSecret,Date.now(),{automationId:'fixture-hope-anchor-live-read'}),body:'{}'});
+ assert.equal(tick.status,200);
+ const watch=await f.result(a);
+ assert.equal(watch.outcome,'Baseline saved');assert.ok(watch.verifiedAt);
+ assert.deepEqual(statuses,[200]);assert.deepEqual(f.sends,[]);assert.deepEqual(f.unexpected,[]);
 });
 
 test('compiled GOV.UK apprenticeship watch sends one unattended alert after quiet hours and accepts a bound Telegram reply',{timeout:115_000},async t=>{
