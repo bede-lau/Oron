@@ -401,3 +401,9 @@ This candidate combines #263, #267 and #270 on the study-group branch. It retain
 ### 3 December · F06 reviewed journal clearing
 
 The next journal slice adds an explicit entry-clear review, current count, optional export and a receipt. Ordinary pause retains entries. A confirmed clear pauses the journal and removes its own evidence for reports. Separately saved growth reminders keep their normal workspace controls. Verification uses synthetic owner and student data. Apple Watch remains deferred.
+
+## 10 December · F07 private CSV expense batches
+
+Students can review and save up to 20 selected expenses from a local CSV. The review shows each date, amount, currency and category. A failed confirmation can be retried with the same approval. Equal amounts on different rows remain distinct. When selected rows overlap a previously recorded import, the review names the affected rows and stops the whole batch.
+
+The earlier compiled app returned 404 on batch review. The new Worker fixture committed three selected expenses with mixed currencies, replayed simultaneous confirmation, refused an overlapping approval, preserved the receipt through a later edit and blocked a pending write after access was revoked. Chromium verified both single and batch setup, a cancelled review, replacement of the local file, and recovery after a lost save response. The file, filename, descriptions and unselected rows stayed on the device. The fixture uses synthetic accounts. Publication and independent student acceptance remain pending.
