@@ -1,4 +1,4 @@
-import {readFile,readdir,mkdir,realpath,lstat,open,rename,unlink} from 'node:fs/promises';
+import {readdir,mkdir,realpath,lstat,open,rename,unlink} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join,resolve,relative} from 'node:path';
 import {homedir} from 'node:os';

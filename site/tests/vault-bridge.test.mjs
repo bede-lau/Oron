@@ -91,7 +91,7 @@ test('unchanged exports are not uploaded as local edits on repeated synchronizat
 test('changing files during staging aborts without publishing an incomplete scan',async t=>{
  const root=await fixture(t);const original=join(root,'Original.md');
  await writeFile(original,'Evidence');
- const mock=server('',(url,body)=>{
+ const mock=server('',url=>{
   if(url.pathname.endsWith('/stage'))return {ok:true};
  });
  const mutate=async(input,init)=>{

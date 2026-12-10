@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -94,7 +94,6 @@ test('compiled bridge follows a rename, retires deleted originals and removes ol
 
  const root=f.root;
  await writeFile(join(root,'Condor Overview.md'),'Condor bench trial. See [[wiki/sources/Trial]].');
- const {mkdir}=await import('node:fs/promises');
  await mkdir(join(root,'raw'));
  await mkdir(join(root,'wiki','sources'),{recursive:true});
  const wiki=join(root,'wiki','sources','Trial.md');
@@ -112,7 +111,9 @@ test('compiled bridge follows a rename, retires deleted originals and removes ol
  assert.doesNotMatch(JSON.stringify(f.calls.at(-1).sources),/77 dB|69 dB|OLD-COPY-901/);
  const steady=await f.bridge();
  assert.equal(steady.sources,3);
- assert.match((await f.citation(original)).text,/Revision\s+1/);
+ const originalId=new URL(original).pathname.split('/').at(-1);
+ const unchanged=await f.database.prepare("SELECT data->>'$.revision' AS revision FROM records WHERE id=?").bind(originalId).first();
+ assert.equal(unchanged.revision,1);
 
  await rename(initial,moved);
  await writeFile(wiki,'---\nraw_sources: ["[[raw/Revised location#Decision]]"]\n---\nBench report.');
