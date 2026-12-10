@@ -820,3 +820,9 @@ Use the latest affirmative instruction and an explicit Calendar destination. Kee
 ## Resolve a memory conflict in one storage transaction
 
 Require the captured conflict when recording an accepted version or updating a memory. Consume the conflict only after the scoped update succeeds in the same batch. Keep uses the same exact conflict identity. Read status with a grouped job inventory and bounded snapshots while retaining the existing evidence checks and legacy bindings.
+
+## 3 December · Review before clearing a private journal
+
+Pause keeps saved entries and turns off reports. A separate journal action lets the person open a review of the current entry count, export a copy, and confirm erasing the entries and pausing the journal. The confirmation binds the current enrolment, consent revision and exact entry set. The store can clear only that reviewed diary and returns a receipt with no entry data. Existing growth reminders are separately saved workspace items with their own controls.
+
+Use the reviewed Health import's separation of clear and disconnect with a journal-specific transactional fence. A new journal generation prevents a stale read or write from bringing back cleared entries. Prefer the existing revision-based preference and request-recovery patterns. Ediurnum separates entry clearing, full reset and local export. The Journal project keeps deletion markers so old synchronization state cannot restore deleted content. [Ediurnum](https://github.com/ZZELAV/ediurnum) · [Journal](https://github.com/olisimmonds/journal)

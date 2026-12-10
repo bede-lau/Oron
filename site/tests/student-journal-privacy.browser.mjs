@@ -17,7 +17,7 @@ test('a stale overview choice cannot re-enable a paused private journal',async t
   name:'journal-privacy-fixture',resolveId(id){if(id===entry)return '\0journal-privacy';},load(id){if(id==='\0journal-privacy')return "import React from 'react';import {createRoot} from 'react-dom/client';import Journal from '/app/student-journal.tsx';createRoot(document.querySelector('#root')).render(React.createElement(Journal));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const js=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
- const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());const errors=[],requests=[];let withholdOverview=false;
+ const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());const errors=[],requests=[];let withholdOverview=false,dropClearConfirmResponse=false;
  async function open(actor,label){
   const context=await browser.newContext(),page=await context.newPage();page.setDefaultTimeout(5000);page.on('pageerror',error=>errors.push(error.message));
   await page.route('https://student.example.test/',async route=>{assert.equal((await f.landing(actor)).branch,'StudentShell');await route.fulfill({contentType:'text/html',body:'<!doctype html><div id="root"></div><script type="module" src="'+entry+'"></script>'});});
@@ -27,6 +27,9 @@ test('a stale overview choice cannot re-enable a paused private journal',async t
    const response=await f.request(actor,url.pathname+url.search,request.method(),body);let payload=await response.text();
    if(withholdOverview&&actor==='student-a'&&url.pathname===path&&request.method()==='GET'){
     withholdOverview=false;payload=JSON.stringify({...JSON.parse(payload),overview:null});
+   }
+   if(dropClearConfirmResponse&&actor==='student-a'&&url.pathname===path+'/clear'&&body?.operation==='confirm'){
+    dropClearConfirmResponse=false;await route.abort('failed');return;
    }
    await route.fulfill({status:response.status,contentType:'application/json',body:payload});
   });
@@ -38,6 +41,7 @@ test('a stale overview choice cannot re-enable a paused private journal',async t
  const saved=page=>page.getByRole('region',{name:'Saved journal entries'});
  const current=await open('student-a','current');await button(current,'Enable journal').click();
  await current.getByLabel('Reflection',{exact:true}).fill('Retained private note.');await button(current,'Save entry').click();await saved(current).getByText('Retained private note.',{exact:true}).waitFor();
+ assert.equal(typeof requests.find(row=>row.label==='current'&&row.path===path&&row.method==='POST')?.body?.preferencesRevision,'string','entry writes carry the current signed preference revision');
  await button(current,'Enable weekly overview').click();await report(current).waitFor();
  for(const [date,note] of [['2026-11-18','Earlier private note one.'],['2026-11-19','Earlier private note two.'],['2026-11-20','Earlier private note three.']]){
   const response=await f.request('student-a',path,'POST',{date,mood:4,note,requestId:crypto.randomUUID()});assert.equal(response.status,201);
@@ -91,5 +95,47 @@ test('a stale overview choice cannot re-enable a paused private journal',async t
 	 const overviewRefreshed=current.waitForResponse(response=>new URL(response.url()).pathname===path&&response.request().method()==='GET');
 	 await button(current,'Refresh weekly overview').click();await overviewRefreshed;await report(current).waitFor();
  assert.equal(requests.filter(row=>row.label==='current'&&row.path===path+'/preferences'&&row.method==='POST').length,writesBeforeRecovery+1,'overview recovery adds no preference write');
+
+ // Clear review is available while paused. Cancel must preserve the journal and settings.
+ await button(current,'Pause journal').click();await button(current,'Enable journal').waitFor();
+ await button(current,'Review clearing all entries').click();
+ const clearPanel=current.getByRole('region',{name:'Review journal clear'});
+ await clearPanel.waitFor();assert.equal(await clearPanel.getByRole('heading',{name:'Review journal clear'}).evaluate(node=>document.activeElement===node),true,'review focus moves to its heading');
+ await clearPanel.getByText('This will erase 4 saved entries, pause the journal and turn off weekly reports. This cannot be undone.',{exact:true}).waitFor();
+ assert.equal(await button(current,'Export entries before clearing').isEnabled(),true);
+ assert.deepEqual((await preferences()).preferences,{enabled:false,overview:false},'opening a review does not mutate paused preferences');
+ const firstReview=requests.filter(row=>row.label==='current'&&row.path===path+'/clear'&&row.body?.operation==='review').at(-1);
+ assert.equal(typeof firstReview?.body?.preferencesRevision,'string','clear review is bound to the current preference revision');
+ await button(current,'Cancel').click();await button(current,'Review clearing all entries').waitFor();
+ assert.deepEqual((await preferences()).preferences,{enabled:false,overview:false});
+ assert.equal((await (await f.request('student-a',path)).json()).entries.length,4,'cancel leaves all entries saved');
+
+ // The server commits once, the browser loses the response, and the exact token retry recovers its receipt.
+ await button(current,'Review clearing all entries').click();await clearPanel.waitFor();
+ const review=requests.filter(row=>row.label==='current'&&row.path===path+'/clear'&&row.body?.operation==='review').at(-1);
+ assert.equal(typeof review?.body?.preferencesRevision,'string');
+ dropClearConfirmResponse=true;
+ await button(current,'Delete entries and pause journal').click();
+ await clearPanel.getByRole('alert').waitFor();await button(current,'Retry same clear request').waitFor();
+ assert.equal(await current.getByText('Retained private note.',{exact:true}).count(),0,'a lost clear acknowledgement never leaves the old reflection visible');
+ assert.equal((await (await f.request('student-a',path)).json()).entries.length,0,'the lost response followed a committed clear');
+ const recovered=current.waitForResponse(response=>new URL(response.url()).pathname===path+'/clear'&&response.status()===200&&response.request().postDataJSON().operation==='confirm');
+ await button(current,'Retry same clear request').click();assert.equal((await recovered).status(),200);
+ await button(current,'Enable journal').waitFor();
+ assert.deepEqual((await preferences()).preferences,{enabled:false,overview:false},'confirmation leaves the journal paused with reports off');
+ assert.equal((await (await f.request('student-a',path)).json()).entries.length,0,'the recovered receipt does not restore entries');
+ const confirmations=requests.filter(row=>row.label==='current'&&row.path===path+'/clear'&&row.body?.operation==='confirm');
+ assert.equal(confirmations.length,2);assert.equal(confirmations[0].body.token,confirmations[1].body.token,'retry submits the identical review token');
+
+ // Cancel after another lost acknowledgement refreshes before any prior editor/view can return.
+ await button(current,'Enable journal').click();await current.getByLabel('Reflection',{exact:true}).fill('Second private note.');await button(current,'Save entry').click();await saved(current).getByText('Second private note.',{exact:true}).waitFor();
+ await button(current,'Review clearing all entries').click();await clearPanel.waitFor();dropClearConfirmResponse=true;
+ await button(current,'Delete entries and pause journal').click();await clearPanel.getByRole('alert').waitFor();
+ assert.equal(await current.getByText('Second private note.',{exact:true}).count(),0,'an uncertain second clear also hides private reflections');
+ await button(current,'Cancel').click();
+ await button(current,'Enable journal').waitFor();
+ assert.equal(await current.getByText('Second private note.',{exact:true}).count(),0,'cancel only shows the fresh server read, not stale local content');
+ assert.equal((await (await f.request('student-a',path)).json()).entries.length,0,'cancel after a committed request does not undo the clear');
+ assert.equal((await (await f.request('student-b',path)).json()).entries.length,1,'clearing one student leaves the peer journal intact');
  assert.deepEqual(errors,[]);
 });
