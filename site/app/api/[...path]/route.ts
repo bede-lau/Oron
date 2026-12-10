@@ -858,6 +858,19 @@ async function handle(request:Request){
    const actor=(await authenticatedRequest(request)).userId;
    if(!groupPilotAllowed(actor))throw new HttpError(404,'Group or invitation not found.');
    const groups=await import('@/lib/oron/group-coordination');
+   if(method==='POST'&&path[1]&&path[2]==='ask'&&!path[3]){
+    const {answerGroupQuestion}=await import('@/lib/oron/group-answer');
+    return json(await answerGroupQuestion(actor,path[1],await jsonBody(request),request.signal));
+   }
+   if(method==='POST'&&path[1]&&path[2]==='share-answer'&&!path[3]){
+    const {shareGroupAnswer}=await import('@/lib/oron/group-answer');
+    return json(await shareGroupAnswer(actor,path[1],await jsonBody(request)));
+   }
+   if(method==='GET'&&(path.length===1||(path.length===2&&!path[1]))){
+    const url=new URL(request.url),cursors=url.searchParams.getAll('after');
+    if([...url.searchParams.keys()].some(key=>key!=='after')||cursors.length>1)throw new HttpError(400,'Choose one valid group directory cursor.');
+    return json(await groups.listStudentGroups(actor,cursors[0]??null));
+   }
    if(method==='POST'&&!path[1])return json(await groups.createGroup(actor,await jsonBody(request)),201);
    if(path[1]&&!path[2]){
     if(method==='GET')return json(await groups.readGroup(actor,path[1]));

@@ -19,6 +19,6 @@ export default async function GroupPilotAccessPage() {
       <label className="block text-sm font-medium" htmlFor="pilot-account-id">Your Oron account ID</label>
       <input className="w-full rounded-md border border-border bg-background px-3 py-2 text-base" id="pilot-account-id" value={userId} readOnly autoComplete="off" />
     </div>
-    {admitted && <Link className="inline-block text-sm underline" href="/group-coordination">Start a study group</Link>}
+    {admitted && <Link className="inline-block text-sm underline" href="/group-coordination">My groups</Link>}
   </main>;
 }
