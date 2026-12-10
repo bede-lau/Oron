@@ -39,32 +39,38 @@ export async function approvedObservationConnectionGuard(owner: string, action: 
   return connection ? observationConnectionGuard(owner, { ...connection, approvalHash }) : null;
 }
 
-async function approvedObservationAccess(owner: string, action: ActionRecord) {
+type ObservationAuthorization = (guard: NonNullable<Awaited<ReturnType<typeof approvedObservationConnectionGuard>>>) => Promise<boolean>;
+
+async function approvedObservationAccess(owner: string, action: ActionRecord, authorize: ObservationAuthorization) {
   const original = await googleConnection(owner);
-  if (!original || !await approvedObservationConnectionGuard(owner, action, original.ref)) return null;
+  if (!original) return null;
+  const stillApproved = async () => {
+    const connection = await approvedObservationConnectionGuard(owner, action, original.ref);
+    return !!connection && await authorize(connection);
+  };
+  if (!await stillApproved()) return null;
   const token = await googleToken(owner);
-  if (!await approvedObservationConnectionGuard(owner, action, original.ref)) return null;
   const { field, fingerprint } = original.ref;
-  return { token, connection: { field, fingerprint, approvalHash: action.approval?.connectionHash } };
+  return { token, stillApproved, connection: { field, fingerprint, approvalHash: action.approval?.connectionHash } };
 }
 
-async function observeGmailReply(owner: string, action: ActionRecord): Promise<ObservationProof | null> {
+async function observeGmailReply(owner: string, action: ActionRecord, authorize: ObservationAuthorization): Promise<ObservationProof | null> {
   if (action.payload.kind !== 'email' || action.receipt?.provider !== 'gmail' || !action.executionId
     || action.target?.type !== 'account' || !action.target.id) return null;
-  const access = await approvedObservationAccess(owner, action);
+  const access = await approvedObservationAccess(owner, action, authorize);
   if (!access) return null;
   const id = await readReviewedGmailReply({
     token: access.token, sentId: action.receipt.externalId, executionId: action.executionId,
-    sender: action.target.id, recipient: action.payload.to,
+    sender: action.target.id, recipient: action.payload.to, stillApproved: access.stillApproved,
   });
   return id ? { id, connection: access.connection, gmailDomainVerified: true } : null;
 }
 
-async function observeTaskCompletion(owner: string, action: ActionRecord): Promise<ObservationProof | null> {
+async function observeTaskCompletion(owner: string, action: ActionRecord, authorize: ObservationAuthorization): Promise<ObservationProof | null> {
   if (action.payload.kind !== 'task' || action.receipt?.provider !== 'tasks' || !action.executionId
     || action.target?.type !== 'account' || !action.target.id) return null;
-  const access = await approvedObservationAccess(owner, action);
-  if (!access) return null;
+  const access = await approvedObservationAccess(owner, action, authorize);
+  if (!access || !await access.stillApproved()) return null;
   const proof = await readReviewedTaskCompletion({
     action: action.payload, listId: action.target.id, id: action.receipt.externalId, executionId: action.executionId,
     since: action.executionStartedAt ?? action.createdAt, token: access.token,
