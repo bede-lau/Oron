@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
 import {Log,LogLevel,Miniflare} from 'miniflare';
 import {hoopsfixChild,hoopsfixParent,hoopsfixQuote,hoopsfixXL} from './hoopsfix-watch-fixture.mjs';
+import {farePayload,stations as fareStations} from './student-tube-fare-fixture.mjs';
 import {youtubePushAtom,youtubePushAtomEntry,youtubePushChallengeRequest,youtubePushSubscribeRequest,youtubePushUploadRequest} from './youtube-websub-fixture.ts';
 import {createService,readConfig,STUDENT_TOPIC_WATCH_PATH,TICK_PATH,tickHeaders} from '../../scheduler-service/index.mjs';
 
@@ -59,7 +60,7 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
   d1Databases:['DB'],log:new Log(LogLevel.WARN),
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,41).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_PUBLIC_WATCH_PARTICIPANTS:roster,STUDENT_BUS_ARRIVALS_PARTICIPANTS:roster,
-   STUDENT_TUBE_STATUS_PARTICIPANTS:roster,
+   STUDENT_TUBE_STATUS_PARTICIPANTS:roster,STUDENT_TUBE_TIMETABLE_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',...(openAI?{OPENAI_API_KEY:'synthetic-search-provider-key'}:{}),
    ...(pushHub?{SITE_ORIGIN:origin}:{}),...(topicWatches?{STUDENT_TOPIC_WATCHES_ENABLED:'true'}:{}),...(videoApiKey?{YOUTUBE_DATA_API_KEY:videoApiKey}:{})},
@@ -390,6 +391,40 @@ test('compiled unattended Hoopsfix watch checks one approved clothing size and a
 const tubeArrivalsPath='/api/student-workspace/tube-arrivals',tflRoot='https://api.tfl.gov.uk';
 const tubeSearchUrl=query=>tflRoot+'/StopPoint/Search/'+encodeURIComponent(query)+'?modes=tube&maxResults=8&includeHubs=false';
 const tubePredictionUrl=id=>tflRoot+'/StopPoint/'+id+'/Arrivals';
+
+test('compiled Tube fare lookup preserves exact terminal, fare bands and route restrictions',{timeout:35_000},async t=>{
+ const route='/api/student-workspace/tube-fares';
+ const from=tubeSearchUrl('Walthamstow Central'),to=tubeSearchUrl('Heathrow');
+ const source=tflRoot+'/StopPoint/'+fareStations.from.id+'/FareTo/'+fareStations.terminals[2].id;
+ const reads=[];
+ let missing=false;
+ const f=await openWorker(t,async address=>{
+  reads.push(address);
+  if(address===from)return Response.json({matches:[fareStations.from]});
+  if(address===to)return Response.json({matches:[...fareStations.terminals,{id:'HUBH13',name:'Heathrow hub',modes:['tube']}]});
+  return Response.json(missing?[]:farePayload());
+ },[from,to,source]);
+ await f.api(owner,route,{operation:'search',query:'Heathrow'},404);
+ const departure=(await f.api(a,route,{operation:'search',query:'Walthamstow Central'})).stations[0];
+ const arrivals=(await f.api(a,route,{operation:'search',query:'Heathrow'})).stations;
+ assert.deepEqual(arrivals.map(station=>station.name),fareStations.terminals.map(station=>station.name));
+ const travelDate=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
+ const request={operation:'quote',fromToken:departure.token,toToken:arrivals[2].token,travelDate};
+ await f.api(b,route,request,409);
+ assert.deepEqual(reads,[from,to], 'peer selection obtains no fare read');
+ const quote=await f.api(a,route,request);
+ assert.equal(quote.source,source);
+ assert.equal(quote.to.name,fareStations.terminals[2].name);
+ assert.deepEqual(quote.routes.map(({name,contactlessOnly,fares})=>({name,contactlessOnly,bands:fares.map(({period,pricePence})=>[period,pricePence])})),[
+  {name:'Default Route',contactlessOnly:false,bands:[['anytime',543]]},
+  {name:'Alternative Route',contactlessOnly:true,bands:[['peak',321],['off-peak',234]]},
+ ]);
+ missing=true;
+ assert.deepEqual((await f.api(a,route,request)).routes,[]);
+ assert.deepEqual(reads,[from,to,source,source]);
+ assert.deepEqual(f.sends,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled Tube arrivals accepts one scoped station and drops expired cached predictions',{timeout:35_000},async t=>{
  const stationId='940GZZLUBNK',source=tubePredictionUrl(stationId),search=tubeSearchUrl('Bank');

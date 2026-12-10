@@ -5,6 +5,7 @@ import StudentRailJourney from './student-rail-journey';
 import StudentContacts from './student-contacts';
 import StudentSecFilings from './student-sec-filings';
 import StudentTubeTimetable from './student-tube-timetable';
+import StudentTubeFares from './student-tube-fares';
 import StudentTubeLineStatus from './student-tube-line-status';
 import StudentTubeArrivals from './student-tube-arrivals';
 import StudentBusArrivals from './student-bus-arrivals';
@@ -43,6 +44,7 @@ export default function StudentJournal({scope,socialRead=false,appointments=fals
    {tubeStatus&&<StudentTubeLineStatus/>}
    {tubeStatus&&<StudentTubeArrivals/>}
    {tube&&<StudentTubeTimetable/>}
+   {tube&&<StudentTubeFares/>}
    {railJourney&&<StudentRailJourney canFollowUp={studyGoals}/>}
    {busArrivals&&<StudentBusArrivals/>}
    {busArrivals&&<StudentCycleHire/>}

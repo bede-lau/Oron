@@ -419,3 +419,9 @@ Synthetic tests reproduced both operations committing at their review deadline. 
 The study pilot has a candidate for a signed web chat, a local agenda, and messy-note capture into a reviewed reminder. Early Chromium and compiled Worker verification passed typed deadline clarification, isolated student sessions, recovery after a lost response, and concurrent acceptance of one reviewed reminder. Production rollout and separate student acceptance are pending.
 
 Seven signed cases passed, including an otherwise usable incomplete model response that must leave history and reminders unchanged. The compiled candidate confirmed that the local workspace agenda and save receipts stay out of subsequent provider input. The UI prevents review until an ambiguous person is resolved. The full browser and backend suites are rerunning on these final fixes.
+
+### 10 December · F05 Tube fare lookup
+
+The candidate checks adult pay as you go single prices after explicit selection of both Tube stops. A signed local Oron session using synthetic enrollment reached TfL, found all three Heathrow stop options and returned the default and three alternate route prices for Walthamstow Central to Heathrow Terminals 2 & 3. Production acceptance and the licensed National Rail fare feed are separate outstanding items.
+
+The focused verification passed 15 signed checks and three Chromium flows, including the London midnight edge, provider rate limit, source outage, and expired station tokens. Compiled Worker fare and arrivals checks passed against synthetic TfL responses. The full backend and Chromium suites and final build are completing.
