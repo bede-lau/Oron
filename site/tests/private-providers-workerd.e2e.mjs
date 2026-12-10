@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -323,11 +324,12 @@ test('compiled Plaid Sandbox preserves an uncertain exchange and refuses forged 
 });
 
 test('compiled isolated appointment bridge verifies one attempted booking after redirect and refuses cross-student checks',{timeout:35_000},async t=>{
- const posts=[];
+ const posts=[],providerRequests=[];
  let mode='handshake';
  const response=(body,status=200)=>Response.json(body,{status,headers:{'x-oron-isolated-instance':bridge.instance}});
  const f=await openWorker(t,async(req,url)=>{
   if(url.origin!==bridge.origin)return;
+  providerRequests.push({method:req.method,path:url.pathname});
   if(url.pathname==='/.well-known/oron-appointment-sandbox'){
    assert.equal(req.headers.has('authorization'),false);
    return mode==='handshake'?redirect({instance:bridge.instance}):new Response(null,{status:204,headers:{'x-oron-isolated-instance':bridge.instance}});
@@ -364,6 +366,36 @@ test('compiled isolated appointment bridge verifies one attempted booking after 
  const receipt=await req(a,{operation:'check',...ids});
  assert.equal(receipt.state,'confirmed');
  assert.equal(receipt.receipt,101);
+ assert.equal(posts.length,1);
+ // Keep the actual provider receipt, but represent a previous grant in the fixture's local record.
+ const previousGeneration='active:11111111-1111-4111-8111-111111111111';
+ const binding={...bridge.bindings[0],generation:previousGeneration};
+ const fingerprint=createHash('sha256').update(JSON.stringify([
+  bridge.origin,bridge.instance,bridge.authorization,bridge.providerId,bridge.serviceId,bridge.merchant,bridge.terms,binding,
+ ])).digest('hex');
+ assert.equal((await f.db.prepare("UPDATE records SET data=json_set(data,'$.generation',?,'$.fingerprint',?) WHERE id=?")
+  .bind(previousGeneration,fingerprint,receipt.id).run()).meta.changes,1);
+ const beforeRecovery=providerRequests.length;
+ const pending=await req(a);
+ assert.deepEqual(pending.reviews,[]);
+ assert.equal(pending.recoveryAvailable,true);
+ assert.equal((await req(b)).recoveryAvailable,undefined);
+ assert.equal(providerRequests.length,beforeRecovery,'status never requests a provider receipt');
+ const snapshot=await req(a,{operation:'recover-confirmed'});
+ const recovered=snapshot.reviews.find(row=>row.id===receipt.id);
+ assert.ok(recovered);assert.equal(recovered.receipt,receipt.receipt);
+ assert.equal(recovered.state,'confirmed');assert.notEqual(recovered.revision,receipt.revision);
+ assert.deepEqual(providerRequests.slice(beforeRecovery).filter(call=>call.path.endsWith('/appointments/101')),
+  [{method:'GET',path:'/index.php/api/v1/appointments/101'}]);
+ assert.ok(providerRequests.slice(beforeRecovery).every(call=>call.method==='GET'));
+ const afterRecovery=providerRequests.length;
+ const retry=await req(a,{operation:'recover-confirmed'});
+ assert.deepEqual(retry.reviews,snapshot.reviews);
+ assert.equal(retry.recoveryAvailable,undefined);
+ assert.equal(providerRequests.length,afterRecovery,'recovery replay must not read the same provider receipt again');
+ await req(a,{operation:'approve',...ids},409);
+ const nextPreview=await req(a,{operation:'review-reschedule',id:recovered.id,revision:recovered.revision,date,time:'10:30'});
+ assert.equal(nextPreview.reschedule.state,'draft');
  assert.equal(posts.length,1);
  assert.deepEqual(f.unexpected,[]);
 });

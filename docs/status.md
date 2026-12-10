@@ -316,3 +316,9 @@ Sites v386 activated the documented Google callback for exact public channels wi
 ### 3 December · F04 confirmed commitments in the student agenda
 
 The private Day timeline distinguishes an explicitly stored deadline and optional follow-up while preserving the existing scheduled item ID. A reviewed Telegram agenda can include the open-commitment count as a separate opt-in, with titles and people kept in the workspace. Signed fixtures exercise overdue and selected-day counts, peer isolation, a closure during dispatch, and unreadable data. The broader compiled pass uncovered an identity regression for a legacy merchant reminder. The candidate preserves the identity and label for those single-time records. The rerun also uses the corrected Gmail assertion, which checks short provider IDs outside verified ciphertext. Hosted and production evidence will be recorded with the release.
+
+## 10 December · F05 recover a confirmed test appointment after access restore
+
+The earlier compiled app hid an upcoming confirmed booking after the student’s access changed, even though the sandbox provider still held it. With the same provider configuration and synthetic customer assignment, the student can now choose to recover the original receipt. Oron verifies that exact booking through a provider read and issues a new local review. Prior approvals remain invalid.
+
+The signed browser fixture verifies that opening the panel makes no provider request, a stale or different binding leaves the old receipt hidden, and only the original student can recover it. The compiled fixture exercises the same receipt through a read-only recovery and a fresh reschedule review, with no repeat booking or provider recheck on a successful retry. This covers the existing test sandbox. Production publication and independent student acceptance remain pending.
