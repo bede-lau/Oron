@@ -820,3 +820,7 @@ Use the latest affirmative instruction and an explicit Calendar destination. Kee
 ## Resolve a memory conflict in one storage transaction
 
 Require the captured conflict when recording an accepted version or updating a memory. Consume the conflict only after the scoped update succeeds in the same batch. Keep uses the same exact conflict identity. Read status with a grouped job inventory and bounded snapshots while retaining the existing evidence checks and legacy bindings.
+
+## Publish complete Mac vault snapshots
+
+The Mac can read the vault and the hosted Worker can verify which evidence is current. Filesystem events alone can be missed during sleep, file replacement, or reboots. Poll the enrolled vault on the Mac and publish a snapshot through the existing authenticated service. A short staging lease, immutable batches, a manifest digest and one transaction keep incomplete and reordered runs from retiring valid captures. A rename replaces its path identity and the old citation stops resolving. Missing captures enter the existing revocation and descendant cleanup lifecycle. The bridge writes only its own exports and state. Polling has a bounded delay while the Mac is awake and connected.

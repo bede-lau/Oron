@@ -13,7 +13,7 @@ import {isRevokedSourceCoolingDown,sourceConnectionGeneration,sourceConnectionSq
 import {sha256Hex} from './workflow-contracts';
 import {GMAIL_PROOF_CONTENT_CHARS,gmailDocumentDigest} from './source-revision-proof';
 export {normalizeSourceSelection} from './source-selection';
-async function referenceTombstoneKey(owner:string,reference:string){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(reference));return 'forgotten-source-reference:'+owner+':'+Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');}
+export async function referenceTombstoneKey(owner:string,reference:string){return 'forgotten-source-reference:'+owner+':'+await sha256Hex(reference);}
 function hasForgetIntent(source:Data){return source.forgetRequested===true||source.forgetRequested===1;}
 
 export async function createSource(owner:string,data:Data):Promise<Data & {id:string}>{
@@ -24,16 +24,24 @@ export async function createSource(owner:string,data:Data):Promise<Data & {id:st
   if(typeof data.title!=='string'||!data.title.trim()||typeof data.content!=='string'||!data.content.trim())throw new HttpError(400,'Add a title and some source text.');
   if(data.content.length>60000)throw new HttpError(400,'Use a source under 60,000 characters.');
   const reference=data.reference===undefined?null:String(data.reference);if(reference&&(reference.length>1024||/[\r\n\0]/.test(reference)))throw new HttpError(400,'Invalid source reference.');
+  const vaultPath=reference?.startsWith('vault:Desktop/2nd Brain/');
+  const vaultWriteGuard=vaultPath?" AND NOT EXISTS (SELECT 1 FROM keys WHERE key=? OR (key=? AND value->>'$.expiresAt'>?))":'';
+  const vaultBindings=vaultPath?['vault-snapshot-current:'+owner,'vault-snapshot-lease:'+owner,Date.now()]:[];
+  if(vaultPath&&!await db().prepare('SELECT 1 WHERE 1=1'+vaultWriteGuard).bind(...vaultBindings).first())
+   throw new HttpError(409,'Use the current vault bridge to sync this path.');
   const tombstoneKey=reference?await referenceTombstoneKey(owner,reference):'unused-source-reference:'+crypto.randomUUID();
   const forgotten=reference?await keyGet(tombstoneKey):null;
   if(forgotten&&data.restore!==true)return {id:forgotten,ignored:true,status:'forgotten'};
-  if(forgotten&&data.restore===true)await db().prepare('DELETE FROM keys WHERE key=?').bind(tombstoneKey).run();
+  if(forgotten&&data.restore===true){
+   const restored=await db().prepare('DELETE FROM keys WHERE key=?'+vaultWriteGuard).bind(tombstoneKey,...vaultBindings).run();
+   if(!restored.meta.changes&&vaultPath)throw new HttpError(409,'Use the current vault bridge to sync this path.');
+  }
   const prior=reference?(await db().prepare("SELECT id FROM records WHERE owner=? AND kind='source' AND json_extract(data,'$.reference')=?").bind(owner,reference).first<{id:string}>()):null;
   const existing=prior?await get(owner,'source',prior.id):null;
   if(existing?.content===data.content&&existing.title===data.title&&existing.status==='ready')return existing;
   const syncedAt=Date.now();const id=existing?.id??crypto.randomUUID();const revision=Number(existing?.revision||0)+1;
   const clean:Data={...existing,provider:'note',origin:data.provider==='manual'?'vault':existing?.origin??'note',reference,title:data.title.slice(0,160),content:data.content,status:'ready',accessStatus:'available',revision,url:'',syncMode:'manual',syncedAt};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
-  const written=await db().prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'source',?,?,? WHERE NOT EXISTS (SELECT 1 FROM keys WHERE key=?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind AND COALESCE(json_extract(records.data,'$.revision'),0)=? AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)").bind(id,owner,JSON.stringify(clean),syncedAt,syncedAt,tombstoneKey,Number(existing?.revision||0),tombstoneKey).run();
+  const written=await db().prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'source',?,?,? WHERE NOT EXISTS (SELECT 1 FROM keys WHERE key=?)"+vaultWriteGuard+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind AND COALESCE(json_extract(records.data,'$.revision'),0)=? AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)").bind(id,owner,JSON.stringify(clean),syncedAt,syncedAt,tombstoneKey,...vaultBindings,Number(existing?.revision||0),tombstoneKey).run();
   if(!written.meta.changes){const forgotten=await keyGet(tombstoneKey);if(forgotten)return {id:forgotten,ignored:true,status:'forgotten'};throw new HttpError(409,'Source changed during import. Retry with current permissions.');}
   const captureKey=await capture(owner,id,data.content,revision);
   if(captureKey){const saved=await db().prepare("UPDATE records SET data=json_set(data,'$.captureKey',?) WHERE owner=? AND kind='source' AND id=? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.status')='ready'").bind(captureKey,owner,id,revision).run();if(!saved.meta.changes)await runtime().BUCKET?.delete(captureKey);}

@@ -694,3 +694,11 @@ A pending sourced review accepts an explicit owner instruction to add, put or co
 ## Bind memory conflict decisions to the captured review
 
 A memory conflict decision uses the owner, exact conflict row, stored timestamp, memory revision and supporting evidence. Accept records the old version, changes the memory and removes the same conflict in one D1 transaction. Keep conditionally removes only its captured conflict. The status endpoint reads the newest fifty conflicts in their existing order and checks exact owner-scoped anchors and snapshots in bounded batches.
+
+## Synchronizing the owner's local vault
+
+The Mac bridge owns filesystem scanning and sends an authenticated snapshot to the Site. A login LaunchAgent invokes the same bounded scanner every five minutes. The installer pins the vault directory identity and the runner keeps a single last-run receipt. An alternate local scheduler can invoke the same one-shot entry point.
+
+The owner pairs one device in Sources. The Site stores the fingerprint of its random vault credential and uses it only for the vault and its export routes. Existing publication access, chat identity and other integrations remain independent.
+
+A staged inventory is separate from source records used in retrieval. The Site validates its digest and path count before publishing it in a D1 transaction. That transaction advances the snapshot, imports updates and makes missing source IDs ineligible. The existing source revocation lifecycle clears their captures and dependent records. The retrieval and citation code keep using owner-scoped source IDs and revision fences.

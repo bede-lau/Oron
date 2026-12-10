@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Archive, Check, Link2, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { FormEvent, lazy, Suspense, useState } from "react";
 import { GoogleSources } from "./oron-connections";
+import VaultSync from "./oron-vault-sync";
 import { PageIllustration, useConfirm } from "./oron-ui";
 import { SourceStatus } from "@/components/oron/source-status";
 import { Badge } from "@/components/ui/badge";
@@ -343,6 +344,7 @@ export default function Sources({
         onAddSource={(nextProvider) => { setProvider(nextProvider); setOpen(true); }}
         onConnect={() => onNavigate("settings", "settings-connections")}
       />
+      <VaultSync />
       </aside>
       <div className="sources-registry">
       <div className="section-head">
