@@ -908,3 +908,7 @@ Send a signed Telegram schedule request with an ambiguous offered poster. Mixed 
 ## Verify memory conflict status and resolution
 
 Exercise the signed memory learning status with current, retained, foreign and stale evidence, and verify the visible results within the fifty-conflict window. Hold an acceptance or dismissal before its write and let the opposite decision commit. The stale request fails without changing the memory or recording another version. A failed transaction leaves both the conflict and the original memory available.
+
+## Exercise expiry around reviewed acceptance
+
+Hold a signed acceptance after an eligible source read until the source expires. The update must leave the memory, version history and pending review untouched. If the source expires after the update was admitted, the transaction still records its history and consumes the exact review.
