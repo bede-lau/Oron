@@ -855,6 +855,7 @@ test('compiled ride handoff keeps a rider-reported outcome private across web an
 
 test('compiled Telegram routes attachment requests before reading image evidence or mutating a review',{timeout:30_000},async t=>{
  const photoBytes=new Uint8Array([255,216,255,224,0,1,2,3]);
+ const bookingScope='The owner supplied an attachment for a provider booking. Explain the attachment booking limit and ask for the provider link.';
  const book='Book this workshop', schedule='Add this to my calendar', prepare='Prepare calendar draft', cancel='Cancel calendar draft';
  const calls=[],selections=[],extractions=[],writes=[],reads=[];
  const events='/calendar/v3/calendars/primary/events';
@@ -872,8 +873,8 @@ test('compiled Telegram routes attachment requests before reading image evidence
    if(body.text?.format?.name==='personal_memory_facts')return Response.json({},{status:503});
    const input=JSON.parse(body.input),text=input.message,tools=body.tools.map(tool=>tool.name).sort();
    selections.push({text,tools,input});
-   assert.ok([book,schedule,prepare,cancel].includes(text));
-   const tool=text===book?'explain_attachment_booking_limit':'review_sourced_calendar_event';
+   assert.ok([bookingScope,schedule,prepare,cancel].includes(text));
+   const tool=text===bookingScope?'explain_attachment_booking_limit':'review_sourced_calendar_event';
    assert.deepEqual(tools,['clarify_request',tool]);
    if(text!==schedule){assert.deepEqual(input.attachments,[]);assert.deepEqual(input.recentTurns,[]);}
    const ask=text===prepare&&clarify;
@@ -943,7 +944,7 @@ test('compiled Telegram routes attachment requests before reading image evidence
  await wire.hook(approval);
  assert.deepEqual([writes.length,reads.length,(await actions())[0].receipt.verified],[1,1,true]);
  assert.equal(last(),'Added to your calendar');
- assert.deepEqual(selections.map(x=>x.text),[book,schedule,prepare,prepare]);
+ assert.deepEqual(selections.map(x=>x.text),[bookingScope,schedule,prepare,prepare]);
  assert.deepEqual(wire.unexpected,[]);
 });
 

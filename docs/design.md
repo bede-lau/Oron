@@ -917,3 +917,9 @@ Exercise the signed memory learning status with current, retained, foreign and s
 | Vault pairing | Signed owner access grants or revokes an exact fingerprint. The dedicated credential is valid only for vault requests. Rotating it clears the old staging lease. | Compiled HTTP fixtures reject a different owner, missing or revoked credentials, and commit on an older scan after rotation. |
 | Snapshot publication | The active lease and complete inventory must agree before atomically updating paths. Old links become ineligible at publication. A retained, content-free marker also excludes old source lineage from future prompts. Retries preserve the committed state. | Compiled Worker with local files and D1 checks edits, renamed citations, deleted originals, old evidence excluded from future turns, intact historical chats, overlapping scans and replay. |
 | macOS scheduling | A one-shot LaunchAgent runs at login and every five minutes. It keeps its local credential private and saves a bounded status record. It retries failed scans at the next interval. | Fixture validates the job definition; installation and recurring execution are verified on the enrolled Mac separately. |
+
+## A poster and a short request
+
+For “Book this”, explain the limit and ask for the event link. A calendar copy is optional. For “Schedule this” with a clear invitation, show the details for review. A poster offering a slot still needs a choice between a Calendar copy and a provider booking. Never use the copy as proof of a reservation. When the owner includes both operations, explain the provider limitation before starting a separate Calendar flow.
+
+The router may see a bounded description of a provider request. The caption and the selected upload remain with their owner. The attachment handler checks event evidence, including corrections and ambiguity. Test the rendered follow-up as well as the persisted review and the absence of an action.

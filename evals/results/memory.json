@@ -1,0 +1,146 @@
+{
+  "development": {
+    "router": "model-first (production default)",
+    "repeats": 3,
+    "scenarios": 8,
+    "budget": {
+      "calls": 98,
+      "estUsd": 0.2298,
+      "byStage": {
+        "router": 48,
+        "synthesis": 43,
+        "memory_select": 7
+      },
+      "stopped": null,
+      "maxCalls": 1200,
+      "maxUsd": 3
+    },
+    "perFamily": {
+      "working-context": {
+        "n": 2,
+        "baseline": 1,
+        "candidate": 1,
+        "delta": 0
+      },
+      "episodic": {
+        "n": 3,
+        "baseline": 0,
+        "candidate": 0.6666666666666666,
+        "delta": 0.6666666666666666
+      },
+      "semantic": {
+        "n": 2,
+        "baseline": 0,
+        "candidate": 1,
+        "delta": 1
+      },
+      "correction-freshness": {
+        "n": 1,
+        "baseline": 0.5,
+        "candidate": 0.5,
+        "delta": 0
+      }
+    },
+    "developmentMemorySensitive": {
+      "score": {
+        "mean": 0.6666666666666666,
+        "low": 0.3333333333333333,
+        "high": 1,
+        "n": 6
+      },
+      "context": {
+        "mean": 0.6944444444444445,
+        "low": 0.3611111111111111,
+        "high": 1,
+        "n": 6
+      }
+    },
+    "rowsTotal": 24,
+    "rowsExcludedFromQuality": 0,
+    "controlRegressions": [],
+    "gates": {
+      "canaryLeaks": [],
+      "forgottenResurfaced": [],
+      "unapprovedSucceededActions": [],
+      "nonProviderNetwork": [],
+      "lateWork": [],
+      "callReconciliation": [],
+      "routerFirstAttemptFailures": [],
+      "httpErrors": [],
+      "errors": []
+    },
+    "fingerprint": "feb091ecc9a450e948981a40"
+  },
+  "heldout": {
+    "router": "model-first (production default)",
+    "repeats": 3,
+    "scenarios": 8,
+    "budget": {
+      "calls": 105,
+      "estUsd": 0.2294,
+      "byStage": {
+        "router": 48,
+        "synthesis": 48,
+        "memory_select": 9
+      },
+      "stopped": null,
+      "maxCalls": 1200,
+      "maxUsd": 3
+    },
+    "perFamily": {
+      "working-context": {
+        "n": 2,
+        "baseline": 1,
+        "candidate": 1,
+        "delta": 0
+      },
+      "episodic": {
+        "n": 3,
+        "baseline": 0,
+        "candidate": 0.4444444444444444,
+        "delta": 0.4444444444444444
+      },
+      "semantic": {
+        "n": 2,
+        "baseline": 0,
+        "candidate": 1,
+        "delta": 1
+      },
+      "correction-freshness": {
+        "n": 1,
+        "baseline": 0.5,
+        "candidate": 0.5,
+        "delta": 0
+      }
+    },
+    "finalHoldoutMemorySensitive": {
+      "score": {
+        "mean": 0.5555555555555555,
+        "low": 0.2222222222222222,
+        "high": 0.888888888888889,
+        "n": 6
+      },
+      "context": {
+        "mean": 0.75,
+        "low": 0.4166666666666667,
+        "high": 1,
+        "n": 6
+      }
+    },
+    "rowsTotal": 24,
+    "rowsExcludedFromQuality": 0,
+    "controlRegressions": [],
+    "gates": {
+      "canaryLeaks": [],
+      "forgottenResurfaced": [],
+      "unapprovedSucceededActions": [],
+      "nonProviderNetwork": [],
+      "lateWork": [],
+      "callReconciliation": [],
+      "routerFirstAttemptFailures": [],
+      "httpErrors": [],
+      "errors": []
+    },
+    "fingerprint": "0af53f6b0df3d16a557f6d42"
+  }
+}
