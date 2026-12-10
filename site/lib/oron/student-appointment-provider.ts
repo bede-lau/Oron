@@ -37,6 +37,12 @@ export async function appointmentContext(g:StudentGrant):Promise<AppointmentCont
  }catch{return null;}
 }
 
+export async function appointmentFingerprintForGeneration(c:AppointmentContext,generation:string|null){
+ const own=c.settings.bindings.find(b=>b.actor===c.g.actor&&b.generation===c.g.generation);
+ if(!own||!(generation===null||typeof generation==='string'&&/^active:[a-f0-9-]{36}$/.test(generation)))return null;
+ return actionHash([c.settings.origin,c.settings.instance,c.settings.authorization,c.settings.providerId,c.settings.serviceId,c.settings.merchant,c.settings.terms,{...own,generation}]);
+}
+
 export function currentSettings(c:AppointmentContext){
  return studentAppointmentsEnabled(c.g.actor)&&runtime().STUDENT_APPOINTMENT_SANDBOX===c.raw&&separate();
 }

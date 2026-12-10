@@ -358,3 +358,9 @@ Students can enable automatic inclusion for the primary Calendar they already co
 The compiled fixtures verified no event read before opt-in, a current signed preference, a different student’s isolated events, provider outages, an opt-out during an in-flight read and a fresh connection with its setting off. The signed Chromium fixture verified foreground date changes and reload, a separate workspace freshness timestamp, the original manual flow, and dropping late Calendar results without clearing local items. Production publication and independent student acceptance remain pending.
 
 The broader browser run caught a lost screen-reader live region for reminders in the unified timeline. The candidate restores that region. The existing disconnect test now verifies that Calendar entries and freshness disappear while the local reminder remains available. The two focused browser flows, 30 adjacent signed checks, and six compiled Calendar, Inbox and agenda cases passed.
+
+## 10 December · F05 recover a confirmed test appointment after access restore
+
+The earlier compiled app hid an upcoming confirmed booking after the student’s access changed, even though the sandbox provider still held it. With the same provider configuration and synthetic customer assignment, the student can now choose to recover the original receipt. Oron verifies that exact booking through a provider read and issues a new local review. Prior approvals remain invalid.
+
+The signed browser fixture verifies that opening the panel makes no provider request, a stale or different binding leaves the old receipt hidden, and only the original student can recover it. The compiled fixture exercises the same receipt through a read-only recovery and a fresh reschedule review, with no repeat booking or provider recheck on a successful retry. This covers the existing test sandbox. Production publication and independent student acceptance remain pending.
