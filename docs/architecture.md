@@ -694,3 +694,7 @@ A pending sourced review accepts an explicit owner instruction to add, put or co
 ## Bind memory conflict decisions to the captured review
 
 A memory conflict decision uses the owner, exact conflict row, stored timestamp, memory revision and supporting evidence. Accept records the old version, changes the memory and removes the same conflict in one D1 transaction. Keep conditionally removes only its captured conflict. The status endpoint reads the newest fifty conflicts in their existing order and checks exact owner-scoped anchors and snapshots in bounded batches.
+
+## Check reviewed source expiry at the update
+
+The owner’s acceptance evaluates source expiry with the D1 statement clock. The conditional memory update is the admission point. Its prior-version record and exact review consumption run in the same transaction and follow the update result.

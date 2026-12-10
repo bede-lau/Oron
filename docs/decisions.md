@@ -820,3 +820,7 @@ Use the latest affirmative instruction and an explicit Calendar destination. Kee
 ## Resolve a memory conflict in one storage transaction
 
 Require the captured conflict when recording an accepted version or updating a memory. Consume the conflict only after the scoped update succeeds in the same batch. Keep uses the same exact conflict identity. Read status with a grouped job inventory and bounded snapshots while retaining the existing evidence checks and legacy bindings.
+
+## Use one database admission point for memory acceptance
+
+The conditional update checks exact memory and review identity, eligible evidence, suppression, and the source deadline. The following statements use the update outcome to record history and consume the review. One database clock decision avoids a second expiry check splitting the write from its audit history.
