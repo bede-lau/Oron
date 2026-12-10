@@ -1248,6 +1248,52 @@ test('compiled Google consent, private reads and independently verified calendar
  assert.doesNotMatch(persisted,/fixture-access-|fixture-refresh-|Reviewed seminar|fixture mail body excluded/);
 });
 
+test('compiled My groups shows only the current student’s live memberships and pending invites',{timeout:60_000},async t=>{
+ const f=await setup(t,{groups:true}),page='/group-coordination',endpoint='/api/group-coordination';
+ const title='Revision group for student A',otherTitle='Private group for student B',privateTask='GROUP_TASK_PRIVATE_CANARY';
+ const list=actor=>f.request(actor,endpoint);
+ const groupA=await f.request(a,endpoint,{title},201),groupB=await f.request(b,endpoint,{title:otherTitle},201);
+ const path=endpoint+'/'+groupA.id;
+ assert.deepEqual(await list(a),{entries:[{id:groupA.id,title,access:'owner'}],next:null});
+ assert.deepEqual(await list(b),{entries:[{id:groupB.id,title:otherTitle,access:'owner'}],next:null});
+ await f.request('unlisted',endpoint,undefined,404);
+ assert.equal((await f.groupPage(page,'unlisted')).status,404);
+ const unnamed=await f.groupPage(page);
+ assert.ok([302,303,307,308].includes(unnamed.status));
+ const task=await f.request(a,path,{operation:'add-task',revision:groupA.revision,title:privateTask});
+ const invited=await f.request(a,path,{operation:'invite',participant:b,revision:task.revision});
+ const pending=(await list(b)).entries.find(entry=>entry.id===groupA.id);
+ assert.equal(pending.access,'invited');
+ assert.deepEqual(Object.keys(pending).sort(),['access','expiresAt','id','title']);
+ assert.ok(pending.expiresAt>Date.now());
+ const rendered=await f.groupPage(page,b);
+ assert.equal(rendered.status,200);
+ assert.match(rendered.headers.get('cache-control')||'',/no-store/);
+ const html=await rendered.text();
+ assert.match(html,new RegExp('href="'+page+'/'+groupA.id+'"'));
+ assert.match(html,new RegExp('href="'+page+'/'+groupB.id+'"'));
+ assert.doesNotMatch(html,new RegExp(privateTask));
+ const badCursor=await f.groupPage(page+'?after=invalid-group-cursor',b);
+ assert.equal(badCursor.status,200);
+ assert.match(await badCursor.text(),new RegExp(groupA.id));
+ const joined=await f.request(b,path,{operation:'join',revision:invited.revision});
+ assert.deepEqual((await list(b)).entries.find(entry=>entry.id===groupA.id),{id:groupA.id,title,access:'member'});
+ await f.request(b,path,{operation:'leave',revision:joined.revision});
+ assert.deepEqual(await list(b),{entries:[{id:groupB.id,title:otherTitle,access:'owner'}],next:null});
+ const refreshed=await f.groupPage(page,b);
+ assert.equal(refreshed.status,200);
+ assert.doesNotMatch(await refreshed.text(),new RegExp(groupA.id+'|'+privateTask));
+ assert.equal((await f.groupPage(page+'/'+groupA.id,b)).status,404);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled My groups stays unavailable while the pilot flag is off',{timeout:30_000},async t=>{
+ const f=await setup(t);
+ await f.request(a,'/api/group-coordination',undefined,404);
+ assert.equal((await f.groupPage('/group-coordination',a)).status,404);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled agreed group plan verifies one private event and fences a changed meeting place',{timeout:45_000},async t=>{
  const f=await setup(t,{groups:true});
  const page='/group-coordination',access=page+'/access';

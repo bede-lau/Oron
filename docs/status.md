@@ -316,3 +316,9 @@ Sites v386 activated the documented Google callback for exact public channels wi
 ### 3 December · F04 confirmed commitments in the student agenda
 
 The private Day timeline distinguishes an explicitly stored deadline and optional follow-up while preserving the existing scheduled item ID. A reviewed Telegram agenda can include the open-commitment count as a separate opt-in, with titles and people kept in the workspace. Signed fixtures exercise overdue and selected-day counts, peer isolation, a closure during dispatch, and unreadable data. The broader compiled pass uncovered an identity regression for a legacy merchant reminder. The candidate preserves the identity and label for those single-time records. The rerun also uses the corrected Gmail assertion, which checks short provider IDs outside verified ciphertext. Hosted and production evidence will be recorded with the release.
+
+## 10 December · F08 My groups and pending invitations
+
+The study group page lists owned groups, joined groups and pending invitations for the signed-in pilot participant. Each result links to the existing board or invitation review. Leaving, declining, revocation and expiry remove the entry from the next read. Loading the list leaves membership unchanged.
+
+Both synthetic students can discover their own groups and a pending invitation without knowing the board URL. The compiled app verified that the list exposes no shared task content, a link is denied after leaving, malformed page cursors fall back safely, and both surfaces return 404 with the pilot flag off. Existing group acceptance, availability, planning and ownership flows passed alongside the directory checks. Independent student acceptance and shared-answer privacy validation remain open.

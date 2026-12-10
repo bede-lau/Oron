@@ -12,7 +12,10 @@ import { db, put, type Data } from './store';
 const KIND = 'coordination-group';
 const INVITE_TTL = 48 * 60 * 60_000;
 const HANDOFF_TTL = 24 * 60 * 60_000;
+const DIRECTORY_PAGE_SIZE=25;
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const DIRECTORY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const isGroupDirectoryCursor=(value:unknown):value is string=>typeof value==='string'&&DIRECTORY_ID.test(value);
 type TimeWindow = { start: number; end: number };
 type NoticeKind='proposed'|'time-changed'|'details-changed'|'accepted'|'agreed'|'vote-withdrawn'|'response-changed'|'withdrawn';
 type PlanNotice={id:string;kind:NoticeKind;at:number;planId?:string;superseded?:boolean};
@@ -29,6 +32,8 @@ type GroupPreview = { id: string; title: string; revision: string };
 export type GroupView =
   | (GroupPreview & { access: 'invited'; expiresAt?: number })
   | (GroupPreview & { access: 'owner' | 'member'; pilotPaused?:true; members: (Omit<Member,'notices'|'telegram'> & {pilotAdmissionEnded?:true})[]; tasks: SharedTask[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: VisiblePlan | null; ownerHandoff?:OwnerHandoff });
+export type GroupDirectoryEntry={id:string;title:string;access:'owner'|'member'|'invited';expiresAt?:number};
+export type GroupDirectory={entries:GroupDirectoryEntry[];next:string|null};
 
 const unavailable = () => new HttpError(404,'Group or invitation not found.');
 const stale = () => new HttpError(409,'The group changed. Refresh it before trying again.');
@@ -274,6 +279,49 @@ export async function readGroup(actor: string, id: string, now = Date.now()) {
     }
   }
   return view;
+}
+
+/** Minimal, uncached group index derived only from the caller's current membership. */
+export async function listStudentGroups(actor:string,after?:string|null,now=Date.now()):Promise<GroupDirectory>{
+ requireGroupPilot(actor);
+ if(after!==undefined&&after!==null&&!isGroupDirectoryCursor(after))throw new HttpError(400,'Choose a valid group directory cursor.');
+ const cursor=after??'';
+ const result=await db().prepare(`WITH member_rows AS (
+   SELECT r.id,r.owner,
+    CASE WHEN json_valid(r.data) THEN json_extract(r.data,'$.title') ELSE NULL END AS title,
+    CASE WHEN m.type='object' THEN json_extract(m.value,'$.actor') ELSE NULL END AS actor,
+    CASE WHEN m.type='object' THEN json_extract(m.value,'$.state') ELSE NULL END AS state,
+    CASE WHEN m.type='object' THEN CASE WHEN json_type(m.value,'$.expiresAt')='integer'
+     THEN json_extract(m.value,'$.expiresAt') ELSE NULL END ELSE NULL END AS expires_at
+   FROM records r JOIN json_each(CASE WHEN json_valid(r.data) THEN
+    CASE WHEN json_type(r.data,'$.members')='array' THEN r.data ELSE '{"members":[]}' END
+    ELSE '{"members":[]}' END,'$.members') m
+   WHERE r.kind=? AND r.id>? AND r.id=lower(r.id) AND length(r.id)=36
+    AND length(replace(r.id,'-',''))=32 AND substr(r.id,9,1)='-' AND substr(r.id,14,1)='-' AND substr(r.id,15,1)='4'
+    AND substr(r.id,19,1)='-' AND substr(r.id,20,1) GLOB '[89ab]' AND substr(r.id,24,1)='-'
+    AND lower(replace(r.id,'-','')) NOT GLOB '*[^0-9a-f]*'
+    AND CASE WHEN json_valid(r.data) THEN
+     CASE WHEN json_type(r.data,'$.title')='text' AND json_type(r.data,'$.members')='array'
+      AND length(trim(json_extract(r.data,'$.title'))) BETWEEN 1 AND 100 THEN 1 ELSE 0 END
+     ELSE 0 END
+  ), actor_groups AS (
+   SELECT id,owner,title,MAX(state) AS member_state,MAX(expires_at) AS expires_at
+   FROM member_rows WHERE actor=? GROUP BY id,owner,title
+   HAVING COUNT(*)=1 AND (MAX(state)='joined' OR
+    (MAX(state)='invited' AND MAX(expires_at)>? AND MAX(expires_at)<=8640000000000000))
+  )
+  SELECT id,title,CASE WHEN member_state='invited' THEN 'invited' WHEN owner=? THEN 'owner' ELSE 'member' END AS access,
+   CASE WHEN member_state='invited' THEN expires_at ELSE NULL END AS expires_at
+  FROM actor_groups ORDER BY id LIMIT ?`).bind(KIND,cursor,actor,now,actor,DIRECTORY_PAGE_SIZE+1).all<{id:string;title:string;access:string;expires_at:number|null}>();
+ const rows=result.results??[],hasMore=rows.length>DIRECTORY_PAGE_SIZE;
+ const entries:GroupDirectoryEntry[]=rows.slice(0,DIRECTORY_PAGE_SIZE).flatMap(row=>{
+  if(!isGroupDirectoryCursor(row.id)||typeof row.title!=='string'||!['owner','member','invited'].includes(row.access))return [];
+  const entry={id:row.id,title:row.title,access:row.access as GroupDirectoryEntry['access']};
+  if(entry.access==='invited'&&Number.isSafeInteger(row.expires_at)&&Number(row.expires_at)>now)return [{...entry,expiresAt:Number(row.expires_at)}];
+  if(entry.access==='invited')return [];
+  return [entry];
+ });
+ return {entries,next:hasMore?entries.at(-1)?.id??null:null};
 }
 
 function setMember(group: Group, actor: string, state: Member['state'], expiresAt?: number) {
