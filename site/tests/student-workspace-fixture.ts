@@ -29,6 +29,8 @@ const {GET,POST,PATCH,DELETE}=await import('../app/api/[...path]/route.ts');
 
 export function studentFixture(siteOrigin='http://localhost'){
  const sqlite=new DatabaseSync(':memory:');
+ // Keep the database clock aligned with tests that advance Date.now.
+ sqlite.function('unixepoch',value=>value==='subsec'?Date.now()/1000:null);
  sqlite.exec('CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER); CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER)');
  let intercept:{match:string;action:()=>void}|undefined;
  function before(sql:string){if(intercept && sql.includes(intercept.match)){const {action}=intercept;intercept=undefined;action();}}

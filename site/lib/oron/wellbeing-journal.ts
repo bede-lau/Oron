@@ -212,8 +212,8 @@ export async function confirmJournalClear(owner:string,value:Data,now=Date.now()
  const nextRaw=JSON.stringify({enabled:false,overview:false,revision:review.id,revisionAware:true,generation:review.generation+1});
  const fence=clearSetFence(owner,review.entries),guard=studentMutationGuard(grant),receiptKey=clearReceiptKey(owner,review.id);
  await db().batch([
-  db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${fence.sql}${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
-   .bind(consentKey(owner),nextRaw,now,consentKey(owner),review.preferencesRaw,...fence.bindings,...guard.bindings),
+  db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE ? > round(unixepoch('subsec')*1000) AND (SELECT value FROM keys WHERE key=?) IS ?${fence.sql}${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+   .bind(consentKey(owner),nextRaw,now,review.expiresAt,consentKey(owner),review.preferencesRaw,...fence.bindings,...guard.bindings),
   db().prepare('DELETE FROM records WHERE owner=? AND kind=? AND (SELECT value FROM keys WHERE key=?) IS ?'+guard.sql)
    .bind(owner,KIND,consentKey(owner),nextRaw,...guard.bindings),
   db().prepare('INSERT OR IGNORE INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?')

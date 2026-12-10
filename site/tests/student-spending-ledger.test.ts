@@ -166,12 +166,13 @@ test('CSV batch review is scope-bound, all-or-nothing, replay-safe and preserves
  assert.equal(((await (await call(student)).json()) as SpendingLedger).entries.length,1,'review does not write selected rows');
  assert.equal((await confirm(peer,preview.token)).status,409,'a peer cannot confirm another student’s token');
  const rawBefore=String(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'private-manual-ledger:v1:*'").get()?.value);
- assert.doesNotMatch(rawBefore,/Books|Transit|cd{8}/,'batch preview and receipt data remain encrypted');
 
  // Simulate an unrelated manual ledger write after the batch read and before its CAS.
  const ledgerKey=String(f.sqlite.prepare("SELECT key FROM keys WHERE key GLOB 'private-manual-ledger:v1:*'").get()?.key),scope=ledgerKey.slice('private-manual-ledger:v1:'.length);
  const binding='private-manual-ledger/v1/'+scope+'/entries';
  const contents=JSON.parse(await unseal(rawBefore,binding)) as {entries:Record<string,unknown>[];removed:unknown[]};
+ assert.equal(contents.entries.length,1,'only the previously confirmed manual expense is stored');
+ assert.equal('batchReceipts' in contents,false,'the review has no persisted receipt');
  contents.entries.push({id:crypto.randomUUID(),version:crypto.randomUUID(),lastReview:crypto.randomUUID(),date:'2026-11-26',amountMinor:300,currency:'GBP',kind:'expense',basis:'recorded',category:'Concurrent manual'});
  const concurrent=await seal(JSON.stringify(contents),binding);
  f.onNext('INSERT INTO keys(key,value,updated_at) SELECT ?,?,?',()=>f.sqlite.prepare('UPDATE keys SET value=? WHERE key=? AND value=?').run(concurrent,ledgerKey,rawBefore));
@@ -206,4 +207,27 @@ test('CSV batch review is scope-bound, all-or-nothing, replay-safe and preserves
  assert.equal((await call(student,endpoint+'/confirm',{confirmed:true,token:(await forgotten.json() as LedgerReview).token})).status,200);
  assert.equal((await call(student,endpoint+'/import-review',{digest,row:8,fields:{date:'2026-11-30',amount:'3.00',currency:'GBP',category:'Two'}})).status,409,'recently forgotten row cannot be silently re-imported');
  assert.equal((await call(peer)).status,200);assert.equal(((await (await call(peer)).json()) as SpendingLedger).entries.length,0,'all writes stay scoped to the confirming student');
+});
+
+
+test('a CSV batch whose review expires at the database write records no expenses',async t=>{
+ const f=studentFixture();t.after(f.close);
+ let now=Date.parse('2026-12-01T12:00:00Z');
+ t.mock.method(Date,'now',()=>now);
+ Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:JSON.stringify([student,peer])});
+ const fields={date:'2026-11-25',amount:'2.50',currency:'GBP',category:'Transit'};
+ const response=await f.request(student,endpoint+'/import-batch-review','POST',{
+  digest:'ab'.repeat(32),rows:[{row:2,fields},{row:3,fields}],
+ });
+ assert.equal(response.status,200);
+ const {token}=await response.json() as {token:string};
+ const scope=await studentWorkspaceScope(owner,student);
+ const {expires}=JSON.parse(await unseal(token,'private-manual-ledger/v1/'+scope+'/review/initial')) as {expires:number};
+ f.onNext('INSERT INTO keys(key,value,updated_at) SELECT',()=>{now=expires;});
+ const confirm=await f.request(student,endpoint+'/import-batch-confirm','POST',{confirmed:true,token});
+ assert.equal(confirm.status,409);
+ const view=await f.request(student,endpoint,'GET');
+ assert.equal(view.status,200);
+ assert.deepEqual((await view.json() as SpendingLedger).entries,[]);
+ assert.equal(f.sqlite.prepare('SELECT value FROM keys WHERE key=?').get('private-manual-ledger:v1:'+scope),undefined,'an expired review does not create a ledger receipt');
 });

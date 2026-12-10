@@ -260,8 +260,8 @@ export async function confirmStudentCsvExpenseBatch(grant:StudentGrant,body:unkn
   await currentLedger(grant.scope,grant);
   if(Math.max(now,Date.now())>=approval.expires)throw new HttpError(409,'The review expired. Review these entries again.');
   const access=studentMutationGuard(grant);
-  const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1'+access.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE keys.value=?')
-   .bind(key(grant.scope),encrypted,at,...access.bindings,raw).run();
+  const result=await db().prepare("INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE ? > round(unixepoch('subsec')*1000)"+access.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE keys.value=?')
+   .bind(key(grant.scope),encrypted,at,approval.expires,...access.bindings,raw).run();
   if(result.meta.changes){await currentLedger(grant.scope,grant);return view(value);}
  }
  throw conflict();

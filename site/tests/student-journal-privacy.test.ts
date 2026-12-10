@@ -4,9 +4,9 @@ import {studentWorkspaceScope} from '../lib/oron/student-workspace.ts';
 import {studentFixture} from './student-workspace-fixture.ts';
 
 const student='student-a',peer='student-b',base='/api/student-workspace/journal';
-function setup(t:TestContext){
+function setup(t:TestContext,now=()=>Date.parse('2026-12-01T12:00:00Z')){
  const f=studentFixture();t.after(f.close);
- t.mock.method(Date,'now',()=>Date.parse('2026-12-01T12:00:00Z'));
+ t.mock.method(Date,'now',now);
  const post=(actor:string,body:object)=>f.request(actor,base+'/preferences','POST',body);
  const view=async(actor:string,suffix='')=>{const response=await f.request(actor,base+suffix);assert.equal(response.status,200);return await response.json() as {preferences:{enabled:boolean;overview:boolean};preferencesRevision:string|null;entries:{id:string;revision:string;note:string}[];overview:unknown|null;today:string};};
  const consentKey=()=>{const row=f.sqlite.prepare("SELECT key FROM keys WHERE key LIKE 'wellbeing-journal-consent:%'").get() as {key:string}|undefined;assert.ok(row);return row.key;};
@@ -258,6 +258,24 @@ test('clear generation fences an in-flight read and an in-flight entry write',as
  const write=await f.request(student,base,'POST',{date:'2026-12-01',mood:2,note:'Raced synthetic write',requestId:crypto.randomUUID(),preferencesRevision:current.preferencesRevision});
  assert.equal(write.status,409,'the captured raw preference witness blocks an in-flight save after clear');
  assert.equal((await f.view(student)).entries.length,1);
+});
+
+test('a clear review that expires at the first database write cannot erase entries',async t=>{
+ let now=Date.parse('2026-12-01T12:00:00Z');
+ const f=setup(t,()=>now);
+ await f.post(student,{enabled:true,overview:true});
+ const before=await f.view(student);
+ const saved=await f.request(student,base,'POST',{date:'2026-12-01',mood:3,note:'Synthetic reflection',requestId:crypto.randomUUID(),preferencesRevision:before.preferencesRevision});
+ assert.equal(saved.status,201);
+ const response=await f.request(student,base+'/clear','POST',{operation:'review',preferencesRevision:before.preferencesRevision});
+ assert.equal(response.status,200);
+ const {token,expiresAt}=await response.json() as {token:string;expiresAt:number};
+ f.onNext('INSERT INTO keys(key,value,updated_at) SELECT',()=>{now=expiresAt;});
+ assert.equal((await f.request(student,base+'/clear','POST',{operation:'confirm',token})).status,409);
+ const after=await f.view(student);
+ assert.deepEqual(after.preferences,before.preferences);
+ assert.equal(after.preferencesRevision,before.preferencesRevision);
+ assert.deepEqual(after.entries.map(entry=>entry.note),['Synthetic reflection']);
 });
 
 test('a clear review cannot cross a student grant revocation and regrant',async t=>{

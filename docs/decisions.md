@@ -928,3 +928,9 @@ Use the reviewed Health import's separation of clear and disconnect with a journ
 ## 10 December · Confirm the selected CSV expenses as one ledger write
 
 Actual Budget supports column mapping and duplicate reconciliation. For Oron’s fixed expense CSV format, preserve the exact workspace, file digest and row identity so two equal amounts can still be separate expenses. A student can review up to 20 selected rows together, with each date, amount, currency and category visible. Commit the whole batch with its expiring receipt in one guarded write. Reusing the same approval after a lost response reads the current ledger. If any selected row has since been recorded or recently forgotten, require a fresh selection. Keep the file, filename and descriptions on the device. [Actual Budget import](https://github.com/actualbudget/actual/blob/master/packages/docs/docs/transactions/importing.md) · [Firefly III importer history](https://github.com/firefly-iii/data-importer/blob/main/changelog.md)
+
+## 10 December · Enforce journal and CSV review deadlines at the write
+
+Confirm a journal clear only if D1 sees its exact entry set, unchanged consent, current workspace access and a review that has time remaining. The first statement admits the clear. The following statements remove the reviewed entries and record the confirmed action within that batch. Keep the existing receipt so a retry can recover a clear that already committed.
+
+A CSV expense batch uses the same database clock for its one guarded ledger write. Sealing the preview, validating rows or retrying a conflict cannot carry the review beyond its deadline. The ledger keeps its existing scoped receipt, duplicate detection and all-or-nothing write. Synthetic tests advance time at the first write for both paths.

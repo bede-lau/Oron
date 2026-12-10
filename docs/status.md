@@ -407,3 +407,9 @@ The next journal slice adds an explicit entry-clear review, current count, optio
 Students can review and save up to 20 selected expenses from a local CSV. The review shows each date, amount, currency and category. A failed confirmation can be retried with the same approval. Equal amounts on different rows remain distinct. When selected rows overlap a previously recorded import, the review names the affected rows and stops the whole batch.
 
 The earlier compiled app returned 404 on batch review. The new Worker fixture committed three selected expenses with mixed currencies, replayed simultaneous confirmation, refused an overlapping approval, preserved the receipt through a later edit and blocked a pending write after access was revoked. Chromium verified both single and batch setup, a cancelled review, replacement of the local file, and recovery after a lost save response. The file, filename, descriptions and unselected rows stayed on the device. The fixture uses synthetic accounts. Publication and independent student acceptance remain pending.
+
+### 10 December · Combined journal privacy and expense batch candidate
+
+This release candidate integrates #256 and #269 on #282. It preserves the existing scope-authenticated ledger encryption checks. The journal workflow reviews the exact set before clearing entries, pausing the journal and turning off weekly reports. The CSV workflow reviews a limited selection before writing the entire batch once.
+
+Synthetic tests reproduced both operations committing at their review deadline. The corrected build checks expiry during the first guarded D1 write. It leaves the journal or ledger unchanged when review expires before admission, while valid completed operations continue to return their original receipts. All 27 focused signed checks passed. Broader browser, compiled Worker and hosted verification are in progress.
