@@ -29,7 +29,9 @@ const statusBody=async(response:Response)=>await response.json() as StatusBody;
 function fixture(t:TestContext){
  const sqlite=new DatabaseSync(':memory:');
  t.after(()=>sqlite.close());
- t.mock.method(Date,'now',()=>timestamp);
+ let now=timestamp;
+ t.mock.method(Date,'now',()=>now);
+ sqlite.function('unixepoch',arg=>{assert.equal(arg,'subsec');return now/1000;});
  t.mock.method(globalThis,'fetch',()=>assert.fail('Memory review should not call a provider'));
  const expectedError=console.error;
  t.mock.method(console,'error',(...args:unknown[])=>{
@@ -37,7 +39,7 @@ function fixture(t:TestContext){
  });
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
  sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('owner',owner,timestamp);
- const hooks:{beforeBatch?:()=>Promise<void>;beforeDelete?:()=>Promise<void>;snapshotPageSize?:number;snapshotError?:Error}={};
+ const hooks:{afterUpdate?:()=>void;beforeBatch?:()=>Promise<void>;beforeDelete?:()=>Promise<void>;snapshotPageSize?:number;snapshotError?:Error}={};
  const reads:string[]=[];
  const sql=(query:string,values:SQLInputValue[]=[]):Statement=>({
   bind:(...v)=>sql(query,v),
@@ -54,7 +56,9 @@ function fixture(t:TestContext){
    if(hooks.beforeDelete&&query.startsWith('DELETE')&&query.includes("kind='memory-conflict'")){
     const before=hooks.beforeDelete;delete hooks.beforeDelete;await before();
    }
-   return {meta:{changes:Number(sqlite.prepare(query).run(...values).changes)}};
+   const changes=Number(sqlite.prepare(query).run(...values).changes);
+   if(query.startsWith('UPDATE records SET data=?,updated_at=?'))hooks.afterUpdate?.();
+   return {meta:{changes}};
   },
  });
  env.DB={prepare:sql,batch:async(statements:Statement[])=>{
@@ -85,7 +89,7 @@ function fixture(t:TestContext){
  const content=(id:string)=>(sqlite.prepare("SELECT json_extract(data,'$.content') AS content FROM records WHERE id=?").get(id) as {content:string}).content;
  const count=(kind:string)=>Number((sqlite.prepare('SELECT count(*) AS n FROM records WHERE kind=?').get(kind) as {n:number}).n);
  put('chat','conversation',{title:'Owner conversation'});
- return {sqlite,hooks,reads,put,review,seed,resolve,status,content,count};
+ return {sqlite,hooks,reads,put,review,seed,resolve,status,content,count,advance:(ms:number)=>{now+=ms;}};
 }
 
 function gate(){
@@ -222,4 +226,39 @@ test('malformed legacy UTF-16 identifiers retain direct SQLite binding behavior'
  f.put('old-message-\ufffd','message',{role:'user',conversationId:'chat',content:quote});
  f.review('legacy','legacy',{memoryId:'old-memory-\uddfa',anchorId:'old-message-\uddfa'});
  assert.deepEqual((await statusBody(await f.status())).conflicts.map(item=>item.id),['legacy']);
+});
+
+
+for(const mode of ['number','offset ISO','numeric text'] as const)test(`a source expiry at transaction time refuses memory review acceptance (${mode})`,{timeout:5000},async t=>{
+ const f=fixture(t);
+ const expiry=timestamp+100;
+ const expiresAt=mode==='number'?expiry:mode==='numeric text'?String(expiry):'2026-03-04T13:00:00.100+01:00';
+ f.put('memory-source','memory',prior);
+ f.put('source','source',{status:'ready',revision:2,docSyncToken:'current',expiresAt});
+ f.put('document','source-document',{provider:'notion',sourceId:'source',parentRevision:2,syncToken:'current',learningBody:quote,url:'https://example.invalid/note'});
+ f.review('source-conflict','source',{anchorKind:'source-document',anchorId:'document'});
+ const delayed=gate();
+ f.hooks.beforeBatch=delayed.pause;
+ const pending=f.resolve('source-conflict','accept');
+ try{
+  await Promise.race([delayed.reached,pending.then(response=>assert.fail('Acceptance bypassed gate with '+response.status))]);
+  f.advance(100);
+ }finally{delayed.release();}
+ assert.equal((await pending).status,409);
+ assert.equal(f.content('memory-source'),prior.content);
+ assert.equal(f.count('memory-version'),0);
+ assert.equal(f.count('memory-conflict'),1);
+});
+
+test('expiry after the admitted memory update keeps one complete atomic disposition',async t=>{
+ const f=fixture(t);
+ f.put('memory-source','memory',prior);
+ f.put('source','source',{status:'ready',revision:2,docSyncToken:'current',expiresAt:timestamp+100});
+ f.put('document','source-document',{provider:'notion',sourceId:'source',parentRevision:2,syncToken:'current',learningBody:quote,url:'https://example.invalid/note'});
+ f.review('source-conflict','source',{anchorKind:'source-document',anchorId:'document'});
+ f.hooks.afterUpdate=()=>f.advance(100);
+ assert.equal((await f.resolve('source-conflict','accept')).status,200);
+ assert.equal(f.content('memory-source'),candidate);
+ assert.equal(f.count('memory-version'),1);
+ assert.equal(f.count('memory-conflict'),0);
 });

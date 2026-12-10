@@ -952,3 +952,7 @@ The same review and control surface covers both merchants. Saving a new target k
 | Official venue and optional title filter | A new listing matches the title filter after a silent baseline. | Recheck a held listing before delivery. A cancellation or removal keeps it from sending. A reply to a delivered alert can pause that exact watch. |
 
 The compiled scheduler exercises these reviews on the same application build. The browser tests independently verify product settings and the two venue choices in signed student sessions.
+
+## Exercise expiry around reviewed acceptance
+
+Hold a signed acceptance after an eligible source read until the source expires. The update must leave the memory, version history and pending review untouched. If the source expires after the update was admitted, the transaction still records its history and consumes the exact review.

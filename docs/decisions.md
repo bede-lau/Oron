@@ -896,3 +896,7 @@ Store references and the publication receipt in the group record. Build each vie
 Bring the My groups directory, requester-private questions and reviewed fact sharing onto the verified workflow branch. Keep the exact row comparison for group writes and the board revision on private previews. A member who rejoins must use a new review. After a refresh reports lost access, the open board clears shared facts and drops a late private answer. Calendar preference and group questions use distinct grant checks and routes.
 
 Keep a reviewed plan card readable to current members until the exact meeting end. Re-evaluate the selected plan against its full availability window while the receipt is current. The usual planning view still uses the current time, so it stops offering actions when the meeting is underway. A changed board revision or revoked membership still removes the card immediately on the next read.
+
+## Use one database admission point for memory acceptance
+
+The conditional update checks exact memory and review identity, eligible evidence, suppression, and the source deadline. The following statements use the update outcome to record history and consume the review. One database clock decision avoids a second expiry check splitting the write from its audit history.

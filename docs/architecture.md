@@ -714,3 +714,7 @@ A staged inventory is separate from source records used in retrieval. The Site v
 ### Keep retailer and venue watch identities independent
 
 The watch review distinguishes a verified product variant from a fixed official concert feed and its optional title filter. Both use the existing watch record, scheduled read limits and private delivery receipt. For concert watches, Vortex keeps its existing source digest. Hope & Anchor adds its venue identity to the digest, so the same title filter can be saved for both venues without sharing a baseline or alert.
+
+## Check reviewed source expiry at the update
+
+The owner’s acceptance evaluates source expiry with the D1 statement clock. The conditional memory update is the admission point. Its prior-version record and exact review consumption run in the same transaction and follow the update result.

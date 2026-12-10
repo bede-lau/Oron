@@ -107,17 +107,18 @@ export async function resolveMemoryConflict(owner:string,id:string,decision:'kee
   return memoryLearningStatus(owner);
  }
  const c=JSON.parse(row.data) as Data,a=await anchor(owner,c.anchorKind,c.anchorId);if(!a||!a.content.includes(c.candidateEvidence?.[0]?.quote||'\0'))throw new HttpError(409,'The supporting evidence changed.');
- const prior=JSON.parse(c.memorySnapshot),guard=anchorGuard(a),now=Date.now(),version=Number(prior.learned?.version||0)+1;
+ const prior=JSON.parse(c.memorySnapshot),guard=anchorGuard(a,true),now=Date.now(),version=Number(prior.learned?.version||0)+1;
  const suppressed=JSON.stringify(await suppressionIds(owner,String(c.candidateFact.factKey||''),{factKeys:typeof prior.learned?.factKey==='string'?[prior.learned.factKey]:[],title:c.candidateFact.title,content:c.candidate,quotes:(c.candidateEvidence||[]).map((e:Data)=>e.quote).filter((q:unknown):q is string=>typeof q==='string')}));
  const next={...prior,title:c.candidateFact.title,content:c.candidate,reviewed:true,sourceIds:a.sourceId?[a.sourceId]:[],learned:{...prior.learned,...c.candidateFact,status:'active',version,observedAt:a.observedAt,evidence:c.candidateEvidence}};
  const noForget="NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='forget-tombstone' AND json_extract(data,'$.targetKind')='memory' AND json_extract(data,'$.targetId')=?)";
  const admitted=`EXISTS (SELECT 1 FROM records WHERE ${conflictMatch})`;
- const snapshot=db().prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-version',?,?,? WHERE ${admitted} AND ${guard.sql} AND ${noForget} AND ${noSuppressionSql} AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=?)`).bind(crypto.randomUUID(),owner,JSON.stringify({...prior,memoryId:c.memoryId,reason:'conflict accepted'}),now,now,...conflictValues,owner,...guard.values,owner,c.memoryId,owner,suppressed,owner,c.memoryId,c.memorySnapshot,c.memoryUpdatedAt);
  const update=db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=? AND ${admitted} AND ${guard.sql} AND ${noForget} AND ${noSuppressionSql}`).bind(JSON.stringify(next),now,owner,c.memoryId,c.memorySnapshot,c.memoryUpdatedAt,...conflictValues,owner,...guard.values,owner,c.memoryId,owner,suppressed);
- // Consume this exact review only if the immediately preceding update succeeded in the same batch.
+ // The guarded UPDATE determines admission. The remaining statements only record and consume that decision.
+ const snapshot=db().prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-version',?,?,? WHERE changes()=1")
+  .bind(crypto.randomUUID(),owner,JSON.stringify({...prior,memoryId:c.memoryId,reason:'conflict accepted'}),now,now);
  const consume=db().prepare(`DELETE FROM records WHERE ${conflictMatch} AND changes()=1`).bind(...conflictValues);
- const writes=await db().batch([snapshot,update,consume]);
- if(!writes[1]?.meta.changes)throw new HttpError(409,'The memory, review or evidence changed.');
+ const writes=await db().batch([update,snapshot,consume]);
+ if(!writes[0]?.meta.changes)throw new HttpError(409,'The memory, review or evidence changed.');
  return memoryLearningStatus(owner);
 }
 
@@ -176,9 +177,14 @@ async function anchorFromRow(owner:string,kind:string,row:Row,parent?:AnchorPare
  if(!['ready','stale'].includes(p.status)||['revoked','denied','disconnected','forgotten'].includes(p.accessStatus)||Number(p.revision)!==Number(data.parentRevision)||p.docSyncToken!==data.syncToken||(Number.isFinite(expiry)&&expiry<=Date.now()))return null;
  return {id,kind:data.provider,content:data.learningBody,ownerAuthored:data.provider==='gmail',observedAt:Date.parse(data.providerUpdatedAt)||row.created_at,url:data.url,sourceId:data.sourceId,sourceRevision:data.parentRevision,documentId:data.documentId,raw:row.data};
 }
-function anchorGuard(a:Anchor){
+function anchorGuard(a:Anchor,atExecution=false){
  if(a.kind==='chat')return {sql:"EXISTS (SELECT 1 FROM records a JOIN records c ON c.owner=a.owner AND c.kind='conversation' AND c.id=json_extract(a.data,'$.conversationId') WHERE a.owner=? AND a.kind='message' AND a.id=? AND a.data=?)",values:[a.id,a.raw]};
- return {sql:"EXISTS (SELECT 1 FROM records a JOIN records p ON p.owner=a.owner AND p.kind='source' AND p.id=json_extract(a.data,'$.sourceId') WHERE a.owner=? AND a.kind='source-document' AND a.id=? AND a.data=? AND json_extract(p.data,'$.revision')=json_extract(a.data,'$.parentRevision') AND json_extract(p.data,'$.docSyncToken')=json_extract(a.data,'$.syncToken') AND json_type(p.data,'$.syntheticQa') IS NOT 'true' AND json_extract(p.data,'$.status') IN ('ready','stale') AND COALESCE(json_extract(p.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_extract(p.data,'$.expiresAt') IS NULL OR (CASE WHEN json_type(p.data,'$.expiresAt')='text' AND length(json_extract(p.data,'$.expiresAt'))>=20 THEN json_extract(p.data,'$.expiresAt')>? ELSE CAST(json_extract(p.data,'$.expiresAt') AS REAL)>? END)))",values:[a.id,a.raw,new Date().toISOString(),Date.now()]};
+ const expiry="json_extract(p.data,'$.expiresAt')";
+ const deadline=atExecution
+  ? `COALESCE(round(unixepoch(CAST(${expiry} AS TEXT),'subsec')*1000),CAST(${expiry} AS REAL))>round(unixepoch('subsec')*1000)`
+  : `CASE WHEN json_type(p.data,'$.expiresAt')='text' AND length(${expiry})>=20 THEN ${expiry}>? ELSE CAST(${expiry} AS REAL)>? END`;
+ const expiryBindings=atExecution?[]:[new Date().toISOString(),Date.now()];
+ return {sql:`EXISTS (SELECT 1 FROM records a JOIN records p ON p.owner=a.owner AND p.kind='source' AND p.id=json_extract(a.data,'$.sourceId') WHERE a.owner=? AND a.kind='source-document' AND a.id=? AND a.data=? AND json_extract(p.data,'$.revision')=json_extract(a.data,'$.parentRevision') AND json_extract(p.data,'$.docSyncToken')=json_extract(a.data,'$.syncToken') AND json_type(p.data,'$.syntheticQa') IS NOT 'true' AND json_extract(p.data,'$.status') IN ('ready','stale') AND COALESCE(json_extract(p.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (${expiry} IS NULL OR (${deadline})))`,values:[a.id,a.raw,...expiryBindings]};
 }
 async function extract(owner:string,a:Anchor){
  if(!runtime().OPENAI_API_KEY)throw new Error('Model unavailable');
