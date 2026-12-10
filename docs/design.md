@@ -904,3 +904,7 @@ Whole signed workspace responses retain their ordered, exact evidence. Synthetic
 ## Verify a natural Calendar follow-up
 
 Send a signed Telegram schedule request with an ambiguous offered poster. Mixed provider booking and Calendar instructions retain the intent question, including a waitlist and Calendar that share one verb. Negated or empty selections also retain the question. Ordinary periods in a time or venue name preserve a valid selection. A single explicit Calendar instruction shows the selected session from the same image. Verify zero writes and no action before Prepare, followed by a draft that still requires approval.
+
+## Verify memory conflict status and resolution
+
+Exercise the signed memory learning status with current, retained, foreign and stale evidence, and verify the visible results within the fifty-conflict window. Hold an acceptance or dismissal before its write and let the opposite decision commit. The stale request fails without changing the memory or recording another version. A failed transaction leaves both the conflict and the original memory available.

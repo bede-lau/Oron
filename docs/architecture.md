@@ -690,3 +690,7 @@ The workspace checks a bounded batch of owner-scoped typed anchors and their exa
 ## Resolve a Calendar-only follow-up on an offered slot
 
 A pending sourced review accepts an explicit owner instruction to add, put or copy the selected event to a personal calendar. Its image and review stay bound to the original request. Advance to details review only. Preparing the action and approving it remain separate.
+
+## Bind memory conflict decisions to the captured review
+
+A memory conflict decision uses the owner, exact conflict row, stored timestamp, memory revision and supporting evidence. Accept records the old version, changes the memory and removes the same conflict in one D1 transaction. Keep conditionally removes only its captured conflict. The status endpoint reads the newest fifty conflicts in their existing order and checks exact owner-scoped anchors and snapshots in bounded batches.

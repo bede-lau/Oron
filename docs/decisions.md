@@ -816,3 +816,7 @@ Delete the unused invitation prototypes and former direct YouTube Atom reader wh
 ## Admit a natural Calendar-only instruction for an offered event
 
 Use the latest affirmative instruction and an explicit Calendar destination. Keep the short Calendar copy command and reject mixed and negated directives. An ambiguity or missing details still requires clarification before an owner can prepare a draft.
+
+## Resolve a memory conflict in one storage transaction
+
+Require the captured conflict when recording an accepted version or updating a memory. Consume the conflict only after the scoped update succeeds in the same batch. Keep uses the same exact conflict identity. Read status with a grouped job inventory and bounded snapshots while retaining the existing evidence checks and legacy bindings.
