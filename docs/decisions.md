@@ -868,3 +868,9 @@ Keep the workspace timeline responsive during Calendar reads. Check the current 
 Offer explicit recovery for an upcoming, already confirmed test appointment only when the current grant matches the original student scope, sandbox instance, configuration and synthetic customer. Reading the workspace status leaves the provider alone. On recovery, read the exact existing provider receipt, verify its booking fields and rotate only Oron’s local review revision in a guarded update. Keep the original provider confirmation marker for later verification. New management actions require fresh approval. Pending or ambiguous changes and appointments from a different binding remain unavailable for recovery.
 
 Easy!Appointments and Cal.com both offer a direct booking read separate from cancellation or rescheduling. Reuse the existing isolated Easy!Appointments bridge and check the exact receipt before restoring management controls. Recovery never changes the provider booking. [Easy!Appointments REST API](https://github.com/alextselegidis/easyappointments/blob/main/docs/rest-api.md) · [Cal.com booking read](https://cal.com/docs/api-reference/v2/bookings/get-a-booking)
+
+## 10 December · Qualify the reviewed student workflows together
+
+Integrate dining isolation before rail because both use the reviewed study reminder writer. Use a different stable record ID for each feature and student. Only dining can recover an older approval whose original ID needs to be replaced at creation. Both workflows keep existing receipts and require current workspace authority for a new approval.
+
+Keep the Google Calendar preference on its exact connection and the appointment receipt on its exact sandbox customer and provider instance. Combine the four existing drafts on the qualified watch branch so the same routed and compiled application verifies these boundaries. Leave the original review drafts available.
