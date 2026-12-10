@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import StudentSocialRead from './student-social-read';
 import StudentAppointments from './student-appointments';
 import StudentDining from './student-dining';
@@ -27,10 +28,11 @@ import StudentWebChat from './student-web-chat';
 import WellbeingJournal from './oron-wellbeing-journal';
 import StudentWorkspaceAccessShell from './student-workspace-access-shell';
 
-export default function StudentJournal({scope,socialRead=false,appointments=false,dining=false,railJourney=false,contacts=false,secFilings=false,tube=false,tubeStatus=false,busArrivals=false,grocery=false,shoeComparison=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,invitedStudy=false,telegram=false}:{scope:string;socialRead?:boolean;appointments?:boolean;dining?:boolean;railJourney?:boolean;contacts?:boolean;secFilings?:boolean;tube?:boolean;tubeStatus?:boolean;busArrivals?:boolean;grocery?:boolean;shoeComparison?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;invitedStudy?:boolean;telegram?:boolean}){
+export default function StudentJournal({scope,groups=false,socialRead=false,appointments=false,dining=false,railJourney=false,contacts=false,secFilings=false,tube=false,tubeStatus=false,busArrivals=false,grocery=false,shoeComparison=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,invitedStudy=false,telegram=false}:{scope:string;groups?:boolean;socialRead?:boolean;appointments?:boolean;dining?:boolean;railJourney?:boolean;contacts?:boolean;secFilings?:boolean;tube?:boolean;tubeStatus?:boolean;busArrivals?:boolean;grocery?:boolean;shoeComparison?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;invitedStudy?:boolean;telegram?:boolean}){
  return <main className="mx-auto w-full max-w-2xl space-y-5 px-4 py-10 sm:px-8">
   <StudentWorkspaceAccessShell scope={scope}>
    <h1 className="text-2xl font-semibold">Your student workspace</h1>
+   {groups&&<Link className="inline-block underline underline-offset-2" href="/group-coordination" prefetch={false}>My groups</Link>}
    {(studyGoals||invitedStudy)&&<StudentWebChat/>}
    {telegram&&<StudentTelegram/>}
    {invitedStudy&&telegram&&<StudentDailyAgenda timeZone="Europe/London"/>}

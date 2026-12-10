@@ -1,7 +1,8 @@
 import {HttpError} from './auth';
 import {db,keyGet} from './store';
 import {groupPilotActors} from './group-access';
-import {studentGroupNoticeActors,studentWorkspace,studentWorkspaceScope} from './student-workspace';
+import {currentGroupMemberSql} from './group-membership-access';
+import {studentGroupNoticeActors,studentGroupNoticeGrantEnabled,studentWorkspace,studentWorkspaceScope} from './student-workspace';
 import {studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin} from './student-telegram';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
 
@@ -26,16 +27,14 @@ const permittedNotice=`SELECT CASE WHEN ${currentPlanNotice} THEN json_extract(g
  AND json_extract(m.value,'$.telegram.id')=? AND json_extract(m.value,'$.telegram.scope')=?
  AND json_extract(m.value,'$.telegram.binding')=? AND json_extract(n.value,'$.id')=? AND COALESCE(json_extract(n.value,'$.superseded'),0)<>1
  AND NOT EXISTS (SELECT 1 FROM json_each(g.data,'$.members') member
- WHERE json_extract(member.value,'$.state')='joined' AND json_extract(member.value,'$.actor') NOT IN (SELECT value FROM json_each(?)))
+ WHERE json_extract(member.value,'$.state')='joined' AND COALESCE((${currentGroupMemberSql}),0)=0)
  AND (NOT ${currentPlanNotice} OR (json_extract(g.data,'$.plan.id')=json_extract(n.value,'$.planId') AND json_extract(g.data,'$.plan.start') IS NOT NULL))
  AND (NOT (${responseNotice}) OR json_extract(g.data,'$.plan.latestResponseNotice')=json_extract(n.value,'$.id'))`;
 const boardGate=` AND EXISTS (${permittedNotice})`;
-const allowed=(actor:string)=>studentGroupNoticeActors().includes(actor);
 
 export async function groupChannelConsent(actor:string,expected:unknown){
- if(!allowed(actor))throw new HttpError(404,'Private group alerts are unavailable.');
  const access=await studentWorkspace(actor);
- if(access.mode!=='student')throw new HttpError(404,'Private group alerts are unavailable.');
+ if(access.mode!=='student'||!studentGroupNoticeGrantEnabled(access.grant))throw new HttpError(404,'Private group alerts are unavailable.');
  const binding=await studentDeliveryBinding(access.grant);
  if(!binding)throw new HttpError(409,'Link your private Telegram chat in your student workspace first.');
  if(typeof expected!=='string'||binding.version!==expected)throw new HttpError(409,'Your private Telegram connection changed. Refresh the board and review the destination.');
@@ -68,9 +67,9 @@ async function processJob(owner:string,row:Row,now:number){
  };
  if(!pending(job.status))return;
  const cancel=()=>update(row.data,{...job,status:'cancelled'});
- if(!allowed(job.actor)||now-row.created_at>7*DAY){await cancel();return;}
+ if(now-row.created_at>7*DAY){await cancel();return;}
  const access=await studentWorkspace(job.actor);
- if(access.mode!=='student'||access.grant.owner!==owner||access.grant.scope!==row.owner||access.grant.generation!==job.generation){await cancel();return;}
+ if(access.mode!=='student'||!studentGroupNoticeGrantEnabled(access.grant)||access.grant.owner!==owner||access.grant.scope!==row.owner||access.grant.generation!==job.generation){await cancel();return;}
  const binding=await studentDeliveryBinding(access.grant);
  if(!binding||binding.version!==job.binding){await cancel();return;}
  const delivery=studentDeliveryGuard(access.grant,binding),policy=await studentNotificationPolicy(access.grant);
@@ -90,7 +89,7 @@ async function processJob(owner:string,row:Row,now:number){
    const current=!!await db().prepare('SELECT 1 AS ok FROM records WHERE id=? AND owner=? AND kind=? AND data=?'+guard.sql)
     .bind(row.id,row.owner,KIND,raw,...guard.bindings).first();
    const at=clock();
-   withheld=!current||!allowed(job.actor)||studentQuietUntil(at,policy)!==null||(valid.cutoff!==null&&at>=valid.cutoff);
+   withheld=!current||!studentGroupNoticeGrantEnabled(access.grant)||studentQuietUntil(at,policy)!==null||(valid.cutoff!==null&&at>=valid.cutoff);
    return !withheld;
   });
   await update(raw,{...claimed,status:'sent',messageId:receipt.messageId});
@@ -100,7 +99,7 @@ async function processJob(owner:string,row:Row,now:number){
  }
 }
 export async function tickGroupNotices(owner:string,now=Date.now()){
- const actors=studentGroupNoticeActors();
+ const actors=await studentGroupNoticeActors(owner);
  if(!actors.length||await keyGet('owner')!==owner)return {checked:0};
  const scopes=await Promise.all(actors.map(actor=>studentWorkspaceScope(owner,actor)));
  const result=await db().prepare(`SELECT id,owner,data,created_at FROM records WHERE owner IN (${scopes.map(()=>'?').join(',')}) AND kind=? AND json_valid(data)

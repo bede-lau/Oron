@@ -1,5 +1,5 @@
 import { db, keyGet, runtime } from './store';
-import {groupPilotActors} from './group-access';
+import {groupPilotActors,groupPreviewEnabled} from './group-access';
 import {acceptedStudentActors,acceptedStudentInvitation,studentAdmissionGuard} from './student-admission';
 
 type StudentBinding='STUDENT_DINING_PARTICIPANTS'|'STUDENT_APPOINTMENT_PARTICIPANTS'|'STUDENT_CONTACTS_PARTICIPANTS'|'STUDENT_SEC_FILINGS_PARTICIPANTS'|'STUDENT_TUBE_TIMETABLE_PARTICIPANTS'|'STUDENT_GROCERY_PARTICIPANTS'|'STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS'|'STUDENT_CALENDAR_CAPTURE_PARTICIPANTS'|'STUDENT_GROUP_TELEGRAM_PARTICIPANTS'|'STUDENT_GOOGLE_CALENDAR_PARTICIPANTS'|'STUDENT_GOOGLE_EVENT_PARTICIPANTS'|'STUDENT_SOCIAL_READ_PARTICIPANTS'|'STUDENT_GMAIL_PARTICIPANTS'|'STUDENT_GMAIL_CONTENT_PARTICIPANTS'|'STUDENT_WEB_SOCIAL_READ_PARTICIPANTS'|'STUDENT_SHOE_COMPARISON_PARTICIPANTS'|'STUDENT_TUBE_STATUS_PARTICIPANTS'|'STUDENT_BUS_ARRIVALS_PARTICIPANTS'|'STUDENT_GMAIL_DRAFT_WRITE_PARTICIPANTS'|'STUDENT_GMAIL_LABEL_WRITE_PARTICIPANTS'|'STUDENT_RAIL_JOURNEY_PARTICIPANTS';
@@ -48,9 +48,15 @@ export async function studentMessagingActors(owner:string){
 export const studentShoeComparisonEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_SHOE_COMPARISON_PARTICIPANTS').includes(actor);
 export const studentWebSocialReadEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_WEB_SOCIAL_READ_PARTICIPANTS').includes(actor);
 export const studentSocialReadEnabled=(actor:string)=>studentTelegramEnabled(actor)&&participants('STUDENT_SOCIAL_READ_PARTICIPANTS').includes(actor);
-export function studentGroupNoticeActors(){
- const admitted=groupPilotActors();
- return participants('STUDENT_GROUP_TELEGRAM_PARTICIPANTS').filter(actor=>admitted.includes(actor)&&studentTelegramEnabled(actor));
+export const studentGroupNoticeCandidates=()=>groupPreviewEnabled()?participants('STUDENT_GROUP_TELEGRAM_PARTICIPANTS'):[];
+export function studentGroupNoticeGrantEnabled(grant:StudentGrant){
+ return studentGroupNoticeCandidates().includes(grant.actor)&&studentTelegramGrantEnabled(grant)&&
+  (!!grant.invitation||groupPilotActors().includes(grant.actor));
+}
+export async function studentGroupNoticeActors(owner:string){
+ const configured=studentGroupNoticeCandidates();if(!configured.length)return [];
+ const pilot=groupPilotActors(),invited=await acceptedStudentActors(owner);
+ return configured.filter(actor=>actor!==owner&&(studentEnrolled(actor)?pilot.includes(actor)&&studentTelegramEnabled(actor):invited.includes(actor)));
 }
 export async function studentWorkspaceScope(owner:string,actor:string){
  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,actor])));
