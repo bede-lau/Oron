@@ -5,9 +5,9 @@ import {govApprenticeshipAttribution,observeStudentFeed,studentBlogHome,studentC
 import {youtubeWatchVideoUrl} from './youtube-video-channel';
 import {studentLemmyUrl,type StudentLemmyBinding} from './student-lemmy-watch';
 import {concertFilterHash,concertPhrase,concertStillUpcoming,pendingConcerts,type ConcertListing} from './student-vortex-watch';
-import {priceTarget,ukShoeSize,verifiedTerms,type PriceTerms} from './retail-variants';
+import {priceTarget} from './retail-variants';
 import {premierLeagueTeam,observeStudentPremierLeague,observeStudentPremierLeagueFixtures,type PremierLeagueFixture} from './student-premier-league';
-import {gbp,priceDescription,studentVariant} from './student-price-watch';
+import {gbp,priceDescription,priceMerchantName,priceSizeMatches,reviewStudentPrice,verifiedPriceTerms,type PriceTerms} from './student-price-watch';
 import {savedSecWatchPermission,secWatchChanged,secWatchPermission} from './student-sec-watch';
 import {watchInterval} from './tube-lines';
 import {HttpError} from './auth';
@@ -145,7 +145,7 @@ async function configOf(g:StudentGrant,row:RecordItem):Promise<SavedSettings>{
  const canonical=topic?'':googleNews?studentFeedUrl('google-news',cfg.query):football?premierLeagueRoster(cfg.football!.season):cfg.source===undefined?publicWatchUrl(cfg.url):studentFeedUrl(cfg.source,cfg.url);
  if((cfg.end?.at??null)!==(row.endAt??null))throw changed();
  if(cfg.source==='vortex-concerts'&&concertPhrase(cfg.phrase)!==cfg.phrase)throw changed();
- if(cfg.source==='retail-price'&&!verifiedTerms(cfg.terms))throw changed();
+ if(cfg.source==='retail-price'&&!verifiedPriceTerms(cfg.url,cfg.terms))throw changed();
  if(!verifiedBlog(cfg)||!verifiedLemmy(cfg)||(cfg.youtubeMode!==undefined&&(cfg.source!=='youtube-uploads'||!['push','data-api'].includes(cfg.youtubeMode))))throw changed();
  if((!canonical&&!topic) || canonical!==cfg.url || !intervals(cfg.source).includes(cfg.hours) || !(cfg.channel===null||typeof cfg.channel==='string'))throw changed();
  return cfg;
@@ -278,7 +278,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
   const verified=studentFeedUrl(input.source,input.url);
   if(!verified&&concert)throw new HttpError(400,'Choose the official Vortex Jazz Club calendar.');
   if(!verified&&input.source==='sec-filings')throw new HttpError(400,'Choose Apple (AAPL) or Microsoft (MSFT).');
-  if(!verified&&input.source==='retail-price')throw new HttpError(400,'Paste a SwiSh Basketball UK product link with its selected numeric variant.');
+  if(!verified&&input.source==='retail-price')throw new HttpError(400,'Paste the exact SwiSh Basketball UK link with a numeric variant or a Hoopsfix UK clothing link with a selected size.');
   if(!verified&&input.source==='wordpress-posts')throw new HttpError(400,'Enter a public HTTPS WordPress.com blog home page or feed link.');
   if(!verified&&lemmySource)throw new HttpError(400,'Enter an exact public Lemmy.World community URL.');
   if(!verified&&techcrunch)throw new HttpError(400,'Choose the official TechCrunch news feed.');
@@ -310,19 +310,22 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  }
  if(input.source==='retail-price'){
   const targetPence=priceTarget(input.target);
-  if(input.region!=='GB'||input.currency!=='GBP'||!ukShoeSize(input.size)||!targetPence)throw new HttpError(400,'Choose a UK shoe size and a positive GBP item-price target for the GB store.');
-  const quote=await studentVariant(g.scope,url,input.size,now).catch(()=>{throw new HttpError(409,'SwiSh could not verify a fresh GBP price and this exact UK size.');});
-  terms={title:quote.title,productId:quote.productId,size:input.size,targetPence};
+  if(input.region!=='GB'||input.currency!=='GBP'||!priceSizeMatches(url,input.size)||!targetPence)throw new HttpError(400,'Choose the size in the UK product link and a positive GBP item-price target.');
+  const selected=await reviewStudentPrice(g.scope,url,input.size,targetPence,now)
+   .catch(()=>{throw new HttpError(409,priceMerchantName(url)+' could not verify a fresh GBP price and this exact size.');});
+  const {quote}=selected;
+  terms=selected.terms;
   priceAtReview=' '+priceDescription(terms)+'. '+(quote.available?'In stock at '+gbp(quote.pence)+' GBP':'This size is unavailable')+' at '+new Date(quote.observed).toISOString().slice(0,16).replace('T',' ')+' UTC.';
  }
  const cfg:Settings={url,...(topic||googleNews?{query:input.query.trim()}:{}),...(phrase?{phrase}:{}),...(end?{end}:{}),...(terms?{terms}:{}),...(blog?{blog}:{}),...(lemmy?{lemmy}:{}),...(team?{football:team}:{}),...(youtubeVideo?{youtubeApiOnly:true as const}:{}),...(youtube?{youtubeMode:runtime().YOUTUBE_DATA_API_KEY?'data-api':'push' as const}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
  const proposal:Proposal={...cfg,...(sec?{secBinding:sec.binding}:{}),id:crypto.randomUUID(),generation:g.generation,via:via?.version??null,expires:now+600_000};
- return {...cfg,...(youtubeVideo?{youtubeVideo}:{}),coverage:youtubeVideo?'Recent public uploads from this channel through YouTube Data API. Alerts include the original upload date and video link.':youtube&&cfg.youtubeMode==='push'?youtubePushCoverage:cfg.source?studentFeedCoverage[cfg.source]+priceAtReview:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
+ return {...cfg,...(youtubeVideo?{youtubeVideo}:{}),coverage:terms?priceMerchantName(url)+'. '+studentFeedCoverage['retail-price']+priceAtReview:youtubeVideo?'Recent public uploads from this channel through YouTube Data API. Alerts include the original upload date and video link.':youtube&&cfg.youtubeMode==='push'?youtubePushCoverage:cfg.source?studentFeedCoverage[cfg.source]:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
 }
 export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:StudentDeliveryBinding,now=Date.now(),reviewFence?:Gate){
  await access(g);let p:Proposal;
  try{if(typeof token!=='string'||token.length>8000)throw changed();p=JSON.parse(await unseal(token,aad(g)+':review'));}catch{throw changed();}
  if(p.source==='public-topic'&&!studentTopicWatchesEnabled())throw changed();
+ if(p.source==='retail-price'&&!verifiedPriceTerms(p.url,p.terms))throw changed();
  if(!verifiedBlog(p)||!verifiedLemmy(p)||(footballSource(p.source)?!validFootballTeam(p.football):p.football!==undefined))throw changed();
  if(p.generation!==g.generation||p.via!==(via?.version??null))throw changed();
  if(p.youtubeApiOnly&&(p.source!=='youtube-uploads'||!runtime().YOUTUBE_DATA_API_KEY))throw new HttpError(409,'The YouTube Data API connection changed. Review the watch again when it is available.');
@@ -415,7 +418,7 @@ export async function confirmWatchSchedule(g:StudentGrant,input:Data,now=Date.no
  if(cfg.channel&&channel?.version!==cfg.channel)throw changed();
  if(cfg.source==='sec-filings'&&!await savedSecWatchPermission(g,cfg.secBinding))throw new HttpError(409,secWatchChanged);
  const approvedTarget=p.after.targetPence??cfg.terms?.targetPence;
- if(cfg.source==='retail-price'&&(!cfg.terms||!verifiedTerms({...cfg.terms,targetPence:approvedTarget!}))||cfg.source!=='retail-price'&&p.after.targetPence!==undefined)throw changed();
+ if(cfg.source==='retail-price'&&(!cfg.terms||!verifiedPriceTerms(cfg.url,{...cfg.terms,targetPence:approvedTarget!}))||cfg.source!=='retail-price'&&p.after.targetPence!==undefined)throw changed();
  const targetChanged=cfg.source==='retail-price'&&approvedTarget!==cfg.terms?.targetPence;
  const settings={...cfg,hours:p.after.hours,end:p.after.end,...(targetChanged?{terms:{...cfg.terms!,targetPence:approvedTarget!}}:{})};
  const config=await seal(JSON.stringify(settings),aad(g)+row.id);
@@ -536,7 +539,7 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
     (pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+
     headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+'\n'+govApprenticeshipAttribution
    :null;
-  const text=cfg.lemmy?'Lemmy.World · '+cfg.lemmy.title+'\n'+cfg.url+'\n'+pending.count+' '+(pending.count===1?'new post':'new posts')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n'):cfg.football?footballName(cfg.source)+' · '+cfg.football.name+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+'\nData: OpenLigaDB · ODbL 1.0':cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='vortex-concerts'?(pending.count===1?'new listing':'new listings'):cfg.source==='sec-filings'?(pending.count===1?'filing new in the feed':'filings new in the feed'):cfg.source==='google-news'?(pending.count===1?'result':'results'):cfg.source==='wordpress-posts'||cfg.source==='techcrunch-news'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
+  const text=cfg.lemmy?'Lemmy.World · '+cfg.lemmy.title+'\n'+cfg.url+'\n'+pending.count+' '+(pending.count===1?'new post':'new posts')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n'):cfg.football?footballName(cfg.source)+' · '+cfg.football.name+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+'\nData: OpenLigaDB · ODbL 1.0':cfg.source?(cfg.terms?.merchant==='hoopsfix'?'Hoopsfix UK price watch':studentFeedNames[cfg.source])+' · '+pending.count+' '+(cfg.source==='vortex-concerts'?(pending.count===1?'new listing':'new listings'):cfg.source==='sec-filings'?(pending.count===1?'filing new in the feed':'filings new in the feed'):cfg.source==='google-news'?(pending.count===1?'result':'results'):cfg.source==='wordpress-posts'||cfg.source==='techcrunch-news'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
    (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
   const verified=priceObservation&&pending.lastAt<now?'\nVerified again · '+studentFeedLabel(priceObservation):'';
   const controls='\nReply to this alert: pause watch, snooze watch for 24 hours, or snooze watch for 7 days. Reply watch controls for more options';
@@ -790,7 +793,8 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const football=/^(?:please )?(?:watch|monitor) Premier League results for\s+(.+?)\s+every\s+(1|6|24)\s+hours?(?:\s+(and alert me here))?$/i.exec(message)??fixtures;
  const footballIntent=/^(?:please )?(?:watch|monitor) Premier League\b/i.test(message);
  const tube=/^(?:please )?(?:watch|monitor) (?:TfL )?([a-z &-]{2,30}) line status(?: every ((?:5|15|60) minutes?|1 hour))?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
- const deal=/^(?:please )?(?:watch|monitor) (https:\/\/swishbasketball\.co\.uk\/\S+) UK (?:shoe )?size (\d{1,2}(?:\.5)?) at or below £(\d{1,5}(?:\.\d{1,2})?)(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
+ const deal=/^(?:please )?(?:watch|monitor) (https:\/\/swishbasketball\.co\.uk\/\S+) UK (?:shoe )?size (\d{1,2}(?:\.5)?) at or below £(\d{1,5}(?:\.\d{1,2})?)(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message)
+  ??/^(?:please )?(?:watch|monitor) (https:\/\/hoopsfix\.store\/\S+) (?:UK )?size (S|M|L|XL|XXL) at or below £(\d{1,5}(?:\.\d{1,2})?)(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  const decision=/^(confirm|cancel) watch ([a-z0-9]{8})[.!]?$/i.exec(input);
  if(!decision&&/^(?:confirm|cancel) watch\b/i.test(input))return 'Send just the exact confirm or cancel code, or review a new watch to change its end date.';
  const capture=/^(?:please )?(?:watch|monitor) (Terence Tao['’]s blog|Student Loans Company news|GOV\.UK apprenticeship news|TechCrunch(?: news)?|YouTube channel \S+|UC[A-Za-z0-9_-]{22}|https?:\/\/\S+)(?: for new (?:public )?uploads)?(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
@@ -835,6 +839,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
    throw error;
   }
  }
+ if(!deal&&/^(?:please )?(?:watch|monitor) https:\/\/hoopsfix\.store\//i.test(message))return 'Use the Hoopsfix product link with the size selected, for example “watch [Hoopsfix link] size XL at or below £25 every 6 hours and alert me here”.';
  if(!deal&&/^(?:please )?(?:watch|monitor) https:\/\/swishbasketball\.co\.uk\//i.test(message))return 'Include the selected variant URL, UK size and GBP target, for example “watch [SwiSh variant URL] UK size 9 at or below £55 every 6 hours and alert me here”.';
  if(!capture&&!tube&&!deal&&!topic&&!google&&!football)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
  let review:StudentWatchReview;
@@ -844,7 +849,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  if(youtubeVideo&&!/^YouTube channel\s+/i.test(capture?.[1]??'')&&!/\sfor new (?:public )?uploads(?:\s|$)/i.test(message))
   return 'To follow the channel that posted this video, send “watch [YouTube video link] for new uploads every 6 hours”. Add “and alert me here” for Telegram alerts.';
  const wordpress=studentFeedUrl('wordpress-posts',target),techcrunch=studentFeedUrl('techcrunch-news',target),lemmy=studentLemmyUrl(target);
- const source=topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:fixtures?fixtureSource:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2],target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:lemmy?{source:'lemmy-community',url:lemmy}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:/^GOV\.UK apprenticeship news$/i.test(capture![1])?{source:'govuk-apprenticeships'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
+ const source=topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:fixtures?fixtureSource:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2].toUpperCase(),target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:lemmy?{source:'lemmy-community',url:lemmy}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:/^GOV\.UK apprenticeship news$/i.test(capture![1])?{source:'govuk-apprenticeships'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
   /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)||youtubeVideo?{source:'youtube-uploads',url:target}:{url:target};
  const named=google??football;
  const hours=topic?(topic[3]?24:/^(?:one|1)$/i.test(topic[2])?1:/^(?:six|6)$/i.test(topic[2])?6:24):named?Number(named[2]):deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);

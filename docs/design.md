@@ -928,3 +928,9 @@ These lifecycles are visible in the way Oron accepts an instruction, records its
 | F08 · Groups | Invited → joined, declined, left or removed. Members respond to plans; required agreement gates Calendar review. An assigned task can be released or completed; ownership changes require accepted transfer. | Versioned shared group record. Notices recheck membership and individual opt-in before dispatch. Private availability and connected calendars remain outside the shared record. | [Plan transitions](../site/tests/group-plan.test.ts) · [Task ownership](../site/tests/group-task-ownership.test.ts) · [Notices](../site/tests/group-notice-delivery.test.ts) |
 
 For status surfaces, distinguish pending review, work in progress, a known refusal and an uncertain outcome. Give each uncertain outcome the smallest check that can settle it. Keep the approval and provider receipt available to the product and subsequent assistant turns. Tests should exercise one genuine transition, a race against changed authority, and a retry against the same receipt. Track live provider and participant evidence in [status.md](status.md).
+
+### Hoopsfix clothing watch lifecycle
+
+Choose the public product link with size selected → review the exact garment, size, GBP item target and destination → confirm → silently save the first fresh baseline. A price change alerts only when the exact size is in stock and its fresh item price drops from above the target to at or below it. For a quiet-held alert, Oron reads the exact child again before checking delivery permissions. A stale price, mismatched product or unreadable response leaves the last verified evidence visible. An unavailable size resets crossing eligibility when stock returns.
+
+The same review and control surface covers both merchants. Saving a new target keeps the original watch and previously verified observation. Merchant and variant identity stay fixed. Changing the product or size requires a new review.

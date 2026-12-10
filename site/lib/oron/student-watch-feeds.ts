@@ -5,8 +5,7 @@ import {observeSecWatch,secWatchCoverage,secWatchIssuer,type StudentFilingNotice
 import {studentGrantCurrent,studentWatchEnabled,type StudentGrant} from './student-workspace';
 import {claimMonitorFetch,releaseMonitorFetch,reserveMonitorRead} from './monitor-limits';
 import {observeSlcNews,readStudentSlcNews,slcCoverage,slcUrl,studentNewsLabel,type StudentNewsChange} from './student-loans-news';
-import {swishVariantUrl,type PriceTerms} from './retail-variants';
-import {observeStudentPrice,priceCoverage} from './student-price-watch';
+import {observeStudentPrice,priceCoverage,priceVariantUrl,type PriceTerms} from './student-price-watch';
 import {readWordPressPosts,wordPressFeedFromUrl,wordPressHome} from './wordpress-posts';
 import {readYouTubeVideoChannel} from './youtube-video-channel';
 import {readYouTubePushUploads,type YouTubePushReference} from './youtube-websub';
@@ -60,7 +59,7 @@ export function studentFeedUrl(source:unknown,input:unknown):string|null {
  if(source==='google-news'){if(typeof input!=='string')return null;try{return googleNewsFeedUrl(input);}catch{return null;}}
  if(source==='vortex-concerts')return input===undefined||input===vortexListing?vortexListing:null;
  if(source==='sec-filings'){const issuer=secWatchIssuer(input);return issuer?secIssuerPage(issuer):null;}
- if(source==='retail-price')return swishVariantUrl(input);
+ if(source==='retail-price')return priceVariantUrl(input);
  if(source==='wordpress-posts'){
   if(input===undefined)return studentBlogHome;
   const id=typeof input==='string'?wordPressFeedFromUrl(input):null;

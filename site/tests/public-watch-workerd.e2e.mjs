@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
 import {Log,LogLevel,Miniflare} from 'miniflare';
+import {hoopsfixChild,hoopsfixParent,hoopsfixQuote,hoopsfixXL} from './hoopsfix-watch-fixture.mjs';
 import {youtubePushAtom,youtubePushAtomEntry,youtubePushChallengeRequest,youtubePushSubscribeRequest,youtubePushUploadRequest} from './youtube-websub-fixture.ts';
 import {createService,readConfig,STUDENT_TOPIC_WATCH_PATH,TICK_PATH,tickHeaders} from '../../scheduler-service/index.mjs';
 
@@ -323,6 +324,62 @@ test('compiled scheduler uses a revised shoe price target and delivers one actua
  assert.deepEqual(f.sends.slice(start).map(row=>row.chatId),['101']);
  assert.match(f.sends[start].text,/£95.00 to £70.00 GBP · target £85.00/);
  assert.equal(await f.result(b),undefined);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled unattended Hoopsfix watch checks one approved clothing size and alerts once',{timeout:85_000},async t=>{
+ let pence='4000';
+ const reads=[];
+ const f=await openWorker(t,(url,request)=>{
+  assert.equal(request.method,'GET');
+  reads.push(url);
+  return hoopsfixQuote(url,Date.now(),{pence});
+ },[hoopsfixParent,hoopsfixChild]);
+ await f.link(a,101);
+ await f.link(b,202);
+ const input={operation:'review',source:'retail-price',url:hoopsfixXL,size:'XL',target:'35.00',region:'GB',currency:'GBP',hours:1,telegram:true};
+ const review=await f.api(a,watchPath,input);
+ assert.equal(review.terms.productId,'503');
+ assert.equal(review.terms.variantId,'508');
+ assert.deepEqual(reads,[hoopsfixParent,hoopsfixChild]);
+ await f.api(b,watchPath,{operation:'confirm',token:review.token},409);
+ await f.api(a,watchPath,{operation:'confirm',token:review.token});
+ const watch=await f.result(a),start=f.sends.length;
+ const due=()=>f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+  .bind(Date.now()-1,watchKind,watch.id).run();
+ await due();
+ const config=readConfig({ENABLED:'true',ORON_SITE_URL:origin,ORON_SCHEDULER_SECRET:schedulerSecret,
+  ORON_AUTOMATION_ID:'fixture-hoopsfix',ORON_STATE_FILE:join(await mkdtemp(join(tmpdir(),'oron-hoopsfix-')),'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(config.problems,[]);
+ const outcomes=[];
+ let fault;
+ const service=createService(config,{log(){},async fetchImpl(href,request){
+  try{
+   const response=await f.worker.dispatchFetch(href,request);
+   assert.equal(response.status,200);
+   outcomes.push({at:Date.now(),alerts:f.sends.length-start,outcome:(await f.result(a)).outcome});
+   if(outcomes.length<3){pence='3200';await due();}
+   return response;
+  }catch(error){fault=error;throw error;}
+ }});
+ try{
+  await service.start();
+  const deadline=Date.now()+65_000;
+  while(service.health().ticks<3&&Date.now()<deadline&&!fault)await delay(100);
+ }finally{await service.stop();}
+ if(fault)throw fault;
+ assert.equal(service.health().failures,0);
+ assert.deepEqual(outcomes.map(row=>row.alerts),[0,1,1]);
+ assert.ok(outcomes[2].at-outcomes[0].at>=28_000);
+ assert.equal(outcomes[0].outcome,'Baseline saved');
+ assert.equal(outcomes[1].outcome,'Price crossed your target');
+ assert.equal(outcomes[2].outcome,'No change');
+ assert.deepEqual(f.sends.slice(start).map(row=>row.chatId),['101']);
+ assert.match(f.sends[start].text,/Hoopsfix UK price watch/);
+ assert.match(f.sends[start].text,/UK size XL.*£40.00 to £32.00 GBP/);
+ assert.match(f.sends[start].text,/attribute_pa_size=xl/);
+ assert.equal(await f.result(b),undefined);
+ assert.deepEqual(reads,[hoopsfixParent,hoopsfixChild,hoopsfixChild,hoopsfixChild,hoopsfixChild]);
  assert.deepEqual(f.unexpected,[]);
 });
 
