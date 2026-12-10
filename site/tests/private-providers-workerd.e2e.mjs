@@ -88,6 +88,54 @@ async function openWorker(t,handle,allowCancellation=false){
  return {api,db,update,hook,link,tick,unexpected};
 }
 
+test('compiled student chat separates conversation, review and one private approval',{timeout:35_000},async t=>{
+ const calls=[];
+ const fixture=await openWorker(t,async(req,url)=>{
+  if(url.href!=='https://api.openai.com/v1/responses')return;
+  calls.push(await req.json());
+  const reply=calls.length===1?{intent:'commitment',message:'Let’s review the task.'}:{intent:'conversation',message:'We can split the study session into three short blocks.'};
+  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',
+   text:JSON.stringify(reply)}]}]});
+ });
+ const path='/api/student-workspace/chat';
+ const text='Need to return the violet workbook by tomorrow at 16:00';
+ const request={operation:'send',text,requestId:crypto.randomUUID(),timeZone:'Europe/London'};
+ const draft=await fixture.api(a,path,request);
+ assert.equal(calls.length,1);
+ assert.deepEqual(calls[0].input,[{role:'user',content:text}]);
+ assert.equal(calls[0].store,false);
+ assert.equal(calls[0].tools,undefined);
+ assert.equal(draft.review.fields.task,'return the violet workbook');
+ assert.equal(draft.review.stage,'draft');
+ assert.deepEqual(await fixture.api(b,path),{messages:[],review:null});
+ assert.equal((await fixture.api(owner,path,undefined,404)).error,'Student chat unavailable.');
+ const count=async()=>(await fixture.db.prepare("SELECT count(*) AS count FROM records WHERE kind='student-study-goal'").first()).count;
+ assert.equal(await count(),0);
+ const ready=await fixture.api(a,path,{operation:'review',reviewId:draft.review.id,fields:draft.review.fields});
+ assert.equal(ready.review.stage,'ready');
+ assert.equal(Object.hasOwn(ready.review,'token'),false);
+ assert.equal(await count(),0);
+ const approval={operation:'confirm',reviewId:ready.review.id};
+ await fixture.api(b,path,approval,409);
+ const [first,second]=await Promise.all([fixture.api(a,path,approval),fixture.api(a,path,approval)]);
+ assert.deepEqual(first,second);
+ assert.equal(first.review,null);
+ assert.equal(first.messages.at(-1).text,'Saved “return the violet workbook” to your private workspace.');
+ assert.equal(await count(),1);
+ assert.deepEqual(await fixture.api(a,path),first);
+ assert.deepEqual(await fixture.api(b,path),{messages:[],review:null});
+ const agenda=await fixture.api(a,path,{...request,text:'Show my schedule for tomorrow',requestId:crypto.randomUUID()});
+ assert.match(agenda.messages.at(-1).text,/Tomorrow · .*return the violet workbook/s);
+ assert.equal(calls.length,1,'local workspace reads do not use the provider');
+ const chat=await fixture.api(a,path,{...request,text:'Can you help me plan a study session?',requestId:crypto.randomUUID()});
+ assert.match(chat.messages.at(-1).text,/three short blocks/);
+ assert.equal(calls.length,2);
+ const sent=JSON.stringify(calls[1].input);
+ assert.match(sent,/Can you help me plan/);
+ assert.doesNotMatch(sent,/Tomorrow ·|Saved “return the violet workbook”/);
+ assert.deepEqual(fixture.unexpected,[]);
+});
+
 test('compiled grocery interpretation keeps unmatched text private and review preserves the exact budget condition',{timeout:30_000},async t=>{
  const product='gid://shopify/Product/2223503769654',variant='20904720433206',reads=[];
  const f=await openWorker(t,async(req,url)=>{

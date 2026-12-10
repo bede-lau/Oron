@@ -413,3 +413,9 @@ The earlier compiled app returned 404 on batch review. The new Worker fixture co
 This release candidate integrates #256 and #269 on #282. It preserves the existing scope-authenticated ledger encryption checks. The journal workflow reviews the exact set before clearing entries, pausing the journal and turning off weekly reports. The CSV workflow reviews a limited selection before writing the entire batch once.
 
 Synthetic tests reproduced both operations committing at their review deadline. The corrected build checks expiry during the first guarded D1 write. It leaves the journal or ledger unchanged when review expires before admission, while valid completed operations continue to return their original receipts. All 27 focused signed checks passed. Broader browser, compiled Worker and hosted verification are in progress.
+
+### 10 December · Private student web conversation
+
+The study pilot has a candidate for a signed web chat, a local agenda, and messy-note capture into a reviewed reminder. Early Chromium and compiled Worker verification passed typed deadline clarification, isolated student sessions, recovery after a lost response, and concurrent acceptance of one reviewed reminder. Production rollout and separate student acceptance are pending.
+
+Seven signed cases passed, including an otherwise usable incomplete model response that must leave history and reminders unchanged. The compiled candidate confirmed that the local workspace agenda and save receipts stay out of subsequent provider input. The UI prevents review until an ambiguous person is resolved. The full browser and backend suites are rerunning on these final fixes.
