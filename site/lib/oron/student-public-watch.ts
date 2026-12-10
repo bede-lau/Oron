@@ -14,7 +14,7 @@ import {HttpError} from './auth';
 import {publicWatchUrl} from './public-page-watch';
 import {readStudentPublicPage} from './public-watch-store';
 import {db,get,keyGet,list,runtime,seal,unseal,type Data,type RecordItem} from './store';
-import {studentGrantCurrent,studentMutationGuard,studentWatchActors,studentWatchEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentMutationGuard,studentWatchActors,studentWatchGrantEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {sendStudentCheckin,studentDeliveryBinding,studentDeliveryGuard,type StudentDeliveryBinding} from './student-telegram';
 
 const KIND='student-public-page-watch';
@@ -138,10 +138,10 @@ const intervals=(source:unknown)=>source==='tfl-line'?[5/60,15/60,1]:source===fi
 const supportError=()=>new HttpError(400,studentWatchCoverage);
 const changed=()=>new HttpError(409,'Your watch, access or Telegram connection changed. Refresh and review it again.');
 async function access(g:StudentGrant){
- if(!studentWatchEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student public watches unavailable.');
+ if(!studentWatchGrantEnabled(g)||!await studentGrantCurrent(g))throw new HttpError(404,'Student public watches unavailable.');
 }
 function gate(g:StudentGrant,channel?:StudentDeliveryBinding):Gate{
- if(!studentWatchEnabled(g.actor))return {sql:' AND 0',bindings:[]};
+ if(!studentWatchGrantEnabled(g))return {sql:' AND 0',bindings:[]};
  return channel?studentDeliveryGuard(g,channel):studentMutationGuard(g);
 }
 async function configOf(g:StudentGrant,row:RecordItem):Promise<SavedSettings>{
@@ -561,7 +561,7 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:SavedSettings,n
    const sendAt=Date.now();
    const quoteExpired=priceObservation?.kind==='Observed'&&sendAt-priceObservation.observed>300_000;
    const alreadyStarted=headlines.some(item=>item.kind==='Listed'&&!concertStillUpcoming(item,sendAt)||item.kind==='FootballFixture'&&item.kickoffAt<=sendAt);
-   recheck=alreadyStarted||(row.lane==='public-topic'&&!studentTopicWatchesEnabled())||!studentWatchEnabled(g.actor)||!permitted||sendAt>=attempt.at+leaseMs||quoteExpired||studentQuietUntil(sendAt,policy)!==null;
+   recheck=alreadyStarted||(row.lane==='public-topic'&&!studentTopicWatchesEnabled())||!studentWatchGrantEnabled(g)||!permitted||sendAt>=attempt.at+leaseMs||quoteExpired||studentQuietUntil(sendAt,policy)!==null;
    expiredBeforeSend=hasEnded(row,sendAt);
    secChanged=!!sec&&!sec.current();
    return !recheck&&!expiredBeforeSend&&!secChanged;
@@ -620,9 +620,9 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:SavedSettings,now:num
    const previous=original.baseline?await unseal(original.baseline,context):null;
    if(hasEnded(row,Date.now()))return;
    const allowed=async()=>{
-    if(cfg.source==='public-topic'&&!studentTopicWatchesEnabled()||!studentWatchEnabled(g.actor)||!await studentGrantCurrent(g))return false;
+    if(cfg.source==='public-topic'&&!studentTopicWatchesEnabled()||!studentWatchGrantEnabled(g)||!await studentGrantCurrent(g))return false;
     const current=await get(g.scope,KIND,row.id);
-    return (cfg.source!=='public-topic'||studentTopicWatchesEnabled())&&studentWatchEnabled(g.actor)&&!!current&&current.version===reading.version&&current.status==='active'&&!hasEnded(current,Date.now());
+    return (cfg.source!=='public-topic'||studentTopicWatchesEnabled())&&studentWatchGrantEnabled(g)&&!!current&&current.version===reading.version&&current.status==='active'&&!hasEnded(current,Date.now());
    };
    const result:{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean;checkedAt?:number}=cfg.source==='public-topic'
     ?await (await import('./student-topic-observation')).observeStudentTopic(g.scope,cfg.query!,previous,row.createdAt,now,allowed)
@@ -759,22 +759,22 @@ export async function checkStudentWatchNow(g:StudentGrant,input:Data):Promise<Ch
  if(checking(current,Date.now())||inDelivery(current,Date.now()))return result(current,'checking',Date.now()+1000);
  throw changed();
 }
-async function tickStudentWatchLane(owner:string,now:number,topic:boolean){
+async function tickStudentWatchLane(owner:string,now:number,topic:boolean,scheduledActors?:readonly string[]){
  if(topic&&!studentTopicWatchesEnabled())throw new HttpError(503,'Public topic watches are unavailable.');
- const actors=studentWatchActors().filter(a=>a!==owner);
+ const actors=scheduledActors??await studentWatchActors(owner);
  const scopes=new Map(await Promise.all(actors.map(async actor=>[await studentWorkspaceScope(owner,actor),actor] as const)));
  const result:TickReport={checked:0,changes:0,sent:0,failed:0};
  if(!scopes.size)return result;
  const policyVersion="(SELECT CASE WHEN json_valid(value) THEN json_extract(value,'$.version') END FROM keys WHERE key='student-delivery-preferences:'||records.owner)";
  const policyEdited="json_extract(data,'$.alert')='Waiting for quiet hours to end' AND json_extract(data,'$.pending.policyVersion') IS NOT "+policyVersion;
  const due="CASE WHEN "+policyEdited+" THEN 0 ELSE min(json_extract(data,'$.nextAt'),COALESCE(json_extract(data,'$.pending.releaseAt'),json_extract(data,'$.nextAt'))) END";
- const rows=await db().prepare(`SELECT id,owner,(${policyEdited}) AS policyEdited FROM records WHERE kind=? AND json_valid(data) AND owner IN (${[...scopes].map(()=>'?').join(',')}) AND json_extract(data,'$.status') IN ('active','snoozed')
+ const rows=await db().prepare(`SELECT id,owner,(${policyEdited}) AS policyEdited FROM records WHERE kind=? AND json_valid(data) AND owner IN (SELECT value FROM json_each(?)) AND json_extract(data,'$.status') IN ('active','snoozed')
   AND json_extract(data,'$.generation') IS (SELECT value FROM keys WHERE key='student-workspace-access:'||records.owner)
   AND (json_extract(data,'$.checkingSince') IS NULL OR json_extract(data,'$.checkingSince')<=?)
   AND (json_extract(data,'$.transport.status') IS NOT 'pending' OR json_extract(data,'$.transport.at')<=?)
-  AND ${beforeEndSql} AND ${due}<=? AND ${topic?"json_extract(data,'$.lane')='public-topic'":"json_extract(data,'$.lane') IS NOT 'public-topic'"} ORDER BY ${due},id LIMIT ${topic?1:2}`).bind(KIND,...scopes.keys(),now-leaseMs,now-leaseMs,Math.max(now,Date.now()),now).all<{id:string;owner:string;policyEdited:number}>();
+  AND ${beforeEndSql} AND ${due}<=? AND ${topic?"json_extract(data,'$.lane')='public-topic'":"json_extract(data,'$.lane') IS NOT 'public-topic'"} ORDER BY ${due},id LIMIT ${topic?1:2}`).bind(KIND,JSON.stringify([...scopes.keys()]),now-leaseMs,now-leaseMs,Math.max(now,Date.now()),now).all<{id:string;owner:string;policyEdited:number}>();
  for(const item of rows.results){
-  const auth=await studentWorkspace(scopes.get(item.owner)!);if(auth.mode!=='student')continue;
+  const auth=await studentWorkspace(scopes.get(item.owner)!);if(auth.mode!=='student'||!studentWatchGrantEnabled(auth.grant))continue;
   const row=await get(auth.grant.scope,KIND,item.id);
   if(!row||!['active','snoozed'].includes(row.status)||row.generation!==auth.grant.generation||inDelivery(row,now)||checking(row,now))continue;
   if(row.nextAt<=now || row.pending?.releaseAt<=now || (row.pending&&item.policyEdited))await checkRow(auth.grant,row,now,result);
@@ -782,7 +782,7 @@ async function tickStudentWatchLane(owner:string,now:number,topic:boolean){
  return result;
 }
 
-export const tickStudentWatches=(owner:string,now=Date.now())=>tickStudentWatchLane(owner,now,false);
+export const tickStudentWatches=(owner:string,now=Date.now(),actors?:readonly string[])=>tickStudentWatchLane(owner,now,false,actors);
 export const tickStudentTopicWatches=(owner:string,now=Date.now())=>tickStudentWatchLane(owner,now,true);
 
 export const studentTopicWatchIntent=(text:string)=>/^(?:please\s+)?(?:watch|monitor)\s+public\s+topic:/i.test(text.trim());
@@ -810,7 +810,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const capture=/^(?:please )?(?:watch|monitor) (Terence Tao['’]s blog|Student Loans Company news|GOV\.UK apprenticeship news|TechCrunch(?: news)?|YouTube channel \S+|UC[A-Za-z0-9_-]{22}|https?:\/\/\S+)(?: for new (?:public )?uploads)?(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  const hopeAnchorHome=!!capture&&/^https:\/\/hopeandanchor\.info\/?$/.test(capture[1]);
  if(!decision&&!capture&&!tube&&!deal&&!topicPrefix&&!hopeAnchorIntent&&!googleIntent&&!govukIntent&&!footballIntent&&!/^(?:please )?(?:watch|monitor) (?:Student Loans Company news|GOV\.UK apprenticeship news|TechCrunch(?: news)?|YouTube channel|https?:\/\/)/i.test(message))return null;
- if(!studentWatchEnabled(g.actor))return 'Public page watches are not enabled in your student workspace.';
+ if(!studentWatchGrantEnabled(g))return 'Public page watches are not enabled in your student workspace.';
  if(!Number.isSafeInteger(updateId))return null;
  if(topicPrefix&&forwarded)return 'Type your public topic request directly in this chat.';
  if((hopeAnchorIntent||hopeAnchorHome)&&forwarded)return 'Type your Hope & Anchor watch request directly in this chat.';

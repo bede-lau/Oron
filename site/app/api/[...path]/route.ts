@@ -450,47 +450,47 @@ async function handle(request:Request){
   }
   if(path.join('/')==='student-workspace/watch-sources'){
    const user=await authenticatedRequest(request);
-   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGrantCurrent,studentWatchGrantEnabled}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(user.userId);
-   if(access.mode!=='student'||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
+   if(access.mode!=='student'||!studentWatchGrantEnabled(access.grant))throw new HttpError(404,'Student public watches unavailable.');
    if(method!=='POST')throw new HttpError(405,'Use public source search.');
    const data=await (await import('@/lib/oron/student-watch-sources')).findStudentWatchSources(access.grant,await jsonBody(request),request.signal);
-   if(!studentWatchEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student public watches unavailable.');
+   if(!studentWatchGrantEnabled(access.grant)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student public watches unavailable.');
    return json(data);
   }
   if(path.join('/')==='student-workspace/vortex-reminders'){
    const user=await authenticatedRequest(request);
-   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGrantCurrent,studentWatchGrantEnabled,studentStudyGrantEnabled}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(user.userId);
-   if(access.mode!=='student'||!studentWatchEnabled(user.userId)||!studentStudyEnabled(user.userId))throw new HttpError(404,'Student event reminders are unavailable.');
+   if(access.mode!=='student'||!studentWatchGrantEnabled(access.grant)||!studentStudyGrantEnabled(access.grant))throw new HttpError(404,'Student event reminders are unavailable.');
    if(method!=='POST')throw new HttpError(405,'Choose an event reminder action.');
    const result=await (await import('@/lib/oron/student-vortex-reminder')).vortexReminders(access.grant,await jsonBody(request));
-   if(!studentWatchEnabled(user.userId)||!studentStudyEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student event reminders are unavailable.');
+   if(!studentWatchGrantEnabled(access.grant)||!studentStudyGrantEnabled(access.grant)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student event reminders are unavailable.');
    return json(result);
   }
   if(path.join('/')==='student-workspace/premier-league-teams'){
    const {userId}=await authenticatedRequest(request);
-   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGrantCurrent,studentWatchGrantEnabled}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(userId);
    const unavailable=()=>new HttpError(404,'Student Premier League watches are unavailable.');
-   if(access.mode!=='student'||!studentWatchEnabled(userId))throw unavailable();
+   if(access.mode!=='student'||!studentWatchGrantEnabled(access.grant))throw unavailable();
    if(method!=='GET')throw new HttpError(405,'Use the team selection controls.');
    try{
     const {premierLeagueTeams}=await import('@/lib/oron/student-premier-league');
     const result=await premierLeagueTeams(access.grant);
-    if(!studentWatchEnabled(userId)||!await studentGrantCurrent(access.grant))throw unavailable();
+    if(!studentWatchGrantEnabled(access.grant)||!await studentGrantCurrent(access.grant))throw unavailable();
     return json(result);
    }catch(error){
-    if(!studentWatchEnabled(userId)||!await studentGrantCurrent(access.grant))throw unavailable();
+    if(!studentWatchGrantEnabled(access.grant)||!await studentGrantCurrent(access.grant))throw unavailable();
     if(error instanceof HttpError)throw error;
     throw new HttpError(503,'OpenLigaDB could not verify the Premier League teams. Try again shortly.');
    }
   }
   if(path.join('/')==='student-workspace/watches'){
    const user=await authenticatedRequest(request);
-   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGrantCurrent,studentWatchGrantEnabled}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(user.userId);
-   if(access.mode!=='student'||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
+   if(access.mode!=='student'||!studentWatchGrantEnabled(access.grant))throw new HttpError(404,'Student public watches unavailable.');
    const watch=await import('@/lib/oron/student-public-watch');
    let data;
    if(method==='GET')data={watches:await watch.studentWatches(access.grant),...(watch.studentTopicWatchesEnabled()?{topicWatches:true}:{})};
@@ -506,7 +506,7 @@ async function handle(request:Request){
     else if(input.operation==='confirmSchedule')data=await watch.confirmWatchSchedule(access.grant,input);
     else data=await watch.changeStudentWatch(access.grant,input);
    }else throw new HttpError(405,'Use the student watch controls.');
-   if(!await studentGrantCurrent(access.grant)||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
+   if(!await studentGrantCurrent(access.grant)||!studentWatchGrantEnabled(access.grant))throw new HttpError(404,'Student public watches unavailable.');
    return json(data);
   }
   if(path[0]==='student-workspace'&&path[1]==='spending-ledger'&&path.length<=3){

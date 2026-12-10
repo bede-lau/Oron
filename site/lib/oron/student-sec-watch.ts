@@ -1,7 +1,7 @@
 import {HttpError} from './auth';
 import {secContactReady,secIssuerPage,verifiedStudentFilings,type SecIssuer} from './sec-filings';
 import {runtime} from './store';
-import {studentMutationGuard,studentSecFilingsEnabled,studentWatchEnabled,type StudentGrant} from './student-workspace';
+import {studentMutationGuard,studentSecFilingsEnabled,studentWatchGrantEnabled,type StudentGrant} from './student-workspace';
 
 export const secWatchCoverage='Newly seen SEC Form 8-K, 10-Q and 10-K filings, including amendments, for this issuer. Checks cover the latest 50 matching filings by filed date. Alerts give the official filed day and index link. The watch remembers up to 200 accessions. Older or late-indexed filings below its retained cutoff can be missed. Same-day order does not indicate filing time.';
 export type StudentFilingNotice={kind:'Filed';issuer:SecIssuer;id:string;form:string;title:string;filedDate:string;url:string};
@@ -11,7 +11,7 @@ export const secWatchIssuer=(value:unknown):SecIssuer|null=>{
 };
 export const secWatchChanged='SEC watch access or operator contact changed. Stop this watch and review a new one.';
 export async function secWatchPermission(g:StudentGrant,expected?:string){
-  const allows=()=>studentWatchEnabled(g.actor)&&studentSecFilingsEnabled(g.actor);
+  const allows=()=>studentWatchGrantEnabled(g)&&studentSecFilingsEnabled(g.actor);
   if(!allows())throw new HttpError(404,'SEC filing watches are unavailable for this student.');
   const contact=runtime().SEC_CONTACT_EMAIL;
   if(!secContactReady(contact))throw new HttpError(409,'SEC filing watches need a configured operator contact. Check the public EDGAR issuer page instead.');

@@ -62,6 +62,7 @@ export default function StudentInvitationClient({email}:{email:string}){
      <li>Your journal, memory and chat history are saved in your private student workspace.</li>
      <li>Web chat sends your messages to OpenAI to generate conversational replies.</li>
      <li>Study goals and reminders stay in your student workspace.</li>
+     <li>You can start a public watch after reviewing its source and schedule. Telegram alerts require a separate private link and your choice for that watch.</li>
     </ul>
     {invitation.features.length>0&&<div className="space-y-1"><h4 className="text-sm font-medium">Feature permissions in this invitation</h4><ul className="list-disc space-y-1 pl-5">{invitation.features.map((feature,index)=><li key={`${feature}-${index}`}>{feature}</li>)}</ul></div>}
     <p className="text-sm text-muted-foreground">Joining does not connect Google, Gmail, Telegram or any other student account. Optional provider features require separate enrollment and their own connection and consent.</p>

@@ -27,7 +27,7 @@ export default function StudentTelegram(){
   <h2 id="student-telegram-title" className="text-lg font-semibold">Your private Telegram</h2>
   {error&&<p role="alert">{error}</p>}
   {channel?.status==='linked'?<p>Linked to {channel.account}, chat ending in {channel.chatSuffix}. Choose which study goals can send check-ins. To review a spoken reminder, type “voice reminder” in this chat before sending one note to OpenAI for transcription.</p>:
-   <p>Link your own one-to-one chat to discuss study goals and receive the check-ins you enable. Unlinking stops Telegram delivery.</p>}
+   <p>Link your own one-to-one chat to discuss study goals and receive the check-ins and public-watch alerts you enable. Unlinking stops Telegram delivery.</p>}
   {channel?.status==='pending'&&<><p>Open the bot in your private Telegram account, press Start, then check the connection here. The invitation lasts five minutes.</p>
    {channel.url&&<a href={channel.url} target="_blank" rel="noreferrer">Open @{channel.username} in Telegram</a>}</>}
   {channel?.status==='review'&&<><p>Telegram returned {channel.account}, chat ending in {channel.chatSuffix}. Confirm only if this is your own private chat.</p>

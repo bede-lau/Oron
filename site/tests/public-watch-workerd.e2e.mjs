@@ -150,6 +150,58 @@ async function openWorker(t,sources,addresses=[concertFeed,postsIdentity,postsFe
  return {worker,db,sends,unexpected,api,link,save,result,message};
 }
 
+test('compiled Worker admits a dynamically consented student to an explicitly reviewed public watch and delivers a change once',{timeout:45_000},async t=>{
+ const invited='watch-invited-student',invitePath='/api/student-invitations',acceptPath='/api/student-workspace/invitation';
+ let phase=0;
+ const firstStart=Date.now()+8*86_400_000;
+ const f=await openWorker(t,async address=>{
+  assert.equal(address,concertFeed);
+  return venue(phase===0?[1]:[1,2],Date.now(),firstStart);
+ },[concertFeed]);
+ await f.api(invited,watchPath,undefined,404);
+ const invitation=await f.api(owner,invitePath,{operation:'create',email:invited+'@example.test'});
+ assert.match(invitation.code,/^[a-f0-9]{48}$/);
+ const accepted=await f.api(invited,acceptPath,{operation:'accept',code:invitation.code,consentVersion:'student-workspace-consent-v1'});
+ assert.equal(accepted.status,'accepted');
+ assert.deepEqual((await f.api(invited,watchPath)).watches,[],'acceptance does not create a watch');
+ await f.link(invited,303);
+ const beforeSends=f.sends.length;
+ const review=await f.api(invited,watchPath,{operation:'review',source:'vortex-concerts',hours:1,telegram:true});
+ assert.equal(review.source,'vortex-concerts');
+ assert.deepEqual((await f.api(invited,watchPath)).watches,[],'a review remains pending until explicitly confirmed');
+ const saved=await f.api(invited,watchPath,{operation:'confirm',token:review.token});
+ assert.equal(saved.status,'active');
+ assert.equal(saved.outcome,'Awaiting first check');
+ assert.deepEqual((await f.api(a,watchPath)).watches,[]);
+ assert.deepEqual((await f.api(b,watchPath)).watches,[]);
+
+ async function wake(label){
+  const current=await f.result(invited);
+  const due=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+   .bind(Date.now()-1000,watchKind,current.id).run();
+  assert.equal(due.meta.changes,1);
+  await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:publisher' OR key GLOB 'monitor-rate-owner:publisher:*'").run();
+  const response=await f.worker.dispatchFetch(origin+TICK_PATH,{method:'POST',headers:tickHeaders(schedulerSecret,Date.now(),{automationId:label}),body:'{}'});
+  assert.equal(response.status,200,await response.text());
+  return f.result(invited);
+ }
+
+ const baseline=await wake('dynamic-invite-watch-baseline');
+ assert.equal(baseline.outcome,'Baseline saved');
+ assert.equal(f.sends.length,beforeSends,'the first public check is silent');
+ await delay(1100);
+ phase=1;
+ const changed=await wake('dynamic-invite-watch-change');
+ assert.match(changed.outcome,/New Vortex/);
+ assert.equal(f.sends.length,beforeSends+1);
+ assert.equal(f.sends.at(-1).chatId,'303');
+ assert.match(f.sends.at(-1).text,/Vortex concert 2/);
+ const repeated=await wake('dynamic-invite-watch-repeat');
+ assert.equal(repeated.outcome,'No change');
+ assert.equal(f.sends.length,beforeSends+1,'a repeated due check does not send a duplicate alert');
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled student can confirm a new next step from the exact signed Telegram check-in',{timeout:32_000},async t=>{
  const f=await openWorker(t,()=>{throw new Error('No publisher request expected.');},[]);
  const path='/api/student-workspace/study-goals';

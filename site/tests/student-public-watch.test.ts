@@ -1334,3 +1334,72 @@ test('Telegram apprenticeship news watch requires the exact GOV.UK source and ex
  const confirmation=await studentWatchChat(workspace.grant,binding,4,'confirm watch '+code);assert.match(confirmation??'',/^Watching GOV\.UK apprenticeship news every 6 hours/);
  const [saved]=await f.list(a);assert.equal(saved.source,'govuk-apprenticeships');assert.equal(saved.hours,6);assert.equal(saved.telegram,true);
 });
+
+test('an invited student explicitly creates a private Telegram watch and revoking access stops unattended reads',async t=>{
+ const f=await setup(t);f.allow([]);f.allowDelivery([]);
+ const actor='watch-invitee',peer='watch-peer',invitations='/api/student-invitations',join='/api/student-workspace/invitation';
+ async function invite(student:string){
+  const issue=await f.request(owner,invitations,'POST',{operation:'create',email:student+'@example.test'});
+  assert.equal(issue.status,200);const {code}=await issue.json() as {code:string};
+  assert.equal((await f.api(student)).status,404);
+  const pending=await f.request(student,join,'POST',{operation:'preview',code});
+  assert.equal(pending.status,200);assert.equal((await f.api(student)).status,404);
+  const accepted=await f.request(student,join,'POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+  assert.equal(accepted.status,200);
+ }
+ await invite(actor);await invite(peer);
+ assert.deepEqual(await f.list(actor),[]);assert.deepEqual(await f.list(peer),[]);
+ assert.equal((await f.api(owner)).status,404);
+ assert.equal((await f.api(actor,{operation:'review',source:'sec-filings',url:'https://www.sec.gov/edgar/browse/?CIK=320193',hours:1})).status,404);
+ await f.signed();assert.equal(f.reads.length,0);assert.equal(f.sends.length,0);
+ await f.link(actor,101);await f.link(peer,202);
+ await f.hook(f.update(101,'Watch '+url+' every 1 hour and alert me here',55201));
+ const code=/confirm watch ([a-z0-9]{8})/.exec(f.sends.at(-1)!.text)?.[1];
+ assert.ok(code);assert.deepEqual(f.reads,[]);assert.deepEqual(await f.list(actor),[]);
+ await f.hook(f.update(202,'confirm watch '+code,55202));assert.deepEqual(await f.list(peer),[]);
+ await f.hook(f.update(101,'confirm watch '+code,55203));
+ const [watch]=await f.list(actor);assert.equal(watch.status,'active');assert.equal(watch.telegram,true);
+ assert.equal(watch.nextAt,Date.now());
+ const chatReplies=f.sends.length;
+ Object.assign(env,{AUTOMATION_SECRET:'watch-legacy-automation-fixture'});
+ for(const wake of [
+  new Request('http://localhost/api/service/tick',{method:'POST',body:'{}'}),
+  new Request('http://localhost/api/automation/tick',{method:'POST',body:'{}',headers:{Authorization:'Bearer watch-legacy-automation-fixture'}}),
+ ]){
+  const response=await POST(wake);
+  assert.equal(response.status,200,await response.text());
+ }
+ assert.equal(f.reads.length,0,'legacy service and automation wakes cannot process an invitation-scoped watch');
+ assert.equal((await f.list(actor))[0].outcome,'Awaiting first check');
+ await f.signed();assert.equal((await f.list(actor))[0].outcome,'Baseline saved');
+ assert.equal(f.sends.length,chatReplies);
+ f.advance();f.page('Published after the baseline');await f.signed();await f.signed();
+ const [changed]=await f.list(actor);
+ assert.equal(changed.outcome,'Visible text changed');
+ assert.match(changed.alert,/Sent · Telegram message/);
+ assert.deepEqual(f.sends.slice(chatReplies).map(message=>message.chatId),['101']);
+ assert.match(f.sends.at(-1)!.text,/https:\/\/www\.gov\.uk\/student-finance/);
+ assert.equal((await f.api(peer,{operation:'pause',id:changed.id,version:changed.version})).status,409);
+
+ const access='/api/student-workspace-access';
+ async function accessRow(){
+  const roster=await f.request(owner,access);assert.equal(roster.status,200);
+  const {participants}=await roster.json() as {participants:{actor:string;generation:string|null;active:boolean;publicWatches:boolean}[]};
+  const participant=participants.find(student=>student.actor===actor);assert.ok(participant);
+  return participant;
+ }
+ const record=await accessRow();
+ assert.equal(record.publicWatches,true);
+ const revoke=await f.request(owner,access,'POST',{actor,active:false,generation:record.generation});
+ assert.equal(revoke.status,200);
+ f.advance();const reads=f.reads.length;
+ await f.signed();
+ assert.equal((await f.api(actor)).status,404);assert.equal(f.reads.length,reads);
+ assert.equal(f.sends.length,chatReplies+1);
+ assert.deepEqual(await f.list(peer),[]);
+ const revoked=await accessRow();
+ assert.equal(revoked.active,false);
+ assert.equal((await f.request(owner,access,'POST',{actor,active:true,generation:revoked.generation})).status,200);
+ assert.equal((await f.list(actor))[0].status,'revoked','restoring a workspace does not reactivate a watch from the previous generation');
+ f.advance();await f.signed();assert.equal(f.reads.length,reads);assert.equal(f.sends.length,chatReplies+1);
+});

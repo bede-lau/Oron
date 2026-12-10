@@ -1,7 +1,7 @@
 import {HttpError} from './auth';
 import {db,keyGet,type Data} from './store';
 import {studentBotTransport,TelegramDeliveryError} from './telegram';
-import {studentGrantCurrent,studentGoogleEnabled,studentMutationGuard,studentSocialReadEnabled,studentStudyGrantEnabled,studentTelegramGrantEnabled,studentWatchEnabled,studentWorkspace,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentGoogleEnabled,studentMutationGuard,studentSocialReadEnabled,studentStudyGrantEnabled,studentTelegramGrantEnabled,studentWatchGrantEnabled,studentWorkspace,type StudentGrant} from './student-workspace';
 
 export type StudentDeliveryBinding={chatId:string;userId:string;version:string;botId:string};
 type Transport=NonNullable<Awaited<ReturnType<typeof studentBotTransport>>>;
@@ -179,7 +179,7 @@ export async function studentTelegramUpdate(update:Data){
    ??await (await import('./student-telegram-calendar')).studentTelegramCalendarChat(access.grant,binding,update.update_id,m.text,forwarded)
    ??await studentDayChat(access.grant,binding,update.update_id,m.text)
    ??await studentGoalChat(access.grant,binding,update.update_id,m.text,forwarded)
-   ??(studentChatHelp+(studentStudyGrantEnabled(access.grant)?' For workouts, say “Set up a workout routine”.':'')+(studentWatchEnabled(access.grant.actor)?' To manage a watch from its alert, reply “watch controls”.':'')+(studentWatchEnabled(access.grant.actor)&&studentTopicWatchesEnabled()?' You can also start a recurring public search with “watch public topic: free pop-ups in London every 6 hours and alert me here”.':'')+(studentGoogleEnabled(access.grant.actor)?' You can request a private Google Calendar read with “my Google Calendar tomorrow”; review it before confirming.':'')+(studentSocialReadEnabled(access.grant.actor)?' You can also paste a public Instagram, Facebook, X or YouTube post to review a one-time read.':''));
+   ??(studentChatHelp+(studentStudyGrantEnabled(access.grant)?' For workouts, say “Set up a workout routine”.':'')+(studentWatchGrantEnabled(access.grant)?' To manage a watch from its alert, reply “watch controls”.':'')+(studentWatchGrantEnabled(access.grant)&&studentTopicWatchesEnabled()?' You can also start a recurring public search with “watch public topic: free pop-ups in London every 6 hours and alert me here”.':'')+(studentGoogleEnabled(access.grant.actor)?' You can request a private Google Calendar read with “my Google Calendar tomorrow”; review it before confirming.':'')+(studentSocialReadEnabled(access.grant.actor)?' You can also paste a public Instagram, Facebook, X or YouTube post to review a one-time read.':''));
   const text=typeof reply==='string'?reply:reply?.text;
   const beforeSend=social?.beforeSend??(typeof reply==='object'&&reply?reply.beforeSend:undefined);
   const disablePreview=!!social||!!(reply&&typeof reply==='object'&&'disablePreview' in reply&&reply.disablePreview);

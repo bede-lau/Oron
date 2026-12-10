@@ -86,7 +86,8 @@ async function liveReference(ref:YouTubePushReference,owner:string,feed:YouTubeF
 }
 
 async function subscribedStudentScopes(owner:string){
- return new Set(await Promise.all(studentWatchActors().map(actor=>studentWorkspaceScope(owner,actor))));
+ const actors=await studentWatchActors(owner);
+ return new Set(await Promise.all(actors.map(actor=>studentWorkspaceScope(owner,actor))));
 }
 async function anyActiveReference(references:YouTubePushReference[],feed:YouTubeFeedId,now:number){
  const owner=await keyGet('owner');

@@ -70,7 +70,15 @@ test('owner issues one private invite and only the right student can review and 
  await enter.waitFor();
  assert.equal(await enter.getAttribute('href'),'/');
  assert.equal(learner.url().includes(code),false);
- assert.equal((await f.landing(student)).props.invitedStudy,true);
+ const workspace=await f.landing(student);
+ assert.equal(workspace.props.invitedStudy,true);
+ assert.equal(workspace.props.watches,true);
+ await learner.getByText(/start a public watch after reviewing its source and schedule/i).waitFor();
+ const watches='/api/student-workspace/watches';
+ const availableWatches=await f.request(student,watches);
+ assert.equal(availableWatches.status,200);
+ assert.deepEqual((await availableWatches.json()).watches,[]);
+ assert.equal((await f.request(peer,watches)).status,404);
  assert.equal((await f.request(student,chat)).status,200);
  assert.equal((await f.request(peer,chat)).status,404);
  const availableTelegram=await f.request(student,'/api/student-workspace/telegram');
