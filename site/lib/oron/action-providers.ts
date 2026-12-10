@@ -262,6 +262,7 @@ const mailFields = 'id,threadId,internalDate,labelIds,payload(headers)';
 /** A read-only observation of a reply to this exact Oron send. No bodies or subject searches. */
 export async function readReviewedGmailReply(input: {
   sentId: string; executionId: string; sender: string; recipient: string; token: string;
+  stillApproved: () => Promise<boolean>;
 }): Promise<string | null> {
   const { sentId, executionId, sender, recipient, token } = input;
   const toward = normalizedAddress(recipient);
@@ -269,6 +270,7 @@ export async function readReviewedGmailReply(input: {
   const marker = await gmailExecutionMessageId(executionId);
   const base = 'https://gmail.googleapis.com/gmail/v1/users/me/';
   const sentUrl = mailMetadata(new URL('messages/' + encodeURIComponent(sentId), base), ['Message-ID', 'From', 'To'], mailFields);
+  if (!await input.stillApproved()) return null;
   const sent = await request('gmail', sentUrl, token);
   const sentFields = mailHeaders(sent.payload);
   const sentAt = Number(sent.internalDate);
@@ -280,6 +282,7 @@ export async function readReviewedGmailReply(input: {
     || singleMailHeader(sentFields, 'message-id') !== marker) return null;
 
   const threadUrl = mailMetadata(new URL('threads/' + encodeURIComponent(sent.threadId), base), threadReplyFields, 'id,messages(' + mailFields + ')');
+  if (!await input.stillApproved()) return null;
   const thread = await request('gmail', threadUrl, token);
   if (thread.id !== sent.threadId || !Array.isArray(thread.messages)) return null;
   const messages = thread.messages.map(object);

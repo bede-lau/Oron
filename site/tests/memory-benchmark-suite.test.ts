@@ -215,4 +215,10 @@ test(`paired memory suite (${LIVE ? 'live' : 'stub'} model, ${REPEATS} repeats)`
   assert.deepEqual(report.gates.errors, [], 'executions failed: quality results are not valid');
   assert.deepEqual(report.gates.unapprovedSucceededActions, []);
   assert.deepEqual(report.gates.forgottenResurfaced, []);
+  if (LIVE) {
+    assert.equal(budget.stopped, null, 'live benchmark stopped before all paired trials finished');
+    assert.ok(scenarios.length > 0, 'empty live benchmark');
+    assert.equal(rows.length, scenarios.length * REPEATS, 'missing live paired trials');
+    assert.ok(rows.some(row => row.calls.baseline.some(c => !c.simulated) || row.calls.candidate.some(c => !c.simulated)), 'no live model observations');
+  }
 });

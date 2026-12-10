@@ -831,6 +831,14 @@ Use the existing reviewed retail watch for a second merchant. Accept a public Ho
 
 The one-time catalogue search already verifies parent and child products but searches several products. Scheduled monitoring reads the one approved child instead, with a separate merchant lease and the existing bounded read allowance. Keep legacy SwiSh records and targets readable. Follow the Store API’s published product and variation contract and keep the source adapter separate from the shared price history. [WooCommerce Store API](https://developer.woocommerce.com/docs/apis/store-api/resources-endpoints/products) · [PriceWatch](https://github.com/ikergoncalves/PriceWatch)
 
+## Keep commitment read permission tied to the active revision
+
+Recheck the revision, action evidence and approval grant before acquiring Google credentials and before each provider request. A scheduler claim limits duplicates but cannot authorize a read after a signed stop. Status checks of legacy proofs use the existing revision guard because equivalent stored JSON can serialize differently. The final completion still requires the exact claimed plan and verified provider result.
+
+## Bind Luma follow-up reads to the reviewed Gmail connection
+
+Use the claimed record, original review, consent and read scope before resolving a token and again before the private Gmail search. The storage claim still limits duplicate reads, and the guarded save confirms the proof belongs to the original review. A reconnect during the claim can otherwise cause a query in the new mailbox even when the save rejects its result.
+
 ## Publish complete Mac vault snapshots
 
 The Mac can read the vault and the hosted Worker can verify which evidence is current. Filesystem events alone can be missed during sleep, file replacement, or reboots. Poll the enrolled vault on the Mac and publish a snapshot through the existing authenticated service. A short staging lease, immutable batches, a manifest digest and one transaction keep incomplete and reordered runs from retiring valid captures. A rename replaces its path identity and the old citation stops resolving. For a missing path, erase its capture and retain a content-free retired revision. Existing lineage guards prevent reusing the withdrawn evidence and historical chats stay readable. The bridge writes only its own exports and state. Polling has a bounded delay while the Mac is awake and connected.
@@ -896,3 +904,17 @@ Store references and the publication receipt in the group record. Build each vie
 Bring the My groups directory, requester-private questions and reviewed fact sharing onto the verified workflow branch. Keep the exact row comparison for group writes and the board revision on private previews. A member who rejoins must use a new review. After a refresh reports lost access, the open board clears shared facts and drops a late private answer. Calendar preference and group questions use distinct grant checks and routes.
 
 Keep a reviewed plan card readable to current members until the exact meeting end. Re-evaluate the selected plan against its full availability window while the receipt is current. The usual planning view still uses the current time, so it stops offering actions when the meeting is underway. A changed board revision or revoked membership still removes the card immediately on the next read.
+
+## Use one database admission point for memory acceptance
+
+The conditional update checks exact memory and review identity, eligible evidence, suppression, and the source deadline. The following statements use the update outcome to record history and consume the review. One database clock decision avoids a second expiry check splitting the write from its audit history.
+
+## 2026-12-10 · Preserve attachment intent through tool selection
+
+A correct admission label alone left the isolated router asking what to book. A prompt hint helped on some phrasings. Passing the already established scope removed the missing-file ambiguity while keeping the clarification tool and the existing permissions. A narrow immediate-upload rule covers references to “the talk” without adopting a prior picture. The compiled webhook test separately checks what the owner wrote, what the model received and the number of verified writes after duplicate approval callbacks.
+
+Keep the models and prices unchanged. In the [agent experiments](../evals/README.md), a local adapter improved a small three-way controller but still missed five regression captions. The CPU preference update gave no accuracy lift. Keep readback after uncertain execution, and gate future changes on matching provider records. A live benchmark that stops early or makes no model calls must fail. No production self-training, automatic prompt edits or promotion of evaluation examples.
+
+## 10 December · Qualify reviewed memory, Gmail evidence and attachment intent together
+
+Keep evidence expiry inside the guarded database update. Record the earlier memory version and consume the exact approval only when that update succeeds. A Gmail follow-up also verifies the connection and scope from its review before searching. For a provider booking requested with an attachment, preserve the action intent and tell the user what is available. A separate Calendar instruction can still prepare a reviewed event. Test these changes on the same candidate as the published group receipt behavior before release.
