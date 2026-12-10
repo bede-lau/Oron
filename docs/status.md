@@ -326,3 +326,15 @@ The earlier compiled build returned 400 for this operation. In the candidate, fi
 ### 10 December · F01 Hoopsfix price and availability evidence
 
 The existing compiled build rejected this retailer with HTTP 400. The direct public Store API check identified Hoopsfix’s XL clothing variant using its canonical product and exact child response. It returned a fresh in-stock quote in GBP. The candidate uses that review to pin the child and polls only that exact ID afterwards. Signed regression coverage passed 76 checks with four optional cases skipped. The adapter passed seven fixture cases and one live exact-variant check. Chromium verified both merchants, including cancel and exact-size isolation. The compiled Worker passed both unattended retail cases. The Hoopsfix timer sent one alert to the authorized fixture chat after a silent baseline and kept the other chat quiet. Production rollout still requires owner or editor access to the live Site.
+
+## 10 December · F01 Hope & Anchor concert watch
+
+Students can ask Oron to watch Hope & Anchor gigs from the workspace or a linked Telegram chat. Review controls the title filter, schedule and private destination. The first complete check establishes a silent baseline. New matching listings can show a direct venue link and the published London doors time.
+
+The compiled app read the real official API, which returned 32 listings on one page, and saved a silent baseline. In a separate test with two synthetic students, four unattended scheduler wakes delivered one alert to its linked test chat. A listing cancelled during quiet hours stayed out, later checks sent no duplicate, and replying “pause watch” paused the watch. The signed suite passed 72 cases, with four pre-existing optional skips. The browser fixture covers separate student title filters and both the new feed and the existing Vortex watch. Production publication and independent student acceptance remain pending. [Hope & Anchor developer documentation](https://hopeandanchor.info/developers/)
+
+### 10 December · Combined F01 watch release
+
+The combined candidate includes target changes for a saved price watch, exact-size Hoopsfix clothing watches, and the Hope & Anchor feed. It reconciles the shared watch setup, Telegram copy and private scheduler controls. The separate review drafts remain available. A code-only merge would have brought back an obsolete shop label. TypeScript caught it and the corrected candidate retains the dedicated retailer and venue labels.
+
+On the combined backend, 80 signed and adapter cases passed, with five opt-in skips. The live Hoopsfix adapter verified an exact public clothing variant. The scheduler and Telegram relay passed 17 and eight standalone cases. Final qualification covers two independent synthetic students, a silent baseline, the new-target crossing, duplicate suppression, venue cancellation in quiet hours, and pausing by reply. Production and independent student verification remain pending.

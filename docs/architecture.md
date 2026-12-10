@@ -702,3 +702,15 @@ The watch settings review accepts an optional GBP threshold for an existing exac
 ### Exact product variants in retail watches
 
 The approved retail source lane selects an adapter from the exact retailer URL. The SwiSh adapter retains existing numeric catalogue variants. The Hoopsfix Store API adapter resolves and verifies the public clothing parent and one selected child during review. A saved Hoopsfix watch reads the same child only and checks its reviewed parent, URL, size, freshness, GBP item price and stock. One lease per merchant and one existing publisher allowance reservation per request keep reads bounded. Both adapters return the same price observation to the existing baseline and crossing logic. The watch retains control of quiet hours, recipient binding and receipt settlement.
+
+## Synchronizing the owner's local vault
+
+The Mac bridge owns filesystem scanning and sends an authenticated snapshot to the Site. A login LaunchAgent invokes the same bounded scanner every five minutes. The installer pins the vault directory identity and the runner keeps a single last-run receipt. An alternate local scheduler can invoke the same one-shot entry point.
+
+The owner pairs one device in Sources. The Site stores the fingerprint of its random vault credential and uses it only for the vault and its export routes. Existing publication access, chat identity and other integrations remain independent.
+
+A staged inventory is separate from source records used in retrieval. The Site validates its digest and path count before publishing it in a D1 transaction. That transaction advances the snapshot, imports updates and makes missing source IDs ineligible. Retirement clears the old source body and queues its archived captures for removal. A content-free revision marker fences the old ID during routing and synthesis. Historical conversations remain readable. The retrieval and citation code keep using owner-scoped source IDs and revision fences.
+
+### Keep retailer and venue watch identities independent
+
+The watch review distinguishes a verified product variant from a fixed official concert feed and its optional title filter. Both use the existing watch record, scheduled read limits and private delivery receipt. For concert watches, Vortex keeps its existing source digest. Hope & Anchor adds its venue identity to the digest, so the same title filter can be saved for both venues without sharing a baseline or alert.

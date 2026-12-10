@@ -830,3 +830,17 @@ Use the reviewed watch settings flow for a new GBP target on the same exact UK v
 Use the existing reviewed retail watch for a second merchant. Accept a public Hoopsfix link that identifies one supported clothing size. At review, resolve the published parent product and verify its exact child variant. Each scheduled read checks the saved child ID, parent ID, size, canonical link, fresh quote, GBP and stock evidence. A different listing or variation needs a new review. The first successful in-stock read remains silent. The shared scheduler keeps its existing crossing, quiet-hour, consent and receipt checks.
 
 The one-time catalogue search already verifies parent and child products but searches several products. Scheduled monitoring reads the one approved child instead, with a separate merchant lease and the existing bounded read allowance. Keep legacy SwiSh records and targets readable. Follow the Store API’s published product and variation contract and keep the source adapter separate from the shared price history. [WooCommerce Store API](https://developer.woocommerce.com/docs/apis/store-api/resources-endpoints/products) · [PriceWatch](https://github.com/ikergoncalves/PriceWatch)
+
+## Publish complete Mac vault snapshots
+
+The Mac can read the vault and the hosted Worker can verify which evidence is current. Filesystem events alone can be missed during sleep, file replacement, or reboots. Poll the enrolled vault on the Mac and publish a snapshot through the existing authenticated service. A short staging lease, immutable batches, a manifest digest and one transaction keep incomplete and reordered runs from retiring valid captures. A rename replaces its path identity and the old citation stops resolving. For a missing path, erase its capture and retain a content-free retired revision. Existing lineage guards prevent reusing the withdrawn evidence and historical chats stay readable. The bridge writes only its own exports and state. Polling has a bounded delay while the Mac is awake and connected.
+
+## 10 December · Watch the official Hope & Anchor event feed
+
+Use the venue’s documented Islington JSON feed and the existing signed student concert-watch flow. A bounded complete snapshot establishes which listings are current. Match an optional title phrase in Oron and keep the venue request fixed. The first accepted snapshot is silent. Later checks can alert on a newly seen matching event and link to its exact official listing. Label the published time as doors in London.
+
+Keep the last successful baseline when the feed cannot be verified. Recheck queued listings against the current feed before Telegram delivery, so a cancellation, removal or title change can hold an alert. Use the existing watch permissions, provider budget, quiet hours and delivery receipts. [Hope & Anchor developer documentation](https://hopeandanchor.info/developers/)
+
+## 10 December · Qualify the price and concert changes together
+
+Use one candidate containing the target editor, exact Hoopsfix watches and Hope & Anchor watches. The separate branches changed the same review form and watch delivery code. Reconcile those shared paths and keep both underlying contracts. Use the current GitHub main as the candidate’s review base so the diff includes all three changes and excludes the already merged vault release. Keep the original drafts available for review. Production acceptance requires permission to publish the combined source and a verified live scheduler run.

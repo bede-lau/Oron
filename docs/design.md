@@ -847,7 +847,7 @@ The vault route and an explicitly selected vault scope admit only currently auth
 | Traversal | Expands the authorized shortlist without fetching new documents. It returns existing source records, evidence IDs and optional target headings. | Three-hop evidence found beyond keyword matching, scope caps, absent and changed evidence, cycles, and a 200-note stress case. |
 | Chat and reviewed workflows | Supply bounded passages to the existing private prompt or the saved-source reader. Their citations and provenance use current source revisions. | The chat and reviewed reader tests create real saved notes in SQLite and check citation URLs, strict source selection, revocation, same-path account isolation and a revision change during synthesis. |
 
-Retrieval uses the latest saved capture. A local edit is visible after the next successful import. A rename creates a new capture path, so remove the old capture in Oron when it should stop appearing in answers. Graph resolution is limited to the existing scoped capture window.
+Retrieval uses the latest successful vault snapshot. A rename publishes the new path and fences the previous path in the same transaction. A local edit is visible after the next successful scan. Graph resolution is limited to the existing scoped capture window.
 
 ## 3 December · Continue a sourced Calendar review
 
@@ -934,3 +934,21 @@ For status surfaces, distinguish pending review, work in progress, a known refus
 Choose the public product link with size selected → review the exact garment, size, GBP item target and destination → confirm → silently save the first fresh baseline. A price change alerts only when the exact size is in stock and its fresh item price drops from above the target to at or below it. For a quiet-held alert, Oron reads the exact child again before checking delivery permissions. A stale price, mismatched product or unreadable response leaves the last verified evidence visible. An unavailable size resets crossing eligibility when stock returns.
 
 The same review and control surface covers both merchants. Saving a new target keeps the original watch and previously verified observation. Merchant and variant identity stay fixed. Changing the product or size requires a new review.
+
+## Keep 2nd Brain citations current
+
+| Component | Contract | Verification |
+| --- | --- | --- |
+| Mac scanner | Read the enrolled directory without following note symlinks. Check the inventory again after staging. A genuine empty scan can publish. A failed read or a replaced directory cannot publish. | Bridge fixtures move a file mid-scan, replace a directory with an empty one, and exercise size limits and separately edited app exports. |
+| Vault pairing | Signed owner access grants or revokes an exact fingerprint. The dedicated credential is valid only for vault requests. Rotating it clears the old staging lease. | Compiled HTTP fixtures reject a different owner, missing or revoked credentials, and commit on an older scan after rotation. |
+| Snapshot publication | The active lease and complete inventory must agree before atomically updating paths. Old links become ineligible at publication. A retained, content-free marker also excludes old source lineage from future prompts. Retries preserve the committed state. | Compiled Worker with local files and D1 checks edits, renamed citations, deleted originals, old evidence excluded from future turns, intact historical chats, overlapping scans and replay. |
+| macOS scheduling | A one-shot LaunchAgent runs at login and every five minutes. It keeps its local credential private and saves a bounded status record. It retries failed scans at the next interval. | Fixture validates the job definition; installation and recurring execution are verified on the enrolled Mac separately. |
+
+## F01 · Combine retail and venue reviews
+
+| Review | Verified change | Pending and closed states |
+| --- | --- | --- |
+| Exact UK retail variant | A fresh in-stock price crosses the saved target. | Editing the target keeps the watch and its last verified price. It clears a held alert for the previous target. |
+| Official venue and optional title filter | A new listing matches the title filter after a silent baseline. | Recheck a held listing before delivery. A cancellation or removal keeps it from sending. A reply to a delivered alert can pause that exact watch. |
+
+The compiled scheduler exercises these reviews on the same application build. The browser tests independently verify product settings and the two venue choices in signed student sessions.

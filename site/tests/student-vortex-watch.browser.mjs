@@ -17,6 +17,8 @@ catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-prim
 const watches='/api/student-workspace/watches';
 const venue='https://www.vortexjazz.co.uk/events/';
 const eventUrl=id=>'https://www.vortexjazz.co.uk/event/event-'+id+'/';
+const hopeHome='https://hopeandanchor.info/';
+const hopeFeed=hopeHome+'api/v1/events?status=all&limit=100';
 
 test('two student workspaces review independent venue watches and only the linked student receives one matching new concert',async t=>{
  const f=await studentTelegramFixture();t.after(f.close);
@@ -27,13 +29,21 @@ test('two student workspaces review independent venue watches and only the linke
  const secret='student-concert-signed-scheduler-fixture-'.repeat(2);
  Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true',STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
  await f.link('student-a',101);
- const transport=globalThis.fetch,reads=[];
+ const transport=globalThis.fetch,reads=[],hopeReads=[];
  const events=[[101,'Old Blue Quartet',setupTime-86400000]];
+ const hopeEvents=[
+  {id:801,title:'Blue Room earlier listing',date:'2027-07-18',doors_time:'19:30',status:'upcoming',updated_at:new Date(now-60_000).toISOString(),web_url:hopeHome+'#event/801'},
+  {id:802,title:'Copper Trio older gig',date:'2027-07-19',doors_time:'20:00',status:'upcoming',updated_at:new Date(now-60_000).toISOString(),web_url:hopeHome+'#event/802'},
+ ];
  globalThis.fetch=async(input,init)=>{
   const url=String(input);
   if(url.startsWith('https://api.telegram.org/'))return transport(input,init);
-  assert.equal(url,venue+'?ical=1');reads.push(url);
-  return venueResponse(events.map(([id,title,created])=>venueEvent(id,title,concert,created,now)));
+  if(url===venue+'?ical=1'){
+   reads.push(url);return venueResponse(events.map(([id,title,created])=>venueEvent(id,title,concert,created,now)));
+  }
+  assert.equal(url,hopeFeed);hopeReads.push(url);
+  return Response.json({api_version:'1.0',data:hopeEvents,pagination:{total:hopeEvents.length,count:hopeEvents.length,limit:100,offset:0,next:null}},
+   {headers:{date:new Date(now).toUTCString(),'cache-control':'public, max-age=60, s-maxage=300'}});
  };
  async function tick(){
   const response=await POST(new Request('http://localhost/api/scheduler/tick',{method:'POST',headers:tickHeaders(secret,now,{automationId:'student-venue-watches'}),body:'{}'}));
@@ -117,5 +127,67 @@ test('two student workspaces review independent venue watches and only the linke
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.ok(f.sends[0].text.includes(eventUrl(102)));
  assert.doesNotMatch(f.sends[0].text,/Copper Trio|event-103/);
  now+=3600000;await tick();assert.equal(f.sends.length,1);
+ for(const actor of ['student-a','student-b']){
+  const row=(await watchRows(actor)).find(item=>item.source==='vortex-concerts');assert.ok(row);
+  const stopped=await f.request(actor,watches,'POST',{operation:'stop',id:row.id,version:row.version});assert.equal(stopped.status,200);
+  assert.equal((await stopped.json()).status,'stopped');
+ }
+
+ const selectHope=async(page,phrase)=>{
+  await page.getByLabel('Watch source').selectOption('hope-anchor-concerts');
+  await page.getByLabel('Artist or title words (optional)').fill(phrase);
+  await page.getByLabel('Check frequency',{exact:true}).selectOption('1');
+ };
+ const hopeLabel=phrase=>'Hope & Anchor (Islington) · Title contains “'+phrase+'”';
+ const hopeReview=page=>page.getByRole('region',{name:'Review Hope & Anchor watch'});
+ const hopeCard=page=>page.getByRole('article',{name:hopeLabel('Blue Room'),exact:true});
+ await selectHope(a,'Blue Room');await telegram(a).check();
+ await selectHope(b,'Copper Trio');
+ await a.getByRole('button',{name:'Review Hope & Anchor watch'}).click();
+ await hopeReview(a).getByText(hopeLabel('Blue Room'),{exact:true}).waitFor();
+ const official=hopeReview(a).getByRole('link',{name:'Hope & Anchor, Islington'});
+ await official.waitFor();assert.equal(await official.getAttribute('href'),hopeHome);
+ await hopeReview(a).getByText(/private chat ending in 101 and workspace/).waitFor();
+ await a.getByRole('button',{name:'Edit watch review'}).click();
+ assert.equal((await (await f.request('student-a',watches)).json()).watches.filter(row=>row.source==='hope-anchor-concerts').length,0,'review cancel does not save a Hope & Anchor watch');
+ await a.getByRole('button',{name:'Review Hope & Anchor watch'}).click();
+ await b.getByRole('button',{name:'Review Hope & Anchor watch'}).click();
+ await hopeReview(b).getByText(hopeLabel('Copper Trio'),{exact:true}).waitFor();
+ await hopeReview(b).getByText(/Workspace only/).waitFor();
+ for(const [page,phrase,destination] of [[a,'Blue Room',/private chat ending in 101/],[b,'Copper Trio',/Workspace only/]]){
+  await hopeReview(page).getByText(hopeLabel(phrase),{exact:true}).waitFor();
+  await hopeReview(page).getByRole('link',{name:'Hope & Anchor, Islington'}).waitFor();
+  await hopeReview(page).getByText(/Every 1 hour/).filter({hasText:destination}).waitFor();
+ }
+ await hopeReview(a).getByRole('button',{name:'Confirm watch'}).click();
+ await hopeReview(b).getByRole('button',{name:'Confirm watch'}).click();
+ await hopeCard(a).getByText('Awaiting first check').waitFor();
+ await b.getByRole('article',{name:hopeLabel('Copper Trio'),exact:true}).getByText('Awaiting first check').waitFor();
+ let saved=(await (await f.request('student-a',watches)).json()).watches.find(row=>row.source==='hope-anchor-concerts');
+ assert.equal(saved.url,hopeHome);assert.equal(saved.phrase,'Blue Room');assert.equal(saved.hours,1);assert.equal(saved.telegram,true);
+ assert.equal((await (await f.request('student-b',watches)).json()).watches.find(row=>row.source==='hope-anchor-concerts').telegram,false);
+ await tick();await refresh(a);await refresh(b);
+ await hopeCard(a).getByText('No new matching listing recorded since the baseline.').waitFor();
+ now+=3600000;
+ hopeEvents.push(
+  {id:803,title:'Blue Room Sessions',date:'2027-07-20',doors_time:'19:30',status:'upcoming',updated_at:new Date(now-60_000).toISOString(),web_url:hopeHome+'#event/803'},
+  {id:804,title:'The Copper Trio',date:'2027-07-21',doors_time:'20:00',status:'upcoming',updated_at:new Date(now-60_000).toISOString(),web_url:hopeHome+'#event/804'},
+  {id:805,title:'Blue Rooms special',date:'2027-07-22',doors_time:'19:00',status:'upcoming',updated_at:new Date(now-60_000).toISOString(),web_url:hopeHome+'#event/805'},
+ );
+ await tick();await refresh(a);await refresh(b);
+ const hopeAState=(await (await f.request('student-a',watches)).json()).watches.find(row=>row.source==='hope-anchor-concerts');
+ assert.equal(hopeAState.outcome,'New Hope & Anchor listings',JSON.stringify(hopeAState));
+ const hopeBState=(await (await f.request('student-b',watches)).json()).watches.find(row=>row.source==='hope-anchor-concerts');
+ assert.equal(hopeBState.outcome,'New Hope & Anchor listings',JSON.stringify(hopeBState));
+ const blueList=hopeCard(a).getByRole('list',{name:'New matching Hope & Anchor listings'});
+ const blueGig=blueList.getByRole('link',{name:'Blue Room Sessions',exact:true});await blueGig.waitFor();
+ assert.equal(await blueGig.getAttribute('href'),hopeHome+'#event/803');assert.equal(await blueList.getByRole('listitem').count(),1);
+ assert.match(await blueList.innerText(),/Doors 2027-07-20 19:30 \(London\)/);
+ assert.equal(await blueList.locator('time').getAttribute('datetime'),'2027-07-20T19:30');
+ const copperCard=b.getByRole('article',{name:hopeLabel('Copper Trio'),exact:true});
+ const copperList=copperCard.getByRole('list',{name:'New matching Hope & Anchor listings'});
+ const copperGig=copperList.getByRole('link',{name:'The Copper Trio',exact:true});await copperGig.waitFor();
+ assert.equal(await copperGig.getAttribute('href'),hopeHome+'#event/804');assert.equal(await copperList.getByRole('listitem').count(),1);
+ assert.ok(hopeReads.length>=4);assert.deepEqual(f.sends.map(s=>s.chatId),['101','101']);assert.ok(f.sends[1].text.includes(hopeHome+'#event/803'));
  assert.deepEqual(errors,[]);
 });
