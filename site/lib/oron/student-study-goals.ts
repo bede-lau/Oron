@@ -11,6 +11,7 @@ const LIMIT=100;
 type Fields=StudentGoalFields;
 export type ReminderTarget={id:string;version:string};
 type GoalReplyGuard={sql:string;bindings:(string|number|null)[]};
+type CreateOnlyRekey={fromId:string;toId:string};
 type PrivateCommitment={person:string|null;deadline?:CommitmentTime;followUp?:CommitmentTime|null;source?:PublicDeadlineEvidence};
 type Proposal={workspaceOnly?:boolean;id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
 type DeadlineSource={name:string;fingerprint:string;sheet:string;row:number};
@@ -137,14 +138,20 @@ export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  const proposal:Proposal={...(workspaceOnly?{workspaceOnly:true}:{}),id:origin?.id??crypto.randomUUID(),...(origin?.gmailSource?{gmailOrigin:origin.gmailSource}:{}),fields,commitment,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
  return {fields,nextDueAt,token:await seal(JSON.stringify(proposal),aad(grant,'review')),...(target?{telegram:!!channelVersion}:{})};
 }
-export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number,validateOrigin?:()=>Promise<void>){
+export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number,validateOrigin?:()=>Promise<void>,createOnlyRekey?:CreateOnlyRekey){
  requireGoalAccess(grant);
  if(typeof token!=='string'||token.length>8000)throw new HttpError(400,'Review the goal before saving.');
  let proposal:Proposal;
  try{proposal=JSON.parse(await unseal(token,aad(grant,'review')));}
  catch{throw new HttpError(409,'Review the goal again in your workspace.');}
  if(proposal.generation!==grant.generation)throw new HttpError(409,'Workspace access changed. Review the goal again.');
- const id=proposal.target?.id??proposal.id;
+ if(createOnlyRekey&&(
+  !/^student-dining-follow-up:[a-f0-9]{64}$/.test(createOnlyRekey.fromId)||
+  !/^student-dining-follow-up:[a-f0-9]{64}$/.test(createOnlyRekey.toId)||
+  createOnlyRekey.fromId===createOnlyRekey.toId||proposal.id!==createOnlyRekey.fromId||proposal.target!==undefined||
+  proposal.workspaceOnly!==true||proposal.channelVersion!==undefined||proposal.fields.schedule.type!=='once'||proposal.commitment?.person!==null
+ ))throw new HttpError(409,'The original reminder changed. Review the follow-up again.');
+ const id=proposal.target?.id??createOnlyRekey?.toId??proposal.id;
  const existing=await get(grant.scope,KIND,id);
  if(existing&&(!proposal.target||existing.appliedReview===proposal.id))return studyGoalView(grant,existing,now);
  let revision:StudentStudyGoal|undefined;

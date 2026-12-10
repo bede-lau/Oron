@@ -844,3 +844,9 @@ Keep the last successful baseline when the feed cannot be verified. Recheck queu
 ## 10 December · Qualify the price and concert changes together
 
 Use one candidate containing the target editor, exact Hoopsfix watches and Hope & Anchor watches. The separate branches changed the same review form and watch delivery code. Reconcile those shared paths and keep both underlying contracts. Use the current GitHub main as the candidate’s review base so the diff includes all three changes and excludes the already merged vault release. Keep the original drafts available for review. Production acceptance requires permission to publish the combined source and a verified live scheduler run.
+
+## 10 December · Scope dining follow-up receipts to each student
+
+D1 requires record IDs to be unique across workspaces. Derive the durable follow-up ID from the reviewed dining plan and the student’s stable private scope. Bind temporary reviews to the current access generation so revoking access stops old approvals while preserving reminders and their removal markers. A separate confirmation still controls whether Oron saves a reminder.
+
+Keep historical receipts and removal markers under their original IDs. Only look up an older ID in the student’s own workspace, and check it again in the guarded insert so a retry cannot restore a removed reminder or duplicate an existing one. An older, still-valid approval can save to the student-scoped ID after verifying that the sealed proposal creates the same private reminder. This preserves already saved reminders and pending approvals without a data migration or provider write.
