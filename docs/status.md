@@ -316,3 +316,9 @@ Sites v386 activated the documented Google callback for exact public channels wi
 ### 3 December · F04 confirmed commitments in the student agenda
 
 The private Day timeline distinguishes an explicitly stored deadline and optional follow-up while preserving the existing scheduled item ID. A reviewed Telegram agenda can include the open-commitment count as a separate opt-in, with titles and people kept in the workspace. Signed fixtures exercise overdue and selected-day counts, peer isolation, a closure during dispatch, and unreadable data. The broader compiled pass uncovered an identity regression for a legacy merchant reminder. The candidate preserves the identity and label for those single-time records. The rerun also uses the corrected Gmail assertion, which checks short provider IDs outside verified ciphertext. Hosted and production evidence will be recorded with the release.
+
+## 10 December · F07 private CSV expense batches
+
+Students can review and save up to 20 selected expenses from a local CSV. The review shows each date, amount, currency and category. A failed confirmation can be retried with the same approval. Equal amounts on different rows remain distinct. When selected rows overlap a previously recorded import, the review names the affected rows and stops the whole batch.
+
+The earlier compiled app returned 404 on batch review. The new Worker fixture committed three selected expenses with mixed currencies, replayed simultaneous confirmation, refused an overlapping approval, preserved the receipt through a later edit and blocked a pending write after access was revoked. Chromium verified both single and batch setup, a cancelled review, replacement of the local file, and recovery after a lost save response. The file, filename, descriptions and unselected rows stayed on the device. The fixture uses synthetic accounts. Publication and independent student acceptance remain pending.
