@@ -1,12 +1,13 @@
 import { getChatGPTUser, type ChatGPTUser } from '@/app/chatgpt-auth';
 import {db,keyGet,runtime} from './store';
 import {studentEnrolled} from './student-workspace';
+import {previouslyAdmittedStudent} from './student-admission';
 export class HttpError extends Error {status:number;code?:string;constructor(status:number,message:string,code?:string){super(message);this.status=status;this.code=code;}}
 /** Enforces the single pinned owner for both API handlers and server rendering. */
 export async function ownerForUser(user: ChatGPTUser){
  let owner=await keyGet('owner');
  if(!owner){
-  if(studentEnrolled(user.userId))throw new HttpError(403,'The student workspace requires a linked Site owner.');
+  if(studentEnrolled(user.userId)||await previouslyAdmittedStudent(user.userId))throw new HttpError(403,'The student workspace requires a linked Site owner.');
   if(runtime().SITE_OWNER_PRIVATE!=='true')throw new HttpError(503,'The owner account needs to be linked.');
   // Only Sites owner-private publication may bootstrap the first identity.
   await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('owner',user.userId,Date.now()).run();owner=await keyGet('owner');

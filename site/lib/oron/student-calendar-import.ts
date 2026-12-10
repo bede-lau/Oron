@@ -2,7 +2,7 @@ import {parseIcsEvents} from './calendar-evidence';
 import {HttpError} from './auth';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {db,keyGet,seal,unseal} from './store';
-import {studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentMutationGuard,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 
 type Event={uid:string;sequence:number;title:string;start:number|null;end:number|null;date:string|null;endDate:string|null;cancelled:boolean};
 type Saved=Event&{file:string};
@@ -14,7 +14,7 @@ const reviewKey=(g:StudentGrant)=>'student-calendar-review:'+g.scope;
 const safeName=(name:string)=>name.replace(/[\u0000-\u001f\u007f]/g,'').slice(0,100);
 const conflict=()=>new HttpError(409,'This calendar review expired or changed. Start a new review.');
 async function current(g:StudentGrant){
- if(!studentStudyEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar is unavailable.');
+ if(!studentStudyGrantEnabled(g)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar is unavailable.');
 }
 async function load(g:StudentGrant){
  const raw=await keyGet(stateKey(g));

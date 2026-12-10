@@ -88,6 +88,51 @@ async function openWorker(t,handle,allowCancellation=false){
  return {api,db,update,hook,link,tick,unexpected};
 }
 
+test('compiled owner invitation requires exact student consent and never grants optional providers',{timeout:35_000},async t=>{
+ const fixture=await openWorker(t,async()=>undefined);
+ const actor='invited-pilot-student',peer='uninvited-pilot-student';
+ const invitations='/api/student-invitations',join='/api/student-workspace/invitation';
+ const chat='/api/student-workspace/chat',access='/api/student-workspace-access';
+ const issued=await fixture.api(owner,invitations,{operation:'create',email:actor+'@example.invalid'});
+ const review={operation:'preview',code:issued.code};
+ const accept={operation:'accept',code:issued.code,consentVersion:'student-workspace-consent-v1'};
+ await fixture.api(peer,join,review,409);
+ await fixture.api(actor,chat,undefined,404);
+ assert.equal((await fixture.api(actor,join,review)).status,'pending');
+ const [first,duplicate]=await Promise.all([fixture.api(actor,join,accept),fixture.api(actor,join,accept)]);
+ assert.deepEqual(first,duplicate);
+ assert.equal(first.status,'accepted');
+ assert.deepEqual(await fixture.api(actor,chat),{messages:[],review:null});
+ await fixture.api(actor,'/api/student-workspace/telegram',undefined,404);
+ const role=(await fixture.api(owner,access)).participants.find(student=>student.actor===actor);
+ assert.equal(role.active,true);
+ assert.equal(role.studyGoals,true);
+ await fixture.api(owner,access,{actor,active:false,generation:role.generation});
+ await fixture.api(actor,chat,undefined,404);
+ await fixture.api(actor,join,accept,409);
+ const revoked=(await fixture.api(owner,access)).participants.find(student=>student.actor===actor);
+ await fixture.api(owner,access,{actor,active:true,generation:revoked.generation});
+ const leave='/api/student-workspace/self-access';
+ const proof=await fixture.api(actor,leave,{operation:'review'});
+ assert.equal((await fixture.api(actor,leave,{operation:'leave',token:proof.token})).status,'left');
+ const withdrawn=(await fixture.api(owner,access)).participants.find(student=>student.actor===actor);
+ assert.equal(withdrawn.canRestore,false);
+ await fixture.api(owner,access,{actor,active:true,generation:withdrawn.generation},409);
+ await fixture.api(actor,chat,undefined,404);
+ await fixture.api(actor,join,accept,409);
+ const replacement=await fixture.api(owner,invitations,{operation:'create',email:actor+'@example.invalid'});
+ const replacementConsent={...accept,code:replacement.code};
+ const [joinedAgain,replayed]=await Promise.all([fixture.api(actor,join,replacementConsent),fixture.api(actor,join,replacementConsent)]);
+ assert.deepEqual(joinedAgain,replayed);
+ assert.equal(joinedAgain.status,'accepted');
+ assert.deepEqual(await fixture.api(actor,chat),{messages:[],review:null});
+ const receipts=(await fixture.api(owner,invitations)).invitations;
+ assert.equal(receipts.find(item=>item.id===issued.invitation.id).status,'superseded');
+ assert.equal(receipts.find(item=>item.id===replacement.invitation.id).actor,actor);
+ await fixture.api(actor,join,accept,409);
+ assert.deepEqual(fixture.unexpected,[]);
+});
+
 test('compiled student chat separates conversation, review and one private approval',{timeout:35_000},async t=>{
  const calls=[];
  const fixture=await openWorker(t,async(req,url)=>{

@@ -13,6 +13,7 @@ export const revalidate = 0;
 export default async function Page(){
  const user=await requireChatGPTUser('/');
  const personal=await studentWorkspace(user.userId);
+ if(personal.mode==='student'&&personal.grant.invitation)return <StudentJournal scope={personal.grant.scope} invitedStudy/>;
  if(personal.mode==='student')return <StudentJournal scope={personal.grant.scope} socialRead={studentWebSocialReadEnabled(user.userId)} dining={studentDiningEnabled(user.userId)} railJourney={studentRailJourneyEnabled(user.userId)} appointments={studentAppointmentsEnabled(user.userId)} contacts={studentContactsEnabled(user.userId)} secFilings={studentSecFilingsEnabled(user.userId)} tube={studentTubeEnabled(user.userId)} tubeStatus={studentTubeStatusEnabled(user.userId)} busArrivals={studentBusArrivalsEnabled(user.userId)} grocery={studentGroceryEnabled(user.userId)} shoeComparison={studentShoeComparisonEnabled(user.userId)} gmail={studentGmailEnabled(user.userId)} googleEvent={studentEventEnabled(user.userId)} googleCalendar={studentGoogleEnabled(user.userId)} calendarCapture={studentCaptureEnabled(user.userId)} spendingLedger={studentLedgerEnabled(user.userId)} healthImport={studentHealthEnabled(user.userId)} watches={studentWatchEnabled(user.userId)} studyGoals={studentStudyEnabled(user.userId)} telegram={studentTelegramEnabled(user.userId)}/>;
  if(personal.mode==='unavailable')return <main>Your student workspace is unavailable. Contact the Site owner to check access.</main>;
  let initialState:State|undefined;

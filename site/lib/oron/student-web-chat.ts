@@ -6,7 +6,7 @@ import {
 } from './student-commitment-capture';
 import { studentDayBrief } from './student-reminder-brief';
 import { confirmStudyGoal, reviewStudyGoal } from './student-study-goals';
-import { studentGrantCurrent, studentMutationGuard, studentStudyEnabled, type StudentGrant } from './student-workspace';
+import { studentGrantCurrent, studentMutationGuard, studentStudyGrantEnabled, type StudentGrant } from './student-workspace';
 
 type Fields = Omit<CommitmentFields, 'followUp'>;
 type Message = { id: string; role: 'user' | 'assistant'; text: string; approvedReview?: string; workspaceData?: boolean };
@@ -47,7 +47,7 @@ function fieldsFrom(value: unknown): Fields {
 }
 
 async function assertCurrent(grant: StudentGrant) {
-  if (!studentStudyEnabled(grant.actor) || !await studentGrantCurrent(grant)) throw notAvailable();
+  if (!studentStudyGrantEnabled(grant) || !await studentGrantCurrent(grant)) throw notAvailable();
 }
 
 export async function studentWebChat(grant: StudentGrant, input: unknown, signal: AbortSignal) {
