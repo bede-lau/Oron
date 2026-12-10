@@ -1,6 +1,7 @@
 import StudentSocialRead from './student-social-read';
 import StudentAppointments from './student-appointments';
 import StudentDining from './student-dining';
+import StudentRailJourney from './student-rail-journey';
 import StudentContacts from './student-contacts';
 import StudentSecFilings from './student-sec-filings';
 import StudentTubeTimetable from './student-tube-timetable';
@@ -23,7 +24,7 @@ import StudentStudyGoals from './student-study-goals';
 import WellbeingJournal from './oron-wellbeing-journal';
 import StudentWorkspaceAccessShell from './student-workspace-access-shell';
 
-export default function StudentJournal({scope,socialRead=false,appointments=false,dining=false,contacts=false,secFilings=false,tube=false,tubeStatus=false,busArrivals=false,grocery=false,shoeComparison=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{scope:string;socialRead?:boolean;appointments?:boolean;dining?:boolean;contacts?:boolean;secFilings?:boolean;tube?:boolean;tubeStatus?:boolean;busArrivals?:boolean;grocery?:boolean;shoeComparison?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
+export default function StudentJournal({scope,socialRead=false,appointments=false,dining=false,railJourney=false,contacts=false,secFilings=false,tube=false,tubeStatus=false,busArrivals=false,grocery=false,shoeComparison=false,gmail=false,googleEvent=false,googleCalendar=false,calendarCapture=false,spendingLedger=false,healthImport=false,watches=false,studyGoals=false,telegram=false}:{scope:string;socialRead?:boolean;appointments?:boolean;dining?:boolean;railJourney?:boolean;contacts?:boolean;secFilings?:boolean;tube?:boolean;tubeStatus?:boolean;busArrivals?:boolean;grocery?:boolean;shoeComparison?:boolean;gmail?:boolean;googleEvent?:boolean;googleCalendar?:boolean;calendarCapture?:boolean;spendingLedger?:boolean;healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
  return <main className="mx-auto w-full max-w-2xl space-y-5 px-4 py-10 sm:px-8">
   <StudentWorkspaceAccessShell scope={scope}>
    <h1 className="text-2xl font-semibold">Your student workspace</h1>
@@ -40,6 +41,7 @@ export default function StudentJournal({scope,socialRead=false,appointments=fals
    {tubeStatus&&<StudentTubeLineStatus/>}
    {tubeStatus&&<StudentTubeArrivals/>}
    {tube&&<StudentTubeTimetable/>}
+   {railJourney&&<StudentRailJourney canFollowUp={studyGoals}/>}
    {busArrivals&&<StudentBusArrivals/>}
    {busArrivals&&<StudentCycleHire/>}
    {appointments&&<StudentAppointments/>}
