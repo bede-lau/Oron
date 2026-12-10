@@ -43,10 +43,11 @@ function formatDate(value:string){
  return new Intl.DateTimeFormat('en-GB',{dateStyle:'long',timeZone:'Europe/London'}).format(new Date(Date.UTC(Number(match[1]),Number(match[2])-1,Number(match[3]),12)));
 }
 function periodLabel(value:Fare['period']){return value==='off-peak'?'Off-peak':value==='peak'?'Peak':'Any time';}
+function londonToday(){return localDateTime(Date.now(),'Europe/London').date;}
 
 export default function StudentTubeFares(){
- const today=localDateTime(Date.now(),'Europe/London').date;
- const [travelDate,setTravelDate]=useState(()=>localDateTime(Date.now(),'Europe/London').date);
+ const [today,setToday]=useState(londonToday);
+ const [travelDate,setTravelDate]=useState(today);
  const [fromQuery,setFromQuery]=useState(''),[toQuery,setToQuery]=useState('');
  const [fromResults,setFromResults]=useState<Station[]>([]),[toResults,setToResults]=useState<Station[]>([]);
  const [from,setFrom]=useState<Station|null>(null),[to,setTo]=useState<Station|null>(null);
@@ -90,10 +91,10 @@ export default function StudentTubeFares(){
   if(side==='from'){setFrom(station);setFromQuery(station.name);setFromResults([]);setFromChecked(null);}
   else{setTo(station);setToQuery(station.name);setToResults([]);setToChecked(null);}
  }
- async function lookup(){
+ async function lookup(currentDate:string){
   if(!from||!to||from.token===to.token||!travelDate||busy)return;
   clearQuote();
-  const currentDate=localDateTime(Date.now(),'Europe/London').date;
+  setToday(currentDate);
   if(travelDate<currentDate){
    setTravelDate(currentDate);
    setError('The date has changed in London. Check the updated travel date before looking up fares.');
@@ -103,6 +104,7 @@ export default function StudentTubeFares(){
   if(!validQuote(result)||result.from.name!==from.name||result.to.name!==to.name||result.travelDate!==travelDate){setError('TfL’s fare result did not match your exact stations and travel date. Check the stations and try again.');return;}
   setStale(observationIsStale(result.checkedAt));setQuote(result);
  }
+ function checkFares(){void lookup(londonToday());}
  function editDate(value:string){cancel();clearQuote();setTravelDate(value);setError('');}
  function stationMatches(results:Station[]){
   const counts=new Map<string,number>();for(const station of results)counts.set(station.name,(counts.get(station.name)??0)+1);
@@ -120,7 +122,7 @@ export default function StudentTubeFares(){
    <h2 id="student-tube-fares-title" className="text-lg font-semibold">Tube fare finder</h2>
    <p>Choose the exact stations and travel date before checking adult pay as you go single fares.</p>
   </div>
-  <form className="grid gap-4" onSubmit={event=>{event.preventDefault();void lookup();}}>
+  <form className="grid gap-4" onSubmit={event=>{event.preventDefault();checkFares();}}>
    <fieldset className="grid gap-2">
     <legend className="font-medium">From station</legend>
     <label htmlFor="student-tube-fare-from">Search TfL stations</label>
@@ -147,7 +149,7 @@ export default function StudentTubeFares(){
   {error&&<p role="alert">{error}</p>}
   {quote&&<section aria-label="Tube fare result" aria-live="polite" aria-atomic="true" className="space-y-4 rounded-xl border p-4">
    <div><h3 className="font-semibold">{quote.from.name} to {quote.to.name}</h3><p>Adult pay as you go · Single journey · {formatDate(quote.travelDate)}</p></div>
-   {stale&&<div role="status" className="rounded-md border p-3"><p>This fare check is more than five minutes old. Check again before relying on it. Station selections can expire; if the refresh fails, search for both stations again.</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={!!busy} onClick={()=>void lookup()}>Refresh fares</Button><Button type="button" variant="outline" disabled={!!busy} onClick={()=>{resetFrom();resetTo();}}>Choose stations again</Button></div></div>}
+   {stale&&<div role="status" className="rounded-md border p-3"><p>This fare check is more than five minutes old. Check again before relying on it. Station selections can expire; if the refresh fails, search for both stations again.</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={!!busy} onClick={checkFares}>Refresh fares</Button><Button type="button" variant="outline" disabled={!!busy} onClick={()=>{resetFrom();resetTo();}}>Choose stations again</Button></div></div>}
    {quote.routes.length===0?<p>No fare routes were returned for these stations and this date. Try TfL’s fare finder for another route or ticket type.</p>:
     <div className="space-y-3">{quote.routes.map((route,index)=><article key={`${route.name}-${route.validFrom}-${index}`} className="space-y-2 rounded-lg border p-3">
      <h4 className="font-medium">{route.name}</h4>
