@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test,{type TestContext} from 'node:test';
 import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
+import {hoopsfixChild,hoopsfixParent,hoopsfixQuote,hoopsfixXL} from './hoopsfix-watch-fixture.mjs';
 import type {StudentWatchView,StudentWatchReview,WatchScheduleReview} from '../lib/oron/student-public-watch.ts';
 import {tickHeaders} from '../../scheduler-service/index.mjs';
 import {youtubePushAtom,youtubePushAtomEntry,youtubePushChallengeRequest,youtubePushSubscribeRequest,youtubePushUploadRequest} from './youtube-websub-fixture.ts';
@@ -337,6 +338,80 @@ test('target review fences an in-flight check and preserves an accepted delivery
  deliveryRelease.resolve();await delivery;await f.signed();[row]=await f.list(a);
  assert.equal(row.status,'paused');assert.equal(row.terms?.targetPence,3800);assert.equal(row.alert,'Sent · Telegram message 981');
  assert.equal(row.deliveryReceipt?.outcome,row.alert);assert.equal(f.sends.length,1);
+});
+
+test('Hoopsfix exact variant rejects bad identity and rechecks one quiet-held crossing',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'11:00','12:00','Europe/London');
+ const original=globalThis.fetch,providerReads:string[]=[];
+ let pence='4000',wrongParent=false;
+ globalThis.fetch=async(target,init)=>{
+  const address=String(target);
+  if(address!==hoopsfixParent&&address!==hoopsfixChild)return original(target,init);
+  assert.equal(init?.redirect,'manual');
+  assert.equal(new Headers(init?.headers).get('cookie'),null);
+  providerReads.push(address);
+  return hoopsfixQuote(address,Date.now(),{pence,wrongParent});
+ };
+ const terms={operation:'review',source:'retail-price',url:hoopsfixXL,size:'XL',target:'35.00',region:'GB',currency:'GBP',hours:1,telegram:true};
+ for(const change of [{size:'L'},{url:hoopsfixXL+'&currency=USD'},{url:hoopsfixXL.replace('hoopsfix.store','fake.hoopsfix.store')},{currency:'USD'}])
+  assert.equal((await f.api(a,{...terms,...change})).status,400);
+ assert.deepEqual(providerReads,[]);
+ const first=await f.api<StudentWatchReview>(a,terms);
+ assert.equal(first.status,200);
+ assert.match(first.data.coverage,/Hoopsfix UK.*UK size XL.*£35.00 GBP/);
+ assert.deepEqual(first.data.terms,{merchant:'hoopsfix',size:'XL',title:'Fixture Basketball Shorts',targetPence:3500,productId:'503',variantId:'508'});
+ assert.deepEqual(providerReads,[hoopsfixParent,hoopsfixChild]);
+ assert.equal((await f.save(b,first.data.token)).status,409);
+ assert.equal((await f.save(a,first.data.token)).status,200);
+ await f.signed();const [baseline]=await f.list(a);
+ assert.equal(baseline.outcome,'Baseline saved');
+ assert.equal(f.sends.length,0);
+ f.advance();pence='3200';await f.signed();
+ const [queued]=await f.list(a);
+ assert.equal(queued.pending?.count,1);
+ assert.equal(f.sends.length,0);
+ f.advance();wrongParent=true;await f.signed();
+ const [unavailable]=await f.list(a);
+ assert.equal(unavailable.verifiedAt,queued.verifiedAt);
+ assert.equal(unavailable.pending?.count,1);
+ assert.equal(f.sends.length,0);
+ wrongParent=false;
+ f.advance(unavailable.pending!.releaseAt-Date.now());
+ await f.signed();await f.signed();
+ assert.deepEqual(f.sends.map(message=>message.chatId),['101']);
+ assert.match(f.sends[0].text,/Hoopsfix UK price watch/);
+ assert.match(f.sends[0].text,/£40.00 to £32.00 GBP · target £35.00/);
+ assert.match(f.sends[0].text,/attribute_pa_size=xl/);
+ assert.deepEqual(await f.list(b),[]);
+ assert.deepEqual(providerReads,[hoopsfixParent,hoopsfixChild,hoopsfixChild,hoopsfixChild,hoopsfixChild,hoopsfixChild]);
+});
+
+test('private Telegram reviews one Hoopsfix size and gives an exact confirmation code',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);
+ const original=globalThis.fetch,reads:string[]=[];
+ globalThis.fetch=async(target,init)=>{
+  const address=String(target);
+  if(address!==hoopsfixParent&&address!==hoopsfixChild)return original(target,init);
+  reads.push(address);
+  return hoopsfixQuote(address,Date.now());
+ };
+ await f.hook(f.update(101,'watch '+hoopsfixXL+' every 1 hour',51341));
+ assert.match(f.sends.at(-1)!.text,/with the size selected/);
+ assert.deepEqual(reads,[]);
+ await f.hook(f.update(101,'watch '+hoopsfixXL+' size xl at or below £35 every 1 hour and alert me here',51342));
+ const message=f.sends.at(-1)!.text,code=/confirm watch ([a-f0-9]{8})/.exec(message)?.[1];
+ assert.match(message,/Hoopsfix UK.*UK size XL.*£35.00 GBP/);
+ assert.ok(code);
+ assert.deepEqual(await f.list(a),[]);
+ assert.deepEqual(reads,[hoopsfixParent,hoopsfixChild]);
+ await f.hook(f.update(202,'confirm watch '+code,51343));
+ assert.deepEqual(await f.list(b),[]);
+ await f.hook(f.update(101,'confirm watch '+code,51344));
+ const [watch]=await f.list(a);
+ assert.equal(watch.terms?.variantId,'508');
+ assert.equal(watch.telegram,true);
+ assert.equal(watch.hours,1);
+ assert.deepEqual(reads,[hoopsfixParent,hoopsfixChild]);
 });
 
 test('live SwiSh exact variant matches the alternate UK collection reader',{skip:process.env.ORON_VERIFY_STUDENT_PRICE!=='1'},async()=>{

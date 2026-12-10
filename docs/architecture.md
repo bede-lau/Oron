@@ -698,3 +698,7 @@ A memory conflict decision uses the owner, exact conflict row, stored timestamp,
 ### Reviewed price watch edits
 
 The watch settings review accepts an optional GBP threshold for an existing exact UK retail variant. The sealed review binds the new condition to the saved watch, enrollment, revision and expiry. Confirmation writes a single new revision. It retains the product, variant, cadence unless edited, destination, last verified price and delivery history. A changed threshold clears an alert held under its previous condition. Verification, stock gaps, quiet hours and transport settlement continue through the existing provider adapter and scheduler. The settings edit makes no retailer request.
+
+### Exact product variants in retail watches
+
+The approved retail source lane selects an adapter from the exact retailer URL. The SwiSh adapter retains existing numeric catalogue variants. The Hoopsfix Store API adapter resolves and verifies the public clothing parent and one selected child during review. A saved Hoopsfix watch reads the same child only and checks its reviewed parent, URL, size, freshness, GBP item price and stock. One lease per merchant and one existing publisher allowance reservation per request keep reads bounded. Both adapters return the same price observation to the existing baseline and crossing logic. The watch retains control of quiet hours, recipient binding and receipt settlement.
