@@ -266,6 +266,79 @@ test('exact UK variant watches retain last in-stock prices and deliver only a ve
  const held=(await f.list(a))[0];assert.equal((await f.api(b,{operation:'stop',id:held.id,version:held.version})).status,409);
 });
 
+test('a reviewed retail target changes only after confirmation and crossings use the new target',async t=>{
+ const f=await priceReleaseFixture(t);await f.watch('12345');await f.signed();
+ const reviewTarget=async(actor:string,target:string)=>{
+  const [row]=await f.list(a);
+  return f.api<WatchScheduleReview>(actor,{operation:'reviewSchedule',id:row.id,version:row.version,hours:row.hours,target});
+ };
+ const confirm=(token:string)=>f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token});
+ const reads=f.readCount(),messages=f.sends.length;
+ assert.equal((await reviewTarget(a,'0')).status,400);assert.equal((await reviewTarget(a,'100000.00')).status,400);
+ const ordinary=(await f.review(b)).data;await f.save(b,ordinary.token);const [ordinaryWatch]=await f.list(b);
+ assert.equal((await f.api(b,{operation:'reviewSchedule',id:ordinaryWatch.id,version:ordinaryWatch.version,hours:6,target:'25'})).status,400);
+ assert.equal(f.readCount(),reads);
+ const first=(await reviewTarget(a,'90')).data;
+ assert.equal(first.before.targetPence,5000);assert.equal(first.after.targetPence,9000);
+ assert.equal((await f.api(b,{operation:'confirmSchedule',confirmed:true,token:first.token})).status,409);
+ assert.equal(f.readCount(),reads);assert.equal(f.sends.length,messages);
+ assert.equal((await confirm(first.token)).status,200);
+ const stale=(await reviewTarget(a,'75')).data,competing=(await reviewTarget(a,'78')).data;
+ assert.equal((await confirm(competing.token)).status,200);
+ assert.equal((await confirm(stale.token)).status,409,'a later watch revision invalidates the older target review');
+ assert.equal(f.readCount(),reads);assert.equal(f.sends.length,messages);
+ f.advance(6*3600000);f.price('85');await f.signed();
+ assert.equal(f.sends.length,messages,'moving the threshold above the saved baseline does not invent a crossing');
+ const changed=(await reviewTarget(a,'75')).data;
+ assert.equal(changed.before.targetPence,7800);assert.equal(changed.after.targetPence,7500);
+ assert.equal((await confirm(changed.token)).status,200);assert.equal(f.readCount(),reads+1);
+ f.advance(6*3600000);f.price('70');await f.signed();
+ assert.equal(f.sends.length,messages+1);assert.equal(f.sends.at(-1)!.chatId,'101');
+ assert.match(f.sends.at(-1)!.text,/from £85\.00 to £70\.00 GBP/);assert.match(f.sends.at(-1)!.text,/£75\.00/);
+ const [sent]=await f.list(a),snoozed=await f.api<StudentWatchView>(a,{operation:'snooze',id:sent.id,version:sent.version,hours:24});
+ const snoozeNext=snoozed.data.nextAt,scheduled=await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:snoozed.data.id,version:snoozed.data.version,hours:snoozed.data.hours,target:'68'});
+ const snoozeEdit=await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:scheduled.data.token});
+ assert.equal(snoozeEdit.data.status,'snoozed');assert.equal(snoozeEdit.data.nextAt,snoozeNext);assert.equal(snoozeEdit.data.terms?.targetPence,6800);
+ assert.equal(snoozeEdit.data.deliveryReceipt?.outcome,snoozed.data.deliveryReceipt?.outcome);assert.equal(f.readCount(),reads+2);
+});
+
+test('a target edit clears only the queued old-price alert and preserves the watch baseline',async t=>{
+ const f=await priceReleaseFixture(t);await f.watch('12345');await f.signed();
+ f.advance(6*3600000);f.price('49');await f.signed();
+ const [queued]=await f.list(a);assert.equal(queued.pending?.count,1);assert.equal(f.sends.length,0);
+ const reads=f.readCount(),queuedData=JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(queued.id)!.data)),draft=await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:queued.id,version:queued.version,hours:queued.hours,target:'45'});
+ assert.equal(draft.status,200);assert.equal(f.readCount(),reads);
+ const saved=await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:draft.data.token});
+ assert.equal(saved.status,200);assert.equal(saved.data.pending,null);assert.equal(saved.data.alert,'Price target changed · queued alert cleared');
+ const savedData=JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(queued.id)!.data));
+ assert.equal(savedData.baseline,queuedData.baseline);assert.equal(savedData.sourceHash,queuedData.sourceHash);assert.deepEqual(saved.data.deliveryReceipt,queued.deliveryReceipt);assert.equal(f.readCount(),reads);assert.equal(f.sends.length,0);
+ f.advance(6*3600000);f.price('44');await f.signed();
+ assert.equal(f.sends.length,1);assert.match(f.sends[0].text,/£45\.00/);assert.match(f.sends[0].text,/from £49\.00 to £44\.00 GBP/);
+});
+
+test('target review fences an in-flight check and preserves an accepted delivery receipt',async t=>{
+ const f=await priceReleaseFixture(t);await f.watch('12345');await f.signed();
+ let [row]=await f.list(a);const stale=(await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:row.id,version:row.version,hours:row.hours,target:'40'})).data;
+ const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.after(async()=>{entered.resolve();await release.promise;});f.advance(6*3600000);f.price('39');
+ const checking=f.signed();await entered.promise;
+ assert.equal((await f.api(a,{operation:'confirmSchedule',confirmed:true,token:stale.token})).status,409);
+ [row]=await f.list(a);assert.equal((await f.api(a,{operation:'reviewSchedule',id:row.id,version:row.version,hours:row.hours,target:'40'})).status,409);
+ release.resolve();await checking;f.after(async()=>{});
+ const [queued]=await f.list(a);assert.equal(queued.pending?.count,1);
+ const deliveryEntered=Promise.withResolvers<void>(),deliveryRelease=Promise.withResolvers<void>();
+ f.respond(async()=>{deliveryEntered.resolve();await deliveryRelease.promise;return Response.json({ok:true,result:{message_id:981,chat:{id:101,type:'private'}}});});
+ f.advance(2*3600000);const delivery=f.signed();await deliveryEntered.promise;
+ [row]=await f.list(a);assert.equal((await f.api(a,{operation:'reviewSchedule',id:row.id,version:row.version,hours:row.hours,target:'38'})).status,409);
+ const paused=await f.api<StudentWatchView>(a,{operation:'pause',id:row.id,version:row.version});assert.equal(paused.data.status,'paused');
+ const revise=await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:paused.data.id,version:paused.data.version,hours:paused.data.hours,target:'38'});
+ assert.equal(revise.status,200);const changed=await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:revise.data.token});
+ assert.equal(changed.data.status,'paused');assert.equal(changed.data.deliveryReceipt?.outcome,'Uncertain');
+ deliveryRelease.resolve();await delivery;await f.signed();[row]=await f.list(a);
+ assert.equal(row.status,'paused');assert.equal(row.terms?.targetPence,3800);assert.equal(row.alert,'Sent · Telegram message 981');
+ assert.equal(row.deliveryReceipt?.outcome,row.alert);assert.equal(f.sends.length,1);
+});
+
 test('live SwiSh exact variant matches the alternate UK collection reader',{skip:process.env.ORON_VERIFY_STUDENT_PRICE!=='1'},async()=>{
  const {retailVariants,readSwishVariant}=await import('../lib/oron/retail-variants.ts');
  const result=await retailVariants('Find Nike basketball shoes UK 9 under £80'),item=result?.reply.sources[0];assert.ok(item);

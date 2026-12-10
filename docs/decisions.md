@@ -820,3 +820,7 @@ Use the latest affirmative instruction and an explicit Calendar destination. Kee
 ## Resolve a memory conflict in one storage transaction
 
 Require the captured conflict when recording an accepted version or updating a memory. Consume the conflict only after the scoped update succeeds in the same batch. Keep uses the same exact conflict identity. Read status with a grouped job inventory and bounded snapshots while retaining the existing evidence checks and legacy bindings.
+
+## 10 December · Change the target of an existing price watch
+
+Use the reviewed watch settings flow for a new GBP target on the same exact UK variant. The approval keeps the existing watch identity, size, source, destination and price history. A changed target clears an alert still waiting under the old condition. It preserves delivery receipts. This uses the existing version and operation receipt instead of creating a replacement watch with a second schedule. The next fresh shop read can qualify only by crossing the new target from its preceding verified in-stock price. [changedetection.io watch API](https://github.com/dgtlmoon/changedetection.io/blob/master/docs/api-spec.yaml) · [PriceWatch detection](https://github.com/ikergoncalves/PriceWatch/blob/main/src/pricewatch/detection.py)

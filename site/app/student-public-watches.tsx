@@ -175,19 +175,22 @@ function ManualSourceCheck({row,disabled,onUpdate}:{row:StudentWatchView;disable
 }
 function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:StudentWatchView)=>void}){
  const [open,setOpen]=useState(false),[hours,setHours]=useState(row.hours),[date,setDate]=useState(row.end?.date??'');
- const [zone,setZone]=useState(row.end?.zone??'Europe/London'),[review,setReview]=useState<WatchScheduleReview|null>(null);
+ const priceWatch=row.source==='retail-price'&&Number.isSafeInteger(row.terms?.targetPence);
+ const [zone,setZone]=useState(row.end?.zone??'Europe/London'),[target,setTarget]=useState(row.terms?.targetPence==null?'':(row.terms.targetPence/100).toFixed(2));
+ const [review,setReview]=useState<WatchScheduleReview|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  async function submit(){
   if(busy)return;setBusy(true);setError('');
   try{
    if(review)onSaved(await post<StudentWatchView>({operation:'confirmSchedule',confirmed:true,token:review.token}));
-   else setReview(await post<WatchScheduleReview>({operation:'reviewSchedule',id:row.id,version:row.version,hours,...(date?{endDate:date,endZone:zone}:{})}));
+   else setReview(await post<WatchScheduleReview>({operation:'reviewSchedule',id:row.id,version:row.version,hours,...(priceWatch?{target}:{}),...(date?{endDate:date,endZone:zone}:{})}));
   }catch(e){setError(e instanceof Error?e.message:'Could not change the watch schedule.');}finally{setBusy(false);}
  }
  function endLabel(end?:StudentWatchView['end']){return end?end.date+' in '+end.zone:'No end date';}
- if(!open)return <Button type="button" variant="outline" onClick={()=>setOpen(true)}>Change watch schedule</Button>;
- return <form className="grid gap-2" aria-label="Change watch schedule" onSubmit={e=>{e.preventDefault();void submit();}}>
-  {review?<><h3>Review schedule change</h3>{row.source==='vortex-concerts'&&<p>{venueRowName(row)}</p>}<p>{row.source==='public-topic'?topicName(row):review.url} · {row.telegram?'Your linked private Telegram and workspace':'Workspace only'}</p>
+ if(!open)return <Button type="button" variant="outline" onClick={()=>setOpen(true)}>{priceWatch?'Change price target':'Change watch schedule'}</Button>;
+ return <form className="grid gap-2" aria-label={priceWatch?'Change watch settings':'Change watch schedule'} onSubmit={e=>{e.preventDefault();void submit();}}>
+  {review?<><h3>{priceWatch?'Review watch settings':'Review schedule change'}</h3>{row.source==='vortex-concerts'&&<p>{venueRowName(row)}</p>}<p>{row.source==='public-topic'?topicName(row):review.url} · {row.telegram?'Your linked private Telegram and workspace':'Workspace only'}</p>
+   {priceWatch&&review.before.targetPence!=null&&review.after.targetPence!=null&&review.before.targetPence!==review.after.targetPence&&<><p>Same SwiSh variant: {row.terms?.title} · UK size {row.terms?.size}. Item price excludes delivery.</p><p>Current target: at or below £{(review.before.targetPence/100).toFixed(2)} GBP</p><p>New target: at or below £{(review.after.targetPence/100).toFixed(2)} GBP</p><p>Price history stays with this watch. Alerts need a future verified in-stock price crossing the new target.</p><p>Any alert waiting under the old target will be cleared.</p></>}
    <p>Currently every {watchInterval(review.before.hours)} · {endLabel(review.before.end)}{review.before.end&&<> · stops at {new Date(review.before.end.at).toISOString()}</>}</p>
    <p>Change to every {watchInterval(review.after.hours)} · {endLabel(review.after.end)}</p>
    {review.after.end&&<p>Checks and alerts stop at <time dateTime={new Date(review.after.end.at).toISOString()}>{new Date(review.after.end.at).toISOString()}</time>.</p>}
@@ -195,9 +198,10 @@ function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:Student
    {review.status==='paused'?<p>This watch stays paused until you resume it.</p>:review.nextAt!==null?<p>{review.status==='snoozed'?'Snooze ends':'Next source check due'} {watchTime(review.nextAt)}. The new frequency follows the next successful check.</p>:<p>The watch ends before the next scheduled check.</p>}
   </>:<><label>New check frequency<select value={hours} onChange={e=>setHours(Number(e.target.value))}>{(row.source==='tfl-line'?[5/60,0.25,1]:[1,6,24]).map(n=><option key={n} value={n}>Every {watchInterval(n)}</option>)}</select></label>
    <label>New end date (optional)<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
-   {date&&<label>New end date time zone<input required value={zone} onChange={e=>setZone(e.target.value)}/></label>}</>}
-  <Button type="submit" disabled={busy}>{review?'Confirm schedule change':'Review schedule change'}</Button>
-  <Button type="button" variant="outline" disabled={busy} onClick={()=>{setReview(null);setOpen(false);setError('');}}>Cancel schedule change</Button>
+   {date&&<label>New end date time zone<input required value={zone} onChange={e=>setZone(e.target.value)}/></label>}
+   {priceWatch&&<label>New target item price in GBP<input required type="number" min="0.01" max="99999.99" step="0.01" value={target} onChange={e=>setTarget(e.target.value)}/></label>}</>}
+  <Button type="submit" disabled={busy}>{review?priceWatch?'Confirm watch settings':'Confirm schedule change':priceWatch?'Review watch settings':'Review schedule change'}</Button>
+  <Button type="button" variant="outline" disabled={busy} onClick={()=>{setReview(null);setOpen(false);setError('');}}>{priceWatch?'Cancel watch settings':'Cancel schedule change'}</Button>
   {error&&<p role="alert">{error}</p>}
  </form>;
 }
@@ -468,7 +472,7 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
     return item;
    }))}/>}
    {['active','paused','snoozed'].includes(row.status)&&<ScheduleEditor key={row.version} row={row} onSaved={updated=>{
-    setRows(current=>current.map(item=>item.id===updated.id?updated:item));setNotice({id:updated.id,message:'Watch schedule updated.',origin:document.activeElement});
+    setRows(current=>current.map(item=>item.id===updated.id?updated:item));setNotice({id:updated.id,message:row.source==='retail-price'&&row.terms?.targetPence!==updated.terms?.targetPence?'Price target updated.':'Watch schedule updated.',origin:document.activeElement});
    }}/>}
    {row.status==='active'&&<><Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'snooze',24)}>Snooze for 24 hours</Button> <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'snooze',168)}>Snooze for 7 days</Button></>}
    {['active','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'pause')}>Pause watch</Button>}
