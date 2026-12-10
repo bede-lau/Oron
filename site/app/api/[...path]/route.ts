@@ -640,6 +640,24 @@ async function handle(request:Request){
     throw error;
    }
   }
+  if(path.join('/')==='student-workspace/tube-fares'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentTubeEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   const unavailable=()=>new HttpError(404,'Student Tube fares are unavailable.');
+   if(access.mode!=='student'||!studentTubeEnabled(actor))throw unavailable();
+   if(method!=='POST')throw new HttpError(405,'Choose two Tube stations to check.');
+   const allowed=async()=>studentTubeEnabled(actor)&&await studentGrantCurrent(access.grant);
+   const {studentTubeFares}=await import('@/lib/oron/student-tube-fares');
+   try{
+    const result=await studentTubeFares(access.grant,await jsonBody(request),request.signal);
+    if(!await allowed())throw unavailable();
+    return json(result);
+   }catch(error){
+    if(!await allowed())throw unavailable();
+    throw error;
+   }
+  }
   if(path.join('/')==='student-workspace/tube-timetable'){
    const actor=(await authenticatedRequest(request)).userId;
    const {studentWorkspace,studentGrantCurrent,studentTubeEnabled}=await import('@/lib/oron/student-workspace');

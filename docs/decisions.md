@@ -940,3 +940,9 @@ A CSV expense batch uses the same database clock for its one guarded ledger writ
 The student study pilot opens a signed chat inside its web workspace. Scope and enrollment generation come from the session. One encrypted history holds up to 24 messages. The tool-free Responses adapter sends up to eight recent chat messages. Workspace agenda text and save receipts stay out of that input. The existing local day brief serves explicit schedule requests.
 
 A reminder moves from draft through exact review to a claimed approval. A claim protects against a cancel operation racing with the save. The existing study-goal write checks scope and approval expiry during SQL admission. Retry after a successful write returns the original receipt. Access is checked again after provider calls. The owner and Telegram entry points retain their existing routing and access.
+
+## 10 December · Tie Tube fare results to two exact TfL stations and the published fare table
+
+The signed Tube pilot uses the existing bounded TfL transport and the same provider station search as arrivals. Scope, generation, purpose and expiry protect station selections. The UI requires an exact stop at each end and a London travel date. Only the TfL route pair is sent with the fare request. Oron checks the travel date against the response validity ranges.
+
+Keep route, fare band, contactless restrictions and TfL notes together. Display adult pay as you go single fares in the Tube category. Show an empty result for a date with no eligible price and clear earlier prices after a new check. Booking and National Rail remain separate capabilities. [TfL FareTo example](https://content.tfl.gov.uk/example-api-requests.pdf#page=3) · [TfL route validation](https://tfl.gov.uk/corporate/transparency/freedom-of-information/foi-request-detail?referenceId=FOI-1357-2425)
