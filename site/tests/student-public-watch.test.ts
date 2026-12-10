@@ -1361,6 +1361,16 @@ test('an invited student explicitly creates a private Telegram watch and revokin
  const [watch]=await f.list(actor);assert.equal(watch.status,'active');assert.equal(watch.telegram,true);
  assert.equal(watch.nextAt,Date.now());
  const chatReplies=f.sends.length;
+ Object.assign(env,{AUTOMATION_SECRET:'watch-legacy-automation-fixture'});
+ for(const wake of [
+  new Request('http://localhost/api/service/tick',{method:'POST',body:'{}'}),
+  new Request('http://localhost/api/automation/tick',{method:'POST',body:'{}',headers:{Authorization:'Bearer watch-legacy-automation-fixture'}}),
+ ]){
+  const response=await POST(wake);
+  assert.equal(response.status,200,await response.text());
+ }
+ assert.equal(f.reads.length,0,'legacy service and automation wakes cannot process an invitation-scoped watch');
+ assert.equal((await f.list(actor))[0].outcome,'Awaiting first check');
  await f.signed();assert.equal((await f.list(actor))[0].outcome,'Baseline saved');
  assert.equal(f.sends.length,chatReplies);
  f.advance();f.page('Published after the baseline');await f.signed();await f.signed();
