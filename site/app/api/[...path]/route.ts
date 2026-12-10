@@ -325,6 +325,9 @@ async function handle(request:Request){
     const suggestion=mail&&b?.operation==='suggestReplyDraft';
     const followup=mail&&['reviewFollowup','confirmFollowup','cancelFollowup','followupSource'].includes(b?.operation);
     const bodyCommitment=content&&['draftBodyCommitment','reviewBodyCommitment','confirmBodyCommitment'].includes(b?.operation);
+    const dayBriefPreference=path[1]==='google-calendar'&&b?.operation==='set-day-brief-preference';
+    if(dayBriefPreference&&(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).length!==4||Object.keys(b).some(k=>!['operation','version','revision','enabled'].includes(k))))throw new HttpError(400,'Use the exact Calendar day brief preference controls.');
+    if(dayBriefPreference&&!studentStudyEnabled(actor.userId))throw new HttpError(404,'Private Calendar day brief preferences are unavailable.');
     if(mail&&!followup&&!replyDraft&&!suggestion&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
     if(content&&!bodyCommitment){
      const keys=b?.operation==='searchInbox'?['operation','version','metadataVersion','query','consent','cursor']:b?.operation==='summarizeContent'?['operation','version','metadataVersion','selection','summaryProof','consent']:b?.operation==='readContent'?['operation','version','metadataVersion','selection','consent']:b?.operation==='start'?['operation']:['operation','version'];
@@ -349,6 +352,10 @@ async function handle(request:Request){
     else if(b?.operation==='start')data=await service.beginStudentGoogle(g);
     else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone,b.expectedDate);
     else if(b?.operation==='confirm'||b?.operation==='disconnect')data=await service.changeStudentGoogle(g,b.operation,b.version);
+    else if(dayBriefPreference){
+     data=await service.setStudentCalendarDayBriefPreference(g,{version:b.version,revision:b.revision,enabled:b.enabled});
+     if(!studentStudyEnabled(actor.userId))throw new HttpError(404,'Private Calendar day brief preferences are unavailable.');
+    }
     else throw new HttpError(400,'Choose a Google connection action.');
    }else throw new HttpError(405,'Use the student Google controls.');
    if(!await studentGrantCurrent(g)||!enabled(actor.userId))throw new HttpError(404,'This student Google connection is unavailable.');
@@ -399,6 +406,22 @@ async function handle(request:Request){
    const result=await studentDining(scope.grant,await jsonBody(request),request.signal);
    if(!studentDiningEnabled(actor.userId)||!await studentGrantCurrent(scope.grant))throw new HttpError(404,'Restaurant planning is unavailable for this workspace.');
    return json(result);
+  }
+  if(path.join('/')==='student-workspace/rail-journey'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentRailJourneyEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentRailJourneyEnabled(actor.userId))throw new HttpError(404,'Student rail planning is unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use the rail journey controls.');
+   const {studentRailJourney}=await import('@/lib/oron/student-rail-journey');
+   try{
+    const result=await studentRailJourney(access.grant,await jsonBody(request));
+    if(!studentRailJourneyEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student rail planning is unavailable.');
+    return json(result);
+   }catch(error){
+    if(!studentRailJourneyEnabled(actor.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student rail planning is unavailable.');
+    throw error;
+   }
   }
   if(path.join('/')==='student-workspace/appointments'){
    const user=await authenticatedRequest(request);

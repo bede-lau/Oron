@@ -1,11 +1,12 @@
 import {HttpError} from './auth';
 import {db,keyGet,seal,unseal} from './store';
-import {studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
 import {authorizeCode,authorizeUrl,clientProject,countPrimaryCalendar,hash,randomSecret,readPrimaryCalendar,renewTokens,studentGoogleConfiguration,type Credentials,type ReadService} from './student-google-provider';
 
 type Pending={state:string;nonce:string;verifier:string};
 type Phase='oauth'|'exchange'|'review'|'connected';
-type Envelope={phase:Phase;version:string;generation:string|null;config:string;until:number|null;subject?:string;refreshUntil?:number;sealed:string};
+type DayBriefPreference={enabled:boolean;revision:string|null};
+type Envelope={phase:Phase;version:string;generation:string|null;config:string;until:number|null;subject?:string;refreshUntil?:number;sealed:string;dayBriefPreference?:DayBriefPreference};
 type Snapshot={raw:string|null;entry:Envelope|null};
 type ReadGrant=StudentGrant&{readService?:ReadService};
 const readPermissions={calendar:{prefix:'student-google-calendar:',enabled:studentGoogleEnabled},gmail:{prefix:'student-gmail:',enabled:studentGmailEnabled},'gmail-content':{prefix:'student-gmail-content:',enabled:studentGmailContentEnabled},contacts:{prefix:'student-contacts:',enabled:studentContactsEnabled}};
@@ -71,9 +72,22 @@ export async function studentGoogleStatus(g:ReadGrant){
  if(s.entry.config!==witness)return {phase:'stale' as const,version:s.entry.version};
  if(s.entry.phase==='connected'||s.entry.phase==='review'){
   const {sub}=await contents<Credentials>(g,s.entry);await exact(g,s,witness);
-  return {phase:s.entry.phase,version:s.entry.version,account:sub.slice(-6)};
+  return {phase:s.entry.phase,version:s.entry.version,account:sub.slice(-6),...( (g.readService??'calendar')==='calendar'?{dayBriefPreference:s.entry.dayBriefPreference??{enabled:false,revision:null}}:{})};
  }
  return {phase:'pending' as const,version:s.entry.version};
+}
+export async function setStudentCalendarDayBriefPreference(g:ReadGrant,input:{version:unknown;revision:unknown;enabled:unknown}){
+ if((g.readService??'calendar')!=='calendar'||!studentStudyEnabled(g.actor))throw unavailable();
+ const {witness}=await configured(g);
+ if(typeof input.enabled!=='boolean'||typeof input.version!=='string'||input.version.length>100||
+  input.revision!==null&&(typeof input.revision!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.revision)))throw new HttpError(400,'Choose the current Calendar preference.');
+ const s=await snapshot(g),entry=s.entry;
+ if(!entry||entry.phase!=='connected'||entry.version!==input.version||!matches(entry,g,witness))throw changed();
+ const current=entry.dayBriefPreference??{enabled:false,revision:null};
+ if(input.revision!==current.revision)throw changed();
+ const next={...entry,dayBriefPreference:{enabled:input.enabled,revision:crypto.randomUUID()}};
+ await replace(g,s,next);
+ return studentGoogleStatus(g);
 }
 export async function beginStudentGoogle(g:ReadGrant){
  const {config,witness}=await configured(g),s=await snapshot(g);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -34,7 +35,7 @@ async function openWorker(t,handle,allowCancellation=false){
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,28).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify({...bridge,...(allowCancellation?{allowCancellation:true}:{})}),
    STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_GROCERY_PARTICIPANTS:roster,
-   STUDENT_DINING_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,
+   STUDENT_DINING_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,STUDENT_RAIL_JOURNEY_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',
    OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
@@ -323,11 +324,12 @@ test('compiled Plaid Sandbox preserves an uncertain exchange and refuses forged 
 });
 
 test('compiled isolated appointment bridge verifies one attempted booking after redirect and refuses cross-student checks',{timeout:35_000},async t=>{
- const posts=[];
+ const posts=[],providerRequests=[];
  let mode='handshake';
  const response=(body,status=200)=>Response.json(body,{status,headers:{'x-oron-isolated-instance':bridge.instance}});
  const f=await openWorker(t,async(req,url)=>{
   if(url.origin!==bridge.origin)return;
+  providerRequests.push({method:req.method,path:url.pathname});
   if(url.pathname==='/.well-known/oron-appointment-sandbox'){
    assert.equal(req.headers.has('authorization'),false);
    return mode==='handshake'?redirect({instance:bridge.instance}):new Response(null,{status:204,headers:{'x-oron-isolated-instance':bridge.instance}});
@@ -364,6 +366,36 @@ test('compiled isolated appointment bridge verifies one attempted booking after 
  const receipt=await req(a,{operation:'check',...ids});
  assert.equal(receipt.state,'confirmed');
  assert.equal(receipt.receipt,101);
+ assert.equal(posts.length,1);
+ // Keep the actual provider receipt, but represent a previous grant in the fixture's local record.
+ const previousGeneration='active:11111111-1111-4111-8111-111111111111';
+ const binding={...bridge.bindings[0],generation:previousGeneration};
+ const fingerprint=createHash('sha256').update(JSON.stringify([
+  bridge.origin,bridge.instance,bridge.authorization,bridge.providerId,bridge.serviceId,bridge.merchant,bridge.terms,binding,
+ ])).digest('hex');
+ assert.equal((await f.db.prepare("UPDATE records SET data=json_set(data,'$.generation',?,'$.fingerprint',?) WHERE id=?")
+  .bind(previousGeneration,fingerprint,receipt.id).run()).meta.changes,1);
+ const beforeRecovery=providerRequests.length;
+ const pending=await req(a);
+ assert.deepEqual(pending.reviews,[]);
+ assert.equal(pending.recoveryAvailable,true);
+ assert.equal((await req(b)).recoveryAvailable,undefined);
+ assert.equal(providerRequests.length,beforeRecovery,'status never requests a provider receipt');
+ const snapshot=await req(a,{operation:'recover-confirmed'});
+ const recovered=snapshot.reviews.find(row=>row.id===receipt.id);
+ assert.ok(recovered);assert.equal(recovered.receipt,receipt.receipt);
+ assert.equal(recovered.state,'confirmed');assert.notEqual(recovered.revision,receipt.revision);
+ assert.deepEqual(providerRequests.slice(beforeRecovery).filter(call=>call.path.endsWith('/appointments/101')),
+  [{method:'GET',path:'/index.php/api/v1/appointments/101'}]);
+ assert.ok(providerRequests.slice(beforeRecovery).every(call=>call.method==='GET'));
+ const afterRecovery=providerRequests.length;
+ const retry=await req(a,{operation:'recover-confirmed'});
+ assert.deepEqual(retry.reviews,snapshot.reviews);
+ assert.equal(retry.recoveryAvailable,undefined);
+ assert.equal(providerRequests.length,afterRecovery,'recovery replay must not read the same provider receipt again');
+ await req(a,{operation:'approve',...ids},409);
+ const nextPreview=await req(a,{operation:'review-reschedule',id:recovered.id,revision:recovered.revision,date,time:'10:30'});
+ assert.equal(nextPreview.reschedule.state,'draft');
  assert.equal(posts.length,1);
  assert.deepEqual(f.unexpected,[]);
 });
@@ -524,6 +556,92 @@ test('compiled voice transport separates one-use reminder consent from private c
 const dining='/api/student-workspace/dining',cheeky='https://cheekytable.com';
 const dish='https://www.dishoom.com/borough/';
 
+test('compiled student rail handoff keeps exact stations and saves only one approved private reminder',{timeout:30_000},async t=>{
+ const f=await openWorker(t,async()=>null);
+ const path='/api/student-workspace/rail-journey';
+ const dateFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',dateStyle:'short'});
+ const [year,month,day]=dateFormat.format(Date.now()).split('-').map(Number);
+ const dateAfter=days=>new Date(Date.UTC(year,month-1,day+days)).toISOString().slice(0,10);
+ const date=dateAfter(2),reminderDate=dateAfter(1);
+ const stationSearch={operation:'search',query:'KGX'};
+ const result=await f.api(a,path,stationSearch);
+ assert.deepEqual(result.stations[0],{code:'KGX',name:'London Kings Cross'});
+ assert.ok(result.stations.length<=8);
+ assert.match(result.stationIndexDate,/^\d{4}-\d{2}-\d{2}$/);
+ assert.deepEqual((await f.api(b,path,{operation:'search',query:'Bristol Temple Meads'})).stations[0],
+  {code:'BRI',name:'Bristol Temple Meads'});
+ await f.api('outside-student',path,stationSearch,404);
+ await f.api(owner,path,stationSearch,404);
+ const preview={operation:'preview',from:'KGX',to:'EDB',date,time:'10:15'};
+ await f.api(a,path,{...preview,to:'KGX'},400);
+ await f.api(a,path,{...preview,time:'10:17'},400);
+ await f.api(a,path,{...preview,date:dateAfter(-1)},400);
+ await f.api(a,path,{...preview,from:'ZZT'},400);
+ const journey=await f.api(a,path,preview);
+ assert.equal(journey.kind,'journey');
+ assert.deepEqual(journey.from,{code:'KGX',name:'London Kings Cross'});
+ assert.deepEqual(journey.to,{code:'EDB',name:'Edinburgh'});
+ assert.equal(journey.date,date);assert.equal(journey.time,'10:15');
+ const link=new URL(journey.plannerUrl);
+ assert.equal(link.origin,'https://www.nationalrail.co.uk');
+ assert.equal(link.pathname,'/journey-planner/');assert.equal(link.hash,'');
+ assert.deepEqual(Object.fromEntries(link.searchParams),{
+  type:'single',origin:'KGX',destination:'EDB',leavingType:'departing',
+  leavingDate:date.slice(8)+date.slice(5,7)+date.slice(2,4),leavingHour:'10',leavingMin:'15',adults:'1',
+ });
+ const followUp={operation:'reviewFollowUp',token:journey.token,date:reminderDate,time:'18:00'};
+ await f.api(b,path,followUp,409);
+ await f.api(a,path,{...followUp,date,time:'10:15'},400);
+ const pending=await f.api(a,path,followUp);
+ const alternate=await f.api(a,path,{...followUp,time:'19:00'});
+ assert.equal(pending.kind,'follow-up-review');
+ assert.equal(pending.date,reminderDate);
+ assert.equal(pending.time,'18:00');
+ assert.match(pending.title,/London Kings Cross.*Edinburgh/);
+ const status={operation:'followUpStatus',token:pending.token};
+ assert.equal((await f.api(a,path,status)).kind,'follow-up-reviewable');
+ const agenda=actor=>f.api(actor,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon');
+ assert.deepEqual((await agenda(a)).commitments,[]);
+ const confirm={operation:'confirmFollowUp',token:pending.token,approved:true};
+ await f.api(a,path,{...confirm,approved:false},400);
+ await f.api(b,path,confirm,409);
+ assert.deepEqual((await agenda(a)).commitments,[]);
+ const [saved,replay]=await Promise.all([f.api(a,path,confirm),f.api(a,path,confirm)]);
+ assert.equal(saved.kind,'follow-up-saved');assert.deepEqual(replay,saved);
+ assert.deepEqual(await f.api(a,path,status),saved);
+ assert.deepEqual(await f.api(a,path,{...confirm,token:alternate.token}),{
+  kind:'follow-up-conflict',reminder:saved.reminder,
+ });
+ const updated=await agenda(a);
+ assert.equal(updated.commitments.length,1);
+ assert.equal(updated.reminders.length,1);
+ assert.equal(updated.reminders[0].telegram,false);
+ assert.deepEqual((await agenda(b)).commitments,[]);
+ const peerJourney=await f.api(b,path,preview);
+ const peerReview=await f.api(b,path,{...followUp,token:peerJourney.token});
+ const peerSaved=await f.api(b,path,{...confirm,token:peerReview.token});
+ assert.equal(peerSaved.kind,'follow-up-saved');
+ assert.notEqual(peerSaved.reminder.id,saved.reminder.id);
+ assert.equal((await agenda(a)).reminders[0].id,saved.reminder.id);
+ assert.equal((await agenda(b)).reminders[0].id,peerSaved.reminder.id);
+ const accessPath='/api/student-workspace-access';
+ const accessChange=async(active,generation)=>{
+  const roster=await f.api(owner,accessPath,{actor:a,active,generation});
+  return roster.participants.find(participant=>participant.actor===a);
+ };
+ const revoked=await accessChange(false,null);
+ await f.api(a,path,status,404);
+ const restored=await accessChange(true,revoked.generation);
+ assert.equal(restored.active,true);assert.notEqual(restored.generation,revoked.generation);
+ await f.api(a,path,confirm,409);
+ const reopened=await f.api(a,path,preview);
+ const restoredReceipt=await f.api(a,path,{...followUp,token:reopened.token});
+ assert.equal(restoredReceipt.kind,'follow-up-saved');
+ assert.deepEqual(restoredReceipt.reminder,saved.reminder);
+ assert.equal((await agenda(a)).reminders.length,1);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled student dining verifies an exact live-shaped slot and saves one private follow-up',{timeout:35_000},async t=>{
  const slug='fixture-study-kitchen',listPath='/api/agents/restaurants',name='Fixture Study Kitchen';
  const location={slug,name,city:'London',address:'22 Fixture Street, London',timezone:'UTC',url:cheeky+'/'+slug,
@@ -599,6 +717,21 @@ test('compiled student dining verifies an exact live-shaped slot and saves one p
  assert.equal(direct.kind,'direct');assert.deepEqual(direct.slots,[]);
  const reviewedDirect=await f.api(a,dining,{operation:'review',token:direct.token,slot:null});
  assert.equal(reviewedDirect.availability,'not-checked');assert.equal(reviewedDirect.bookingUrl,dish);
+ const sameVenue=(await f.api(b,dining,search)).venues.find(item=>item.name===name);
+ assert.ok(sameVenue?.token);
+ const sameSlot=await f.api(b,dining,{...check,token:sameVenue.token});
+ const samePlan=await f.api(b,dining,{...plan,token:sameSlot.token});
+ const readsBeforePeerApproval=calls.length;
+ const sameReminder=await f.api(b,dining,{...followUp,token:samePlan.token});
+ const peerSaved=await f.api(b,dining,{...consent,token:sameReminder.token});
+ assert.equal(peerSaved.kind,'follow-up-saved');
+ assert.notEqual(peerSaved.reminder.id,saved.reminder.id);
+ assert.deepEqual(await f.api(b,dining,{operation:'followUpStatus',token:sameReminder.token}),peerSaved);
+ assert.equal((await day(b)).reminders[0].id,peerSaved.reminder.id);
+ assert.equal((await day(a)).reminders[0].id,saved.reminder.id);
+ assert.equal(calls.length,readsBeforePeerApproval);
+ // The independent outage and stale-read cases start in the next provider quota window.
+ await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',0) WHERE key='monitor-rate:dining' OR key GLOB 'monitor-rate-owner:dining:*'").run();
  directory='outage';
  const fallback=await f.api(b,dining,search);
  assert.equal(fallback.coverage,'unavailable');

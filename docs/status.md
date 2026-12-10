@@ -338,3 +338,33 @@ The compiled app read the real official API, which returned 32 listings on one p
 The combined candidate includes target changes for a saved price watch, exact-size Hoopsfix clothing watches, and the Hope & Anchor feed. It reconciles the shared watch setup, Telegram copy and private scheduler controls. The separate review drafts remain available. A code-only merge would have brought back an obsolete shop label. TypeScript caught it and the corrected candidate retains the dedicated retailer and venue labels.
 
 On the combined backend, 80 signed and adapter cases passed, with five opt-in skips. The live Hoopsfix adapter verified an exact public clothing variant. The scheduler and Telegram relay passed 17 and eight standalone cases. Final qualification covers two independent synthetic students, a silent baseline, the new-target crossing, duplicate suppression, venue cancellation in quiet hours, and pausing by reply. Production and independent student verification remain pending.
+
+## 10 December · F05 restaurant reminder isolation
+
+The earlier compiled app returned HTTP 409 when a second student tried to save a reminder for the same restaurant plan. The replacement gives the two accounts independent reminders. Existing receipts keep their original IDs. Old approvals remain subject to the original expiry and the current account’s access. Removal markers continue to prevent the same plan from bringing back a removed reminder.
+
+The compiled two-student test verifies separate IDs and exact receipt readback for the same venue, party and slot, with zero restaurant calls during review, approval or readback. The first patched run hit the provider’s rate limit in a later fixture phase. The fixture now starts those independent outage and freshness checks in the next quota window. The full provider suite passed 18 cases with three opt-in skips. All 69 Chromium tests and 52 signed checks passed, with one optional signed skip. Five signed cases cover old approvals, unchanged receipts, removed reminders, concurrent confirmation and access restoration. The two concurrency scenarios passed in six independent runs. Production publication and independent student acceptance remain pending.
+
+## 10 December · F05 private rail journey and follow-up
+
+An enrolled student can search 2,630 Great Britain station names or codes, review a single journey and open National Rail with the exact stations and London departure time. The optional, separately approved follow-up saves one private commitment in Your day with the departure and reminder times. National Rail handles current services, fares and ticket options.
+
+A live browser opened the dated London King’s Cross to Edinburgh handoff and displayed train options. The off-grid minute test returned no match. The provider form showed five-minute choices, and the candidate now applies that limit to departures. Signed and compiled checks verified student isolation, no write before approval, one receipt across parallel retries, and different reminder IDs for students with identical journeys. A restored account rejects its old approval and a new review finds the original reminder. The compiled approval made no outside requests. The browser test checked route corrections, cancellation and receipt recovery after a lost response. Student acceptance and production publication remain pending. [National Rail journey planner](https://www.nationalrail.co.uk/journey-planner/) · [DfT NaPTAN](https://naptan.dft.gov.uk/)
+
+## 10 December · F04 include Google Calendar in Your day by choice
+
+Students can enable automatic inclusion for the primary Calendar they already connected. Your day still shows workspace reminders while waiting for Google. The preference starts off and is tied to the current connection. Changing or disconnecting that connection invalidates its prior automatic consent. Manual inclusion remains available.
+
+The compiled fixtures verified no event read before opt-in, a current signed preference, a different student’s isolated events, provider outages, an opt-out during an in-flight read and a fresh connection with its setting off. The signed Chromium fixture verified foreground date changes and reload, a separate workspace freshness timestamp, the original manual flow, and dropping late Calendar results without clearing local items. Production publication and independent student acceptance remain pending.
+
+The broader browser run caught a lost screen-reader live region for reminders in the unified timeline. The candidate restores that region. The existing disconnect test now verifies that Calendar entries and freshness disappear while the local reminder remains available. The two focused browser flows, 30 adjacent signed checks, and six compiled Calendar, Inbox and agenda cases passed.
+
+## 10 December · F05 recover a confirmed test appointment after access restore
+
+The earlier compiled app hid an upcoming confirmed booking after the student’s access changed, even though the sandbox provider still held it. With the same provider configuration and synthetic customer assignment, the student can now choose to recover the original receipt. Oron verifies that exact booking through a provider read and issues a new local review. Prior approvals remain invalid.
+
+The signed browser fixture verifies that opening the panel makes no provider request, a stale or different binding leaves the old receipt hidden, and only the original student can recover it. The compiled fixture exercises the same receipt through a read-only recovery and a fresh reschedule review, with no repeat booking or provider recheck on a successful retry. This covers the existing test sandbox. Production publication and independent student acceptance remain pending.
+
+### 10 December · Combined dining, rail, Calendar and appointment candidate
+
+The candidate includes separate follow-up reminders for students with identical dining plans, a reviewed National Rail journey and private reminder, optional Google Calendar entries in Your day, and recovery of an existing sandbox appointment after access restoration. The watch release is its base. All four parent source changes merged cleanly, with both versions of the appended decisions and progress notes preserved. Signed HTTP, browser and compiled Worker verification cover the combined application. Production publication and independent student testing remain pending.

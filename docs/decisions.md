@@ -844,3 +844,33 @@ Keep the last successful baseline when the feed cannot be verified. Recheck queu
 ## 10 December · Qualify the price and concert changes together
 
 Use one candidate containing the target editor, exact Hoopsfix watches and Hope & Anchor watches. The separate branches changed the same review form and watch delivery code. Reconcile those shared paths and keep both underlying contracts. Use the current GitHub main as the candidate’s review base so the diff includes all three changes and excludes the already merged vault release. Keep the original drafts available for review. Production acceptance requires permission to publish the combined source and a verified live scheduler run.
+
+## 10 December · Scope dining follow-up receipts to each student
+
+D1 requires record IDs to be unique across workspaces. Derive the durable follow-up ID from the reviewed dining plan and the student’s stable private scope. Bind temporary reviews to the current access generation so revoking access stops old approvals while preserving reminders and their removal markers. A separate confirmation still controls whether Oron saves a reminder.
+
+Keep historical receipts and removal markers under their original IDs. Only look up an older ID in the student’s own workspace, and check it again in the guarded insert so a retry cannot restore a removed reminder or duplicate an existing one. An older, still-valid approval can save to the student-scoped ID after verifying that the sealed proposal creates the same private reminder. This preserves already saved reminders and pending approvals without a data migration or provider write.
+
+## 10 December · Prepare a student rail journey and private reminder
+
+Keep station name and CRS code search inside Oron using an attributed index of active Great Britain stations from the Department for Transport’s NaPTAN feed. Refresh the index with `python3 site/scripts/generate-rail-station-index.py`. The generator skips codes with conflicting names and checks that the downloaded feed has enough coverage to replace the index. Contains public sector information from the Department for Transport licensed under the Open Government Licence v3.0. [NaPTAN data and licence](https://findtransportdata.dft.gov.uk/dataset/national-public-transport-access-nodes-17f0ce86368)
+
+Reuse the planner link pattern demonstrated by uktrains, with both exact station codes and one reviewed departure time in London. Match the planner’s five-minute departure choices and let students choose the reminder time separately. Only opening the handoff sends the route to National Rail. National Rail handles its current services, fares and ticket options. An optional reminder uses the existing signed student review and private workspace receipt. It needs separate confirmation and has one receipt for that exact journey per student. Use the stable student scope for the receipt and the current access generation for its temporary approval. Restoring access preserves the saved reminder and requires a fresh review. This avoids importing a full routing engine, which would need current timetable and disruption data, and keeps access to licensed fare and ticket feeds separate. [uktrains](https://github.com/aaryan-gulia/uktrains) · [OpenTripPlanner](https://github.com/opentripplanner/opentripplanner) · [National Rail feed access](https://www.nationalrail.co.uk/developers/online-journey-planner-data-feeds/)
+
+## 10 December · Choose automatic Calendar inclusion in Your day
+
+Use the existing day brief and its Google Calendar source check. Keep manual inclusion as the default even for connected accounts. Students can opt in to automatic inclusion when opening the private day brief or changing its date. Save that choice on the exact Calendar connection with its own revision. A different connection starts with manual inclusion.
+
+Keep the workspace timeline responsive during Calendar reads. Check the current connection and consent before and after an automatic provider request, and discard results invalidated by a date change, opt-out or disconnect. An outage leaves workspace items available with the source status visible. Home Assistant’s calendar card demonstrates a unified view of enabled sources, and Interactive Calendar Card separates manual refresh from optional synchronization. Oron reads the selected foreground day in response to the student’s choice. [Home Assistant Calendar](https://www.home-assistant.io/integrations/calendar/) · [Interactive Calendar Card](https://github.com/KragHorn/interactive-calendar-card)
+
+## 10 December · Verify a previous test appointment after access is restored
+
+Offer explicit recovery for an upcoming, already confirmed test appointment only when the current grant matches the original student scope, sandbox instance, configuration and synthetic customer. Reading the workspace status leaves the provider alone. On recovery, read the exact existing provider receipt, verify its booking fields and rotate only Oron’s local review revision in a guarded update. Keep the original provider confirmation marker for later verification. New management actions require fresh approval. Pending or ambiguous changes and appointments from a different binding remain unavailable for recovery.
+
+Easy!Appointments and Cal.com both offer a direct booking read separate from cancellation or rescheduling. Reuse the existing isolated Easy!Appointments bridge and check the exact receipt before restoring management controls. Recovery never changes the provider booking. [Easy!Appointments REST API](https://github.com/alextselegidis/easyappointments/blob/main/docs/rest-api.md) · [Cal.com booking read](https://cal.com/docs/api-reference/v2/bookings/get-a-booking)
+
+## 10 December · Qualify the reviewed student workflows together
+
+Integrate dining isolation before rail because both use the reviewed study reminder writer. Use a different stable record ID for each feature and student. Only dining can recover an older approval whose original ID needs to be replaced at creation. Both workflows keep existing receipts and require current workspace authority for a new approval.
+
+Keep the Google Calendar preference on its exact connection and the appointment receipt on its exact sandbox customer and provider instance. Combine the four existing drafts on the qualified watch branch so the same routed and compiled application verifies these boundaries. Leave the original review drafts available.
