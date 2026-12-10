@@ -918,3 +918,19 @@ Keep the models and prices unchanged. In the [agent experiments](../evals/README
 ## 10 December · Qualify reviewed memory, Gmail evidence and attachment intent together
 
 Keep evidence expiry inside the guarded database update. Record the earlier memory version and consume the exact approval only when that update succeeds. A Gmail follow-up also verifies the connection and scope from its review before searching. For a provider booking requested with an attachment, preserve the action intent and tell the user what is available. A separate Calendar instruction can still prepare a reviewed event. Test these changes on the same candidate as the published group receipt behavior before release.
+
+## 3 December · Review before clearing a private journal
+
+Pause keeps saved entries and turns off reports. A separate journal action lets the person open a review of the current entry count, export a copy, and confirm erasing the entries and pausing the journal. The confirmation binds the current enrolment, consent revision and exact entry set. The store can clear only that reviewed diary and returns a receipt with no entry data. Existing growth reminders are separately saved workspace items with their own controls.
+
+Use the reviewed Health import's separation of clear and disconnect with a journal-specific transactional fence. A new journal generation prevents a stale read or write from bringing back cleared entries. Prefer the existing revision-based preference and request-recovery patterns. Ediurnum separates entry clearing, full reset and local export. The Journal project keeps deletion markers so old synchronization state cannot restore deleted content. [Ediurnum](https://github.com/ZZELAV/ediurnum) · [Journal](https://github.com/olisimmonds/journal)
+
+## 10 December · Confirm the selected CSV expenses as one ledger write
+
+Actual Budget supports column mapping and duplicate reconciliation. For Oron’s fixed expense CSV format, preserve the exact workspace, file digest and row identity so two equal amounts can still be separate expenses. A student can review up to 20 selected rows together, with each date, amount, currency and category visible. Commit the whole batch with its expiring receipt in one guarded write. Reusing the same approval after a lost response reads the current ledger. If any selected row has since been recorded or recently forgotten, require a fresh selection. Keep the file, filename and descriptions on the device. [Actual Budget import](https://github.com/actualbudget/actual/blob/master/packages/docs/docs/transactions/importing.md) · [Firefly III importer history](https://github.com/firefly-iii/data-importer/blob/main/changelog.md)
+
+## 10 December · Enforce journal and CSV review deadlines at the write
+
+Confirm a journal clear only if D1 sees its exact entry set, unchanged consent, current workspace access and a review that has time remaining. The first statement admits the clear. The following statements remove the reviewed entries and record the confirmed action within that batch. Keep the existing receipt so a retry can recover a clear that already committed.
+
+A CSV expense batch uses the same database clock for its one guarded ledger write. Sealing the preview, validating rows or retrying a conflict cannot carry the review beyond its deadline. The ledger keeps its existing scoped receipt, duplicate detection and all-or-nothing write. Synthetic tests advance time at the first write for both paths.

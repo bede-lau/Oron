@@ -16,9 +16,9 @@ Gmail issues a purpose-specific commitment proof only for an explicitly opened b
 
 The fixture source shares OpenLigaDB transport and roster verification with final scores. The watch registry names the source explicitly, and the signed review records the exact club and season. A fixture observation uses the current and next matchweeks and returns a distinct baseline, current upcoming evidence and any changes. The shared cache holds public schedule fields, matchweek markers and observation time. If a marker changes, the observer reloads that matchweek. Private watch state keeps the stable match ID and prior kickoff. A delayed alert can send only after a current source check verifies the exact fixture and a future kickoff. [Source registry](../site/lib/oron/student-watch-feeds.ts) · [Football provider](../site/lib/oron/student-premier-league.ts) · [Watch delivery](../site/lib/oron/student-public-watch.ts)
 
-## Prepare a recorded expense from one CSV row
+## Review and record selected CSV expenses
 
-The browser parses an explicit UTF-8 CSV up to 64 KB and 200 data rows. The student chooses one row with an exact ISO date, positive debit and supported currency. A description stays in the local preview. The signed import review receives the selected fields, the exact row number and a file digest. The server uses these to derive an opaque per-workspace identifier and keeps only the normalized expense and CSV row provenance in the encrypted ledger. The existing signed confirmation, compare-and-swap and receipt logic handle repeats and concurrent changes. [Browser parser](../site/lib/oron/spending-ledger-csv.ts) · [Spending ledger](../site/lib/oron/spending-ledger.ts)
+The browser parses an explicit UTF-8 CSV up to 64 KB and 200 data rows. The student chooses up to 20 rows with an exact ISO date, positive debit and supported currency. The file, filename, and descriptions stay on the device. A signed review receives the selected fields and row numbers with a file digest. The server derives an opaque per-workspace ID for each row and stores normalized expenses and CSV provenance in the encrypted ledger. One guarded write commits a batch and its short-lived receipt together. A conflict on any selected row stops the batch. A repeat of the same approval reads the current ledger through its receipt. [Browser parser](../site/lib/oron/spending-ledger-csv.ts) · [Spending ledger](../site/lib/oron/spending-ledger.ts)
 
 ## Prepare exact grocery choices from a private request
 
@@ -97,6 +97,12 @@ The spending ledger can be closed, open, or open with an export read in flight. 
 ## Export current journal entries
 
 The signed journal view is the source for saved reflections, goal history and weekly evidence. A confirmed removal targets one entry and revision. The next successful read recomputes evidence from the remaining entries. Export starts a fresh signed read before building the local JSON. A failed or cancelled read yields no file. Leaving the panel cancels the response. A deleted edit or stale reminder review clears with the newly read rows. A separately approved private reminder is a distinct workspace record.
+
+## Review and clear a private journal
+
+The existing journal route serves the owner and enrolled students within their original private scopes. A short-lived review shows the entry count. Confirmation pins the exact entry revisions, current journal preferences and grant. The database applies the pause, row removal and minimal receipt together. A repeat of that approved request can recover the same receipt without touching later entries.
+
+A clear starts a new journal data generation. Entry writers check current preferences and withhold writes from older generations. A reader that crosses a completed clear withholds earlier entries and reports. Student growth reminders already approved as independent workspace records retain their existing controls.
 
 ## Change journal and overview consent
 

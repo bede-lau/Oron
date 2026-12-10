@@ -82,11 +82,17 @@ async function journalRoute(request:Request,scope:string,tail:string[],grant?:St
   if(method==='GET'){
    const through=grant?new URL(request.url).searchParams.getAll('through'):[];
    if(through.length>1)throw new HttpError(400,'Choose one report date.');
-   return json(await journal.readJournal(scope,Date.now(),through[0]));
+   return json(await journal.readJournal(scope,Date.now(),through[0],grant));
   }
   if(method==='POST')return json(await journal.writeJournalEntry(scope,await jsonBody(request),null,Date.now(),grant),201);
  }
  if(tail.length===1 && id==='preferences' && method==='POST')return json(await journal.saveJournalPreferences(scope,await jsonBody(request),grant));
+ if(tail.length===1 && id==='clear' && method==='POST'){
+  const body=await jsonBody(request);
+  if(body?.operation==='review')return json(await journal.reviewJournalClear(scope,body,Date.now(),grant));
+  if(body?.operation==='confirm')return json(await journal.confirmJournalClear(scope,body,Date.now(),grant));
+  throw new HttpError(400,'Choose a journal clear review or confirmation.');
+ }
  if(tail.length===1 && id && (method==='PATCH'||method==='DELETE')){
   const body=await jsonBody(request),target={id,revision:body.revision};
   if(method==='PATCH')return json(await journal.writeJournalEntry(scope,body,target,Date.now(),grant));
@@ -533,6 +539,8 @@ async function handle(request:Request){
      else throw new HttpError(400,'Review the bill reminder first.');
     }else throw new HttpError(405,'Use the private bill reminder controls.');
    }else if(path[2]==='import-review'&&method==='POST')report=await ledger.reviewStudentCsvExpense(access.grant,await jsonBody(request));
+   else if(path[2]==='import-batch-review'&&method==='POST')report=await ledger.reviewStudentCsvExpenseBatch(access.grant,await jsonBody(request));
+   else if(path[2]==='import-batch-confirm'&&method==='POST')report=await ledger.confirmStudentCsvExpenseBatch(access.grant,await jsonBody(request));
    else if(!path[2]&&method==='GET')report=await ledger.spendingLedger(scope,access.grant);
    else if(path[2]==='review'&&method==='POST')report=await ledger.reviewSpending(scope,await jsonBody(request),Date.now(),access.grant);
    else if(path[2]==='confirm'&&method==='POST')report=await ledger.confirmSpending(scope,await jsonBody(request),Date.now(),access.grant);
