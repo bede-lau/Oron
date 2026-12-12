@@ -1258,3 +1258,11 @@ Migration 0014 groups JSON receipts by bucket, status, update time and key. The 
 ### Receipt deadline and session tests
 
 Test absent, malformed, equal, earlier and later deadlines for each proof participant through the real SQLite receipt lookup. Use numeric milliseconds, decimal strings and ISO text. For identical dated sessions vary the offer flag and confirm that a time selection produces a review only on the timetable path. Recheck the distinction using synthetic posters and live extraction.
+
+## Independent relay and Site packages
+
+| Package | Local verification |
+| --- | --- |
+| Telegram relay | Build in isolation. In the compiled worker, reject the wrong method, route, query, secret, media type, malformed update and oversized body before forwarding. Forward valid fixture requests once to an intercepted service. Never expose the upstream body or follow a redirect. |
+| Private Site | Apply all migrations to a local D1 instance. Verify owner-scoped reads, deletion and recovery. |
+| Both | Start the local preview and confirm the connector bridge rejects requests without its preview capability. Cross-origin sign-in attempts must fail. |

@@ -1322,3 +1322,7 @@ An injected fixed timestamp remains useful for deterministic tests. Production p
 ### 2026-12-12. Reuse the source deadline contract and distinguish session choice
 
 The receipt parser treated unreadable dates as missing. Numeric-text epoch deadlines consequently allowed expired references. Use the same expiry rule as other source reads. A live synthetic timetable also produced both a valid clarification and an incorrect booking flag. Clarify what qualifies as an offer in the extraction request. Retain the deterministic requirement for explicit Calendar intent when the evidence is classified as a provider offer.
+
+## Independent relay and Site packages
+
+Keep the relay independent from the main Site. Remove the unused relay sign-in, connector wrapper, connector context and D1 helper, plus the unused private Site Drizzle factory. The five helpers have no callers in either shipped package. The Site still obtains D1 through its runtime binding. Its authentication, connector context, migrations and schemas stay in place. Future channel adapters must use their own composition roots and preserve the relay’s single ingress route.

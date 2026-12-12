@@ -964,3 +964,7 @@ A Gmail poll operates under the owner lease and current mailbox generation. The 
 ### Time-bound receipt evidence and event selection
 
 Gmail receipt reuse requires a current source and current revision references on the message, capture and outcome. All four deadlines use the shared source expiry predicate. A timetable alone supports choosing between scheduled sessions. An explicit offer still requires a separate Calendar-only decision.
+
+## Independent relay and Site packages
+
+The Telegram relay is a separately packaged, stateless webhook worker. Its entry calls `relayTelegram` directly. The private Site owns account sessions, request-scoped connectors and D1 access through `lib/oron/store.ts`. Each package keeps its own preview plugin and Drizzle schema entry. The relay has no database binding.
