@@ -202,3 +202,35 @@ test('a Luma handoff is a code-owned action link and does not turn on citations'
     assert.throws(()=>normalizeAssistantReply({...valid,lumaSignupUrl:bad}),/Invalid Luma signup handoff/);
   }
 });
+
+test('historical delivered Telegram source list is private by default',async t=>{
+ const {env}=await import('cloudflare:workers');
+ const {sendReply}=await import('../lib/oron/telegram.ts');
+ const config=env as unknown as Record<string,unknown>,oldDB=config.DB,oldToken=config.TELEGRAM_BOT_TOKEN;
+ t.after(()=>{config.DB=oldDB;config.TELEGRAM_BOT_TOKEN=oldToken;});
+ config.TELEGRAM_BOT_TOKEN='123456:fixture_transport_secret';
+ config.DB={prepare:()=>({bind:()=>({first:async()=>({value:JSON.stringify({telegramChatId:'41001',telegramUserId:'51001'})})})})};
+ const sends:{chat_id:string;text:string;entities:{type:string;url?:string}[]}[]=[];
+ t.mock.method(globalThis,'fetch',async(request:RequestInfo|URL,init?:RequestInit)=>{
+  const url=new URL(String(request));
+  assert.equal(url.origin,'https://api.telegram.org');
+  assert.ok(url.pathname.endsWith('/sendMessage'));
+  sends.push(JSON.parse(String(init?.body)));
+  return Response.json({ok:true,result:{message_id:sends.length}});
+ });
+ for(const [index,sourceCount] of [0,1,3].entries()){
+  const sources=Array.from({length:sourceCount},(_,i)=>({title:'Fixture evidence '+i,url:'https://notes.example.test/evidence-'+i}));
+  const input={summary:'The synthetic report is ready.',sections:[{title:'Next step',items:['Review it']}],sources,followUp:null};
+  const workspace=renderAssistantReply(input);
+  await sendReply('fixture-owner',input);
+  const sent=sends[index];
+  assert.equal(sent.chat_id,'41001');
+  assert.match(sent.text,/The synthetic report is ready\./);
+  assert.match(sent.text,/Review it/);
+  assert.doesNotMatch(sent.text,/Fixture evidence|notes\.example\.test|\bSources\b/);
+  assert.equal(sent.entities.filter(entity=>entity.type==='text_link').length,0);
+  assert.deepEqual(workspace.entities.filter(entity=>entity.type==='text_link').map(entity=>entity.url),sources.map(source=>source.url));
+  assert.deepEqual(input.sources,sources);
+ }
+ assert.equal(sends.length,3);
+});

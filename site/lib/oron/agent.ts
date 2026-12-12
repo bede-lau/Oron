@@ -12,7 +12,7 @@ import {ecbNewsId,marketLabel,marketLookup,readFxRate} from './ecb-market';
 import {sportsWatchRequest, resolveSportsTeam, isSportsFeedId} from './openliga-watch';
 import {isYouTubeFeedId, youtubeChannelUrl, youtubeFeedFromUrl} from './youtube-uploads';
 import {hasStrongMemoryMatch,mergeMemoryMatches,selectMemoriesByMeaning} from './memory-select';
-import {list,get,runtime,db,settings,type Data} from './store';
+import {list,get,getMany,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
 import {normalizeAssistantReply,normalizeModelReply,withoutDeadLinks,ASSISTANT_REPLY_LIMITS as replyLimits,type AssistantReply} from './format';
 import {withoutRenderedTerminalPeriod} from './final-text';
@@ -23,6 +23,8 @@ import {continuationForTurn,continuationReference} from './continuation';
 import {failoverSettings,generateWithFailover,GenerationFailoverError} from './generation-failover';
 import {learningStore} from './learning';
 import {saveWikiProposals} from './wiki';
+import {wikiRevisionMatches,wikiVersion} from './wiki-revision';
+import {captureInheritedSources,mergeInheritedSourceProofs,readMessageSourceProofs,sourceRootStamp,type InheritedSourceProof} from './inherited-source-proof';
 import {boundModelInput} from './task-budget';
 import {sourceCitationUrl} from './source-links';
 import {loadSourceDocuments,loadNamedSourceDocuments,loadWikiSourceDocuments} from './source-documents';
@@ -32,7 +34,7 @@ import {redactContextRecord,redactCredentials,redactModelContext,redactTurnConte
 import {readGmailBrief,searchGmailHistory,gmailHistoryConnectionGuard,assertGmailHistoryConnection,type GmailHistorySearch} from './gmail-history';
 import {ORON_PERSONA,ORON_PUNCTUATION_GUIDE} from './persona';
 import {asModelContent,loadModelAttachment,type ModelAttachment} from './attachments';
-import {attachmentBookingIntent,calendarPageRequest,deicticMediaRequest,readCalendarPage,readSelectedEventSource,extractAttachmentEvent,requestsAttachmentEvent,type AttachmentEventReview} from './attachment-calendar';
+import {attachmentBookingIntent,calendarPageRequest,deicticMediaRequest,readCalendarPage,readSelectedEventSource,extractAttachmentEvent,requestsAttachmentEvent,retainUnresolvedAttachmentReview,type AttachmentEventReview} from './attachment-calendar';
 import {MAX_CHAT_HISTORY_ATTACHMENTS,MAX_CHAT_HISTORY_ATTACHMENT_BYTES,validateChatAttachments,validateChatAttachmentBytes} from './attachment-types';
 import type {OronAgentStage} from './agent-ui-contract';
 import {createLatencyTrace,synthesisReasoning,modelUsageCounters,addModelUsageCounters,modelCacheKey,directSourceServiceTier,modelServiceTierCounters} from './latency';
@@ -191,7 +193,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
 // Calendar collections are an access dependency (connected, not revoked/forgotten/expired), not a content snapshot:
 // a periodic collection re-sync between draft and approval must not invalidate the draft.
 const accessFenced=(refs:{id:string;revision:number}[])=>refs.map(ref=>({...ref,fence:'access' as const}));
-const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;status:string;detail:string}[];limitations:string[]}>(args:{reply:AssistantReply;completion:C;details:Data;reason:string;sourceRevisions:{id:string;revision:unknown}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[];autoMemoryGuards?:unknown[];anchor?:boolean;contextMessageRefs?:{id:string;conversationId:string}[];guard?:GoogleConnectionGuard;actionIds?:string[];timeoutMs?:number;conflict?:string;preserveSectionText?:boolean;publicWeb?:boolean;modelAccounting?:Data;uploadIds?:string[]})=>{
+const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;status:string;detail:string}[];limitations:string[]}>(args:{reply:AssistantReply;completion:C;details:Data;reason:string;sourceRevisions:{id:string;revision:unknown}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number;version?:number|null}[];inheritedSourceProof?:InheritedSourceProof;autoMemoryGuards?:unknown[];anchor?:boolean;contextMessageRefs?:{id:string;conversationId:string}[];guard?:GoogleConnectionGuard;actionIds?:string[];timeoutMs?:number;conflict?:string;preserveSectionText?:boolean;publicWeb?:boolean;modelAccounting?:Data;uploadIds?:string[]})=>{
   const submittedUploads=(args.uploadIds?attachments:[]).map(({id,name,mimeType,size})=>({id,name,mimeType,size,url:`/api/attachments/${encodeURIComponent(id)}`}));
   const uploadIds=args.uploadIds||submittedUploads.map(file=>file.id);
   const modelAccounting=workspaceStage?{...args.modelAccounting,stages:[workspaceStage,...(args.modelAccounting?.stages||[])],costUsd:args.modelAccounting?.costUsd??null}:args.modelAccounting;
@@ -202,7 +204,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const memoryRevisions=args.memoryRevisions||[],wikiRevisions=args.wikiRevisions||[],memoryIds=memoryRevisions.map(ref=>ref.id),wikiIds=wikiRevisions.map(ref=>ref.id);
   // Without a currently valid lineage there is no correction anchor at all (fail closed), never a lineage-free one.
   const capture=args.anchor===false?null:await putUnderTurn(owner,'task-capture',{conversationId:conversation.id,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,wikiIds,attachmentIds:uploadIds,contextMessageRefs,unscopedContext:false,expiresAt:Date.now()+15*60*1000,selectedSourceIds:null},options.turn);
-  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...withPausedEvent({...args.details,actionIds}),...(modelAccounting?{usage,modelAccounting,costUsd:modelAccounting.costUsd}:{}),actionIds,model:route.model,web:route.web,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,memoryRevisions,autoMemoryGuards:args.autoMemoryGuards||[],wikiIds,wikiRevisions,attachmentIds:uploadIds,contextMessageRefs,...(capture?{taskCaptureId:capture.id}:{}),completion:args.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},submittedUploads,args.guard,options.turn));
+  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...withPausedEvent({...args.details,actionIds}),...(modelAccounting?{usage,modelAccounting,costUsd:modelAccounting.costUsd}:{}),actionIds,model:route.model,web:route.web,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,memoryRevisions,autoMemoryGuards:args.autoMemoryGuards||[],wikiIds,wikiRevisions,attachmentIds:uploadIds,contextMessageRefs,inheritedSourceProof:args.inheritedSourceProof,...(capture?{taskCaptureId:capture.id}:{}),completion:args.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},submittedUploads,args.guard,options.turn));
   if(!saved)throw new HttpError(409,args.conflict||'The conversation or Google connection changed while Oron was checking the calendar. Ask again.');
   if(capture)await runPostAnswer(recordAnswer(saved,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds,memoryIds,wikiIds,taskCaptureId:capture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:args.sourceRevisions,result:'answered',completion:args.completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages],...(modelAccounting?{modelAccounting}:{})},stages:[...enteredStages],usage,inputChars:message.length,attachmentBytes:0,attachmentIds:uploadIds,droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
   completed=true;
@@ -211,8 +213,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Load the fenced conversation used for admission and model dispatch.
  let earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,100));
  let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant').map(shieldCalculation);
- const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
- priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
+ const [earlyFenced,earlyProofs]=await Promise.all([
+  chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100),
+  readMessageSourceProofs(db(),owner,priorTurns.filter(turn=>turn.role==='assistant').map(turn=>turn.id)),
+ ]);
+ priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id)&&earlyProofs.get(turn.id)!==null);
 
  let ownerTimeZone='Europe/London';
  // One settings read per turn: setup, routing and the agenda read share it.
@@ -510,7 +515,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const scopedRequest=unsupportedAttachmentBooking
   ?'The owner supplied an attachment for a provider booking. Explain the attachment booking limit and ask for the provider link.'
   :message;
- const workspaceChoice=scopedAttachmentTasks.length?await routeWorkspace(scopedAttachmentTasks,scopedRequest,true):documentCapture
+ const workspaceChoice=scopedAttachmentTasks.length?await routeWorkspace(scopedAttachmentTasks,scopedRequest,true).catch(error=>{
+  if(!unsupportedAttachmentBooking||!(error instanceof InterpretationModelError)
+   ||!['failed','network_failed','timeout'].includes(error.state))throw error;
+  workspaceStage=modelStageReceipt('intent_dispatch',error.model,'failed');
+  return null;
+ }):documentCapture
   ?await routeWorkspace(['review_document_commitment'],documentCapture.mode==='body'
    ?'The owner asks to identify one commitment inside a selected private Notion or Drive document. Only the private handler can open it.'
    :'The owner wants to review a commitment tied to a selected private document. The original task and link stay with the handler.',true)
@@ -526,7 +536,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   ?await routeWorkspace([...new Set<WorkspaceTaskTool>(['review_linked_commitment','continue_workspace_chat',...workspaceCandidates])],linkedCapture.request,true)
   :await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
  const workspaceSelection=workspaceChoice?.tool==='continue_workspace_chat'?null:workspaceChoice;
- if(workspaceSelection?.tool==='clarify_request'&&documentCapture?.mode!=='body')
+ if(workspaceSelection?.tool==='clarify_request'&&documentCapture?.mode!=='body'&&!unsupportedAttachmentBooking)
   return workspaceClarification(workspaceSelection,scopedAttachmentTasks.length?scopedAttachmentTasks:workspaceCandidates);
  if(documentCapture&&workspaceSelection?.tool!=='review_document_commitment'
    ||gmailCapture?.mode==='body'&&workspaceSelection?.tool!=='review_gmail_commitment'
@@ -725,7 +735,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{}),...(ride.outcome?{rideOutcome:ride.outcome}:{})},
    contextMessageRefs:ride.outcome&&handoffState?[{id:handoffState.id,conversationId:conversation.id}]:[],
    reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});
- if(unsupportedAttachmentBooking&&allowsWorkspace('explain_attachment_booking_limit')){
+ // A clarification or interrupted routing cannot change the limit for this accepted attachment.
+ if(unsupportedAttachmentBooking&&(!workspaceSelection||allowsWorkspace('explain_attachment_booking_limit')||workspaceSelection.tool==='clarify_request')){
   const again=options.telegramCommitmentPair?'reply to the image with “Schedule this”':'attach it again and ask me to add it to your calendar';
   return saveDeterministicAnswer({reply:{summary:'I can’t book or register from an image or file, so nothing was booked',sections:[],sources:[],
    followUp:`Want a calendar copy to review instead? If so, ${again}. For the actual booking, send me the event link`},
@@ -783,10 +794,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(corrections.length>8)throw new HttpError(400,'Start a new review with the complete event details.');
    const files=prior?await Promise.all(fileMetadata.map(file=>loadModelAttachment(owner,conversation.id,file))):attachments;
    if(files.some(file=>!file))throw new HttpError(409,'An original file is no longer available. Attach it again to review this event.');
-   const extracted=await extractAttachmentEvent(prior?.request||message,corrections,files as ModelAttachment[],prior?.expiresAt||Date.now()+15*60_000,page,prior?.bookingIntent);
-   operationModel=extracted.model;
-   extractionStage=extracted.stage;
-   review=extracted.review;
+   const retained=prior&&correction?retainUnresolvedAttachmentReview(prior,corrections):null;
+   if(retained)review=retained;
+   else{
+    const extracted=await extractAttachmentEvent(prior?.request||message,corrections,files as ModelAttachment[],prior?.expiresAt||Date.now()+15*60_000,page,prior?.bookingIntent);
+    operationModel=extracted.model;
+    extractionStage=extracted.stage;
+    review=extracted.review;
+   }
   }
   if(!review)throw new HttpError(409,'Start a new calendar review with the original file.');
   const evidenceRefs:EvidenceRef[]=review.savedSource?[{kind:'saved-source',id:review.savedSource.id,title:review.savedSource.title,url:review.savedSource.url}]:review.webPage?[{kind:'public-page',id:review.webPage.contentHash,title:'Original event page',url:review.webPage.url}]:review.sourceIndexes.map(index=>fileMetadata[index]).filter(Boolean).map(file=>({kind:'attachment',id:file.id,title:file.name,url:`/api/attachments/${encodeURIComponent(file.id)}`}));
@@ -2022,7 +2037,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const bookingSettings=bookingCandidate&&!ownerSettings?await turnSettings():ownerSettings;
  const bookingZone=validTimeZone(bookingSettings?.timeZone)?bookingSettings!.timeZone as string:'Europe/London';
  const bookingRequestText=freshCalendarTask?currentNewEventText:requestText;
- const bookingHistory=freshCalendarTask?[]:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}));
+ const bookingHistory=freshCalendarTask?[]:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,completion:(turn as Data).completion,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}));
  const retainedVenueQuery=freshCalendarTask||calendarOmissions.location?null:priorPendingBooking(bookingHistory)?.venueSearchQuery;
  let bookingPlan=exactCalendarPlan??eventChainDraft??(bookingCandidate?parseBookingRequest(bookingRequestText,{now:Date.now(),timeZone:bookingZone,priorTurns:bookingHistory}):null);
  if(bookingPlan?.kind==='clarify'&&(routedVenueQuery||retainedVenueQuery)){
@@ -2102,21 +2117,46 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  const pendingCalendarDraft=pendingDraftResearch&&activeContinuation?.actionId?recentActions.find(action=>action.id===activeContinuation.actionId&&action.status==='draft'&&(action.payload.kind==='calendar-update'||action.payload.kind==='calendar')):undefined;
  const pendingCalendarResearch=pendingDraftResearch&&activeContinuation?.pendingCalendarAction;
- const controlLineage=async(actions:ActionRecord[])=>{
+ const continuedTurn=activeContinuation?.sourceTurn;
+ const continuedAt=continuedTurn?.createdAt;
+ const readsContinuedAction=activeContinuation?.kind==='status'||activeContinuation?.kind==='check'&&!!activeContinuation.actionId;
+ // The human message anchors the request. Its paired assistant message owns the original source proof.
+ const originAnswer=readsContinuedAction&&continuedAt!==undefined
+  ?earlyThread?.messages.find(turn=>turn.role==='assistant'&&turn.createdAt===continuedAt+1):undefined;
+ const originalCalendarProof=originAnswer&&earlyProofs.get(originAnswer.id);
+ const originWiki=(originAnswer as Data|undefined)?.wikiRevisions;
+ const recordedOriginWiki=Array.isArray(originWiki)?originWiki as Data[]:[];
+ const calendarOriginWikiMatches=(row:{id:string;updatedAt:number;version?:unknown})=>{
+  const ref=recordedOriginWiki.find(ref=>ref?.id===row.id);
+  return !ref||wikiRevisionMatches(row,ref);
+ };
+ const controlLineage=async(actions:ActionRecord[],readsExactCalendar:boolean)=>{
   const unique=<T extends {id:string}>(refs:T[])=>[...new Map(refs.map(ref=>[ref.id,ref])).values()];
   const sourceRevisions=unique(actions.flatMap(action=>action.sourceRevisions||[]));
   const memoryRevisions=unique(actions.flatMap(action=>action.memoryRevisions||[]));
   const wikiRevisions=unique(actions.flatMap(action=>action.wikiRevisions||[]));
   const contextMessageRefs=unique(actions.flatMap(action=>{const refs=(action as ActionRecord&{contextMessageRefs?:unknown}).contextMessageRefs;return Array.isArray(refs)?refs.filter((ref):ref is {id:string;conversationId:string}=>!!ref&&typeof ref.id==='string'&&typeof ref.conversationId==='string'):[];}));
+  if(readsExactCalendar&&originAnswer&&!contextMessageRefs.some(ref=>ref.id===originAnswer.id))
+   contextMessageRefs.push({id:originAnswer.id,conversationId:conversation.id});
+  const originalProof=readsExactCalendar?originalCalendarProof:undefined;
   const [sources,memories,wikis]=await Promise.all([Promise.all(sourceRevisions.map(ref=>get(owner,'source',ref.id))),Promise.all(memoryRevisions.map(ref=>get(owner,'memory',ref.id))),Promise.all(wikiRevisions.map(ref=>get(owner,'wiki-page',ref.id)))]);
-  const current=sources.every((source,index)=>!!source&&isSourceEligible(source)&&(source.revision||source.syncedAt||source.updatedAt)===sourceRevisions[index].revision)
+  const current=originalProof!==null&&sources.every((source,index)=>!!source&&isSourceEligible(source)&&(source.revision||source.syncedAt||source.updatedAt)===sourceRevisions[index].revision)
    &&memories.every((memory,index)=>!!memory&&memory.updatedAt===memoryRevisions[index].updatedAt)
-   &&wikis.every((wiki,index)=>!!wiki&&wiki.updatedAt===wikiRevisions[index].updatedAt);
+   &&wikis.every((wiki,index)=>!!wiki&&wikiRevisionMatches(wiki,wikiRevisions[index])&&(!readsExactCalendar||calendarOriginWikiMatches(wiki)));
   const liveMemories=memories.filter((memory):memory is NonNullable<typeof memory>=>!!memory);
+  const liveWikis=wikis.filter((wiki):wiki is NonNullable<typeof wiki>=>!!wiki);
   const eligible=current&&(await filterEligibleAutoMemories(owner,liveMemories)).length===liveMemories.length;
   if(!eligible)return {sourceRevisions:[] as {id:string;revision:unknown}[],anchor:false};
-  let autoMemoryGuards:unknown[];try{autoMemoryGuards=await autoMemorySnapshots(owner,liveMemories);}catch{return {sourceRevisions:[] as {id:string;revision:unknown}[],anchor:false};}
-  return {sourceRevisions,memoryRevisions,wikiRevisions,contextMessageRefs,autoMemoryGuards};
+  try{
+   const autoMemoryGuards=await autoMemorySnapshots(owner,liveMemories);
+   const currentProof=options.turn||originalProof?await captureInheritedSources(db(),owner,[
+    ...liveMemories.map(item=>({kind:'memory' as const,id:item.id,stamp:sourceRootStamp(item)})),
+    ...liveWikis.map(item=>({kind:'wiki-page' as const,id:item.id,stamp:sourceRootStamp(item)})),
+   ]):undefined;
+   const inheritedSourceProof=mergeInheritedSourceProofs([originalProof??undefined,currentProof]);
+   const checkedWikiRevisions=liveWikis.map(wiki=>({id:wiki.id,updatedAt:wiki.updatedAt,version:wikiVersion(wiki.version)}));
+   return {sourceRevisions,memoryRevisions,wikiRevisions:checkedWikiRevisions,contextMessageRefs,autoMemoryGuards,inheritedSourceProof};
+  }catch{return {sourceRevisions:[] as {id:string;revision:unknown}[],anchor:false};}
  };
  const saveControlReply=async(reply:AssistantReply,actions:ActionRecord[]=[],continuationIntent?:ActionIntent)=>{
   if(!continuationIntent&&venueAnchor?.state&&actions.some(action=>action.id===venueAnchor.actionId&&canEditVenue(action,conversation.id,venueAnchor.state)))continuationIntent={...actionIntentFor(venueAnchor.request,'status',venueAnchor.actionId),pendingLocationLookup:venueAnchor.state};
@@ -2129,7 +2169,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   // A status/control answer about an action inherits that action's exact source,
   // memory, wiki and message lineage, so revoking/forgetting any of them also
   // invalidates this answer's correction anchor. A stale lineage gets no anchor.
-  const lineage=await controlLineage(actions);
+  const readsExactCalendar=intent.intent==='status'&&activeContinuation?.kind==='status'&&actions.length===1&&
+   actions[0].payload.kind==='calendar'&&actions[0].id===activeContinuation.actionId;
+  const lineage=await controlLineage(actions,readsExactCalendar);
   if(lineage.anchor===false){
    // Fail closed: the checked action's context was revoked/forgotten/changed after it was
    // loaded. Never append its (possibly payload-bearing) reply; answer neutrally instead.
@@ -2437,6 +2479,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(deterministicCalendar){
   const route={tier:'fast' as const,model:operationModel,web:false,reason:'verified_calendar_workflow',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
   reportStage(options.onStage,enteredStages,'gather_context');
+  const originalProof=originalCalendarProof;
+  if(originalProof===null)throw new HttpError(409,'The original evidence for this calendar action changed. Ask again using the current source.');
   const sourceRefs=[...new Map((activeContinuation?.sourceTurn.sourceRevisions||[]).map(ref=>[ref.id,ref])).values()];
   const [sourceRows,memoryRows,wikiRows]=await Promise.all([Promise.all(sourceRefs.map(ref=>get(owner,'source',ref.id))),Promise.all((activeContinuation?.sourceTurn.memoryIds||[]).map(id=>get(owner,'memory',id))),Promise.all((activeContinuation?.sourceTurn.wikiIds||[]).map(id=>get(owner,'wiki-page',id)))]);
   if(sourceRows.some((source,index)=>!source||!isSourceEligible(source)||(source.revision||source.syncedAt||source.updatedAt)!==sourceRefs[index].revision))throw new HttpError(409,'The source linked to this action changed or access was revoked. Ask again using the current source.');
@@ -2447,15 +2491,25 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const wikiIds=wikiRows.flatMap((row,index)=>row?[activeContinuation!.sourceTurn.wikiIds![index]]:[]);
   const attachmentIds=[...new Set(activeContinuation?.sourceTurn.attachmentIds||[])];
   // The continued source message itself is lineage: deleting/forgetting it must block the capture, draft and answer.
-  const contextMessageRefs=activeContinuation?.sourceTurn.id?[{id:activeContinuation.sourceTurn.id,conversationId:conversation.id}]:[];
+  const contextMessageRefs=[continuedTurn?.id,originAnswer?.id].flatMap(id=>id?[{id,conversationId:conversation.id}]:[]);
   const memoryRevisions=memoryRows.flatMap(row=>row&&!isSyntheticQaRecord(row)?[{id:row.id,updatedAt:row.updatedAt}]:[]);
-  const wikiRevisions=wikiRows.flatMap(row=>row?[{id:row.id,updatedAt:row.updatedAt}]:[]);
+  const inheritedWiki=wikiRows.filter((row):row is NonNullable<typeof row>=>!!row);
+  if(!inheritedWiki.every(calendarOriginWikiMatches))
+   throw new HttpError(409,'Wiki context linked to this action changed. Ask again using current context.');
+  const wikiRevisions=inheritedWiki.map(row=>({id:row.id,updatedAt:row.updatedAt,version:wikiVersion(row.version)}));
   // Inherited learned memories must still be eligible with their exact original
   // evidence; their raw snapshots then guard the append atomically (never persisted).
   const inheritedMemories=memoryRows.filter((row):row is NonNullable<typeof row>=>!!row&&!isSyntheticQaRecord(row));
   const eligibleInherited=await filterEligibleAutoMemories(owner,inheritedMemories);
   if(eligibleInherited.length!==inheritedMemories.length)throw new HttpError(409,'Memory evidence linked to this action changed or was removed. Ask again using current context.');
   const autoMemoryGuards=await autoMemorySnapshots(owner,eligibleInherited);
+  const inheritedSourceProof=readsContinuedAction&&(options.turn||originalProof)?mergeInheritedSourceProofs([
+   originalProof,
+   await captureInheritedSources(db(),owner,[
+    ...eligibleInherited.map(row=>({kind:'memory',id:row.id,stamp:sourceRootStamp(row)})),
+    ...inheritedWiki.map(row=>({kind:'wiki-page',id:row.id,stamp:sourceRootStamp(row)})),
+   ]),
+  ]):undefined;
   const captureExpiresAt=Date.now()+15*60*1000;
   const taskCapture=await putUnderTurn(owner,'task-capture',{conversationId:conversation.id,sourceIds:validRefs.map(ref=>ref.id),sourceRevisions:validRefs,memoryIds,wikiIds,attachmentIds,contextMessageRefs,unscopedContext:activeContinuation?.sourceTurn.unscopedContext===true,expiresAt:captureExpiresAt,selectedSourceIds:null},options.turn);
   let directConnectionGuard:import('./conversations').GoogleConnectionGuard|undefined;
@@ -2466,7 +2520,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const intent=actionIntentFor(actionAnchor!,intentStatus,actionIds[0],activeContinuation?.sourceTurn.id);
    const detail=completionStatus==='action_unavailable'?'Google does not allow description edits on events imported from Gmail. The event was verified; the ticket link remains in the conversation.':completionStatus==='approval_required'?'A draft exists and needs owner approval. No external change has occurred.':completionStatus==='evidence_ready'?'The calendar was checked and a matching event is already present.':'The linked event has not been prepared or executed.';
    const completion=complete(completionStatus,detail,checkId);
-   const saved=await chats.append(owner,conversation.id,submittedMessage,reply,{actionIds,actionIntent:intent,model:route.model,web:false,sourceIds:validRefs.map(ref=>ref.id),sourceRevisions:validRefs,memoryIds,wikiIds,memoryRevisions,wikiRevisions,autoMemoryGuards,attachmentIds,unscopedContext:activeContinuation?.sourceTurn.unscopedContext===true,contextMessageRefs,taskCaptureId:taskCapture.id,completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],directConnectionGuard,options.turn);
+   const saved=await chats.append(owner,conversation.id,submittedMessage,reply,{actionIds,actionIntent:intent,model:route.model,web:false,sourceIds:validRefs.map(ref=>ref.id),sourceRevisions:validRefs,memoryIds,wikiIds,memoryRevisions,wikiRevisions,inheritedSourceProof,autoMemoryGuards,attachmentIds,unscopedContext:activeContinuation?.sourceTurn.unscopedContext===true,contextMessageRefs,taskCaptureId:taskCapture.id,completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],directConnectionGuard,options.turn);
    if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
    await runPostAnswer(recordAnswer(saved,{objective:actionAnchor!.slice(0,500),conversationId:conversation.id,sourceIds:validRefs.map(ref=>ref.id),memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:validRefs,result:'answered',completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:null,inputChars:actionAnchor!.length+message.length,attachmentBytes:0,attachmentIds,droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
    completed=true;
@@ -2613,8 +2667,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  const allMemories=await filterEligibleAutoMemories(owner,memoryCandidates);
  // Turns older than the verbatim window arrive as a validated digest (B1), never as raw history.
- const threadDigest=thread?.olderCursor&&!publicOnly?await latency.measure('continuation',()=>continuationForTurn(owner,conversation.id)):null;
- const rawHistory=[...(thread?.messages||[]).filter(turn=>!turn.privateCalculation),...priorMatches.flatMap(x=>x.adjacent?[x.message,x.adjacent.message]:[x.message])];
+ let threadDigest=thread?.olderCursor&&!publicOnly?await latency.measure('continuation',()=>continuationForTurn(owner,conversation.id)):null;
+ const historyCandidates=[...(thread?.messages||[]).filter(turn=>!turn.privateCalculation),...priorMatches.flatMap(x=>x.adjacent?[x.message,x.adjacent.message]:[x.message])];
+ const historyProofs=await readMessageSourceProofs(db(),owner,[
+  ...historyCandidates.filter(turn=>turn.role==='assistant').map(turn=>turn.id),
+  ...(threadDigest?.record.messageRefs.map(ref=>ref.id)??[]),
+ ]);
+ if(threadDigest?.record.messageRefs.some(ref=>historyProofs.get(ref.id)===null))threadDigest=null;
+ const rawHistory=historyCandidates.filter(turn=>historyProofs.get(turn.id)!==null);
  // History validity is independent of query ranking (and of retrieveKnowledge): the exact
  // memories referenced by candidate turns are loaded, scoped and validated on their own
  // (eligibility + exact evidence/access). Their original revisions and evidence snapshots
@@ -2626,7 +2686,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // retrieval ran but did not load/rank those sources. `sources` stays the retrieval set.
  const historySourceIds=[...new Set([...referencedRows,...rawHistory].flatMap(row=>provenanceIds(row)))];
  const loadedSourceIds=new Set(metadataSources.map(source=>source.id));
- const historyOnlySources=(await Promise.all(historySourceIds.filter(id=>!loadedSourceIds.has(id)).map(id=>get(owner,'source',id)))).filter((source):source is NonNullable<typeof source>=>!!source);
+ const historyOnlySources=(await getMany(owner,'source',historySourceIds.filter(id=>!loadedSourceIds.has(id)))).filter((source):source is NonNullable<typeof source>=>!!source);
  const referenceSources=[...metadataSources,...historyOnlySources];
  const referencedMemories=await filterEligibleAutoMemories(owner,scopeKnowledgeContext({sources:referenceSources,memories:referencedRows,wiki:[],history:[],sourceIds}).memories);
  const scoped=scopeKnowledgeContext({sources:metadataSources,memories:allMemories,wiki:allWiki,history:[] as typeof rawHistory,sourceIds});
@@ -2735,6 +2795,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const memoryIds=[...new Set([...rankedMemories.map(m=>m.id),...contextHistory.flatMap(m=>m.memoryIds||[])])];
  const autoMemoryGuards=await autoMemorySnapshots(owner,validatedMemories.filter(memory=>memoryIds.includes(memory.id)));
  const wikiIds=[...new Set([...rankedWiki.map(p=>p.id),...contextHistory.flatMap(m=>m.wikiIds||[])])];
+ const originalHistoryProof=mergeInheritedSourceProofs(contextMessageRefs.map(ref=>historyProofs.get(ref.id)??undefined));
+ const currentDerivedProof=options.turn||originalHistoryProof?await captureInheritedSources(db(),owner,[
+  ...memoryIds.map(id=>{const row=validatedMemories.find(memory=>memory.id===id);return {kind:'memory',id,stamp:row?sourceRootStamp(row):undefined};}),
+  ...wikiIds.map(id=>{const row=wiki.find(page=>page.id===id);return {kind:'wiki-page',id,stamp:row?sourceRootStamp(row):undefined};}),
+ ]):undefined;
+ const inheritedSourceProof=mergeInheritedSourceProofs([originalHistoryProof,currentDerivedProof]);
  const historicalAttachments:ModelAttachment[]=[];let historicalBytes=0;
  const attachmentStart=performance.now();
  if(sourceIds===undefined)for(const item of [...history].reverse()){
@@ -2916,7 +2982,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Revalidate access after asynchronous model work, so deletion/revocation cannot race a late answer.
  reportStage(options.onStage,enteredStages,'validate_and_persist');
  const [latest,latestMemories,latestWiki]=await latency.measure('validation',()=>Promise.all([Promise.all(contextSourceIds.map(id=>get(owner,'source',id))),Promise.all(memoryIds.map(id=>get(owner,'memory',id))),Promise.all(wikiIds.map(id=>get(owner,'wiki-page',id))),assertGmailHistoryConnection(owner,gmailSearch),liveDrive.status==='resolved'?assertLiveDriveConnection(owner,liveDrive):Promise.resolve()]));
- if(latestMemories.some((m,i)=>{const original=validatedMemories.find(x=>x.id===memoryIds[i]);return !m||!original||m.updatedAt!==original.updatedAt;})||latestWiki.some((p,i)=>!p||(wiki.find(x=>x.id===wikiIds[i])&&p.updatedAt!==wiki.find(x=>x.id===wikiIds[i])!.updatedAt)))throw new HttpError(409,'A memory or wiki note changed while answering. Ask again using the current context.');
+ const wikiChanged=latestWiki.some((page,i)=>{
+  const original=wiki.find(candidate=>candidate.id===wikiIds[i]);
+  return !page||!!original&&(page.updatedAt!==original.updatedAt||wikiVersion(page.version)!==wikiVersion(original.version));
+ });
+ if(latestMemories.some((m,i)=>{const original=validatedMemories.find(x=>x.id===memoryIds[i]);return !m||!original||m.updatedAt!==original.updatedAt;})||wikiChanged)throw new HttpError(409,'A memory or wiki note changed while answering. Ask again using the current context.');
+ const wikiRevisions=latestWiki.flatMap(page=>page?[{id:page.id,updatedAt:page.updatedAt,version:wikiVersion(page.version)}]:[]);
  if(Date.now()>=captureExpiresAt||latest.some((source,i)=>!source||!isSourceEligible(source)||(source.revision||source.syncedAt||source.updatedAt)!==sourceRevisions[i].revision))throw new HttpError(409,'A source changed or access was revoked while answering. Ask again using the current sources.');
  let actionIds:string[]=pendingCalendarDraft?[pendingCalendarDraft.id]:[];
  let preparedAction:ActionRecord|undefined;
@@ -3057,7 +3128,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  const continuationIntent=pendingCalendarResearch&&activeContinuation?.kind==='research'?actionIntentFor(activeContinuation.request,'needs_input',undefined,activeContinuation.sourceTurn.id,pendingCalendarResearchState):pendingCalendarDraft&&activeContinuation?.kind==='research'?actionIntentFor(activeContinuation.request,'needs_input',pendingCalendarDraft.id,activeContinuation.sourceTurn.id,undefined,pendingUpdateLocation):actionIds.length?actionIntentFor(actionAnchor||message,'drafted',actionIds[0]):actionClarification?actionIntentFor(actionAnchor||message,'needs_input',undefined,activeContinuation?.sourceTurn.id,pendingCalendarAction):undefined;
  const notionDisambiguation=directRequest?.provider==='notion'&&directRequest.artifactName&&directSourceRequest(message)&&liveNotion.status!=='resolved'&&(namedStatus==='ambiguous'||directEvidence?.status==='ambiguous'||liveNotion.status==='ambiguous')?{request:message,artifactName:directRequest.artifactName}:null;
- const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...(notionDisambiguation?{notionDisambiguation}:{}),...withPausedEvent({actionIds,...(continuationIntent?{actionIntent:continuationIntent}:{})}),model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,researchResourceUrls,sourceRevisions,memoryIds,memoryRevisions:latestMemories.filter(Boolean).map(m=>({id:m!.id,updatedAt:m!.updatedAt})),autoMemoryGuards,wikiIds,attachmentIds,unscopedContext,contextMessageRefs,taskCaptureId:taskCapture.id,completion,usage:result.usage||null,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)??liveDriveConnectionGuard(liveDrive)??liveNotionConnectionGuard(liveNotion),options.turn));
+ const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...(notionDisambiguation?{notionDisambiguation}:{}),...withPausedEvent({actionIds,...(continuationIntent?{actionIntent:continuationIntent}:{})}),model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,researchResourceUrls,sourceRevisions,memoryIds,memoryRevisions:latestMemories.filter(Boolean).map(m=>({id:m!.id,updatedAt:m!.updatedAt})),autoMemoryGuards,wikiIds,wikiRevisions,inheritedSourceProof,attachmentIds,unscopedContext,contextMessageRefs,taskCaptureId:taskCapture.id,completion,usage:result.usage||null,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)??liveDriveConnectionGuard(liveDrive)??liveNotionConnectionGuard(liveNotion),options.turn));
  if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
  const outcome=latency.measure('outcome',()=>recordAnswer(saved,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds:contextSourceIds,memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:sourceIds??null,sourceRevisions,result:'answered',completion,exploration,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:result.usage||null,inputChars:bounded.inputChars,attachmentBytes,attachmentIds,droppedContext:bounded.dropped,latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}).catch(()=>undefined)); // Forgotten context cannot recreate an outcome after a successful append.
  // Habit detection is deterministic and runs only after the owner message, answer,

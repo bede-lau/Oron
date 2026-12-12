@@ -510,6 +510,30 @@ test('legacy v88 fixedStart metadata plus two generic needs_input replies still 
  assert.ok(f.requests.some(item=>item.method==='GET'&&item.url.pathname.endsWith('/calendars/primary/events')),'availability is re-read before drafting');
 });
 
+test('an old incomplete exact check cannot revive its fixed time or an earlier offer',async t=>{
+ const f=fixture(t);await f.connect();
+ f.insert('conversation','conversation',{title:'Dinner',messageCount:4});
+ const thursday={label:'on Thu 22 Oct',startDate:'2026-10-22',endDate:'2026-10-22'};
+ const friday={label:'on Fri 23 Oct',startDate:'2026-10-23',endDate:'2026-10-23'};
+ const legacy={kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',calendars:['primary'],fixedStart:'19:00'};
+ const earlierStart=Date.parse(THU_7PM);
+ f.insert('earlier-question','message',{conversationId:'conversation',role:'user',content:'Am I free for dinner Thursday at 7pm?'},NOW-600_000);
+ f.insert('earlier-answer','message',{conversationId:'conversation',role:'assistant',content:{summary:'Thursday is free'},availability:{...legacy,scope:thursday,checkedAt:NOW-590_000,offered:[{start:earlierStart,end:earlierStart+90*60_000}]},completion:{status:'evidence_ready'}},NOW-590_000);
+ f.insert('latest-question','message',{conversationId:'conversation',role:'user',content:'How about Friday at 7pm?'},NOW-580_000);
+ f.insert('latest-answer','message',{conversationId:'conversation',role:'assistant',content:{summary:'I couldn’t check your calendar'},availability:{...legacy,scope:friday},completion:{status:'incomplete'}},NOW-570_000);
+
+ const result=await ask('owner',BOOK_IT,false,undefined,'conversation');
+ assert.equal(result.route.reason,'calendar_booking_handoff');
+ assert.equal(result.completion.status,'needs_input');
+ assert.deepEqual(result.actionIds,[]);
+ assert.equal(f.actionCount(),0);
+ assert.deepEqual(f.inserted,[]);
+ assert.deepEqual(f.requests,[]);
+ const saved=await get('owner','message',result.id);
+ assert.deepEqual(saved?.booking?.options,[]);
+ assert.equal(saved?.booking?.availabilityMessageId,'latest-answer');
+});
+
 test('an overlap that appears after the check stops the draft truthfully and offers alternatives; choosing one drafts that exact interval',async t=>{
  const f=fixture(t);await f.connect();
  const friday=await ask('owner','Am I free for dinner Friday at 7pm?');
@@ -1334,4 +1358,78 @@ test('a calendar draft leaves coordinated no-guests, location or notes fields em
   [title,'2026-12-17T15:45:00.000Z','2026-12-17T16:00:00.000Z','','','private']);
  assert.equal(f.modelCalls(),1,'a fabricated venue query must not initiate search');
  assert.equal(f.inserted.length,0);
+});
+
+for(const title of ['Synthetic late lab','Synthetic late seminar'])test('historical correction authority stays with the shown draft for '+title,async t=>{
+ const f=fixture(t);await f.connect();
+ const old=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=old;});delete environment.MODEL_FIRST_ROUTER;
+ f.insert('current','conversation',{title:'Synthetic Calendar review',preview:'',messageCount:0});
+ const request='Make a separate Calendar draft only: 17 December 2026 from 23:00 to 00:00 London time, titled “'+title+'”. Leave location and notes blank.';
+ f.enqueueModelDecision('prepare_calendar_booking',{request,contextMode:'new_event',title,date:'2026-12-17',startTime:'23:00',endTime:'00:00'});
+ const proposed=await ask('owner',request,false,undefined,'current');
+ assert.equal(proposed.completion.status,'approval_required');
+ const id=proposed.actionIds[0],actions=ownerActions(),before=await actions.get('owner',id);
+ const renamed=title+' renamed',correction='12am, call it '+renamed;
+ f.enqueueModelDecision('amend_calendar_draft',{actionId:'another-fixture-draft'});
+ const attempt=await ask('owner',correction,false,undefined,'current').then(value=>({reason:value.route.reason}),()=>({reason:'request rejected'}));
+ const untouched=await actions.get('owner',id);
+ assert.deepEqual(untouched.payload,before.payload);assert.equal(untouched.revision,before.revision);
+ f.enqueueModelDecision('amend_calendar_draft',{});
+ const amendment=await Promise.allSettled([ask('owner',correction,false,undefined,'current')]);
+ assert.equal(amendment[0].status,'fulfilled','the valid retry can revise the shown draft');
+ if(amendment[0].status!=='fulfilled')assert.fail('expected an amendment response');
+ const amended=amendment[0].value;
+ assert.deepEqual(amended.actionIds,[id],'the valid retry revises the exact shown draft');assert.equal(amended.completion.status,'approval_required');
+ const after=await actions.get('owner',id);
+ assert.equal(after.status,'draft');assert.equal(after.revision,before.revision+1);
+ assert.deepEqual(after.payload,{...before.payload,title:renamed});
+ assert.equal(attempt.reason,'calendar_draft_amendment_retry');
+ assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0);
+});
+
+test('historical single completed Telegram message reports the existing receipt once',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});
+ const {handleUpdate}=await import('../lib/oron/telegram.ts');
+ const message=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
+ await handleUpdate(message(1,'Am I free for dinner Friday at 7pm?'));
+ await handleUpdate(message(2,BOOK_IT));
+ assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0);
+ assert.equal(f.telegram.buttons.length,1);
+ const button=f.telegram.buttons[0];
+ await handleUpdate({update_id:3,callback_query:{id:'fixture-callback',data:button.callback_data,from:{id:9001,is_bot:false},message:{message_id:button.message_id,chat:{id:7001,type:'private'}}}});
+ const [action]=await ownerActions().list('owner');
+ assert.equal(action.status,'succeeded');assert.equal(action.receipt?.verified,true);
+ if(action.payload.kind!=='calendar')assert.fail('expected a verified Calendar action');
+ assert.equal(f.inserted.length,1);
+ for(const id of [4,5]){
+  const before=f.telegram.sent.length;
+  await handleUpdate(message(id,'Have you added the '+action.payload.title+' dinner to my calendar?'));
+  const status=f.telegram.sent.slice(before).map(item=>item.text);
+  assert.equal(status.length,1,'an existing verified receipt does not send a second action message');
+  assert.match(status[0],/booked/i);
+  assert.equal(f.telegram.buttons.length,1);
+  assert.equal(f.inserted.length,1);
+ }
+});
+
+test('historical fresh Calendar date isolation keeps the current title and midnight boundary',async t=>{
+ const f=fixture(t);await f.connect();
+ const before=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=before;});delete environment.MODEL_FIRST_ROUTER;
+ const oldTitle='Synthetic old dinner',title='Synthetic late seminar';
+ const oldRequest='Change my '+oldTitle+' to 5:30pm and keep the Fictional Branch location';
+ f.insert('current','conversation',{title:'Synthetic conversation',preview:'',messageCount:0},NOW-300_000);
+ f.insert('previous-user','message',{conversationId:'current',role:'user',content:oldRequest},NOW-240_000);
+ f.insert('previous-assistant','message',{conversationId:'current',role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},
+  actionIntent:{request:oldRequest,status:'drafted',actionId:'fixture-previous'},actionIds:['fixture-previous'],
+  booking:{pending:true,request:oldRequest,slot:null,options:[],title:oldTitle,location:'Fictional Branch',description:'old notes',omitted:[],missing:'time'}},NOW-180_000);
+ const input='Make it a separate test draft only: “'+title+'”, Fri 23 Oct, 11pm to 12am Saturday 24 Oct London time. No location or description.';
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule event "'+oldTitle+'" Thursday 22 October at 5:30pm at Fictional Branch',contextMode:'new_event',title:oldTitle,date:'2026-10-22',startTime:'17:30',endTime:'19:00',durationMinutes:90,location:'Fictional Branch',description:'old notes',venueSearchQuery:null});
+ const result=await ask('owner',input,false,undefined,'current');
+ assert.equal(result.completion.status,'approval_required');assert.equal(result.actionIds.length,1);
+ const record=await ownerActions().get('owner',result.actionIds[0]);
+ assert.equal(record.payload.kind,'calendar');
+ if(record.payload.kind!=='calendar')assert.fail('expected a Calendar draft');
+ assert.deepEqual([record.payload.title,record.payload.start,record.payload.end,record.payload.location,record.payload.description],
+  [title,'2026-10-23T22:00:00.000Z','2026-10-23T23:00:00.000Z','','']);
+ assert.equal(record.status,'draft');assert.equal(f.inserted.length,0);
 });

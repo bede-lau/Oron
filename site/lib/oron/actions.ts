@@ -14,19 +14,28 @@ const labelScope='https://www.googleapis.com/auth/gmail.labels';
 const sendScope='https://www.googleapis.com/auth/gmail.send',calendarScope='https://www.googleapis.com/auth/calendar.events';
 export async function actionCapabilities(owner:string):Promise<ActionCapabilities>{
  const s=await settings(owner),scopes=Array.isArray(s.googleScopes)?s.googleScopes:[];
+ const probeNotion=async()=>{
+  if(!s.notionToken)return false;
+  try{
+   const token=await unseal(s.notionToken,owner);
+   const response=await fetch('https://api.notion.com/v1/users/me',{headers:{Authorization:`Bearer ${token}`,'Notion-Version':'2026-03-11'},redirect:'manual',signal:AbortSignal.timeout(5000)});
+   return response.ok;
+  }catch{return false;}
+ };
+ const notionResult=probeNotion();
  let liveGoogleToken='';if(s.googleAccessToken&&[sendScope,calendarScope,tasksScope,labelScope,contactsWriteScope].some(scope=>scopes.includes(scope))){try{liveGoogleToken=await googleToken(owner);}catch{/* The provider capabilities below are unavailable while the token is unusable. */}}
  const probe=async(scope:string,url:string)=>{
   if(!liveGoogleToken||!scopes.includes(scope))return false;
   try{const response=await fetch(url,{headers:{Authorization:`Bearer ${liveGoogleToken}`},redirect:'manual',signal:AbortSignal.timeout(5000)});return response.ok;}catch{return false;}
  };
- const [email,calendar,task,gmailLabel,contact]=await Promise.all([
+ const [email,calendar,task,gmailLabel,contact,notion]=await Promise.all([
   probe(sendScope,'https://gmail.googleapis.com/gmail/v1/users/me/profile'),
   probe(calendarScope,'https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1'),
   probe(tasksScope,'https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=1'),
   probe(labelScope,'https://gmail.googleapis.com/gmail/v1/users/me/labels?fields=labels(id)'),
   probe(contactsWriteScope,'https://people.googleapis.com/v1/people/me?personFields=metadata'),
+  notionResult,
  ]);
- let notion=false;if(s.notionToken){try{const token=await unseal(s.notionToken,owner),response=await fetch('https://api.notion.com/v1/users/me',{headers:{Authorization:`Bearer ${token}`,'Notion-Version':'2026-03-11'},redirect:'manual',signal:AbortSignal.timeout(5000)});notion=response.ok;}catch{notion=false;}}
  const unavailable=(available:boolean,scope:string,verb:string)=>available?{}:{reason:!s.googleAccessToken?'Connect Google in Settings.':!scopes.includes(scope)?`Enable Google ${verb} permission before approving this action.`:'Google access could not be verified. Reconnect Google and try again.'};
  return {contact:{available:contact,...unavailable(contact,contactsWriteScope,'contact creation')},'gmail-label':{available:gmailLabel,...unavailable(gmailLabel,labelScope,'label management')},email:{available:email,...unavailable(email,sendScope,'email sending')},calendar:{available:calendar,...unavailable(calendar,calendarScope,'calendar editing')},task:{available:task,...unavailable(task,tasksScope,'Tasks')},notion:{available:notion,...(!notion?{reason:s.notionToken?'The Notion connection could not be verified. Reconnect Notion and try again.':'Connect Notion in Settings and share the target page with the integration.'}:{})}};
 }

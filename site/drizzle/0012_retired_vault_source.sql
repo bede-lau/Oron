@@ -1,0 +1,1 @@
+CREATE INDEX `records_retired_vault_source` ON `records` (`owner`,`kind`,`id`) WHERE kind='source' AND CASE WHEN json_valid(data) THEN data->>'$.vaultSyncRetired' END=1;

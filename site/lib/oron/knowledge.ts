@@ -1,3 +1,4 @@
+import {sourceExpiryIsCurrent} from './source-expiry';
 import {sourceRevisionMatches,type SourceRevisionRef} from './source-revision-proof';
 type KnowledgeRecord = {
   id: string;
@@ -137,21 +138,18 @@ function matcher(query: string): QueryMatcher | null {
     ),
   };
 }
-function matchFrequencies(
-  value: string,
-  queryMatcher: QueryMatcher,
-): Map<string, number> {
-  queryMatcher.expression.lastIndex = 0;
-  const frequencies = new Map<string, number>();
-  for (
-    let match = queryMatcher.expression.exec(value);
-    match;
-    match = queryMatcher.expression.exec(value)
-  ) {
-    const term = match[1];
-    frequencies.set(term, (frequencies.get(term) ?? 0) + 1);
+const startsWithWord = /^[\p{L}\p{N}]/u;
+const endsWithWord = /[\p{L}\p{N}](?![\s\S])/u;
+function boundedFrequency(value: string, term: string, limit: number): number {
+  let count = 0;
+  for (let start = value.indexOf(term); start !== -1; start = value.indexOf(term, start + 1)) {
+    const end = start + term.length;
+    // Two UTF-16 units include any adjacent astral code point.
+    if (endsWithWord.test(value.slice(Math.max(0, start - 2), start)) ||
+        startsWithWord.test(value.slice(end, end + 2))) continue;
+    if (++count === limit) break;
   }
-  return frequencies;
+  return count;
 }
 function excerpt(
   content: string,
@@ -281,10 +279,10 @@ export function rankKnowledgeRecords<T extends KnowledgeRecord>(
   limit = 8,
   allowFallback = true,
 ): T[] {
-  const queryMatcher = matcher(query),
+  const terms = knowledgeQueryTerms(query),
     lastSync = (record: KnowledgeRecord) =>
       time(record.syncedAt ?? record.updatedAt);
-  if (!queryMatcher)
+  if (!terms.length)
     return allowFallback ? [...records]
       .sort((a, b) => lastSync(b) - lastSync(a))
       .slice(0, limit) : [];
@@ -293,37 +291,24 @@ export function rankKnowledgeRecords<T extends KnowledgeRecord>(
       content = (record.content ?? "").toLocaleLowerCase();
     return {
       record,
-      titleTokens: new Set(matchFrequencies(title, queryMatcher).keys()),
-      frequencies: matchFrequencies(content, queryMatcher),
+      titleTokens: new Set(terms.filter(term => boundedFrequency(title, term, 1))),
+      frequencies: terms.map(term => boundedFrequency(content, term, 3)),
       title,
       content,
     };
   });
-  const documentFrequency = new Map<string, number>();
-  for (const term of queryMatcher.terms)
-    documentFrequency.set(
-      term,
-      documents.reduce(
-        (count, document) =>
-          count +
-          (document.titleTokens.has(term) || document.frequencies.has(term)
-            ? 1
-            : 0),
-        0,
-      ),
-    );
+  const termWeights = terms.map((term, index) => {
+    const frequency = documents.reduce((count, document) =>
+      count + (document.titleTokens.has(term) || document.frequencies[index] ? 1 : 0), 0);
+    return Math.log(1 + (documents.length + 1) / (1 + frequency));
+  });
   const phrase = query.trim().toLocaleLowerCase().replace(/\s+/g, " ");
   const ranked = documents
     .map((document) => {
       let score = 0;
-      for (const term of queryMatcher.terms) {
-        const frequency = document.frequencies.get(term) ?? 0,
-          titleBoost = document.titleTokens.has(term) ? 3 : 0,
-          idf = Math.log(
-            1 +
-              (documents.length + 1) / (1 + (documentFrequency.get(term) ?? 0)),
-          );
-        score += idf * (titleBoost + Math.min(frequency, 3) * 0.6);
+      for (const [index, term] of terms.entries()) {
+        const titleBoost = document.titleTokens.has(term) ? 3 : 0;
+        score += termWeights[index] * (titleBoost + document.frequencies[index] * 0.6);
       }
       if (
         phrase.length >= 12 &&
@@ -359,7 +344,7 @@ export function isSourceEligible(
     !["revoked", "denied", "disconnected", "forgotten"].includes(
       record.accessStatus ?? "",
     ) &&
-    (!record.expiresAt || time(record.expiresAt) > now)
+    sourceExpiryIsCurrent(record.expiresAt, now)
   );
 }
 /** Ranks usable sources from every provider using the same query and bounded context budget. */

@@ -245,3 +245,18 @@ test('signed runtime calls reject redirects without forwarding the payload', asy
  await assert.rejects(sendAgentRuntime({endpoint:new URL('https://runtime.example.com'),secret:'runtime-fixture-signing-secret-32-bytes'},'/v1/openai','{}',AbortSignal.timeout(1000)),/unexpected redirect/);
  assert.equal(calls,1);
 });
+
+for(const status of [302,307,308])test('historical signed bridge handles upstream status '+status,async t=>{
+ const {sendAgentRuntime}=await import('../lib/oron/agent-runtime-client.ts');
+ const calls:{url:string;redirect?:RequestRedirect}[]=[];
+ let cancelled=0;
+ t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+  calls.push({url:String(input),redirect:init?.redirect});
+  const body=new ReadableStream<Uint8Array>({cancel(){cancelled++;}});
+  return new Response(body,{status,headers:{location:'https://unrelated.example.invalid/'}});
+ });
+ const config={endpoint:new URL('https://runtime.example.test'),secret:'runtime-fixture-signing-secret-32-bytes'};
+ await assert.rejects(sendAgentRuntime(config,'/v1/openai','{}',AbortSignal.timeout(1000)),/unexpected redirect/);
+ assert.deepEqual(calls,[{url:'https://runtime.example.test/v1/openai',redirect:'manual'}]);
+ assert.equal(cancelled,1);
+});

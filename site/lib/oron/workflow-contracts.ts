@@ -5,6 +5,7 @@
  */
 import { containsPrivateDetail } from './behavior-learning.ts';
 import type { SourceRevisionRef } from './source-revision-proof';
+import type { InheritedSourceProof } from './inherited-source-proof';
 
 export const WORKFLOW_LIMITS = {
   maxSteps: 12, maxInvocations: 24, maxPlanningCalls: 3, maxReplans: 2, maxActions: 3,
@@ -44,7 +45,8 @@ export type WorkflowRun = {
   privacyRevision: number; status: RunStatus; steps: Record<string, StepState>; actionIds: string[];
   lineage: { sourceRevisions: Array<SourceRevisionRef & { revision: string | number }>; contextMessageRefs: Array<{ id: string; conversationId: string }>; selectedSourceIds: string[] | null;
     /** Exact reviewed-memory and wiki revisions reached through recalled history (raw evidence snapshots are never persisted). */
-    memoryRevisions?: Array<{ id: string; updatedAt: number }>; wikiRevisions?: Array<{ id: string; updatedAt: number }>;
+    memoryRevisions?: Array<{ id: string; updatedAt: number }>; wikiRevisions?: Array<{ id: string; updatedAt: number; version?: number | null }>;
+    inheritedSourceProof?: InheritedSourceProof;
     /** Content-free identities of the provider connections fresh reads actually used. */
     connections?: Array<{ provider: 'google'; field: 'googleRefreshToken' | 'googleAccessToken'; fingerprint: string }> };
   budget: { invocations: number; planningCalls: number; replans: number };

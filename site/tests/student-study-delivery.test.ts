@@ -716,3 +716,30 @@ test('a signed scheduler wake keeps the latest quiet-held workout slot, and repl
  assert.equal((await current()).status,'stopped');
  assert.deepEqual((await f.list(b)),[]);
 });
+
+test('historical study cleanup touches only enrolled scope for the current owner',async t=>{
+ const {studentFixture}=await import('./student-workspace-fixture.ts');
+ const {studentWorkspaceScope}=await import('../lib/oron/student-workspace.ts');
+ const {purgeExpiredStudentGoalChats}=await import('../lib/oron/student-goal-chat.ts');
+ const f=studentFixture();t.after(f.close);
+ f.allowGoals([a,b]);Object.assign(env,{STUDENT_TELEGRAM_PARTICIPANTS:JSON.stringify([a])});
+ const rows=await Promise.all([
+  studentWorkspaceScope(owner,a),studentWorkspaceScope(owner,b),studentWorkspaceScope('fixture-other-owner',a),
+ ]);
+ const expiry=Date.parse('2026-11-25T18:00:00Z');
+ const read=(id:string)=>JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(id)?.data)).telegram.latest.nextStepReview;
+ rows.forEach((scope,index)=>{
+  for(const offset of [-1,0,1]){
+   const id=index+':'+offset;
+   const data={telegram:{latest:{nextStepReview:{token:'fixture-token-'+id,expires:expiry+offset,updateId:id}}}};
+   f.sqlite.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'student-study-goal',?,0,0)").run(id,scope,JSON.stringify(data));
+  }
+ });
+ await purgeExpiredStudentGoalChats(expiry,owner);
+ rows.forEach((_,index)=>{
+  for(const offset of [-1,0,1]){
+   const id=index+':'+offset;
+   assert.deepEqual(read(id),index===0&&offset<=0?{updateId:id}:{token:'fixture-token-'+id,expires:expiry+offset,updateId:id});
+  }
+ });
+});

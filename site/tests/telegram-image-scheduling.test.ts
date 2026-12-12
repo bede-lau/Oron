@@ -78,7 +78,7 @@ function fixture(t:Context,options:{google?:boolean}={}){
  t.after(()=>{globalThis.fetch=original;for(const restore of consoles)restore();delete environment.BUCKET;});
  const files=new Map<string,{unique:string;bytes:Uint8Array;path:string}>();
  const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[],getFile:0,downloads:0,getFileFails:false,rejectSends:0,onGetFile:undefined as undefined|(()=>void),webhookUrl:'',deletedWebhooks:0,beforeWebhookInfo:undefined as undefined|(()=>Promise<void>),beforeWebhookDelete:undefined as undefined|(()=>Promise<void>)};
- const model={routes:[] as RouterRequest[],extractions:[] as {types:string[];images:string[];request:Data}[],decisions:[] as {name:string;arguments:Data}[],events:[] as (Data|{status:number})[],routerUnavailable:false,other:0};
+ const model={routes:[] as RouterRequest[],extractions:[] as {types:string[];images:string[];request:Data}[],decisions:[] as {name:string;arguments:Data}[],events:[] as (Data|{status:number})[],routerUnavailable:false as boolean|'timeout'|'network',other:0};
  const google={inserted:[] as Data[],writes:0,loseAcknowledgement:false,requests:[] as string[]};
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input)),method=init?.method||'GET';
@@ -110,6 +110,8 @@ function fixture(t:Context,options:{google?:boolean}={}){
    if(body?.tool_choice==='required'){
     const tools=(body.tools as Data[]).map(tool=>String(tool.name));
     model.routes.push({tools,input:JSON.parse(body.input),instructions:String(body.instructions)});
+    if(model.routerUnavailable==='timeout')throw new DOMException('Fixture model deadline','TimeoutError');
+    if(model.routerUnavailable==='network')throw new TypeError('Fixture model connection failed');
     if(model.routerUnavailable)return Response.json({}, {status:503});
     const activeTool=tools.find(name=>name==='review_sourced_calendar_event'||name==='explain_attachment_booking_limit');
     const decision=model.decisions.shift()??(activeTool?{name:activeTool,arguments:{}}:null);
@@ -463,9 +465,9 @@ test('normal ask: the exact phrase with an image opens the review, a booking req
  for(const phrase of ['What is this?','Should I book this?','Do not book this','Summarise this'])assert.equal(attachmentBookingIntent(phrase),null,phrase);
 });
 
-test('a failed attachment selector sends a routing notice and allows a fresh explicit reply',async t=>{
+test('a failed Calendar attachment selector sends a routing notice and allows a fresh explicit reply',async t=>{
  const f=fixture(t as unknown as Context);await f.link();
- const photo=f.photo('route-later',{caption:'Book this'});
+ const photo=f.photo('route-later',{caption:SCHEDULE});
  f.model.routerUnavailable=true;
  assert.equal(await f.deliver(photo),200);
  assert.match(f.lastSent(),/couldn’t handle that request.*Reply to the image/);
@@ -478,12 +480,54 @@ test('a failed attachment selector sends a routing notice and allows a fresh exp
  assert.equal(await f.deliver(photo),200);
  assert.equal(f.telegram.sent.length,sent,'the same delivery cannot send another notice');
  f.model.routerUnavailable=false;
- assert.equal(await f.deliver(f.replyTo(photo,'Book this')),200);
- assert.match(f.lastSent(),/nothing was booked/);
- assert.deepEqual(reviewTools(f.model.routes.at(-1)!),['clarify_request','explain_attachment_booking_limit']);
+ assert.equal(await f.deliver(f.replyTo(photo,SCHEDULE)),200);
+ assert.match(f.lastSent(),/Check the event details from your upload/);
+ assert.deepEqual(reviewTools(f.model.routes.at(-1)!),['clarify_request','review_sourced_calendar_event']);
+ assert.equal(f.model.extractions.length,1);
+ assert.equal(f.count('action'),0);
+ assert.deepEqual(f.google.requests,[]);
+});
+
+test('an unsupported booking clarification honors the attachment already received',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const caption='Book this appointment with the clinic in the poster.';
+ const wrongQuestion='Could you upload the poster so I can see the clinic and appointment details?';
+ for(const mode of ['caption','reply']){
+  f.model.decisions.push({name:'clarify_request',arguments:{question:wrongQuestion}});
+  const photo=f.photo('clinic-'+mode,mode==='caption'?{caption}:{});
+  assert.equal(await f.deliver(photo),200);
+  if(mode==='reply')assert.equal(await f.deliver(f.replyTo(photo,caption)),200);
+  assert.match(f.lastSent(),/can’t book or register from an image or file, so nothing was booked/);
+  assert.match(f.lastSent(),/calendar copy.*actual booking, send me the event link/);
+  assert.doesNotMatch(f.lastSent(),/upload the poster|booked successfully|calendar draft ready/i);
+ }
+ assert.deepEqual(f.model.routes.map(reviewTools),[
+  ['clarify_request','explain_attachment_booking_limit'],['clarify_request','explain_attachment_booking_limit'],
+ ]);
+ assert.equal(f.telegram.downloads,2);
  assert.equal(f.model.extractions.length,0);
  assert.equal(f.count('action'),0);
  assert.deepEqual(f.google.requests,[]);
+ assert.deepEqual(f.userMessages().map(message=>message.attachments?.length),[1,1]);
+ f.assertPrivate();
+});
+
+for(const outage of ['service','timeout','network'] as const)test(`an explicit attachment booking keeps its limitation during a router outage (${outage})`,async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ f.model.routerUnavailable=outage==='service'?true:outage;
+ const photo=f.photo('external-outage',{caption:'Book this class with the provider in the screenshot.'});
+ assert.equal(await f.deliver(photo),200);
+ assert.match(f.lastSent(),/can’t book or register from an image or file, so nothing was booked/);
+ assert.match(f.lastSent(),/actual booking, send me the event link/);
+ assert.ok(f.model.routes.length>0);
+ assert.equal(f.model.extractions.length,0);
+ assert.equal(f.count('action'),0);
+ assert.deepEqual(f.google.requests,[]);
+ assert.equal(f.userMessages()[0]?.attachments?.length,1);
+ const sent=f.telegram.sent.length;
+ assert.equal(await f.deliver(photo),200);
+ assert.equal(f.telegram.sent.length,sent);
+ f.assertPrivate();
 });
 
 test('without Calendar permission the review is read-only and the draft step reports the missing connection',async t=>{
@@ -634,11 +678,12 @@ test('an unbooked provider slot stays unresolved until the explicit calendar-cop
  f.model.events.push(SLOT);
  assert.equal(await f.deliver(f.photo('slot',{caption:SCHEDULE})),200);
  unresolved();
- // Neither a booking answer, nor an unrelated correction, nor the draft command unlocks a calendar copy.
- for(const answer of ['Calendar detail: booking please','Calendar detail: it is at Court 5','Calendar detail: 7pm not 6pm']){
-  f.model.events.push({...SLOT,offersBooking:false});
-  assert.equal(await f.deliver(f.text(answer)),200);
+ // These details are retained for later review. The current reply still needs an explicit Calendar choice.
+ const details=['booking please','it is at Court 5','7pm not 6pm'];
+ for(const answer of details){
+  assert.equal(await f.deliver(f.text('Calendar detail: '+answer)),200);
   unresolved();
+  assert.equal(f.model.extractions.length,1,'an unresolved follow-up must not repeat vision');
  }
  assert.equal(await f.deliver(f.text('Prepare calendar draft')),200);
  unresolved();
@@ -647,6 +692,9 @@ test('an unbooked provider slot stays unresolved until the explicit calendar-cop
  f.model.events.push(SLOT);
  assert.equal(await f.deliver(f.text('Calendar detail: calendar copy')),200);
  assert.match(f.lastSent(),/Check the event details from your upload/);
+ assert.deepEqual(f.model.extractions.at(-1)?.request.ownerCorrections,[...details,'calendar copy']);
+ assert.deepEqual(f.model.extractions.at(-1)?.images,['data:image/jpeg;base64,'+base64(jpeg('slot'))]);
+ assert.equal(f.model.extractions.length,2);
  assert.equal(f.count('action'),0);
  // A later ordinary correction keeps the resolved intent.
  f.model.events.push(SLOT);
@@ -685,11 +733,13 @@ test('an explicit Calendar-only follow-up resolves an offered session without au
   '“Add the afternoon session to my calendar”',
  ];
  for(const [index,text] of conflictingAnswers.entries()){
-  f.model.events.push(offer,session);
+  f.model.events.push(offer);
   assert.equal(await f.deliver(f.photo('conflict-'+index,{caption:SCHEDULE})),200);
   assert.match(f.lastSent(),/Nothing is booked/);
+  const attempts=f.model.extractions.length;
   assert.equal(await f.deliver(f.text('Calendar detail: '+text)),200,text);
   assert.match(f.lastSent(),/Nothing is booked/,text);
+  assert.equal(f.model.extractions.length,attempts,text);
  }
  f.model.events.push(offer,session);
  assert.equal(await f.deliver(f.photo('two-sessions',{caption:SCHEDULE})),200);

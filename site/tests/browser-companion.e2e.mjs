@@ -21,10 +21,6 @@ const api = async (path, body) => {
   return json;
 };
 const apiResponse = (path, body) => fetch(`${origin}${path}`, { method: "POST", headers: ownerHeaders, body: JSON.stringify(body) });
-const popupInfo = async popup => ({
-  deviceId: (await popup.locator("#device").textContent()).replace("Device: ", ""),
-  extensionId: new URL(popup.url()).host,
-});
 const activate = (popup, tabId) => popup.evaluate(async id => new Promise(resolve => chrome.tabs.update(id, { active: true }, resolve)), tabId);
 const tabForUrl = (popup, url, excluded = []) => popup.evaluate(async ({ url: target, excluded: omit }) => (await new Promise(resolve => chrome.tabs.query({ url: target }, resolve))).find(tab => !omit.includes(tab.id)).id, { url, excluded });
 const inspectionId = async popup => (await popup.locator("#inspection").textContent()).replace("Inspection: ", "");
@@ -68,7 +64,8 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     await formPage.goto(`${origin}/browser-fixture`);
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    const { deviceId } = await popupInfo(popup);
+    const device = popup.locator("#device").filter({ hasText: /^Device: [a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/ });
+    const deviceId = (await device.textContent()).slice("Device: ".length);
     const pairing = await api("/api/browser/pairing", { deviceId, extensionId, label: "Disposable Playwright Chromium" });
     await popup.locator("#code").fill(pairing.code);
     assert.match(await runPopupAction(popup, "#pair"), /paired/i);

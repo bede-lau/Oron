@@ -723,6 +723,32 @@ Read one supported HTTPS page after consent. Check robots, text size and respons
 
 The stop tool resolves a unique exact quoted title across authenticated owner chats. “This plan” and “latest” keep the current-chat scope. Save the acknowledgement in the invoking chat while comparing the original chat, review messages, current run, pending action versions and Telegram pair. Cancel the plan and close its unattempted actions in the same transaction. A claimed provider action retains its execution and receipt, and can be checked on demand without restarting the plan.
 
+## 2026-12-03 · Resolve missing and repeated local times consistently
+
+Use the existing shared time conversion for Calendar, scheduled jobs, briefs and follow-ups. A nonexistent wall-clock minute resolves to the first valid minute after the gap. For an ordinary Calendar conversion, preserve the exact instant already selected when a wall-clock minute occurs twice. Quiet hours must end at a future instant when the current instant is inside the window. If the preferred occurrence of its end is already past during a repeated hour, use the matching future occurrence. Delegate scheduled jobs to the shared quiet-hours calculation so the boundary is implemented once. Keep the time-zone database in the platform and reuse a bounded pool of formatters across conversions.
+
+The forward-only fallback starting from the final conversion estimate can skip part of a gap. Search between the two estimates that straddle an ordinary forward clock change, and keep the existing bounded fallback for inputs without such a bracket. The general signature, existing exact-time choices and persisted representation stay compatible. Test every wall minute in the documented London, New York, Lord Howe and Apia gaps, and exercise both occurrences of quiet hours around an autumn clock change through fixed transition data.
+
+## 2026-12-03 · Return a turn claim's own fence from the write
+
+A pending turn grants authority to the holder of its current fence. Reading the turn after a successful claim can return a different claim's fence when the request pauses across expiry, reconciliation and a retry. Return the fence and conversation ID from the same SQLite UPDATE that created them. A worker delayed after that write holds only its original fence, so the existing write guard rejects it after the next claim. Preserve the failed-claim re-read, queue order, admission limit and receipt behaviour. D1 already supports UPDATE RETURNING through the prepared statement's first result. Build and regression checks use the existing SQLite turn fixture and production statement.
+
+## 2026-12-03 · Index durable turn state and sequence by conversation
+
+The old owner-and-kind lookup could scan completed receipts across the owner's conversations on every successful claim. Use partial indexes on turn records for owner, conversation and state or sequence. The claim makes its existing open-state restriction explicit so SQLite can use the first index. The separate sequence index supports allocation without filtering away retained receipts. Both indexes apply to existing records on migration. Track database pages alongside paired latency measurements to account for their storage cost.
+
+## 2026-12-03 · Use the nearest configured quiet-hours end during an autumn fold
+
+When the chosen exact wall instant is the second occurrence, the same end may also fall earlier on the current offset. Compare the ordinary selection with the instant derived from the current offset. Accept that candidate only when it is in the future, it precedes any already-future preferred instant, and a round trip produces the exact configured wall minute. This picks the earliest matching future end in an ordinary two-offset repeat. Tests cover both London occurrences and preserve the existing New York and Lord Howe selections for ordinary Calendar conversion.
+
+## 2026-12-03 · Route a matched sourced Calendar review with its binding
+
+When Oron has matched the owner's explicit control to its sourced Calendar review, the router gets a fixed instruction describing that binding. The model receives the original redacted message and an empty history and attachment list. The handler retains the event fields and checks the original control, exact review and available evidence. Any Calendar write still requires a separate approval. Attachment requests for provider booking use their distinct scope.
+
+## 2026-12-03 · Preserve the difference between no Calendar offer and legacy metadata
+
+A Calendar check stores an explicit offer list, including when it has no offers. Incomplete results omit a fresh check time and retain their completion state. A reply that refers to the latest result can select only that result's saved offers. Older rows with a fixed time and no modern evidence retain their compatibility path after a fresh Calendar read; a saved incomplete status suppresses that path. Non-empty intervals alone enter the busy projection used for availability.
+
 ## 3 December · Recover the outcome of a reviewed ride handoff
 
 Uber’s open-source SDK passes trip parameters into Uber and requires provider permissions for API requests. OpenTripPlanner can combine public transport and mobility services in one itinerary. For an Oron handoff, keep the existing route review and let the rider check Uber for the result. Saving a rider report makes the trip recoverable in its original private chat. The report carries the reviewed place labels and a handoff ID. It has no fare, payment, provider receipt or booking authority. [Uber iOS SDK](https://github.com/uber/uber-ios-sdk) · [Uber ride request options](https://developer.uber.com/docs/riders/ride-requests/introduction) · [OpenTripPlanner](https://github.com/opentripplanner/OpenTripPlanner)
@@ -733,6 +759,12 @@ Store outcomes with the existing private chat messages. A signed text command ca
 
 The action receipt watcher now compares its conversation to the saved direct action scope. It uses the original commitment conversation for links saved without a separate action scope. Reuse the same watch identity and receipt adapters. This keeps both chat lineages intact without copying the commitment or changing records already saved. An independent provider read still controls settlement, and the original Telegram pair and quiet hours still control delivery.
 
+## 2026-12-03 · Validate one-shot dates and identify repeated-hour endpoints
+
+A one-shot job accepts only a date that round-trips through UTC midnight as the same ISO date. This rejects impossible input before persistence and keeps conversion of valid dates in the owner's time zone. Availability and booking share a range formatter which adds both GMT offsets when a positive range looks equal or backwards on the same local date. Both fixes have witnessed failures on the original source and passing entry-point checks after correction.
+
+Removed selectors for the retired Source Picker, Brief follow-up panel and Learning panel, along with repeat declarations that lost resolution to identical later values. Retained 2,200 active declarations in cascade order and all seven keyframes. Six deterministic compiled browser cases and two existing browser tests verified the remaining styles.
+
 ## Linked Obsidian notes in owner retrieval
 
 Use the existing saved source snapshot as the boundary for wiki traversal. The Markdown adapter builds a request-local index over eligible vault candidates and resolves typed evidence and related links. A deterministic traversal augments the existing keyword search with bounded, connected evidence. This extends source ranking without a new database, remote query, or model setting. The tradeoff is a bounded parse over the vault bodies Oron already reads. The existing import and retrieval limits still apply. Reconsider a persistent index only if profiling shows this work dominates retrieval. Keep vault evidence attached to ordinary source revisions and forgetting guards.
@@ -740,6 +772,20 @@ Use the existing saved source snapshot as the boundary for wiki traversal. The M
 ## 2026-12-03 · Dispatch private ride outcomes through the workspace model
 
 Status and report commands previously bypassed selection. Add read and record as separate workspace tools and send only a neutral task description. The local handler still requires a signed matching instruction, the latest exact handoff and current Telegram pairing. The original wording, places, ID and reported outcome stay private. Clarification or a different choice leaves the local report untouched. The storage format and provider permissions remain the same.
+
+## 2026-12-03 · Keep schedule identity and retry limits through time conversion
+
+A workout shifted past a skipped civil date can recover its original label by checking that the previous date's slot resolves to the exact saved instant. A configured slot on the effective local date still takes precedence for a collision at the same instant. The schedule stores one occurrence per epoch and simultaneous distinct sessions would require a separate identity change.
+
+Both forms of the scheduler HTTP Retry-After header use the existing capped delay. A date-based response must respect the same ceiling as a numeric response. Topic and ordinary scheduler lanes keep independent retry state.
+
+## 2026-12-03 · Specialize the Sources picker to the shipped interaction
+
+The single production consumer uses one inline combobox over a static provider group and its source list. Keep that behavior in the Sources component using the existing base combobox, Card and ScrollArea. Preserve provider grouping, focus, scrolling and accessibility. The removed generic component tree supported unused inputs and presentation modes. Keep the REUI license and attribution. The paired build and browser checks cover mobile, RTL, search, navigation and long source lists. The existing leaf Enter behavior has a separate test and correction path.
+
+## 2026-12-03 · Select the highlighted source with Enter and keep the first search edit
+
+Use the currently active leaf option for unmodified Enter so the same selection and focus operation handles pointer, touch and keyboard. Existing Base UI provider navigation still handles branch Enter. IME composition keeps its native key handling. Retain the query and visible level when typing opens the picker. Pointer opening still reveals the last selected provider, and Back and clear preserve their established roles. Fixture Chromium tests exercise both repairs and the existing RTL and mobile behavior.
 
 ## 2026-12-03 · Give the sourced Calendar router the confirmed review binding
 
@@ -757,13 +803,39 @@ RSSHub dispatches YouTube subscriptions through an exact channel ID. Use the sam
 
 YouTube restricts automated reading of watch pages, and its robots policy disallows polling the common channel Atom URL. Use Data API `videos.list` to match the exact video ID, explicit public status and channel ID. Require a server-configured key. A video-derived watch retains its API-only setting and uses the existing Data API uploads reader to establish a silent baseline. Meta and X recurring source access have separate approval and credential requirements. [YouTube terms](https://www.youtube.com/t/terms) · [YouTube robots policy](https://www.youtube.com/robots.txt) · [Video API](https://developers.google.com/youtube/data/reference/rest/v3/videos/list) · [Facebook Page access](https://developers.facebook.com/docs/graph-api/reference/page/) · [X post search](https://docs.x.com/x-api/posts/search/introduction)
 
+## 2026-12-03 · Compute the legacy workspace attachment boundary once
+
+Existing history associates unspecified context flags with the presence of an earlier attachment. Use the earliest attachment creation time for the exact owner and conversation. This retains inclusive timestamp ties and explicit context flags. Index only rows with a nonempty attachment array, and preserve cursor order and all saved records. Local D1 migration, paginated generated fixtures and repeated source-paired state checks verify the change.
+
+## 2026-12-03 · Consolidate read-only student TfL request execution
+
+Tube arrivals, bus arrivals and cycle hire share admission, structured request handling and an after-read workspace and connection check. The registry retains each route's path, enabled predicate, provider module and error text. Valid requests pass the existing input and abort signal to their provider. Completion and provider failure use the same final access check. Three existing route suites and 45 differential fixture comparisons cover the consolidation.
+
 ## 2026-12-03 · Keep sentence punctuation outside public browser addresses
 
 Use the shared chat URL parser for exact web and Telegram reads. A bare link can end a sentence, and an explicitly delimited link preserves its literal path. Preserve the surrounding task text and keep the existing one-link and approved-origin requirements. This prevents a false browser startup failure when a valid public path is followed by a period in chat.
 
+## 2026-12-03 · Share bounded feed parsing and keep configured scheduler cadence
+
+The GOV.UK and publisher readers use the same bounded complete-body UTF-8 reader and XML token decoding. Each reader keeps its own source policy, feed shape, projection, error wording and acceptance bounds. Existing fixtures and direct old/new parser and mocked-transport comparisons verify equivalent behavior.
+
+For unhinted retryable failures, the autonomous scheduler retains its configured base interval as a floor. A base interval above the retry cap therefore stays at that configured cadence. Explicit numeric and HTTP-date hints retain their existing normalization and ceiling. Topic and ordinary progress remain independent. The bounded scheduler model also records the distinct meaning of policy delay and already armed manual wake timings.
+
+## 2026-12-03 · Use one indexed attachment boundary in history and recall
+
+Use the same attachment predicate in strict recall, adjacent context and workspace projection. Recognize old encoded arrays and fence uncertain legacy text. Use the existing unreleased partial index for these checks and use a direct tuple comparison for the immediate chronological neighbor. The focused comparison gives the same match and pagination results for valid representations. [Verification](oron-engineering-20261203/indexed-recall-invariants.md)
+
+## 2026-12-03 · Share guarded student request handling
+
+Use one dispatcher for the exact gated JSON POST routes. Retain route-specific failure messages and before-response checks on both successful and failed operations where already required. Neighboring mixed-method routes share the initial grant lookup and keep their local completion checks and handlers.
+
 ## 2026-12-03 · Recover Google Tasks in the approved list
 
 Send the one approved write to the inspected list ID and use the same list for recovery after a lost response. The mutable default alias stays in the saved draft. A complete marker scan supplies a candidate, and a direct read confirms the same non-deleted ID, title, notes, execution marker and due date before the original workflow advances. Use the web link returned for that task when present. Keep the Google Tasks dashboard as the existing fallback when Google supplies no exact link. [Google Tasks get](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks/get) · [Task resource](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks)
+
+## 2026-12-03 · Preserve reviewed outcomes and recover Calendar reservations
+
+Settle a late provider response for the same execution ID using the current revision. Preserve already verified receipts and make Calendar failure and reservation release one ordered D1 batch. Transfer a pre-claim reservation only with durable proof of cancellation under the same owner and canonical identity, with no execution ID. [State traces and fault injection](oron-engineering-20261203/reviewed-action-invariants.md)
 
 ## 3 December · Move keyless YouTube channel watches to Google push
 
@@ -771,17 +843,45 @@ Use the documented Google PubSubHubbub subscription for an exact public channel 
 
 A server-only lease per channel holds an opaque callback capability and a sealed HMAC secret. A confirmed, current watch can register a reference and start a finite lease. Retry and renewal use a durable compare-and-set claim. Maintenance rechecks the remaining eligible watches before renewal, unsubscribes an unused channel, and lets expired capabilities fail closed. A new or recovered lease admits only videos whose publication and arrival follow verified activation. Each watch further fences the date it began or resumed. A verified lease can be empty and valid. An unverified or expired lease needs a retry and preserves the watch's last successful baseline. Google can delay or omit notifications. [Google YouTube notifications](https://developers.google.com/youtube/data/guides/push_notifications) · [Google hub](https://pubsubhubbub.appspot.com/) · [PubSubHubbub 0.4](https://pubsubhubbub.github.io/PubSubHubbub/pubsubhubbub-core-0.4.html) · [Open-source Ballerina subscriber](https://github.com/ballerina-platform/module-ballerina-websub)
 
+## 2026-12-03 · Index saved document parents
+
+Use a partial document index with owner, exact parent identity and update time. Preserve text affinity, tied capture order, current source guards, and exact raw equality for old-generation cleanup. Small refreshes cost about 1.44 ms more at the median in SQLite; large prior history makes the indexed cleanup faster. [Verification](oron-engineering-20261203/source-parent-index-invariants.md)
+
+## 2026-12-03 · Share student read and complete-response handling, and rotate attachment cleanup
+
+Use the shared student request controller and TfL read mechanics where the caller's provider-specific limits and errors stay explicit. Keep semantic decoding outside the bounded byte reader. Attachments use an explicit target list or an omitted-list conversation intent. Failed storage and acknowledgement steps rotate within the owner queue, including for damaged rows. The saved deletion targets stay unchanged through retry.
+
 ## 2026-12-03 · Bind quoted Calendar edits to the full provider title
 
 Persist the exact quote in the existing Calendar task state. Remove quoted content when interpreting the date and requested operation. Separate exact matching from the conversational person matcher, and recheck the raw provider title on the exact event before drafting. Scope model selection to the existing Calendar edit operation while retaining the owner’s title, date and location in the handler. Preserve the legacy edit path for requests that name a person without a quoted event title.
+
+## 2026-12-03 · Seek on saved commitment confirmations
+
+Look up the corresponding assistant message through a sparse partial index. Preserve the observed old creation or update order where a legacy commitment has more than one associated confirmation. Keep explicit receipt and review guards and the original text-affinity behavior. [Proof and benchmarks](oron-engineering-20261203/commitment-confirmation-index-invariants.md)
+
+## 2026-12-03 · Reconcile interrupted workflow drafts and share exact watch transitions
+
+Use the existing workflow action key to distinguish an interrupted acknowledgement from a conclusive rejection. An unavailable lookup cannot authorize another attempt. A matching existing draft can recover at the invocation limit. Keep typed action and connection rejection behavior. Use one owner social watch lifecycle while preserving the separate Publisher and Search persistence order. [Workflow proof](oron-engineering-20261203/workflow-draft-acknowledgement-invariants.md) · [Watch parity](oron-engineering-20261203/owner-watch-lifecycle-parity.md)
 
 ## 2026-12-03 · Bind Google observations to the action’s original approval
 
 Apply the Google Tasks grant check to Gmail reply follow-ups through the observer adapter. Before token acquisition and provider reads, match the connection and permissions recorded in the approved action. At proof, source and notice time, use that action’s approval hash even for older Gmail proof rows. A different grant keeps unverified work open, suppresses evidence and discloses the connection issue in status. Reusing the exact original grant preserves ordinary retry. This keeps provider and scheduler responsibilities intact and leaves verified completion history intact.
 
+## Share student Google review mechanics
+
+Calendar and Gmail review routes share OAuth callback admission, request handling, encrypted record loading and exact compare-and-swap helpers. Keep feature and grant check order, provider scopes, connection and source fences, exchange rollback and provider-specific settlement in the callers. Qualify changes with the exact HTTP, durable state and synthetic provider differential in addition to native route fixtures. [Differential runner](../site/tests/student-google-review-differential.mjs)
+
 ## 2026-12-03 · Require Gmail receiver authentication for recipient replies
 
 Use one receiver-reported Gmail DMARC pass for the exact From domain in the reply and decision providers. The shared header check rejects absent or ambiguous Gmail results. The provider still checks the exact mailbox address, original Sent receipt, thread and execution reference. Older completed commitments keep their saved state. A requested legacy source requires an exact fresh read under the original grant. Automatic notices require stored evidence of the new check. [Gmail thread metadata](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/get) · [Authentication-Results](https://www.rfc-editor.org/rfc/rfc8601.html)
+
+## Reuse the winner of a Calendar reservation transfer
+
+Use a shared owner-scoped winner lookup for both existing Calendar transfer cases. Keep fresh approval, distinct action ownership and the exact removal proof at the current authority boundaries. Recognize only the exact historical pre-claim failure with no retained approval, execution or receipt for recovery. This avoids a broad eligibility change for generic failed or attempted records. [Bounded proof and regressions](oron-engineering-20261203/reviewed-action-invariants.md#duplicate-approvals-after-verified-calendar-removal)
+
+## Seek due follow-ups by effective time
+
+Index the existing eligible timestamp expression and use it in the signed scheduler’s ordinary bounded read. Keep the confirmation and pairing predicates outside the index and in the same selector, and retain the existing atomic write guards. No parallel record format or scheduler state is introduced. [Signed regression and proof](oron-engineering-20261203/followup-delivery-index-invariants.md)
 
 ## 3 December · Add confirmed commitments to the student agenda
 
@@ -793,17 +893,37 @@ Extend the reviewed Telegram agenda with a separate, default-off commitment coun
 
 Use one action lookup for saved IDs and stable draft keys. Return missing only for the action store's explicit 404 and propagate temporary failures. The watcher retries advancement of the same run on its existing next-review interval after provider verification. Keep the saved receipt and lease authoritative. This prevents a read failure from making the plan terminal or restarting an earlier action.
 
+## Share common Bluesky and Mastodon transport work
+
+Have the adapters configure the common read envelope while retaining their URL permit rules, response decoding and typed outcome mapping. Reuse one refresh function for the student watch list to keep initial rendering and explicit reload under a common sequence fence. Keep the exact provider replay in the repository and qualify the student UI through its normal Chromium fixtures.
+
+## Filter Telegram image eligibility before limiting the result
+
+Use the stored exact image ID for explicit lookup. Limit implicit candidate selection to two after owner, pair, expiry, privacy, opt-in and claim checks. Use the authoritative stored link inside the cleanup statement to avoid deleting fresh references based on a stale caller view. No provider, model or retention setting changes. Qualify with the authenticated synthetic webhook and a migrated local D1 database.
+
+## Share exact model transport and seek action recovery candidates
+
+Consolidate duplicate structured response requests and quota writes under the original model and configuration contracts. Verify requests, outcomes, parsing and grant fences with frozen-provider fixtures. Store the existing action recovery query predicates in sparse indexes. Both recovery paths retain their exact ordering, timing limits and durable approval checks.
+
 ## 2026-12-03 · Continue restaurant detail questions from ordinary Telegram messages
 
 Keep a short-lived pointer to the most recently delivered dining message for each linked pair. Offer a dedicated model operation only for an open detail question. The router sees which field is missing, and the handler owns the original values. Recheck the exact pointer, pair and workflow revision before recording the owner's text. Confirming or declining a proposal, consenting to a search and checking an approval still require their existing reply bindings.
 
-## Retained Telegram lookup and disconnect settlement
+## Compare only Telegram connection fields before removing them
 
-A named reply no longer uses the bounded list of recent messages. The same current-state predicates authorize direct lookup, implicit adoption, and background expiry. A disconnect removes its own local fields in a single conditional write while preserving unrelated settings and any newer pairing.
+Resolve the bot from the original owner snapshot. Recheck before remote deletion and use a scoped JSON update for final local removal. Include a signed pairing revision to distinguish separate pairings with the same actor IDs. Keep credentials and provider state out of user-facing errors. Treat remote deletion without an acknowledgement as uncertain and leave the local connection unchanged.
+
+## Indexed workflow history and shared bounded response consumption
+
+Workflow reads use indexed expressions with the same SQLite comparison, filtering and ordering as the previous scans. Sparse write overhead remains part of acceptance. Connector reads share byte accounting and reader cleanup while each adapter retains its own content and error policy. Exact before-and-after traces protect those contracts.
 
 ## Scope Telegram setup readiness to its verified credential
 
 A positive provider readback for a stale connection cannot verify a successor. Registration and disconnect share the scoped settings comparison and merge only their own fields. New disconnect revisions distinguish an acknowledged removal from an absent record. Telegram orders already dispatched requests independently of this local generation.
+
+## Reuse the workflow request index at first commit
+
+Order sparse equality keys by owner and request marker before conversation identity. Keep the existing owner-wide duplicate restriction inside the atomic append. Adjust migration 0011 before any production environment has applied it.
 
 ## Retire Telegram pairing codes with a connection change
 
@@ -812,6 +932,28 @@ Use the local conditional owner update to advance the link revision after verifi
 ## Retire unregistered booking and polling code
 
 Delete the unused invitation prototypes and former direct YouTube Atom reader while preserving their original tests in a pinned Git archive. Production invitations use the signed chat and reviewed Calendar actions. Current source and evidence behavior is covered through those signed entry points.
+
+## Archive direct YouTube Atom polling regressions
+
+Delete the unreachable direct Atom polling adapter and retire its two test references. The archived old redirect fix preserves exact first-parent and fix evidence. The current adapters keep their redirect and verified-source policies.
+
+## Retire the unregistered email invitation workflow
+
+Keep the signed owner chat and reviewed Calendar actions as the invitation entry points. Remove the two source modules whose only consumers were their prototype tests. Preserve the original 43 cases through an immutable Git replay, and run active properties at the Gmail transport and signed chat and approval handlers. [Retirement evidence and reproduction](oron-engineering-20261203/invitation-workflow-retirement.md)
+
+## Avoid one durable read per learned-memory anchor
+
+Use a bounded exact-key workspace read and share same-key results in the returned order. Slim only unused fields from strict JSON. Split only when the database reports an oversized result and keep the original failure for a single oversized record.
+
+## Keep MIME traversal separate from projection policy
+
+Reuse one owner Gmail MIME traversal and inert HTML token visitor while preserving the caller-specific joining, per-part link deduplication, and Calendar attachment evidence.
+
+## Fence consent settlement and batch legacy note reads
+
+Keep the owner Google claim through external token exchange, and require it for settlement. Disconnect retires the claim atomically with credentials. A rescue callback retains its original expiry and cannot restore a completed disconnect.
+
+Bound legacy note hydration by distinct typed keys per request and split only a D1 oversized result. Keep the existing owner/generation checks and don't cap explicitly selected older notes.
 
 ## Admit a natural Calendar-only instruction for an offered event
 
@@ -839,9 +981,137 @@ Recheck the revision, action evidence and approval grant before acquiring Google
 
 Use the claimed record, original review, consent and read scope before resolving a token and again before the private Gmail search. The storage claim still limits duplicate reads, and the guarded save confirms the proof belongs to the original review. A reconnect during the claim can otherwise cause a query in the new mailbox even when the save rejects its result.
 
+## Use one database admission point for memory acceptance
+
+The conditional update checks exact memory and review identity, eligible evidence, suppression, and the source deadline. The following statements use the update outcome to record history and consume the review. One database clock decision avoids a second expiry check splitting the write from its audit history.
+
+Use that admission point during automatic learning and reindexing as well. A timestamp captured while fetching evidence can age before D1 receives the mutation. Record automatic history after the guarded write so a lost compare-and-swap or a competing duplicate cannot create a version for a replacement that never occurred.
+
+## Reuse the evidence for a pending booking choice
+
+A vision call cannot resolve a recognized offer while the owner’s latest correction leaves the booking versus Calendar choice pending. Keep the established evidence from one attached file after loading it again, and retain the current owner detail for a later Calendar review. Any explicit Calendar choice or other evidence source continues through full extraction.
+
+## Preserve named Card variants around the shared hook
+
+Retain the exported component definitions around one private rendering hook. Variants continue to own their slot and class strings. This keeps established component identities, Base UI composition and the styling pipeline while removing repeated render bodies. If another variant is needed, it can supply its own defaults to the same hook.
+
+## Rank and count wiki evidence from one SQLite snapshot
+
+Separate reads let the wiki compiler compare a count and sample from different database snapshots. A refresh can also produce the same count as the originally selected capture. Count and rank the guarded index together, then compare the returned generation with the selected sources. Keep large bodies outside the window and remove learning-only text from the sampled transfer because wiki compilation only uses the excerpt and its evidence metadata.
+
+## Preserve provider read timing and traversal policies
+
+Share synchronous request builders and response projections. Keep awaits at the original callers so Gmail detail reads start with the same concurrency. Keep Notion continuations behind their same-depth siblings and ahead of descendants. Separate depth queues express that order without a map of queued levels.
+
+## Use one clock and one eligibility decision
+
+Decode supported source deadlines as instants. Preserve numeric epochs and ISO offsets and compare them at the database evidence boundary. Normalize fractional ISO timestamps to the app's millisecond representation. Use one guarded wiki insert so all pages share an admission decision, even when the expiry is close.
+
+## Keep provider behavior beside the shared watch runner
+
+Share watch setup and receipt transitions to remove duplicate authority checks. Keep the send format, lease duration, baseline policy and treatment of uncertain delivery with the existing provider path.
+
+## Group conversation write guards inside each statement
+
+The precise deadline predicate increased the expression depth of conversation appends. Group the guards inside each statement to keep the same conditions and bind order within Workerd's limit. Splitting eligibility into a separate read would allow the conversation or evidence to change before the write.
+
 ## Publish complete Mac vault snapshots
 
 The Mac can read the vault and the hosted Worker can verify which evidence is current. Filesystem events alone can be missed during sleep, file replacement, or reboots. Poll the enrolled vault on the Mac and publish a snapshot through the existing authenticated service. A short staging lease, immutable batches, a manifest digest and one transaction keep incomplete and reordered runs from retiring valid captures. A rename replaces its path identity and the old citation stops resolving. For a missing path, erase its capture and retain a content-free retired revision. Existing lineage guards prevent reusing the withdrawn evidence and historical chats stay readable. The bridge writes only its own exports and state. Polling has a bounded delay while the Mac is awake and connected.
+
+## Preserve both vault authorization checks
+
+Use the documented Sites service bearer for private Dispatch and keep the vault pairing token for Worker authorization. Supply both only to the enrolled Site and reject redirects. Store the bearer separately in an owner-only file on the Mac so a service credential rotation preserves the device enrollment and vault staging rules.
+
+## Check retired vault lineage through the existing recall guard
+
+Share the owner-scoped lineage query between guarded writes and bounded message recall. Use a partial index for the retired source marker so the fast check requires neither an owner-wide source scan nor a separately maintained marker cache. Keep the history read outside this context filter.
+
+## Overlap independent capability probes
+
+Start Notion after the settings snapshot and collect its result with the Google checks. Both results already use that snapshot and retain provider-specific failure messages. Keep the target verification closest to the action write because a destination can change after approval.
+
+## Share Calendar paging and keep distinct evidence policies
+
+Use one bounded Events transport for agenda, availability and anchored invitations. Apply each reader’s existing deadline and account guard timing. Keep invitation matching and eligibility decisions with the caller.
+
+## Use a shared renderer for plain HTML slot wrappers
+
+Keep each public component function and pass its native element and defaults to one renderer. Repeating JSX would keep the prop-order and class-merge logic in each family. A factory could also share the rendering but would change how these exports are defined. Compare the named functions through a pinned Chromium build that checks markup and interaction.
+
+## Pin direct wiki versions in ordinary chat
+
+Capture the source note version with its timestamp because the same millisecond can hold more than one edit. Use that proof after synthesis, in the guarded write and in receipt recovery. Old timestamp-only proofs keep timestamp checks. ID-only receipts keep the current source graph checks. Earlier nested dependencies omitted from stored provenance remain a separate contract.
+
+## Share the compatible feed cursor loop
+
+Share the projection used by student GOV.UK and general publication feeds. Keep Lemmy's parser and ordering separate because they admit a different cursor sequence. Keep provider calls and send claims in their existing paths.
+
+## Check the owner privacy revision on learning reads
+
+Learning combines outcomes, proposals, traces and answer detail from stored evidence. Reuse the workspace revision check so all may be published at a verified owner revision. Keep correction-anchor recovery between guarded reads because the recovery can write and a changing revision can repeat a read.
+
+## Share verification of purpose-bound Gmail source proofs
+
+Use one claim decoder and exact message verifier for Calendar capture and private commitments. Keep the existing signing purposes and product eligibility checks, including the extra study selection in commitment proofs. A universal proof would let a token issued for one product be replayed in the other. This change preserves existing encrypted claims, requires no migration, and keeps product review and execution under their own controls. The generated claim matrix and compiled signed Gmail fixtures cover both products.
+
+## Erase workflow answers with their exact conversation origin
+
+Check the captured original message and conversation when reading the public run. Remove the directly derived host answer in the existing erase transaction, where retries can retain the exact content-free IDs and the earlier root is still available. Reading every host thread cannot recover a persisted preview safely by itself. Preserve an existing independent preview whenever the retained latest answer still verifies its text. Earlier completed erases and deeper ancestry need separate recovery evidence.
+
+## Share the claim for two private WhatsApp continuation prompts
+
+Keep the stored meeting and owner-source prompt formats and admission policies. Their existing identity, atomic claim, strict recovery lease and ciphertext cleanup can use one operation. A uniform message rule would either admit forwarded time clarifications or reject supported owner-supplied evidence. Preserve the distinct policies, ID namespaces and time limits, and verify the SQL and exact outcomes on both old row shapes.
+
+## Close the workflow erase over all proved descendants
+
+The first answer in an exact workflow chain can itself be recalled by a separate run. Materialize the recorded identity edges before the erase deletes any of their messages. In the same final transaction, traverse the graph with a distinct result to handle both branches and cycles, save only the reached IDs and remove their displayed copies. This covers newly executed origin erases with retained lineage. Older completed erases whose original messages are missing need separate recovery.
+
+## Index the exact chronology used to find chat search candidates
+
+Use a message-only SQLite index ordered by the existing creation time and record-ID tie-breaker. A frequent term can satisfy the existing 200-row candidate window without examining old turns or sorting the workspace. A rare or absent term still examines the available history. Keeping the index to ordering metadata preserves literal matching and lets inserts and erasures maintain it in the original transaction.
+
+The kind column belongs in the partial predicate. Putting it in the key also made SQLite choose the chronology index for an exact workflow request lookup. Keep the two plans covered together so the workflow can still seek the specialized request index.
+
+## Share the chat dependency erase transaction
+
+Source, memory and wiki dependency selection differ. Keep that policy at each entry point and use the same bounded erase, receipt and retry logic once the predicate has been chosen. This keeps the generation fence, attachment snapshot and privacy revision together as the behavior evolves.
+
+## Apply strict adjacent history scope inside the nearest-row read
+
+Keep the bounded nearest-row lookup as the first step inside the statement. Filtering scope before selecting that row would admit a farther message after an ineligible predecessor. Reuse the existing selected-source and attachment checks on the chosen row, with a lazy role and private calculation check for legacy data. This removes the repeated scope binding without changing search ranking, owner checks, stored history or the model and append guards.
+
+## Batch ranked history parent rechecks
+
+Reuse the existing positional owner-scoped row reader after search ranking. Preserve the eight-match batches and their ordered placement. A join during candidate selection would remove the later freshness check that drops a parent deleted after ranking. Duplicate parents can share a snapshot without changing their positions. Legacy nonstring IDs keep the existing binding behavior.
+
+## Bind waiting image cleanup to the same source generation
+
+Use the existing source predicate in the waiting-image delete. A cleanup from an obsolete connection cannot retire the owner's new references when the same batch is already barred from retiring queued updates or advancing the privacy epoch.
+
+## Keep attachment booking limitations grounded in accepted media
+
+An explicit request to book through a provider from an accepted attachment has a known capability limit. A generic clarification selection or a typed temporary routing failure returns that limit. The failed model attempt stays recorded and the same owner attachment is retained. Ordinary Calendar review still needs a usable selection and retains its own clarification and retry behavior.
+
+## Preserve duplicate follow-up equivalence when trimming the summary
+
+When the summary is the final visible text, trimming its terminal period can make an already-duplicate follow-up appear distinct. Keep that hidden follow-up synchronized with the normalized summary and retain its existing slot. The renderers and completion checks continue to use the existing interfaces. Verify the old punctuation behavior and the current two-stage model protocol independently.
+
+## Remove globally overridden declarations one selector branch at a time
+
+Matching whole selector lists overlooks shared styles split among multiple later rules. Removing rules solely because a screen did not render them risks losing responsive or interactive states. Instead, retain the import order and prove a later applicable declaration for every branch of each removal. An unconditional declaration also covers a preceding conditional rule in the same layer. Keep uncertain syntax fallbacks, including different values that depend on dynamic viewport units, safe-area environment variables or color mixing. This change affects authored CSS only and needs no data migration.
+
+## Render owner dated labels consistently across ICU versions
+
+V8 and JavaScriptCore use different localized punctuation and September abbreviations for the same en-GB formatter. Build dated labels from numeric London fields and fixed display tokens. This avoids React discarding the initial signed page on hydration while keeping the established Workerd text and existing serialized timestamp format. The same-day decision still follows the existing local-day calculation.
+
+## Use the owner render clock through chat hydration
+
+The server and browser can format the same message on opposite sides of London midnight. Carry the initial owner render epoch through the hydration snapshot so the first transcript agrees with signed HTML. Later renders fall back to the browser clock. This changes the initial rendering context without changing persisted message data or silencing a hydration warning.
+
+## Share student TfL choice collection and search layout
+
+The three TfL features use the same search, list and disclosure structure. Reuse these through a typed panel and small server helpers. Keep lane-specific request dispatch, selection projections and ticket formats in the existing adapters. A single all-purpose controller would obscure where the three service contracts differ.
 
 ## 10 December · Watch the official Hope & Anchor event feed
 

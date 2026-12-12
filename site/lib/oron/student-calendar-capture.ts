@@ -1,3 +1,4 @@
+import {claimStudentModelSlot} from './student-model-quota';
 import {normalizeAction} from './actions-store';
 import type {CalendarAction} from './action-types';
 import {extractAttachmentEvent} from './attachment-calendar';
@@ -34,12 +35,7 @@ async function marker(g:StudentGrant,previous:string|null,next:string){
  if(!result.meta.changes)throw stale();
 }
 async function claimCaptureQuota(g:StudentGrant,now:number){
- const quota='student-calendar-limit:'+g.scope,slot=Math.floor(now/900_000),guard=studentMutationGuard(g);
- const claim=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql}
-   ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(value,'$.slot')=? THEN json_set(value,'$.count',json_extract(value,'$.count')+1) ELSE excluded.value END,updated_at=excluded.updated_at
-   WHERE json_extract(value,'$.slot')<>? OR json_extract(value,'$.count')<8`)
-  .bind(quota,JSON.stringify({slot,count:1}),now,...guard.bindings,slot,slot).run();
- if(!claim.meta.changes)throw new HttpError(429,'Extraction is unavailable or the eight-per-quarter-hour limit was reached.');
+ if(!await claimStudentModelSlot('student-calendar-limit:'+g.scope,now,studentMutationGuard(g)))throw new HttpError(429,'Extraction is unavailable or the eight-per-quarter-hour limit was reached.');
 }
 function fieldsOf(input:Data):CaptureFields{
  if(typeof input?.title!=='string'||!input.title.trim()||typeof input.allDay!=='boolean'||typeof input.location!=='string')throw new HttpError(400,'Enter an event title and choose timed or all-day.');

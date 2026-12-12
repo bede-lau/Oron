@@ -1,10 +1,11 @@
 import {z} from 'zod';
 import {HttpError} from './auth';
-import {db,keyGet,seal,unseal} from './store';
+import {db,keyGet,seal} from './store';
 import {studentEventEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
 import {studentReadBinding,withStudentReadToken} from './student-google-calendar';
 import {deleteStudentEvent,patchStudentEventMove,readStudentEventCancellation,readStudentEventMove,type StudentEventMove} from './student-google-event-move';
 import {authorizeCode,authorizeUrl,hash,randomSecret,studentGoogleWriteConfiguration} from './student-google-provider';
+import {googleCallbackCode,loadGoogleReview,openGoogleReview,storeGoogleReview,type GoogleReviewSnapshot} from './student-google-review';
 import {localDateTime,validTimeZone} from './schedule-time';
 import {agreedGroupCalendarSource,assertGroupCalendarSource,groupCalendarGuard} from './group-coordination';
 import {captureEventForGoogle,assertCaptureEventSource,type CaptureEventSource} from './student-calendar-capture';
@@ -17,7 +18,7 @@ type CancellationReview={etag:string;previousExpires:number};
 type EventData={source?:GroupSource|CaptureEventSource;move?:ReviewedMove;cancellation?:CancellationReview;previousMove?:PriorTimes;fields:Fields;id:string;marker:string;start:string;end:string;proof?:{state:string;nonce:string;verifier:string};access?:string;config?:string;verifiedAt?:number};
 type Phase='review'|'oauth'|'exchange'|'ready'|'checking'|'verified'|'rejected'|'cancelled';
 type Record={phase:Phase;version:string;readVersion:string;generation:string|null;expires:number;sealed:string};
-type Snapshot={raw:string|null;entry:Record|null};
+type Snapshot=GoogleReviewSnapshot<Record>;
 const minute=60_000,day=24*60*minute;
 const eventKey=(g:StudentGrant)=>'student-google-event:'+g.scope;
 const changed=()=>new HttpError(409,'The event review or Google connection changed. Reload before continuing.');
@@ -25,11 +26,11 @@ const keyUnavailable=()=>new HttpError(404,'Student calendar event creation is u
 const eventsUrl='https://www.googleapis.com/calendar/v3/calendars/primary/events';
 async function enabled(g:StudentGrant){if(!studentEventEnabled(g.actor)||!await studentGrantCurrent(g))throw keyUnavailable();}
 async function load(g:StudentGrant):Promise<Snapshot>{
- await enabled(g);const raw=await keyGet(eventKey(g));return {raw,entry:raw?JSON.parse(raw):null};
+ await enabled(g);return loadGoogleReview<Record>(eventKey(g));
 }
 async function readData(g:StudentGrant,s:Snapshot){
  if(!s.entry||s.entry.generation!==g.generation||s.entry.expires<=Date.now())throw changed();
- return JSON.parse(await unseal(s.entry.sealed,eventKey(g))) as EventData;
+ return openGoogleReview<EventData>(s.entry.sealed,eventKey(g));
 }
 async function sourceGuard(g:StudentGrant,source:GroupSource|CaptureEventSource){
  if('kind' in source&&source.kind==='capture')return assertCaptureEventSource(g,source);
@@ -39,10 +40,8 @@ async function transition(g:StudentGrant,s:Snapshot,readVersion:string,phase:Pha
  const identity=await studentReadBinding(g,readVersion);await enabled(g);const guard=studentMutationGuard(g),key=eventKey(g);
  const sourceCheck=data.source && phase!=='verified' && phase!=='rejected' && s.entry?.phase!=='checking' ? await sourceGuard(g,data.source) : {sql:'',bindings:[]};
  const now=Date.now(),entry:Record={phase,readVersion,expires,generation:g.generation,version:crypto.randomUUID(),sealed:await seal(JSON.stringify(data),key)};
- const raw=JSON.stringify(entry);
- const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND ?>?'+guard.sql+identity.sql+sourceCheck.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
-  .bind(key,raw,now,key,s.raw,phase==='review'?expires:s.entry?.expires??0,Date.now(),...guard.bindings,...identity.bindings,...sourceCheck.bindings).run();
- if(!result.meta.changes)throw changed();return {raw,entry};
+ const deadline={sql:' AND ?>?',bindings:()=>[phase==='review'?expires:s.entry?.expires??0,Date.now()]};
+ return storeGoogleReview(key,s.raw,entry,changed,[deadline,guard,identity,sourceCheck],now);
 }
 async function assertCurrent(g:StudentGrant,s:Snapshot){
  if(!s.entry)throw changed();
@@ -183,7 +182,7 @@ export async function eventCallback(g:StudentGrant,url:URL){
  const d=await readData(g,s),c=studentGoogleWriteConfiguration(),proof=d.proof;
  if(url.origin+url.pathname!==c.redirect||!proof||url.searchParams.getAll('state').length!==1||url.searchParams.get('state')!==proof.state||d.config!==await projectWitness())throw changed();
  if(url.searchParams.has('error')){await discardReview(g,s,d);throw new HttpError(400,'Google access was declined.');}
- const code=url.searchParams.get('code');if(!code||code.length>4096||url.searchParams.getAll('code').length!==1)throw changed();
+ const code=googleCallbackCode(url,changed);
  const clean={...d};delete clean.proof;
  const claimed=await transition(g,s,s.entry.readVersion,'exchange',clean,s.entry.expires);
  try{

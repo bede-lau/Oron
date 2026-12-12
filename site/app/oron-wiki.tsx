@@ -152,14 +152,14 @@ export default function Wiki({
   const wikiBusy = busyAction !== null || importingVault || resolvingConflict !== null || mutationBusy;
   const runMemoryMutation: MemoryMutation = withMemoryMutation ?? (async <T,>(action: () => Promise<T>) => action());
 
-  const beginPageMutation = () => {
+  const beginPageMutation = useCallback(() => {
     pageLoadSequence.current += 1;
     activePageRead.current?.abort();
     activePageRead.current = null;
     activeConflictRead.current?.abort();
     activeConflictRead.current = null;
     return pageLoadSequence.current;
-  };
+  }, []);
 
   const selectedPage = selected
     ? pages.find((page) => page.id === selected.id) ?? (openedPage?.id === selected.id ? openedPage : undefined)
@@ -232,11 +232,7 @@ export default function Wiki({
     const onPrivateContextForgotten = (event: Event) => {
       const detail = (event as CustomEvent<PrivateContextForgotten>).detail;
       if (!detail) return;
-      pageLoadSequence.current += 1;
-      activePageRead.current?.abort();
-      activePageRead.current = null;
-      activeConflictRead.current?.abort();
-      activeConflictRead.current = null;
+      beginPageMutation();
       setBusyAction(null);
       setInitialLoading(false);
       const deletedPages = detail.receipt ? forgottenRecordIds(detail, "wiki-page") : new Set<string>();
@@ -251,7 +247,7 @@ export default function Wiki({
     };
     window.addEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
     return () => window.removeEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
-  }, []);
+  }, [beginPageMutation]);
 
   useEffect(() => {
     if (contextRevision === 0) return;
@@ -324,13 +320,9 @@ export default function Wiki({
     const timer = window.setTimeout(() => void loadPages(), 0);
     return () => {
       window.clearTimeout(timer);
-      pageLoadSequence.current += 1;
-      activePageRead.current?.abort();
-      activePageRead.current = null;
-      activeConflictRead.current?.abort();
-      activeConflictRead.current = null;
+      beginPageMutation();
     };
-  }, [loadPages]);
+  }, [beginPageMutation, loadPages]);
 
   useEffect(() => {
     if (!notice) return;
@@ -363,68 +355,58 @@ export default function Wiki({
     if (element && !element.disabled) element.focus();
   }, [wikiBusy, selectedVaultFiles.length]);
 
-  async function compile() {
-    if (wikiBusy || sourceCount === 0) return;
-    await runMemoryMutation(async () => {
+  function runWikiWrite<T>(
+    action: "compile" | "review" | "paper",
+    progress: string | null,
+    send: () => Promise<T>,
+    apply: (result: T) => void,
+  ) {
+    return runMemoryMutation(async () => {
       const sequence = beginPageMutation();
-      setBusyAction("compile");
+      setBusyAction(action);
       setError("");
-      setProgress("Compiling connected sources into reviewable notes…");
+      if (progress !== null) setProgress(progress);
       try {
-        const d = await api("/compile", "POST", {});
+        const result = await send();
         if (sequence !== pageLoadSequence.current) return;
-        setPages(d.pages || []);
-        setNotice("New notes are ready for review.");
-      } catch (e) {
-        if (sequence === pageLoadSequence.current) setError((e as Error).message);
+        apply(result);
+        return result;
+      } catch (failure) {
+        if (action === "paper") throw failure;
+        if (sequence === pageLoadSequence.current) setError((failure as Error).message);
       } finally {
-        setProgress("");
+        if (progress !== null) setProgress("");
         if (sequence === pageLoadSequence.current) setBusyAction(null);
       }
+    });
+  }
+
+  async function compile() {
+    if (wikiBusy || sourceCount === 0) return;
+    await runWikiWrite("compile", "Compiling connected sources into reviewable notes…", () => api("/compile", "POST", {}), (data) => {
+      setPages(data.pages || []);
+      setNotice("New notes are ready for review.");
     });
   }
 
   async function review() {
     if (!selected || wikiBusy) return;
     const submitted = selected;
-    await runMemoryMutation(async () => {
-      const sequence = beginPageMutation();
-      setBusyAction("review");
-      setError("");
-      setProgress("Saving your reviewed note…");
-      try {
-        const d = await api("/" + submitted.id, "POST", { ...submitted, reviewed: true });
-        if (sequence !== pageLoadSequence.current) return;
-        setPages(d.pages || []);
-        setSelected((current) => current?.id === submitted.id && current.title === submitted.title && current.content === submitted.content ? null : current);
-        if (selected?.id === submitted.id) editorReturnFocusId.current = submitted.id;
-        setNotice("Note accepted. Oron can now use it.");
-      } catch (e) {
-        if (sequence === pageLoadSequence.current) setError((e as Error).message);
-      } finally {
-        setProgress("");
-        if (sequence === pageLoadSequence.current) setBusyAction(null);
-      }
+    await runWikiWrite("review", "Saving your reviewed note…", () => api("/" + submitted.id, "POST", { ...submitted, reviewed: true }), (data) => {
+      setPages(data.pages || []);
+      setSelected((current) => current?.id === submitted.id && current.title === submitted.title && current.content === submitted.content ? null : current);
+      if (selected?.id === submitted.id) editorReturnFocusId.current = submitted.id;
+      setNotice("Note accepted. Oron can now use it.");
     });
   }
 
   async function savePaper(draft: PaperDraft) {
     if (wikiBusy) return;
-    return runMemoryMutation(async () => {
-      const sequence = beginPageMutation();
-      setBusyAction("paper");
-      setError("");
-      try {
-        const result = await request<PaperSaveResult & { pages: Page[] }>("/api/wiki/papers", {
-          method: "POST", body: JSON.stringify(draft),
-        });
-        if (sequence !== pageLoadSequence.current) return;
-        setPages(result.pages);
-        if (result.status === "created") setNotice("Paper saved to your wiki.");
-        return result;
-      } finally {
-        if (sequence === pageLoadSequence.current) setBusyAction(null);
-      }
+    return runWikiWrite("paper", null, () => request<PaperSaveResult & { pages: Page[] }>("/api/wiki/papers", {
+      method: "POST", body: JSON.stringify(draft),
+    }), (result) => {
+      setPages(result.pages);
+      if (result.status === "created") setNotice("Paper saved to your wiki.");
     });
   }
 
@@ -531,15 +513,11 @@ export default function Wiki({
         });
         assertContextCurrent();
         activeWritable = await entry.createWritable();
-        try {
-          assertContextCurrent();
-          await activeWritable.write(file.content);
-          await activeWritable.close();
-          activeWritable = null;
-          assertContextCurrent();
-        } catch (failure) {
-          throw failure;
-        }
+        assertContextCurrent();
+        await activeWritable.write(file.content);
+        await activeWritable.close();
+        activeWritable = null;
+        assertContextCurrent();
       }
       assertContextCurrent();
       setNotice(

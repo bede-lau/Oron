@@ -71,3 +71,63 @@ test('feature shutdown after quota reservation prevents provider dispatch',async
  assert.equal(response.status,200);assert.equal(calls,0);
  const read=await f.request(a,endpoint);const row=(await read.json() as {watches:StudentWatchView[]}).watches[0];assert.equal(row.query,'student finance');assert.equal((await op({operation:'stop',id:row.id,version:row.version})).status,'stopped');
 });
+
+// Historical topic fixture shared by both adjacent but independently replayed changes.
+function historicalTopicReply(items:readonly string[],changed=false,phase='completed'){
+ const urls=items.map(id=>'https://www.gov.uk/news/'+id);
+ const candidates=items.map((id,i)=>({sourceUrl:urls[i],title:'Student finance '+id,summary:'Student finance update',publishedAt:{value:'2027-07-01',evidenceText:'2027-07-01'},updatedAt:null,eventDate:null,location:null,price:null,availability:changed&&id==='returning'?{value:{state:'available',value:'available'},evidenceText:'available'}:null,variant:null,unknowns:[],conflictingFacts:false}));
+ return Response.json({status:phase,output:phase==='completed'?[{type:'web_search_call',action:{sources:urls.map(url=>({url}))}},{type:'message',content:[{type:'output_text',text:JSON.stringify({items:candidates})}]}]:[]});
+}
+
+// Historical fix 8af05b2b
+for(const omissions of [1,3,8])test('An unchanged cited topic result is quiet after ranking omissions: '+omissions,async t=>{
+ const f=await studentTelegramFixture();t.after(f.close);const config=env as unknown as Record<string,unknown>;
+ Object.assign(config,{OPENAI_API_KEY:'fixture-only'});
+ let now=Date.parse('2027-07-01T10:00:00Z');const start=now;t.mock.method(Date,'now',()=>now);
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});
+ let items=['stable','returning'],changed=false;
+ globalThis.fetch=async input=>{assert.equal(String(input),'https://api.openai.com/v1/responses');return historicalTopicReply(items,changed);};
+ const {observeStudentTopic}=await import('../lib/oron/student-topic-observation.ts');
+ let baseline:string|null=null;
+ const read=async()=>{const result=await observeStudentTopic('historical-rank','student finance',baseline,start,now,async()=>true);baseline=result.baseline;now+=3_600_000;return result.changes;};
+ assert.deepEqual(await read(),[]);
+ items=['stable'];
+ for(let i=0;i<omissions;i++)assert.deepEqual(await read(),[]);
+ items=['returning','stable'];
+ assert.deepEqual(await read(),[],'the original qualifying item is still known after rank churn');
+ changed=true;
+ assert.deepEqual((await read()).map(x=>x.url),['https://www.gov.uk/news/returning']);
+ assert.deepEqual(await read(),[],'unchanged material evidence is never re-announced');
+});
+
+// Historical fix 0ad4a671
+for(const phase of ['completed','incomplete','cited-match'] as const)test('Topic watch truthfully labels provider outcome: '+phase,async t=>{
+ const f=await studentTelegramFixture();t.after(f.close);
+ const config=env as unknown as Record<string,unknown>,secret='historical-topic-scheduler-'.repeat(2);
+ Object.assign(config,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify([a]),SERVICE_TICKS_ENABLED:'true',SCHEDULER_SECRET:secret,OPENAI_API_KEY:'fixture-only',STUDENT_TOPIC_WATCHES_ENABLED:'true'});
+ let now=Date.parse('2027-07-01T10:00:00Z');t.mock.method(Date,'now',()=>now);
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});
+ let calls=0;
+ globalThis.fetch=async input=>{
+  assert.equal(String(input),'https://api.openai.com/v1/responses');
+  return ++calls===1?historicalTopicReply(['stable']):phase==='cited-match'?historicalTopicReply(['stable','returning']):historicalTopicReply([],false,phase);
+ };
+ const op=async(body:object)=>{const response=await f.request(a,endpoint,'POST',body);assert.equal(response.status,200);return await response.json() as StudentWatchReview;};
+ const read=async()=>{const response=await f.request(a,endpoint);assert.equal(response.status,200);return (await response.json() as {watches:StudentWatchView[]}).watches[0];};
+ const tick=async()=>{
+  const timestamp=String(Math.floor(now/1000)),nonce=crypto.randomUUID().replaceAll('-',''),signature=await signSchedulerRequest(secret,timestamp,nonce,worker);
+  const response=await POST(new Request('http://localhost'+worker,{method:'POST',headers:{'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,authorization:'Oron-HMAC '+signature}}));
+  assert.equal(response.status,200);
+ };
+ const pending=await op({operation:'review',source:'public-topic',query:'student finance',hours:1,telegram:false});
+ await op({operation:'confirm',token:pending.token});
+ await tick();const initial=await read();assert.equal(initial.outcome,'Baseline saved');assert.equal(initial.verifiedAt,now);
+ const baselineAt=now;now+=3_600_000;await tick();const row=await read();
+ if(phase==='cited-match'){
+  assert.equal(row.outcome,'New cited topic matches');assert.equal(row.verifiedAt,now);assert.equal(row.failureReason,null);
+ }else{
+  assert.equal(row.verifiedAt,baselineAt);assert.equal(row.failureAt,now);
+  assert.match(row.failureReason??'',phase==='completed'?/No matching public results.*baseline was retained/:/public search was incomplete.*baseline was retained/);
+ }
+ assert.equal(calls,2);assert.equal(f.sends.length,0);
+});

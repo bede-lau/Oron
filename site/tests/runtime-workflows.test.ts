@@ -874,3 +874,37 @@ test('two independently pinned fixture workspaces schedule one private Telegram 
     assert.ok(!String(recipients[0].text).includes(accounts[1-index].marker));
   }
 });
+
+for(const transition of ['preference','connection'] as const)test('historical Google refresh authority fences '+transition,async t=>{
+ const fake=await fixture();t.after(()=>fake.close());
+ const key='settings:'+owner;
+ const priorEnv={...runtimeEnv};
+ Object.assign(runtimeEnv,{TOKEN_ENCRYPTION_KEY:btoa('q'.repeat(32)),GOOGLE_CLIENT_ID:'oauth-fixture-client',GOOGLE_CLIENT_SECRET:'oauth-fixture-secret'});
+ t.after(()=>{for(const name of ['TOKEN_ENCRYPTION_KEY','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET'])runtimeEnv[name]=priorEnv[name];});
+ const token=(await seal('expired-fixture-access',owner));
+ const refresh=await seal('prior-fixture-refresh',owner);
+ const before={googleAccessToken:token,googleRefreshToken:refresh,googleExpires:0,googleConnectionId:'fixture-previous',theme:'light',quietHours:{start:'23:00',end:'07:00'}};
+ const prefs={...before,theme:'dark',quietHours:{start:'21:00',end:'08:00'}};
+ const replacement={...prefs,googleConnectionId:'fixture-updated',googleAccessToken:await seal('authorized-fixture-access',owner),googleRefreshToken:await seal('authorized-fixture-refresh',owner),googleExpires:Date.now()+3_600_000};
+ await saveSettings(owner,before);
+ const exchanges:string[]=[];
+ t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+  exchanges.push(String(input));
+  if(new URLSearchParams(String(init?.body)).get('refresh_token')!=='prior-fixture-refresh')throw Error('Unexpected fixture refresh credential');
+  await saveSettings(owner,transition==='preference'?prefs:replacement);
+  return transition==='preference'?Response.json({access_token:'replacement-fixture-access',expires_in:3600}):
+   Response.json({error:'invalid_grant'},{status:400});
+ });
+ const result=await googleToken(owner).then(value=>({value}),error=>({status:error.status,code:error.code}));
+ assert.deepEqual(exchanges,['https://oauth2.googleapis.com/token']);
+ const stored=JSON.parse((await keyGet(key))!);
+ assert.equal(stored.theme,prefs.theme);assert.deepEqual(stored.quietHours,prefs.quietHours);
+ if(transition==='preference'){
+  assert.deepEqual(result,{value:'replacement-fixture-access'});
+  assert.equal(await unseal(stored.googleAccessToken,owner),'replacement-fixture-access');
+  assert.equal(stored.googleRefreshToken,refresh);
+ }else{
+  assert.deepEqual(stored,replacement);
+  assert.deepEqual(result,{status:409,code:'connection_settings_changed'});
+ }
+});

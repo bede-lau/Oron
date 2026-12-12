@@ -94,3 +94,42 @@ test('an unanimously agreed group plan opens an exact private review and preserv
  assert.equal(calls.filter(x=>x.operation==='review-group-plan').length,1,'checking state is never replaced by another group draft');
  assert.equal((await(await f.request('student-a',eventApi)).json()).phase,'checking');
 });
+
+test('historical private group review keeps group details fixed across authorization phases',{timeout:60_000},async t=>{
+ const entry='/group-review-authority-fixture.js';
+ const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
+  name:'group-review-authority-fixture',resolveId(id){if(id===entry)return '\0group-review-authority-fixture';},
+  load(id){if(id==='\0group-review-authority-fixture')return `import React from 'react';import {createRoot} from 'react-dom/client';import StudentGoogleEvent from '/app/student-google-event.tsx';createRoot(document.getElementById('root')).render(React.createElement(StudentGoogleEvent,{readVersion:'fixture-read',account:'000001'}));`;}
+ }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
+ const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(part=>part.isEntry).code;
+ const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
+ const page=await browser.newPage();page.setDefaultTimeout(4000);
+ const fields={title:'Agreed laboratory session',location:'Fixture room',zone:'UTC',start:'2027-02-04T15:00:00',end:'2027-02-04T16:00:00'};
+ const operations=[];let state;
+ await page.route('http://localhost/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><div id="root"></div><script type="module" src="'+entry+'"></script>'}));
+ await page.route('**'+entry,route=>route.fulfill({contentType:'application/javascript',body:script}));
+ await page.route('**'+eventApi,route=>{
+  operations.push(route.request().method());
+  return route.fulfill({json:state});
+ });
+ for(const phase of ['review','oauth','ready','rejected']){
+  state={phase,version:'fixture-review-'+phase,source:'group-plan',fields};
+  await page.goto('http://localhost/');
+  const region=page.getByRole('region',{name:'Create a Google Calendar event'});
+  await region.getByText(fields.title,{exact:true}).waitFor();
+  assert.equal(await region.getByRole('button',{name:'Edit details',exact:true}).count(),0,phase);
+  if(phase==='rejected'){
+   assert.match(await region.innerText(),/Return to your group to review the current plan/);
+  }else{
+   assert.match(await region.innerText(),/update the plan on the group board/);
+   assert.equal(await region.getByRole('button',{name:phase==='ready'?'Confirm and create event':'Authorize this event with Google',exact:true}).count(),1,phase);
+  }
+ }
+ state={phase:'review',version:'fixture-manual-review',fields};
+ await page.goto('http://localhost/');
+ const manual=page.getByRole('region',{name:'Create a Google Calendar event'});
+ await manual.getByText(fields.title,{exact:true}).waitFor();
+ await manual.getByRole('button',{name:'Edit details',exact:true}).click();
+ assert.equal(await manual.getByLabel('Event title').inputValue(),fields.title);
+ assert.deepEqual(operations,['GET','GET','GET','GET','GET']);
+});

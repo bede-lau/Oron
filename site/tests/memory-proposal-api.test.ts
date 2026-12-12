@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {DatabaseSync, type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
 import type {Data} from '../lib/oron/store.ts';
@@ -132,6 +133,29 @@ test('answer anchor lookup finds old outcomes without the recent-list cap and ca
   insert('foreign-message', 'message', {role: 'assistant', conversationId: 'conversation'}, 'another');
   assert.equal((await request('learning/memory-proposals/anchor?messageId=foreign-message')).status, 404);
   assert.equal((await request('learning/memory-proposals/anchor?messageId=deleted-answer')).status, 404);
+});
+
+test('correcting an answer can recover one pending observation without recording it twice', async t => {
+  const {insert, request, sqlite} = fixture(t);
+  const messageId = 'retry-answer', userMessageId = 'retry-user', conversationId = 'conversation', taskCaptureId = 'retry-capture';
+  const objective = 'Restore this digest observation';
+  const outboxId = 'outcome-outbox-' + createHash('sha256').update('owner\0' + messageId).digest('hex').slice(0, 40);
+  insert(userMessageId, 'message', {role: 'user', conversationId, content: objective});
+  insert(messageId, 'message', {role: 'assistant', conversationId, taskCaptureId, content: {summary: 'Fixture reply'}});
+  sqlite.prepare('UPDATE records SET created_at=2 WHERE id=?').run(messageId);
+  insert(taskCaptureId, 'task-capture', {conversationId, expiresAt: Date.now()+60_000});
+  insert(outboxId, 'outcome-outbox', {messageId, userMessageId, conversationId, taskCaptureId, result: 'answered',
+    status: 'retryable', reason: 'storage_unavailable', attempts: 1, nextAttemptAt: 0});
+
+  const anchor = 'learning/memory-proposals/anchor?messageId=' + messageId;
+  const recovered = await request(anchor);
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+  assert.deepEqual(recovered.body.outcome, {id: recovered.body.outcome.id, objective, result: 'answered',
+    conversationId, observableResult: {messageId}});
+  assert.deepEqual((await request(anchor)).body, recovered.body);
+  const observations = sqlite.prepare("SELECT id FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").all(messageId);
+  assert.deepEqual(observations.map(item => item.id), [recovered.body.outcome.id]);
+  assert.equal(sqlite.prepare('SELECT id FROM records WHERE id=?').get(outboxId), undefined);
 });
 
 test('approval route returns conflict for a concurrently edited memory', async t => {

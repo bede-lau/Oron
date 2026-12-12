@@ -74,3 +74,18 @@ for(const primary of ['unauthorized','permission','quota'] as const){
   assert.equal(calendar.status,primary==='unauthorized'?'revoked':'ready');
  });
 }
+
+for (const [outcomes,status] of [
+  [['unauthorized','permission','timeout'],401],
+  [['permission','unauthorized','limited'],401],
+  [['limited','missing','timeout'],404],
+] as const) test('Three Gmail details retain strongest evidence in order ' + outcomes.join('/'),async ()=>{
+ const wave=detailWave(), client=new GoogleClient('synthetic',{fetcher:wave.fetcher});
+ const done=assert.rejects(client.listGmail('in:inbox',4),error=>{
+  assert.ok(error instanceof ProviderApiError);
+  assert.equal(error.status,status);
+  return true;
+ });
+ await wave.finish(...outcomes);
+ await done;
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import type {StudentWatchReview,StudentWatchView,WatchScheduleReview} from '@/lib/oron/student-public-watch';
@@ -249,27 +249,20 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
  useEffect(()=>{
   if(notice&&(document.activeElement===document.body||document.activeElement===notice.origin))document.getElementById(articleId(notice.id))?.focus();
  },[notice]);
- const applyWatchList=(result:WatchList,sequence:number)=>{
-  if(sequence!==listSequence.current)return false;
-  setRows(result.watches);setTopicWatches(result.topicWatches===true);
-  setDeleteReview(current=>current&&result.watches.some(row=>row.id===current.review.watch.id&&row.version===current.version)?current:null);
-  return true;
- };
- const readWatchList=async(signal?:AbortSignal)=>{
+ const readWatchList=useCallback(async(signal?:AbortSignal)=>{
   const sequence=++listSequence.current;
   const result=await request<WatchList>(path,{signal});
-  applyWatchList(result,sequence);
-  return result;
- };
- useEffect(()=>{const c=new AbortController();
-  const sequence=++listSequence.current;
-  void request<WatchList>(path,{signal:c.signal}).then(result=>{
-   if(c.signal.aborted||sequence!==listSequence.current)return;
+  if(!signal?.aborted&&sequence===listSequence.current){
    setRows(result.watches);setTopicWatches(result.topicWatches===true);
    setDeleteReview(current=>current&&result.watches.some(row=>row.id===current.review.watch.id&&row.version===current.version)?current:null);
-  }).catch(()=>{if(!c.signal.aborted)setError('Could not load your watches.');});
-  return ()=>c.abort();
+  }
+  return result;
  },[]);
+ useEffect(()=>{
+  const controller=new AbortController();
+  void readWatchList(controller.signal).catch(()=>{if(!controller.signal.aborted)setError('Could not load your watches.');});
+  return ()=>controller.abort();
+ },[readWatchList]);
  async function act(fn:()=>Promise<void>){
   if(busy)return;
   setBusy(true);setError('');setNotice(null);try{await fn();}catch(e){setError(e instanceof Error?e.message:'Could not update your watch.');}finally{setBusy(false);}

@@ -2,13 +2,15 @@
  * Workflow lineage checks shared by the runner adapters, chat append, and the
  * learning lifecycle (qualification revalidates every contributing run).
  */
-import { get, settings, type RecordItem } from './store';
+import { db, get, settings, type RecordItem } from './store';
 import { HttpError } from './auth';
 import { isSourceEligible } from './knowledge';
 import { filterEligibleAutoMemories } from './auto-memory';
 import type { GoogleConnectionGuard } from './conversations';
 import { sha256Hex, type WorkflowRun } from './workflow-contracts';
 import { sourceRevisionMatches } from './source-revision-proof';
+import { inheritedSourceGuard } from './inherited-source-proof';
+import { wikiRevisionMatches } from './wiki-revision';
 import { currentPrivacyRevision } from './workflow-store';
 
 /** Current Google connection. The guard value stays transient; only its fingerprint is ever persisted. */
@@ -37,7 +39,12 @@ export async function lineageCurrent(owner: string, run: WorkflowRun) {
     if (rows.some((row, index) => !row || row.updatedAt !== memoryRefs[index]!.updatedAt)) return false;
     if ((await filterEligibleAutoMemories(owner, rows as RecordItem[])).length !== rows.length) return false;
   }
-  for (const ref of run.lineage.wikiRevisions ?? []) { const page = await get(owner, 'wiki-page', ref.id); if (!page || page.updatedAt !== ref.updatedAt) return false; }
+  for (const ref of run.lineage.wikiRevisions ?? []) {
+    const page = await get(owner, 'wiki-page', ref.id);
+    if (!page || !wikiRevisionMatches(page, ref)) return false;
+  }
+  const inherited = inheritedSourceGuard(owner, run.lineage.inheritedSourceProof);
+  if (inherited.sql && !await db().prepare('SELECT 1 WHERE 1=1' + inherited.sql).bind(...inherited.bindings).first()) return false;
   for (const used of run.lineage.connections ?? []) { const current = await googleConnection(owner); if (!current || current.ref.fingerprint !== used.fingerprint || current.ref.field !== used.field) return false; }
   const gmailGeneration = run.lineage.sourceRevisions.some(ref => ref.gmailProof) ? (await settings(owner)).googleConnectionId ?? null : null;
   for (const ref of run.lineage.sourceRevisions) {

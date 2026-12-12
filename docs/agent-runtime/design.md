@@ -19,6 +19,7 @@ The signed relay returns OpenAI response items to the existing Site planner. The
 | Component | Extension and verification |
 | --- | --- |
 | Signed interpretation relay | Register an allowed role at the existing allowlist. The runtime test signs a fixture Gmail interpretation, verifies the unchanged function-call response and disabled storage, and confirms an unknown role never reaches the provider. CI runs the signed runtime suite without private data or credentials. |
+| Default Chromium cleanup | The website adapter owns the browser process and escalates from a stalled close. The runtime fixture checks actual owned-child exit and verified HTML evidence, with a local Chromium check available through the same seam. |
 
 - [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
 - [Playwright network controls](https://playwright.dev/docs/network)

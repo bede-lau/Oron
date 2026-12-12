@@ -118,6 +118,10 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
   await segment('scheduler-cursor',()=>keySet(cursorKey,String(next)),undefined);
   if(completed<tasks.length)result.deferred={remaining:tasks.length-completed};
  }
+ // Upgrade work uses spare time and stays outside the delivery task cursor and response counts.
+ if(schedulerCredential&&!overloaded()&&Date.now()-startedAt<20_000){
+  await segment('legacy-workflow-erase-repair',async()=>(await import('./conversations')).repairLegacyWorkflowErase(db(),owner),undefined);
+ }
  await segment('receipt',()=>keySet('last-service-tick:'+owner,new Date().toISOString()),undefined);
  result.brief=await segment('brief',()=>getBriefStatus(owner),{error:'Brief status needs attention.'});
  await (async()=>{try{

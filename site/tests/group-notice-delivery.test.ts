@@ -302,3 +302,55 @@ test('a mixed board sends only separately opted-in generic notices and fences a 
  assert.equal((await f.request(invited,path+'/'+f.group.id)).status,404);
  assert.equal((await f.get(a)).pilotPaused,true);
 });
+
+// Historical property for 8d9aaa7d. The same rules apply after several plan revisions.
+for (const revisions of [1, 2, 3]) {
+ for (const deliveryOffset of [-1, 0, 1]) {
+  test(`Current group notice after ${revisions} revisions at start offset ${deliveryOffset}`, async t => {
+   let now = noon;
+   t.mock.method(Date, 'now', () => now);
+   const f = await fixture();
+   t.after(f.close);
+   await f.enable(b);
+   let plan = (await f.propose()).plan;
+   for (let index = 0; index < revisions; index++) {
+    const prior = plan;
+    plan = (await f.post(a, {
+     operation: 'reschedule-plan', planId: prior.id, start: prior.start + hour, end: prior.end + hour,
+    })).plan;
+    assert.notEqual(plan.id, prior.id);
+   }
+   assert.equal(f.receipts().length, revisions + 1);
+
+   now = plan.start + deliveryOffset;
+   await f.tick(now);
+   const expected = deliveryOffset < 0 ? 'sent' : 'cancelled';
+   const notices = (await f.get(b)).notices.filter((notice: Data) => ['proposed', 'time-changed'].includes(notice.kind));
+   assert.equal(notices.length, revisions + 1);
+   const current = notices.find((notice: Data) => notice.planId === plan.id);
+   assert.ok(current);
+   assert.equal(current.delivery, expected);
+   const earlier = notices.filter((notice: Data) => notice.id !== current.id);
+   assert.deepEqual(earlier.map((notice: Data) => notice.delivery), Array(revisions).fill('cancelled'));
+   const sends = expected === 'sent' ? [{ chatId: '202', text: f.groupNoticeMessage }] : [];
+   assert.deepEqual(f.sends, sends);
+   await f.tick(now + 1);
+   assert.deepEqual(f.sends, sends);
+  });
+ }
+}
+
+for(const proof of ['missing','explicit null'] as const)test('historical group response delivery requires current proof: '+proof,async t=>{
+ t.mock.method(Date,'now',()=>noon);
+ const f=await fixture();t.after(f.close);
+ await f.enable(b);const plan=(await f.propose()).plan;
+ await f.enable(a);
+ await f.post(a,{operation:'accept-plan',planId:plan.id});
+ await f.post(b,{operation:'accept-plan',planId:plan.id});
+ await f.post(a,{operation:'withdraw-plan-vote',planId:plan.id});
+ const update=proof==='missing'?"json_remove(data,'$.plan.latestResponseNotice','$.plan.unavailableBy')":
+  "json_set(json_remove(data,'$.plan.unavailableBy'),'$.plan.latestResponseNotice',NULL)";
+ f.sqlite.prepare('UPDATE records SET data='+update+' WHERE id=?').run(f.group.id);
+ await f.tick();await f.tick();
+ assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
+});

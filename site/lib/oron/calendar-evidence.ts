@@ -6,6 +6,7 @@ import {settings,type Data} from './store';
 import type {GoogleConnectionGuard} from './conversations';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {shortDate} from './calendar-availability';
+import {calendarConnectionIdentity,calendarEventUrl,calendarReadIds,readCalendarEventPages,type CalendarReadOptions} from './calendar-events-read';
 
 /**
  * Evidence preflight for a booking that names an outside event or accepted
@@ -20,9 +21,6 @@ const GMAIL_READ_SCOPE='https://www.googleapis.com/auth/gmail.readonly';
 const MAX_QUERIES=2;
 const MAX_MESSAGES=8;
 const SEARCH_TIMEOUT_MS=12_000;
-const CALENDAR_TIMEOUT_MS=10_000;
-const MAX_PAGES=3;
-const MAX_RESPONSE_BYTES=256_000;
 const RECENCY='newer_than:120d';
 
 export type OutsideEvent={name:string;terms:string[];quoted:boolean};
@@ -378,7 +376,6 @@ export function readEmailEvidence(document:SourceDocument,anchor:{date:string|nu
 // ------------------------------------------------------------- Gmail search
 
 export type EvidenceSearchOptions={token?:()=>Promise<string>;createClient?:(token:string,timeoutMs:number)=>Pick<GoogleClient,'listGmailWithCalendarParts'>;now?:()=>number;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void};
-const connectionIdentity=(value:Record<string,unknown>)=>value.googleConnectionId??value.googleRefreshToken??value.googleAccessToken;
 export function sameGuard(left:GoogleConnectionGuard|undefined,right:GoogleConnectionGuard|undefined){return !left||!right||(left.field===right.field&&left.value===right.value);}
 function connectionGuardOf(current:Record<string,unknown>):GoogleConnectionGuard{
  return current.googleRefreshToken?{field:'googleRefreshToken',value:String(current.googleRefreshToken)}:{field:'googleAccessToken',value:String(current.googleAccessToken||'')};
@@ -405,7 +402,7 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
  }
  // The same Google account must hold before the token, after it, and after the read; otherwise nothing read is trusted.
  const afterToken=current?await settings(owner).catch(()=>null):null;
- if(current&&(!afterToken||connectionIdentity(current)!==connectionIdentity(afterToken)))return none('unavailable','The Google connection changed during the Gmail check, so the acceptance email could not be confirmed.');
+ if(current&&(!afterToken||calendarConnectionIdentity(current)!==calendarConnectionIdentity(afterToken)))return none('unavailable','The Google connection changed during the Gmail check, so the acceptance email could not be confirmed.');
  const guard=afterToken?connectionGuardOf(afterToken):undefined;
  const timeoutMs=Math.max(1000,Math.min(10_000,SEARCH_TIMEOUT_MS-(now()-started)));
  const client=(options.createClient??((accessToken:string,ms:number)=>new GoogleClient(accessToken,{maxContentChars:24_000,timeoutMs:ms})))(token,timeoutMs);
@@ -489,28 +486,14 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
   return !item.lumaEvent||!confirmedByLumaEvent.get(item.lumaEvent)?.some(isLaterMatching);
  }).map(item=>item.ref);
  const afterRead=current?await settings(owner).catch(()=>null):null;
- if(current&&(!afterRead||connectionIdentity(current)!==connectionIdentity(afterRead)))return none('unavailable','The Google connection changed during the Gmail check, so the acceptance email could not be confirmed.');
+ if(current&&(!afterRead||calendarConnectionIdentity(current)!==calendarConnectionIdentity(afterRead)))return none('unavailable','The Google connection changed during the Gmail check, so the acceptance email could not be confirmed.');
  if(guard)options.onConnectionGuard?.(guard);
  return {status:'searched',messages:live,pending,detail:live.length?`Checked the connected Gmail account for the acceptance email (${live.length} match${live.length===1?'':'es'}).`:conflicts?'The matching email carries contradictory event details, so Oron did not draft from it.':cancelled?'The only matching email is a cancellation.':'No matching acceptance email was found in the connected Gmail account.',query:usedQuery,conflicts,cancelled,guard,...(!live.length&&lumaCancellations.size?{registrationCancellations:[...lumaCancellations.values()].map(item=>item.ref)}:{})};
 }
 
 // ------------------------------------------------------ Calendar duplicate read
 
-async function boundedJson(response:Response):Promise<Record<string,unknown>>{
- if(!response.body)throw new Error('empty calendar response');
- const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
- try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_RESPONSE_BYTES)throw new Error('calendar response too large');chunks.push(value);}}
- catch(error){await reader.cancel().catch(()=>undefined);throw error;}
- const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
- const value:unknown=JSON.parse(new TextDecoder().decode(bytes));
- if(!isRecord(value))throw new Error('invalid calendar response');
- return value;
-}
 const isSelfDeclined=(attendees:unknown)=>Array.isArray(attendees)&&attendees.some(item=>isRecord(item)&&item.self===true&&item.responseStatus==='declined');
-function eventUrl(value:unknown,id:string){
- if(typeof value==='string'){try{const url=new URL(value);if(url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&(url.hostname==='calendar.google.com'||url.hostname==='www.google.com'&&url.pathname==='/calendar/event'))return url.href;}catch{/* fall through */}}
- return 'https://calendar.google.com/calendar/u/0/r/eventedit/'+encodeURIComponent(id);
-}
 /** Confirmation-grade title agreement: normalized exact equality, or equality after the known confirmation-subject
  * aliases ("Registration approved for X", "You're in! X") are stripped. Containment and token overlap are never
  * confirmation ("London Tech Meetup" vs "London Tech Meetup Afterparty"); callers treat them as ambiguity only. */
@@ -541,44 +524,21 @@ function titlesPlausiblyRelated(left:string,right:string):boolean{
  return shared>=2&&shared/(a.size+b.size-shared)>=0.4;
 }
 export type InviteTarget={calendarIds:string[];date:string;timeZone:string;title:string|null;terms?:string[];start?:number|null;end?:number|null;uid?:string|null;location?:string|null;/** Explicit owner title/time: a UID match with different details is a question, not completion. */explicitTitle?:boolean;explicitTime?:boolean};
-export type InviteLookupOptions={fetcher?:typeof fetch;token?:()=>Promise<string>;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void};
+export type InviteLookupOptions=CalendarReadOptions;
 /**
  * Live, bounded read of the anchored day on primary plus connected calendars.
  * Identity (iCalUID) and exact interval + agreeing title count as a match;
  * cancelled, self-declined or merely similar events never confirm anything.
  */
 export async function findExistingInvite(owner:string,target:InviteTarget,options:InviteLookupOptions={}):Promise<InviteLookup>{
- const calendars=[...new Set(target.calendarIds.filter(id=>typeof id==='string'&&id.length>0&&id.length<=200&&!/[\r\n\0]/.test(id)))];
- if(!calendars.length)return {status:'unavailable',reason:'no calendar is connected',events:[]};
- const before=options.token?null:await settings(owner).catch(()=>null);
- if(!options.token&&!before?.googleAccessToken)return {status:'unavailable',reason:'Google Calendar is not connected',events:[]};
- let token:string;
- try{token=await (options.token??(()=>googleToken(owner)))();}
- catch(error){return {status:'unavailable',reason:error instanceof Error&&/reconnect|expired|revoked/i.test(error.message)?'Google access needs reconnecting':'Google access could not be refreshed',events:[]};}
- const initial=options.token?null:await settings(owner).catch(()=>null);
- const identity=(value:Record<string,unknown>)=>value.googleConnectionId??value.googleRefreshToken??value.googleAccessToken;
- if(before&&(!initial||identity(before)!==identity(initial)))return {status:'unavailable',reason:'the Google connection changed during the check',events:[]};
- if(initial)options.onConnectionGuard?.(connectionGuardOf(initial));
- const fetcher=options.fetcher??fetch;
- const dayStart=zonedTimeToUtc(target.date,'00:00',target.timeZone);
- const dayEnd=Math.max(zonedTimeToUtc(addLocalDays(target.date,1),'00:00',target.timeZone),target.end??0);
- const signal=AbortSignal.timeout(CALENDAR_TIMEOUT_MS);
  const events:ExistingInvite[]=[];
- for(const calendarId of calendars){
-  let pageToken:string|undefined;
-  for(let page=0;;page++){
-   if(page>=MAX_PAGES)return {status:'unavailable',reason:'the calendar has more events that day than one check can read',events:[]};
-   const url=new URL('https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(calendarId)+'/events');
-   url.search=new URLSearchParams({timeMin:new Date(dayStart).toISOString(),timeMax:new Date(dayEnd).toISOString(),singleEvents:'true',orderBy:'startTime',maxResults:'250',timeZone:target.timeZone,fields:'nextPageToken,items(id,status,summary,start,end,location,iCalUID,eventType,htmlLink,attendees(self,responseStatus))',...(pageToken?{pageToken}:{})}).toString();
-   let response:Response;
-   try{response=await fetcher(url,{headers:{Authorization:'Bearer '+token},redirect:'manual',signal});}
-   catch{return {status:'unavailable',reason:'Google Calendar did not respond in time',events:[]};}
-   if(response.status===401||response.status===403)return {status:'unavailable',reason:'Google denied read access to the calendar',events:[]};
-   if(!response.ok)return {status:'unavailable',reason:'Google Calendar returned an error',events:[]};
-   let result:Record<string,unknown>;
-   try{result=await boundedJson(response);}catch{return {status:'unavailable',reason:'the calendar response could not be read completely',events:[]};}
-   if(!Array.isArray(result.items))return {status:'unavailable',reason:'the calendar returned an invalid event list',events:[]};
-   for(const item of result.items){
+ const failure=await readCalendarEventPages(owner,calendarReadIds(target.calendarIds),options,{
+  get timeZone(){return target.timeZone;},inviteConnectionGuard:connectionGuardOf,
+  window:()=>[zonedTimeToUtc(target.date,'00:00',target.timeZone),Math.max(zonedTimeToUtc(addLocalDays(target.date,1),'00:00',target.timeZone),target.end??0)],
+  fields:()=> 'nextPageToken,items(id,status,summary,start,end,location,iCalUID,eventType,htmlLink,attendees(self,responseStatus))',
+  consume(items,calendarId){
+   if(!Array.isArray(items))return 'the calendar returned an invalid event list';
+   for(const item of items){
     if(!isRecord(item)||typeof item.id!=='string'||!/^[a-zA-Z0-9_@.-]{1,1024}$/.test(item.id))continue;
     if(item.status==='cancelled'||isSelfDeclined(item.attendees))continue;
     const start=isRecord(item.start)?item.start:{},end=isRecord(item.end)?item.end:{};
@@ -587,7 +547,7 @@ export async function findExistingInvite(owner:string,target:InviteTarget,option
     else{startMs=typeof start.dateTime==='string'?Date.parse(start.dateTime):NaN;endMs=typeof end.dateTime==='string'?Date.parse(end.dateTime):NaN;if(!Number.isFinite(startMs)||!Number.isFinite(endMs))continue;}
     const summary=typeof item.summary==='string'?item.summary:'';
     const iCalUID=typeof item.iCalUID==='string'?item.iCalUID:null;
-    const base={id:item.id,calendarId,title:summary,start:startMs,end:endMs,allDay,location:typeof item.location==='string'?item.location:'',url:eventUrl(item.htmlLink,item.id),iCalUID,eventType:typeof item.eventType==='string'?item.eventType:'default'};
+    const base={id:item.id,calendarId,title:summary,start:startMs,end:endMs,allDay,location:typeof item.location==='string'?item.location:'',url:calendarEventUrl(item.htmlLink,item.id),iCalUID,eventType:typeof item.eventType==='string'?item.eventType:'default'};
     const sameInterval=typeof target.start==='number'&&typeof target.end==='number'&&startMs===target.start&&endMs===target.end;
     const occurrenceDate=localDateTime(startMs,target.timeZone).date;
     if(target.uid&&iCalUID&&iCalUID===target.uid){
@@ -608,17 +568,13 @@ export async function findExistingInvite(owner:string,target:InviteTarget,option
     const venue=venuesAgree(base.location,target.location);
     events.push({...base,level:sameInterval&&venue!==false?'exact':'similar'});
    }
-   if(result.nextPageToken===undefined||result.nextPageToken===null||result.nextPageToken==='')break;
-   if(typeof result.nextPageToken!=='string'||result.nextPageToken.length>2000)return {status:'unavailable',reason:'the calendar returned an invalid continuation',events:[]};
-   pageToken=result.nextPageToken;
-  }
+  },
+ });
+ if(failure)return {status:'unavailable',reason:failure.reason,events:[]};
+ for(const level of ['identity','exact']){
+  const matches=events.filter(event=>event.level===level);
+  if(matches.length)return matches.length===1?{status:'match',event:matches[0],events}:{status:'ambiguous',events};
  }
- if(initial){const afterRead=await settings(owner).catch(()=>null);if(!afterRead||identity(initial)!==identity(afterRead))return {status:'unavailable',reason:'the Google connection changed during the check',events:[]};}
- const identityMatches=events.filter(event=>event.level==='identity'),exactMatches=events.filter(event=>event.level==='exact');
- if(identityMatches.length===1)return {status:'match',event:identityMatches[0],events};
- if(identityMatches.length>1)return {status:'ambiguous',events};
- if(exactMatches.length===1)return {status:'match',event:exactMatches[0],events};
- if(exactMatches.length>1)return {status:'ambiguous',events};
  if(events.length)return {status:'ambiguous',events};
  return {status:'none',events};
 }
@@ -712,13 +668,13 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
   // Exactly one candidate email matching exactly one existing invitation settles it: the same ICS UID on the same
   // occurrence date, or the exact interval with an equal title. Explicit owner fields (time, title, venue) must
   // agree with that invitation too; otherwise the owner is asked and the known fields are kept.
-  const occurrence=(item:ExistingInvite)=>item.allDay?localDateTime(item.start,timeZone).date:localDateTime(item.start,timeZone).date;
+  const occurrence=(item:ExistingInvite)=>localDateTime(item.start,timeZone).date;
   const matches=(candidate:EmailEvidence,item:ExistingInvite)=>(!!candidate.uid&&item.iCalUID===candidate.uid&&occurrence(item)===candidate.date)||(candidate.start!==null&&candidate.end!==null&&item.start===candidate.start&&item.end===candidate.end&&titlesAgree(item.title,candidate.title));
   const ownerAgrees=(item:ExistingInvite)=>(!input.user.slot||(item.start===input.user.slot.start&&item.end===input.user.slot.end))&&(!input.user.title||titlesAgree(item.title,input.user.title))&&(!input.user.location||venuesAgree(item.location,input.user.location)!==false);
   const settled=candidates.map(candidate=>({candidate,events:lookup.events.filter(item=>matches(candidate,item))})).filter(entry=>entry.events.length===1);
-  if(settled.length===1&&gmail.conflicts===0&&!dateCoverageIncomplete&&ownerAgrees(settled[0].events[0]))return {kind:'existing',event:settled[0].events[0],evidence:settled[0].candidate,refs:[calendarRef(settled[0].events[0]),gmailRef(settled[0].candidate)],guard};
   if(settled.length===1&&gmail.conflicts===0&&!dateCoverageIncomplete){
-   const found=settled[0].events[0];
+   const {candidate,events:[found]}=settled[0];
+   if(ownerAgrees(found))return {kind:'existing',event:found,evidence:candidate,refs:[calendarRef(found),gmailRef(candidate)],guard};
    return {kind:'ambiguous',question:`Your calendar already has ${found.title||'(untitled)'} (${formatInterval(found.start,found.end,timeZone,found.allDay)}${found.location?`, ${found.location}`:''}), which differs from what you gave me. Is that the same event, or should I add a separate one?`,known,refs:[calendarRef(found),...refs],guard};
   }
   return {kind:'ambiguous',question:emailQuestion(),known,refs:[...lookup.events.slice(0,3).map(calendarRef),...refs],guard};

@@ -204,3 +204,21 @@ test('provider network diagnostics use safe enums and omit the raw fetch error',
   }]);
   assert.doesNotMatch(JSON.stringify(diagnostics),/private-token|private sentinel|Chrono|folder_123|https:/);
 });
+
+for (const mode of ['list','search','export'] as const) test('Drive fixture fetcher stays detached for ' + mode, async ()=>{
+ const requests:URL[]=[],boundReceivers:boolean[]=[];
+ const fetcher=async function(this:unknown,input:RequestInfo|URL){
+  boundReceivers.push(this !== undefined);
+  const url=new URL(String(input));requests.push(url);
+  if(url.pathname.endsWith('/export'))return new Response('Fixture document body',{headers:{'content-type':'text/plain'}});
+  if(url.pathname.endsWith('/file_123'))return Response.json({id:'file_123',name:'Fixture document',mimeType:'application/vnd.google-apps.document',modifiedTime:modified});
+  return Response.json({files:[]});
+ };
+ const client=new GoogleClient('synthetic',{fetcher:fetcher as typeof fetch});
+ if(mode==='list')assert.deepEqual(await client.listDrive(),[]);
+ if(mode==='search')assert.deepEqual((await client.searchDriveByName('Fixture document')).documents,[]);
+ if(mode==='export')assert.match((await client.readDrive('file_123')).content,/Fixture document body/);
+ assert.equal(requests.length,mode==='export'?2:1);
+ assert.ok(requests.every(url=>url.hostname==='www.googleapis.com'));
+ assert.ok(boundReceivers.every(bound=>!bound),'a native fetcher must be invoked detached for each provider call');
+});

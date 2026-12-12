@@ -24,7 +24,8 @@ type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Da
 function fixture(t:{after:(fn:()=>void)=>void},sources:Data[]){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
- const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...bound:SQLInputValue[])=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)||null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
+ const hooks:{beforeAll?:(sql:string)=>void}={};
+ const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...bound:SQLInputValue[])=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)||null,all:async()=>{hooks.beforeAll?.(sql);return {results:sqlite.prepare(sql).all(...values)};},run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
  environment.DB={prepare,batch:async(statements:Statement[])=>{sqlite.exec('BEGIN');try{const results=[];for(const statement of statements)results.push(await statement.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
  const insert=(id:string,kind:string,data:Data)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run(id,'owner',kind,JSON.stringify(data));
  for(const source of sources){
@@ -33,7 +34,7 @@ function fixture(t:{after:(fn:()=>void)=>void},sources:Data[]){
   insert(`doc-${sourceId}`,'source-document',{sourceIds:[sourceId],sourceId,documentId,title:source.title,url:documentUrl,content:source.content,parentRevision:1,syncToken:'sync-1',capturedAt:123,provider:source.provider,partial:source.partial===true});
  }
  const originalFetch=globalThis.fetch;t.after(()=>{globalThis.fetch=originalFetch;});
- return {sqlite,insert};
+ return {sqlite,insert,hooks};
 }
 const modelResponse=(value:unknown)=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}]});
 
@@ -71,6 +72,21 @@ test('compiler rejects unknown evidence IDs and generated hyperlinks',async t=>{
  await assert.rejects(compileWiki('owner'),/unverified link/);
  globalThis.fetch=(async()=>modelResponse({pages:[{title:'Unverified embed',content:'A note. <img src="//unverified.example/pixel">',evidenceIds:['doc-drive'],relatedTitles:[]}]})) as typeof fetch;
  await assert.rejects(compileWiki('owner'),/unverified link or HTML/);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='wiki-page'").get()?.count,0);
+});
+
+test('compiler never sends evidence after a source refresh replaces the selected capture',async t=>{
+ const {sqlite,hooks}=fixture(t,[{id:'drive',provider:'drive',title:'Plan',documentUrl:'https://drive.example/plan',content:'Original evidence.'}]);
+ hooks.beforeAll=sql=>{
+  if(!sql.includes('WITH ranked AS'))return;
+  hooks.beforeAll=undefined;
+  sqlite.exec("BEGIN; UPDATE records SET data=json_set(data,'$.revision',2,'$.docSyncToken','sync-2') WHERE id='drive'; UPDATE records SET data=json_set(data,'$.parentRevision',2,'$.syncToken','sync-2','$.content','Replacement evidence.') WHERE id='doc-drive'; COMMIT");
+ };
+ let calls=0;
+ globalThis.fetch=(async()=>{calls++;return modelResponse({pages:[{title:'Plan note',content:'A draft.',evidenceIds:['doc-drive'],relatedTitles:[]}]});}) as typeof fetch;
+ const result=await compileWiki('owner').catch(error=>error);
+ assert.equal(calls,0,'the model must not receive the replacement capture');
+ assert.match(String(result),/index changed or expired/);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='wiki-page'").get()?.count,0);
 });
 

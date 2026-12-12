@@ -1403,3 +1403,15 @@ test('an invited student explicitly creates a private Telegram watch and revokin
  assert.equal((await f.list(actor))[0].status,'revoked','restoring a workspace does not reactivate a watch from the previous generation');
  f.advance();await f.signed();assert.equal(f.reads.length,reads);assert.equal(f.sends.length,chatReplies+1);
 });
+
+// Historical fix 84cae8ab
+for(const baseline of [null,'stored-success'])for(const recorded of [null,4])test('Legacy unavailable watch projects only its saved evidence: '+(baseline??'missing')+' / '+recorded,async t=>{
+ const f=await setup(t);f.allow([a]);const watch=(await f.save(a,(await f.review(a)).data.token)).data;
+ const priorOutcome='Source unavailable; previous baseline retained',checkedAt=Date.now()-13_000;
+ f.sqlite.prepare("UPDATE records SET data=json_set(json_remove(data,'$.verifiedAt','$.failureAt','$.failureReason'),'$.baseline',?,'$.checkedAt',?,'$.consecutiveFailures',?,'$.outcome',?) WHERE id=?").run(baseline,checkedAt,recorded,priorOutcome,watch.id);
+ const [view]=await f.list(a);
+ assert.deepEqual({outcome:view.outcome,failureAt:view.failureAt,verifiedAt:view.verifiedAt,consecutiveFailures:view.consecutiveFailures},{
+  outcome:baseline?priorOutcome:'Source could not be verified',failureAt:checkedAt,verifiedAt:null,consecutiveFailures:recorded??0,
+ });
+ assert.equal(f.reads.length,0);
+});

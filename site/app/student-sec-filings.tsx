@@ -1,10 +1,10 @@
 'use client';
 
-import {useEffect,useRef,useState} from 'react';
+import {useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import type {StudentSecFilingsResult} from '@/lib/oron/student-sec-filings';
-import {request} from './oron-shared';
+import {useStudentRead} from './student-read-request';
 
 const issuers = {AAPL:'Apple (AAPL)', MSFT:'Microsoft (MSFT)'} as const;
 type Issuer = keyof typeof issuers;
@@ -14,39 +14,23 @@ const utc = new Intl.DateTimeFormat('en-GB', {dateStyle:'medium',timeStyle:'shor
 export default function StudentSecFilings(){
   const [issuer,setIssuer] = useState<Issuer|''>('');
   const [result,setResult] = useState<StudentSecFilingsResult|null>(null);
-  const [error,setError] = useState('');
-  const [busy,setBusy] = useState(false);
-  const active = useRef<AbortController|null>(null);
-  useEffect(()=>()=>active.current?.abort(),[]);
+  const {busy:pending,error,setError,cancel,run,inFlight}=useStudentRead('/api/student-workspace/sec-filings','Unable to check filings. Try again.',{exclusive:true});
+  const busy=!!pending;
 
   function chooseIssuer(value:Issuer|''){
-    active.current?.abort();
-    active.current=null;
+    cancel();
     setIssuer(value);
     setResult(null);
     setError('');
-    setBusy(false);
   }
 
   async function check(){
-    if(!issuer||active.current)return;
-    const controller=new AbortController();
-    active.current=controller;
-    setBusy(true);
-    setError('');
+    if(!issuer||inFlight())return;
     setResult(null);
-    try{
-      const reply=await request<StudentSecFilingsResult>('/api/student-workspace/sec-filings',{
-        method:'POST',signal:controller.signal,body:JSON.stringify({issuer}),
-      });
-      if(active.current!==controller)return;
+    await run<StudentSecFilingsResult>('check',{issuer},reply=>{
       if(reply.issuer!==issuer)throw Error('The filing response did not match your selected company. Try again.');
       setResult(reply);
-    }catch(e){
-      if(active.current===controller)setError(e instanceof Error?e.message:'Unable to check filings. Try again.');
-    }finally{
-      if(active.current===controller){active.current=null;setBusy(false);}
-    }
+    });
   }
 
   return <Card render={<section/>} aria-labelledby="student-sec-title" className="settings-card space-y-3">

@@ -509,3 +509,31 @@ test('delivery identity and target validation rejects non-private, mismatched an
   assert.throws(() => validateDelivery({ ...d, accountId: 'other@s.whatsapp.net' }, accountId), /invalid or non-private/);
   assert.throws(() => validateDelivery({ ...d, id: '../x' }, accountId), /invalid or non-private/);
 });
+
+for (const endpoint of ['events', 'invalidate', 'outbox']) test('Site bridge deadlines propagate for ' + endpoint, async () => {
+  const controller = new AbortController();
+  const reason = new DOMException('fixture request deadline expired', 'TimeoutError');
+  let duration, calls = 0, registration;
+  const entered = new Promise(resolve => { registration = resolve; });
+  const pending = serviceRequest({
+    origin: 'https://oron.chatgpt.site', token: 'synthetic', endpoint, body: {},
+    timeoutSignal: milliseconds => { duration = milliseconds; return controller.signal; },
+    fetchImpl: async (url, options) => {
+      calls++;
+      assert.ok(url.endsWith('/' + endpoint));
+      registration(options.signal);
+      assert.ok(options.signal instanceof AbortSignal, 'the service request must carry a deadline');
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), {once:true}));
+    },
+  });
+  const rejected = assert.rejects(pending, error => error === reason);
+  try {
+    assert.equal(await entered, controller.signal, 'all service operations use the supplied deadline');
+    assert.equal(duration, 45_000);
+  } finally {
+    controller.abort(reason);
+    await rejected.catch(() => {});
+  }
+  await rejected;
+  assert.equal(calls, 1);
+});

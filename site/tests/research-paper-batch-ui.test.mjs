@@ -95,3 +95,38 @@ test("the link box never truncates pasted text: over the limit it says so and bl
  ]);
  assert.deepEqual(pageErrors,[]);
 });
+
+test('historical paper text preserves the last arXiv digit until the user removes excess',{timeout:60_000},async t=>{
+ const server=await createServer({configFile:false,root:process.cwd(),appType:"spa",plugins:[react()],resolve:{alias:{"@":process.cwd()}},server:{host:"127.0.0.1",port:0}});
+ await server.listen();
+ let browser;
+ t.after(async()=>{await browser?.close();await server.close();});
+ const address=server.httpServer.address();assert.ok(address&&typeof address!=="string");
+ const origin=`http://127.0.0.1:${address.port}`;
+ browser=await chromium.launch({headless:true,executablePath:process.env.ORON_CHROMIUM_PATH||undefined});
+ const context=await browser.newContext();
+ await context.grantPermissions(["clipboard-read","clipboard-write"],{origin});
+ const page=await context.newPage();page.setDefaultTimeout(4000);
+ await page.goto(origin+"/tests/research-paper-batch-harness.html");
+ const area=page.getByLabel("arXiv links from bookmarks or notes"),button=page.getByRole("button",{name:"Preview papers"});
+ await area.waitFor();
+ const url="https://arxiv.org/abs/2601.12345",atLimit="#".repeat(20000-url.length-1)+"\n"+url;
+ for(const excess of [1,17]){
+  const input="#".repeat(excess)+atLimit;
+  await area.fill("");
+  await page.evaluate(value=>navigator.clipboard.writeText(value),input);
+  await area.focus();await page.keyboard.press(`${modifier}+V`);
+  const pasted=await area.inputValue();
+  assert.equal(pasted.length,input.length,"the actual pasted text retains its full length");
+  assert.ok(pasted.endsWith(url),"the last arXiv identifier is intact");
+  assert.equal(await button.isDisabled(),true);
+  assert.equal(await page.evaluate(()=>window.__calls.length),0);
+ }
+ await area.fill(atLimit);
+ assert.equal(await button.isEnabled(),true);
+ await page.evaluate(()=>window.__previews.push({entries:[],invalid:[],overLimit:0,ignoredLines:1}));
+ await button.click();await page.waitForFunction(()=>window.__calls.length===1);
+ const sent=await page.evaluate(()=>window.__calls[0]);
+ assert.equal(sent.path,"/api/wiki/papers/preview");
+ assert.equal(sent.body.text,atLimit);
+});

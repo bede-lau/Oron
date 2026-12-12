@@ -1,10 +1,13 @@
-import {conversationStore,messageCountRecount} from './conversations';
+import {conversationStore,messageCountRecount,repairProvenLegacyWorkflowErase} from './conversations';
 import {db,get,type Data} from './store';
 import {HttpError} from './auth';
 import {behaviorSuppressionStatement} from './behavior-suppression';
 import {behaviorSuppressionKeys} from './behavior-semantic';
+import {pendingWorkspaceForgetKind,pendingWorkspaceForgetPrefix} from './workspace-privacy';
 
 type Row={id:string;kind:string;data:string};
+const rootFenceSql=`SELECT id,data FROM records WHERE owner=? AND kind='forget-tombstone'
+ AND json_extract(data,'$.targetKind')=? AND json_extract(data,'$.targetId')=? ORDER BY created_at,id LIMIT 1`;
 const nestedIds=(refs:unknown)=>Array.isArray(refs)?refs.map((ref:Data)=>ref?.id).filter((id:unknown):id is string=>typeof id==='string'):[];
 function recordReferences(data:Data){
  // Workflow runs keep reviewed-memory/wiki provenance nested in lineage; their derived plan/output joins the closure.
@@ -14,8 +17,7 @@ function recordReferences(data:Data){
 /** Remove a private record, all declared copies and any chat rows carrying its context. */
 export async function forgetPrivateRecord(owner:string,kind:'memory'|'wiki-page',id:string){
  const database=db();
- const rootFence=await database.prepare(`SELECT id,data FROM records WHERE owner=? AND kind='forget-tombstone'
-   AND json_extract(data,'$.targetKind')=? AND json_extract(data,'$.targetId')=? ORDER BY created_at LIMIT 1`).bind(owner,kind,id).first<{id:string;data:string}>();
+ const rootFence=await database.prepare(rootFenceSql).bind(owner,kind,id).first<{id:string;data:string}>();
  const root=await get(owner,kind,id);
  if(!root&&!rootFence)throw new HttpError(404,'That private note was not found.');
  // Continuation digests quoting this note are invalid from now on; they rebuild lazily without it.
@@ -24,24 +26,27 @@ export async function forgetPrivateRecord(owner:string,kind:'memory'|'wiki-page'
 
  // Reuse an interrupted operation when possible. A fence intentionally stores
  // only identifiers and operation metadata, so retry never needs deleted text.
- let operationId:string;
+ const opening:D1PreparedStatement[]=[];
+ const startedAt=Date.now();
  if(rootFence){
-  const existing=JSON.parse(rootFence.data) as Data;
-  operationId=typeof existing.operationId==='string'?existing.operationId:crypto.randomUUID();
-  if(typeof existing.operationId!=='string')await database.prepare("UPDATE records SET data=json_set(data,'$.operationId',?) WHERE owner=? AND kind='forget-tombstone' AND id=?").bind(operationId,owner,rootFence.id).run();
+  if(typeof JSON.parse(rootFence.data).operationId!=='string')opening.push(database.prepare(`UPDATE records SET data=json_set(data,'$.operationId',?)
+    WHERE owner=? AND kind='forget-tombstone' AND id=? AND json_type(data,'$.operationId') IS NOT 'text'`).bind(crypto.randomUUID(),owner,rootFence.id));
  }else{
-  operationId=crypto.randomUUID();const now=Date.now();
   // Conditional insertion lets a concurrent retry join the root operation.
-  await database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
+  opening.push(database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
     SELECT ?,?,'forget-tombstone',?,?,? WHERE EXISTS (SELECT 1 FROM records WHERE owner=? AND kind=? AND id=?)
     AND NOT EXISTS (SELECT 1 FROM records f WHERE f.owner=? AND f.kind='forget-tombstone'
       AND json_extract(f.data,'$.targetKind')=? AND json_extract(f.data,'$.targetId')=?)`)
-   .bind(crypto.randomUUID(),owner,JSON.stringify({operationId,targetKind:kind,targetId:id}),now,now,owner,kind,id,owner,kind,id).run();
-  const joined=await database.prepare(`SELECT data FROM records WHERE owner=? AND kind='forget-tombstone'
-    AND json_extract(data,'$.targetKind')=? AND json_extract(data,'$.targetId')=? ORDER BY created_at LIMIT 1`).bind(owner,kind,id).first<{data:string}>();
-  if(!joined)throw new HttpError(404,'That private note was not found.');
-  operationId=(JSON.parse(joined.data) as Data).operationId;
+   .bind(crypto.randomUUID(),owner,JSON.stringify({operationId:crypto.randomUUID(),targetKind:kind,targetId:id}),startedAt,startedAt,owner,kind,id,owner,kind,id));
  }
+ // Publish the workspace gate in the same transaction as the first durable fence.
+ opening.push(database.prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at)
+   SELECT '${pendingWorkspaceForgetPrefix}'||f.id,?,'${pendingWorkspaceForgetKind}',json_object('targetKind',?,'targetId',?),?,?
+   FROM (${rootFenceSql}) f`).bind(owner,kind,id,startedAt,startedAt,owner,kind,id));
+ await database.batch(opening);
+ const joined=await database.prepare(rootFenceSql).bind(owner,kind,id).first<{id:string;data:string}>();
+ if(!joined)throw new HttpError(404,'That private note was not found.');
+ const operationId=(JSON.parse(joined.data) as Data).operationId;
 
  const existingFences=(await database.prepare(`SELECT data FROM records WHERE owner=? AND kind='forget-tombstone'
    AND json_extract(data,'$.operationId')=?`).bind(owner,operationId).all<{data:string}>()).results||[];
@@ -102,25 +107,60 @@ export async function forgetPrivateRecord(owner:string,kind:'memory'|'wiki-page'
  const erased=[...new Set([...memoryMessages.messageIds,...wikiMessages.messageIds])];
  // Workflow runs that recalled an erased message are derived from the forgotten record too:
  // purge the run (plan/step output) and the answer it committed, not merely block its reuse.
- const derived=erased.length?await purgeWorkflowRunsUsingMessages(owner,erased):[];
- const messageIds=[...new Set([...erased,...derived])].sort(),conversationIds=[...new Set([...memoryMessages.conversationIds,...wikiMessages.conversationIds])].sort();
+ if(erased.length)await purgeWorkflowRunsUsingMessages(owner,erased,operationId);
+ const durable=await get(owner,'forget-tombstone',joined.id);
+ const storedIds=(key:string):string[]=>Array.isArray(durable?.[key])?durable[key].filter((id:unknown):id is string=>typeof id==='string'):[];
+ const messageIds=[...new Set([...erased,...storedIds('messageIds')])].sort();
+ const conversationIds=[...new Set([...memoryMessages.conversationIds,...wikiMessages.conversationIds,...storedIds('conversationIds')])].sort();
  const records=fencedTargets.map(target=>({kind:target.targetKind,id:target.targetId})).sort((a,b)=>a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
+ // Existing chat cleanup advanced the epoch. Keep this gate until later workflow copies are gone too.
+ await database.prepare(`DELETE FROM records WHERE owner=? AND kind='${pendingWorkspaceForgetKind}' AND id=?`).bind(owner,pendingWorkspaceForgetPrefix+joined.id).run();
  return {ok:true,deletedRecords:deleteResult.meta.changes,memoryMessages,wikiMessages,forgotten:{records,messageIds,conversationIds}};
 }
 
-async function purgeWorkflowRunsUsingMessages(owner:string,messageIds:string[]){
+/** Resume one interrupted signed erase per claim. A failed attempt leaves its fence and gate intact. */
+export async function resumeWorkspaceForget(owner:string){
+ const database=db(),now=Date.now(),cutoff=now-60_000;
+ const pending=await database.prepare(`UPDATE records SET updated_at=?
+   WHERE owner=? AND kind='${pendingWorkspaceForgetKind}' AND id=(
+     SELECT id FROM records WHERE owner=? AND kind='${pendingWorkspaceForgetKind}' AND updated_at<? ORDER BY updated_at,id LIMIT 1
+   ) RETURNING data`).bind(now,owner,owner,cutoff).first<{data:string}>();
+ if(!pending){await repairProvenLegacyWorkflowErase(database,owner);return;}
+ const {targetKind,targetId,revision,generation}=JSON.parse(pending.data) as Data;
+ if(typeof targetId!=='string')return;
+ if(targetKind==='conversation')await conversationStore(db()).remove(owner,targetId);
+ if(targetKind==='memory'||targetKind==='wiki-page')await forgetPrivateRecord(owner,targetKind,targetId);
+ if(targetKind==='source'&&Number.isSafeInteger(revision)&&(generation===null||typeof generation==='string')){
+  const {resumeSourceRevocation}=await import('./sources');
+  await resumeSourceRevocation(owner,targetId,revision,generation);
+ }
+}
+
+async function purgeWorkflowRunsUsingMessages(owner:string,messageIds:string[],operationId:string){
  const database=db(),ids=JSON.stringify(messageIds);
  const uses=`owner=? AND kind='workflow-run' AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.lineage.contextMessageRefs'),'[]')) ref WHERE json_extract(ref.value,'$.id') IN (SELECT value FROM json_each(?)))`;
  const runIds=((await database.prepare(`SELECT id FROM records WHERE ${uses}`).bind(owner,ids).all<{id:string}>()).results||[]).map(row=>row.id);
- if(!runIds.length)return [];
+ if(!runIds.length)return;
  const runs=JSON.stringify(runIds);
  const answers=`owner=? AND kind='message' AND json_extract(data,'$.workflowRunId') IN (SELECT value FROM json_each(?))`;
- const answerIds=((await database.prepare(`SELECT id FROM records WHERE ${answers}`).bind(owner,runs).all<{id:string}>()).results||[]).map(row=>row.id);
  await database.batch([
+  database.prepare(`WITH erased(id,conversationId) AS MATERIALIZED (
+    SELECT id,data ->> '$.conversationId' FROM records WHERE ${answers}
+   ) UPDATE records AS fence SET data=json_set(fence.data,
+    '$.messageIds',json((SELECT json_group_array(value) FROM (
+      SELECT value FROM json_each(COALESCE(json_extract(fence.data,'$.messageIds'),'[]'))
+      UNION SELECT id FROM erased ORDER BY value
+    ))),
+    '$.conversationIds',json((SELECT json_group_array(value) FROM (
+      SELECT value FROM json_each(COALESCE(json_extract(fence.data,'$.conversationIds'),'[]'))
+      UNION SELECT conversationId FROM erased WHERE conversationId IS NOT NULL ORDER BY value
+    ))))
+   WHERE fence.owner=? AND fence.kind='forget-tombstone' AND json_extract(fence.data,'$.operationId')=?`).bind(owner,runs,owner,operationId),
+  database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=?
+   WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${answers})`).bind(Date.now(),owner,owner,runs),
   database.prepare(`DELETE FROM records WHERE ${answers}`).bind(owner,runs),
   database.prepare("DELETE FROM records WHERE owner=? AND kind='workflow-run' AND id IN (SELECT value FROM json_each(?))").bind(owner,runs),
   database.prepare("DELETE FROM records WHERE owner=? AND kind='workflow-child' AND json_extract(data,'$.parentRunId') IN (SELECT value FROM json_each(?))").bind(owner,runs),
   messageCountRecount(database,owner),
  ]);
- return answerIds;
 }

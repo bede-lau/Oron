@@ -9,6 +9,7 @@ Verify the selected message and both Gmail connections → choose Draft private 
 | Component | Contract and check |
 | --- | --- |
 | Selected Gmail body | The commitment proof and the calendar proof have separate purposes. Validate the current message, exact consent, content digest and student scope. Verify another signed student and a changed or disconnected source. |
+| Signed Gmail source verifier | A product supplies its captured signing purpose and eligible student flag. Preserve the capability and grant checks before opening or rereading, and recheck them after a provider result. Verify wrong purpose, wrong scope, malformed claims, expiry and zero fetches before verification in the signed-claim regression. Compiled Gmail-to-Calendar and commitment fixtures verify both consumers, including stale source and separate Calendar approval. |
 | Draft editor | Existing commitment fields remain editable. Check literal people, an unmatched sender name, missing schedule details, and no save before review. |
 | Private commitment | Approve one exact goal and provenance. Recover the same save after a lost response. Verify structured fields and zero model, Telegram or provider writes. |
 
@@ -384,6 +385,7 @@ The current path supports one Gmail-backed Calendar create at a time. The owner 
 | Component | Contract | Verification |
 | --- | --- | --- |
 | Meeting preparation | Validate one supported meeting link, literal title and exact interval against the retained source and owner's request. An exact reply to a bound prompt can replace the original time. Perform duplicate and availability checks and save one reviewable draft. | Meeting tests cover a corrected conflict, ambiguous evidence and checked provider scope. |
+| Private prompt claim | The meeting clarification and owner-source reply keep separate signed-in chat, prompt identity and lifetimes. The shared claim permits only the original update to recover after a strict one-minute lease. Completion checks the exact update and clears ciphertext. | The paired SQLite fixture seeds both existing record formats, verifies claim identities and race edges, and checks wrong scope, wrong completion, expiry and forwarding behavior. |
 | Exact source witness | The action claim checks the normalized payload, source revision and event hash. A retained WhatsApp record also requires the same connected account and generation. Owner-supplied evidence remains explicitly unverified against WhatsApp. | SQLite action test verifies one approval and refuses a same-revision source hash change before the write. |
 | Telegram review | All meeting entry points present the same local-time approval card. The owner must tap its one-use button before Oron writes to Calendar. An unknown result can be checked without resending it. | Webhook fixture verifies zero writes before approval, wrong sender, repeated approvals and a single provider receipt. |
 | Background confirmation | After a Telegram approval, an uncertain result stays open for read-only checks for seven days. A confirmed event gets one short message in the original private chat, outside quiet hours. | Webhook and scheduler fixture loses the write response, rejects a cancelled event, independently verifies the matching event, respects a changed chat link and sends one notice. |
@@ -717,7 +719,7 @@ Use Workerd to verify two signed students, crossed session times, a quiet-hour w
 | Binding | Caption, explicit reply, or one recent captionless image for the exact deictic request. Several recent images, or an album caption, ask which. An expired window, a claimed image, a former chat or a changed privacy revision never supplies an image and is never downloaded. | Fixtures assert zero `getFile` calls, an empty router attachment list and no extraction for each stale case, and the exact bytes for the named image. |
 | Media | 4 MB, JPEG, PNG, WebP or GIF, signature checked. Empty, oversized, unsupported, mislabelled or undownloadable media gets one notice and reaches no model. | Fixture per case; a duplicate delivery sends no second notice. |
 | Turn | The image is stored inside the durable turn and passed to `ask`. The workspace router is offered `clarify_request` and `review_sourced_calendar_event` only. The extraction receives the bytes as `input_image`. No provider write happens in a review. | Fixture asserts the exact tool list, the base64 payload and zero non-GET Google requests. |
-| Intent | "Schedule this" with a dated invitation reviews a calendar copy. A provider booking request from an upload offers the model an explanation or clarification, using only the current text. A slot only on offer asks copy or booking before any draft. | Webhook and `ask` fixtures cover booking, signup, ticket and mixed provider/Calendar requests, with zero image extraction or Calendar calls during the booking-limit response. |
+| Intent | "Schedule this" with a dated invitation reviews a calendar copy. An explicit provider booking with an accepted attachment states the limit for either model selection or a temporary failure to route. A slot only on offer asks copy or booking before any draft. | Signed caption and reply-to-image replays assert that an already uploaded poster stays attached with zero extraction, drafts or writes even when the model asks for it again or has a temporary outage. A Calendar outage still asks the owner to retry. |
 | Approval | The model selects whether to handle "Prepare calendar draft", a correction or cancellation for the existing review. The handler applies the literal request and checks current evidence and expiry. A Calendar write still needs Approve & run and an independent read-back. | A clarification retains the review and makes no change. A stale review cannot draft. A lost acknowledgement stays `unknown` until `reconcile` reads the event back. The same callback cannot write twice. |
 | Failure and cleanup | A storage error leaves the update pending for Telegram's retry. A definite selector failure sends one routing notice and releases the upload. A reader error or the third failed attempt sends one media notice. A re-link during download retires the turn. Disconnect removes all references. | Fixtures cover temporary storage, selector outage and explicit retry, deleted upload, mid-download re-link and disconnect. |
 
@@ -839,6 +841,21 @@ Recipe link → bounded read → matched and unmatched ingredients → explicit 
 | Approve | Save the exact private commitment or cancel the review. | Keep one active approval. Reject expired, replaced and cross-student tokens. Retrying an accepted approval keeps one commitment. |
 | Reopen | Open the saved commitment to see its source, excerpt and check time. | The approved task and follow-up use their existing lifecycle. Corrections preserve the original source evidence. |
 
+## 3 December · Durable turn queue and local-time checks
+
+| Operation | Contract | Verification |
+| --- | --- | --- |
+| Admit and claim | Preserve queue capacity and FIFO among open turns. Use the fence from the same statement that grants the lease. The claim index limits its lookup by owner, conversation and open status. | SQLite-backed conversation suite and a bounded transition model. The queue benchmark seeds short and long histories, completes one turn exactly once, and verifies receipt replay through the same entry points. |
+| Reopen a saved result | Replay the existing receipt without generating another response. Preserve older turns and receipt fields across migration. | Run the same assertions against the pinned release and candidate migrations, then compare p50 and p95 completion and replay and record SQLite page counts. |
+| Schedule through a clock change | For gaps, select the first valid local minute. During a repeated hour, defer an active quiet window to its earliest future end. | Generated wall minutes span real hour, half-hour and whole-day gaps, with repeated-hour quiet-window cases and scheduler fixtures. |
+
+## 3 December · Calendar review and offer handoff
+
+| Operation | Contract | Verification |
+| --- | --- | --- |
+| Matched sourced Calendar review | The router gets a fixed confirmation of the exact review binding with the scoped control. Only the handler accesses the review or changes a draft. Approval is a separate action. | Caption and split Telegram photo cases read a synthetic image through the model, prepare one draft, and write exactly once to the fixture Calendar after repeated approval delivery. Provider booking controls create no draft. |
+| Follow up on checked availability | Select an exact current offer. Persist explicit empty results and keep older incomplete records from becoming a legacy fixed candidate. | A seeded legacy failure followed by “book that slot” returns a clarification with no provider read and no draft. A positive legacy fixture can draft after its normal fresh check. |
+
 ## 3 December · Check a ride after opening Uber
 
 | Stage | Rider interaction | Implementation contract |
@@ -865,6 +882,8 @@ Retrieval uses the latest successful vault snapshot. A rename publishes the new 
 
 A recognized draft, correction or cancellation control addresses the confirmed review in the same chat. The model selects the sourced Calendar tool with a fixed binding instruction. The handler validates the existing review before preparing or discarding a draft. An approval callback is still a separate action. Caption and split-image tests assert the raw routing context and run a simulated duplicate approval with exactly one Calendar write.
 
+For an owner invitation, verified evidence can resolve the existing event or prepare the exact draft for inspection and approval. The signed chat regression checks complete, pending, cancelled and unavailable evidence, request ID replay, and one verified effect after explicit approval. [Current route and pinned replay](oron-engineering-20261203/invitation-workflow-retirement.md)
+
 ## 3 December · Follow the channel that published a YouTube video
 
 | Stage | User interaction | Implementation contract |
@@ -887,6 +906,61 @@ A saved direct-channel watch registers a bounded local reference on its first au
 
 Signed push events report first-seen videos with a publication time after the active watch cutoff. Google does not attach an event type or guarantee that an item is still public by the time an alert appears. The alert preserves the source link and publication date. Receiving the provider's challenge proves subscription verification. A real qualifying notification is needed to establish live end-to-end delivery.
 
+## Workspace history and recall verification
+
+| Entry point | Contract | Evidence |
+| --- | --- | --- |
+| Page messages | Project attachment scope across timestamps and cursors without updating history. | SQLite conversation tests and pre/post migration checks on local D1. |
+| Hydrate ranked parent conversations | Recheck each eight-match group with one owner/kind-scoped read, sharing duplicate parent pointers and preserving rank positions. A missing or newly foreign parent drops its own matches. | The fixture gates hydration after ranking, deletes and replaces parents, verifies two bounded groups, and checks the numeric legacy parent case. |
+| Resolve adjacent history | Use the immediate tuple neighbor in the owner’s conversation. Check role and private admission before applying strict attachment and selected-source scope in the same snapshot. An excluded immediate row ends that adjacency. | SQLite fixtures exercise both directions, ties, legacy scope, a changed neighbor before lookup and incompatible stored claims. The signed chat benchmark compares model history and persisted receipts with prior eligible conversations. |
+| Strict recall | Apply the identical attachment boundary, then check source selection; test the immediate neighbor independently. | Generated conversation store regression across six encodings and tied timestamps, plus frozen/candidate paired timings. |
+| Student read routes | Keep initial feature and grant checks, request semantics and each existing post-read recheck. | 127 local route cases and 389 exact comparisons through the exported HTTP handlers. |
+
+## Reviewed provider settlement
+
+Approve exact payload and connection → claim the single execution → persist verified completion or a recoverable outcome. A concurrent read can supply verified proof or leave the attempt unresolved. A definitive Calendar rejection settles the action and releases its reservation in one transaction. If the first claim failed before sending, cancel the old approval and review a new draft for the same event. The recovery fixtures cover stale workers, competing clicks, retained verified receipts and interrupted database writes.
+
+## Saved-source lookup and refresh verification
+
+| Entry point | Contract | Evidence |
+| --- | --- | --- |
+| Chat, named artifacts and wiki sampling | Enforce the exact current source and bounded projection. Preserve tied capture order and scope. | Local D1 migration comparison and seven paired SQLite workloads. |
+| Refresh | Publish parent and current documents in one batch. Remove old rows only for the same source while that revision is current. | Real D1 refresh fixture and paired 150-document reindex runs. |
+
+## Read and attachment cleanup verification
+
+| Entry point | Contract | Evidence |
+| --- | --- | --- |
+| Student read APIs and panels | Keep read guards, ticket compatibility, latest request, field validation and focus. | Signed HTTP differential, browser comparisons and unchanged route fixtures. |
+| Bounded responses | Keep budgets, cancellation semantics and provider-specific decoding and error shape. | 42 exact fixture comparisons and normal Apple, public page and feed suites. |
+| Attachment cleanup | Apply the exact saved intent. Rotate pending fails and retry without duplicate model or upload work. | Generated local storage and native multipart route fixtures. |
+
+## Commitment confirmation read verification
+
+| Entry point | Contract | Evidence |
+| --- | --- | --- |
+| Inventory and exact named read | Return the same pinned or legacy receipt for exactly the current confirmed commitment. | SQLite migration comparison, exact frozen result digests and paired local D1. |
+| Saved ordinal | Keep the chosen receipt and revalidate the commitment and chat. | SQLite fixture with parallel legacy confirmations and fixed ordinal pointers. |
+
+## Compare durable draft and owner watch transitions
+
+| Entry point | Contract | Evidence |
+| --- | --- | --- |
+| Resume a workflow | Read the same review key after an interrupted draft acknowledgement. Preserve the invocation cap and the connection and cancellation fences. | Local workflow faults, a real changed-connection control and concurrent resumed claims. |
+| Owner watch check | Preserve provider and rendering boundaries while sharing matching claim, receipt and send order. | Exact stored-output and wire comparison against the pinned Git implementation. |
+
+## Concurrent readback and recall
+
+A verified provider read can finish after a different check reported an unknown result. The same action can then show its saved verified receipt and its existing provider operation is never retried by a status check. When context has been forgotten, the next turn excludes affected recall even when unaffected messages from the same history can still inform the reply. The final saved result rechecks its own lineage.
+
+## Approve a Calendar replacement once
+
+Two confirmations of the same current approval can reference the same replacement reservation. The attempt that claims it first owns the provider write and receipt. The competing request encounters an action conflict while the saved result remains available. An exact stranded hold from the old pre-dispatch failure can be recovered under a newly reviewed approval. The prior failure remains visible in its history.
+
+### Preserve reminder order through old history
+
+The due selector reads at most twenty eligible reminders in exact effective due and ID order. Completed and dismissed history has no index entry. Snoozed items use their saved snooze time. A malformed row can still be skipped safely during migration and scheduling. Existing quiet hours, proof requirements and replay handling continue to decide whether a read candidate is sent.
+
 ### Reviewed open-commitment counts and private timeline
 
 The agenda review, confirmation receipt and encrypted schedule represent commitment inclusion as an optional true flag. Existing schedules without the flag continue with the same eligibility and copy. A reviewed schedule sends only an aggregate into its bound private Telegram chat. It exports no commitment details. The independent private Day projection continues to show the original commitments and uses their confirmed deadline or follow-up in the selected day.
@@ -897,13 +971,35 @@ The agenda review, confirmation receipt and encrypted schedule represent commitm
 | Scheduled count | Count each still-open commitment at most once. Include deadlines before the end of the chosen day, including overdue ones, and follow-ups inside the day. Keep separate reminder, study goal and workout counts. | Signed review, overlapping times, overdue and tomorrow, explicit opt-in, older schedule, completed and dismissed exclusion. |
 | Consent and delivery | The count is evaluated at the scheduler's attempt, respecting the reviewed chat, grants, quiet hours and per-day receipt. A change to the scoped record set suppresses the old observation. If an unreadable private record can affect the aggregate, label it unavailable and keep the ordinary available counts. | Late change, checked zero, unavailable status, peer denial, two unattended wakes and duplicate suppression. |
 
-## Retained image and disconnect checks
+## Retain watch refresh and public provider behavior
 
-Replaying the crowded album fixture verifies that the named image reaches the model with no automatic write. Link-race fixtures cover delayed deletion, same-account re-pairing, unrelated settings, and unknown provider acknowledgement. Provider state after an in-flight same-token race remains subject to actual Telegram operation ordering.
+An aborted or superseded list response cannot replace the current watches or retire a newer review. Public social watch checks still apply each provider’s exact scope, redirect, policy, throttling and invalid-content behavior before changing a baseline. The exact replay covers successful posts, unusual URLs, response sizes, timeout and robots outcomes for both adapters.
+
+## Retain exact Telegram photo selection across busy chats
+
+A reply to a specific photo can resolve it within its normal retention window even after many arrivals. A short typed request pointing at an image asks the owner to choose when multiple eligible photos exist. Forwarded or ineligible images never change the set of implicit candidates. Cleanup that resumes after a re-link preserves the currently linked chat’s images. The image review still goes through separate draft and provider authorization. The crowded-image replay verifies the exact image after 24 newer uploads and a single receipt after approval.
+
+## Keep student model approvals and recovery behavior stable
+
+The student use cap still allows eight operations per quarter hour under the current saved grant. Gmail draft suggestions and summaries keep their separate response requirements and failure messages. Scheduler action recovery still chooses its four entries in the exact existing order before checking current proof and sending a notice.
+
+## Keep a newer Telegram link during an older disconnect
+
+A newer pairing keeps its saved connection and media if an earlier disconnect completes late. The older request reports a conflict. Concurrent edits to independent preferences survive a successful disconnect. A provider error leaves the saved connection available for an explicit retry. The application cannot guarantee which webhook remains at Telegram if another setup operation overlaps a delete already in flight for the same bot.
+
+## Workflow history and response stream verification
+
+Workflow history checks cover cross-owner records, absent and legacy numeric keys, equal timestamps, replay immutability, stale and current run fences, and D1 migration. Ordinary and large accounts are measured separately, with query plans, rows read, and write costs.
+
+Connector fixture replays compare exact outputs and reader side effects for empty, split, invalid and oversized payloads. Calendar and Gmail fixtures exercise their normal read entry points without contacting a provider.
 
 ## Check Telegram readiness under concurrent setup
 
 Normal signed HTTP fixtures hold provider calls during credential replacement, disconnect and unrelated edits. A stale response returns conflict and leaves the newer connection's readiness untouched. A provider refusal or unknown acknowledgement cannot file a verified local receipt. The exact-retained-image property varies newer upload counts across the former 20-row boundary.
+
+## First workflow response compatibility
+
+The append fixture covers immutable replay, same-owner duplicate request IDs in different conversations, exact owner and role, and head changes with equal timestamps. Compare ordinary and high-history cases and preserve the outcome digest. Archived migration 0011 in the isolated candidate is still pre-release.
 
 ## Verify deferred Telegram settings operations
 
@@ -913,6 +1009,24 @@ Exercise the signed Settings API, integration check, and pairing webhook while t
 
 Whole signed workspace responses retain their ordered, exact evidence. Synthetic owner Gmail and Calendar replay exercises incomplete and approved invitations, MIME traversal limits, and redirects. The current YouTube subscription receives signed WebSub callbacks or uses the configured Data API.
 
+## Verify active YouTube upload routes
+
+The current watch tests preserve exact channel scope, signed keyless callback verification, and the rule that a missing Data API key causes no unauthorised fetch. The historical parser-specific cases reproduce from the pinned Git archive.
+
+## Verify workspace evidence and read cost
+
+Normal workspace requests cover ordinary and large histories, duplicate and foreign references, rejected or malformed source data, expiry, sync generation, and exact content hashes. Compare the complete response body and record statement count, rows read, and cold or steady-state latency.
+
+## Verify Gmail message and Calendar evidence projection
+
+Synthetic owner Gmail and Calendar evidence replays cover part ordering, empty plaintext, links crossing HTML part boundaries, malformed data, and traversal limits. Compare output, error class and provider requests through the original readers.
+
+## Test consent interleavings and retrieval pressures
+
+The signed owner callback rejects an exchange when the owner disconnected or started a newer consent before settlement. Other submitted settings survive provider completion. A stale error handler can clear only its own claim.
+
+The normal chat replay compares ordinary and large selected-note sets. Verify owner, source kind, current revision, nonce and expiry, and compare ordered model evidence and semantic response across frozen and pinned code.
+
 ## Verify a natural Calendar follow-up
 
 Send a signed Telegram schedule request with an ambiguous offered poster. Mixed provider booking and Calendar instructions retain the intent question, including a waitlist and Calendar that share one verb. Negated or empty selections also retain the question. Ordinary periods in a time or venue name preserve a valid selection. A single explicit Calendar instruction shows the selected session from the same image. Verify zero writes and no action before Prepare, followed by a draft that still requires approval.
@@ -920,6 +1034,36 @@ Send a signed Telegram schedule request with an ambiguous offered poster. Mixed 
 ## Verify memory conflict status and resolution
 
 Exercise the signed memory learning status with current, retained, foreign and stale evidence, and verify the visible results within the fifty-conflict window. Hold an acceptance or dismissal before its write and let the opposite decision commit. The stale request fails without changing the memory or recording another version. A failed transaction leaves both the conflict and the original memory available.
+
+## Exercise expiry around reviewed acceptance
+
+Hold a signed acceptance after an eligible source read until the source expires. The update must leave the memory, version history and pending review untouched. If the source expires after the update was admitted, the transaction still records its history and consumes the exact review.
+
+For automatic learning, advance the clock when the pending mutation reaches D1. Creation, update, conflict creation and provenance rebase must leave the previously stored state untouched once the source expires. Verify that an intervening duplicate leaves both the original memory and the version history unchanged. Force a version insert to fail and check that D1 rolls back the preceding memory update.
+
+## Measure a follow-up that leaves booking intent unresolved
+
+Use the same signed image and owner reply against the frozen, immediate parent and candidate revisions. Check that the reply and stored unresolved review match, the uploaded bytes stay bound to their owner, the owner’s follow-up is retained, and no draft or provider write occurs. An explicit Calendar choice must still reach vision together with those earlier details.
+
+## Check Card variants through hydration and interaction
+
+Render each public Card export as the default element, a custom element and a custom render callback. Compare the original markup and hydrated DOM. Verify class and prop precedence, handler composition, ref delivery, and equivalence of the `CardContent` alias with `CardPanel`. Run representative owner and student surfaces through the normal browser fixtures.
+
+## Verify wiki index sampling and capture consistency
+
+Exercise a source refresh that preserves the document count, a token replacement at the same revision, and a source becoming ineligible before the reader selects evidence. The compiler must stop before making a model request when its capture has changed. Compare ranked document IDs, full guarded counts, excerpt text, and coverage with the original sample on steady sources. Measure returned D1 bytes and statements as part of the paired compile timings.
+
+## Verify equivalent provider requests and results
+
+Run Google Drive, Gmail and Notion reads against deterministic fixtures. Compare URL, query order, request method, headers, redirects, result shape and safe error outcomes. Include incomplete Drive and Gmail searches, exact Gmail identity, Notion siblings and cursors, and separate request, depth and text limits. Run the standard tests without Git history and reproduce the pinned comparison separately.
+
+## Verify expiry across database reads and writes
+
+Replay the same instant in UTC, positive and negative offsets, and epoch milliseconds. Exercise malformed text, exact equality, and expiry reached while the database write is waiting. Confirm valid evidence still reaches the caller, expired rows do not consume the ranked sample, and malformed source records do not reach memory learning. A wiki compilation admits every page or stores none. Exercise the compiled Worker through Telegram and the signed scheduler with private ride outcomes, workflow receipt checks and cross-chat commitment writes to cover the database expression depth limit.
+
+## Verify watch receipt and lease compatibility
+
+Compare outcomes, request order, raw persisted rows, and sent message bodies across public watch and reminder paths. Include existing leases, missing or malformed settings, malformed legacy receipts, uncertain delivery and quiet hours.
 
 ## Student roadmap state machines
 
@@ -952,8 +1096,56 @@ The same review and control surface covers both merchants. Saving a new target k
 | Component | Contract | Verification |
 | --- | --- | --- |
 | Mac scanner | Read the enrolled directory without following note symlinks. Check the inventory again after staging. A genuine empty scan can publish. A failed read or a replaced directory cannot publish. | Bridge fixtures move a file mid-scan, replace a directory with an empty one, and exercise size limits and separately edited app exports. |
+| Private vault ingress | Require the Sites service bearer at Dispatch and the paired credential at the Worker. Rotate the service bearer on the Mac without re-enrollment. | The compiled fixture models Dispatch and rejects requests missing either credential. Launcher fixtures cover rotation and omission of both credentials from state and diagnostics. Verify real Dispatch after publication. |
 | Vault pairing | Signed owner access grants or revokes an exact fingerprint. The dedicated credential is valid only for vault requests. Rotating it clears the old staging lease. | Compiled HTTP fixtures reject a different owner, missing or revoked credentials, and commit on an older scan after rotation. |
 | Snapshot publication | The active lease and complete inventory must agree before atomically updating paths. Old links become ineligible at publication. A retained, content-free marker also excludes old source lineage from future prompts. Retries preserve the committed state. | Compiled Worker with local files and D1 checks edits, renamed citations, deleted originals, old evidence excluded from future turns, intact historical chats, overlapping scans and replay. |
+| Retired evidence lineage | A retired source fences only its owning workspace's dependent messages. The recall cap and exact source reference forms remain in force. | Compare guard and recall results across direct and derived refs without forget tombstones. Verify SQLite uses the retired-source index and historic message reads still work. |
+| Learning reads during erasure | An unfinished erase prevents publishing an owner learning projection. An intervening completed erase discards the earlier snapshot and reads the current outcome. A correction anchor can make one bounded outbox retry before rereading the committed result. | Hold a learning-list or exact anchor selection during actual pending and completed erases. In the compiled Worker, require the list, outcome detail and anchor to withhold retired content during a failed erase and recover after retry. Check unrelated outcomes and verify repeated anchor lookup records one observation. |
+| Workflow lineage during conversation erase | The public workflow result requires exact retained origin evidence. Erasing an origin removes each proved descendant assistant answer under the existing durable erase operation. A provably current independent preview retains its exact text. | Interrupt normal signed deletion of a root with a transitive dependency and cyclic history, then require content-free responses until retry. Check the host thread, list, search, canonical pair and workspace after cleanup. Verify independent messages and emoji preview text, internal run status, and legacy history without a known origin. |
+| Chat search chronology | The partial index preserves the exact newest candidate order through timestamp ties and leaves the existing rank and scope rules in place. Modern and legacy rows remain in the same primary table. | Apply the migration to saved records. Compare the complete search response in owner, exact chat and selected-source views. Verify a new append is searchable and an erased conversation disappears. Check common, sparse and empty search plans and timing separately. |
+| Shared chat dependency erase | Source, wiki and memory inputs select their existing rows and use the same ordered storage batch. Sources return a deletion count. Memory and wiki erases with an operation ID return the existing durable receipt. | Exercise signed source revocation, memory and wiki deletion with live and stale generations, attachment cleanup failure, preview updates and in-flight writes. |
+| Telegram references during source re-link | An obsolete source generation leaves fresh owner references, Telegram retry payloads and the privacy epoch intact. The current generation retires pending media while preserving unrelated text and other owners’ references. | Exercise direct source, dependent memory and dependent wiki cleanup with matching and stale generations. Repeat against an older database before the Telegram updates table existed. |
+| macOS scheduling | A one-shot LaunchAgent runs at login and every five minutes. It keeps its local credentials private and saves a bounded status record. It retries failed scans at the next interval. | Fixtures validate the job definition and exercise the launcher with synthetic files and provider responses. Verify recurring execution on the enrolled Mac separately. |
+
+## Verify independent capabilities and Calendar evidence
+
+Gate both capability providers in the signed Actions list fixture to observe that neither request waits for the other. Exercise disconnected, denied and failed combinations, and verify that the exact stored receipt survives. In Calendar replay, compare result shapes, provider requests, deadlines and guard order across agenda, availability, exact-match and invitation paths.
+
+## Verify native slot rendering
+
+Compare the original and candidate for each selected Alert, Alert Dialog, Command, Empty and Input Group export. Render the default case and a caller override for class, slot and role. Check identical server markup, hydrated DOM, refs and event delivery in Chromium. A new native wrapper can supply its own attributes without changes to the shared renderer.
+
+## Verify wiki revisions and publication cursors
+
+Change a wiki note through its authenticated editor within the same millisecond as the previous write, while synthesis is running, and when the response batch is about to commit. The numeric version fences the new response in every case. Receipt recovery blocks an old answer with an exact changed proof and ordinary history remains readable. Exercise old timestamp-only and ID-only receipt shapes.
+
+Compare publication cursor rows and provider requests across first loads, old and duplicate entries, malformed feeds, response caps, quiet-hours holds and released pending notices.
+
+## Verify punctuation after ordinary chat routing
+
+A typed ordinary reply still goes through the existing synthesis and saved reply path. The focused model-first case asserts which router and synthesis operations were used, then compares rendered text and persisted reply for a plain summary, sections, a distinct or duplicate follow-up, question marks and ellipses.
+
+## Verify global style overrides
+
+| Surface | Preserved contract | Check |
+| --- | --- | --- |
+| Global theme and workspace rules | Keep the import order and scope of each declaration. New themes and breakpoints stay in the existing stylesheets. | For every selector branch, locate a retained later declaration with the same branch text, layer, property and importance. Require identical media conditions or an unconditional later rule. Verify parser admission for each later selector and value. |
+| Owner and student views | Preserve geometry, computed styles, visible state, focus and navigation across theme, width, motion and forced-color changes. | Compare the compiled Worker in Chromium on both revisions. Exercise the source picker, image attachment controls, conversation search and settings. Compare request counts, local preferences and persisted records using synthetic accounts. |
+
+Recheck the override pairs if import order changes. A passing browser sample alone cannot prove an earlier rule redundant for every DOM state.
+
+## Verify owner timestamp hydration
+
+Compare the signed owner's initial response with the hydrated transcript in WebKit for December and September messages. A dated label retains the comma, fixed month abbreviation and London daylight-saving conversion. The full title, same-day clock and invalid-input behavior retain their existing contract. When hydration crosses London midnight, keep the server clock until React has mounted the transcript. Then show dated labels against the current browser clock.
+
+## Verify student TfL selection
+
+| Surface | Contract | Check |
+| --- | --- | --- |
+| Shared search form | Cancel stale result publication, keep each feature's copy and reset boundaries, and retain cycle hold and strict result validation. | Signed Chromium and Firefox search, retry, empty results, and stale responses across Tube, bus and cycle. |
+| Provider read and ticket | Preserve gate order, exact provider paths, scoped ticket payloads, and the last authority/expiry check. | Native three-mode fixtures, signed browser routes and the compiled Tube and cycle Workerd cases. |
+| Arrival rendering | Keep the same sorted six predictions and mode-specific line, destination, platform and timestamp evidence. | Check that old and new fixtures see the same ordered results and exact public source. |
+
 | macOS scheduling | A one-shot LaunchAgent runs at login and every five minutes. It keeps its local credential private and saves a bounded status record. It retries failed scans at the next interval. | Fixture validates the job definition; installation and recurring execution are verified on the enrolled Mac separately. |
 
 ## F01 · Combine retail and venue reviews

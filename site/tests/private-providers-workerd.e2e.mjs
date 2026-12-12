@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createCipheriv,createHash,randomBytes} from 'node:crypto';
 import {readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -1612,4 +1612,130 @@ test(recover?'compiled scheduler recovers a reviewed Calendar receipt across pri
  assert.equal((await wire.db.prepare("SELECT count(*) AS n FROM records WHERE kind='commitment-proof'").first()).n,0);
  assert.equal(routes.length,4);
  assert.deepEqual(wire.unexpected,[]);
+});
+
+test('compiled dining isolates identical reviewed follow-ups in two student workspaces',{timeout:25_000},async t=>{
+ const reads=[];
+ const f=await openWorker(t,async(req,url)=>{
+  assert.equal(req.method,'GET');
+  assert.equal(req.headers.get('authorization'),null);
+  reads.push(url.href);
+  if(url.href===dish)return new Response('<title>Indian Restaurant Borough | London Bridge | Dishoom</title>',{headers:{'content-type':'text/html'}});
+  assert.equal(url.origin,cheeky);
+  assert.equal(url.pathname,'/api/agents/restaurants');
+  return Response.json({data:{restaurants:[],nextCursor:null}});
+ });
+ const date=new Date(Date.now()+2*86400_000).toISOString().slice(0,10);
+ const reminderDate=new Date(Date.now()+86400_000).toISOString().slice(0,10);
+ const handoff=async(actor,time)=>{
+  const search=await f.api(actor,dining,{operation:'search',city:'London',query:'Dishoom'});
+  const venue=search.venues.find(item=>item.id==='dishoom-borough');
+  assert.ok(venue);
+  const checked=await f.api(actor,dining,{operation:'check',token:venue.token,date,partySize:3,time});
+  const plan=await f.api(actor,dining,{operation:'review',token:checked.token,slot:null});
+  assert.equal(plan.kind,'handoff');
+  assert.equal(plan.bookingUrl,dish);
+  return plan.token;
+ };
+ const review=(actor,token,time='17:30',status=200)=>f.api(actor,dining,{operation:'reviewFollowUp',token,date:reminderDate,time,timeZone:'UTC'},status);
+ const confirm=(actor,token,status=200)=>f.api(actor,dining,{operation:'confirmFollowUp',token,approved:true},status);
+ const receipt=(actor,token,status=200)=>f.api(actor,dining,{operation:'followUpStatus',token},status);
+ const day='/api/student-workspace/day';
+ const [handoffA,handoffB]=await Promise.all([handoff(a,'19:30'),handoff(b,'19:30')]);
+ const [reviewA,reviewB]=await Promise.all([review(a,handoffA),review(b,handoffB)]);
+ assert.equal(reviewA.nextDueAt,reviewB.nextDueAt);
+ await receipt(b,reviewA.token,409);
+ await confirm(a,reviewB.token,409);
+ const savedA=await confirm(a,reviewA.token);
+ const savedB=await confirm(b,reviewB.token);
+ assert.equal(savedA.kind,'follow-up-saved');
+ assert.equal(savedB.kind,'follow-up-saved');
+ assert.notEqual(savedA.reminder.id,savedB.reminder.id);
+ for(const [actor,plan,pending,saved] of [[a,handoffA,reviewA,savedA],[b,handoffB,reviewB,savedB]]){
+  assert.deepEqual(await receipt(actor,pending.token),saved);
+  assert.deepEqual(await confirm(actor,pending.token),saved);
+  await review(actor,plan,'18:30',409);
+  const current=await f.api(actor,day+'?day=tomorrow&zone=UTC');
+  assert.deepEqual(current.commitments.map(item=>item.id),[saved.reminder.id]);
+ }
+ const rows=await f.db.prepare("SELECT id,owner FROM records WHERE kind='student-study-goal' ORDER BY owner").all();
+ assert.equal(new Set(rows.results.map(row=>row.owner)).size,2);
+ assert.equal(rows.results.length,2);
+ const access='/api/student-workspace-access';
+ const revoked=await f.api(owner,access,{actor:a,active:false,generation:null});
+ await receipt(a,reviewA.token,404);
+ assert.deepEqual(await receipt(b,reviewB.token),savedB);
+ await f.api(owner,access,{actor:a,active:true,generation:revoked.participants.find(item=>item.actor===a).generation});
+ await receipt(a,reviewA.token,409);
+ await review(a,await handoff(a,'19:30'),'17:30',409);
+ assert.deepEqual((await f.api(a,day+'?day=tomorrow&zone=UTC')).commitments.map(item=>item.id),[savedA.reminder.id]);
+ assert.equal(reads.length,6);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled dining preserves legacy receipts, upgrades pending reviews and respects both tombstone aliases',{timeout:25_000},async t=>{
+ const f=await openWorker(t,async()=>{throw new Error('A saved review cannot contact a provider');});
+ const sha=values=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
+ const scope=actor=>'student-journal:'+sha(['student-journal-v1',owner,actor]);
+ const seal=(value,aad)=>{
+  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',Buffer.alloc(32,28),iv);
+  cipher.setAAD(Buffer.from(aad));
+  const body=Buffer.concat([cipher.update(JSON.stringify(value)),cipher.final(),cipher.getAuthTag()]);
+  return iv.toString('base64')+'.'+body.toString('base64');
+ };
+ const date=new Date(Date.now()+2*86400_000).toISOString().slice(0,10);
+ const expiry=Date.now()+120_000,time='17:30',timeZone='UTC',nextDueAt=Date.parse(date+'T'+time+':00Z');
+ const name='Dishoom Borough',title='Check my booking plan for '+name;
+ const planId='student-dining-follow-up:'+sha(['restaurant-site','dishoom-borough',date,3,'19:30']);
+ const diningSeal=(actor,value)=>seal(value,JSON.stringify(['student-dining-v1',scope(actor),null]));
+ function legacyReview(actor){
+  const fields={title,nextStep:title,timeZone,tone:'gentle',schedule:{type:'once',date,time}};
+  const studyToken=seal({workspaceOnly:true,id:planId,fields,commitment:{person:null},nextDueAt,generation:null,expires:expiry},scope(actor)+':study-goal:review');
+  const data={kind:'follow-up',id:planId,studyToken,nextDueAt,expires:expiry};
+  return {studyToken,data,token:diningSeal(actor,data),handoff:diningSeal(actor,{kind:'handoff',id:planId,name,expires:expiry})};
+ }
+ const goals='/api/student-workspace/study-goals',day='/api/student-workspace/day';
+ const [oldA,oldB]=[legacyReview(a),legacyReview(b)];
+ const oldGoal=await f.api(a,goals,{operation:'confirm',token:oldA.studyToken});
+ assert.equal(oldGoal.id,planId);
+ const confirm=(actor,token,status=200)=>f.api(actor,dining,{operation:'confirmFollowUp',token,approved:true},status);
+ const receipt=(actor,token,status=200)=>f.api(actor,dining,{operation:'followUpStatus',token},status);
+ const review=(actor,token,status=200)=>f.api(actor,dining,{operation:'reviewFollowUp',token,date,time,timeZone},status);
+ assert.equal((await confirm(a,oldA.token)).reminder.id,planId);
+ assert.equal((await receipt(a,oldA.token)).reminder.id,planId);
+ await review(a,oldA.handoff,409);
+ await receipt(b,oldA.token,409);
+ const scopedB='student-dining-follow-up:v2:'+sha([scope(b),planId]);
+ const clientDestination={signedId:planId,id:scopedB,nextDueAt};
+ await f.api(b,goals,{operation:'confirm',token:oldB.studyToken,destination:clientDestination},409);
+ assert.deepEqual((await f.api(b,goals)).goals,[],'the generic route cannot submit a destination override');
+ const mismatched=diningSeal(b,{...oldB.data,nextDueAt:nextDueAt+60_000});
+ await confirm(b,mismatched,409);
+ assert.deepEqual((await f.api(b,goals)).goals,[]);
+ assert.equal((await receipt(b,oldB.token)).kind,'follow-up-reviewable');
+ const modernB=await review(b,oldB.handoff);
+ const confirmed=await Promise.all([confirm(b,oldB.token),confirm(b,modernB.token),confirm(b,oldB.token)]);
+ for(const result of confirmed){
+  assert.equal(result.kind,'follow-up-saved');
+  assert.deepEqual(result.reminder,{id:scopedB,title,nextDueAt});
+ }
+ assert.deepEqual(await receipt(b,modernB.token),await receipt(b,oldB.token));
+ const erase=async(actor,id)=>{
+  const current=(await f.api(actor,goals)).goals.find(item=>item.id===id);
+  assert.ok(current);
+  const pending=await f.api(actor,day,{operation:'review-commitment-change',action:'forget',id,version:current.version});
+  await f.api(actor,day,{operation:'confirm-commitment-change',id:pending.id,version:pending.version,review:pending.review,token:pending.token});
+ };
+ await erase(a,planId);
+ await review(a,oldA.handoff,409);
+ await receipt(a,oldA.token,409);
+ await confirm(a,oldA.token,409);
+ assert.equal((await receipt(b,oldB.token)).reminder.id,scopedB);
+ await erase(b,scopedB);
+ await review(b,oldB.handoff,409);
+ await receipt(b,oldB.token,409);
+ await confirm(b,modernB.token,409);
+ const pending=await f.db.prepare("SELECT id,kind FROM records WHERE id IN (?,?) ORDER BY id").bind(planId,scopedB).all();
+ assert.deepEqual(pending.results,[{id:planId,kind:'student-study-goal-removed'},{id:scopedB,kind:'student-study-goal-removed'}]);
+ assert.deepEqual(f.unexpected,[]);
 });

@@ -46,6 +46,55 @@ test('stale source fences do not touch chat privacy state, while the current rev
  testEnv.BUCKET.delete=originalDelete;const {drainChatAttachmentCleanups}=await import('../lib/oron/attachments.ts');await drainChatAttachmentCleanups('owner');assert.equal(captures.has(attachmentKey),false);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='attachment-cleanup'").get()?.count,0);
 });
 
+for(const kind of ['source','memory','wiki'] as const)for(const telegramTable of [true,false]){
+ test(`${kind} media cleanup respects source generation ${telegramTable?'with':'without'} the Telegram update table`,async t=>{
+  const {insert,get,sqlite,database}=fixture(t);
+  const sourceId='media-source',generation='current-generation',waiting={fileId:'fresh-fixture-image',privacyRevision:7};
+  insert(sourceId,'source',{provider:'notion',status:'revoking',revision:2,revokedConnectionId:generation,content:''});
+  insert('media-chat','conversation',{title:'Fixture chat',preview:'Fixture answer',messageCount:1});
+  insert('source-message','message',{conversationId:'media-chat',sourceIds:[sourceId],memoryIds:['memory-target'],wikiIds:['wiki-target'],content:'Fixture answer'});
+  insert('privacy-revision:owner','privacy-revision',{revision:7});
+  insert('waiting-owner-image','telegram-image-ref',waiting);
+  insert('waiting-foreign-image','telegram-image-ref',waiting,'foreign-owner');
+  const media=JSON.stringify({message:{photo:[{file_id:'fresh-fixture-image'}]}});
+  const text=JSON.stringify({message:{text:'Pending text'}});
+  if(telegramTable){
+   sqlite.exec('CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT,payload TEXT,updated_at INTEGER)');
+   const insertUpdate=sqlite.prepare("INSERT INTO telegram_updates VALUES(?,'pending',?,1)");
+   insertUpdate.run(1,media);insertUpdate.run(2,text);
+  }
+  const readUpdates=()=>telegramTable?sqlite.prepare('SELECT id,status,payload FROM telegram_updates ORDER BY id').all():[];
+  const before=readUpdates();
+  const cleanup=(connection:string)=>{
+   const chats=conversationStore(database as D1Database);
+   const fence={sourceId,revision:2,generation:connection,status:'revoking' as const};
+   if(kind==='source')return chats.forgetSources('owner',[sourceId],fence);
+   if(kind==='memory')return chats.forgetMemories('owner',['memory-target'],undefined,fence);
+   return chats.forgetWiki('owner',['wiki-target'],undefined,fence);
+  };
+
+  assert.equal((await cleanup('replaced-generation')).deletedMessages,0);
+  assert.equal(get('source-message')?.content,'Fixture answer');
+  assert.equal(get('privacy-revision:owner')?.revision,7);
+  assert.deepEqual(readUpdates(),before,'the stale generation already preserves deduplication rows');
+  assert.deepEqual(get('waiting-owner-image'),waiting,'fresh owner image references need the same source-generation fence');
+  assert.deepEqual(get('waiting-foreign-image'),waiting);
+
+  assert.equal((await cleanup(generation)).deletedMessages,1);
+  assert.equal(get('source-message'),null);
+  assert.equal(get('privacy-revision:owner')?.revision,8);
+  assert.equal(get('waiting-owner-image'),null);
+  assert.deepEqual(get('waiting-foreign-image'),waiting);
+  if(telegramTable){
+   const updates=readUpdates();
+   assert.equal(updates[0]?.id,1);
+   assert.equal(updates[0]?.status,'failed');
+   assert.equal(updates[0]?.payload,null);
+   assert.deepEqual(updates[1],before[1]);
+  }
+ });
+}
+
 test('source revocation retries an ensureLegacy race with a durable attachment tombstone',async t=>{
  const {insert,get,captures,sqlite}=fixture(t);const attachment={id:crypto.randomUUID(),name:'legacy.txt',mimeType:'text/plain',size:1,url:'/api/attachments/legacy'};insert('legacy-fenced-source','source',{provider:'notion',status:'revoking',accessStatus:'revoked',revision:2,revokedConnectionId:'legacy-generation',content:''});insert('legacy-fenced-message','message',{sourceIds:['legacy-fenced-source'],attachments:[attachment],content:'legacy private message'});const attachmentKey=`chat-attachments/owner/${encodeURIComponent('legacy:owner')}/${attachment.id}`;captures.set(attachmentKey,'private attachment');
  const database=testEnv.DB as {batch:(statements:TestStatement[])=>Promise<unknown>};const originalBatch=database.batch.bind(database);let interleaved=false;database.batch=async(statements:TestStatement[])=>{if(!interleaved){interleaved=true;await conversationStore(testEnv.DB as D1Database).ensureLegacy('owner');}return originalBatch(statements);};t.after(()=>{database.batch=originalBatch;});
@@ -353,4 +402,40 @@ test('a source-list failure before the service commits its cursor preserves the 
  const result=await (await import('../lib/oron/service.ts')).serviceTick('owner');
  assert.equal(failed,true);assert.deepEqual(result.sources,{error:'Source refresh needs attention in Sources.'});
  assert.equal(sqlite.prepare("SELECT value FROM keys WHERE key='automation-sync-cursor:owner'").get()?.value,'source-02','a batch that never completed does not advance the durable cursor');
+});
+
+for (const provider of ['gmail','drive','calendar'] as const) test('Google refresh conflicts preserve durable source evidence for ' + provider,async t=>{
+ const {seal:sealHistorical}=await import('../lib/oron/store.ts');
+ const {insert,get,captures,sqlite}=fixture(t);
+ const original=globalThis.fetch;
+ testEnv.TOKEN_ENCRYPTION_KEY=btoa('g'.repeat(32));testEnv.GOOGLE_CLIENT_ID='fixture-client';testEnv.GOOGLE_CLIENT_SECRET='fixture-secret';
+ t.after(()=>{globalThis.fetch=original;delete testEnv.TOKEN_ENCRYPTION_KEY;delete testEnv.GOOGLE_CLIENT_ID;delete testEnv.GOOGLE_CLIENT_SECRET;});
+ const prefs={googleAccessToken:await sealHistorical('expired','owner'),googleRefreshToken:await sealHistorical('refresh','owner'),googleExpires:0};
+ sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('settings:owner',JSON.stringify(prefs),1);
+ insert('google-source','source',{provider,status:'ready',accessStatus:'available',content:'saved evidence',revision:1});
+ insert('document','source-document',{sourceId:'google-source',sourceIds:['google-source'],content:'saved document'});
+ insert('derived','memory',{sourceIds:['google-source'],content:'derived fact'});
+ captures.set('captures/owner/google-source/1.txt','saved evidence');
+ globalThis.fetch=async input=>{
+  assert.equal(String(input),'https://oauth2.googleapis.com/token');
+  sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleConnectionId','fixture-owner-relinked') WHERE key='settings:owner'").run();
+  return Response.json({access_token:'alternate-fixture-access',expires_in:3600});
+ };
+ await assert.rejects(syncSource('owner','google-source'),/Connection settings changed/);
+ const current=get('google-source');
+ assert.equal(current.revision,1);
+ assert.equal(current.content,'saved evidence');
+ assert.equal(current.accessStatus,'available');
+ assert.equal(get('document')?.content,'saved document');
+ assert.equal(get('derived')?.content,'derived fact');
+ assert.equal(captures.get('captures/owner/google-source/1.txt'),'saved evidence');
+ globalThis.fetch=async input=>{
+  assert.equal(String(input),'https://oauth2.googleapis.com/token');
+  return Response.json({error:'invalid_grant'},{status:400});
+ };
+ await assert.rejects(syncSource('owner','google-source'),/Google access expired or was revoked/);
+ assert.equal(get('google-source').status,'revoked');
+ assert.equal(get('document'),null);
+ assert.equal(get('derived'),null);
+ assert.equal(captures.size,0);
 });

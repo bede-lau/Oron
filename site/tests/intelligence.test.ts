@@ -62,15 +62,36 @@ test('skill replay, explicit promotion and rollback preserve privileges',async t
  const {database}=fixture(t);const learning=learningStore(database);const outcome=await learning.recordOutcome('owner',{objective:'Draft reply',result:'corrected',observableResult:'Too long',correction:'Use one line'});const proposal=await learning.propose('owner',{definition,outcomeIds:[outcome.id]});await assert.rejects(learning.promote('owner',proposal.id),/evaluation/);const evaluated=await learning.evaluate('owner',proposal.id);assert.equal(evaluated.evaluation.pass5,1);assert.equal(evaluated.evaluation.runs.length,15);const skill=await learning.promote('owner',proposal.id);assert.equal((await learning.execute('owner',skill.id,'Test')).output,'Answer: Test');const rollback=await learning.rollback('owner',skill.id,1);assert.deepEqual(rollback.privileges,['draft_reply']);assert.equal(rollback.version,2);await assert.rejects(learning.execute('another',skill.id,'Test'),/not found/);
  assert.throws(()=>validateSkill({...definition,capabilities:['submit_form']}),/cannot gain/);assert.equal(evaluateSkill({...definition,fixtures:definition.fixtures.map(f=>({...f,expectedOutput:'Incorrect'}))}).passed,false);
 });
-test('learning dependency reads use ordered batches of four and retain revocation rejection',async t=>{
+test('learning dependency reads use ordered batches of four and retain revocation rejection',{timeout:5000},async t=>{
  const {database,insert,sqlite}=fixture(t);for(const id of ['s1','s2','s3','s4','s5'])insert(id,'source',{status:'ready',revision:1});
- const reads:string[]=[];const releases=new Map<string,()=>void>();let releaseFirstBatch!:()=>void;let releaseSecondBatch!:()=>void;
- const firstBatch=new Promise<void>(resolve=>{releaseFirstBatch=resolve;});const secondBatch=new Promise<void>(resolve=>{releaseSecondBatch=resolve;});
- const gated={...database,prepare:(sql:string)=>{const statement=database.prepare(sql);if(!sql.includes('SELECT * FROM records WHERE owner=? AND kind=? AND id=?'))return statement;return {...statement,bind:(...values:(string|number|null)[])=>{const bound=statement.bind(...values);return {...bound,first:async()=>{const id=String(values[2]);reads.push(id);if(reads.length===4)releaseFirstBatch();if(reads.length===5)releaseSecondBatch();return new Promise(resolve=>{releases.set(id,()=>{void bound.first().then(resolve);});});}};}};}} as unknown as D1Database;
+ function barrier(){
+  let entered!:()=>void,released!:()=>void;
+  const observed=new Promise<void>(resolve=>{entered=resolve;});
+  const wait=new Promise<void>(resolve=>{released=resolve;});
+  return {entered,observed,wait,released};
+ }
+ const batch=barrier(),last=barrier(),reads:(string|number|null)[][]=[];
+ const gated={...database,prepare:(sql:string)=>{
+  const statement=database.prepare(sql);
+  return {...statement,bind:(...values:(string|number|null)[])=>{
+   const bound=statement.bind(...values);
+   if(sql.startsWith('WITH requested_record_ids'))return {...bound,all:async()=>{
+    reads.push(values.slice(0,-2));batch.entered();await batch.wait;
+    const result=await bound.all();
+    return {...result,results:result.results.toReversed()};
+   }};
+   if(sql.startsWith('SELECT * FROM records WHERE owner=? AND kind=? AND id=?')&&values[1]==='source')return {...bound,first:async()=>{
+    reads.push([values[2]]);last.entered();await last.wait;return bound.first();
+   }};
+   return bound;
+  }};
+ }} as unknown as D1Database;
+ t.after(()=>{batch.released();last.released();});
  const pending=learningStore(gated).recordOutcome('owner',{objective:'Parallel provenance',result:'success',observableResult:'Reviewed',sourceIds:['s1','s2','s3','s4','s5']});
- await firstBatch;assert.deepEqual(reads,['s1','s2','s3','s4']);
- releases.get('s4')!();releases.get('s2')!();releases.get('s1')!();releases.get('s3')!();
- await secondBatch;assert.deepEqual(reads,['s1','s2','s3','s4','s5']);releases.get('s5')!();
+ const early=pending.then(()=>assert.fail('The outcome settled before its dependency reads completed.'));
+ await Promise.race([batch.observed,early]);assert.deepEqual(reads,[['s1','s2','s3','s4']]);
+ batch.released();
+ await Promise.race([last.observed,early]);assert.deepEqual(reads,[['s1','s2','s3','s4'],['s5']]);last.released();
  const outcome=await pending;assert.deepEqual(outcome.sourceIds,['s1','s2','s3','s4','s5']);
 
  sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','revoked') WHERE id='s3'").run();
@@ -133,6 +154,43 @@ test('wiki save rechecks current and captured expiry in numeric and ISO forms',a
  }
  insert('stale','source',{status:'stale',revision:1});
  assert.equal(await saveWikiProposals(database,'owner',[{id:'stale-page',sourceIds:['stale']}],[{id:'stale',revision:1}]),false);
+});
+
+test('wiki save refuses a source or captured deadline reached before the atomic statement',async t=>{
+ for(const field of ['source','capture']){
+  const {database,sqlite,insert}=fixture(t);
+  let clock=Date.UTC(2030,0,1,12);
+  const expiresAt=clock+100;
+  sqlite.function('unixepoch',{varargs:true},(...args)=>args.length===1?clock/1000:Date.parse(String(args[0]))/1000);
+  const fakeNow=t.mock.method(Date,'now',()=>clock);
+  const sourceDeadline=field==='source'?expiresAt:expiresAt+500;
+  insert('source','source',{status:'ready',revision:1,expiresAt:sourceDeadline});
+  const records=[{id:'page',content:'Captured evidence',sourceIds:['source']}];
+  const refs=[{id:'source',revision:1,expiresAt:field==='capture'?expiresAt:expiresAt+500}];
+  const original=database.batch.bind(database);
+  database.batch=async statements=>{clock=expiresAt;return original(statements);};
+  try{
+   assert.equal(await saveWikiProposals(database,'owner',records,refs),false,field);
+   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='wiki-page'").get()?.count,0);
+  }finally{fakeNow.mock.restore();}
+ }
+});
+
+test('wiki save gives all pages one admitted deadline, even if the clock crosses it after the write',async t=>{
+ const {database,sqlite,insert}=fixture(t);
+ let clock=Date.UTC(2030,0,1,12);
+ const expiresAt=clock+100;
+ sqlite.function('unixepoch',{varargs:true},(...args)=>args.length===1?clock/1000:Date.parse(String(args[0]))/1000);
+ insert('source','source',{status:'ready',revision:1,expiresAt});
+ const pages=['first','second'].map(id=>({id,content:id,sourceIds:['source']}));
+ const original=database.batch.bind(database);
+ database.batch=statements=>original(statements.map(statement=>{
+  const run=statement.run.bind(statement);
+  return Object.assign(statement,{run:async()=>{const result=await run();clock=expiresAt;return result;}});
+ }));
+ assert.equal(await saveWikiProposals(database,'owner',pages,[{id:'source',revision:1,expiresAt}]),true);
+ assert.deepEqual(sqlite.prepare("SELECT id,json_extract(data,'$.content') AS body FROM records WHERE kind='wiki-page' ORDER BY id").all()
+  .map(row=>[row.id,row.body]),[['first','first'],['second','second']]);
 });
 
 test('skill proposal and promotion cannot recreate derived records after concurrent forgetting',async t=>{

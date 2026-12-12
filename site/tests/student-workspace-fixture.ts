@@ -15,7 +15,6 @@ registerHooks({
   if(context.parentURL===mainFile){
    if(name==='./oron-app')return {url:'data:text/javascript,export default function OwnerShell(){}',shortCircuit:true};
    if(name==='./student-journal')return {url:'data:text/javascript,export default function StudentShell(){}',shortCircuit:true};
-   if(name==='@/lib/oron/workspace')return {url:'data:text/javascript,export const loadWorkspaceState=async()=>({state:{marker:"private-owner-state"}})',shortCircuit:true};
   }
   return next(name,context);
  },

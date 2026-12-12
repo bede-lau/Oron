@@ -128,3 +128,47 @@ test('no-person choice is explicit and stores no sender or follow-up reminder',a
  assert.equal(saved.fields.person,'');assert.equal(saved.fields.personState,'none');assert.equal(saved.fields.followUp,null);
  assert.equal(goals[0].commitment?.person,null);assert.equal(goals[0].commitment?.followUp,null);assert.equal(goals[0].nextDueAt,null);
 });
+
+test('Gmail source proofs preserve their own signing purpose, grant and required claims',async t=>{
+ const f=googleFixture();f.enableMail();f.enableContent();f.allowGoals([actor]);t.after(f.close);
+ const capture='STUDENT_CALENDAR_CAPTURE_PARTICIPANTS';f.config[capture]=JSON.stringify([actor]);
+ const {studentWorkspace}=await import('../lib/oron/student-workspace.ts');
+ const current=await studentWorkspace(actor);assert.equal(current.mode,'student');
+ const {grant}=current;
+ const {seal}=await import('../lib/oron/store.ts');
+ const {openStudentGmailCalendarProof,openStudentGmailCommitmentProof}=await import('../lib/oron/student-gmail-content.ts');
+ const now=Date.UTC(2026,11,10,12),clock=Date.now;Date.now=()=>now;t.after(()=>{Date.now=clock;});
+ const claims={generation:grant.generation,version:'body-v1',metadataVersion:'headers-v1',selection:'synthetic-source',digest:'synthetic-digest',expires:now+1};
+ const calendarContext=JSON.stringify(['student-calendar-gmail-proof-v1',grant.scope,grant.generation]);
+ const commitmentContext=JSON.stringify(['student-gmail-commitment-proof-v1',grant.scope,grant.generation]);
+ const stale={status:409,message:'The selected Inbox message or connection changed. Read the Inbox again.'};
+ const arms=[
+  {purpose:'calendar',open:openStudentGmailCalendarProof,expected:claims,context:calendarContext,other:commitmentContext},
+  {purpose:'commitment',open:openStudentGmailCommitmentProof,expected:{...claims,studySelection:'synthetic-study-selection'},context:commitmentContext,other:calendarContext},
+ ];
+ for(const {purpose,open,expected,context,other} of arms){
+  const signed=(value:unknown,aad=context)=>seal(JSON.stringify(value),aad);
+  const token=await signed(expected);
+  assert.deepEqual(await open(grant,token),expected,purpose);
+  const invalidValues=[null,42,[],{}, {...expected,expires:now}, {...expected,expires:String(now+1)},{...expected,generation:'different-generation'}];
+  for(const key of ['version','metadataVersion','selection','digest',...(purpose==='commitment'?['studySelection']:[])]){
+   invalidValues.push({...expected,[key]:false});
+  }
+  for(const value of invalidValues){
+   const malformed=await signed(value);
+   await assert.rejects(()=>open(grant,malformed),stale,purpose);
+  }
+  const wrongPurpose=await signed(expected,other),wrongScope=await signed(expected,context.replace(grant.scope,'different-scope'));
+  for(const malformed of [null,'tampered','x'.repeat(10001),wrongPurpose,wrongScope]){
+   await assert.rejects(()=>open(grant,malformed),stale,purpose);
+  }
+  if(purpose==='calendar')f.config[capture]='[]';
+  else f.allowGoals([]);
+  await assert.rejects(()=>open(grant,token),stale,purpose+' capability disabled');
+  f.config[capture]=JSON.stringify([actor]);f.allowGoals([actor]);
+  f.config.STUDENT_GMAIL_CONTENT_PARTICIPANTS='[]';
+  await assert.rejects(()=>open(grant,token),stale,purpose+' content access disabled');
+  f.enableContent();
+ }
+ assert.deepEqual(f.calls,[],'local token opening must make no provider calls');
+});

@@ -466,16 +466,6 @@ async function persistIfCurrent(owner: string, id: string, generation: string, l
   return !!result.meta.changes;
 }
 
-function extractAssistantText(page: Record<string, unknown>) {
-  const items = Array.isArray(page.data) ? page.data : Array.isArray(page.items) ? page.items : [];
-  return items.flatMap(value => {
-    if (!value || typeof value !== 'object') return [];
-    const item = value as Data;
-    if (item.type !== 'message' || item.role !== 'assistant' || !Array.isArray(item.content)) return [];
-    return item.content.flatMap((part: Data) => typeof part?.text === 'string' ? [part.text] : []);
-  }).join('\n').trim();
-}
-
 function extractExactDates(source: string, received: Date) {
   const dates: string[] = [];
   const month = '(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';

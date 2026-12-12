@@ -72,14 +72,6 @@ export function citedGmailMessageIds(content: unknown): string[] {
   return unique(ids).slice(0, 8);
 }
 
-function sourceIdsFrom(input: TaskPlanInput, turns: readonly TaskTurn[]): string[] {
-  const ids = [
-    ...(input.priorSourceIds ?? []),
-    ...turns.flatMap((turn) => turn.sourceIds ?? []),
-  ];
-  return unique(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0));
-}
-
 function hasExplicitSourceSwitch(message: string, corrections: readonly string[]): boolean {
   if (/^\s*from\s+my\s+(?:notion|(?:google\s+)?drive)\b/i.test(message)) return true;
   if (/\b(?:this|that|same)\s+(?:e-?mail|message)\b/i.test(message) && !/\b(?:instead|rather than)\b/i.test(message) && !corrections.length) return false;
@@ -150,7 +142,6 @@ export function resolveTaskPlan(input: TaskPlanInput): TaskPlan {
   const maxRecentTurns=Number.isFinite(requested)?Math.max(0,Math.min(MAX_RECENT_TURNS,Math.floor(requested))):DEFAULT_RECENT_TURNS;
   const turns=maxRecentTurns?(input.recentTurns??[]).slice(-maxRecentTurns):[];
   const priorUserTurns = turns.filter((turn) => turn.role === 'user');
-  const priorUserMessages = priorUserTurns.map((turn) => clean(turn.content));
   const corrections = correctionLabels(latest);
   const correctedLatest = stripContradictedLabels(latest, corrections);
   const sourceSwitch = hasExplicitSourceSwitch(latest, corrections);

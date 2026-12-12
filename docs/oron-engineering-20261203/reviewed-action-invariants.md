@@ -1,0 +1,52 @@
+# Reviewed action settlement invariants
+
+This slice covers one reviewed provider action from approval through its first external attempt and read-only reconciliation. It uses the production action store, local SQLite and provider fixtures. The model assumes serialized SQLite updates, atomic ordered D1 batches, durable rows, and an adapter that marks a receipt verified only after matching the attempted provider operation. A definitive provider rejection means the attempted operation was not accepted. The model does not establish that a provider responds within any deadline or can always find an operation after an interruption. [Action store](../../site/lib/oron/actions-store.ts) · [Provider adapter](../../site/lib/oron/action-providers.ts)
+
+| Transition | Covered behavior |
+| --- | --- |
+| Draft or approved → cancelled | Cancellation clears approval before any execution is claimed. The same record cannot later pass the execution checks. Cancellation after a claim is rejected, preserving its receipt history. |
+| Approved → executing | The approved revision and canonical payload must still match. The guarded update commits one execution identity before the provider is called. Two competing attempts using the original snapshot cannot both claim that revision. |
+| Executing or unknown → unknown after reconciliation | A read may find nothing or preserve an unverified provider identifier for another read. It does not replay the write. Repeated readbacks can advance the saved revision of the same execution. |
+| Executing or unknown → succeeded | Either readback path can store verified proof. When the original execution settles, one SQL statement matches the same execution ID and changes outcome fields in the current revision. A concurrent verified reconciliation is already terminal, so this finalizer leaves its receipt and revision intact. |
+| Executing or unknown → failed | An original provider rejection can settle the same unresolved execution. The Calendar failure and reservation release commit in one ordered D1 batch. Deletion requires that the reservation still identifies that action and its current execution is the same failed attempt. An inconclusive transport result retains the existing reservation and any previously saved unverified receipt when it has no new identifier. |
+
+After claim, none of the settled statuses is eligible for another write with the same action ID. Confirming an already verified result returns the stored proof. An unverified, incomplete or rejected read neither supplies authority for a new attempt nor produces a success receipt. These statements concern one saved action. A separate reviewed draft and independent provider effects have their own contracts.
+
+## Mid-flight readback counterexample
+
+1. Approve and claim an action, then hold its original provider response in a fixture.
+2. Let a concurrent reconciliation complete without proof. The record changes from `executing` to `unknown`.
+3. Return a verified receipt from the original provider call. The old completion statement required `executing`, so the stored state stayed `unknown` and lost the receipt. Returning only a provider identifier lost that identifier as well. A late definite rejection could lose its terminal status.
+
+The correction settles the same execution from either unresolved state. It merges into the row at SQL execution and increments the current revision, including any intermediate readbacks. A second fixture let verified Calendar reconciliation win before an intentionally conflicting late rejection. The receipt stayed verified on both revisions of the code. The old executor still deleted the verified action's reservation, while the corrected executor retained it. A clean settling rejection frees the identity so another draft for that event can be reviewed and approved. The compatibility case also covers a reservation from older storage without its own execution field. [Executable traces](../../site/tests/actions-store.test.ts)
+
+## Atomic post-failure cleanup
+
+The first race correction settled the action before separately deleting its reservation. A SQLite trigger interrupting the delete left a terminal failed action and its reservation still held. A later reviewed draft could be blocked by that leftover row. The two writes are now one ordered batch. The deletion checks the same action and execution marked failed. A successful reconciliation that committed first leaves a succeeded row, so both settlement and deletion pass over it. If the removal aborts, both statements roll back. The previously claimed attempt stays executing and keeps its reservation until the outcome can be checked. The old approval cannot send again. This is a rollback guarantee and does not imply that an outcome can be recovered while storage or readback remains unavailable.
+
+## Verification and remaining limits
+
+The state matrix covers 24 traces formed by six readback schedules and four results from the original provider call. It checks the persisted state, execution identity and revision at each step, one fixture write call, rejection of cancellation after claim, and later read-only recovery with the preserved identifier. Three Calendar controls cover rejection, the older reservation format and protection after verified reconciliation. A separate fault-injection case tests rollback. The initial pinned-source replay had 14 failing leaf cases across the initial matrix and reservation controls. Before the atomic batch, the added deletion fault reproduced a failed row beside a retained reservation. The corrected suite passed 30 expanded test entries. The focused action store, provider, status, Calendar preflight and booking-agent suites passed 197 tests with zero failures and two existing opt-in skips. No requests reached a provider account.
+
+A readback completed against an older row may lose its compare-and-swap to another result and require another read. This proof concerns monotone persisted outcomes and preventing another attempt on the same action. It does not claim every concurrent read succeeds or that the provider eventually supplies a receipt. If the original response and sufficient readback are unavailable, the action stays unresolved. The production read adapters return verified proof or null. Settlement without a new identifier preserves any unverified identifier already stored for that same unresolved attempt.
+
+The pre-claim sequence has a separate fault window. A local SQLite fixture interrupted the approved-to-executing write after the reservation had been acquired. The original action remained approved and could be cancelled. Its reservation still pointed to the cancelled action, and a newly approved draft for the same event was blocked without any simulated provider writes. The repair lets a newly approved draft acquire that reservation when the prior action is cancelled, has no execution ID, and has the same owner and canonical Calendar identity. The compare-and-swap includes the old reservation bytes and repeats those conditions inside the write. If the prior worker released the old row, the same statement inserts the new one. The prior worker cannot pass its cancelled approval or the reservation owner guard. The original revision guard arbitrates simultaneous clicks on the new approval and lets one provider call through. Existing unknown and verified attempts keep their reservations. A reservation whose prior action is missing supplies no recovery evidence and remains held. [Reservation acquisition](../../site/lib/oron/calendar-reservations.ts) · [Fault and race fixtures](../../site/tests/calendar-reservation-recovery.test.ts)
+
+Run the bounded matrix from `site` with the normal local fixture loader.
+
+```sh
+node --experimental-loader ./tests/node-loader.mjs --test --test-name-pattern='merges a late provider result|late Calendar rejection|Calendar reservation deletion failure' tests/actions-store.test.ts
+node --experimental-loader ./tests/node-loader.mjs --test tests/calendar-reservation-recovery.test.ts
+```
+
+## Duplicate approvals after verified Calendar removal
+
+A verified removal lets a different approved action acquire the reservation and choose a new execution ID. The old code lost a valid approval when two workers read the same prior holder. The first worker transferred the hold but paused before marking the replacement executing. The second lost the transfer compare-and-swap, then marked the still-approved replacement failed as though another action owned the hold. Both workers finished with zero replacement sends, and the failed action retained the hold.
+
+After either transfer compare-and-swap loses, the caller reads the current owner-scoped hold. It reuses the stored execution ID only when the reservation names the same action and its payload hash, calendar and connection agree. The action claim compares the same approved row and current hold before marking it executing. The first successful claim changes the approved row, so another caller cannot claim it. The losing caller cannot release a hold once that action is executing. The existing provider checks and receipt verification still apply.
+
+A later approved action may recover a hold written by the earlier race. The write rechecks the old hold and the same owner, Calendar action and identity. It accepts the exact stored held-before-dispatch disposition only with no saved approval, execution ID or receipt. A generic failure or an attempted action remains fenced. The prior failed action and any historical booking receipts retain their state.
+
+For the bounded model, assume a verified prior removal, a stable approval and connection, serialized storage, no transport failures and completion of each scheduled worker. The eight-step counterexample exists for the old transition. The corrected model explored 2,659 states and 8,373 transitions for one through four callers and separate unrelated-hold controls. Every eligible completed schedule had one replacement dispatch, and no unrelated hold moved. SQLite used both current and legacy hold formats. The migrated local D1 trace used the real action store and separate synthetic provider receipts. Neither proves the result of a real provider or liveness when the approval, receipt evidence or storage changes.
+
+[Concurrency and upgrade regressions](../../site/tests/calendar-reservation-recovery.test.ts) · [Reservation transitions](../../site/lib/oron/calendar-reservations.ts)

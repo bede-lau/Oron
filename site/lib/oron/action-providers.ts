@@ -1,3 +1,4 @@
+import { readBoundedBodyBytes } from './bounded-response-bytes';
 import {isNotionBlockId, notionBlockUrl} from './notion-action-link';
 import {decodeMailHeader, gmailAuthenticatesFrom} from './mail-header';
 import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, CalendarUpdateAction, TaskAction, NotionAction } from "./action-types";
@@ -56,19 +57,8 @@ async function request(provider: Provider, url: URL, token: string, init: Reques
   }
   let text: string;
   try {
-    if (!response.body) text = "";
-    else {
-      const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
-      while (true) {
-        const chunk = await reader.read(); if (chunk.done) break;
-        size += chunk.value.byteLength;
-        if (size > MAX_RESPONSE_BYTES) { await reader.cancel(); throw new ActionProviderError(response.status, mutation ? "unknown" : "failed", "The provider response was too large to verify safely."); }
-        chunks.push(chunk.value);
-      }
-      const bytes = new Uint8Array(size); let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-      text = new TextDecoder().decode(bytes);
-    }
+    text = response.body ? new TextDecoder().decode(await readBoundedBodyBytes(response.body, MAX_RESPONSE_BYTES,
+      () => new ActionProviderError(response.status, mutation ? "unknown" : "failed", "The provider response was too large to verify safely."), 'cancel-on-overflow')) : "";
   } catch (error) {
     if (error instanceof ActionProviderError) throw error;
     throw new ActionProviderError(response.status, mutation ? "unknown" : "failed", "The provider response could not be read safely.");

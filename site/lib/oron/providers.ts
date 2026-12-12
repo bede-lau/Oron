@@ -1,4 +1,5 @@
 import { gmailInlineBody } from './gmail-inline-body';
+import { readBoundedResponseBytes } from './bounded-response-bytes';
 import type {Data} from './store';
 export interface SourceDocument {
   id: string;
@@ -61,6 +62,9 @@ const MAX_CALENDAR_ATTACHMENTS = 2;
 const MAX_NOTION_BLOCK_PAGES = 10;
 const NOTION_ID_RE = /^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DRIVE_ID_RE = /^[A-Za-z0-9_-]{5,200}$/;
+const GMAIL_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
+const GMAIL_MAILBOX = "https://gmail.googleapis.com/gmail/v1/users/me";
+const NON_TEXT_NOTION_BLOCKS = new Set(["unsupported", "image", "file", "pdf", "video", "audio", "embed", "bookmark"]);
 const GOOGLE_QUOTA_REASONS = new Set(["dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded"]);
 
 function cleanText(value: string, limit: number): string {
@@ -324,35 +328,9 @@ async function mapWithConcurrency<T, Result>(items: T[], concurrency: number, ma
 }
 
 async function boundedText(response: Response, provider: "Notion" | "Google", limit: number): Promise<string> {
-  const contentLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(contentLength) && contentLength > limit) {
-    await response.body?.cancel();
-    throw new ProviderApiError(provider, `${provider} response exceeded the configured size limit.`, response.status);
-  }
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const result = await reader.read();
-      if (result.done) break;
-      size += result.value.byteLength;
-      if (size > limit) {
-        await reader.cancel();
-        throw new ProviderApiError(provider, `${provider} response exceeded the configured size limit.`, response.status);
-      }
-      chunks.push(result.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
+  const bytes = await readBoundedResponseBytes(response, limit, {
+    size: () => new ProviderApiError(provider, `${provider} response exceeded the configured size limit.`, response.status),
+  });
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
 }
 
@@ -515,6 +493,13 @@ export class NotionClient extends ReadOnlyProvider {
       });
   }
 
+  private notionBlocks(id: string, cursor?: string) {
+    const url = new URL(`https://api.notion.com/v1/blocks/${id}/children`);
+    url.searchParams.set("page_size", "100");
+    if (cursor) url.searchParams.set("start_cursor", cursor);
+    return this.requestJson(url, this.token);
+  }
+
   /** Reads the identity and revision of a page without requesting its blocks. */
   async readNotionPageMetadata(pageIdInput: string) {
     const id = normalizeNotionId(pageIdInput);
@@ -527,9 +512,7 @@ export class NotionClient extends ReadOnlyProvider {
   /** Read only the selected page's first level, with no child or embed fetches. */
   async readNotionCommitmentText(pageIdInput: string) {
     const id = normalizeNotionId(pageIdInput);
-    const url = new URL(`https://api.notion.com/v1/blocks/${id}/children`);
-    url.searchParams.set("page_size", "100");
-    const result = await this.requestJson(url, this.token);
+    const result = await this.notionBlocks(id);
     if (result.has_more !== false || !Array.isArray(result.results) || result.results.length > 100) return null;
     return result.results.flatMap((value: unknown) => {
       const block = plainObject(value);
@@ -559,52 +542,40 @@ export class NotionClient extends ReadOnlyProvider {
     type PageJob = { id: string; tree: BlockTree; cursor?: string; cursors: Set<string> };
     const trees = new Map<string, BlockTree>([[pageId, { blocks: [] }]]);
     const visited = new Set<string>([pageId]);
-    const jobsByDepth = new Map<number, PageJob[]>();
-    const enqueue = (depth: number, job: PageJob): void => {
-      const jobs = jobsByDepth.get(depth) ?? [];
-      jobs.push(job);
-      jobsByDepth.set(depth, jobs);
-    };
-    enqueue(0, { id: pageId, tree: trees.get(pageId)!, cursors: new Set() });
-    let requestCount = 0, blockCount = 0, fetchedChars = 0, partial = false;
-    while (jobsByDepth.size) {
-      const depth = Math.min(...jobsByDepth.keys());
-      const jobs = jobsByDepth.get(depth)!;
+    let jobs: PageJob[] = [{ id: pageId, tree: trees.get(pageId)!, cursors: new Set() }], children: PageJob[] = [];
+    let depth = 0, requestCount = 0, blockCount = 0, fetchedChars = 0, partial = false;
+    // Continue all pages at this depth before visiting the accumulated children.
+    while ((jobs.length || children.length) && requestCount < this.maxPages) {
+      if (!jobs.length) { jobs = children; children = []; depth++; }
       const job = jobs.shift()!;
-      if (!jobs.length) jobsByDepth.delete(depth);
-      if (requestCount >= this.maxPages) { partial = true; break; }
-      const url = new URL(`https://api.notion.com/v1/blocks/${normalizeNotionId(job.id)}/children`);
-      url.searchParams.set("page_size", "100");
-      if (job.cursor) url.searchParams.set("start_cursor", job.cursor);
       requestCount++;
-      const result = await this.requestJson(url, this.token);
+      const result = await this.notionBlocks(normalizeNotionId(job.id), job.cursor);
       for (const value of Array.isArray(result.results) ? result.results : []) {
         const block = plainObject(value); blockCount++;
         job.tree.blocks.push(block);
         const text = notionBlockText(block);
         if (text) fetchedChars += text.length + 1;
-        if (["unsupported", "image", "file", "pdf", "video", "audio", "embed", "bookmark"].includes(String(block.type))) partial = true;
+        if (NON_TEXT_NOTION_BLOCKS.has(String(block.type))) partial = true;
         if (!block.has_children) continue;
         if (typeof block.id !== "string" || !NOTION_ID_RE.test(block.id)) { partial = true; continue; }
-        const childDepth = depth + 1;
-        if (childDepth > this.maxDepth) { partial = true; continue; }
+        if (depth + 1 > this.maxDepth) { partial = true; continue; }
         if (visited.has(block.id)) continue;
         visited.add(block.id);
         const tree = { blocks: [] };
         trees.set(block.id, tree);
-        enqueue(childDepth, { id: block.id, tree, cursors: new Set() });
+        children.push({ id: block.id, tree, cursors: new Set() });
       }
       if (result.has_more) {
         if (typeof result.next_cursor !== "string" || job.cursors.has(result.next_cursor)) partial = true;
         else {
           job.cursor = result.next_cursor;
           job.cursors.add(job.cursor);
-          enqueue(depth, job);
+          jobs.push(job);
         }
       }
-      if (fetchedChars >= this.maxContentChars && jobsByDepth.size) { partial = true; break; }
+      if (fetchedChars >= this.maxContentChars) break;
     }
-    if (jobsByDepth.size) partial = true;
+    if (jobs.length || children.length) partial = true;
 
     // Fetching is breadth-first for coverage; emit is still depth-first so child
     // content stays adjacent to its parent, as it did in the source page.
@@ -624,7 +595,6 @@ export class NotionClient extends ReadOnlyProvider {
       }
     };
     render(pageId);
-    if (chars >= this.maxContentChars && jobsByDepth.size) partial = true;
     const content = cleanText(pieces.join("\n"), this.maxContentChars);
     partial ||= content.endsWith("…[truncated]");
     return {
@@ -653,8 +623,7 @@ export class NotionClient extends ReadOnlyProvider {
     const rootBlocks:Data[]=[];let requestCount=0,blockCount=0,cursor:string|undefined,rootComplete=false;
     const rootCursors=new Set<string>();
     while(requestCount<this.maxPages){
-      const url=new URL(`https://api.notion.com/v1/blocks/${pageId}/children`);url.searchParams.set("page_size","100");if(cursor)url.searchParams.set("start_cursor",cursor);
-      const result=await this.requestJson(url,this.token);requestCount++;
+      const result=await this.notionBlocks(pageId,cursor);requestCount++;
       if(!Array.isArray(result.results))throw new ProviderApiError("Notion","The selected page returned an invalid block list.",502);
       for(const value of result.results){rootBlocks.push(plainObject(value));blockCount++;}
       if(!result.has_more){rootComplete=true;break;}
@@ -679,20 +648,24 @@ export class NotionClient extends ReadOnlyProvider {
     }
 
     const pieces=[sectionTitle];let chars=sectionTitle.length,partial=!rootComplete;
+    const appendSelectedBlock=(block:Data):boolean=>{
+      const text=notionBlockText(block);
+      if(text&&chars+text.length+1>this.maxContentChars){partial=true;return false;}
+      if(text){pieces.push(text);chars+=text.length+1;}
+      if(NON_TEXT_NOTION_BLOCKS.has(String(block.type)))partial=true;
+      return true;
+    };
     const visited=new Set<string>();
     const readChildren=async(parentId:string,depth:number):Promise<void>=>{
       if(depth>this.maxDepth){partial=true;return;}
       let next:string|undefined;const seen=new Set<string>();
       for(;;){
         if(requestCount>=this.maxPages){partial=true;return;}
-        const url=new URL(`https://api.notion.com/v1/blocks/${normalizeNotionId(parentId)}/children`);url.searchParams.set("page_size","100");if(next)url.searchParams.set("start_cursor",next);
-        const result=await this.requestJson(url,this.token);requestCount++;
+        const result=await this.notionBlocks(normalizeNotionId(parentId),next);requestCount++;
         if(!Array.isArray(result.results)){partial=true;return;}
         for(const value of result.results){
           const block=plainObject(value);blockCount++;
-          const text=notionBlockText(block);
-          if(text){if(chars+text.length+1>this.maxContentChars){partial=true;return;}pieces.push(text);chars+=text.length+1;}
-          if(["unsupported","image","file","pdf","video","audio","embed","bookmark"].includes(String(block.type)))partial=true;
+          if(!appendSelectedBlock(block))return;
           if(!block.has_children)continue;
           if(typeof block.id!=="string"||!NOTION_ID_RE.test(block.id)||visited.has(block.id)){partial=true;continue;}
           visited.add(block.id);await readChildren(block.id,depth+1);
@@ -705,11 +678,7 @@ export class NotionClient extends ReadOnlyProvider {
     };
 
     for(const block of selectedBlocks){
-      if(block!==section){
-        const text=notionBlockText(block);
-        if(text){if(chars+text.length+1>this.maxContentChars){partial=true;break;}pieces.push(text);chars+=text.length+1;}
-        if(["unsupported","image","file","pdf","video","audio","embed","bookmark"].includes(String(block.type)))partial=true;
-      }
+      if(block!==section&&!appendSelectedBlock(block))break;
       if(!block.has_children)continue;
       if(typeof block.id!=="string"||!NOTION_ID_RE.test(block.id)||visited.has(block.id)){partial=true;continue;}
       visited.add(block.id);await readChildren(block.id,1);
@@ -785,6 +754,19 @@ function notionPropertyText(property:Data):{text:string;partial:boolean}{
  return {text:'',partial:Boolean(type)};
 }
 
+function gmailMessageUrl(messageId: string, fields?: string) {
+  const url = new URL(`${GMAIL_MAILBOX}/messages/${encodeURIComponent(messageId)}`);
+  url.searchParams.set("format", "full");
+  if (fields) url.searchParams.set("fields", fields);
+  return url;
+}
+function gmailMessageIds(rows: Data[]) {
+  return rows.map(row => row?.id).filter((id): id is string => typeof id === "string" && GMAIL_ID_RE.test(id));
+}
+function requireGmailMessageId(message: Data, expected: string) {
+  if (message.id !== expected) throw new ProviderApiError("Google", "Gmail returned a different message than the requested ID.", 502);
+}
+
 export class GoogleClient extends ReadOnlyProvider {
   private readonly accessToken: string;
 
@@ -850,7 +832,7 @@ export class GoogleClient extends ReadOnlyProvider {
     const named=labels.filter(label=>label.name.toLocaleLowerCase("en-US")===name.toLocaleLowerCase("en-US"));
     if(named.length!==1)return {label:null};
     const id=named[0].id;
-    if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(id))throw new ProviderApiError("Google","Gmail returned an invalid label.",502);
+    if(typeof id!=="string"||!GMAIL_ID_RE.test(id))throw new ProviderApiError("Google","Gmail returned an invalid label.",502);
     const label=await this.requestJson(new URL(base+"/"+encodeURIComponent(id)+"?fields=id,name,messagesTotal,messagesUnread"),this.accessToken);
     if(label.id!==id||label.name!==named[0].name||!Number.isSafeInteger(label.messagesTotal)||!Number.isSafeInteger(label.messagesUnread)||label.messagesUnread<0||label.messagesTotal<label.messagesUnread)throw new ProviderApiError("Google","Gmail returned incomplete label counts.",502);
     return {label:{name:String(label.name),messages:Number(label.messagesTotal),unread:Number(label.messagesUnread)}};
@@ -878,7 +860,7 @@ export class GoogleClient extends ReadOnlyProvider {
       if(entry?.messagesAdded!==undefined&&!Array.isArray(entry.messagesAdded))throw new ProviderApiError('Google','Gmail returned invalid message history.',502);
       for(const added of Array.isArray(entry?.messagesAdded)?entry.messagesAdded:[]){
         const id=added?.message?.id;
-        if(typeof id!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(id))throw new ProviderApiError('Google','Gmail returned an invalid message ID in history.',502);
+        if(typeof id!=='string'||!GMAIL_ID_RE.test(id))throw new ProviderApiError('Google','Gmail returned an invalid message ID in history.',502);
         messageIds.push(id);
       }
     }
@@ -893,18 +875,22 @@ export class GoogleClient extends ReadOnlyProvider {
     }
     const maxResults = boundedCount(limit);
     const labelIds = selection.labelIds ?? (query === "in:inbox newer_than:30d" ? ["INBOX"] : []);
-    if (!Array.isArray(labelIds) || labelIds.length > 20 || labelIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id))) throw new TypeError("Invalid Gmail label IDs.");
+    if (!Array.isArray(labelIds) || labelIds.length > 20 || labelIds.some(id => typeof id !== "string" || !GMAIL_ID_RE.test(id))) throw new TypeError("Invalid Gmail label IDs.");
     const dateQuery = [selection.after && `after:${validateDate(selection.after)}`, selection.before && `before:${validateDate(selection.before)}`].filter(Boolean).join(" ");
-    const listUrl = new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages");
-    if (query.trim() || dateQuery) listUrl.searchParams.set("q", [query.trim(), dateQuery].filter(Boolean).join(" "));
-    if (/(?:^|[\s({])in:(?:anywhere|spam|trash)\b/i.test(query)) listUrl.searchParams.set("includeSpamTrash", "true");
-    for (const label of labelIds) listUrl.searchParams.append("labelIds", label);
-    listUrl.searchParams.set("maxResults", String(Math.min(maxResults, MAX_ITEMS)));
-    const { rows: refs, partial } = await this.listPages(listUrl, "messages", maxResults);
-    const messageIds = refs
-      .map(ref => ref?.id)
-      .filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id));
-    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial, false, false, selection.verifyGoogleSender));
+    const queryString = [query.trim(), dateQuery].filter(Boolean).join(" ");
+    const includeSpamTrash = /(?:^|[\s({])in:(?:anywhere|spam|trash)\b/i.test(query);
+    const url = this.gmailListUrl(queryString, maxResults, labelIds, includeSpamTrash);
+    const { rows, partial } = await this.listPages(url, "messages", maxResults);
+    return mapWithConcurrency(gmailMessageIds(rows), GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial, false, false, selection.verifyGoogleSender));
+  }
+
+  private gmailListUrl(query: string, limit: number, labelIds: string[] = [], includeSpamTrash = false) {
+    const url = new URL(GMAIL_MAILBOX + "/messages");
+    if (query) url.searchParams.set("q", query);
+    if (includeSpamTrash) url.searchParams.set("includeSpamTrash", "true");
+    for (const label of labelIds) url.searchParams.append("labelIds", label);
+    url.searchParams.set("maxResults", String(Math.min(limit, MAX_ITEMS)));
+    return url;
   }
 
   /** One bounded page of important unread inbox subjects. Gmail never returns bodies for this read. */
@@ -922,7 +908,7 @@ export class GoogleClient extends ReadOnlyProvider {
       throw new ProviderApiError('Google', 'Gmail returned an invalid inbox page.', 502);
     }
     const ids = refs.map(ref => plainObject(ref).id);
-    if (ids.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) || new Set(ids).size !== ids.length) {
+    if (ids.some(id => typeof id !== 'string' || !GMAIL_ID_RE.test(id)) || new Set(ids).size !== ids.length) {
       throw new ProviderApiError('Google', 'Gmail returned invalid inbox messages.', 502);
     }
     const results = await mapWithConcurrency(ids as string[], GMAIL_DETAIL_CONCURRENCY, async id => {
@@ -945,7 +931,7 @@ export class GoogleClient extends ReadOnlyProvider {
 
   /** Reads exact Gmail IDs without running a mailbox query. */
   async readGmailMessages(messageIds: string[]): Promise<SourceDocument[]> {
-    if (!Array.isArray(messageIds) || messageIds.length < 1 || messageIds.length > 8 || messageIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) || new Set(messageIds).size !== messageIds.length) {
+    if (!Array.isArray(messageIds) || messageIds.length < 1 || messageIds.length > 8 || messageIds.some(id => typeof id !== "string" || !GMAIL_ID_RE.test(id)) || new Set(messageIds).size !== messageIds.length) {
       throw new TypeError("Gmail message IDs must contain between 1 and 8 safe IDs.");
     }
     return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, false, true));
@@ -953,18 +939,15 @@ export class GoogleClient extends ReadOnlyProvider {
 
   /** Reads one selected message's inline body and identity without attachment or thread requests. */
   async readGmailInlineMessage(id: string) {
-    if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new TypeError('Invalid Gmail message ID.');
-    const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}`);
-    url.searchParams.set('format','full');
-    url.searchParams.set('fields','id,threadId,internalDate,labelIds,payload');
-    const message=await this.requestJson(url,this.accessToken);
-    if (message.id!==id) throw new ProviderApiError('Google','Gmail returned a different message than the requested ID.',502);
+    if (!GMAIL_ID_RE.test(id)) throw new TypeError('Invalid Gmail message ID.');
+    const message = await this.requestJson(gmailMessageUrl(id, 'id,threadId,internalDate,labelIds,payload'), this.accessToken);
+    requireGmailMessageId(message, id);
     return {message,body:gmailInlineBody(message.payload)};
   }
 
   /** Read only selected headers and IDs in one known Gmail message or thread. */
   async readGmailHeaders(resource: 'messages' | 'threads', id: string, headers: readonly string[]): Promise<Data[]> {
-    if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new TypeError('Invalid Gmail message or thread ID.');
+    if (!GMAIL_ID_RE.test(id)) throw new TypeError('Invalid Gmail message or thread ID.');
     const fields = 'id,threadId,internalDate,labelIds,payload(headers(name,value))';
     const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/${resource}/${encodeURIComponent(id)}`);
     url.searchParams.set('format', 'metadata');
@@ -973,7 +956,7 @@ export class GoogleClient extends ReadOnlyProvider {
     const response = await this.requestJson(url, this.accessToken);
     const messages: unknown = resource === 'threads' ? response.messages : [response];
     if (response.id !== id || !Array.isArray(messages) || !messages.length || messages.length > 80
-      || messages.some(message => typeof message?.id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(message.id)
+      || messages.some(message => typeof message?.id !== 'string' || !GMAIL_ID_RE.test(message.id)
         || resource === 'threads' && message.threadId !== id)
       || new Set(messages.map(message => message.id)).size !== messages.length) {
       throw new ProviderApiError('Google', 'Gmail returned invalid or incomplete thread metadata.', 502);
@@ -990,11 +973,8 @@ export class GoogleClient extends ReadOnlyProvider {
       throw new TypeError("Gmail query must be at most 200 characters.");
     }
     const maxResults = boundedCount(limit);
-    const listUrl = new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages");
-    listUrl.searchParams.set("q", query.trim());
-    listUrl.searchParams.set("maxResults", String(Math.min(maxResults, MAX_ITEMS)));
-    const { rows: refs, partial } = await this.listPages(listUrl, "messages", maxResults);
-    const messageIds = refs.map(ref => ref?.id).filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id));
+    const { rows, partial } = await this.listPages(this.gmailListUrl(query.trim(), maxResults), "messages", maxResults);
+    const messageIds = gmailMessageIds(rows);
     if(partial&&!messageIds.length)throw new GoogleIncompleteSearchError();
     return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial, true, true));
   }
@@ -1005,7 +985,7 @@ export class GoogleClient extends ReadOnlyProvider {
    * malformed threads are rejected instead of silently truncating revisions.
    */
   async getGmailThreadWithCalendarParts(threadId: string, limit = 8): Promise<SourceDocument[]> {
-    if (typeof threadId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(threadId)) throw new TypeError('Invalid Gmail thread ID.');
+    if (typeof threadId !== 'string' || !GMAIL_ID_RE.test(threadId)) throw new TypeError('Invalid Gmail thread ID.');
     if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new TypeError('Gmail thread limit must be between 1 and 8.');
     const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(threadId)}`);
     url.searchParams.set('format', 'full');
@@ -1014,7 +994,7 @@ export class GoogleClient extends ReadOnlyProvider {
       throw new ProviderApiError('Google', 'Gmail returned an incomplete or oversized thread.', 502);
     }
     const messageIds = thread.messages.map((message: Data) => message?.id);
-    if (messageIds.some((id: unknown) => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) || new Set(messageIds).size !== messageIds.length || thread.messages.some((message: Data) => message?.threadId !== threadId)) {
+    if (messageIds.some((id: unknown) => typeof id !== 'string' || !GMAIL_ID_RE.test(id)) || new Set(messageIds).size !== messageIds.length || thread.messages.some((message: Data) => message?.threadId !== threadId)) {
       throw new ProviderApiError('Google', 'Gmail returned an invalid thread message set.', 502);
     }
     const documents = await mapWithConcurrency(messageIds as string[], GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, false, true, true));
@@ -1080,12 +1060,8 @@ export class GoogleClient extends ReadOnlyProvider {
   }
 
   private async readGmailMessage(messageId: string, partial: boolean, requireExactId = false, withCalendarParts = false, verifyGoogleSender = false): Promise<SourceDocument> {
-    const detailUrl = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}`);
-    detailUrl.searchParams.set("format", "full");
-    const message = await this.requestJson(detailUrl, this.accessToken);
-    if (requireExactId && message.id !== messageId) {
-      throw new ProviderApiError("Google", "Gmail returned a different message than the requested ID.", 502);
-    }
+    const message = await this.requestJson(gmailMessageUrl(messageId), this.accessToken);
+    if (requireExactId) requireGmailMessageId(message, messageId);
     const calendar = withCalendarParts ? await this.collectCalendarParts(messageId, message.payload) : null;
     const headers = Array.isArray(message.payload?.headers) ? message.payload.headers : [];
     const header = (name: string, limit = 500): string => {
@@ -1146,10 +1122,8 @@ export class GoogleClient extends ReadOnlyProvider {
     };
   }
 
-  async listDrive(limit = MAX_ITEMS, selection: DriveSelection = {}): Promise<SourceDocument[]> {
-    const pageSize = boundedCount(limit);
+  private driveListUrl(clauses: string[], selection: DriveSelection, pageSize: number) {
     const url = new URL("https://www.googleapis.com/drive/v3/files");
-    const clauses = ["trashed = false"];
     if (selection.folderId) { validateDriveId(selection.folderId); clauses.push(`'${selection.folderId}' in parents`); }
     if (selection.mimeTypes?.length) {
       if (selection.mimeTypes.some(type => !SUPPORTED_DRIVE_TYPES.includes(type))) throw new TypeError("Unsupported Drive file type.");
@@ -1157,9 +1131,12 @@ export class GoogleClient extends ReadOnlyProvider {
     }
     url.searchParams.set("q", clauses.join(" and "));
     url.searchParams.set("orderBy", "modifiedTime desc");
-    url.searchParams.set("pageSize", String(Math.min(pageSize, MAX_ITEMS)));
+    url.searchParams.set("pageSize", String(pageSize));
     url.searchParams.set("fields", "nextPageToken,incompleteSearch,files(id,name,mimeType,webViewLink,modifiedTime,description,size)");
-    const {rows: files, partial} = await this.listPages(url, "files", pageSize);
+    return url;
+  }
+
+  private driveFileSummaries(files: Data[], partial: boolean): SourceDocument[] {
     return files
       .filter((file: Data) => typeof file?.id === "string" && DRIVE_ID_RE.test(file.id))
       .map((file: Data) => {
@@ -1181,6 +1158,13 @@ export class GoogleClient extends ReadOnlyProvider {
       });
   }
 
+  async listDrive(limit = MAX_ITEMS, selection: DriveSelection = {}): Promise<SourceDocument[]> {
+    const pageSize = boundedCount(limit);
+    const url = this.driveListUrl(["trashed = false"], selection, Math.min(pageSize, MAX_ITEMS));
+    const {rows: files, partial} = await this.listPages(url, "files", pageSize);
+    return this.driveFileSummaries(files, partial);
+  }
+
   /** Searches one exact, user-supplied Drive name in a bounded selected scope. */
   async searchDriveByName(name: string, selection: DriveSelection = {}): Promise<{documents: SourceDocument[]; partial: boolean}> {
     if (typeof name !== "string" || !name.trim() || name.length > 200 || /[\r\n\0]/.test(name)) {
@@ -1188,40 +1172,11 @@ export class GoogleClient extends ReadOnlyProvider {
     }
     const exactName = name.normalize("NFKC").trim();
     if (!exactName || exactName.length > 200 || exactName.includes('"')) throw new TypeError("Drive file name must be between 1 and 200 characters.");
-    const url = new URL("https://www.googleapis.com/drive/v3/files");
-    const clauses = ["trashed = false", "fullText contains '\"" + escapeDriveQueryString(exactName) + "\"'"];
-    if (selection.folderId) { validateDriveId(selection.folderId); clauses.push(`'${selection.folderId}' in parents`); }
-    if (selection.mimeTypes?.length) {
-      if (selection.mimeTypes.some(type => !SUPPORTED_DRIVE_TYPES.includes(type))) throw new TypeError("Unsupported Drive file type.");
-      clauses.push(`(${selection.mimeTypes.map(type => `mimeType = '${type}'`).join(" or ")})`);
-    }
-    url.searchParams.set("q", clauses.join(" and "));
-    url.searchParams.set("orderBy", "modifiedTime desc");
-    url.searchParams.set("pageSize", "5");
-    url.searchParams.set("fields", "nextPageToken,incompleteSearch,files(id,name,mimeType,webViewLink,modifiedTime,description,size)");
+    const url = this.driveListUrl(["trashed = false", "fullText contains '\"" + escapeDriveQueryString(exactName) + "\"'"], selection, 5);
     const result = await this.requestJson(url, this.accessToken);
     const files = Array.isArray(result.files) ? result.files.slice(0, 5) : [];
     const partial = Boolean(result.incompleteSearch || result.nextPageToken || (Array.isArray(result.files) && result.files.length > 5));
-    const documents = files
-      .filter((file: Data) => typeof file?.id === "string" && DRIVE_ID_RE.test(file.id))
-      .map((file: Data) => {
-        const fileId = file.id as string;
-        return {
-          id: `drive:${fileId}`,
-          title: cleanText(typeof file.name === "string" ? file.name : "Untitled Drive file", 500),
-          url: this.driveUrl(file.webViewLink, fileId),
-          content: "",
-          updatedAt: typeof file.modifiedTime === "string" ? file.modifiedTime : null,
-          metadata: {
-            fileId,
-            mimeType: typeof file.mimeType === "string" ? file.mimeType : null,
-            description: typeof file.description === "string" ? cleanText(file.description, 1000) : "",
-            size: typeof file.size === "string" ? file.size : null,
-            partial,
-          },
-        };
-      });
-    return {documents, partial};
+    return {documents: this.driveFileSummaries(files, partial), partial};
   }
 
   /** Reads just the fields needed to scope and bind one explicitly selected file. */
@@ -1243,9 +1198,7 @@ export class GoogleClient extends ReadOnlyProvider {
     validateDriveId(fileId);
     const isDoc = mimeType === "application/vnd.google-apps.document";
     if (!isDoc && mimeType !== "text/plain" && mimeType !== "text/markdown") return null;
-    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}${isDoc ? "/export" : ""}`);
-    url.searchParams.set(isDoc ? "mimeType" : "alt", isDoc ? "text/plain" : "media");
-    const {text, contentType} = await this.requestText(url, this.accessToken);
+    const {text, contentType} = await this.driveText(fileId, isDoc);
     if (!/^(?:text\/(?:plain|markdown))(?:;|$)/i.test(contentType)) return null;
     return text;
   }
@@ -1258,9 +1211,7 @@ export class GoogleClient extends ReadOnlyProvider {
     const file = await this.requestJson(metaUrl, this.accessToken);
     if (!SUPPORTED_DRIVE_TYPES.includes(file.mimeType)) throw new ProviderApiError("Google", "This Drive file type cannot be imported as text.", 415);
     const isDoc = file.mimeType === "application/vnd.google-apps.document";
-    const exportUrl = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}${isDoc ? "/export" : ""}`);
-    exportUrl.searchParams.set(isDoc ? "mimeType" : "alt", isDoc ? mimeType : "media");
-    const exported = await this.requestText(exportUrl, this.accessToken);
+    const exported = await this.driveText(fileId, isDoc);
     if (exported.contentType && !/^(text\/|application\/json)/i.test(exported.contentType)) {
       throw new ProviderApiError("Google", "Drive returned a non-plaintext export.", 415);
     }
@@ -1278,6 +1229,12 @@ export class GoogleClient extends ReadOnlyProvider {
         retrievedAt: new Date().toISOString(),
       },
     };
+  }
+
+  private driveText(fileId: string, isDoc: boolean) {
+    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}${isDoc ? "/export" : ""}`);
+    url.searchParams.set(isDoc ? "mimeType" : "alt", isDoc ? "text/plain" : "media");
+    return this.requestText(url, this.accessToken);
   }
 
   private async listPages(url: URL, field: string, limit: number): Promise<{rows: Data[]; partial: boolean}> {

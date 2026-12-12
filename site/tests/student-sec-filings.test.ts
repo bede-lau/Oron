@@ -160,3 +160,24 @@ test('a redirect cannot poison SEC cooldown or become verified empty',async t=>{
  const recovered=await (await f.post()).json() as {kind:string};assert.equal(recovered.kind,'available');assert.equal(f.calls.length,2);
  assert.ok(f.calls.every(call=>call.url===endpoint('AAPL')));
 });
+
+test('historical SEC projection sorts by filed date and a stable accession tie across source order',async t=>{
+ const f=setup(t);
+ for(const [actor,issuer] of [['student-a','AAPL'],['student-b','MSFT']] as const){
+  for(const order of [[15,22,23,11,10,17,21],[21,17,10,11,23,22,15]]){
+   const official=(n:number)=>n===10?'2026-08-03':'2026-07-31';
+   const payload=filings(issuer,order);
+   const rows=payload.filings.recent;
+   f.respond(async()=>Response.json({...payload,filings:{recent:{...rows,
+    filingDate:order.map(official),
+    acceptanceDateTime:order.map(n=>n===10?'2026-07-30T00:00:00Z':'2026-07-31T23:59:59.000Z')
+   }}}));
+   const response=await f.post(actor,issuer);
+   assert.equal(response.status,200);
+   const result=await response.json() as {items:{url:string;filedDate:string}[]};
+   assert.deepEqual(result.items.map(item=>[new URL(item.url).pathname.split('/').at(-1),item.filedDate]),
+    [10,23,22,21,17].map(n=>[accession(issuer,n)+'-index.htm',official(n)]),issuer);
+  }
+ }
+ assert.equal(f.calls.length,4);
+});

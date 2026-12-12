@@ -625,21 +625,29 @@ test('PA-21a a partial selected Notion capture is reread live and cited by its e
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2);
 });
 
-test('PA-21b a natural Notion section question replaces partial indexed evidence with a live read',async t=>{
+for(const hasCompetingPage of [false,true])test(`PA-21b a natural Notion section question reads only the exact section${hasCompetingPage?' with a competing partial page':''}`,async t=>{
  const {insert,sqlite}=fixture(t);
- const pageId='282ee538-94e2-8056-97de-e5f26f7e96a1',pageCompact=pageId.replaceAll('-','');
+ const pageId='11111111-2222-3333-4444-555555555501',pageCompact=pageId.replaceAll('-','');
+ const competingPageId='11111111-2222-3333-4444-555555555502',competingPageCompact=competingPageId.replaceAll('-','');
  const sectionId='11111111-2222-3333-4444-555555555555';
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({notionToken:await seal('acceptance-notion-token','owner')}));
  insert('notion-source','source',{provider:'notion',pageId:pageCompact,title:'Deep Learning',status:'ready',accessStatus:'available',revision:4,docSyncToken:'notion-sync-4',indexTruncated:true,partial:true,documents:[{title:'Deep Learning'}]});
  insert('partial-capture','source-document',{sourceId:'notion-source',parentRevision:4,syncToken:'notion-sync-4',provider:'notion',title:'Deep Learning',url:`https://www.notion.so/${pageCompact}`,content:'Deep Learning\nTemporal Convolutional Networks',partial:true,contentTruncated:false});
+ if(hasCompetingPage){
+  insert('notion-competitor','source',{provider:'notion',pageId:competingPageCompact,title:'Network study notes',status:'ready',accessStatus:'available',revision:4,docSyncToken:'notion-sync-5',indexTruncated:true,partial:true,documents:[{title:'Network study notes'}]});
+  insert('partial-competitor','source-document',{sourceId:'notion-competitor',parentRevision:4,syncToken:'notion-sync-5',provider:'notion',title:'Network study notes',url:`https://www.notion.so/${competingPageCompact}`,content:'Network use cases and time series. Temporal models and forecasting. Convolutional filters compared with separate learning and network applications.',partial:true,contentTruncated:false});
+ }
  insert('conversation','conversation',{title:'Notion section',messageCount:0});
- const requests:string[]=[];
+ const requests:string[]=[];const synthesis:Data[]=[];
  globalThis.fetch=(async(url,init)=>{
   const target=new URL(String(url));requests.push(target.href);
   if(target.hostname==='api.notion.com'){
    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer acceptance-notion-token');
    if(target.pathname===`/v1/pages/${pageId}`)return Response.json({object:'page',id:pageId,title:'Deep Learning',last_edited_time:'2026-10-18T11:00:00.000Z'});
-   if(target.pathname===`/v1/blocks/${pageId}/children`)return Response.json({results:[{object:'block',id:sectionId,type:'heading_2',has_children:true,heading_2:{rich_text:[{plain_text:'Temporal Convolutional Network'}]}}],has_more:false});
+   if(target.pathname===`/v1/blocks/${pageId}/children`)return Response.json({results:[
+    {object:'block',id:'11111111-2222-3333-4444-555555555558',type:'paragraph',has_children:false,paragraph:{rich_text:[{plain_text:'Unrelated fixture paragraph before the requested section'}]}},
+    {object:'block',id:sectionId,type:'heading_2',has_children:true,heading_2:{rich_text:[{plain_text:'Temporal Convolutional Network'}]}},
+   ],has_more:false});
    if(target.pathname===`/v1/blocks/${sectionId}/children`)return Response.json({results:[
     {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Forecasting'}]}},
     {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Action recognition'}]}},
@@ -651,15 +659,25 @@ test('PA-21b a natural Notion section question replaces partial indexed evidence
   assert.equal(target.hostname,'api.openai.com');
   const body=JSON.parse(String(init?.body));
   if((body.tool_choice as Data|undefined)?.name==='classify_action_turn')return Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'classify',arguments:JSON.stringify({intent:'none',kind:null})}]});
-  assert.equal(body.text.format.name,'oron_reply');
-  const reference=JSON.parse(body.input[0].content);assert.equal(reference.sources.length,1);assert.equal(reference.sources[0].title,'Deep Learning');assert.equal(reference.sources[0].partial,false);assert.match(reference.sources[0].freshness,/retrieved live from Notion/);
-  for(const fact of ['Forecasting','Action recognition','Physical machine health monitoring','Speech processing'])assert.ok(reference.sources[0].content.includes(fact),`missing live Notion fact: ${fact}`);
-  return model({summary:'The four are forecasting, action recognition, physical machine health monitoring, and speech processing.',sections:[],sources:[{title:'Deep Learning',url:`https://www.notion.so/${pageCompact}`}],followUp:null});
+  synthesis.push(body);
+  const answer={summary:'The four are forecasting, action recognition, physical machine health monitoring, and speech processing.',sections:[],followUp:null};
+  if(body.text?.format?.name==='oron_direct_source_reply')return model({...answer,sourceRefs:['S1']});
+  return model({...answer,sources:[{title:'Deep Learning',url:`https://www.notion.so/${pageCompact}`}]});
  }) as typeof fetch;
- const result=await ask('owner','What four use cases are listed in my Temporal Convolutional Network section? Include the exact Notion page source.',false,undefined,'conversation');
+ const question=hasCompetingPage?'From my Notion, what four use cases are listed in the Temporal Convolutional Network section?':'What four use cases are listed in my Temporal Convolutional Network section? Include the exact Notion page source.';
+ const result=await ask('owner',question,false,undefined,'conversation');
+ assert.equal(synthesis.length,1);
+ assert.equal(synthesis[0].text.format.name,hasCompetingPage?'oron_direct_source_reply':'oron_reply');
+ const sources=JSON.parse(synthesis[0].input[0].content).sources;
+ assert.equal(sources.length,1);assert.equal(sources[0].title,'Deep Learning');assert.equal(sources[0].partial,false);
+ assert.match(sources[0].freshness,/retrieved live from Notion/);
+ for(const fact of ['Forecasting','Action recognition','Physical machine health monitoring','Speech processing'])assert.ok(sources[0].content.includes(fact),`missing live Notion fact: ${fact}`);
+ assert.doesNotMatch(JSON.stringify(sources),/Unrelated fixture paragraph before the requested section|Network study notes/);
  assert.deepEqual(result.reply.sources,[{title:'Deep Learning',url:`https://www.notion.so/${pageCompact}`}]);
  assert.match(result.reply.summary,/forecasting.*action recognition.*physical machine health monitoring.*speech processing/i);
- assert.ok(requests.includes(`https://api.notion.com/v1/pages/${pageId}`));
+ assert.deepEqual(requests.map(value=>new URL(value)).filter(url=>url.hostname==='api.notion.com').map(url=>url.pathname),[
+  `/v1/pages/${pageId}`,`/v1/blocks/${pageId}/children`,`/v1/blocks/${sectionId}/children`,
+ ]);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2);
 });
 
@@ -1696,4 +1714,82 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
  assert.equal(branchAction.payload.location,`${manchesterCandidate.name}, ${manchesterCandidate.address}`);
  assert.equal(branchAction.approval,undefined);
  assert.equal(calls.some(call=>/googleapis\.com\/calendar/.test(call)&&/\b(?:POST|PATCH|DELETE)\b/.test(call)),false);
+});
+
+for (const removeCapture of [false,true]) test('Post-append telemetry gate preserves returned answer (Forget=' + removeCapture + ')',async t=>{
+ const {insert,sqlite}=fixture(t);
+ insert('notion-source','source',{provider:'notion',title:'Cedar Notes',content:'Cedar checkpoint is violet-482.',url:'https://example.test/cedar',status:'ready',revision:1,indexTruncated:false});
+ insert('conversation','conversation',{title:'Background',messageCount:0});
+ let enter!:()=>void, release!:()=>void;
+ const arrived=new Promise<void>(resolve=>{enter=resolve;});
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ const prepare=environment.DB.prepare;
+ environment.DB.prepare=(sql:string)=>{
+  const wrap=(statement:Statement,values:SQLInputValue[]=[]):Statement=>({
+   bind:(...bound)=>wrap(statement.bind(...bound),bound),
+   first:async()=>{if(values[1]==='task-capture'){enter();await gate;}return statement.first();},
+   all:()=>statement.all(),run:()=>statement.run(),
+  });
+  return wrap(prepare(sql));
+ };
+ globalThis.fetch=async()=>model({summary:'The saved checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null});
+ let answerReturned=false;
+ const queued:Promise<unknown>[]=[];
+ const invoke=ask('owner','From my Notion page Cedar Notes, what is the Cedar checkpoint? Cite the exact source.',false,undefined,'conversation',{waitUntil:work=>{queued.push(work);}})
+  .then(answer=>{answerReturned=true;return answer;});
+ const count=(kind:string)=>sqlite.prepare('SELECT COUNT(*) AS count FROM records WHERE kind=?').get(kind)?.count;
+ try{
+  await Promise.race([arrived,invoke]);
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(answerReturned,true,'accepted answer must return before the blocked telemetry');
+  assert.match((await invoke).reply.summary,/violet-482/);
+  assert.equal(count('message'),2);
+  assert.equal(count('task-outcome'),0);
+  assert.equal(queued.length,1);
+  if(removeCapture)sqlite.prepare("DELETE FROM records WHERE kind='task-capture'").run();
+ }finally{release();await Promise.allSettled([invoke,...queued]);}
+ assert.equal(count('task-outcome'),removeCapture?0:1);
+});
+
+test('historical durable Calendar end survives unanswered turns without another planner call',async t=>{
+ const {insert,sqlite}=fixture(t);
+ const original=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='false';t.after(()=>{environment.MODEL_FIRST_ROUTER=original;});
+ t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-21T12:00:00Z')});
+ insert('conversation','conversation',{title:'Fixture Calendar',messageCount:0});
+ const title='Synthetic Late Session',request='Schedule event "'+title+'" for 11pm today';
+ const start='2026-10-21T22:00:00.000Z';
+ const partial={requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:'primary',title,start:'2026-10-21T23:00:00+01:00',end:null,timeZone:'Europe/London',description:null,location:null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null};
+ const planner:string[]=[];const writes:string[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(url.hostname!=='api.openai.com'){
+   if(!['GET','HEAD'].includes(init?.method??'GET'))writes.push(url.origin);
+   throw Error('Unexpected fixture provider call');
+  }
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action')){
+   planner.push(JSON.stringify(body.input));
+   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(partial)}]});
+  }
+  return model(emptyReply);
+ };
+ const first=await ask('owner',request,false,undefined,'conversation');
+ const initialPlannerCalls=planner.length;
+ assert.equal(first.completion.status,'needs_input');
+ for(const input of ['later','at some point']){
+  const retry=await ask('owner',input,false,undefined,'conversation');
+  assert.equal(retry.completion.status,'needs_input');
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS total FROM records WHERE kind='action'").get()?.total,0);
+ }
+ const completed=await ask('owner','12am',false,undefined,'conversation');
+ assert.equal(completed.completion.status,'approval_required');
+ const rows=sqlite.prepare("SELECT data FROM records WHERE kind='action'").all();
+ assert.equal(rows.length,1);
+ const saved=JSON.parse(String(rows[0].data));
+ assert.equal(saved.status,'draft');
+ assert.deepEqual({title:saved.payload.title,start:saved.payload.start,end:saved.payload.end},
+  {title,start,end:'2026-10-21T23:00:00.000Z'});
+ assert.ok(initialPlannerCalls<=1);
+ assert.equal(planner.length,initialPlannerCalls);
+ assert.deepEqual(writes,[]);
 });

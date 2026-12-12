@@ -43,6 +43,13 @@ function fixture(t: { after: (fn: () => void) => void }) {
   const failOnce = (match: (sql: string) => boolean, onFire?: () => void) => { failures.push({ match, onFire }); };
   const beforeRun: Array<{ match: (sql: string) => boolean; fn: () => void }> = [];
   const onceBeforeRun = (match: (sql: string) => boolean, fn: () => void) => { beforeRun.push({ match, fn }); };
+  const beforeRead: typeof beforeRun = [], beforeBatchStatement: typeof beforeRun = [];
+  const fire = (hooks: typeof beforeRun, sql: string) => {
+    const index = hooks.findIndex(item => item.match(sql));
+    if (index >= 0) hooks.splice(index, 1)[0].fn();
+  };
+  const onceBeforeRead = (match: (sql: string) => boolean, fn: () => void) => { beforeRead.push({ match, fn }); };
+  const onceBeforeBatchStatement = (match: (sql: string) => boolean, fn: () => void) => { beforeBatchStatement.push({ match, fn }); };
   const checkReadFailure = (sql: string) => {
     const index = failures.findIndex(item => item.match(sql));
     if (index >= 0) { const [failure] = failures.splice(index, 1); failure.onFire?.(); throw new Error('injected read failure'); }
@@ -52,6 +59,7 @@ function fixture(t: { after: (fn: () => void) => void }) {
     bind: (...bound) => prepare(sql, bound),
     first: async () => {
       checkReadFailure(sql);
+      fire(beforeRead, sql);
       return sqlite.prepare(sql).get(...values) as Data || null;
     },
     all: async () => {
@@ -59,8 +67,7 @@ function fixture(t: { after: (fn: () => void) => void }) {
       return { results: sqlite.prepare(sql).all(...values) as Data[] };
     },
     run: async () => {
-      const index = beforeRun.findIndex(item => item.match(sql));
-      if (index >= 0) beforeRun.splice(index, 1)[0].fn();
+      fire(beforeRun, sql);
       return runSync(sql, values);
     },
   });
@@ -68,7 +75,14 @@ function fixture(t: { after: (fn: () => void) => void }) {
     prepare,
     batch: async (items: Statement[]) => {
       sqlite.exec('BEGIN');
-      try { const results = items.map(item => runSync(item.sql, item.values)); sqlite.exec('COMMIT'); return results; } catch (error) { sqlite.exec('ROLLBACK'); throw error; }
+      try {
+        const results = items.map(item => {
+          fire(beforeBatchStatement, item.sql);
+          return runSync(item.sql, item.values);
+        });
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) { sqlite.exec('ROLLBACK'); throw error; }
     },
   };
   const insert = (id: string, kind: string, data: unknown, at = 1) => sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id, 'owner', kind, JSON.stringify(data), at, at);
@@ -78,7 +92,7 @@ function fixture(t: { after: (fn: () => void) => void }) {
     return row ? JSON.parse(row.data) as Data : null;
   };
   const messages = (conversationId: string) => (sqlite.prepare("SELECT id,data FROM records WHERE kind='message' AND json_extract(data,'$.conversationId')=? ORDER BY created_at,id").all(conversationId) as Array<{ id: string; data: string }>).map(row => ({ id: row.id, ...JSON.parse(row.data) }) as Data);
-  return { sqlite, insert, count, turn, messages, failOnce, onceBeforeRun };
+  return { sqlite, insert, count, turn, messages, failOnce, onceBeforeRun, onceBeforeRead, onceBeforeBatchStatement };
 }
 
 const answer = (summary: string) => Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ summary, sections: [], sources: [], followUp: null }) }] }], usage: {} });
@@ -94,6 +108,8 @@ test('terminal web receipts carry the persisted venue accounting under the exist
  const record=(await readTurn('owner','agent-run:owner:venue-receipt'))!;
  const receipt=await turnReceipt('owner',record);
  assert.deepEqual(receipt?.venueResearch,venueResearch);
+ assert.ok(outcome.kind==='completed');
+ assert.deepEqual(outcome.conversation,receipt?.conversation);
  assert.equal(await turnReceipt('other',record),null);
  await conversationStore(db()).remove('owner','receipt-chat');
  assert.equal(await turnReceipt('owner',record),null);
@@ -114,10 +130,10 @@ async function frames(response: Response) {
 /** The canonical action-intent classifier is answered here as read-only ("none"), so each
  * test's mock sees only the answer-generation calls it is about. */
 const classifierAnswer = () => Response.json({ output: [{ type: 'function_call', name: 'classify_action_turn', arguments: JSON.stringify({ intent: 'none', kind: null }) }], usage: {} });
-function withFetch(t: { after: (fn: () => void) => void }, impl: typeof fetch) {
+function withFetch(t: { after: (fn: () => void) => void }, impl: typeof fetch, classify = classifierAnswer) {
   const previous = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(init?.body || '').includes('classify_action_turn')) return classifierAnswer();
+    if (String(init?.body || '').includes('classify_action_turn')) return classify();
     return impl(input, init);
   }) as typeof fetch;
   t.after(() => { globalThis.fetch = previous; });
@@ -444,11 +460,12 @@ test('native uploads are kept when a commit may exist, replayed with the saved a
   let calls = 0;
   let failModel = false;
   withFetch(t, (async () => { calls++; return failModel ? Response.json({ error: { code: 'server_error' } }, { status: 500 }) : answer('Read your notes'); }) as typeof fetch);
-  const send = (requestId: string) => {
+  const send = (requestId: string, retry = false) => {
     const form = new FormData();
     form.set('message', 'Summarise this file');
     form.set('conversationId', 'conversation');
     form.set('requestId', requestId);
+    if (retry) form.set('retry', 'true');
     form.append('files', new File(['meeting notes'], 'note.txt', { type: 'text/plain' }), 'note.txt');
     return POST(new Request('https://oron.test/api/chat', { method: 'POST', body: form }));
   };
@@ -472,6 +489,24 @@ test('native uploads are kept when a commit may exist, replayed with the saved a
   assert.equal(failed.status, 502);
   assert.equal(objects.size, 1, 'a definite no-commit removes only its own uploads');
   assert.equal(count('message'), 2);
+
+  const callsBeforeRetry = calls;
+  failModel = false;
+  const retried = await send(uuid(21), true);
+  assert.equal(retried.status, 200);
+  const retriedBody = await retried.json() as Data;
+  assert.equal(retriedBody.status, 'succeeded');
+  assert.equal(retriedBody.attachments.length, 1);
+  assert.notEqual(retriedBody.attachments[0].id, body.attachments[0].id);
+  assert.equal(count('message'), 4, 'the explicit retry commits exactly one new pair');
+  assert.equal(objects.size, 2);
+  const replayedRetry = await send(uuid(21));
+  assert.equal(replayedRetry.status, 200);
+  const replayedRetryBody = await replayedRetry.json() as Data;
+  assert.equal(replayedRetryBody.replayed, true);
+  assert.deepEqual(replayedRetryBody.attachments, retriedBody.attachments);
+  assert.equal(calls, callsBeforeRetry + 1, 'the replay adds no second generation');
+  assert.equal(objects.size, 2, 'the replay adds no duplicate storage object');
 });
 
 test('deleting the chat during Telegram generation cancels the update for good; a later update still works', { timeout: 10_000 }, async t => {
@@ -628,12 +663,558 @@ test('recovery status endpoint reconciles saved, unknown-key and deleted-chat re
 });
 
 const savedReply = { summary: 'Synthetic confidential canary', sections: [], sources: [], followUp: null };
+
+const deadlineFormats = {
+  milliseconds: (value: number) => value,
+  'epoch string': (value: number) => String(value),
+  'ISO timestamp': (value: number) => new Date(value).toISOString(),
+};
+
+for (const [format, timestamp] of Object.entries(deadlineFormats)) {
+  for (const dependency of ['direct source', 'captured deadline', 'source through memory'] as const) {
+    test(`append applies the ${format} cutoff for ${dependency}`, async t => {
+      const { insert, messages, sqlite } = fixture(t);
+      const clock = Date.now();
+      t.mock.method(Date, 'now', () => clock);
+      insert('source', 'source', { provider: 'notion', status: 'ready', revision: 1 });
+      insert('memory', 'memory', { sourceRevisions: [{ id: 'source', revision: 1 }] });
+      const updateSource = sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',json(?)) WHERE id='source'");
+      for (const offset of [60_000, 0, -60_000]) {
+        const chat = `deadline-${offset}`;
+        insert(chat, 'conversation', { title: 'New chat', messageCount: 0 });
+        updateSource.run(JSON.stringify(timestamp(clock + (dependency === 'captured deadline' ? 120_000 : offset))));
+        const details = dependency === 'source through memory' ? { memoryIds: ['memory'] } : {
+          sourceIds: ['source'], sourceRevisions: [{ id: 'source', revision: 1,
+            ...(dependency === 'captured deadline' ? { expiresAt: timestamp(clock + offset) } : {}) }],
+        };
+        const saved = await conversationStore(db()).append('owner', chat, 'Use synthetic evidence', savedReply, details);
+        assert.equal(Boolean(saved), offset > 0, `offset ${offset}`);
+        assert.equal(messages(chat).length, offset > 0 ? 2 : 0, `offset ${offset}`);
+        const row = sqlite.prepare("SELECT json_extract(data,'$.messageCount') AS count FROM records WHERE id=?").get(chat);
+        assert.equal(row?.count, offset > 0 ? 2 : 0, `offset ${offset}`);
+      }
+    });
+  }
+}
+
+test('append evaluates a learned source deadline once for the preview, pair and turn receipt', async t => {
+  const { insert, messages, onceBeforeBatchStatement, sqlite, turn } = fixture(t);
+  let clock = Date.now();
+  const expiresAt = clock + 100;
+  t.mock.method(Date, 'now', () => clock);
+  sqlite.function('unixepoch', { varargs: true }, (...args) => args.length === 1 ? clock / 1_000 : Date.parse(String(args[0])) / 1_000);
+  const memory = await sourceLearnedMemoryFixture(insert);
+  insert('append-cutoff', 'conversation', { title: 'New chat', messageCount: 0 });
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',?) WHERE id='src'").run(expiresAt);
+  const { autoMemorySnapshots } = await import('../lib/oron/auto-memory.ts');
+  const snapshots = await autoMemorySnapshots('owner', [memory]);
+  const admitted = await admitTurn({ owner: 'owner', conversationId: 'append-cutoff', key: 'append-cutoff', requestHash: 'h', channel: 'web' });
+  const result = await continueTurn(admitted, async fence => {
+    onceBeforeBatchStatement(sql => sql.includes("SELECT ?,?,'message',"), () => {
+      const updated = sqlite.prepare("SELECT json_extract(data,'$.messageCount') AS count FROM records WHERE id='append-cutoff'").get();
+      assert.equal(updated?.count, 2, 'the cutoff crosses after the conversation metadata write');
+      assert.equal(messages('append-cutoff').length, 0, 'the message pair is still pending in the batch');
+      clock = expiresAt;
+    });
+    const saved = await conversationStore(db()).append('owner', 'append-cutoff', 'Use synthetic evidence', savedReply,
+      { memoryIds: [memory.id], memoryRevisions: [{ id: memory.id, updatedAt: memory.updatedAt }], autoMemoryGuards: snapshots }, [], undefined, fence);
+    assert.ok(saved, 'the message pair and preview share the original admission clock');
+    return { ...saved, reply: savedReply };
+  });
+  assert.equal(messages('append-cutoff').length, 2);
+  assert.equal(turn('append-cutoff')?.status, 'succeeded');
+  assert.equal(result.kind, 'unavailable', 'expired evidence must not be returned by the final receipt read');
+});
+
+for (const [format, timestamp] of Object.entries(deadlineFormats)) {
+  test(`the final receipt read rejects a ${format} source deadline reached after its initial read`, async t => {
+    const { insert, onceBeforeRead, sqlite } = fixture(t);
+    let clock = Date.now();
+    t.mock.method(Date, 'now', () => clock);
+    sqlite.function('unixepoch', { varargs: true }, (...args) => args.length === 1 ? clock / 1_000 : Date.parse(String(args[0])) / 1_000);
+    const expiresAt = clock + 100;
+    insert('expiry-replay-chat', 'conversation', { title: 'New chat', messageCount: 0 });
+    insert('receipt-source', 'source', { provider: 'notion', status: 'ready', revision: 1 });
+    const input = { owner: 'owner', conversationId: 'expiry-replay-chat', key: 'expiry-replay', requestHash: 'h', channel: 'web' } as const;
+    const result = await executeTurn(input, async fence => {
+      const saved = await conversationStore(db()).append('owner', input.conversationId, 'Use synthetic evidence', savedReply,
+        { sourceRevisions: [{ id: 'receipt-source', revision: 1 }] }, [], undefined, fence);
+      assert.ok(saved);
+      return { ...saved, reply: savedReply };
+    });
+    assert.equal(result.kind, 'completed');
+    // Set the source deadline after saving so replay tests only its read-side guards.
+    sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',json(?)) WHERE id='receipt-source'").run(JSON.stringify(timestamp(expiresAt)));
+    const fromReceipt = await readTurn('owner', 'agent-run:owner:expiry-replay');
+    assert.ok(fromReceipt);
+    assert.ok(await turnReceipt('owner', fromReceipt), 'the saved receipt is initially eligible');
+    onceBeforeRead(sql => sql.includes('AS privacyRevision FROM records c'), () => { clock = expiresAt; });
+    assert.equal(await turnReceipt('owner', fromReceipt), null);
+    assert.equal(clock, expiresAt, 'the clock crossed during the final read only');
+  });
+}
+
+test('receipt replay applies an originally captured deadline even if the source remains available', async t => {
+  const { insert, sqlite } = fixture(t);
+  let clock = Date.now();
+  const expiresAt = clock + 100;
+  t.mock.method(Date, 'now', () => clock);
+  sqlite.function('unixepoch', { varargs: true }, (...args) => args.length === 1 ? clock / 1_000 : Date.parse(String(args[0])) / 1_000);
+  insert('expiry-replay-chat', 'conversation', { title: 'New chat', messageCount: 0 });
+  insert('receipt-source', 'source', { provider: 'notion', status: 'ready', revision: 1 });
+  const result = await executeTurn({ owner: 'owner', conversationId: 'expiry-replay-chat', key: 'expiry-replay', requestHash: 'h', channel: 'web' }, async fence => {
+    const saved = await conversationStore(db()).append('owner', 'expiry-replay-chat', 'Use synthetic evidence', savedReply,
+      { sourceRevisions: [{ id: 'receipt-source', revision: 1, expiresAt: new Date(expiresAt).toISOString() }] }, [], undefined, fence);
+    assert.ok(saved);
+    return { ...saved, reply: savedReply };
+  });
+  assert.equal(result.kind, 'completed');
+  const fromReceipt = await readTurn('owner', 'agent-run:owner:expiry-replay');
+  assert.ok(fromReceipt);
+  clock = expiresAt;
+  assert.equal(await turnReceipt('owner', fromReceipt), null);
+});
+
+for (const kind of ['memory', 'wiki-page'] as const) {
+  for (const cutoff of ['current source', 'captured proof'] as const) {
+    test(`receipt recovery applies the ${cutoff} cutoff inherited through ordinary ${kind}`, async t => {
+      const { insert, messages, sqlite, onceBeforeRead } = fixture(t);
+      ownerSession(t, sqlite);
+      let clock = Date.now();
+      const expiresAt = clock + 100;
+      t.mock.method(Date, 'now', () => clock);
+      sqlite.function('unixepoch', { varargs: true }, (...args) => args.length === 1 ? clock / 1_000 : Date.parse(String(args[0])) / 1_000);
+      const chat = 'inherited-evidence';
+      const requestId = uuid(8711);
+      insert(chat, 'conversation', { title: 'New chat', messageCount: 0 });
+      insert('inherited-source', 'source', { provider: 'notion', status: 'ready', revision: 3,
+        expiresAt: new Date(cutoff === 'current source' ? expiresAt : expiresAt + 60_000).toISOString() });
+      insert('inherited-wiki', 'wiki-page', {
+        sourceRevisions: [{ id: 'inherited-source', revision: 3,
+          ...(cutoff === 'captured proof' ? { expiresAt: String(expiresAt) } : {}) }],
+        ...(kind === 'memory' ? { memoryIds: ['inherited-memory'] } : {}),
+      });
+      if (kind === 'memory') insert('inherited-memory', 'memory', { origin: 'user', wikiIds: ['inherited-wiki'] });
+      const details = kind === 'memory' ? { memoryIds: ['inherited-memory'] } : { wikiIds: ['inherited-wiki'] };
+      const initial = await executeTurn({ owner: 'owner', conversationId: chat, key: requestId, requestHash: 'h', channel: 'web' }, async fence => {
+        const saved = await conversationStore(db()).append('owner', chat, 'Use synthetic evidence', savedReply, details, [], undefined, fence);
+        assert.ok(saved);
+        return { ...saved, reply: savedReply };
+      });
+      assert.equal(initial.kind, 'completed');
+      const answer = messages(chat).find(message => message.role === 'assistant');
+      assert.deepEqual(answer?.sourceIds, [], 'the current source is reachable only through ordinary lineage');
+      assert.deepEqual(answer?.sourceRevisions, []);
+      const recover = async () => {
+        const response = await ROUTE_GET(new Request(`https://oron.test/api/turns/${requestId}?conversationId=${chat}`));
+        assert.equal(response.status, 200);
+        return response.json() as Promise<Data>;
+      };
+      assert.equal((await recover()).status, 'succeeded', 'a valid inherited proof remains recoverable');
+      onceBeforeRead(sql => sql.includes('AS privacyRevision FROM records c'), () => { clock = expiresAt; });
+      const withheld = await recover();
+      assert.equal(withheld.status, 'unavailable');
+      assert.equal(withheld.reply, undefined);
+      const history = await ROUTE_GET(new Request(`https://oron.test/api/conversations/${chat}`));
+      assert.equal(history.status, 200);
+      assert.deepEqual((await history.json() as Data).messages.find((message: Data) => message.id === answer?.id)?.content, savedReply);
+    });
+  }
+}
+
 function ownerSession(t: { after: (fn: () => void) => void }, sqlite: DatabaseSync) {
   sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('owner', 'owner', 1);
   (globalThis as Data).__oronTurnTestUser = { userId: 'owner' };
   t.after(() => { delete (globalThis as Data).__oronTurnTestUser; });
 }
 const nativeSend = (conversationId: string, requestId: string, message: string, extra: Data = {}) => POST(new Request('https://oron.test/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversationId, message, requestId, ...extra }) }));
+
+test('signed terminal status checks legacy lineage and the current preview after its initial content reads', async t => {
+  const { insert, sqlite, onceBeforeRead } = fixture(t);
+  ownerSession(t, sqlite);
+  const requestId = uuid(8757), host = 'legacy-receipt-host';
+  const retired = 'Synthetic retired preview';
+  const summary = (value: string) => ({ summary: value, sections: [], sources: [], followUp: null });
+  const saveAssistant = (id: string, text: string, at: number, marker = {}) =>
+    insert(id, 'message', { role: 'assistant', conversationId: host, content: summary(text), ...marker }, at);
+  insert(host, 'conversation', { title: 'Retained host', preview: retired, messageCount: 3 });
+  insert('original-legacy-chat', 'conversation', { title: 'Original', preview: retired, messageCount: 1 });
+  insert('original-legacy-answer', 'message', { role: 'assistant', conversationId: 'original-legacy-chat', content: summary(retired) });
+  insert('legacy-run', 'workflow-run', { conversationId: host, requestId: 'old-workflow',
+    lineage: { contextMessageRefs: [{ id: 'original-legacy-answer', conversationId: 'original-legacy-chat' }] } });
+  insert('retained-prompt', 'message', { role: 'user', conversationId: host, content: 'Retained prompt' });
+  saveAssistant('retained-answer', 'Retained answer', 2);
+  saveAssistant('legacy-answer', retired, 3, { workflowRunId: 'legacy-run', workflowRequestId: 'old-workflow' });
+  insert(`agent-run:owner:${requestId}`, 'agent-run', { status: 'succeeded', startedAt: 1, conversationId: host,
+    requestHash: 'unchanged', messageId: 'retained-answer', userMessageId: 'retained-prompt' });
+  const status = async () => {
+    const response = await ROUTE_GET(new Request(`https://oron.test/api/turns/${requestId}?conversationId=${host}`));
+    assert.equal(response.status, 200);
+    return response.json() as Promise<Data>;
+  };
+  assert.equal((await status()).conversation.preview, retired);
+  const atClosingRead = (sql: string) => sql.includes('AS privacyRevision FROM records c');
+  onceBeforeRead(atClosingRead, () => {
+    sqlite.exec("BEGIN; DELETE FROM records WHERE id IN ('original-legacy-chat','original-legacy-answer');");
+    insert('completed-old-erase', 'forget-tombstone', { targetKind: 'conversation', targetId: 'original-legacy-chat' });
+    sqlite.exec('COMMIT');
+  });
+  const withheld = await status();
+  assert.equal(withheld.reply.summary, 'Retained answer');
+  assert.equal(withheld.conversation.preview, '');
+  onceBeforeRead(atClosingRead, () => {
+    sqlite.exec('BEGIN');
+    saveAssistant('fresh-answer', 'Fresh preview', 5);
+    sqlite.prepare("UPDATE records SET data=json_set(data,'$.preview',?) WHERE id=?").run('Fresh preview', host);
+    sqlite.exec('COMMIT');
+  });
+  const current = await status();
+  assert.equal(current.reply.summary, 'Retained answer');
+  assert.equal(current.conversation.preview, 'Fresh preview');
+});
+
+for (const answerKind of ['ordinary', 'workflow', 'deterministic', 'workflow-progress', 'reused-history', 'continuation'] as const) test(`accepting a new source for nested memory cannot restore an expired ${answerKind} receipt`, async t => {
+  const { insert, messages, sqlite, turn } = fixture(t);
+  ownerSession(t, sqlite);
+  let clock = Date.now();
+  const expiresAt = clock + 500;
+  t.mock.method(Date, 'now', () => clock);
+  sqlite.function('unixepoch', { varargs: true }, (...args) => args.length === 1 ? clock / 1_000 : Date.parse(String(args[0])) / 1_000);
+  const chat = 'original-leaf-chat', originalRequestId = uuid(8720);
+  const requestId = ['ordinary', 'reused-history', 'continuation'].includes(answerKind) ? originalRequestId : uuid(8722);
+  insert(chat, 'conversation', { title: 'New chat', messageCount: 0 });
+  insert('original-source', 'source', { provider: 'note', status: 'ready', revision: 1, title: 'Astronomical blank', content: 'Obscure stellar flux', expiresAt });
+  insert('ancestor-memory', 'memory', { origin: 'user', reviewed: true, title: 'Email length', content: 'The owner prefers short emails.', sourceIds: ['original-source'] }, 87);
+  const directSources = answerKind === 'continuation' ? ['stable-source'] : [];
+  if (directSources.length) insert('stable-source', 'source', { provider: 'note', status: 'ready', revision: 1, title: 'Stable citation', content: 'Stable reference' });
+  insert('root-wiki', 'wiki-page', { title: 'Budget ledger', content: 'Synthetic nested note', reviewed: true, version: 1, memoryIds: ['ancestor-memory'], sourceIds: directSources }, 92);
+
+  let input = '', checkingStatus = false, afterRelink = false, plannerInput = '', progressCalls = 0;
+  withFetch(t, (async (_url, options) => {
+    const body = JSON.parse(String(options?.body));
+    if (body.tools?.some((tool: Data) => tool.name === 'read_workflow_progress')) {
+      progressCalls++;
+      return Response.json({ output: [{ type: 'function_call', name: 'read_workflow_progress',
+        arguments: JSON.stringify({ operation: 'status', target: 'latest', title: null }) }] });
+    }
+    if (body.text?.format?.name === 'oron_workflow_plan') {
+      plannerInput = String(body.input);
+      if (!afterRelink) assert.match(plannerInput, /Synthetic confidential canary/);
+      assert.doesNotMatch(plannerInput, /original-source/);
+      return answerModel({ status: 'needs_input', question: plannerInput.includes(savedReply.summary) ? 'Can you confirm the synthetic archived amount?' : 'Can you clarify your current request?', unsupported: [],
+        family: 'research-summary', objective: 'Read the fixture', slots: [], steps: [] });
+    }
+    if (body.text?.format?.name !== 'personal_memory_facts') {
+      input = String(options?.body);
+      return answer(savedReply.summary);
+    }
+    const evidence = JSON.parse(body.input).evidence[0];
+    assert.match(evidence.content, /Fixture Owner prefers long emails/);
+    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ facts: [{
+      factKey: 'preference.writing.email_length', category: 'preference', title: 'Email length', content: 'The owner prefers long emails.',
+      quote: 'Fixture Owner prefers long emails.', evidenceId: evidence.evidenceId, confidence: 0.95,
+    }] }) }] }] });
+  }) as typeof fetch, () => checkingStatus ? Response.json({ output: [{ type: 'function_call', name: 'classify_action_turn',
+    arguments: JSON.stringify({ intent: 'status', kind: 'email' }) }] }) : classifierAnswer());
+  const answerModel = (payload: unknown) => Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(payload) }] }] });
+  assert.equal((await nativeSend(chat, originalRequestId, 'What budget did we discuss?')).status, 200);
+  assert.match(input, /Synthetic nested note/);
+  assert.doesNotMatch(input, /original-source|Obscure stellar flux/);
+  if (answerKind === 'workflow') {
+    const workflow = await nativeSend(chat, requestId, 'Search the web for the fair and then summarise it.');
+    assert.equal(workflow.status, 200);
+    assert.match((await workflow.json() as Data).reply.followUp, /synthetic archived amount/);
+  }
+  if (answerKind === 'deterministic' || answerKind === 'workflow-progress') {
+    const request = 'Send a synthetic email to synthetic@example.test';
+    const workflow = answerKind === 'workflow-progress';
+    insert('email-fixture', 'action', {
+      conversationId: chat, status: 'succeeded', revision: 3,
+      payload: { kind: 'email', to: 'synthetic@example.test', subject: 'Synthetic status', body: 'Synthetic message' },
+      receipt: { provider: 'gmail', verified: true, externalId: 'fixture-message', url: 'https://mail.google.com/mail/u/0/#sent/fixture-message', detail: 'Synthetic verified status' },
+      wikiRevisions: [{ id: 'root-wiki', updatedAt: 92, version: 1 }],
+      ...(workflow ? { workflowRunId: 'run-fixture' } : {}),
+    });
+    insert('action-history-user', 'message', { role: 'user', conversationId: chat, content: request }, clock + 50);
+    insert('action-history-assistant', 'message', {
+      role: 'assistant', conversationId: chat, content: { summary: 'Fixture draft prepared.', sections: [], sources: [], followUp: null },
+      actionIds: ['email-fixture'], actionIntent: { request, status: 'drafted', actionId: 'email-fixture' },
+      ...(workflow ? { workflowRunId: 'run-fixture', workflowRequestId: 'workflow-request-fixture' } : {}),
+    }, clock + 51);
+    if (workflow) {
+      const lineage = turn(originalRequestId);
+      insert('run-fixture', 'workflow-run', { owner: 'owner', requestId: 'workflow-request-fixture', realWorld: true,
+        conversationId: chat, requestText: request, status: 'succeeded', privacyRevision: 0, limitations: [],
+        plan: { family: 'research-and-capture', steps: [{ id: 'email', module: 'action.email' }] },
+        steps: { email: { status: 'verified', actionId: 'email-fixture' } }, actionIds: ['email-fixture'],
+        lineage: { sourceRevisions: [], contextMessageRefs: [{ id: lineage?.messageId, conversationId: chat }], selectedSourceIds: null,
+          wikiRevisions: [{ id: 'root-wiki', updatedAt: 92, version: 1 }], inheritedSourceProof: lineage?.inheritedSourceProof },
+      }, clock + 51);
+      environment.MODEL_FIRST_ROUTER = 'true';
+      t.after(() => { environment.MODEL_FIRST_ROUTER = 'false'; });
+    }
+    checkingStatus = true;
+    const status = await nativeSend(chat, requestId, workflow ? 'What is the status of my latest plan?' : 'Did the email send?');
+    assert.equal(status.status, 200);
+    const result = await status.json() as Data;
+    if (workflow) {
+      assert.equal(progressCalls, 1);
+      assert.match(result.reply.summary, /verified each action/i);
+      assert.match(result.reply.sources[0].url, /fixture-message/);
+      environment.MODEL_FIRST_ROUTER = 'false';
+    } else {
+      assert.equal(result.model, 'deterministic');
+      assert.equal(result.reply.summary, 'Sent');
+    }
+    checkingStatus = false;
+  }
+  const original = messages(chat).find(message => message.id === turn(requestId)?.messageId);
+  assert.deepEqual(original?.wikiIds, ['root-wiki']);
+  assert.deepEqual(original?.sourceIds, directSources);
+  assert.deepEqual(original?.memoryIds, []);
+  assert.equal(original?.inheritedSourceProof, undefined);
+
+  const recover = async () => (await ROUTE_GET(new Request(`https://oron.test/api/turns/${requestId}?conversationId=${chat}`))).json() as Promise<Data>;
+  assert.equal((await recover()).status, 'succeeded');
+  const digest = async () => (await ROUTE_GET(new Request(`https://oron.test/api/conversations/${chat}/continuation`))).json() as Promise<Data>;
+  if (answerKind === 'continuation') {
+    const { buildContinuation, CONTINUATION_LIMITS } = await import('../lib/oron/continuation.ts');
+    for (let index = 0; index < CONTINUATION_LIMITS.recentWindow; index++) {
+      insert('recent-turn-' + index, 'message', { conversationId: chat, role: 'user', content: 'Unrelated recent fixture' }, clock + 50 + index);
+    }
+    assert.ok(await buildContinuation('owner', chat));
+    assert.match((await digest()).record?.summary, /Synthetic confidential canary/);
+  }
+  if (answerKind !== 'reused-history') {
+    clock = expiresAt;
+    assert.equal((await recover()).status, 'unavailable');
+  }
+
+  insert('new-source', 'source', { provider: 'drive', title: 'Correspondence settings', status: 'ready', revision: 1, docSyncToken: 'new-anchor' });
+  insert('new-document', 'source-document', { provider: 'drive', sourceId: 'new-source', documentId: 'drive:fixture-file', parentRevision: 1, syncToken: 'new-anchor', url: 'https://example.test/fixture', learningBody: 'Fixture Owner prefers long emails.' }, clock);
+  const { setMemoryLearning, enqueueMemoryAnchor } = await import('../lib/oron/auto-memory.ts');
+  await setMemoryLearning('owner', true, 'Fixture Owner');
+  await enqueueMemoryAnchor('owner', 'source-document', 'new-document');
+  const submit = (path: string, body: Data) => POST(new Request(`https://oron.test/api/memory/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+  const learned = await submit('learn', { limit: 1 });
+  assert.equal(learned.status, 200);
+  assert.equal((await learned.json() as Data).conflicts, 1);
+  const review = sqlite.prepare("SELECT id FROM records WHERE owner='owner' AND kind='memory-conflict'").get();
+  assert.ok(review);
+  assert.equal((await submit(`conflicts/${review.id}/resolve`, { decision: 'accept' })).status, 200);
+  const changed = sqlite.prepare("SELECT data FROM records WHERE id='ancestor-memory'").get();
+  assert.deepEqual(JSON.parse(String(changed?.data)).sourceIds, ['new-source']);
+  if (answerKind === 'reused-history') {
+    assert.equal((await recover()).status, 'succeeded', 'the recorded original source is still live');
+    const reusedRequestId = uuid(8724);
+    assert.equal((await nativeSend(chat, reusedRequestId, 'What budget did we discuss again?')).status, 200);
+    assert.match(input, /Synthetic confidential canary/);
+    assert.deepEqual(new Set(turn(reusedRequestId)?.inheritedSourceProof?.sources.map((source: Data) => source.id)), new Set(['original-source', 'new-source']));
+    clock = expiresAt;
+    const recovered = await (await ROUTE_GET(new Request(`https://oron.test/api/turns/${reusedRequestId}?conversationId=${chat}`))).json() as Data;
+    assert.equal(recovered.status, 'unavailable', 'a new answer inheriting the old text also expires with its original evidence');
+  }
+  if (answerKind === 'continuation') {
+    assert.equal((await digest()).status, 'invalid');
+  }
+  assert.equal((await recover()).status, 'unavailable');
+  assert.deepEqual(new Set(turn(requestId)?.inheritedSourceProof?.sources.map((source: Data) => source.id)), new Set(['original-source', ...directSources]));
+  assert.deepEqual(original?.wikiRevisions, [{ id: 'root-wiki', updatedAt: 92, version: 1 }]);
+  assert.equal(turn(requestId)?.status, 'succeeded');
+  const history = await (await ROUTE_GET(new Request(`https://oron.test/api/conversations/${chat}`))).json() as Data;
+  assert.deepEqual(history.messages.find((message: Data) => message.id === original?.id)?.content, original?.content);
+  if (answerKind === 'ordinary' || answerKind === 'workflow') {
+    afterRelink = true;
+    clock += TURN_LIMITS.retentionMs + 1;
+    const response = await nativeSend(chat, uuid(8723), answerKind === 'ordinary' ? 'What budget did we discuss again?' : 'Search the web for the expo and then summarise it.');
+    assert.equal(response.status, 200);
+    assert.equal(turn(originalRequestId), null, 'a fresh turn prunes the original request receipt');
+    assert.doesNotMatch(answerKind === 'ordinary' ? input : plannerInput, /Synthetic confidential canary/);
+    const retained = await (await ROUTE_GET(new Request(`https://oron.test/api/conversations/${chat}`))).json() as Data;
+    assert.match(JSON.stringify(retained.messages), /Synthetic confidential canary/);
+  }
+  if (answerKind === 'ordinary') {
+    const storedProof = () => sqlite.prepare("SELECT id FROM records WHERE owner='owner' AND kind='inherited-source-proof' AND id=?").get('inherited-source-proof-' + original?.id);
+    assert.ok(storedProof(), 'the proof lives as long as the message, independent of the pruned request');
+    assert.equal((await ROUTE_DELETE(new Request(`https://oron.test/api/conversations/${chat}`, { method: 'DELETE' }))).status, 200);
+    assert.equal(storedProof(), undefined, 'deleting the chat also deletes its private message proof');
+  }
+});
+
+for (const provider of ['calendar', 'gmail'] as const) {
+  test(`original leaf keeps the exact ${provider} proof without adding a whole-source revision check`, async t => {
+    const { insert, sqlite } = fixture(t);
+    const { captureInheritedSources, inheritedSourceGuard } = await import('../lib/oron/inherited-source-proof.ts');
+    const gmail = provider === 'gmail';
+    const gmailProof = { grant: 'fixture-grant', documents: [{ id: 'document', digest: 'digest-A' }] };
+    const providerProof = gmail ? { gmailProof } : { fence: 'access', revision: 1 };
+    insert('source', 'source', { provider, status: 'ready', revision: 2, ...(gmail ? {
+      gmailDocumentGrant: gmailProof.grant, gmailDocumentConnectionId: 'fixture-connection',
+      documents: [{ id: 'document', metadata: { workflowEvidenceDigest: 'digest-A' } }],
+    } : {}) });
+    sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('settings:owner', JSON.stringify({ googleAccessToken: 'fixture', googleConnectionId: 'fixture-connection' }), 1);
+    insert('wiki', 'wiki-page', { sourceIds: ['source'], sourceRevisions: [{ id: 'source', ...providerProof }] });
+    const proof = await captureInheritedSources(db(), 'owner', [{ kind: 'wiki-page', id: 'wiki' }]);
+    assert.equal(proof?.sources.length, 1);
+    const guard = inheritedSourceGuard('owner', proof);
+    const qualifies = () => Boolean(sqlite.prepare('SELECT 1 WHERE 1=1' + guard.sql).get(...guard.bindings));
+    assert.equal(qualifies(), true);
+    sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',3) WHERE id='source'").run();
+    assert.equal(qualifies(), true);
+    sqlite.prepare(gmail
+      ? "UPDATE records SET data=json_set(data,'$.documents[0].metadata.workflowEvidenceDigest','digest-B') WHERE id='source'"
+      : "UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='source'").run();
+    assert.equal(qualifies(), false);
+  });
+}
+
+test('bounded inherited proof rejects overflow and still resolves a small cyclic graph', async t => {
+  const { insert } = fixture(t);
+  const { captureInheritedSources } = await import('../lib/oron/inherited-source-proof.ts');
+  insert('source', 'source', { status: 'ready', revision: 1 });
+  insert('memory-a', 'memory', { wikiIds: ['wiki-b'] });
+  insert('wiki-b', 'wiki-page', { memoryIds: ['memory-a'], sourceIds: ['source'] });
+  const proof = await captureInheritedSources(db(), 'owner', [{ kind: 'memory', id: 'memory-a' }]);
+  assert.deepEqual(proof?.sources.map(source => source.id), ['source']);
+  for (let index = 0; index < 130; index++) insert('edge-' + index, 'memory', { memoryIds: index === 129 ? [] : ['edge-' + (index + 1)] });
+  await assert.rejects(captureInheritedSources(db(), 'owner', [{ kind: 'memory', id: 'edge-0' }]), /Inherited source evidence/);
+});
+
+test('the append batch refuses an original leaf that expired during synthesis after its ancestor was relinked', async t => {
+  const { insert, count, messages, sqlite } = fixture(t);
+  ownerSession(t, sqlite);
+  let clock = Date.now();
+  const expiresAt = clock + 200, chat = 'leaf-cutoff-chat';
+  t.mock.method(Date, 'now', () => clock);
+  sqlite.function('unixepoch', { varargs: true }, (...args) => args.length === 1 ? clock / 1_000 : Date.parse(String(args[0])) / 1_000);
+  insert(chat, 'conversation', { title: 'New chat', messageCount: 0 });
+  insert('original', 'source', { provider: 'note', status: 'ready', revision: 1, title: 'Astronomical blank', content: 'Obscure stellar flux', expiresAt });
+  insert('different', 'source', { provider: 'note', status: 'ready', revision: 1, title: 'Independent data', content: 'A rainfall dataset' });
+  insert('nested-memory', 'memory', { origin: 'user', title: 'Email length', content: 'Short emails', sourceIds: ['original'] });
+  insert('root-wiki', 'wiki-page', { title: 'Budget ledger', content: 'Synthetic nested note', reviewed: true, version: 1, memoryIds: ['nested-memory'] });
+  withFetch(t, (async (_url, options) => {
+    assert.match(String(options?.body), /Synthetic nested note/);
+    clock = expiresAt;
+    sqlite.prepare("UPDATE records SET data=json_set(data,'$.sourceIds',json('[\"different\"]')) WHERE id='nested-memory'").run();
+    return answer(savedReply.summary);
+  }) as typeof fetch);
+  assert.equal((await nativeSend(chat, uuid(8721), 'What budget did we discuss?')).status, 409);
+  assert.deepEqual(messages(chat), []);
+  assert.equal(count('inherited-source-proof'), 0);
+});
+
+test('ordinary chat saves the exact wiki version and recovery refuses a same-millisecond owner edit', async t => {
+  const { insert, messages, sqlite } = fixture(t);
+  ownerSession(t, sqlite);
+  const clock = Date.now(), chat = 'wiki-version-chat', requestId = uuid(8712);
+  t.mock.method(Date, 'now', () => clock);
+  insert(chat, 'conversation', { title: 'New chat', messageCount: 0 });
+  insert('budget', 'source', { status: 'ready', revision: 1, title: 'Budget', content: 'Total budget' });
+  insert('wiki-budget', 'wiki-page', { version: 1, title: 'Budget ledger', content: 'Synthetic wiki version one', reviewed: true, sourceIds: ['budget'] }, clock);
+  let sawWiki = false;
+  withFetch(t, (async (_input, init) => {
+    sawWiki = String(init?.body).includes('Synthetic wiki version one');
+    return answer(savedReply.summary);
+  }) as typeof fetch);
+  const result = await nativeSend(chat, requestId, 'What budget did we discuss?', { sourceIds: ['budget'] });
+  assert.equal(result.status, 200);
+  assert.equal(sawWiki, true);
+  const saved = messages(chat).find(message => message.role === 'assistant');
+  assert.deepEqual(saved?.wikiIds, ['wiki-budget']);
+  assert.deepEqual(saved?.wikiRevisions, [{ id: 'wiki-budget', updatedAt: clock, version: 1 }]);
+  const receiptRequest = () => new Request(`https://oron.test/api/turns/${requestId}?conversationId=${chat}`);
+  assert.equal((await (await ROUTE_GET(receiptRequest())).json() as Data).status, 'succeeded');
+  const edit = await POST(new Request('https://oron.test/api/wiki/wiki-budget', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Budget ledger', content: 'Synthetic wiki version two' }),
+  }));
+  assert.equal(edit.status, 200);
+  const edited = sqlite.prepare("SELECT updated_at, json_extract(data,'$.version') AS version FROM records WHERE id='wiki-budget'").get();
+  assert.equal(edited?.updated_at, clock);
+  assert.equal(edited?.version, 2);
+  const withheld = await (await ROUTE_GET(receiptRequest())).json() as Data;
+  assert.equal(withheld.status, 'unavailable');
+  assert.equal(withheld.reply, undefined);
+  const savedHistory = await (await ROUTE_GET(new Request(`https://oron.test/api/conversations/${chat}`))).json() as Data;
+  assert.equal(savedHistory.messages.find((message: Data) => message.id === saved?.id)?.content.summary, savedReply.summary);
+});
+
+test('the workflow planner cannot reuse wiki history after a same-millisecond owner edit', async t => {
+  const { insert, sqlite } = fixture(t);
+  ownerSession(t, sqlite);
+  const clock = Date.now(), chat = 'wiki-workflow-version', firstId = uuid(8730), workflowId = uuid(8731);
+  t.mock.method(Date, 'now', () => clock);
+  insert(chat, 'conversation', { title: 'New chat', messageCount: 0 });
+  insert('budget', 'source', { status: 'ready', revision: 1, title: 'Budget', content: 'Total budget' });
+  insert('wiki-budget', 'wiki-page', { version: 1, title: 'Budget ledger', content: 'Synthetic wiki version one', reviewed: true, sourceIds: ['budget'] }, clock);
+  let workflowInput = '';
+  withFetch(t, (async (_url, options) => {
+    const body = JSON.parse(String(options?.body));
+    if (body.text?.format?.name !== 'oron_workflow_plan') return answer(savedReply.summary);
+    workflowInput = String(body.input);
+    const question = workflowInput.includes(savedReply.summary) ? 'Can you confirm the stale synthetic wiki?' : 'Which fair should I look at?';
+    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+      status: 'needs_input', question, unsupported: [], family: 'research-summary', objective: 'Read the fixture', slots: [], steps: [],
+    }) }] }] });
+  }) as typeof fetch);
+  assert.equal((await nativeSend(chat, firstId, 'What budget did we discuss?', { sourceIds: ['budget'] })).status, 200);
+  const edit = await POST(new Request('https://oron.test/api/wiki/wiki-budget', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Budget ledger', content: 'Synthetic wiki version two' }),
+  }));
+  assert.equal(edit.status, 200);
+  assert.equal(sqlite.prepare("SELECT updated_at FROM records WHERE id='wiki-budget'").get()?.updated_at, clock);
+  const planned = await nativeSend(chat, workflowId, 'Search the web for the fair and then summarise it.');
+  assert.equal(planned.status, 200);
+  assert.ok(workflowInput);
+  assert.doesNotMatch(workflowInput, /Synthetic confidential canary/);
+  assert.match((await planned.json() as Data).reply.followUp, /Which fair/);
+});
+
+for (const when of ['during generation', 'at append'] as const) {
+  test(`a same-millisecond wiki revision change ${when} blocks the ordinary chat commit`, async t => {
+    const { insert, messages, onceBeforeBatchStatement, sqlite } = fixture(t);
+    ownerSession(t, sqlite);
+    const clock = Date.now(), chat = 'wiki-version-chat';
+    t.mock.method(Date, 'now', () => clock);
+    insert(chat, 'conversation', { title: 'New chat', messageCount: 0 });
+    insert('budget', 'source', { status: 'ready', revision: 1, title: 'Budget', content: 'Total budget' });
+    insert('wiki-budget', 'wiki-page', { title: 'Budget ledger', content: 'Synthetic legacy wiki text', reviewed: true, sourceIds: ['budget'] }, clock);
+    const edit = () => sqlite.prepare("UPDATE records SET data=json_set(data,'$.version',2,'$.content','A replacement') WHERE id='wiki-budget'").run();
+    if (when === 'at append') onceBeforeBatchStatement(sql => sql.includes("'$.messageCount'"), edit);
+    let sawWiki = false;
+    withFetch(t, (async (_input, init) => {
+      sawWiki = String(init?.body).includes('Synthetic legacy wiki text');
+      if (when === 'during generation') edit();
+      return answer(savedReply.summary);
+    }) as typeof fetch);
+    const response = await nativeSend(chat, uuid(8713), 'What budget did we discuss?', { sourceIds: ['budget'] });
+    assert.equal(sawWiki, true);
+    assert.equal(response.status, 409);
+    assert.deepEqual(messages(chat), []);
+  });
+}
+
+for (const [proof, expected] of [['timestamp only', false], ['no snapshot', true]] as const) {
+  test(`receipt keeps the legacy wiki policy with ${proof}`, async t => {
+    const { insert, sqlite } = fixture(t);
+    const chat = 'legacy-wiki-chat', key = uuid(8714);
+    insert(chat, 'conversation', { title: 'New chat', messageCount: 0 });
+    insert('wiki-budget', 'wiki-page', { title: 'Budget ledger', content: 'Old text', reviewed: true }, 7);
+    const outcome = await executeTurn({ owner: 'owner', conversationId: chat, key, requestHash: 'h', channel: 'web' }, async fence => {
+      const details = { wikiIds: ['wiki-budget'], ...(proof === 'timestamp only' ? { wikiRevisions: [{ id: 'wiki-budget', updatedAt: 7 }] } : {}) };
+      const saved = await conversationStore(db()).append('owner', chat, 'Fixture question', savedReply, details, [], undefined, fence);
+      assert.ok(saved);
+      return { ...saved, reply: savedReply };
+    });
+    assert.equal(outcome.kind, 'completed');
+    const record = await readTurn('owner', 'agent-run:owner:' + key);
+    assert.ok(record);
+    assert.ok(await turnReceipt('owner', record));
+    sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','New text','$.version',2),updated_at=8 WHERE id='wiki-budget'").run();
+    assert.equal(Boolean(await turnReceipt('owner', record)), expected);
+  });
+}
+
 function gatewayRun(conversationId: string, attemptId: string, message: string, props: Data = {}) {
   return handleCopilotGateway(new Request('https://oron.test/api/copilotkit/agent/oron/run', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
@@ -747,9 +1328,11 @@ test('one stable key moves between the gateway and native chat in both direction
   assert.equal(replayNative.replayed, true);
   assert.equal(replayNative.id, viaGateway.messageId);
   assert.equal(replayNative.userId, viaGateway.userMessageId);
+  assert.deepEqual(replayNative.conversation, viaGateway.conversation);
   const viaNative = await (await nativeSend('conversation', uuid(61), 'Other text')).json() as Data;
   const replayGateway = receiptOf(await gatewayRun('conversation', uuid(61), 'Other text'))!;
   assert.equal(replayGateway.messageId, viaNative.id);
+  assert.deepEqual(replayGateway.conversation, viaNative.conversation);
   const callsBefore = calls;
   assert.equal((await nativeSend('conversation', uuid(60), 'Changed text')).status, 409);
   await assert.rejects(gatewayRun('conversation', uuid(61), 'Other text', { sourceIds: ['source-x'] }), /cannot be resumed/);

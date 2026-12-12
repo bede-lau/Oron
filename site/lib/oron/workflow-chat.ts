@@ -6,6 +6,7 @@ import { validTimeZone } from './schedule-time';
  * template), executed through real Oron adapters, and saved as one guarded chat
  * answer. Ineligible requests return null and keep the legacy path unchanged.
  */
+import { messageConversation } from '../../db/workflow-history-sql';
 import { interpretationModel } from './interpretation-model';
 import { db, get, runtime, settings, type Data, type RecordItem } from './store';
 import { putUnderTurn } from './turns';
@@ -17,6 +18,8 @@ import { isSourceEligible, provenanceIds, rankKnowledgeRecords, scopeKnowledgeCo
 import { loadChatSources } from './retrieval';
 import { searchGmailHistory, assertGmailHistoryConnection } from './gmail-history';
 import { sourceRevisionMatches } from './source-revision-proof';
+import { captureInheritedSources, mergeInheritedSourceProofs, readMessageSourceProofs, sourceRootStamp, type InheritedSourceProof } from './inherited-source-proof';
+import { wikiRevisionMatches, wikiVersion } from './wiki-revision';
 import { searchLiveDrive, assertLiveDriveConnection } from './live-drive';
 import { loadSourceDocuments } from './source-documents';
 import { sourceCitationUrl } from './source-links';
@@ -31,7 +34,7 @@ import type { TurnFence } from './turn-guard';
 import { WORKFLOW_LIMITS, WORKFLOW_MODULES, explicitPublicQuery, instantiateTemplate, planHash, publicQueryProblem, requestedActionKinds, sha256Hex, TERMINAL_RUN_STATUSES, validateWorkflowPlan, type ActionKind, type ValidationContext, type WorkflowPlan, type WorkflowRun } from './workflow-contracts';
 import { allowLinkedPageStep, detectFamily, openAiPlanner, planWithModel, routeWorkflow, workflowEligible, workflowTurnAllowed, type Planner, type RouteCandidate } from './workflow-planner';
 import { executeRun, type EvidenceDoc, type ModelRequest, type SourceRef, type WorkflowAdapters } from './workflow-runner';
-import { cancelRun, claimPlanning, claimRun, conversationHead, conversationHeadGuard, createRun, markStale, currentLearningIdentity, currentPrivacyRevision, getRequest, getRun, listTemplates, ownWorkflowResponse, releasePlanning, reserveWorkflowRequest, resumableRuns, sameLearningIdentity, unfinalizedTerminalRuns, markLearningRecorded, runLiveGuard, runsLinkedToAction, saveRun, templateLifecycle, WorkflowLeaseLost, WorkflowRequestConflict, type WorkflowRequest } from './workflow-store';
+import { cancelRun, claimPlanning, claimRun, conversationHead, conversationHeadGuard, createRun, markStale, currentLearningIdentity, currentPrivacyRevision, getRequest, getRun, getRunForProjection, listTemplates, ownWorkflowResponse, releasePlanning, reserveWorkflowRequest, resumableRuns, sameLearningIdentity, unfinalizedTerminalRuns, markLearningRecorded, runLiveGuard, runsLinkedToAction, saveRun, templateLifecycle, WorkflowLeaseLost, WorkflowRequestConflict, type WorkflowRequest } from './workflow-store';
 import { filterEligibleAutoMemories, autoMemorySnapshots } from './auto-memory';
 import { ActionError, actionHash } from './actions-store';
 import { evaluationValid, recordRunOutcome, successEvidenceIntact } from './workflow-learning';
@@ -75,8 +78,10 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
   const sources = async () => scopedSources(await (sourcesPromise ??= loadChatSources(owner)), context.selectedSourceIds);
   const actions = ownerActions();
   const getAction = async (id: string) => {
-    try { return await actions.get(owner, id); }
-    catch (error) {
+    try {
+      return await actions.get(owner, id);
+    } catch (error) {
+      // An unavailable read cannot authorize a retry or mark a linked action missing.
       if (error instanceof ActionError && error.status === 404) return null;
       throw error;
     }
@@ -202,6 +207,7 @@ export async function loadEligiblePlannerMessages(owner: string, conversationId:
   const known = new Map(sources.map(source => [source.id, source]));
   for (const id of new Set(raw.flatMap(message => provenanceIds(message)))) if (!known.has(id)) { const source = await get(owner, 'source', id); if (source) known.set(id, source); }
   const scoped = scopeKnowledgeContext({ sources: [...known.values()], memories: [], wiki: [], history: raw, sourceIds: selectedSourceIds ?? undefined }).history;
+  const historyProofs = await readMessageSourceProofs(db(), owner, scoped.filter(message => message.role === 'assistant').map(message => message.id));
   // Reviewed-memory eligibility uses the same exact-evidence checks as legacy history:
   // a referenced memory must be eligible and, if the turn recorded it, still at that revision.
   const memoryIds = [...new Set(scoped.flatMap(message => [...(message.memoryIds || []), ...(Array.isArray((message as Data).memoryRevisions) ? ((message as Data).memoryRevisions as Data[]).flatMap(ref => typeof ref?.id === 'string' ? [ref.id as string] : []) : [])]))];
@@ -211,6 +217,7 @@ export async function loadEligiblePlannerMessages(owner: string, conversationId:
   const wikiRows = new Map((await Promise.all(wikiIds.map(id => get(owner, 'wiki-page', id)))).filter((row): row is RecordItem => !!row).map(row => [row.id, row]));
   const eligible: typeof raw = [];
   for (const message of scoped) {
+    if (historyProofs.get(message.id) === null) continue;
     if (selectedSourceIds && (message.attachments?.length || message.attachmentIds?.length || message.unscopedContext === true)) continue;
     const recorded = Array.isArray((message as Data).memoryRevisions) ? (message as Data).memoryRevisions as Data[] : [];
     if ((message.memoryIds || []).some(id => !eligibleMemories.has(id))) continue;
@@ -218,7 +225,7 @@ export async function loadEligiblePlannerMessages(owner: string, conversationId:
     // Wiki-derived text is admitted only with its original recorded revision still current;
     // unverifiable (no recorded revision) or stale dependent text is never transmitted.
     const wikiRecorded = Array.isArray((message as Data).wikiRevisions) ? (message as Data).wikiRevisions as Data[] : [];
-    if ((message.wikiIds || []).some(id => { const ref = wikiRecorded.find(item => item?.id === id); return !wikiRows.has(id) || !ref || wikiRows.get(id)!.updatedAt !== ref.updatedAt; })) continue;
+    if ((message.wikiIds || []).some(id => { const ref = wikiRecorded.find(item => item?.id === id); return !wikiRows.has(id) || !ref || !wikiRevisionMatches(wikiRows.get(id)!, ref); })) continue;
     eligible.push(message);
   }
   const lastTen = eligible.slice(-WORKFLOW_LIMITS.eligibleMessages);
@@ -227,7 +234,12 @@ export async function loadEligiblePlannerMessages(owner: string, conversationId:
   const usedWiki = [...new Set(lastTen.flatMap(message => message.wikiIds || []))].map(id => wikiRows.get(id)!);
   return {
     memoryRevisions: usedMemories.map(row => ({ id: row.id, updatedAt: row.updatedAt })),
-    wikiRevisions: usedWiki.map(row => ({ id: row.id, updatedAt: row.updatedAt })),
+    wikiRevisions: usedWiki.map(row => ({ id: row.id, updatedAt: row.updatedAt, version: wikiVersion(row.version) })),
+    historySourceProof: mergeInheritedSourceProofs(lastTen.map(message => historyProofs.get(message.id) ?? undefined)),
+    sourceRoots: [
+      ...usedMemories.map(row => ({kind:'memory',id:row.id,stamp:sourceRootStamp(row)})),
+      ...usedWiki.map(row => ({kind:'wiki-page',id:row.id,stamp:sourceRootStamp(row)})),
+    ],
     messages: lastTen.map(message => ({ role: message.role as 'user' | 'assistant', content: (typeof message.content === 'string' ? message.content : String((message.content as Data)?.summary ?? JSON.stringify(message.content))).slice(0, 1_500) })),
     contextMessageRefs: lastTen.map(message => ({ id: message.id, conversationId: message.conversationId })),
     sourceRevisions: sourceIds.flatMap(id => { const source = known.get(id); return source ? [{ id, revision: (source.revision ?? source.syncedAt ?? source.updatedAt) as string | number, expiresAt: (source.expiresAt ?? null) as number | null }] : []; }),
@@ -404,7 +416,15 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
       await new Promise(resolve => setTimeout(resolve, 200));
     }
   }
+  let inheritedSourceProof:InheritedSourceProof|undefined;
   if (!run && planning) {
+    if (ctx.options.turn || context.historySourceProof) {
+      try { inheritedSourceProof = mergeInheritedSourceProofs([context.historySourceProof, await captureInheritedSources(db(), owner, context.sourceRoots)]); }
+      catch (error) {
+        await releasePlanning(owner, request.id, planning.fence);
+        throw error;
+      }
+    }
     const requestedActions = ctx.reviewedOrder !== undefined ? [...new Set(ctx.reviewedOrder)] : requestedActionKinds(message);
     const { caps: capabilities, unavailable } = await availableCapabilities(owner, allSources, selected, requestedActions, ctx.options.allowAutoWeb !== false);
     if (ctx.reviewedOrder && unavailable.length) note = { kind: 'blocked_access', text: workflowAccessMessage(unavailable) };
@@ -439,7 +459,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
       const zone = plan.steps.some(step => step.module === 'request.calendar_event') ? (await settings(owner)).timeZone : undefined;
       const requestTimeZone = zone === undefined ? undefined : validTimeZone(zone) ? zone : 'Europe/London';
       // A head-bound request is admitted only at its original conversation head (atomically at insert).
-      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), requestText: message, requestTimeZone, telegramOutcomePair, lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(headBound ? { head: { id: request.originalHead } } : {}) }); }
+      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), requestText: message, requestTimeZone, telegramOutcomePair, lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions, inheritedSourceProof }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(headBound ? { head: { id: request.originalHead } } : {}) }); }
       catch (error) { if (headBound && await conversationHead(owner, conversation.id) !== request.originalHead) throw new HttpError(409, HEAD_CHANGED); throw error; }
     }
     // A no-plan outcome keeps the planning lease until its answer commits, so a concurrent same-ID
@@ -467,7 +487,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   const chats = conversationStore(db());
   // The answer carries the run's full lineage: freshly read sources, recalled messages, reviewed
   // memories (with current exact-evidence snapshots for the atomic append guard) and wiki pages.
-  const lineage = run?.lineage ?? { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions };
+  const lineage = run?.lineage ?? { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions, inheritedSourceProof };
   const sourceRevisions = lineage.sourceRevisions;
   const memoryRevisions = lineage.memoryRevisions ?? [], wikiRevisions = lineage.wikiRevisions ?? [];
   const memoryRows = (await Promise.all(memoryRevisions.map(ref => get(owner, 'memory', ref.id)))).filter((row): row is RecordItem => !!row);
@@ -477,7 +497,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   // The answer's own capture of its exact lineage, written under the turn fence before the
   // pair commits, so its correction anchor binds the same context the answer used.
   const capture = await putUnderTurn(owner, 'task-capture', { conversationId: conversation.id, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), wikiIds: wikiRevisions.map(ref => ref.id), attachmentIds: [], contextMessageRefs: lineage.contextMessageRefs, unscopedContext: false, expiresAt: Date.now() + 15 * 60 * 1000, selectedSourceIds: selected }, ctx.options.turn);
-  const saved = await chats.append(owner, conversation.id, message, reply, { actionIds, model: route.model, web: route.web, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), memoryRevisions, autoMemoryGuards, wikiIds: wikiRevisions.map(ref => ref.id), wikiRevisions, attachmentIds: [], unscopedContext: false, contextMessageRefs: lineage.contextMessageRefs, taskCaptureId: capture.id, completion, ...(ctx.pausedEvent ? { pausedEvent: ctx.pausedEvent } : {}), workflowRunId: run?.id, workflowRequestId: request.id, generatedPrompt: ctx.options.generatedPrompt === true, deferMemoryJob: ctx.options.deferMemoryJob === true }, [], googleGuard, ctx.options.turn,
+  const saved = await chats.append(owner, conversation.id, message, reply, { actionIds, model: route.model, web: route.web, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), memoryRevisions, autoMemoryGuards, wikiIds: wikiRevisions.map(ref => ref.id), wikiRevisions, inheritedSourceProof: lineage.inheritedSourceProof, attachmentIds: [], unscopedContext: false, contextMessageRefs: lineage.contextMessageRefs, taskCaptureId: capture.id, completion, ...(ctx.pausedEvent ? { pausedEvent: ctx.pausedEvent } : {}), workflowRunId: run?.id, workflowRequestId: request.id, generatedPrompt: ctx.options.generatedPrompt === true, deferMemoryJob: ctx.options.deferMemoryJob === true }, [], googleGuard, ctx.options.turn,
     // A head-bound request commits exactly one pair, atomically at its original pre-pair head.
     headBound ? { requestId: request.id, expectedHead: request.originalHead } : undefined);
   if (!run && planning) await releasePlanning(owner, request.id, planning.fence);
@@ -522,7 +542,7 @@ async function replayOwnResponse(owner: string, conversationId: string, request:
   // Linked resumption only while the stored answer is still exactly the conversation head; after an
   // unrelated newer turn the saved reply/status is returned without advancing, reading or drafting.
   if (run && !TERMINAL_RUN_STATUSES.includes(run.status) && await conversationHead(owner, conversationId) === String(stored.id)) run = await advanceWorkflowRun(owner, run.id, { budgetMs: WORKFLOW_LIMITS.tickMs, headGuard: conversationHeadGuard(owner, conversationId, String(stored.id)) }) ?? run;
-  const user = await db().prepare("SELECT id FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.role')='user' AND created_at<? ORDER BY created_at DESC,id DESC LIMIT 1").bind(owner, conversationId, stored.createdAt).first<{ id: string }>();
+  const user = await db().prepare(`SELECT id FROM records WHERE owner=? AND kind='message' AND ${messageConversation()}=? AND json_extract(data,'$.role')='user' AND created_at<? ORDER BY created_at DESC,id DESC LIMIT 1`).bind(owner, conversationId, stored.createdAt).first<{ id: string }>();
   const conversation = await conversationStore(db()).get(owner, conversationId);
   if (!conversation || !user) throw new HttpError(409, 'This request’s saved answer is no longer available. Send it as a new request.');
   // A crash between the committed pair and its recording would otherwise leave this saved
@@ -549,7 +569,7 @@ export async function listWorkflowSummaries(owner: string) {
   return (await listTemplates(owner)).map(({ version, lifecycle }) => ({ id: version.id, name: version.label, family: version.family, state: lifecycle.state, successes: new Set(lifecycle.successRequestIds).size, lastResult: lifecycle.lastResult, updatedAt: lifecycle.updatedAt }));
 }
 export async function publicRun(owner: string, runId: string) {
-  const run = await getRun(owner, runId);
+  const run = await getRunForProjection(owner, runId);
   if (!run) return null;
   const presented = presentRun(run);
   return { id: run.id, status: run.status, conversationId: run.conversationId, actionIds: run.actionIds, steps: run.plan.steps.map(step => ({ label: WORKFLOW_MODULES[step.module]!.label, status: run.steps[step.id]!.status, detail: run.steps[step.id]!.detail ?? null })), reply: presented.reply, updatedAt: run.updatedAt };
