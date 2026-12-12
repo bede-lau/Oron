@@ -511,9 +511,9 @@ async function handle(request:Request){
   }
   if(path[0]==='student-workspace'&&path[1]==='spending-ledger'&&path.length<=3){
    const user=await authenticatedRequest(request);
-   const {studentGrantCurrent,studentLedgerEnabled,studentWorkspace}=await import('@/lib/oron/student-workspace');
+   const {studentGrantCurrent,studentLedgerGrantEnabled,studentWorkspace}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(user.userId);
-   if(access.mode!=='student'||!studentLedgerEnabled(user.userId))throw new HttpError(404,'Student spending ledger unavailable.');
+   if(access.mode!=='student'||!studentLedgerGrantEnabled(access.grant))throw new HttpError(404,'Student spending ledger unavailable.');
    const ledger=await import('@/lib/oron/spending-ledger');
    const {scope}=access.grant;
    let report;
@@ -551,7 +551,7 @@ async function handle(request:Request){
    else if(path[2]==='review'&&method==='POST')report=await ledger.reviewSpending(scope,await jsonBody(request),Date.now(),access.grant);
    else if(path[2]==='confirm'&&method==='POST')report=await ledger.confirmSpending(scope,await jsonBody(request),Date.now(),access.grant);
    else throw new HttpError(404,'Unknown ledger operation.');
-   if(!await studentGrantCurrent(access.grant)||!studentLedgerEnabled(user.userId))throw new HttpError(404,'Student spending ledger unavailable.');
+   if(!await studentGrantCurrent(access.grant)||!studentLedgerGrantEnabled(access.grant))throw new HttpError(404,'Student spending ledger unavailable.');
    return json(report);
   }
   if(path.join('/')==='student-workspace/healthkit'){

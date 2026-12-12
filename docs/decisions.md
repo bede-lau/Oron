@@ -982,3 +982,9 @@ Accept current invitation-backed grants for capture and deadline review. Retain 
 ### 12 December · Check notice expiry at the database write
 
 An expiry check using only the Worker's earlier timestamp let a review expire while the write queued. The API returned a conflict but the database contained a reminder and receipt. The single conditional insert now compares the database clock with the earlier of the review expiry and first due instant. At equality it writes neither row. This applies to both single notices and workbook batches.
+
+## 12 December · Keep the invited student ledger manual and private
+
+[Actual Budget](https://github.com/actualbudget/actual) focuses on local-first budgeting. [Firefly III](https://github.com/firefly-iii/firefly-iii) manages distinct budgets and transactions. Oron already has a private ledger, so extend its grant policy instead of creating a second financial store. The panel opens on demand. It covers entries, reviewed CSV rows, monthly targets, subscriptions and optional bill notices. It grants no bank, payment, merchant or market-data access. A budget estimate does not establish an account balance.
+
+Continue to encrypt saved data under the stable owner and student scope. Seal pending approvals to the current workspace admission and generation. Existing static roster accounts retain their review format. Explicitly selected Telegram bill reminders require the current private pairing, source revision, opt-in and current grant at delivery. A generic notice carries no financial fields. Use the database clock at conditional insert to prevent approvals crossing expiry.

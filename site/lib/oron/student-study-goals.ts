@@ -177,13 +177,14 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  if(telegram&&recurringRevision){telegram.dueAt=revisedDue;telegram.readyAt=revisedDue;}
  const saved:Saved={...proposal.fields,...(proposal.workspaceOnly||revision?.workspaceOnly?{workspaceOnly:true}:{}),...(revision?.deadlineSource?{deadlineSource:revision.deadlineSource}:{}),...(proposal.commitment?{commitment:proposal.commitment}:{}),...(revision?.lastStepOutcome?{lastStepOutcome:revision.lastStepOutcome}:{}),...(revision?.workoutHistory?.length?{workoutHistory:revision.workoutHistory.slice(-12)}:{}),nextDueAt:proposal.commitment?.deadline&&proposal.commitment.followUp===null?null:revisedDue,lastCheckedAt:recurringRevision?revision?.lastCheckedAt??null:null,status:'active'};
  const version=crypto.randomUUID(),payload=await seal(JSON.stringify(saved),aad(grant,id)),guard=mutationGuard(grant);
- const fence=guard.sql+(originGuard?.sql??'')+(channelGuard?.sql??'');
- const pins=[...guard.bindings,...(originGuard?.bindings??[]),...(channelGuard?.bindings??[])];
+ const deadline=originExpires===undefined?undefined:Math.min(originExpires,proposal.expires,revisedDue);
+ const fence=guard.sql+(originGuard?.sql??'')+(channelGuard?.sql??'')+(deadline===undefined?'':" AND ?>round(unixepoch('subsec')*1000)");
+ const pins=[...guard.bindings,...(originGuard?.bindings??[]),...(channelGuard?.bindings??[]),...(deadline===undefined?[]:[deadline])];
  const gmailOrigin=existing?.gmailOrigin??proposal.gmailOrigin;
  const data=JSON.stringify({version,payload,telegram,...(saved.workspaceOnly?{workspaceOnly:true}:{}),appliedReview:proposal.id,...(gmailOrigin?{gmailOrigin}:{})});
  if(validateOrigin)await validateOrigin();
  requireGoalAccess(grant);
- if(originExpires!==undefined&&Math.max(now,Date.now())>=Math.min(originExpires,proposal.expires,revisedDue))throw new HttpError(409,'This follow-up review or due time passed. Review the details again.');
+ if(deadline!==undefined&&Math.max(now,Date.now())>=deadline)throw new HttpError(409,'This follow-up review or due time passed. Review the details again.');
  if(recurringRevision&&proposal.target){
   // Revise the next due occurrence without replacing a concurrently completed receipt.
   await db().prepare("UPDATE records SET data=json_set(data,'$.version',?,'$.payload',?,'$.appliedReview',?,'$.telegram',CASE WHEN json_type(data,'$.telegram')='object' THEN json_set(json_extract(data,'$.telegram'),'$.enabled',json(?),'$.bindingVersion',?,'$.dueAt',?,'$.readyAt',?,'$.attempts',0,'$.quietDueAt',NULL) ELSE NULL END),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=?"+fence)

@@ -736,3 +736,9 @@ A direct reference such as “the talk” can bind a single upload on the curren
 The student workspace selects the capture capability from the current grant. The composer mounts one capture panel beside the unsent message. Students who have capture without chat retain their standalone panel. The panel sends evidence only through the signed capture route. Explicit extraction uses the existing restricted attachment reader. XLSX inspection runs in memory. Public links use the bounded event readers. None of those sources are copied to the conversation or grant Google access.
 
 For an approved timed event, the server reconstructs a one-time study reminder from the sealed title, start and zone. The local time must map back to exactly the reviewed instant. The event UID and review revision fence a single encrypted record and a content-free receipt. Existing deadline batches use the same workspace-only restriction. No new database, provider, job, Google permission or outbound delivery path is introduced.
+
+### F07 · Private money tools for invited students, 12 December
+
+The student workspace computes ledger availability from the signed grant. The existing panel stays closed until the student opens it. The shared ledger route delegates to the manual ledger, monthly target, subscription and bill modules. Each verifies the same current grant. Stable data uses the student's encrypted scope. Pending approvals additionally bind to the accepted invitation and grant generation. The SQL write checks the database clock, version and student authority together.
+
+Subscription renewals create workspace-only reminders. Generic Telegram bill alerts require an explicit destination, current pairing, a reviewed expense and a live source revision. The scheduler checks admission before claiming and before sending. No new bank connector, money movement, external subscription cancellation, investment model or provider setting is involved.

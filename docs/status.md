@@ -453,3 +453,9 @@ Invited students can open Attach a notice without sending a message. A notice, p
 The focused signed checks passed 31 cases with two optional skips. The first local Worker run encountered a SQLite shared-memory disk error during setup. The rerun passed all three compiled cases, including an actual XLSX file, a peer denial and repeat approval returning the same private reminder. TypeScript passed after correcting the receipt type. The account tests used fixtures. Production and two real student accounts remain separate gates.
 
 The additional exact-expiry test first reproduced two hidden rows after a rejected review. With the database clock guard, the same test found zero rows. The focused lightweight suite now passes 32 cases with two optional skips. The combined release preserves v400 and uses signed HTTP, SQLite and compiled Worker tests without starting a browser.
+
+### 12 December · F07 invited student money tools
+
+Students who have accepted an invitation can open the private manual ledger, review expenses and income, set monthly targets and track subscription forecasts. Renewal reminders stay in the workspace. A linked Telegram chat can receive a generic bill reminder only after explicit approval. No bank connection or transaction is involved.
+
+The focused lightweight suite passed 56 checks. A second synthetic student could neither read the first ledger nor approve changes. A restored student could read the saved target and could not reuse an earlier approval. Two signed scheduler wakes produced one generic test alert. All five compiled Worker checks passed, including invited students, owner and bank route denial, and three-decimal currency precision. TypeScript and build passed. Changed-file lint reported zero errors and two pre-existing route warnings. No browser or live financial account was used. This release remains separate from the pending chat capture deployment.

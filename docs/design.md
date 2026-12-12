@@ -986,3 +986,14 @@ The router may see a bounded description of a provider request. The caption and 
 | Recovery | A lost receipt offers the same request again. Stale or expired reviews require a new source review. | Synthetic signed requests and compiled Worker with two separate granted accounts |
 
 Existing active event reviews keep their original format for static roster accounts. Invited students had no prior capture tickets. The change adds no migration. Live enrollment, provider accuracy and production latency remain separately measured.
+
+### F07 · Private money verification matrix, 12 December
+
+| Component | Responsibility and fixed boundary | Verification |
+| --- | --- | --- |
+| Workspace and signed API | Reuse the grant predicate for invitation and static pilot accounts. Owner and bank routes remain separate. | Two signed actors, denied owner routes, compiled Worker |
+| Private ledger and targets | Keep encrypted data stable on grant rotation and scope review tokens to the exact admission. The database rejects expired writes. | Restore, stale approvals, cross-student denial, estimated KWD and GBP entries |
+| Subscription schedule | Forecasts stay separate from recorded expenses. A reviewed reminder snapshots one occurrence. Existing study goal controls display and stop private reminders. | Leap-year dates, rejected expired reminder, replay, no implicit expense |
+| Bill delivery | Reuse the signed scheduler and existing receipt pipeline. The message omits the amount, category and bill name. | Separate synthetic private chats, signed repeated wakes, one generic alert, quiet hours and invalidation |
+
+The existing ledger cap, review lifetimes, source version checks and bounded scheduler remain in force. No storage migration is needed. The tests do not establish real account or device consent.
