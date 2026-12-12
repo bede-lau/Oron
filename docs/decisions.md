@@ -963,6 +963,16 @@ Use the latest affirmative instruction and an explicit Calendar destination. Kee
 
 Require the captured conflict when recording an accepted version or updating a memory. Consume the conflict only after the scoped update succeeds in the same batch. Keep uses the same exact conflict identity. Read status with a grouped job inventory and bounded snapshots while retaining the existing evidence checks and legacy bindings.
 
+## 10 December · Change the target of an existing price watch
+
+Use the reviewed watch settings flow for a new GBP target on the same exact UK variant. The approval keeps the existing watch identity, size, source, destination and price history. A changed target clears an alert still waiting under the old condition. It preserves delivery receipts. This uses the existing version and operation receipt instead of creating a replacement watch with a second schedule. The next fresh shop read can qualify only by crossing the new target from its preceding verified in-stock price. [changedetection.io watch API](https://github.com/dgtlmoon/changedetection.io/blob/master/docs/api-spec.yaml) · [PriceWatch detection](https://github.com/ikergoncalves/PriceWatch/blob/main/src/pricewatch/detection.py)
+
+## 10 December · Verify Hoopsfix clothing variants before watching prices
+
+Use the existing reviewed retail watch for a second merchant. Accept a public Hoopsfix link that identifies one supported clothing size. At review, resolve the published parent product and verify its exact child variant. Each scheduled read checks the saved child ID, parent ID, size, canonical link, fresh quote, GBP and stock evidence. A different listing or variation needs a new review. The first successful in-stock read remains silent. The shared scheduler keeps its existing crossing, quiet-hour, consent and receipt checks.
+
+The one-time catalogue search already verifies parent and child products but searches several products. Scheduled monitoring reads the one approved child instead, with a separate merchant lease and the existing bounded read allowance. Keep legacy SwiSh records and targets readable. Follow the Store API’s published product and variation contract and keep the source adapter separate from the shared price history. [WooCommerce Store API](https://developer.woocommerce.com/docs/apis/store-api/resources-endpoints/products) · [PriceWatch](https://github.com/ikergoncalves/PriceWatch)
+
 ## Keep commitment read permission tied to the active revision
 
 Recheck the revision, action evidence and approval grant before acquiring Google credentials and before each provider request. A scheduler claim limits duplicates but cannot authorize a read after a signed stop. Status checks of legacy proofs use the existing revision guard because equivalent stored JSON can serialize differently. The final completion still requires the exact claimed plan and verified provider result.
@@ -1126,3 +1136,165 @@ The owner may join two actions with an ampersand or name another destination suc
 ## Retire the replaced chat shelf and pulse indicator
 
 Commit `33ddb4dfd` switched both chat render sites to the shared activity and citation cards. The previous implementations remained only behind unused imports and internal exports. Remove those definitions and their exclusive style branches. Preserve shared focus, reduced-motion and reply-section selectors in their original cascade positions. The Site is a private package with no published component entry point.
+
+## 10 December · Watch the official Hope & Anchor event feed
+
+Use the venue’s documented Islington JSON feed and the existing signed student concert-watch flow. A bounded complete snapshot establishes which listings are current. Match an optional title phrase in Oron and keep the venue request fixed. The first accepted snapshot is silent. Later checks can alert on a newly seen matching event and link to its exact official listing. Label the published time as doors in London.
+
+Keep the last successful baseline when the feed cannot be verified. Recheck queued listings against the current feed before Telegram delivery, so a cancellation, removal or title change can hold an alert. Use the existing watch permissions, provider budget, quiet hours and delivery receipts. [Hope & Anchor developer documentation](https://hopeandanchor.info/developers/)
+
+## 10 December · Qualify the price and concert changes together
+
+Use one candidate containing the target editor, exact Hoopsfix watches and Hope & Anchor watches. The separate branches changed the same review form and watch delivery code. Reconcile those shared paths and keep both underlying contracts. Use the current GitHub main as the candidate’s review base so the diff includes all three changes and excludes the already merged vault release. Keep the original drafts available for review. Production acceptance requires permission to publish the combined source and a verified live scheduler run.
+
+## 10 December · Scope dining follow-up receipts to each student
+
+D1 requires record IDs to be unique across workspaces. Derive the durable follow-up ID from the reviewed dining plan and the student’s stable private scope. Bind temporary reviews to the current access generation so revoking access stops old approvals while preserving reminders and their removal markers. A separate confirmation still controls whether Oron saves a reminder.
+
+Keep historical receipts and removal markers under their original IDs. Only look up an older ID in the student’s own workspace, and check it again in the guarded insert so a retry cannot restore a removed reminder or duplicate an existing one. An older, still-valid approval can save to the student-scoped ID after verifying that the sealed proposal creates the same private reminder. This preserves already saved reminders and pending approvals without a data migration or provider write.
+
+## 10 December · Prepare a student rail journey and private reminder
+
+Keep station name and CRS code search inside Oron using an attributed index of active Great Britain stations from the Department for Transport’s NaPTAN feed. Refresh the index with `python3 site/scripts/generate-rail-station-index.py`. The generator skips codes with conflicting names and checks that the downloaded feed has enough coverage to replace the index. Contains public sector information from the Department for Transport licensed under the Open Government Licence v3.0. [NaPTAN data and licence](https://findtransportdata.dft.gov.uk/dataset/national-public-transport-access-nodes-17f0ce86368)
+
+Reuse the planner link pattern demonstrated by uktrains, with both exact station codes and one reviewed departure time in London. Match the planner’s five-minute departure choices and let students choose the reminder time separately. Only opening the handoff sends the route to National Rail. National Rail handles its current services, fares and ticket options. An optional reminder uses the existing signed student review and private workspace receipt. It needs separate confirmation and has one receipt for that exact journey per student. Use the stable student scope for the receipt and the current access generation for its temporary approval. Restoring access preserves the saved reminder and requires a fresh review. This avoids importing a full routing engine, which would need current timetable and disruption data, and keeps access to licensed fare and ticket feeds separate. [uktrains](https://github.com/aaryan-gulia/uktrains) · [OpenTripPlanner](https://github.com/opentripplanner/opentripplanner) · [National Rail feed access](https://www.nationalrail.co.uk/developers/online-journey-planner-data-feeds/)
+
+## 10 December · Choose automatic Calendar inclusion in Your day
+
+Use the existing day brief and its Google Calendar source check. Keep manual inclusion as the default even for connected accounts. Students can opt in to automatic inclusion when opening the private day brief or changing its date. Save that choice on the exact Calendar connection with its own revision. A different connection starts with manual inclusion.
+
+Keep the workspace timeline responsive during Calendar reads. Check the current connection and consent before and after an automatic provider request, and discard results invalidated by a date change, opt-out or disconnect. An outage leaves workspace items available with the source status visible. Home Assistant’s calendar card demonstrates a unified view of enabled sources, and Interactive Calendar Card separates manual refresh from optional synchronization. Oron reads the selected foreground day in response to the student’s choice. [Home Assistant Calendar](https://www.home-assistant.io/integrations/calendar/) · [Interactive Calendar Card](https://github.com/KragHorn/interactive-calendar-card)
+
+## 10 December · Verify a previous test appointment after access is restored
+
+Offer explicit recovery for an upcoming, already confirmed test appointment only when the current grant matches the original student scope, sandbox instance, configuration and synthetic customer. Reading the workspace status leaves the provider alone. On recovery, read the exact existing provider receipt, verify its booking fields and rotate only Oron’s local review revision in a guarded update. Keep the original provider confirmation marker for later verification. New management actions require fresh approval. Pending or ambiguous changes and appointments from a different binding remain unavailable for recovery.
+
+Easy!Appointments and Cal.com both offer a direct booking read separate from cancellation or rescheduling. Reuse the existing isolated Easy!Appointments bridge and check the exact receipt before restoring management controls. Recovery never changes the provider booking. [Easy!Appointments REST API](https://github.com/alextselegidis/easyappointments/blob/main/docs/rest-api.md) · [Cal.com booking read](https://cal.com/docs/api-reference/v2/bookings/get-a-booking)
+
+## 10 December · Qualify the reviewed student workflows together
+
+Integrate dining isolation before rail because both use the reviewed study reminder writer. Use a different stable record ID for each feature and student. Only dining can recover an older approval whose original ID needs to be replaced at creation. Both workflows keep existing receipts and require current workspace authority for a new approval.
+
+Keep the Google Calendar preference on its exact connection and the appointment receipt on its exact sandbox customer and provider instance. Combine the four existing drafts on the qualified watch branch so the same routed and compiled application verifies these boundaries. Leave the original review drafts available.
+
+## 10 December · Find study groups through current membership
+
+The study group dashboard lists the signed-in pilot participant’s owned and joined groups, with a separate section for pending invitations. The directory reads current membership records and returns only the group ID, title, access label and pending invitation expiry. A direct group link still checks access on the server. Keep the default-off pilot gate on both the page and the collection read. Use a bounded cursor so the directory stays available as more groups are added. [Outline collection access policy](https://github.com/outline/outline/blob/main/server/policies/collection.ts)
+
+## 10 December · Answer a study group question from its shared board
+
+Matrix uses current room membership to authorize access. Mattermost distinguishes who can request an agent from the channels it can read. Reuse Oron’s current pilot admission, group membership and board revision as the boundary for an explicitly submitted question. Send the question and the relevant data types from that group’s current shared plan and tasks. Use role labels for task ownership. Keep personal memory, calendars, mail, other groups and delivery details outside the request.
+
+A single model call selects board facts by reference. Oron validates those selections and renders the facts from the same board snapshot. A second membership and revision check before delivery discards answers from a board that changed during the call. Keep the result in the requester’s view and use the existing group actions for decisions that change the board, send messages or create calendar events. [Matrix room membership](https://github.com/matrix-org/matrix-spec/blob/main/content/client-server-api/_index.md#room-membership) · [Mattermost agent access configuration](https://github.com/mattermost/docs/blob/master/source/administration-guide/configure/plugins-configuration-settings.rst)
+
+## 10 December · Share reviewed board facts with current group members
+
+A private question can lead to a separate review of the selected board facts. The review names current group members as the audience and says the snapshot stays visible until the board changes. One explicit confirmation publishes the latest snapshot. Bind the short-lived review to the requesting account, the group, the exact board revision and the selected facts.
+
+Store references and the publication receipt in the group record. Build each view from its current facts and interpret task ownership relative to the reader. A compare-and-set writes one receipt even if confirmation is retried. Another board change or the end of a selected plan removes the snapshot from view. This keeps the private question in the requester’s view and gives the group a shared answer without adding a conversation history. [Matrix room history visibility](https://github.com/matrix-org/matrix-spec/blob/main/content/client-server-api/_index.md#room-history-visibility)
+
+## 10 December · Verify group sharing after membership changes
+
+Bring the My groups directory, requester-private questions and reviewed fact sharing onto the verified workflow branch. Keep the exact row comparison for group writes and the board revision on private previews. A member who rejoins must use a new review. After a refresh reports lost access, the open board clears shared facts and drops a late private answer. Calendar preference and group questions use distinct grant checks and routes.
+
+Keep a reviewed plan card readable to current members until the exact meeting end. Re-evaluate the selected plan against its full availability window while the receipt is current. The usual planning view still uses the current time, so it stops offering actions when the meeting is underway. A changed board revision or revoked membership still removes the card immediately on the next read.
+
+## Use one database admission point for memory acceptance
+
+The conditional update checks exact memory and review identity, eligible evidence, suppression, and the source deadline. The following statements use the update outcome to record history and consume the review. One database clock decision avoids a second expiry check splitting the write from its audit history.
+
+## 2026-12-10 · Preserve attachment intent through tool selection
+
+A correct admission label alone left the isolated router asking what to book. A prompt hint helped on some phrasings. Passing the already established scope removed the missing-file ambiguity while keeping the clarification tool and the existing permissions. A narrow immediate-upload rule covers references to “the talk” without adopting a prior picture. The compiled webhook test separately checks what the owner wrote, what the model received and the number of verified writes after duplicate approval callbacks.
+
+Keep the models and prices unchanged. In the [agent experiments](../evals/README.md), a local adapter improved a small three-way controller but still missed five regression captions. The CPU preference update gave no accuracy lift. Keep readback after uncertain execution, and gate future changes on matching provider records. A live benchmark that stops early or makes no model calls must fail. No production self-training, automatic prompt edits or promotion of evaluation examples.
+
+## 10 December · Qualify reviewed memory, Gmail evidence and attachment intent together
+
+Keep evidence expiry inside the guarded database update. Record the earlier memory version and consume the exact approval only when that update succeeds. A Gmail follow-up also verifies the connection and scope from its review before searching. For a provider booking requested with an attachment, preserve the action intent and tell the user what is available. A separate Calendar instruction can still prepare a reviewed event. Test these changes on the same candidate as the published group receipt behavior before release.
+
+## 3 December · Review before clearing a private journal
+
+Pause keeps saved entries and turns off reports. A separate journal action lets the person open a review of the current entry count, export a copy, and confirm erasing the entries and pausing the journal. The confirmation binds the current enrolment, consent revision and exact entry set. The store can clear only that reviewed diary and returns a receipt with no entry data. Existing growth reminders are separately saved workspace items with their own controls.
+
+Use the reviewed Health import's separation of clear and disconnect with a journal-specific transactional fence. A new journal generation prevents a stale read or write from bringing back cleared entries. Prefer the existing revision-based preference and request-recovery patterns. Ediurnum separates entry clearing, full reset and local export. The Journal project keeps deletion markers so old synchronization state cannot restore deleted content. [Ediurnum](https://github.com/ZZELAV/ediurnum) · [Journal](https://github.com/olisimmonds/journal)
+
+## 10 December · Confirm the selected CSV expenses as one ledger write
+
+Actual Budget supports column mapping and duplicate reconciliation. For Oron’s fixed expense CSV format, preserve the exact workspace, file digest and row identity so two equal amounts can still be separate expenses. A student can review up to 20 selected rows together, with each date, amount, currency and category visible. Commit the whole batch with its expiring receipt in one guarded write. Reusing the same approval after a lost response reads the current ledger. If any selected row has since been recorded or recently forgotten, require a fresh selection. Keep the file, filename and descriptions on the device. [Actual Budget import](https://github.com/actualbudget/actual/blob/master/packages/docs/docs/transactions/importing.md) · [Firefly III importer history](https://github.com/firefly-iii/data-importer/blob/main/changelog.md)
+
+## 10 December · Enforce journal and CSV review deadlines at the write
+
+Confirm a journal clear only if D1 sees its exact entry set, unchanged consent, current workspace access and a review that has time remaining. The first statement admits the clear. The following statements remove the reviewed entries and record the confirmed action within that batch. Keep the existing receipt so a retry can recover a clear that already committed.
+
+A CSV expense batch uses the same database clock for its one guarded ledger write. Sealing the preview, validating rows or retrying a conflict cannot carry the review beyond its deadline. The ledger keeps its existing scoped receipt, duplicate detection and all-or-nothing write. Synthetic tests advance time at the first write for both paths.
+
+## 10 December · Keep student web chat replies and reminder approvals separate
+
+The student study pilot opens a signed chat inside its web workspace. Scope and enrollment generation come from the session. One encrypted history holds up to 24 messages. The tool-free Responses adapter sends up to eight recent chat messages. Workspace agenda text and save receipts stay out of that input. The existing local day brief serves explicit schedule requests.
+
+A reminder moves from draft through exact review to a claimed approval. A claim protects against a cancel operation racing with the save. The existing study-goal write checks scope and approval expiry during SQL admission. Retry after a successful write returns the original receipt. Access is checked again after provider calls. The owner and Telegram entry points retain their existing routing and access.
+
+## 10 December · Tie Tube fare results to two exact TfL stations and the published fare table
+
+The signed Tube pilot uses the existing bounded TfL transport and the same provider station search as arrivals. Scope, generation, purpose and expiry protect station selections. The UI requires an exact stop at each end and a London travel date. Only the TfL route pair is sent with the fare request. Oron checks the travel date against the response validity ranges.
+
+Keep route, fare band, contactless restrictions and TfL notes together. Display adult pay as you go single fares in the Tube category. Show an empty result for a date with no eligible price and clear earlier prices after a new check. Booking and National Rail remain separate capabilities. [TfL FareTo example](https://content.tfl.gov.uk/example-api-requests.pdf#page=3) · [TfL route validation](https://tfl.gov.uk/corporate/transparency/freedom-of-information/foi-request-detail?referenceId=FOI-1357-2425)
+
+## 10 December · Bind onboarding to the invited account and explicit consent
+
+Invite codes expire and are shared manually. Oron stores only the random code digest and encrypts the recipient address. Read the current signed email and actor before they review or accept the fixed private scope. D1 pins the owner, versioned consent and invitation state at acceptance. Admission and workspace writes remain bound to the accepted actor. Existing separately enabled provider and group grants stay independent.
+
+Owner-initiated revocation can be restored. Invited students who voluntarily withdraw consent cannot be restored by the owner. After voluntary withdrawal, a fresh invitation and the student’s consent are required for re-entry. D1 rotates the same workspace’s access generation, supersedes the earlier approval and preserves saved work. Saved private data follows the existing retention behavior. [Authentik invitations](https://docs.goauthentik.io/users-sources/user/invitations/)
+
+## 10 December · Keep invited student Telegram pairing separate from enrollment
+
+The invited student can open the existing private Telegram pairing and confirm the exact account after a one-time direct bot start. Merely opening the workspace or enrolling starts no message delivery. Google, social and group features retain their separate admission. Schedule setup and quiet hours remain explicit controls.
+
+The scheduler discovers bounded candidates from accepted invitations and static rosters. Current enrollment, binding generation, recipient, bot and occurrence claim still control every actual send. Revocation drops the private binding, and re-entry requires a fresh connection. [Telegram deep links](https://core.telegram.org/bots/features#deep-linking) · [Bot API webhook](https://core.telegram.org/bots/api#setwebhook)
+
+## 2026-12-10 — Let invited students explicitly start public watches
+
+An active, accepted student invitation grants access to the Watches controls. Joining starts no watch and links no account. The student reviews the source, condition and schedule, then confirms. Telegram delivery also requires their own linked one-to-one chat and an explicit alert choice. Legacy access lists still govern legacy students. Optional SEC access, enabled search lanes, source verification and rate limits remain governed by their existing gates.
+
+Reusing the existing watch and delivery engine keeps review, quiet hours, deduplication and visible delivery receipts consistent across web and Telegram. ChangeDetection.io also separates watch configuration, source filtering and notifications. Oron keeps ownership, authorization and per-student receipts in its own database. A verified scheduler wake considers a bounded, owner-scoped set of static and accepted student actors. Existing service and automation credentials retain their static watch scope. The current generation and admission guard control writes, and the linked chat is checked before delivery. Restoring a workspace leaves previous-generation watches inactive. [ChangeDetection.io configuration schema](https://github.com/dgtlmoon/changedetection.io/blob/master/docs/api-spec.yaml)
+
+## 10 December · Pin group invitations to the student's accepted workspace
+
+Keep the existing group preview flag and configured hosts. A student admitted by invitation can open My groups and see only their own active invitations and memberships. A host creates a one-group invitation for the exact signed account. Until that student joins, the board exposes only the invitation title and expiry. The student chooses which availability, plans or tasks to share.
+
+Bind dynamic group membership to the exact accepted workspace invitation and access generation. Board revisions still fence every change. The current admission also fences shared reads, plan handoffs, answer publishing and notice delivery. Revocation blocks the student and pauses the board until an authorized host removes the affected membership. Restoring a workspace does not revive the old group membership. A new group invitation and explicit join are required. Matrix uses a distinct invited state with an explicit join transition. Oron also checks the underlying student workspace grant. [Matrix room membership](https://spec.matrix.org/v1.17/client-server-api/#room-membership)
+
+A group notice requires separate provider eligibility, the student's private Telegram link and per-board opt-in. The external message names no group, plan or person. Personal Google Calendar authorization remains separate. Group members with an agreed plan can still download a personal calendar file.
+
+## 12 December · Review a student notice inside chat
+
+The normal student composer needs an attachment-only path. [Vercel Chatbot](https://github.com/vercel/chatbot/blob/main/components/chat/multimodal-input.tsx) stages files beside the composer and [Open WebUI](https://github.com/open-webui/docs/blob/main/docs/features/open-terminal/file-browser.md) distinguishes chat extraction from filesystem access. Oron will reuse the existing calendar capture panel inside chat to keep the message draft separate from evidence. Choosing a source sends nothing. The user explicitly selects extraction, workbook inspection or public listing lookup. Raw evidence stays out of chat history. A reviewed timed event can produce a private reminder at its exact start with its source name and fingerprint. File download and reminder save are separate choices.
+
+Accept current invitation-backed grants for capture and deadline review. Retain the static pilot allowlist for other accounts, preserve independent Gmail and Google write eligibility, and bind sealed reviews to the exact admission. Use the existing revision, expiry and database guards for saves. Preserve the existing standalone panel for students without chat. Avoid a second active source panel, a second model channel or a new store.
+
+### 12 December · Check notice expiry at the database write
+
+An expiry check using only the Worker's earlier timestamp let a review expire while the write queued. The API returned a conflict but the database contained a reminder and receipt. The single conditional insert now compares the database clock with the earlier of the review expiry and first due instant. At equality it writes neither row. This applies to both single notices and workbook batches.
+
+## 2026-12-12 · Keep sourced Calendar questions paired with their answers
+
+A time alone can answer either the start or the end question. Keep the ordered question alongside each correction in the existing private review, bounded by the same eight corrections and original expiry. Legacy corrections have unknown questions. An isolated model selection may pass the current text to the existing review when a question is open. Its alternatives are clarification and ordinary chat. A time parser could confuse the fields and a general conversation replay would disclose unrelated history. The router needs only the pending state. Original evidence and question text stay inside extraction. The actual question is the reply, with the old prefixed control still accepted. Preparation, provider booking and approval remain separate.
+
+## 12 December · Preserve v401 and pair Calendar answers with their questions
+
+Build the student release on the exact published v401 source (Desktop 5fb91a58, Sites ab4d475d). The shared route guard checks the specific capability against the signed grant before and after work. Only the explicit invitation capabilities use grant-based checks. The owner privacy revision, prior student admission, provider permissions and the write-time source and notice expiry rules remain in force.
+
+Include the Calendar correction from aa083209. A short answer can complete the previous unexpired question about a selected source. Provider offers retain their separate booking limits, and answering never approves a Calendar write. Local response checks use Node, SQLite and the compiled Worker. The existing hosted UI fixtures use headless WebKit to keep Chrome out of this test path.
+
+### 12 December · One restaurant reminder per signed plan
+
+The v401 review and the earlier scoped handoff use different fields for the original plan identifier. Derive the current student-specific identifier and both older aliases from that original plan. Validate the signed destination before looking up a receipt. The write checks all aliases and removal markers, so a retry cannot recreate a removed reminder or mix two students’ plans.
+
+### 12 December · Preserve the v402 conversation privacy fix
+
+Production advanced to 83093624 while the student release was in review. Base the combined release on Desktop 10cce2468. Preserve its private calculation exclusion, scoped history checks and shared UI slots. The hosted WebKit suite reads uploaded bytes through a loopback server with external requests blocked. Settings can fetch the separate invitation panel during the Telegram expiry scenario. The test permits only a GET there and continues to reject unexpected requests.
+
+### 12 December · Preserve the v403 provider and scheduler boundaries
+
+Keep the published v403 source (Desktop 72232153, Sites 4b8779ee) including its strict scheduler acknowledgement checks. Use a single provider-step check after normalizing polite owner requests. A request to copy or save an event can enter Calendar review. A compound request to book, pay or register still needs a separate provider workflow. Reuse the original question for a short Calendar answer without widening approval.

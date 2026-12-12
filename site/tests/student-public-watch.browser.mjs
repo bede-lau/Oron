@@ -6,6 +6,7 @@ import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
+import {hoopsfixXL,hoopsfixParent,hoopsfixChild,hoopsfixQuote} from './hoopsfix-watch-fixture.mjs';
 const require=createRequire(import.meta.url);
 let playwright;
 try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
@@ -20,7 +21,7 @@ test('two Chromium students review independent public watches, pause, resume and
   build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(c=>c.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- const errors=[];let loseScheduleAck=false,loseDeleteAck=false,deleteConfirmAttempts=0;
+ const errors=[];let loseScheduleAck=false,loseDeleteAck=false,deleteConfirmAttempts=0,scheduleConfirmAttempts=0;const scheduleReviewPayloads=[],retailReviewPayloads=[];
  async function open(actor){
   const context=await browser.newContext(),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
   await page.route('https://student.example.test/',async route=>{
@@ -31,6 +32,9 @@ test('two Chromium students review independent public watches, pause, resume and
   await page.route('**/api/student-workspace/watches',async route=>{
    const req=route.request(),r=await f.request(actor,'/api/student-workspace/watches',req.method(),req.postData()?req.postDataJSON():undefined);
    if(req.method()==='POST'&&req.postDataJSON().operation==='confirmDelete')deleteConfirmAttempts++;
+   if(req.method()==='POST'&&req.postDataJSON().operation==='reviewSchedule')scheduleReviewPayloads.push(req.postDataJSON());
+   if(req.method()==='POST'&&req.postDataJSON().operation==='review'&&req.postDataJSON().source==='retail-price')retailReviewPayloads.push(req.postDataJSON());
+   if(req.method()==='POST'&&req.postDataJSON().operation==='confirmSchedule')scheduleConfirmAttempts++;
    if(loseScheduleAck&&r.ok&&req.method()==='POST'&&req.postDataJSON().operation==='confirmSchedule'){
     loseScheduleAck=false;await route.abort('failed');return;
    }
@@ -52,7 +56,7 @@ test('two Chromium students review independent public watches, pause, resume and
  const blogHome='https://terrytao.wordpress.com/';
  const techCrunchFeed='https://techcrunch.com/feed/',techCrunchStory='https://techcrunch.com/2026/11/26/fixture-campus-search/';
  let techCrunchReads=0,newHeadline=false;
- const variantHome='https://swishbasketball.co.uk/products/nike-fixture',variantUrl=variantHome+'?variant=12345';let price='65.00';
+ const variantHome='https://swishbasketball.co.uk/products/nike-fixture',variantUrl=variantHome+'?variant=12345';let price='65.00',priceReads=0,hoopsfixPence='4000',hoopsfixReads=0;
  const priorFetch=globalThis.fetch;
  globalThis.fetch=async(target,init)=>{
   if(String(target)===techCrunchFeed){
@@ -60,7 +64,9 @@ test('two Chromium students review independent public watches, pause, resume and
    const item=newHeadline?`<item><guid>campus-search</guid><title>Campus search launches</title><link>${techCrunchStory}</link><pubDate>${new Date(now-60_000).toUTCString()}</pubDate></item>`:'';
    return new Response(`<rss version="2.0"><channel><title>TechCrunch</title>${item}</channel></rss>`,{headers:{'content-type':'application/rss+xml'}});
   }
+  if(String(target)===hoopsfixParent||String(target)===hoopsfixChild){hoopsfixReads++;return hoopsfixQuote(String(target),now,{pence:hoopsfixPence});}
   if(String(target)==='https://swishbasketball.co.uk/api/2026-10/graphql.json'){
+   priceReads++;
    return Response.json({data:{localization:{country:{isoCode:'GB'}},node:{__typename:'ProductVariant',id:'gid://shopify/ProductVariant/12345',selectedOptions:[{name:'UK Shoe Size',value:'9'}],availableForSale:true,currentlyNotInStock:false,price:{amount:price,currencyCode:'GBP'},product:{id:'gid://shopify/Product/4321',handle:'nike-fixture',title:'Nike Fixture Basketball Shoe',onlineStoreUrl:variantHome,productType:'Footwear - Mens'}}}},{headers:{date:new Date(now).toUTCString()}});
   }
   if(String(target).startsWith('https://public-api.wordpress.com/rest/v1.1/sites/terrytao.wordpress.com?'))return Response.json({ID:817149,name:"What's new",URL:blogHome});
@@ -182,7 +188,63 @@ test('two Chromium students review independent public watches, pause, resume and
  await a.getByRole('button',{name:'Refresh watch status'}).click();await priceCard.getByRole('list',{name:'Last verified size and price'}).getByRole('link',{name:/£65.00 GBP in stock/}).waitFor();
  price='54.99';now+=3600_000;await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();await priceCard.getByText(/Price crossed your target/).waitFor();
  assert.equal(await priceCard.getByRole('link',{name:/£54.99 GBP in stock/}).getAttribute('href'),variantUrl);
+ const readsBeforeEdit=priceReads,confirmationsBeforeEdit=scheduleConfirmAttempts;
+ const targetButton=priceCard.getByRole('button',{name:'Change price target'});await targetButton.focus();await targetButton.press('Enter');
+ const targetEditor=priceCard.getByRole('form',{name:'Change watch settings'});
+ await targetEditor.getByLabel('New target item price in GBP').fill('45.00');
+ const reviewsBeforeCancel=scheduleReviewPayloads.length;await targetEditor.getByRole('button',{name:'Cancel watch settings'}).click();
+ assert.equal(scheduleReviewPayloads.length,reviewsBeforeCancel);assert.equal(scheduleConfirmAttempts,confirmationsBeforeEdit);
+ await targetButton.focus();await targetButton.press('Enter');await targetEditor.getByLabel('New target item price in GBP').fill('50.00');
+ await targetEditor.getByRole('button',{name:'Review watch settings'}).press('Enter');
+ const targetReview=priceCard.getByRole('form',{name:'Change watch settings'});
+ await targetReview.getByText('Same SwiSh variant: Nike Fixture Basketball Shoe · UK size 9. Item price excludes delivery.').waitFor();
+ await targetReview.getByText('Current target: at or below £55.00 GBP').waitFor();await targetReview.getByText('New target: at or below £50.00 GBP').waitFor();
+ await targetReview.getByText(/Alerts need a future verified in-stock price crossing the new target/).waitFor();await targetReview.getByText(/Any alert waiting under the old target will be cleared/).waitFor();
+ assert.equal(priceReads,readsBeforeEdit,'reviewing the target must not fetch a new price');
+ const confirmationsBeforeCancel=scheduleConfirmAttempts;await targetReview.getByRole('button',{name:'Cancel watch settings'}).click();assert.equal(scheduleConfirmAttempts,confirmationsBeforeCancel);
+ await targetButton.focus();await targetButton.press('Enter');await targetEditor.getByLabel('New target item price in GBP').fill('50.00');
+ await targetEditor.getByRole('button',{name:'Review watch settings'}).press('Enter');
+ const confirmedReview=priceCard.getByRole('form',{name:'Change watch settings'});
+ await confirmedReview.getByText('Current target: at or below £55.00 GBP').waitFor();await confirmedReview.getByText('New target: at or below £50.00 GBP').waitFor();
+ assert.equal(priceReads,readsBeforeEdit,'reviewing the target must not fetch a new price');
+ const reviewPayload=scheduleReviewPayloads.at(-1),priceWatchId=(await priceCard.getAttribute('id')).replace(/^student-watch-/,'');
+ assert.equal(reviewPayload.operation,'reviewSchedule');assert.equal(reviewPayload.id,priceWatchId);
+ assert.equal(reviewPayload.target,'50.00');assert.equal(reviewPayload.hours,1);assert.deepEqual(Object.keys(reviewPayload).sort(),['hours','id','operation','target','version']);
+ const confirmsBeforeTarget= scheduleConfirmAttempts;
+ await confirmedReview.getByRole('button',{name:'Confirm watch settings'}).press('Enter');
+ await priceCard.getByRole('link',{name:/Nike Fixture Basketball Shoe · UK 9 · target £50.00 GBP/}).waitFor();
+ assert.equal(scheduleConfirmAttempts,confirmsBeforeTarget+1);assert.equal(priceReads,readsBeforeEdit,'confirming the target must not fetch a new price');
+ await priceCard.getByRole('list',{name:'Last verified size and price'}).getByRole('link',{name:/£54.99 GBP in stock/}).waitFor();
+ price='49.99';now+=3600_000;await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
+ await priceCard.getByText(/Price crossed your target/).waitFor();await priceCard.getByRole('list',{name:'Last verified size and price'}).getByRole('link',{name:/£49.99 GBP in stock/}).waitFor();
  await b.reload();assert.equal(await b.getByRole('article',{name:variantUrl}).count(),0);await priceCard.getByRole('button',{name:'Stop watch'}).click();await priceCard.getByText(/stopped ·/).waitFor();
+ await a.getByLabel('Watch source').selectOption('retail-price');
+ assert.equal(await a.getByLabel('Retailer').inputValue(),'swish');
+ await a.locator('input[type="url"]').fill(hoopsfixXL);
+ assert.equal(await a.getByLabel('Retailer').inputValue(),'hoopsfix');assert.equal(await a.getByLabel('Hoopsfix clothing size').inputValue(),'XL');
+ await a.getByLabel('Target item price in GBP').fill('35');await a.getByLabel('Check frequency').selectOption('1');
+ const telegramToggle=a.getByRole('checkbox',{name:/Alert my verified/});if(await telegramToggle.isChecked())await telegramToggle.uncheck();
+ now+=60_000;const firstReviewResponse=a.waitForResponse(response=>response.url().endsWith('/api/student-workspace/watches')&&response.request().method()==='POST'&&response.request().postDataJSON()?.operation==='review'&&response.request().postDataJSON()?.source==='retail-price');await a.getByRole('button',{name:'Review price watch'}).click();assert.equal((await firstReviewResponse).status(),200);
+ const hoopsfixReview=a.getByRole('region',{name:'Review price watch'});
+ await hoopsfixReview.getByText(/Hoopsfix · Fixture Basketball Shorts · size XL · target £35.00 GBP/).waitFor();
+ await hoopsfixReview.getByText(hoopsfixXL,{exact:true}).waitFor();
+ const canceledPayload=retailReviewPayloads.at(-1);assert.deepEqual(canceledPayload,{operation:'review',source:'retail-price',size:'XL',target:'35',region:'GB',currency:'GBP',url:hoopsfixXL,hours:1,telegram:false});
+ await hoopsfixReview.getByRole('button',{name:'Edit watch review'}).click();
+ assert.equal(await a.getByRole('article',{name:hoopsfixXL}).count(),0);
+ now+=60_000;const confirmedReviewResponse=a.waitForResponse(response=>response.url().endsWith('/api/student-workspace/watches')&&response.request().method()==='POST'&&response.request().postDataJSON()?.operation==='review'&&response.request().postDataJSON()?.source==='retail-price');await a.getByRole('button',{name:'Review price watch'}).click();assert.equal((await confirmedReviewResponse).status(),200);
+ const confirmedHoopsfixReview=a.getByRole('region',{name:'Review price watch'});
+ await confirmedHoopsfixReview.getByText(/Hoopsfix · Fixture Basketball Shorts · size XL · target £35.00 GBP/).waitFor();
+ const confirmedPayload=retailReviewPayloads.at(-1);assert.deepEqual(confirmedPayload,{operation:'review',source:'retail-price',size:'XL',target:'35',region:'GB',currency:'GBP',url:hoopsfixXL,hours:1,telegram:false});
+ await confirmedHoopsfixReview.getByRole('button',{name:'Confirm watch'}).click();
+ const hoopsfixCard=a.getByRole('article',{name:hoopsfixXL});await hoopsfixCard.getByRole('link',{name:/Hoopsfix · Fixture Basketball Shorts · size XL · target £35.00 GBP/}).waitFor();
+ assert.equal(await b.getByRole('article',{name:hoopsfixXL}).count(),0);
+ const readsAfterReview=hoopsfixReads;assert.equal(readsAfterReview,4,'each review resolves the public parent and exact size child');
+ await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
+ await hoopsfixCard.getByRole('list',{name:'Last verified size and price'}).getByRole('link',{name:/£40.00 GBP in stock/}).waitFor();assert.equal(hoopsfixReads,readsAfterReview+1,'saved watch polls only its exact child');
+ hoopsfixPence='3400';now+=3600_000;await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
+ await hoopsfixCard.getByText(/Price crossed your target/).waitFor();await hoopsfixCard.getByRole('list',{name:'Last verified size and price'}).getByRole('link',{name:/£34.00 GBP in stock/}).waitFor();
+ await b.reload();assert.equal(await b.getByRole('article',{name:hoopsfixXL}).count(),0);
+ await hoopsfixCard.getByRole('button',{name:'Stop watch'}).click();await hoopsfixCard.getByText(/stopped ·/).waitFor();
  await a.getByLabel('Watch source').selectOption('techcrunch-news');
  await a.getByLabel('Check frequency').selectOption('1');
  assert.equal(await a.getByLabel('Public page URL').count(),0);

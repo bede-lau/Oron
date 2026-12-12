@@ -37,7 +37,7 @@ jobs:
         run: npm run lint
       - name: Backend tests
         run: npm run test:backend
-      - name: Historical browser checks (fixture transports)
+      - name: Historical UI checks (headless WebKit, fixture transports)
         run: |
           npm ci --prefix ../agent-runtime-service --ignore-scripts
           node ../agent-runtime-service/node_modules/playwright/cli.js install --with-deps webkit
@@ -49,6 +49,11 @@ jobs:
         run: node --experimental-loader ./tests/node-loader.mjs --test --test-concurrency=2 ../scheduler-service/tests/*.integration.mjs
       - name: Evaluations (fixture providers)
         run: npm run test:evaluations
+      - name: Attachment routing and receipt recovery controls
+        working-directory: .
+        run: |
+          node --experimental-loader ./site/tests/node-loader.mjs evals/admission.mjs
+          node --experimental-loader ./site/tests/node-loader.mjs evals/recovery.mjs
       - name: Build
         run: npm run build
       - name: Compiled Worker application checks (fixture transports)

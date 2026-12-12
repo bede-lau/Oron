@@ -18,9 +18,9 @@ Gmail-backed Calendar capture and private commitment reviews use one verifier fo
 
 The fixture source shares OpenLigaDB transport and roster verification with final scores. The watch registry names the source explicitly, and the signed review records the exact club and season. A fixture observation uses the current and next matchweeks and returns a distinct baseline, current upcoming evidence and any changes. The shared cache holds public schedule fields, matchweek markers and observation time. If a marker changes, the observer reloads that matchweek. Private watch state keeps the stable match ID and prior kickoff. A delayed alert can send only after a current source check verifies the exact fixture and a future kickoff. [Source registry](../site/lib/oron/student-watch-feeds.ts) · [Football provider](../site/lib/oron/student-premier-league.ts) · [Watch delivery](../site/lib/oron/student-public-watch.ts)
 
-## Prepare a recorded expense from one CSV row
+## Review and record selected CSV expenses
 
-The browser parses an explicit UTF-8 CSV up to 64 KB and 200 data rows. The student chooses one row with an exact ISO date, positive debit and supported currency. A description stays in the local preview. The signed import review receives the selected fields, the exact row number and a file digest. The server uses these to derive an opaque per-workspace identifier and keeps only the normalized expense and CSV row provenance in the encrypted ledger. The existing signed confirmation, compare-and-swap and receipt logic handle repeats and concurrent changes. [Browser parser](../site/lib/oron/spending-ledger-csv.ts) · [Spending ledger](../site/lib/oron/spending-ledger.ts)
+The browser parses an explicit UTF-8 CSV up to 64 KB and 200 data rows. The student chooses up to 20 rows with an exact ISO date, positive debit and supported currency. The file, filename, and descriptions stay on the device. A signed review receives the selected fields and row numbers with a file digest. The server derives an opaque per-workspace ID for each row and stores normalized expenses and CSV provenance in the encrypted ledger. One guarded write commits a batch and its short-lived receipt together. A conflict on any selected row stops the batch. A repeat of the same approval reads the current ledger through its receipt. [Browser parser](../site/lib/oron/spending-ledger-csv.ts) · [Spending ledger](../site/lib/oron/spending-ledger.ts)
 
 ## Prepare exact grocery choices from a private request
 
@@ -99,6 +99,12 @@ The spending ledger can be closed, open, or open with an export read in flight. 
 ## Export current journal entries
 
 The signed journal view is the source for saved reflections, goal history and weekly evidence. A confirmed removal targets one entry and revision. The next successful read recomputes evidence from the remaining entries. Export starts a fresh signed read before building the local JSON. A failed or cancelled read yields no file. Leaving the panel cancels the response. A deleted edit or stale reminder review clears with the newly read rows. A separately approved private reminder is a distinct workspace record.
+
+## Review and clear a private journal
+
+The existing journal route serves the owner and enrolled students within their original private scopes. A short-lived review shows the entry count. Confirmation pins the exact entry revisions, current journal preferences and grant. The database applies the pause, row removal and minimal receipt together. A repeat of that approved request can recover the same receipt without touching later entries.
+
+A clear starts a new journal data generation. Entry writers check current preferences and withhold writes from older generations. A reader that crosses a completed clear withholds earlier entries and reports. Student growth reminders already approved as independent workspace records retain their existing controls.
 
 ## Change journal and overview consent
 
@@ -841,6 +847,14 @@ Source-document retrieval, wiki saves, and learned-memory claims share the same 
 
 Public watch providers share source admission, lease acquisition, the active-watch recheck and lease release. Reminder and watch claims share receipt storage. The caller selects how it treats malformed legacy receipts and keeps the provider-specific retry and delivery policy.
 
+### Reviewed price watch edits
+
+The watch settings review accepts an optional GBP threshold for an existing exact UK retail variant. The sealed review binds the new condition to the saved watch, enrollment, revision and expiry. Confirmation writes a single new revision. It retains the product, variant, cadence unless edited, destination, last verified price and delivery history. A changed threshold clears an alert held under its previous condition. Verification, stock gaps, quiet hours and transport settlement continue through the existing provider adapter and scheduler. The settings edit makes no retailer request.
+
+### Exact product variants in retail watches
+
+The approved retail source lane selects an adapter from the exact retailer URL. The SwiSh adapter retains existing numeric catalogue variants. The Hoopsfix Store API adapter resolves and verifies the public clothing parent and one selected child during review. A saved Hoopsfix watch reads the same child only and checks its reviewed parent, URL, size, freshness, GBP item price and stock. One lease per merchant and one existing publisher allowance reservation per request keep reads bounded. Both adapters return the same price observation to the existing baseline and crossing logic. The watch retains control of quiet hours, recipient binding and receipt settlement.
+
 ## Synchronizing the owner's local vault
 
 The Mac bridge owns filesystem scanning and sends an authenticated snapshot to the Site. A login LaunchAgent invokes the same bounded scanner every five minutes. The installer pins the vault directory identity and the runner keeps a single last-run receipt. An alternate local scheduler can invoke the same one-shot entry point.
@@ -900,3 +914,31 @@ Initial attachment routing and open offers share provider-intent checks. Calenda
 ## Chat citations and activity
 
 Chat and the Agents workspace use `ExactSources` and `ExactThinking` for citations and activity. The private `beautiful-chat` module supplies answer actions, prompt cards, context selection and the composer frame. These four controls keep their existing callback contracts.
+
+A staged inventory is separate from source records used in retrieval. The Site validates its digest and path count before publishing it in a D1 transaction. That transaction advances the snapshot, imports updates and makes missing source IDs ineligible. Retirement clears the old source body and queues its archived captures for removal. A content-free revision marker fences the old ID during routing and synthesis. Historical conversations remain readable. The retrieval and citation code keep using owner-scoped source IDs and revision fences.
+
+### Keep retailer and venue watch identities independent
+
+The watch review distinguishes a verified product variant from a fixed official concert feed and its optional title filter. Both use the existing watch record, scheduled read limits and private delivery receipt. For concert watches, Vortex keeps its existing source digest. Hope & Anchor adds its venue identity to the digest, so the same title filter can be saved for both venues without sharing a baseline or alert.
+
+## Check reviewed source expiry at the update
+
+The owner’s acceptance evaluates source expiry with the D1 statement clock. The conditional memory update is the admission point. Its prior-version record and exact review consumption run in the same transaction and follow the update result.
+
+## Attachment routing and evidence
+
+Owner intent, tool selection, event extraction and approval have separate jobs. The attachment classifier admits a Calendar review or identifies a request for a provider outcome. An explicit mixed request takes the provider path in either order. The isolated booking router receives only the established capability and the fact that a file was supplied. It may explain the limit or ask a question. It has no file, history, booking authority or Calendar tool.
+
+A direct reference such as “the talk” can bind a single upload on the current turn. The Telegram resolver retains its separate rules for selecting a previous image. The sourced review handler reads the accepted bytes and stores a review. Preparing a draft and approving it remain separate actions. The experiment runners in `evals/` use synthetic inputs and disposable stores and have no production import path.
+
+### F03 student chat notice capture · 12 December
+
+The student workspace selects the capture capability from the current grant. The composer mounts one capture panel beside the unsent message. Students who have capture without chat retain their standalone panel. The panel sends evidence only through the signed capture route. Explicit extraction uses the existing restricted attachment reader. XLSX inspection runs in memory. Public links use the bounded event readers. None of those sources are copied to the conversation or grant Google access.
+
+For an approved timed event, the server reconstructs a one-time study reminder from the sealed title, start and zone. The local time must map back to exactly the reviewed instant. The event UID and review revision fence a single encrypted record and a content-free receipt. Existing deadline batches use the same workspace-only restriction. No new database, provider, job, Google permission or outbound delivery path is introduced.
+
+## Sourced Calendar answers in owner chat
+
+The chat handler offers a scoped model choice for a short answer to the immediately preceding review. Only the pending state and redacted reply go to this selector. The file, question and conversation history stay outside it. Other workspace requests take priority. The model can return to ordinary chat or ask for clarity. Selecting review carries no permission to create a draft, write an event or make a booking.
+
+The existing private review stores a parallel array of questions beside the owner's corrections. Extraction uses corresponding entries to distinguish a start time from an end time. Questions are untrusted context. Original evidence is rechecked and the original 15-minute deadline stays fixed. A changed saved document requires a new review. No migration, new provider, new storage or change to pricing is required.

@@ -35,7 +35,7 @@ async function openWorker(t,handle,allowCancellation=false){
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,28).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify({...bridge,...(allowCancellation?{allowCancellation:true}:{})}),
    STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_GROCERY_PARTICIPANTS:roster,
-   STUDENT_DINING_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,
+   STUDENT_DINING_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,STUDENT_RAIL_JOURNEY_PARTICIPANTS:roster,
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',
    OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
@@ -87,6 +87,159 @@ async function openWorker(t,handle,allowCancellation=false){
  }
  return {api,db,update,hook,link,tick,unexpected};
 }
+
+test('compiled owner invitation requires exact student consent and keeps Telegram unlinked until opted in',{timeout:35_000},async t=>{
+ const fixture=await openWorker(t,async()=>undefined);
+ const actor='invited-pilot-student',peer='uninvited-pilot-student';
+ const invitations='/api/student-invitations',join='/api/student-workspace/invitation';
+ const chat='/api/student-workspace/chat',access='/api/student-workspace-access';
+ const issued=await fixture.api(owner,invitations,{operation:'create',email:actor+'@example.invalid'});
+ const review={operation:'preview',code:issued.code};
+ const accept={operation:'accept',code:issued.code,consentVersion:'student-workspace-consent-v1'};
+ await fixture.api(peer,join,review,409);
+ await fixture.api(actor,chat,undefined,404);
+ assert.equal((await fixture.api(actor,join,review)).status,'pending');
+ const [first,duplicate]=await Promise.all([fixture.api(actor,join,accept),fixture.api(actor,join,accept)]);
+ assert.deepEqual(first,duplicate);
+ assert.equal(first.status,'accepted');
+ assert.deepEqual(await fixture.api(actor,chat),{messages:[],review:null});
+ assert.equal((await fixture.api(actor,telegram)).status,'off');
+ await fixture.api(actor,'/api/student-workspace/google-calendar',undefined,404);
+ const role=(await fixture.api(owner,access)).participants.find(student=>student.actor===actor);
+ assert.equal(role.active,true);
+ assert.equal(role.studyGoals,true);
+ await fixture.api(owner,access,{actor,active:false,generation:role.generation});
+ await fixture.api(actor,chat,undefined,404);
+ await fixture.api(actor,join,accept,409);
+ const revoked=(await fixture.api(owner,access)).participants.find(student=>student.actor===actor);
+ await fixture.api(owner,access,{actor,active:true,generation:revoked.generation});
+ const leave='/api/student-workspace/self-access';
+ const proof=await fixture.api(actor,leave,{operation:'review'});
+ assert.equal((await fixture.api(actor,leave,{operation:'leave',token:proof.token})).status,'left');
+ const withdrawn=(await fixture.api(owner,access)).participants.find(student=>student.actor===actor);
+ assert.equal(withdrawn.canRestore,false);
+ await fixture.api(owner,access,{actor,active:true,generation:withdrawn.generation},409);
+ await fixture.api(actor,chat,undefined,404);
+ await fixture.api(actor,join,accept,409);
+ const replacement=await fixture.api(owner,invitations,{operation:'create',email:actor+'@example.invalid'});
+ const replacementConsent={...accept,code:replacement.code};
+ const [joinedAgain,replayed]=await Promise.all([fixture.api(actor,join,replacementConsent),fixture.api(actor,join,replacementConsent)]);
+ assert.deepEqual(joinedAgain,replayed);
+ assert.equal(joinedAgain.status,'accepted');
+ assert.deepEqual(await fixture.api(actor,chat),{messages:[],review:null});
+ const receipts=(await fixture.api(owner,invitations)).invitations;
+ assert.equal(receipts.find(item=>item.id===issued.invitation.id).status,'superseded');
+ assert.equal(receipts.find(item=>item.id===replacement.invitation.id).actor,actor);
+ await fixture.api(actor,join,accept,409);
+ assert.deepEqual(fixture.unexpected,[]);
+});
+
+test('compiled invited student confirms an exact private Telegram link and receives one scheduled check-in',{timeout:40_000},async t=>{
+ const sends=[],calls=[];
+ const fixture=await openWorker(t,async(request,url)=>{
+  if(url.origin!=='https://api.telegram.org')return;
+  const method=url.pathname.split('/').at(-1);
+  calls.push(method);
+  if(method==='getMe')return Response.json({ok:true,result:{id:123456,is_bot:true,username:'PrivateFixtureBot'}});
+  if(method==='getWebhookInfo')return Response.json({ok:true,result:{url:webhook}});
+  if(method==='sendMessage'){
+   const {chat_id,text}=await request.json(),id=sends.length+1000;
+   sends.push({chatId:String(chat_id),text,id});
+   return Response.json({ok:true,result:{message_id:id,chat:{id:Number(chat_id),type:'private'}}});
+  }
+ });
+ const actor='invited-telegram-pilot',goals='/api/student-workspace/study-goals';
+ const invite=await fixture.api(owner,'/api/student-invitations',{operation:'create',email:actor+'@example.invalid'});
+ await fixture.api(actor,'/api/student-workspace/invitation',{operation:'accept',code:invite.code,consentVersion:'student-workspace-consent-v1'});
+ assert.equal((await fixture.api(actor,telegram)).status,'off');
+ assert.deepEqual(calls,[]);
+ await fixture.link(b,202);
+ const started=await fixture.api(actor,telegram,{operation:'start',version:null,consent:true});
+ const text='/start '+new URL(started.url).searchParams.get('start');
+ await fixture.hook(fixture.update(901,{text}));
+ assert.equal((await fixture.api(actor,telegram)).status,'pending','the owner chat cannot claim a student link');
+ await fixture.hook(fixture.update(101,{text}));
+ const review=await fixture.api(actor,telegram);
+ assert.equal(review.status,'review');
+ assert.equal(review.chatSuffix,'101');
+ await fixture.api(b,telegram,{operation:'confirm',version:review.version},409);
+ assert.equal((await fixture.api(actor,telegram,{operation:'confirm',version:review.version})).status,'linked');
+ assert.deepEqual(sends,[]);
+
+ const offset=12-new Date().getUTCHours();
+ const zone=offset===0?'UTC':'Etc/GMT'+(offset>0?'-':'+')+Math.abs(offset);
+ const proposed=await fixture.api(actor,goals,{operation:'review',title:'Invited student chemistry',nextStep:'Review one experiment',schedule:{type:'daily',time:'18:00'},timeZone:zone,tone:'gentle'});
+ const saved=await fixture.api(actor,goals,{operation:'confirm',token:proposed.token});
+ const enabled=await fixture.api(actor,goals,{operation:'enableTelegram',id:saved.id,version:saved.version});
+ const due=Date.now()-1000;
+ await fixture.db.prepare("UPDATE records SET data=json_set(data,'$.telegram.dueAt',?,'$.telegram.readyAt',?) WHERE id=?").bind(due,due,enabled.id).run();
+ await fixture.tick();
+ assert.deepEqual(sends.map(send=>send.chatId),['101']);
+ assert.match(sends[0].text,/Invited student chemistry/);
+ assert.doesNotMatch(JSON.stringify((await fixture.api(b,goals)).goals),/Invited student chemistry/);
+ const delivered=(await fixture.api(actor,goals)).goals.find(goal=>goal.id===saved.id);
+ assert.equal(delivered.telegram.latest.status,'sent');
+ assert.equal(delivered.telegram.latest.messageId,sends[0].id);
+ await fixture.tick();
+ assert.equal(sends.length,1,'a second signed wake cannot resend the same occurrence');
+
+ const rosterPath='/api/student-workspace-access';
+ const participant=(await fixture.api(owner,rosterPath)).participants.find(user=>user.actor===actor);
+ await fixture.api(owner,rosterPath,{actor,active:false,generation:participant.generation});
+ await fixture.api(actor,telegram,undefined,404);
+ await fixture.db.prepare("UPDATE records SET data=json_set(data,'$.telegram.dueAt',?,'$.telegram.readyAt',?) WHERE id=?").bind(due,due,enabled.id).run();
+ await fixture.tick();
+ assert.equal(sends.length,1,'revocation suppresses a newly due wake');
+ assert.deepEqual(fixture.unexpected,[]);
+});
+
+test('compiled student chat separates conversation, review and one private approval',{timeout:35_000},async t=>{
+ const calls=[];
+ const fixture=await openWorker(t,async(req,url)=>{
+  if(url.href!=='https://api.openai.com/v1/responses')return;
+  calls.push(await req.json());
+  const reply=calls.length===1?{intent:'commitment',message:'Let’s review the task.'}:{intent:'conversation',message:'We can split the study session into three short blocks.'};
+  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',
+   text:JSON.stringify(reply)}]}]});
+ });
+ const path='/api/student-workspace/chat';
+ const text='Need to return the violet workbook by tomorrow at 16:00';
+ const request={operation:'send',text,requestId:crypto.randomUUID(),timeZone:'Europe/London'};
+ const draft=await fixture.api(a,path,request);
+ assert.equal(calls.length,1);
+ assert.deepEqual(calls[0].input,[{role:'user',content:text}]);
+ assert.equal(calls[0].store,false);
+ assert.equal(calls[0].tools,undefined);
+ assert.equal(draft.review.fields.task,'return the violet workbook');
+ assert.equal(draft.review.stage,'draft');
+ assert.deepEqual(await fixture.api(b,path),{messages:[],review:null});
+ assert.equal((await fixture.api(owner,path,undefined,404)).error,'Student chat unavailable.');
+ const count=async()=>(await fixture.db.prepare("SELECT count(*) AS count FROM records WHERE kind='student-study-goal'").first()).count;
+ assert.equal(await count(),0);
+ const ready=await fixture.api(a,path,{operation:'review',reviewId:draft.review.id,fields:draft.review.fields});
+ assert.equal(ready.review.stage,'ready');
+ assert.equal(Object.hasOwn(ready.review,'token'),false);
+ assert.equal(await count(),0);
+ const approval={operation:'confirm',reviewId:ready.review.id};
+ await fixture.api(b,path,approval,409);
+ const [first,second]=await Promise.all([fixture.api(a,path,approval),fixture.api(a,path,approval)]);
+ assert.deepEqual(first,second);
+ assert.equal(first.review,null);
+ assert.equal(first.messages.at(-1).text,'Saved “return the violet workbook” to your private workspace.');
+ assert.equal(await count(),1);
+ assert.deepEqual(await fixture.api(a,path),first);
+ assert.deepEqual(await fixture.api(b,path),{messages:[],review:null});
+ const agenda=await fixture.api(a,path,{...request,text:'Show my schedule for tomorrow',requestId:crypto.randomUUID()});
+ assert.match(agenda.messages.at(-1).text,/Tomorrow · .*return the violet workbook/s);
+ assert.equal(calls.length,1,'local workspace reads do not use the provider');
+ const chat=await fixture.api(a,path,{...request,text:'Can you help me plan a study session?',requestId:crypto.randomUUID()});
+ assert.match(chat.messages.at(-1).text,/three short blocks/);
+ assert.equal(calls.length,2);
+ const sent=JSON.stringify(calls[1].input);
+ assert.match(sent,/Can you help me plan/);
+ assert.doesNotMatch(sent,/Tomorrow ·|Saved “return the violet workbook”/);
+ assert.deepEqual(fixture.unexpected,[]);
+});
 
 test('compiled grocery interpretation keeps unmatched text private and review preserves the exact budget condition',{timeout:30_000},async t=>{
  const product='gid://shopify/Product/2223503769654',variant='20904720433206',reads=[];
@@ -324,11 +477,12 @@ test('compiled Plaid Sandbox preserves an uncertain exchange and refuses forged 
 });
 
 test('compiled isolated appointment bridge verifies one attempted booking after redirect and refuses cross-student checks',{timeout:35_000},async t=>{
- const posts=[];
+ const posts=[],providerRequests=[];
  let mode='handshake';
  const response=(body,status=200)=>Response.json(body,{status,headers:{'x-oron-isolated-instance':bridge.instance}});
  const f=await openWorker(t,async(req,url)=>{
   if(url.origin!==bridge.origin)return;
+  providerRequests.push({method:req.method,path:url.pathname});
   if(url.pathname==='/.well-known/oron-appointment-sandbox'){
    assert.equal(req.headers.has('authorization'),false);
    return mode==='handshake'?redirect({instance:bridge.instance}):new Response(null,{status:204,headers:{'x-oron-isolated-instance':bridge.instance}});
@@ -365,6 +519,36 @@ test('compiled isolated appointment bridge verifies one attempted booking after 
  const receipt=await req(a,{operation:'check',...ids});
  assert.equal(receipt.state,'confirmed');
  assert.equal(receipt.receipt,101);
+ assert.equal(posts.length,1);
+ // Keep the actual provider receipt, but represent a previous grant in the fixture's local record.
+ const previousGeneration='active:11111111-1111-4111-8111-111111111111';
+ const binding={...bridge.bindings[0],generation:previousGeneration};
+ const fingerprint=createHash('sha256').update(JSON.stringify([
+  bridge.origin,bridge.instance,bridge.authorization,bridge.providerId,bridge.serviceId,bridge.merchant,bridge.terms,binding,
+ ])).digest('hex');
+ assert.equal((await f.db.prepare("UPDATE records SET data=json_set(data,'$.generation',?,'$.fingerprint',?) WHERE id=?")
+  .bind(previousGeneration,fingerprint,receipt.id).run()).meta.changes,1);
+ const beforeRecovery=providerRequests.length;
+ const pending=await req(a);
+ assert.deepEqual(pending.reviews,[]);
+ assert.equal(pending.recoveryAvailable,true);
+ assert.equal((await req(b)).recoveryAvailable,undefined);
+ assert.equal(providerRequests.length,beforeRecovery,'status never requests a provider receipt');
+ const snapshot=await req(a,{operation:'recover-confirmed'});
+ const recovered=snapshot.reviews.find(row=>row.id===receipt.id);
+ assert.ok(recovered);assert.equal(recovered.receipt,receipt.receipt);
+ assert.equal(recovered.state,'confirmed');assert.notEqual(recovered.revision,receipt.revision);
+ assert.deepEqual(providerRequests.slice(beforeRecovery).filter(call=>call.path.endsWith('/appointments/101')),
+  [{method:'GET',path:'/index.php/api/v1/appointments/101'}]);
+ assert.ok(providerRequests.slice(beforeRecovery).every(call=>call.method==='GET'));
+ const afterRecovery=providerRequests.length;
+ const retry=await req(a,{operation:'recover-confirmed'});
+ assert.deepEqual(retry.reviews,snapshot.reviews);
+ assert.equal(retry.recoveryAvailable,undefined);
+ assert.equal(providerRequests.length,afterRecovery,'recovery replay must not read the same provider receipt again');
+ await req(a,{operation:'approve',...ids},409);
+ const nextPreview=await req(a,{operation:'review-reschedule',id:recovered.id,revision:recovered.revision,date,time:'10:30'});
+ assert.equal(nextPreview.reschedule.state,'draft');
  assert.equal(posts.length,1);
  assert.deepEqual(f.unexpected,[]);
 });
@@ -525,129 +709,89 @@ test('compiled voice transport separates one-use reminder consent from private c
 const dining='/api/student-workspace/dining',cheeky='https://cheekytable.com';
 const dish='https://www.dishoom.com/borough/';
 
-test('compiled dining isolates identical reviewed follow-ups in two student workspaces',{timeout:25_000},async t=>{
- const reads=[];
- const f=await openWorker(t,async(req,url)=>{
-  assert.equal(req.method,'GET');
-  assert.equal(req.headers.get('authorization'),null);
-  reads.push(url.href);
-  if(url.href===dish)return new Response('<title>Indian Restaurant Borough | London Bridge | Dishoom</title>',{headers:{'content-type':'text/html'}});
-  assert.equal(url.origin,cheeky);
-  assert.equal(url.pathname,'/api/agents/restaurants');
-  return Response.json({data:{restaurants:[],nextCursor:null}});
+test('compiled student rail handoff keeps exact stations and saves only one approved private reminder',{timeout:30_000},async t=>{
+ const f=await openWorker(t,async()=>null);
+ const path='/api/student-workspace/rail-journey';
+ const dateFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',dateStyle:'short'});
+ const [year,month,day]=dateFormat.format(Date.now()).split('-').map(Number);
+ const dateAfter=days=>new Date(Date.UTC(year,month-1,day+days)).toISOString().slice(0,10);
+ const date=dateAfter(2),reminderDate=dateAfter(1);
+ const stationSearch={operation:'search',query:'KGX'};
+ const result=await f.api(a,path,stationSearch);
+ assert.deepEqual(result.stations[0],{code:'KGX',name:'London Kings Cross'});
+ assert.ok(result.stations.length<=8);
+ assert.match(result.stationIndexDate,/^\d{4}-\d{2}-\d{2}$/);
+ assert.deepEqual((await f.api(b,path,{operation:'search',query:'Bristol Temple Meads'})).stations[0],
+  {code:'BRI',name:'Bristol Temple Meads'});
+ await f.api('outside-student',path,stationSearch,404);
+ await f.api(owner,path,stationSearch,404);
+ const preview={operation:'preview',from:'KGX',to:'EDB',date,time:'10:15'};
+ await f.api(a,path,{...preview,to:'KGX'},400);
+ await f.api(a,path,{...preview,time:'10:17'},400);
+ await f.api(a,path,{...preview,date:dateAfter(-1)},400);
+ await f.api(a,path,{...preview,from:'ZZT'},400);
+ const journey=await f.api(a,path,preview);
+ assert.equal(journey.kind,'journey');
+ assert.deepEqual(journey.from,{code:'KGX',name:'London Kings Cross'});
+ assert.deepEqual(journey.to,{code:'EDB',name:'Edinburgh'});
+ assert.equal(journey.date,date);assert.equal(journey.time,'10:15');
+ const link=new URL(journey.plannerUrl);
+ assert.equal(link.origin,'https://www.nationalrail.co.uk');
+ assert.equal(link.pathname,'/journey-planner/');assert.equal(link.hash,'');
+ assert.deepEqual(Object.fromEntries(link.searchParams),{
+  type:'single',origin:'KGX',destination:'EDB',leavingType:'departing',
+  leavingDate:date.slice(8)+date.slice(5,7)+date.slice(2,4),leavingHour:'10',leavingMin:'15',adults:'1',
  });
- const date=new Date(Date.now()+2*86400_000).toISOString().slice(0,10);
- const reminderDate=new Date(Date.now()+86400_000).toISOString().slice(0,10);
- const handoff=async(actor,time)=>{
-  const search=await f.api(actor,dining,{operation:'search',city:'London',query:'Dishoom'});
-  const venue=search.venues.find(item=>item.id==='dishoom-borough');
-  assert.ok(venue);
-  const checked=await f.api(actor,dining,{operation:'check',token:venue.token,date,partySize:3,time});
-  const plan=await f.api(actor,dining,{operation:'review',token:checked.token,slot:null});
-  assert.equal(plan.kind,'handoff');
-  assert.equal(plan.bookingUrl,dish);
-  return plan.token;
+ const followUp={operation:'reviewFollowUp',token:journey.token,date:reminderDate,time:'18:00'};
+ await f.api(b,path,followUp,409);
+ await f.api(a,path,{...followUp,date,time:'10:15'},400);
+ const pending=await f.api(a,path,followUp);
+ const alternate=await f.api(a,path,{...followUp,time:'19:00'});
+ assert.equal(pending.kind,'follow-up-review');
+ assert.equal(pending.date,reminderDate);
+ assert.equal(pending.time,'18:00');
+ assert.match(pending.title,/London Kings Cross.*Edinburgh/);
+ const status={operation:'followUpStatus',token:pending.token};
+ assert.equal((await f.api(a,path,status)).kind,'follow-up-reviewable');
+ const agenda=actor=>f.api(actor,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon');
+ assert.deepEqual((await agenda(a)).commitments,[]);
+ const confirm={operation:'confirmFollowUp',token:pending.token,approved:true};
+ await f.api(a,path,{...confirm,approved:false},400);
+ await f.api(b,path,confirm,409);
+ assert.deepEqual((await agenda(a)).commitments,[]);
+ const [saved,replay]=await Promise.all([f.api(a,path,confirm),f.api(a,path,confirm)]);
+ assert.equal(saved.kind,'follow-up-saved');assert.deepEqual(replay,saved);
+ assert.deepEqual(await f.api(a,path,status),saved);
+ assert.deepEqual(await f.api(a,path,{...confirm,token:alternate.token}),{
+  kind:'follow-up-conflict',reminder:saved.reminder,
+ });
+ const updated=await agenda(a);
+ assert.equal(updated.commitments.length,1);
+ assert.equal(updated.reminders.length,1);
+ assert.equal(updated.reminders[0].telegram,false);
+ assert.deepEqual((await agenda(b)).commitments,[]);
+ const peerJourney=await f.api(b,path,preview);
+ const peerReview=await f.api(b,path,{...followUp,token:peerJourney.token});
+ const peerSaved=await f.api(b,path,{...confirm,token:peerReview.token});
+ assert.equal(peerSaved.kind,'follow-up-saved');
+ assert.notEqual(peerSaved.reminder.id,saved.reminder.id);
+ assert.equal((await agenda(a)).reminders[0].id,saved.reminder.id);
+ assert.equal((await agenda(b)).reminders[0].id,peerSaved.reminder.id);
+ const accessPath='/api/student-workspace-access';
+ const accessChange=async(active,generation)=>{
+  const roster=await f.api(owner,accessPath,{actor:a,active,generation});
+  return roster.participants.find(participant=>participant.actor===a);
  };
- const review=(actor,token,time='17:30',status=200)=>f.api(actor,dining,{operation:'reviewFollowUp',token,date:reminderDate,time,timeZone:'UTC'},status);
- const confirm=(actor,token,status=200)=>f.api(actor,dining,{operation:'confirmFollowUp',token,approved:true},status);
- const receipt=(actor,token,status=200)=>f.api(actor,dining,{operation:'followUpStatus',token},status);
- const day='/api/student-workspace/day';
- const [handoffA,handoffB]=await Promise.all([handoff(a,'19:30'),handoff(b,'19:30')]);
- const [reviewA,reviewB]=await Promise.all([review(a,handoffA),review(b,handoffB)]);
- assert.equal(reviewA.nextDueAt,reviewB.nextDueAt);
- await receipt(b,reviewA.token,409);
- await confirm(a,reviewB.token,409);
- const savedA=await confirm(a,reviewA.token);
- const savedB=await confirm(b,reviewB.token);
- assert.equal(savedA.kind,'follow-up-saved');
- assert.equal(savedB.kind,'follow-up-saved');
- assert.notEqual(savedA.reminder.id,savedB.reminder.id);
- for(const [actor,plan,pending,saved] of [[a,handoffA,reviewA,savedA],[b,handoffB,reviewB,savedB]]){
-  assert.deepEqual(await receipt(actor,pending.token),saved);
-  assert.deepEqual(await confirm(actor,pending.token),saved);
-  await review(actor,plan,'18:30',409);
-  const current=await f.api(actor,day+'?day=tomorrow&zone=UTC');
-  assert.deepEqual(current.commitments.map(item=>item.id),[saved.reminder.id]);
- }
- const rows=await f.db.prepare("SELECT id,owner FROM records WHERE kind='student-study-goal' ORDER BY owner").all();
- assert.equal(new Set(rows.results.map(row=>row.owner)).size,2);
- assert.equal(rows.results.length,2);
- const access='/api/student-workspace-access';
- const revoked=await f.api(owner,access,{actor:a,active:false,generation:null});
- await receipt(a,reviewA.token,404);
- assert.deepEqual(await receipt(b,reviewB.token),savedB);
- await f.api(owner,access,{actor:a,active:true,generation:revoked.participants.find(item=>item.actor===a).generation});
- await receipt(a,reviewA.token,409);
- await review(a,await handoff(a,'19:30'),'17:30',409);
- assert.deepEqual((await f.api(a,day+'?day=tomorrow&zone=UTC')).commitments.map(item=>item.id),[savedA.reminder.id]);
- assert.equal(reads.length,6);
- assert.deepEqual(f.unexpected,[]);
-});
-
-test('compiled dining preserves legacy receipts, upgrades pending reviews and respects both tombstone aliases',{timeout:25_000},async t=>{
- const f=await openWorker(t,async()=>{throw new Error('A saved review cannot contact a provider');});
- const sha=values=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
- const scope=actor=>'student-journal:'+sha(['student-journal-v1',owner,actor]);
- const seal=(value,aad)=>{
-  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',Buffer.alloc(32,28),iv);
-  cipher.setAAD(Buffer.from(aad));
-  const body=Buffer.concat([cipher.update(JSON.stringify(value)),cipher.final(),cipher.getAuthTag()]);
-  return iv.toString('base64')+'.'+body.toString('base64');
- };
- const date=new Date(Date.now()+2*86400_000).toISOString().slice(0,10);
- const expiry=Date.now()+120_000,time='17:30',timeZone='UTC',nextDueAt=Date.parse(date+'T'+time+':00Z');
- const name='Dishoom Borough',title='Check my booking plan for '+name;
- const planId='student-dining-follow-up:'+sha(['restaurant-site','dishoom-borough',date,3,'19:30']);
- const diningSeal=(actor,value)=>seal(value,JSON.stringify(['student-dining-v1',scope(actor),null]));
- function legacyReview(actor){
-  const fields={title,nextStep:title,timeZone,tone:'gentle',schedule:{type:'once',date,time}};
-  const studyToken=seal({workspaceOnly:true,id:planId,fields,commitment:{person:null},nextDueAt,generation:null,expires:expiry},scope(actor)+':study-goal:review');
-  const data={kind:'follow-up',id:planId,studyToken,nextDueAt,expires:expiry};
-  return {studyToken,data,token:diningSeal(actor,data),handoff:diningSeal(actor,{kind:'handoff',id:planId,name,expires:expiry})};
- }
- const goals='/api/student-workspace/study-goals',day='/api/student-workspace/day';
- const [oldA,oldB]=[legacyReview(a),legacyReview(b)];
- const oldGoal=await f.api(a,goals,{operation:'confirm',token:oldA.studyToken});
- assert.equal(oldGoal.id,planId);
- const confirm=(actor,token,status=200)=>f.api(actor,dining,{operation:'confirmFollowUp',token,approved:true},status);
- const receipt=(actor,token,status=200)=>f.api(actor,dining,{operation:'followUpStatus',token},status);
- const review=(actor,token,status=200)=>f.api(actor,dining,{operation:'reviewFollowUp',token,date,time,timeZone},status);
- assert.equal((await confirm(a,oldA.token)).reminder.id,planId);
- assert.equal((await receipt(a,oldA.token)).reminder.id,planId);
- await review(a,oldA.handoff,409);
- await receipt(b,oldA.token,409);
- const scopedB='student-dining-follow-up:v2:'+sha([scope(b),planId]);
- const clientDestination={signedId:planId,id:scopedB,nextDueAt};
- await f.api(b,goals,{operation:'confirm',token:oldB.studyToken,destination:clientDestination},409);
- assert.deepEqual((await f.api(b,goals)).goals,[],'the generic route cannot submit a destination override');
- const mismatched=diningSeal(b,{...oldB.data,nextDueAt:nextDueAt+60_000});
- await confirm(b,mismatched,409);
- assert.deepEqual((await f.api(b,goals)).goals,[]);
- assert.equal((await receipt(b,oldB.token)).kind,'follow-up-reviewable');
- const modernB=await review(b,oldB.handoff);
- const confirmed=await Promise.all([confirm(b,oldB.token),confirm(b,modernB.token),confirm(b,oldB.token)]);
- for(const result of confirmed){
-  assert.equal(result.kind,'follow-up-saved');
-  assert.deepEqual(result.reminder,{id:scopedB,title,nextDueAt});
- }
- assert.deepEqual(await receipt(b,modernB.token),await receipt(b,oldB.token));
- const erase=async(actor,id)=>{
-  const current=(await f.api(actor,goals)).goals.find(item=>item.id===id);
-  assert.ok(current);
-  const pending=await f.api(actor,day,{operation:'review-commitment-change',action:'forget',id,version:current.version});
-  await f.api(actor,day,{operation:'confirm-commitment-change',id:pending.id,version:pending.version,review:pending.review,token:pending.token});
- };
- await erase(a,planId);
- await review(a,oldA.handoff,409);
- await receipt(a,oldA.token,409);
- await confirm(a,oldA.token,409);
- assert.equal((await receipt(b,oldB.token)).reminder.id,scopedB);
- await erase(b,scopedB);
- await review(b,oldB.handoff,409);
- await receipt(b,oldB.token,409);
- await confirm(b,modernB.token,409);
- const pending=await f.db.prepare("SELECT id,kind FROM records WHERE id IN (?,?) ORDER BY id").bind(planId,scopedB).all();
- assert.deepEqual(pending.results,[{id:planId,kind:'student-study-goal-removed'},{id:scopedB,kind:'student-study-goal-removed'}]);
+ const revoked=await accessChange(false,null);
+ await f.api(a,path,status,404);
+ const restored=await accessChange(true,revoked.generation);
+ assert.equal(restored.active,true);assert.notEqual(restored.generation,revoked.generation);
+ await f.api(a,path,confirm,409);
+ const reopened=await f.api(a,path,preview);
+ const restoredReceipt=await f.api(a,path,{...followUp,token:reopened.token});
+ assert.equal(restoredReceipt.kind,'follow-up-saved');
+ assert.deepEqual(restoredReceipt.reminder,saved.reminder);
+ assert.equal((await agenda(a)).reminders.length,1);
  assert.deepEqual(f.unexpected,[]);
 });
 
@@ -726,6 +870,21 @@ test('compiled student dining verifies an exact live-shaped slot and saves one p
  assert.equal(direct.kind,'direct');assert.deepEqual(direct.slots,[]);
  const reviewedDirect=await f.api(a,dining,{operation:'review',token:direct.token,slot:null});
  assert.equal(reviewedDirect.availability,'not-checked');assert.equal(reviewedDirect.bookingUrl,dish);
+ const sameVenue=(await f.api(b,dining,search)).venues.find(item=>item.name===name);
+ assert.ok(sameVenue?.token);
+ const sameSlot=await f.api(b,dining,{...check,token:sameVenue.token});
+ const samePlan=await f.api(b,dining,{...plan,token:sameSlot.token});
+ const readsBeforePeerApproval=calls.length;
+ const sameReminder=await f.api(b,dining,{...followUp,token:samePlan.token});
+ const peerSaved=await f.api(b,dining,{...consent,token:sameReminder.token});
+ assert.equal(peerSaved.kind,'follow-up-saved');
+ assert.notEqual(peerSaved.reminder.id,saved.reminder.id);
+ assert.deepEqual(await f.api(b,dining,{operation:'followUpStatus',token:sameReminder.token}),peerSaved);
+ assert.equal((await day(b)).reminders[0].id,peerSaved.reminder.id);
+ assert.equal((await day(a)).reminders[0].id,saved.reminder.id);
+ assert.equal(calls.length,readsBeforePeerApproval);
+ // The independent outage and stale-read cases start in the next provider quota window.
+ await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',0) WHERE key='monitor-rate:dining' OR key GLOB 'monitor-rate-owner:dining:*'").run();
  directory='outage';
  const fallback=await f.api(b,dining,search);
  assert.equal(fallback.coverage,'unavailable');
@@ -837,6 +996,42 @@ test('compiled student monthly budgets stay distinct across months, currencies, 
  await monthly(a,month,404);
  await confirm(a,prepared.token,404);
  assert.deepEqual((await monthly(b)).targets,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled student expense batch commits the reviewed rows once and retains its receipt through an edit',{timeout:60_000},async t=>{
+ const f=await openWorker(t,async()=>{throw new Error('Private CSV import must stay in this workspace.');});
+ const ledger='/api/student-workspace/spending-ledger',reviewPath=ledger+'/import-batch-review',confirmPath=ledger+'/import-batch-confirm';
+ const digest='8'.repeat(64);
+ const expense=(row,amount,currency='GBP')=>({row,fields:{date:'2031-06-04',amount,currency,category:'Field trip'}});
+ const selected=[expense(3,'7.50'),expense(8,'7.50'),expense(11,'2.875','KWD')];
+ const review=await f.api(a,reviewPath,{digest,rows:selected});
+ assert.deepEqual(review.entries.map(({row,fields})=>[row,fields.amountMinor,fields.currency]),[[3,750,'GBP'],[8,750,'GBP'],[11,2875,'KWD']]);
+ assert.deepEqual((await f.api(a,ledger)).entries,[]);
+ const overlapping=await f.api(a,reviewPath,{digest,rows:[selected[0],expense(12,'4.25')]});
+ const approve=token=>({confirmed:true,token});
+ await f.api(b,confirmPath,approve(review.token),409);
+ const [committed,replayed]=await Promise.all([f.api(a,confirmPath,approve(review.token)),f.api(a,confirmPath,approve(review.token))]);
+ assert.deepEqual(replayed,committed);
+ assert.equal(committed.entries.length,3);
+ assert.equal(new Set(committed.entries.map(entry=>entry.id)).size,3);
+ await f.api(a,confirmPath,approve(overlapping.token),409);
+ const first=committed.entries.find(entry=>entry.source.row===3);
+ const correction=await f.api(a,ledger+'/review',{operation:'edit',id:first.id,expectedVersion:first.version,fields:{...selected[0].fields,category:'Materials',kind:'expense',basis:'recorded'}});
+ const edited=await f.api(a,ledger+'/confirm',approve(correction.token));
+ assert.deepEqual(await f.api(a,confirmPath,approve(review.token)),edited);
+ assert.equal(edited.entries.find(entry=>entry.id===first.id).category,'Materials');
+ assert.deepEqual(edited.entries.map(entry=>entry.source.row).sort((x,y)=>x-y),[3,8,11]);
+ assert.deepEqual((await f.api(b,ledger)).entries,[]);
+
+ const scopeHash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,a])));
+ const scope='student-journal:'+Buffer.from(scopeHash).toString('hex');
+ const raw=await f.db.prepare('SELECT value FROM keys WHERE key=?').bind('private-manual-ledger:v1:'+scope).first();
+ assert.ok(raw?.value);assert.doesNotMatch(raw.value,/Field trip|Materials|2031-06-04|amountMinor/);
+ const pending=await f.api(a,reviewPath,{digest,rows:[expense(16,'12.50'),expense(18,'3.25')]});
+ await f.db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('student-workspace-access:'+scope,'revoked:'+crypto.randomUUID(),Date.now()).run();
+ await f.api(a,confirmPath,approve(pending.token),404);
+ assert.equal((await f.db.prepare('SELECT value FROM keys WHERE key=?').bind('private-manual-ledger:v1:'+scope).first()).value,raw.value);
  assert.deepEqual(f.unexpected,[]);
 });
 
@@ -982,6 +1177,7 @@ test('compiled ride handoff keeps a rider-reported outcome private across web an
 
 test('compiled Telegram routes attachment requests before reading image evidence or mutating a review',{timeout:30_000},async t=>{
  const photoBytes=new Uint8Array([255,216,255,224,0,1,2,3]);
+ const bookingScope='The owner supplied an attachment for a provider booking. Explain the attachment booking limit and ask for the provider link.';
  const book='Book this workshop', schedule='Add this to my calendar', prepare='Prepare calendar draft', cancel='Cancel calendar draft';
  const calls=[],selections=[],extractions=[],writes=[],reads=[];
  const events='/calendar/v3/calendars/primary/events';
@@ -999,8 +1195,8 @@ test('compiled Telegram routes attachment requests before reading image evidence
    if(body.text?.format?.name==='personal_memory_facts')return Response.json({},{status:503});
    const input=JSON.parse(body.input),text=input.message,tools=body.tools.map(tool=>tool.name).sort();
    selections.push({text,tools,input});
-   assert.ok([book,schedule,prepare,cancel].includes(text));
-   const tool=text===book?'explain_attachment_booking_limit':'review_sourced_calendar_event';
+   assert.ok([bookingScope,schedule,prepare,cancel].includes(text));
+   const tool=text===bookingScope?'explain_attachment_booking_limit':'review_sourced_calendar_event';
    assert.deepEqual(tools,['clarify_request',tool]);
    if(text!==schedule){assert.deepEqual(input.attachments,[]);assert.deepEqual(input.recentTurns,[]);}
    const ask=text===prepare&&clarify;
@@ -1070,7 +1266,7 @@ test('compiled Telegram routes attachment requests before reading image evidence
  await wire.hook(approval);
  assert.deepEqual([writes.length,reads.length,(await actions())[0].receipt.verified],[1,1,true]);
  assert.equal(last(),'Added to your calendar');
- assert.deepEqual(selections.map(x=>x.text),[book,schedule,prepare,prepare]);
+ assert.deepEqual(selections.map(x=>x.text),[bookingScope,schedule,prepare,prepare]);
  assert.deepEqual(wire.unexpected,[]);
 });
 
@@ -1416,4 +1612,130 @@ test(recover?'compiled scheduler recovers a reviewed Calendar receipt across pri
  assert.equal((await wire.db.prepare("SELECT count(*) AS n FROM records WHERE kind='commitment-proof'").first()).n,0);
  assert.equal(routes.length,4);
  assert.deepEqual(wire.unexpected,[]);
+});
+
+test('compiled dining isolates identical reviewed follow-ups in two student workspaces',{timeout:25_000},async t=>{
+ const reads=[];
+ const f=await openWorker(t,async(req,url)=>{
+  assert.equal(req.method,'GET');
+  assert.equal(req.headers.get('authorization'),null);
+  reads.push(url.href);
+  if(url.href===dish)return new Response('<title>Indian Restaurant Borough | London Bridge | Dishoom</title>',{headers:{'content-type':'text/html'}});
+  assert.equal(url.origin,cheeky);
+  assert.equal(url.pathname,'/api/agents/restaurants');
+  return Response.json({data:{restaurants:[],nextCursor:null}});
+ });
+ const date=new Date(Date.now()+2*86400_000).toISOString().slice(0,10);
+ const reminderDate=new Date(Date.now()+86400_000).toISOString().slice(0,10);
+ const handoff=async(actor,time)=>{
+  const search=await f.api(actor,dining,{operation:'search',city:'London',query:'Dishoom'});
+  const venue=search.venues.find(item=>item.id==='dishoom-borough');
+  assert.ok(venue);
+  const checked=await f.api(actor,dining,{operation:'check',token:venue.token,date,partySize:3,time});
+  const plan=await f.api(actor,dining,{operation:'review',token:checked.token,slot:null});
+  assert.equal(plan.kind,'handoff');
+  assert.equal(plan.bookingUrl,dish);
+  return plan.token;
+ };
+ const review=(actor,token,time='17:30',status=200)=>f.api(actor,dining,{operation:'reviewFollowUp',token,date:reminderDate,time,timeZone:'UTC'},status);
+ const confirm=(actor,token,status=200)=>f.api(actor,dining,{operation:'confirmFollowUp',token,approved:true},status);
+ const receipt=(actor,token,status=200)=>f.api(actor,dining,{operation:'followUpStatus',token},status);
+ const day='/api/student-workspace/day';
+ const [handoffA,handoffB]=await Promise.all([handoff(a,'19:30'),handoff(b,'19:30')]);
+ const [reviewA,reviewB]=await Promise.all([review(a,handoffA),review(b,handoffB)]);
+ assert.equal(reviewA.nextDueAt,reviewB.nextDueAt);
+ await receipt(b,reviewA.token,409);
+ await confirm(a,reviewB.token,409);
+ const savedA=await confirm(a,reviewA.token);
+ const savedB=await confirm(b,reviewB.token);
+ assert.equal(savedA.kind,'follow-up-saved');
+ assert.equal(savedB.kind,'follow-up-saved');
+ assert.notEqual(savedA.reminder.id,savedB.reminder.id);
+ for(const [actor,plan,pending,saved] of [[a,handoffA,reviewA,savedA],[b,handoffB,reviewB,savedB]]){
+  assert.deepEqual(await receipt(actor,pending.token),saved);
+  assert.deepEqual(await confirm(actor,pending.token),saved);
+  await review(actor,plan,'18:30',409);
+  const current=await f.api(actor,day+'?day=tomorrow&zone=UTC');
+  assert.deepEqual(current.commitments.map(item=>item.id),[saved.reminder.id]);
+ }
+ const rows=await f.db.prepare("SELECT id,owner FROM records WHERE kind='student-study-goal' ORDER BY owner").all();
+ assert.equal(new Set(rows.results.map(row=>row.owner)).size,2);
+ assert.equal(rows.results.length,2);
+ const access='/api/student-workspace-access';
+ const revoked=await f.api(owner,access,{actor:a,active:false,generation:null});
+ await receipt(a,reviewA.token,404);
+ assert.deepEqual(await receipt(b,reviewB.token),savedB);
+ await f.api(owner,access,{actor:a,active:true,generation:revoked.participants.find(item=>item.actor===a).generation});
+ await receipt(a,reviewA.token,409);
+ await review(a,await handoff(a,'19:30'),'17:30',409);
+ assert.deepEqual((await f.api(a,day+'?day=tomorrow&zone=UTC')).commitments.map(item=>item.id),[savedA.reminder.id]);
+ assert.equal(reads.length,6);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled dining preserves legacy receipts, upgrades pending reviews and respects both tombstone aliases',{timeout:25_000},async t=>{
+ const f=await openWorker(t,async()=>{throw new Error('A saved review cannot contact a provider');});
+ const sha=values=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
+ const scope=actor=>'student-journal:'+sha(['student-journal-v1',owner,actor]);
+ const seal=(value,aad)=>{
+  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',Buffer.alloc(32,28),iv);
+  cipher.setAAD(Buffer.from(aad));
+  const body=Buffer.concat([cipher.update(JSON.stringify(value)),cipher.final(),cipher.getAuthTag()]);
+  return iv.toString('base64')+'.'+body.toString('base64');
+ };
+ const date=new Date(Date.now()+2*86400_000).toISOString().slice(0,10);
+ const expiry=Date.now()+120_000,time='17:30',timeZone='UTC',nextDueAt=Date.parse(date+'T'+time+':00Z');
+ const name='Dishoom Borough',title='Check my booking plan for '+name;
+ const planId='student-dining-follow-up:'+sha(['restaurant-site','dishoom-borough',date,3,'19:30']);
+ const diningSeal=(actor,value)=>seal(value,JSON.stringify(['student-dining-v1',scope(actor),null]));
+ function legacyReview(actor){
+  const fields={title,nextStep:title,timeZone,tone:'gentle',schedule:{type:'once',date,time}};
+  const studyToken=seal({workspaceOnly:true,id:planId,fields,commitment:{person:null},nextDueAt,generation:null,expires:expiry},scope(actor)+':study-goal:review');
+  const data={kind:'follow-up',id:planId,studyToken,nextDueAt,expires:expiry};
+  return {studyToken,data,token:diningSeal(actor,data),handoff:diningSeal(actor,{kind:'handoff',id:planId,name,expires:expiry})};
+ }
+ const goals='/api/student-workspace/study-goals',day='/api/student-workspace/day';
+ const [oldA,oldB]=[legacyReview(a),legacyReview(b)];
+ const oldGoal=await f.api(a,goals,{operation:'confirm',token:oldA.studyToken});
+ assert.equal(oldGoal.id,planId);
+ const confirm=(actor,token,status=200)=>f.api(actor,dining,{operation:'confirmFollowUp',token,approved:true},status);
+ const receipt=(actor,token,status=200)=>f.api(actor,dining,{operation:'followUpStatus',token},status);
+ const review=(actor,token,status=200)=>f.api(actor,dining,{operation:'reviewFollowUp',token,date,time,timeZone},status);
+ assert.equal((await confirm(a,oldA.token)).reminder.id,planId);
+ assert.equal((await receipt(a,oldA.token)).reminder.id,planId);
+ await review(a,oldA.handoff,409);
+ await receipt(b,oldA.token,409);
+ const scopedB='student-dining-follow-up:v2:'+sha([scope(b),planId]);
+ const clientDestination={signedId:planId,id:scopedB,nextDueAt};
+ await f.api(b,goals,{operation:'confirm',token:oldB.studyToken,destination:clientDestination},409);
+ assert.deepEqual((await f.api(b,goals)).goals,[],'the generic route cannot submit a destination override');
+ const mismatched=diningSeal(b,{...oldB.data,nextDueAt:nextDueAt+60_000});
+ await confirm(b,mismatched,409);
+ assert.deepEqual((await f.api(b,goals)).goals,[]);
+ assert.equal((await receipt(b,oldB.token)).kind,'follow-up-reviewable');
+ const modernB=await review(b,oldB.handoff);
+ const confirmed=await Promise.all([confirm(b,oldB.token),confirm(b,modernB.token),confirm(b,oldB.token)]);
+ for(const result of confirmed){
+  assert.equal(result.kind,'follow-up-saved');
+  assert.deepEqual(result.reminder,{id:scopedB,title,nextDueAt});
+ }
+ assert.deepEqual(await receipt(b,modernB.token),await receipt(b,oldB.token));
+ const erase=async(actor,id)=>{
+  const current=(await f.api(actor,goals)).goals.find(item=>item.id===id);
+  assert.ok(current);
+  const pending=await f.api(actor,day,{operation:'review-commitment-change',action:'forget',id,version:current.version});
+  await f.api(actor,day,{operation:'confirm-commitment-change',id:pending.id,version:pending.version,review:pending.review,token:pending.token});
+ };
+ await erase(a,planId);
+ await review(a,oldA.handoff,409);
+ await receipt(a,oldA.token,409);
+ await confirm(a,oldA.token,409);
+ assert.equal((await receipt(b,oldB.token)).reminder.id,scopedB);
+ await erase(b,scopedB);
+ await review(b,oldB.handoff,409);
+ await receipt(b,oldB.token,409);
+ await confirm(b,modernB.token,409);
+ const pending=await f.db.prepare("SELECT id,kind FROM records WHERE id IN (?,?) ORDER BY id").bind(planId,scopedB).all();
+ assert.deepEqual(pending.results,[{id:planId,kind:'student-study-goal-removed'},{id:scopedB,kind:'student-study-goal-removed'}]);
+ assert.deepEqual(f.unexpected,[]);
 });

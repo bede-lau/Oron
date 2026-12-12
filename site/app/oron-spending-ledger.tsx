@@ -6,11 +6,13 @@ import {request} from './oron-shared';
 import StudentBillReminders from './student-bill-reminders';
 import StudentSubscriptions from './student-subscriptions';
 import StudentMonthlyBudget from './student-monthly-budget';
-import {ledgerCurrencyTotals,ledgerExpenseCategories,parseLedgerMinor,type CurrencyTotals} from '@/lib/oron/spending-ledger-summary';
+import {ledgerCurrencyTotals,ledgerExpenseCategories,parseLedgerMinor,studentCsvBatchLimit,type CurrencyTotals} from '@/lib/oron/spending-ledger-summary';
 import type {CsvExpenseDraft,CsvExpenseRow} from '@/lib/oron/spending-ledger-csv';
 
 type Form={date:string;amount:string;currency:LedgerCurrency;kind:'expense'|'income';basis:'recorded'|'estimated';category:string};
 type CsvReview={row:number;description:string};
+type CsvBatchEntry={row:number;fields:{date:string;amountMinor:number;currency:LedgerCurrency;kind:'expense';basis:'recorded';category:string}};
+type CsvBatchReview={entries:CsvBatchEntry[];token:string};
 function localToday(){const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');}
 function validPeriod(value:string){return /^\d{4}-(0[1-9]|1[0-2])$/.test(value)&&Number(value.slice(0,4))>0;}
 function validLedger(value:unknown):value is SpendingLedger{
@@ -75,13 +77,15 @@ function LedgerPanel({endpoint,telegram}:{endpoint:LedgerEndpoint;telegram:boole
   const [monthChoice,setMonthChoice]=useState(''),[monthChoiceError,setMonthChoiceError]=useState('');
   const [editing,setEditing]=useState<LedgerEntry|null>(null),[entryId,setEntryId]=useState(''),[review,setReview]=useState<LedgerReview|null>(null);
   const [csvReview,setCsvReview]=useState<CsvReview|null>(null);
+  const [csvBatchReview,setCsvBatchReview]=useState<CsvBatchReview|null>(null);
+  const [csvImportEpoch,setCsvImportEpoch]=useState(0);
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
   const [exporting,setExporting]=useState(false);
   const exportController=useRef<AbortController|null>(null);
   const csvGeneration=useRef(0);
   useEffect(()=>()=>exportController.current?.abort(),[]);
   const actionsBusy=busy||exporting;
-  const reset=()=>{csvGeneration.current++;setForm(newForm());setEditing(null);setEntryId('');setReview(null);setCsvReview(null);};
+  const reset=()=>{csvGeneration.current++;setCsvImportEpoch(value=>value+1);setForm(newForm());setEditing(null);setEntryId('');setReview(null);setCsvReview(null);setCsvBatchReview(null);};
   const run=async(work:()=>Promise<void>)=>{
     if(busy||exportController.current)return;setBusy(true);setError('');setNotice('');
     try{await work();}catch(e){setError(e instanceof Error?e.message:'The ledger could not be reached.');}finally{setBusy(false);}
@@ -103,7 +107,29 @@ function LedgerPanel({endpoint,telegram}:{endpoint:LedgerEndpoint;telegram:boole
     }catch(e){if(generation===csvGeneration.current)setError(e instanceof Error?e.message:'This CSV row could not be reviewed.');}
     finally{if(generation===csvGeneration.current)setBusy(false);}
   };
-  const invalidateCsv=()=>{csvGeneration.current++;setCsvReview(null);};
+  const prepareCsvBatch=async(imported:CsvExpenseDraft,rows:CsvExpenseRow[],categories:Record<number,string>)=>{
+    if(busy||exportController.current||!ledger)return;
+    setBusy(true);setError('');setNotice('');
+    const generation=csvGeneration.current;
+    try{
+      const selected=rows.map(row=>({row:row.row,fields:{date:row.date,amount:row.amount,currency:row.currency,category:(categories[row.row]??'').trim()}}));
+      const draft=await request<CsvBatchReview>(endpoint+'/import-batch-review',{method:'POST',body:JSON.stringify({digest:imported.digest,rows:selected})});
+      const valid=draft&&typeof draft.token==='string'&&Array.isArray(draft.entries)&&draft.entries.length===selected.length&&draft.entries.every((entry,index)=>{
+        const submitted=selected[index];
+        return entry.row===submitted.row&&entry.fields?.date===submitted.fields.date&&entry.fields?.amountMinor===parseLedgerMinor(submitted.fields.amount,ledger.currencies[submitted.fields.currency])&&entry.fields?.currency===submitted.fields.currency&&entry.fields?.kind==='expense'&&entry.fields?.basis==='recorded'&&entry.fields?.category===submitted.fields.category;
+      });
+      if(!valid)throw new Error('The reviewed CSV rows changed. Please review them again.');
+      if(generation===csvGeneration.current)setCsvBatchReview(draft);
+    }catch(e){if(generation===csvGeneration.current)setError(e instanceof Error?e.message:'These CSV rows could not be reviewed.');}
+    finally{if(generation===csvGeneration.current)setBusy(false);}
+  };
+  const invalidateCsv=()=>{csvGeneration.current++;setCsvReview(null);setCsvBatchReview(null);};
+  const confirmCsvBatch=()=>run(async()=>{
+    if(!csvBatchReview)return;
+    const updated=await request<SpendingLedger>(endpoint+'/import-batch-confirm',{method:'POST',body:JSON.stringify({confirmed:true,token:csvBatchReview.token})});
+    if(!validLedger(updated))throw new Error('The ledger response changed. Refresh your ledger before continuing.');
+    setLedger(updated);setNotice('Selected CSV expenses saved.');reset();
+  });
   const confirm=()=>run(async()=>{
     if(!review)return;
     // Keep the same signed token after a network failure so a retry can reconcile the committed change.
@@ -185,8 +211,10 @@ function LedgerPanel({endpoint,telegram}:{endpoint:LedgerEndpoint;telegram:boole
         {review.operation==='forget' && <p>Forgetting this entry removes its amount from the totals.</p>}
         <button type="button" disabled={actionsBusy} onClick={()=>void confirm()}>{review.operation==='forget'?'Confirm forget':review.operation==='edit'?'Save reviewed correction':'Save reviewed entry'}</button>
         <button type="button" disabled={busy} onClick={()=>{setReview(null);setCsvReview(null);setError('');}}>Back</button>
-      </section> : <form aria-label="Ledger entry" onSubmit={event=>{event.preventDefault();void prepare();}}>
-        {endpoint==='/api/student-workspace/spending-ledger'&&!editing&&<CsvExpenseImport disabled={actionsBusy} onInvalidate={invalidateCsv} onReview={prepareCsv}/>}
+      </section> : <>
+        {csvBatchReview&&<section aria-label="Review CSV batch"><h4>Review selected CSV expenses</h4><ul>{csvBatchReview.entries.map(entry=><li key={entry.row}>Row {entry.row} · {entry.fields.date} · {amount(entry.fields.amountMinor,entry.fields.currency,ledger)} · {entry.fields.category||'Uncategorized'}</li>)}</ul><p>These selected expenses will be saved together. Descriptions are not saved.</p><button type="button" disabled={actionsBusy} onClick={()=>void confirmCsvBatch()}>Save selected expenses</button><button type="button" disabled={busy} onClick={()=>{setCsvBatchReview(null);setError('');}}>Back and edit</button></section>}
+        <form aria-label="Ledger entry" hidden={!!csvBatchReview} onSubmit={event=>{event.preventDefault();void prepare();}}>
+        {endpoint==='/api/student-workspace/spending-ledger'&&!editing&&<CsvExpenseImport key={csvImportEpoch} disabled={actionsBusy||!!csvBatchReview} onInvalidate={invalidateCsv} onReview={prepareCsv} onBatchReview={prepareCsvBatch}/>}
         <h4>{editing?'Correct entry':'Add an entry'}</h4>
         <label>Date <input type="date" required value={form.date} onChange={e=>setForm({...form,date:e.target.value})}/></label>
         <label>Amount <input inputMode="decimal" required value={form.amount} onChange={e=>setForm({...form,amount:e.target.value})}/></label>
@@ -196,24 +224,25 @@ function LedgerPanel({endpoint,telegram}:{endpoint:LedgerEndpoint;telegram:boole
         <label>Category (optional) <input maxLength={60} value={form.category} onChange={e=>setForm({...form,category:e.target.value})}/></label>
         <button type="submit" disabled={actionsBusy}>{editing?'Review correction':'Review entry'}</button>
         {editing && <button type="button" disabled={busy} onClick={reset}>Cancel edit</button>}
-      </form>}
+        </form>
+      </>}
       {endpoint==='/api/student-workspace/spending-ledger'&&<StudentBillReminders ledger={ledger} telegram={telegram}/>}
       {endpoint==='/api/student-workspace/spending-ledger'&&<StudentSubscriptions key={'subscriptions-'+month} month={month} onEntrySaved={mergeSubscriptionExpense}/>}
       <section aria-label="Ledger entries"><h4>Entries</h4>{entries.length===0?<p>{month?"No entries for this month.":"No entries yet."}</p>:<ul>{entries.map(e=><li key={e.id}>
         {e.date} · {amount(e.amountMinor,e.currency,ledger)} · {e.basis} {e.kind}{e.category&&' · '+e.category}{e.source?.kind==='csv'&&' · CSV row '+e.source.row}
-        <button type="button" disabled={busy||!!review} onClick={()=>choose(e)}>Edit</button>
-        <button type="button" disabled={actionsBusy||!!review} onClick={()=>void prepare(e)}>Forget</button>
+        <button type="button" disabled={busy||!!review||!!csvBatchReview} onClick={()=>choose(e)}>Edit</button>
+        <button type="button" disabled={actionsBusy||!!review||!!csvBatchReview} onClick={()=>void prepare(e)}>Forget</button>
       </li>)}</ul>}</section>
     </>}
   </section>;
 }
 
-function CsvExpenseImport({disabled,onInvalidate,onReview}:{disabled:boolean;onInvalidate:()=>void;onReview:(imported:CsvExpenseDraft,row:CsvExpenseRow,category:string)=>Promise<void>}){
- const [imported,setImported]=useState<CsvExpenseDraft|null>(null),[selected,setSelected]=useState<number|null>(null),[category,setCategory]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+function CsvExpenseImport({disabled,onInvalidate,onReview,onBatchReview}:{disabled:boolean;onInvalidate:()=>void;onReview:(imported:CsvExpenseDraft,row:CsvExpenseRow,category:string)=>Promise<void>;onBatchReview:(imported:CsvExpenseDraft,rows:CsvExpenseRow[],categories:Record<number,string>)=>Promise<void>}){
+ const [imported,setImported]=useState<CsvExpenseDraft|null>(null),[selected,setSelected]=useState<number[]>([]),[categories,setCategories]=useState<Record<number,string>>({}),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const generation=useRef(0);
- const current=selected===null?null:imported?.rows.find(item=>item.row===selected)??null;
+ const rows=selected.map(row=>imported?.rows.find(item=>item.row===row)).filter((item):item is CsvExpenseRow=>!!item);
  const chooseFile=async(file:File|null)=>{
-  const ticket=++generation.current;onInvalidate();setImported(null);setSelected(null);setCategory('');setError('');
+  const ticket=++generation.current;onInvalidate();setImported(null);setSelected([]);setCategories({});setError('');
   if(!file){setBusy(false);return;}
   setBusy(true);
   try{
@@ -223,21 +252,25 @@ function CsvExpenseImport({disabled,onInvalidate,onReview}:{disabled:boolean;onI
   }catch(e){if(ticket===generation.current)setError(e instanceof Error?e.message:'This CSV could not be read.');}
   finally{if(ticket===generation.current)setBusy(false);}
  };
+ const toggle=(row:number,checked:boolean)=>{onInvalidate();setSelected(current=>checked?[...current,row].sort((a,b)=>a-b):current.filter(value=>value!==row));};
+ const setCategory=(row:number,value:string)=>{onInvalidate();setCategories(current=>({...current,[row]:value}));};
  const review=async()=>{
-  if(!imported||!current||busy||disabled)return;
+  if(!imported||!rows.length||busy||disabled)return;
   const ticket=generation.current;setBusy(true);setError('');
-  try{await onReview(imported,current,category);}
-  catch(e){if(ticket===generation.current)setError(e instanceof Error?e.message:'This CSV row could not be reviewed.');}
+  try{if(rows.length===1)await onReview(imported,rows[0],categories[rows[0].row]??'');else await onBatchReview(imported,rows,categories);}
+  catch(e){if(ticket===generation.current)setError(e instanceof Error?e.message:'These CSV rows could not be reviewed.');}
   finally{if(ticket===generation.current)setBusy(false);}
  };
- return <section aria-label="Add one CSV expense">
-  <h4>Add one expense from CSV</h4>
-  <p>Your browser reads this file only to let you select one row. Use Date, Debit and Currency headers. Description is optional. The file, filename, and descriptions stay on this device.</p>
+ const batch=rows.length>1;
+ return <section aria-label={batch?'Add CSV expenses':'Add one CSV expense'}>
+  <h4>{batch?'Add expenses from CSV':'Add one expense from CSV'}</h4>
+  <p>Your browser reads this file only to let you select rows. Use Date, Debit and Currency headers. Description is optional. The file, filename, and descriptions stay on this device.</p>
   <label>CSV file <input type="file" accept=".csv,text/csv" disabled={disabled} onChange={event=>void chooseFile(event.target.files?.[0]??null)}/></label>
-  {busy&&<p role="status">Reading the CSV row…</p>}{error&&<p role="alert">{error}</p>}
+  {busy&&<p role="status">Reading the CSV rows…</p>}{error&&<p role="alert">{error}</p>}
   {imported&&<><p>{imported.rows.length} selectable {imported.rows.length===1?'row':'rows'}. {imported.skipped?`${imported.skipped} incomplete row${imported.skipped===1?' was':'s were'} skipped.`:''}</p>
-   {imported.rows.length===0?<p role="status">No rows contain a valid date, positive debit, and supported currency.</p>:<fieldset><legend>Select one expense row</legend>{imported.rows.map(item=><label key={item.row}><input type="radio" name="csv-expense-row" checked={selected===item.row} onChange={()=>setSelected(item.row)} disabled={disabled||busy}/> Row {item.row} · {item.date} · {item.amount} {item.currency}{item.description?' · '+item.description:''}</label>)}</fieldset>}
-   {current&&<section aria-label="Selected CSV expense"><h5>Selected CSV row {current.row}</h5><dl><dt>Date</dt><dd>{current.date}</dd><dt>Debit</dt><dd>{current.amount} {current.currency}</dd>{current.description&&<><dt>Description</dt><dd>{current.description}</dd></>}</dl><p>{current.description?'The description helps you check this row and is not saved to your ledger.':'This row has no description; it can still be recorded as your reported expense.'}</p><label>Category (optional) <input maxLength={60} value={category} disabled={disabled||busy} onChange={event=>setCategory(event.target.value)}/></label><button type="button" disabled={disabled||busy} onClick={()=>void review()}>Review selected CSV expense</button></section>}
+   {imported.rows.length===0?<p role="status">No rows contain a valid date, positive debit, and supported currency.</p>:<fieldset><legend>Select up to {studentCsvBatchLimit} expense rows</legend>{imported.rows.map(item=><label key={item.row}><input type="checkbox" name="csv-expense-row" checked={selected.includes(item.row)} onChange={event=>toggle(item.row,event.target.checked)} disabled={disabled||busy||(!selected.includes(item.row)&&selected.length>=studentCsvBatchLimit)}/> Row {item.row} · {item.date} · {item.amount} {item.currency}{item.description?' · '+item.description:''}</label>)}</fieldset>}
+   {batch&&<section aria-label="Selected CSV expenses"><h5>{rows.length} selected expenses</h5><ul>{rows.map(row=><li key={row.row}><p>Row {row.row} · {row.date} · {row.amount} {row.currency}{row.description?' · '+row.description:''}</p><label>Category for CSV row {row.row} <input maxLength={60} value={categories[row.row]??''} disabled={disabled||busy} onChange={event=>setCategory(row.row,event.target.value)}/></label></li>)}</ul><p>Descriptions help you check rows and are not saved to your ledger.</p></section>}
+   {rows.length>0&&(batch?<button type="button" disabled={disabled||busy} onClick={()=>void review()}>Review selected CSV expenses</button>:<section aria-label="Selected CSV expense"><h5>Selected CSV row {rows[0].row}</h5><dl><dt>Date</dt><dd>{rows[0].date}</dd><dt>Debit</dt><dd>{rows[0].amount} {rows[0].currency}</dd>{rows[0].description&&<><dt>Description</dt><dd>{rows[0].description}</dd></>}</dl><p>{rows[0].description?'The description helps you check this row and is not saved to your ledger.':'This row has no description; it can still be recorded as your reported expense.'}</p><label>Category (optional) <input maxLength={60} value={categories[rows[0].row]??''} disabled={disabled||busy} onChange={event=>setCategory(rows[0].row,event.target.value)}/></label><button type="button" disabled={disabled||busy} onClick={()=>void review()}>Review selected CSV expense</button></section>)}
   </>}
  </section>;
 }

@@ -58,7 +58,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   try{data=await request<{goals:StudentStudyGoal[]}>(endpoint,{signal});}
   catch(reason){if(signal?.aborted||version!==readVersion.current)return;throw reason;}
   if(signal?.aborted||version!==readVersion.current)return;
-  const current=data.goals.filter(goal=>goal.schedule.type!=='once');
+  const current=data.goals.filter(goal=>goal.schedule.type!=='once'||goal.deadlineSource);
   setGoals(current);
   setSupport(previous=>previous&&current.some(goal=>goal.id===previous.goalId&&goal.version===previous.version&&goal.status==='active')?previous:null);
   setAchievement(previous=>previous&&current.some(goal=>goal.id===previous.id&&goal.version===previous.version&&goal.status==='active')?previous:null);
@@ -71,7 +71,9 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
  useEffect(()=>{
   const controller=new AbortController();
   void Promise.resolve().then(()=>{if(!controller.signal.aborted)void read(controller.signal);});
-  return ()=>controller.abort();
+  const refresh=()=>{void read(controller.signal);};
+  window.addEventListener('oron-student-goal-changed',refresh);
+  return ()=>{controller.abort();window.removeEventListener('oron-student-goal-changed',refresh);};
  },[read]);
  async function perform(work:()=>Promise<void>){
   if(busy)return;
@@ -207,7 +209,15 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
    {editing&&<Button type="button" variant="outline" disabled={busy} onClick={cancelRevision}>Cancel changes</Button>}
   </form>{!editing&&<StudentWorkoutRoutine key={editingRoutine?.id??'new'} post={post} onSaved={async()=>{setEditingRoutine(undefined);await read();}} telegram={telegram} editing={editingRoutine} onCancel={()=>setEditingRoutine(undefined)}/>}</>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void perform(()=>read())}>Refresh study goals</Button>
-  {goals.map(goal=><article key={goal.id} aria-label={goal.title} className="space-y-2">
+  {goals.map(goal=>goal.schedule.type==='once'&&goal.deadlineSource?<article key={goal.id} aria-label={goal.title} className="space-y-2">
+   <h3 className="font-semibold">{goal.title}</h3>
+   <p>{goal.status==='active'?(goal.due?'Due · ':'Private reminder · '):'Stopped · '}{cadence(goal)}</p>
+   <p className="break-words text-sm">Source {goal.deadlineSource.name} · {goal.deadlineSource.fingerprint.slice(0,12)}{goal.deadlineSource.sheet&&<> · {goal.deadlineSource.sheet} · Row {goal.deadlineSource.row}</>}</p>
+   {goal.status==='active'?<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'stop')}>Stop reminder</Button>:
+    <details><summary>Forget this reminder</summary><p>Remove the stopped reminder and its saved source details from your workspace?</p>
+     <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'remove')}>Confirm removal</Button>
+    </details>}
+  </article>:<article key={goal.id} aria-label={goal.title} className="space-y-2">
    <h3 className="font-semibold">{goal.title}</h3><p>{goal.nextStep}</p>{routineSlots(goal)&&<><p><strong>Workout routine</strong></p><ul aria-label="Workout routine sessions">{routineSlots(goal)!.map((slot,index)=><li key={index}>{days[slot.weekday]} at {slot.time} · {slot.label}</li>)}</ul></>}
    {goal.lastStepOutcome&&<p id={'study-step-'+goal.id} tabIndex={-1}>Last study step update: {goal.lastStepOutcome.status==='completed'?'Completed':'Deferred'} · recorded <time dateTime={new Date(goal.lastStepOutcome.recordedAt).toISOString()}>{new Date(goal.lastStepOutcome.recordedAt).toLocaleString(undefined,{timeZone:goal.timeZone})}</time> ({goal.timeZone})</p>}
    {goal.status==='completed'?<><p id={'achieved-'+goal.id} tabIndex={-1}><strong>Achieved</strong>{goal.completedAt!=null&&<> · <time dateTime={new Date(goal.completedAt).toISOString()}>{new Date(goal.completedAt).toLocaleString(undefined,{timeZone:goal.timeZone})}</time> ({goal.timeZone})</>}</p>

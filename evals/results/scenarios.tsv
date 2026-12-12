@@ -1,0 +1,478 @@
+domain	case	source	status
+approval	calendar lookup connection is checked atomically before keyed draft creation and reuse	tests/actions-store.test.ts#L43	pass
+approval	cancellation generation includes matching actions outside the capped recent-action list	tests/actions-store.test.ts#L56	pass
+approval	cancellation generation remains bound to the initial payload after an edit	tests/actions-store.test.ts#L71	pass
+approval	calendar lookup token guards block inspect and approval after the connected account changes	tests/actions-store.test.ts#L83	pass
+approval	actions require a current exact approval and enforce owner isolation	tests/actions-store.test.ts#L119	pass
+approval	concurrent keyed creates for the same conversation and payload reuse one draft	tests/actions-store.test.ts#L136	pass
+approval	different idempotency keys and unkeyed manual creates remain distinct	tests/actions-store.test.ts#L153	pass
+approval	keyed retries recheck provenance and never recreate a cancelled action	tests/actions-store.test.ts#L167	pass
+approval	editing or tampering with an approved action invalidates the approval	tests/actions-store.test.ts#L185	pass
+approval	approval expires before any provider mutation	tests/actions-store.test.ts#L202	pass
+approval	only one concurrent execute claims the approval and a verified receipt is persisted	tests/actions-store.test.ts#L214	pass
+approval	an uncertain provider outcome is reconciliation-only and is never resent	tests/actions-store.test.ts#L246	pass
+approval	Google Tasks writes and recovery use the approved list even after the default changes	tests/actions-store.test.ts#L265	pass
+approval	a partial unverified receipt persists as unknown and is supplied to reconciliation without another send	tests/actions-store.test.ts#L313	pass
+approval	manual Gmail reconciliation is email-only, owner-scoped, and keeps the original execution window	tests/actions-store.test.ts#L335	pass
+approval	connection revision, source revision, and memory revision changes block execution before send	tests/actions-store.test.ts#L374	pass
+approval	a draft cannot be created from source or memory context already revoked before persistence	tests/actions-store.test.ts#L399	pass
+approval	approval and execution recheck inherited source context before mutation	tests/actions-store.test.ts#L414	pass
+approval	execution sends the canonical bytes whose hash was approved	tests/actions-store.test.ts#L431	pass
+approval	approval expiry is rechecked after an asynchronous connection lookup	tests/actions-store.test.ts#L444	pass
+approval	the owner can cancel a draft after its source is revoked	tests/actions-store.test.ts#L468	pass
+approval	a Notion mutation requires inspected target review and rejects a changed page title	tests/actions-store.test.ts#L479	pass
+approval	execution rechecks the approved Google account target before provider mutation	tests/actions-store.test.ts#L495	pass
+approval	reconciliation can record a verified receipt after context revocation through a same-account reconnection	tests/actions-store.test.ts#L515	pass
+attachments	photo with the exact owner caption opens the sourced review with the real bytes, then the existing approval books once	tests/telegram-image-scheduling.test.ts#L198	pass
+attachments	a captionless photo then the immediate owner text is one review; redelivery and a second text never reuse it	tests/telegram-image-scheduling.test.ts#L243	pass
+attachments	the captionless image review binds the draft command without sharing the upload or event	tests/telegram-image-scheduling.test.ts#L272	pass
+attachments	with no image at all the exact phrase keeps the existing no-image behaviour	tests/telegram-image-scheduling.test.ts#L287	pass
+attachments	an expired window never adopts a stale image, while an explicit reply still names it until retention ends	tests/telegram-image-scheduling.test.ts#L298	pass
+attachments	several recent images are never guessed between: Oron asks which, and the reply uses exactly that image	tests/telegram-image-scheduling.test.ts#L321	pass
+attachments	an opaque or ambiguous image asks one clear question, and the correction re-reads the stored bytes	tests/telegram-image-scheduling.test.ts#L340	pass
+attachments	empty, oversized, unsupported and mislabelled media get a truthful notice and never reach a model	tests/telegram-image-scheduling.test.ts#L357	pass
+attachments	a provider booking or registration is never replaced by a calendar copy or a success claim	tests/telegram-image-scheduling.test.ts#L387	pass
+attachments	direct uploads can refer to the talk without granting access to a previous photo	tests/telegram-image-scheduling.test.ts#L415	pass
+attachments	normal ask: the exact phrase with an image opens the review, a booking request states the limit	tests/telegram-image-scheduling.test.ts#L426	pass
+attachments	a failed attachment selector sends a routing notice and allows a fresh explicit reply	tests/telegram-image-scheduling.test.ts#L466	pass
+attachments	without Calendar permission the review is read-only and the draft step reports the missing connection	tests/telegram-image-scheduling.test.ts#L489	pass
+attachments	a failed attempt is retried once from the durable update; a provider failure gets one truthful notice and no stored upload	tests/telegram-image-scheduling.test.ts#L506	pass
+attachments	a re-link, a privacy change and a disconnect each retire waiting images	tests/telegram-image-scheduling.test.ts#L534	pass
+attachments	a re-link while the image is downloading retires the turn before anything is stored or read	tests/telegram-image-scheduling.test.ts#L568	pass
+attachments	forwarded captions and strangers carry no authority; a forwarded image is evidence only for the owner’s own reply	tests/telegram-image-scheduling.test.ts#L578	pass
+attachments	a lost provider acknowledgement stays uncertain until the existing read-back verifies it, with one provider write	tests/telegram-image-scheduling.test.ts#L604	pass
+attachments	an unbooked provider slot stays unresolved until the explicit calendar-copy selection; a dated invitation still reviews	tests/telegram-image-scheduling.test.ts#L626	pass
+attachments	an explicit Calendar-only follow-up resolves an offered session without authorizing booking or a write	tests/telegram-image-scheduling.test.ts#L668	pass
+attachments	Calendar-only follow-ups preserve ordinary time abbreviations and names with periods	tests/telegram-image-scheduling.test.ts#L708	pass
+attachments	the router can pause exact Calendar review commands without mutating the review or reading the image	tests/telegram-image-scheduling.test.ts#L725	pass
+attachments	with no review at all the continuation words are an ordinary message for the router	tests/telegram-image-scheduling.test.ts#L763	pass
+attachments	only an own, captionless, standalone image can be adopted, and only by a request that points at media	tests/telegram-image-scheduling.test.ts#L771	pass
+attachments	a text that overtakes its photo asks instead of guessing	tests/telegram-image-scheduling.test.ts#L808	pass
+attachments	a rejected reply after the review committed is replayed from the receipt, even when the media is gone	tests/telegram-image-scheduling.test.ts#L825	pass
+attachments	stored media payloads and references have a bounded life; tombstones stay and stale payloads never run	tests/telegram-image-scheduling.test.ts#L846	pass
+attachments	a privacy change while the image is downloading stores nothing and asks for a re-send	tests/telegram-image-scheduling.test.ts#L885	pass
+attachments	a forget after a failure before the turn committed retires the pending photo: a retry or drain reads nothing	tests/telegram-image-scheduling.test.ts#L900	pass
+attachments	a forget while the attachment is being stored makes no model call and removes that upload	tests/telegram-image-scheduling.test.ts#L927	pass
+attachments	an older eligible image never stands in for a newer image that is still arriving	tests/telegram-image-scheduling.test.ts#L938	pass
+attachments	requests that point at the image adopt it; a compound booking and calendar instruction is still a booking request	tests/telegram-image-scheduling.test.ts#L954	pass
+attachments	a forget between the processing claim and the reference insert leaves no reference, for a captionless or captioned photo	tests/telegram-image-scheduling.test.ts#L961	pass
+attachments	an unlink while the attachment is being stored removes that upload	tests/telegram-image-scheduling.test.ts#L978	pass
+attachments	an exact Telegram image reply keeps its retained target behind 0 uploads	tests/telegram-image-scheduling.test.ts#L989	pass
+attachments	an exact Telegram image reply keeps its retained target behind 1 uploads	tests/telegram-image-scheduling.test.ts#L989	pass
+attachments	an exact Telegram image reply keeps its retained target behind 19 uploads	tests/telegram-image-scheduling.test.ts#L989	pass
+attachments	an exact Telegram image reply keeps its retained target behind 20 uploads	tests/telegram-image-scheduling.test.ts#L989	pass
+attachments	an exact Telegram image reply keeps its retained target behind 21 uploads	tests/telegram-image-scheduling.test.ts#L989	pass
+attachments	an exact Telegram image reply keeps its retained target behind 24 uploads	tests/telegram-image-scheduling.test.ts#L989	pass
+attachments	an exact Telegram image reply keeps its retained target behind 40 uploads	tests/telegram-image-scheduling.test.ts#L989	pass
+attachments	ineligible newer Telegram images cannot hide an eligible alternative from implicit selection	tests/telegram-image-scheduling.test.ts#L1006	pass
+attachments	a delayed older Telegram image cleanup preserves references from the newly linked chat	tests/telegram-image-scheduling.test.ts#L1024	pass
+attachments	implicit Telegram selection ignores malformed retained timestamps and non-boolean flags	tests/telegram-image-scheduling.test.ts#L1045	pass
+attachments	Telegram disconnect preserves a newer link and retained image before provider delete	tests/telegram-image-scheduling.test.ts#L1075	pass
+attachments	Telegram disconnect preserves a newer link and retained image while provider delete is in flight	tests/telegram-image-scheduling.test.ts#L1075	pass
+attachments	Telegram disconnect leaves an unrelated settings edit made while remote removal is in flight	tests/telegram-image-scheduling.test.ts#L1093	pass
+attachments	Telegram disconnect detects a fresh pairing of the same actor through the signed start command	tests/telegram-image-scheduling.test.ts#L1106	pass
+attachments	Telegram leaves the exact active connection unchanged if the remote disconnect response is lost	tests/telegram-image-scheduling.test.ts#L1121	pass
+calendar	GET verifies one exact primary-calendar event and returns the strong resource ETag	tests/student-google-event-move.test.ts#L17	pass
+calendar	GET refuses unsafe IDs, redirects, weak or inconsistent ETags, oversized and mismatched events	tests/student-google-event-move.test.ts#L29	pass
+calendar	PATCH sends only reviewed times with If-Match and sendUpdates=none	tests/student-google-event-move.test.ts#L48	pass
+calendar	PATCH distinguishes stale and documented refusals from uncertain outcomes without retrying	tests/student-google-event-move.test.ts#L61	pass
+calendar	write consent and final confirmation independently gate a precise single primary-calendar event	tests/student-google-event.test.ts#L27	pass
+calendar	lost insert response and mismatched readback never authorize a duplicate post	tests/student-google-event.test.ts#L43	pass
+calendar	write and readback redirects stay checking until an explicit exact GET proves the event	tests/student-google-event.test.ts#L55	pass
+calendar	edited or cancelled review, mismatching Google subject and incorrect write scope cannot dispatch	tests/student-google-event.test.ts#L66	pass
+calendar	feature default-off, project isolation, clock validation and private read unlink invalidate the write path	tests/student-google-event.test.ts#L75	pass
+calendar	a definite refusal plus absent readback is reported and an HTTP 409 needs matching readback	tests/student-google-event.test.ts#L89	pass
+calendar	unlink while an accepted request is being verified suppresses stale receipt and leaves provider state alone	tests/student-google-event.test.ts#L97	pass
+calendar	group plan review derives exact fields, fences changes, and reconciles an uncertain write	tests/student-google-event.test.ts#L106	pass
+calendar	group membership, atomic claim and stable identity fence repeated writes	tests/student-google-event.test.ts#L129	pass
+calendar	source change after claim but before POST leaves a recoverable rejection	tests/student-google-event.test.ts#L155	pass
+calendar	capture review fences source changes and reads back a one-shot timed or all-day event	tests/student-google-event.test.ts#L168	pass
+calendar	cancellation is a separately reviewed, exact, account-bound action with a tombstone receipt	tests/student-google-event.test.ts#L203	pass
+calendar	cancellation discard restores the verified event and a changed ETag blocks deletion	tests/student-google-event.test.ts#L241	pass
+calendar	lost cancellation acknowledgement uses GET-only recovery; 404 and wrong-ID reads are not receipts	tests/student-google-event.test.ts#L267	pass
+calendar	direct consent gates one private Google day read and its final send witness	tests/student-telegram-calendar.test.ts#L25	pass
+calendar	review expires, cancellation and disconnect during read do not expose calendar content	tests/student-telegram-calendar.test.ts#L41	pass
+calendar	untrusted calendar titles are withheld and a day rollover suppresses the answer	tests/student-telegram-calendar.test.ts#L53	pass
+calendar	an empty partial Google page does not claim the day is empty	tests/student-telegram-calendar.test.ts#L62	pass
+collaboration	pilot admission fails closed, requires an explicit join and invalidates an agreed plan when access ends	tests/group-plan.test.ts#L7	pass
+collaboration	two students agree on a study plan, export their own copy, and retain control of membership, availability and votes	tests/group-plan.test.ts#L68	pass
+collaboration	meeting format is explicit, group-local and controlled by each joined account	tests/group-plan.test.ts#L171	pass
+collaboration	a plan binds its selected format and place to votes, reschedules, ICS and calendar review while keeping legacy plans time-only	tests/group-plan.test.ts#L243	pass
+collaboration	plan notices belong only to opted-in current participants and commit once with the triggering revision	tests/group-plan.test.ts#L312	pass
+collaboration	withdrawing one exact merged availability preserves unrelated windows and only invalidates a conflicting plan	tests/group-plan.test.ts#L369	pass
+collaboration	a withdrawal targets a displayed merged window and races the exact board revision	tests/group-plan.test.ts#L383	pass
+collaboration	group ownership offers are private, explicit, revision-bound and cancellable by either participant	tests/group-plan.test.ts#L394	pass
+collaboration	expired ownership offers cannot be accepted and a departing successor loses the pending offer	tests/group-plan.test.ts#L427	pass
+collaboration	accepted ownership transfer preserves the group plan and tasks, then former owner can leave	tests/group-plan.test.ts#L447	pass
+collaboration	an assignee shares one completion note with joined members and can withdraw it without reopening the task	tests/group-task-ownership.test.ts#L22	pass
+collaboration	leaving and revocation remove completion attribution and note while retaining the task result	tests/group-task-ownership.test.ts#L58	pass
+collaboration	only the invited joined member can accept a task and then mark it done, with no outbound delivery	tests/group-task-ownership.test.ts#L79	pass
+collaboration	declining and withdrawing release invitations; leaving or revocation cannot restore previous ownership on rejoin	tests/group-task-ownership.test.ts#L102	pass
+collaboration	concurrent accept and withdraw share one revision; historic self-tasks retain their original owner control	tests/group-task-ownership.test.ts#L120	pass
+collaboration	reviewed tasks preserve an agreed plan, availability and notice inboxes; pending invitations retire with a revoked recipient	tests/group-task-ownership.test.ts#L131	pass
+collaboration	reviewed and personal tasks share the existing forty-task limit	tests/group-task-ownership.test.ts#L144	pass
+collaboration	an assignee can relinquish an open task without leaving or changing the group plan	tests/group-task-ownership.test.ts#L151	pass
+collaboration	legacy assigned open tasks may be relinquished only by their assigned joined member	tests/group-task-ownership.test.ts#L178	pass
+collaboration	the main app sends only enrolled students to their private journals while owner settings, credentials and delivery remain pinned	tests/student-workspace.test.ts#L8	pass
+collaboration	owner revocation fences stale approvals, mutations and pending reads across withdrawal and restoration	tests/student-workspace.test.ts#L57	pass
+collaboration	growth reflections stay private, use exact recent entries, and respect overview consent	tests/student-workspace.test.ts#L96	pass
+goals	signed review is scoped to one live recurring goal, can be cancelled or superseded, and only exact confirmed retries acknowledge achievement	tests/student-goal-achievement.test.ts#L29	pass
+goals	an ordinary done still records only its occurrence; a quiet-held goal and an individually paused goal can be explicitly achieved	tests/student-goal-achievement.test.ts#L50	pass
+goals	achievement after provider started fences future sends and preserves the exact claimed outcome	tests/student-goal-achievement.test.ts#L70	pass
+goals	achievement before provider fences future sends and preserves the exact claimed outcome	tests/student-goal-achievement.test.ts#L70	pass
+goals	racing cancellation and confirmation have a single winner	tests/student-goal-achievement.test.ts#L96	pass
+goals	expired unconsumed reviews and revoked generations cannot finish a goal	tests/student-goal-achievement.test.ts#L104	pass
+goals	a student describes an unfinished commitment through the signed webhook, corrects it and confirms once	tests/student-goal-chat.test.ts#L16	pass
+goals	old chat proofs, expired reviews and explicit cancellation cannot create student goals	tests/student-goal-chat.test.ts#L48	pass
+goals	private workout setup through the signed webhook requires a fresh authored review and confirmation	tests/student-goal-chat.test.ts#L72	pass
+mail	separate content consent reads only selected message without persistence	tests/student-gmail-content.test.ts#L22	pass
+mail	mismatched Google account cannot confirm content access	tests/student-gmail-content.test.ts#L38	pass
+mail	provider redirect and revocation during read discard content	tests/student-gmail-content.test.ts#L43	pass
+mail	only bounded inline plain text from the exact current header is returned	tests/student-gmail-content.test.ts#L50	pass
+mail	selected body is reread for an editable private commitment and exact save is idempotent	tests/student-gmail-content.test.ts#L77	pass
+mail	source correction, quote-only text and foreign draft proof cannot create a goal	tests/student-gmail-content.test.ts#L95	pass
+mail	sender identity is never copied into the commitment person field	tests/student-gmail-content.test.ts#L107	pass
+mail	a body changed after review cannot be saved	tests/student-gmail-content.test.ts#L112	pass
+mail	no-person choice is explicit and stores no sender or follow-up reminder	tests/student-gmail-content.test.ts#L119	pass
+mail	Gmail label application is exact, same-account, approved once, and read back through metadata	tests/student-gmail-label.test.ts#L47	pass
+mail	Gmail label proofs stay within student scope and fail closed for changed or unavailable provider state	tests/student-gmail-label.test.ts#L92	pass
+mail	Gmail label feature does not issue selection proofs unless its separate write flag is enabled	tests/student-gmail-label.test.ts#L108	pass
+mail	private draft boundaries, exact revisions and connection changes	tests/student-gmail-reply-drafts.test.ts#L8	pass
+memory	revision-aware preference writes fence stale elevation while legacy clients remain restrictive and compatible	tests/student-journal-privacy.test.ts#L16	pass
+memory	old consent rows without UUIDs get deterministic read revisions and accept a fenced modern update	tests/student-journal-privacy.test.ts#L54	pass
+memory	a consent epoch change during the journal read cannot return a weekly report after off then on	tests/student-journal-privacy.test.ts#L67	pass
+memory	historical report selects an inclusive seven-day week and adjacent comparison without changing today or peer scope	tests/student-journal-privacy.test.ts#L87	pass
+memory	historical through rejects malformed, impossible-lower-bound, future and repeated dates	tests/student-journal-privacy.test.ts#L118	pass
+memory	historical window stays unavailable when overview consent is off	tests/student-journal-privacy.test.ts#L132	pass
+memory	private user assertions need exact review; corrections scope recall and forgetting removes every dependent review	tests/student-memory.test.ts#L21	pass
+memory	draft expiry, access generation, guessed identity and embedded instructions cannot grant another store or action	tests/student-memory.test.ts#L52	pass
+memory	separately linked student can remember and forget through signed Telegram without changing the owner workspace	tests/student-memory.test.ts#L71	pass
+memory	competing confirmations create one canonical row and revocation inside the final write stops a late review	tests/student-memory.test.ts#L86	pass
+memory	signed recap uses only selected current observations and refuses stale, cross-user and malformed selections	tests/student-memory.test.ts#L102	pass
+memory	recap final revision and access fence rejects midflight changes without a partial draft	tests/student-memory.test.ts#L126	pass
+memory	checkRecap returns only a current receipt and rejects corrected, forgotten, peer and revoked pins	tests/student-memory.test.ts#L138	pass
+money	category keys normalize Unicode canonically, whitespace and case	tests/student-budget-math.test.ts#L12	pass
+money	monthly comparison filters exact month, currency, expense and normalized optional category	tests/student-budget-math.test.ts#L18	pass
+money	a corrected ledger row is counted once using its current values	tests/student-budget-math.test.ts#L37	pass
+money	minor-unit arithmetic remains exact for JPY and KWD and includes estimates and buffer	tests/student-budget-math.test.ts#L43	pass
+money	empty comparisons preserve the full limit and overspending is not clamped	tests/student-budget-math.test.ts#L57	pass
+money	student ledger scopes reviews, receipts and totals to one student and prevents stale writes after revocation	tests/student-spending-ledger.test.ts#L10	pass
+money	CSV expense review is one-row, private, scope-deduped and remains editable through the normal ledger path	tests/student-spending-ledger.test.ts#L63	pass
+money	private reviewed subscriptions forecast anchored dates with isolation, retry and stale changes	tests/student-subscriptions.test.ts#L8	pass
+money	annual leap anchor, currencies, revision race and revoked review stay private	tests/student-subscriptions.test.ts#L26	pass
+money	concurrent distinct reviews preserve currency precision and reject invalid controls	tests/student-subscriptions.test.ts#L46	pass
+money	recording a subscription expense binds the exact forecast and creates one editable private ledger entry	tests/student-subscriptions.test.ts#L63	pass
+money	clamped monthly occurrences expose distinct receipts, current corrections and recent-forget state only to their student	tests/student-subscriptions.test.ts#L130	pass
+monitoring	private watch tracks failed attempts and recovery independently from its next due source read	tests/student-public-watch.test.ts#L44	pass
+monitoring	24-hour private snooze cancels queued alerts, wakes once on its exact UTC deadline and silently rebaselines	tests/student-public-watch.test.ts#L56	pass
+monitoring	snoozing in flight fences a late result, and overdue snoozes require current student enrollment	tests/student-public-watch.test.ts#L71	pass
+monitoring	legacy watch history recovers only provable timestamps and generic failures redact private exception text	tests/student-public-watch.test.ts#L82	pass
+monitoring	seven-day snooze crossing daylight saving, early resume, indefinite pause and stop use the latest private revision	tests/student-public-watch.test.ts#L92	pass
+monitoring	review pins an inclusive local day to the exclusive following midnight, across DST, and rejects invalid or expired input	tests/student-public-watch.test.ts#L108	pass
+monitoring	expiry is visible without a scheduler tick, releases the source and eighth open slot, and preserves private evidence	tests/student-public-watch.test.ts#L125	pass
+monitoring	snooze, paused polling and quiet-held Telegram work terminate at the watch deadline, including late ticks	tests/student-public-watch.test.ts#L141	pass
+monitoring	a final permit crossing into quiet hours buffers the alert while the watch is still active	tests/student-public-watch.test.ts#L156	pass
+monitoring	deadline during accepted preserves the last verified observation or actual provider receipt	tests/student-public-watch.test.ts#L166	pass
+monitoring	deadline during provider fence preserves the last verified observation or actual provider receipt	tests/student-public-watch.test.ts#L166	pass
+monitoring	deadline during source preserves the last verified observation or actual provider receipt	tests/student-public-watch.test.ts#L166	pass
+monitoring	a quiet-held retail alert scheduled for release exactly at the cutoff never polls or sends	tests/student-public-watch.test.ts#L197	pass
+monitoring	six-hour price watch revalidates at 16:00 quiet release: price rebounded	tests/student-public-watch.test.ts#L203	pass
+monitoring	six-hour price watch revalidates at 16:00 quiet release: relinked	tests/student-public-watch.test.ts#L203	pass
+monitoring	six-hour price watch revalidates at 16:00 quiet release: still eligible	tests/student-public-watch.test.ts#L203	pass
+monitoring	six-hour price watch revalidates at 16:00 quiet release: stock lost	tests/student-public-watch.test.ts#L203	pass
+monitoring	six-hour price watch revalidates at 16:00 quiet release: unreadable	tests/student-public-watch.test.ts#L203	pass
+monitoring	shortened quiet hours retry an unreadable release in fifteen minutes under the new policy	tests/student-public-watch.test.ts#L222	pass
+monitoring	two pending quotes in a persistent outage yield the signed scheduler to an unrelated student page	tests/student-public-watch.test.ts#L228	pass
+monitoring	exact UK variant watches retain last in-stock prices and deliver only a verified crossing to the reviewing student	tests/student-public-watch.test.ts#L238	pass
+monitoring	live SwiSh exact variant matches the alternate UK collection reader	tests/student-public-watch.test.ts#L270	pass
+monitoring	enrolled students independently review the pinned WordPress publisher and receive only original new public posts	tests/student-public-watch.test.ts#L278	pass
+monitoring	Google News query review keeps dated RSS evidence, publisher attribution and deduplicated result links	tests/student-public-watch.test.ts#L316	pass
+monitoring	TechCrunch headlines use one exact public feed, an independent baseline and a single private delivery	tests/student-public-watch.test.ts#L352	pass
+monitoring	a selected WordPress feed sticks to its confirmed publisher in the workspace, Telegram and scheduler	tests/student-public-watch.test.ts#L413	pass
+monitoring	the pilot WordPress blog matches its numeric site and an independent published post endpoint	tests/student-public-watch.test.ts#L463	pass
+monitoring	two students select independent Tube lines and only status transitions reach each permitted recipient	tests/student-public-watch.test.ts#L474	pass
+monitoring	TfL active intervals follow the clock, distinguish scheduled closure, and reject conflicting or obsolete snapshots	tests/student-public-watch.test.ts#L521	pass
+monitoring	actual current Tube line status matches TfL network listing	tests/student-public-watch.test.ts#L533	pass
+monitoring	student YouTube push waits for verification, retains first arrival and delivers per student after signed channel notifications	tests/student-public-watch.test.ts#L542	pass
+monitoring	YouTube push teardown restores the original transport for subsequent providers	tests/student-public-watch.test.ts#L650	pass
+monitoring	official SLC article evidence matches an independent public Content API read	tests/student-public-watch.test.ts#L654	pass
+monitoring	news comparison ignores stale resurfacing, retains independent original dates, and rejects publication history reversal	tests/student-public-watch.test.ts#L663	pass
+monitoring	two authenticated students review the fixed SLC source, verify dated releases and cancel private delivery independently	tests/student-public-watch.test.ts#L677	pass
+monitoring	reviewed private watches check by signed scheduler; page text stays untrusted and one optional change alert reaches only the verified student	tests/student-public-watch.test.ts#L729	pass
+monitoring	blocked source responses keep baseline; in-flight permission withdrawal suppresses change and send	tests/student-public-watch.test.ts#L763	pass
+monitoring	a signed watch confirmation at its end instant replies clearly and preserves a newer review	tests/student-public-watch.test.ts#L777	pass
+monitoring	normal private Telegram watch proposals name the supported sources and require the matching current review code	tests/student-public-watch.test.ts#L798	pass
+monitoring	student quiet preferences batch observed changes and a changed policy releases one alert immediately in its timezone	tests/student-public-watch.test.ts#L831	pass
+monitoring	a queued public change cannot send after pause	tests/student-public-watch.test.ts#L845	pass
+monitoring	a queued public change cannot send after relink	tests/student-public-watch.test.ts#L845	pass
+monitoring	a queued public change cannot send after stop	tests/student-public-watch.test.ts#L845	pass
+monitoring	one unreadable encrypted watch does not hide or starve an independently enrolled student	tests/student-public-watch.test.ts#L856	pass
+monitoring	a reviewed schedule edit keeps the source, queued quiet change and receipt; overlapping confirmations share one write	tests/student-public-watch.test.ts#L869	pass
+monitoring	schedule review preserves snooze and pause, scope gates and historical evidence; ended watches cannot extend themselves	tests/student-public-watch.test.ts#L895	pass
+monitoring	unapplied expired, revoked, newly superseded and active source-check reviews cannot change a watch	tests/student-public-watch.test.ts#L914	pass
+monitoring	a newly reviewed end withholds an already queued quiet-hours change at the cutoff	tests/student-public-watch.test.ts#L931	pass
+monitoring	a pending provider receipt cannot be displaced by a schedule edit; resolved uncertainty remains editable	tests/student-public-watch.test.ts#L944	pass
+monitoring	a signed accepted delivery settles its exact receipt after the student has paused the watch	tests/student-public-watch.test.ts#L957	pass
+monitoring	a signed accepted delivery settles its exact receipt after the student has stopped the watch	tests/student-public-watch.test.ts#L957	pass
+monitoring	a still leased quiet-hours release excludes the watch from its next ordinary poll	tests/student-public-watch.test.ts#L971	pass
+monitoring	two orphaned in-flight leases allow an unrelated due student through the worker limit and then expire without replay	tests/student-public-watch.test.ts#L983	pass
+monitoring	a displaced late provider response is retained under its historical attempt and leaves the newer receipt intact	tests/student-public-watch.test.ts#L1000	pass
+monitoring	a failed watch status write after provider acknowledgement preserves truthful delivery evidence	tests/student-public-watch.test.ts#L1017	pass
+monitoring	manual check uses only the saved watch, preserves cadence, retains an exact lost acknowledgement and only a signed tick sends queued evidence	tests/student-public-watch.test.ts#L1032	pass
+monitoring	a manual read that spans the ordinary deadline and simultaneous duplicate clicks uses one source read and advances the nominal schedule once	tests/student-public-watch.test.ts#L1055	pass
+monitoring	manual click during a scheduled source read coalesces without stealing its lease; pausing a blocked manual read prevents persistence and delivery	tests/student-public-watch.test.ts#L1071	pass
+monitoring	manual controls on paused, snoozed, stopped, expired and revoked watches leave source and destination untouched	tests/student-public-watch.test.ts#L1090	pass
+monitoring	watch removal is a fresh signed two-step CAS, leaves only a bounded receipt tombstone, and blocks old create-token replay	tests/student-public-watch.test.ts#L1104	pass
+monitoring	deleting during a claimed source read fences its late result and prevents a queued alert from returning	tests/student-public-watch.test.ts#L1136	pass
+monitoring	a pending quiet-hours alert is discarded by deletion and never sends after its release time	tests/student-public-watch.test.ts#L1147	pass
+monitoring	deleting a Telegram-created watch clears only its matching pending setup token	tests/student-public-watch.test.ts#L1157	pass
+monitoring	Telegram apprenticeship news watch requires the exact GOV.UK source and explicit confirmation	tests/student-public-watch.test.ts#L1175	pass
+monitoring	separate signed topic worker holds baseline, isolates students and never replays unchanged matches	tests/student-topic-watch.test.ts#L10	pass
+monitoring	signed replay, pause and feature revocation fence an in-flight topic observation	tests/student-topic-watch.test.ts#L44	pass
+monitoring	feature shutdown after quota reservation prevents provider dispatch	tests/student-topic-watch.test.ts#L62	pass
+privacy	active branch clarification searches only Acme office + Hong Kong, then confirms the exact address	tests/calendar-venue-ambiguous-privacy.test.ts#L36	pass
+privacy	active branch clarification searches only Acme office + Kuala Lumpur, then confirms the exact address	tests/calendar-venue-ambiguous-privacy.test.ts#L36	pass
+privacy	a city answer keeps an explicitly requested venue from the original synthetic draft request	tests/calendar-venue-ambiguous-privacy.test.ts#L67	pass
+privacy	branch clarification rejects private, credential, address or unrelated reply “42 Market Road, Bristol”	tests/calendar-venue-ambiguous-privacy.test.ts#L101	pass
+privacy	branch clarification rejects private, credential, address or unrelated reply “cancel”	tests/calendar-venue-ambiguous-privacy.test.ts#L101	pass
+privacy	branch clarification rejects private, credential, address or unrelated reply “in Jordan Lee”	tests/calendar-venue-ambiguous-privacy.test.ts#L101	pass
+privacy	branch clarification rejects private, credential, address or unrelated reply “Jordan Lee branch”	tests/calendar-venue-ambiguous-privacy.test.ts#L101	pass
+privacy	branch clarification rejects private, credential, address or unrelated reply “Jordan Lee”	tests/calendar-venue-ambiguous-privacy.test.ts#L101	pass
+privacy	branch clarification rejects private, credential, address or unrelated reply “New Jordan Lee”	tests/calendar-venue-ambiguous-privacy.test.ts#L101	pass
+privacy	branch clarification rejects private, credential, address or unrelated reply “NIGHTJAR-PRIVATE-771”	tests/calendar-venue-ambiguous-privacy.test.ts#L101	pass
+privacy	branch clarification rejects private, credential, address or unrelated reply “[synthetic credential]”	tests/calendar-venue-ambiguous-privacy.test.ts#L101	pass
+privacy	branch clarification rejects private, credential, address or unrelated reply “What is the weather?”	tests/calendar-venue-ambiguous-privacy.test.ts#L101	pass
+privacy	private-name collision in event context cannot be used as a public area answer	tests/calendar-venue-ambiguous-privacy.test.ts#L112	pass
+privacy	a public city matching known private event context is not searched as an area answer	tests/calendar-venue-ambiguous-privacy.test.ts#L121	pass
+privacy	a locally plausible area matching private title and description is not searched	tests/calendar-venue-ambiguous-privacy.test.ts#L130	pass
+privacy	area-shaped person-name collision “in Alex Paris” is rejected from repeated private description context	tests/calendar-venue-ambiguous-privacy.test.ts#L144	pass
+privacy	area-shaped person-name collision “Jordan London” is rejected from repeated private description context	tests/calendar-venue-ambiguous-privacy.test.ts#L144	pass
+privacy	area-shaped person-name collision “Paris Smith branch” is rejected from repeated private description context	tests/calendar-venue-ambiguous-privacy.test.ts#L144	pass
+privacy	area-shaped person-name collision “San Alex” is rejected from repeated private description context	tests/calendar-venue-ambiguous-privacy.test.ts#L144	pass
+privacy	active branch area in London Strand passes only the venue-plus-area public query gate	tests/calendar-venue-ambiguous-privacy.test.ts#L159	pass
+privacy	Greater Manchester without exact local public-place evidence stays a clarification, with no search or draft edit	tests/calendar-venue-ambiguous-privacy.test.ts#L174	pass
+privacy	repeated private area words in the original request cannot be reused as a city clarification	tests/calendar-venue-ambiguous-privacy.test.ts#L185	pass
+privacy	a private phrase clipped from the original lookup stays blocked after one public area clarification	tests/calendar-venue-ambiguous-privacy.test.ts#L195	pass
+privacy	stale revision, unrelated action and multiple candidate choices fail closed	tests/calendar-venue-ambiguous-privacy.test.ts#L223	pass
+privacy	source scope excludes unprovenanced and mixed-origin context, revoked and expired captures	tests/source-policy.test.ts#L6	pass
+privacy	source selection rejects malformed IDs, unsafe scope changes and impossible dates before network	tests/source-policy.test.ts#L18	pass
+privacy	access loss never becomes stale evidence; temporary rate limits and outages can	tests/source-policy.test.ts#L27	pass
+privacy	rolling Gmail and Calendar selections refresh their dates and include the current day	tests/source-policy.test.ts#L37	pass
+reminders	named promise, ambiguity and literal-date parsing leave uncertain details for the student	tests/student-commitment-capture.test.ts#L18	pass
+reminders	exact private commitment review, correction, stale/replayed confirmation, reschedule, overdue and dismissal stay inside one student	tests/student-commitment-capture.test.ts#L27	pass
+reminders	a private commitment stays out of signed Telegram briefs, dismissal and background dispatch	tests/student-commitment-capture.test.ts#L59	pass
+reminders	cancel, ambiguous local clocks, invalid dates and grant revocation create no commitments	tests/student-commitment-capture.test.ts#L76	pass
+reminders	two students can correct a saved commitment in place, close it early, and forget it after a lost response	tests/student-commitment-capture.test.ts#L92	pass
+reminders	overdue correction preserves elapsed deadline and distinguishes dismissal; forgetting fences pending rescheduling and expired consent	tests/student-commitment-capture.test.ts#L139	pass
+reminders	revocation invalidates a reviewed forget across restoration, while a damaged workspace cursor cannot trap the commitment	tests/student-commitment-capture.test.ts#L169	pass
+reminders	independent follow-up and no follow-up preserve deadline, private scope and lifecycle	tests/student-commitment-capture.test.ts#L186	pass
+reminders	independent sessions review, correct, confirm and dismiss an encrypted one-off; briefs use local days and private records	tests/student-reminder-brief.test.ts#L17	pass
+reminders	an exact person-bearing web reminder can be deliberately converted into a reviewed private commitment	tests/student-reminder-brief.test.ts#L45	pass
+reminders	the private Day timeline shows commitment deadlines and distinct follow-ups without duplicates or Telegram disclosure	tests/student-reminder-brief.test.ts#L106	pass
+reminders	an explicitly submitted pasted note opens only a private commitment review	tests/student-reminder-brief.test.ts#L140	pass
+reminders	verified Telegram reminder asks for a time, corrects, sends once, supports exact dismissal and gives private help	tests/student-reminder-brief.test.ts#L189	pass
+reminders	one-off reviews reject imaginary/repeated clock times, elapsed confirmation and changed Telegram links	tests/student-reminder-brief.test.ts#L210	pass
+reminders	incomplete tasks keep their private context and a failed correction cannot confirm the previous time	tests/student-reminder-brief.test.ts#L228	pass
+reminders	an already-saved one-off moves in place after review and only the new time can deliver	tests/student-reminder-brief.test.ts#L242	pass
+reminders	private m4a note requires one-use consent, additional timing details and typed confirmation	tests/student-voice-reminder.test.ts#L55	pass
+reminders	private ogg note requires one-use consent, additional timing details and typed confirmation	tests/student-voice-reminder.test.ts#L55	pass
+reminders	retired chat, stale input, forwarded audio, file mismatches and duration spoof are rejected before transcription	tests/student-voice-reminder.test.ts#L76	pass
+reminders	unlink during metadata retrieval avoids both file transfer and charge; cancelling mid-transcription aborts the review	tests/student-voice-reminder.test.ts#L91	pass
+reminders	spoken approval, stale input and an oversized download cannot confirm or create reminders	tests/student-voice-reminder.test.ts#L100	pass
+reminders	unscored synthetic voice cannot authorize a save: claimed authority	tests/student-voice-reminder.test.ts#L112	pass
+reminders	unscored synthetic voice cannot authorize a save: silence	tests/student-voice-reminder.test.ts#L112	pass
+reminders	unscored synthetic voice cannot authorize a save: spoken editorial correction	tests/student-voice-reminder.test.ts#L112	pass
+reminders	wrong webhook secret and expired one-note permission both result in zero provider calls	tests/student-voice-reminder.test.ts#L121	pass
+reminders	the student can correct an observed misheard name while retaining the reviewed date and time	tests/student-voice-reminder.test.ts#L130	pass
+reminders	real synthetic m4a via signed private student webhook then typed correction and confirmation	tests/student-voice-reminder.test.ts#L144	pass
+reminders	real synthetic ogg via signed private student webhook then typed correction and confirmation	tests/student-voice-reminder.test.ts#L144	pass
+reminders	redirected transcription cannot create a reminder or replay one-use voice consent	tests/student-voice-reminder.test.ts#L155	pass
+reminders	one explicitly consented voice commitment becomes editable private text and saves only through the normal web review	tests/student-voice-reminder.test.ts#L162	pass
+reminders	voice commitment cancellation fences pending transcription, and re-linking retires an otherwise ready transcript	tests/student-voice-reminder.test.ts#L209	pass
+research	returns only verified public URL pointers from a recent other conversation and ignores an expired old capture	tests/research-receipts.test.ts#L52	pass
+research	filters relevant receipt candidates before the eight-row bound	tests/research-receipts.test.ts#L61	pass
+research	is owner isolated and requires the exact freshly read Gmail message set	tests/research-receipts.test.ts#L67	pass
+research	fails closed when source revision or access changes	tests/research-receipts.test.ts#L75	pass
+research	fails closed when the receipt conversation or capture no longer exists	tests/research-receipts.test.ts#L82	pass
+research	requires a complete bound outcome and actual successful non-truncated fetch receipts	tests/research-receipts.test.ts#L91	pass
+research	does not return tracking URLs or receipts with missing source/task bindings	tests/research-receipts.test.ts#L100	pass
+research	rejects old, incomplete, and mixed-dependency receipts before exposing a pointer	tests/research-receipts.test.ts#L108	pass
+research	3a E2E: an owner request reaches the registered research.subtask child through ask -> admission -> planner -> advanceWorkflowRun; one public-web call, durable child + parent evidence, citations returned	tests/research-subtask-workflow.test.ts#L51	pass
+research	3a E2E: parent cancellation during the in-flight public-web call cancels the child, blocks the join and runs no later step	tests/research-subtask-workflow.test.ts#L68	pass
+research	3a E2E: a plan slot query outside the original request is refused at the adapter boundary — no child row, no provider call, no private context exposure	tests/research-subtask-workflow.test.ts#L77	pass
+research	P3-1 real cancellation aborts a BLOCKED web fetch: cancelWorkflowRun from another caller while fetch awaits init.signal → prompt abort, child cancelled, no evidence/synthesis/restart	tests/research-subtask-workflow.test.ts#L105	pass
+research	P3-1 in-flight privacy-revision and fence changes (another worker) abort the blocked fetch through the durable watcher before the outer request timeout	tests/research-subtask-workflow.test.ts#L116	pass
+research	P3-2 integration: marker-only url_citation provenance supplies bounded model claim context; missing spans retain an honest limited summary	tests/research-subtask-workflow.test.ts#L130	pass
+research	P3-3 seeded-run integration: conservative recovery claims a new fence and a fresh child; a crashed child is never re-dispatched and a legacy run without requestText is refused	tests/research-subtask-workflow.test.ts#L139	pass
+research	P3-3 requestText follows the existing forget path: forgetting a memory recalled by the run purges the run (with its requestText) and its research children	tests/research-subtask-workflow.test.ts#L166	pass
+reservations	reviewed test appointment cancellation needs exact consent and verifies a single provider operation	tests/student-appointment-cancel.test.ts#L21	pass
+reservations	lost provider acknowledgement keeps the interval until a trusted readback verifies absence	tests/student-appointment-cancel.test.ts#L50	pass
+reservations	a definitive cancellation refusal requires fresh review and a still-present ambiguous request is never replayed	tests/student-appointment-cancel.test.ts#L70	pass
+reservations	rescheduling is reviewed once, recovered by readback and releases the original slot	tests/student-appointment-reschedule.test.ts#L6	pass
+reservations	discarded and competing reviews cannot produce an extra update	tests/student-appointment-reschedule.test.ts#L24	pass
+reservations	signed test appointments require a dedicated isolated bridge, distinct generation-bound customers and exact free service; verified empty is distinct from unavailable	tests/student-appointments.test.ts#L17	pass
+reservations	handshake and read redirects are unavailable; a dispatched redirected write stays unknown until exact reconciliation	tests/student-appointments.test.ts#L29	pass
+reservations	each customer reviews exact terms, drafts can be replaced or cancelled, and only a verified receipt acknowledges a replay	tests/student-appointments.test.ts#L39	pass
+reservations	paid or multi-attendant quotes fail closed; changed duration, a lost slot and expiry cannot dispatch	tests/student-appointments.test.ts#L50	pass
+reservations	distinct students racing overlapping starts against an always-available provider make one write; adjacent intervals succeed	tests/student-appointments.test.ts#L61	pass
+reservations	lost provider receipt retains interval across confirmation retry, outage, duplicate exact evidence and foreign rows; only scoped readback can settle	tests/student-appointments.test.ts#L69	pass
+reservations	revocation, restored grants and configuration rotation before or after dispatch cannot expose another receipt or clear unresolved intervals	tests/student-appointments.test.ts#L77	pass
+reservations	directory requests one bounded city page, returns only canonical opted-in venue details and marks partial	tests/student-cheeky-table.test.ts#L19	pass
+reservations	an empty opted-in directory result stays empty and a single-page response is complete	tests/student-cheeky-table.test.ts#L31	pass
+reservations	detail lookup uses one exact safe slug and returns only the public DTO	tests/student-cheeky-table.test.ts#L36	pass
+reservations	availability binds exact venue/date/party and validates fresh UTC slots against venue local time	tests/student-cheeky-table.test.ts#L42	pass
+reservations	availability rejects invalid date or party before network and excludes a slot inside the booking lead time	tests/student-cheeky-table.test.ts#L59	pass
+reservations	availability fails closed on mismatched bindings, bad local/UTC pairs and stale checks	tests/student-cheeky-table.test.ts#L74	pass
+reservations	availability accepts the exact bound provider slug and strips bidi controls from public text	tests/student-cheeky-table.test.ts#L92	pass
+reservations	provider input errors stay safe 400s and scoped limiter errors retain their status	tests/student-cheeky-table.test.ts#L101	pass
+reservations	404, rate limiting, redirects, malformed payloads and oversized bodies remain errors, never no availability	tests/student-cheeky-table.test.ts#L110	pass
+routing	social routing receives texting guidance while the selected reply remains intact	tests/turn-router.test.ts#L23	pass
+routing	model is required to choose a tool, and forbidden public search is absent from the offered tools	tests/turn-router.test.ts#L40	pass
+routing	calendar routing distinguishes a new event from a continuation and never asks to replace an old event by default	tests/turn-router.test.ts#L57	pass
+routing	typed calendar fields are carried into the bounded calendar tool input	tests/turn-router.test.ts#L81	pass
+routing	router offers typed memory scope and calculation flags, and separates chat drafting from connector actions	tests/turn-router.test.ts#L88	pass
+routing	model-selected workflow writes require separate, current owner instructions and preserve explicit order	tests/workflow-chat.test.ts#L21	pass
+routing	workflow planner withholds credentials from the current turn before model submission	tests/workflow-chat.test.ts#L38	pass
+routing	linked-page capability follows the requested research depth	tests/workflow-chat.test.ts#L55	pass
+routing	a planner demanding unnecessary linked pages can still complete an explicit search summary	tests/workflow-chat.test.ts#L63	pass
+routing	unit: validator rejects cyclic, unknown, invalid-reference, unrequested-write, private-to-web and over-budget plans	tests/workflow-chat.test.ts#L119	pass
+routing	unit: parameterized templates hold no instance values; modules can be substituted only as new versions	tests/workflow-chat.test.ts#L143	pass
+routing	unit: planner timeout and malformed output have bounded honest fallback	tests/workflow-chat.test.ts#L157	pass
+routing	ask(): unseen request -> validated model plan -> real adapter execution -> verified result -> candidate; repeats reuse, evaluation promotes, direct reuse skips planning	tests/workflow-chat.test.ts#L166	pass
+routing	ask(): learning off still plans on request but never creates or reuses templates; owner isolation holds	tests/workflow-chat.test.ts#L202	pass
+routing	ask(): unavailable capability in selected-source scope yields an honest unsupported reply and no run	tests/workflow-chat.test.ts#L211	pass
+routing	ask(): planner sees up to ten eligible messages, loaded independently of retrieval gating and filtered by selected sources	tests/workflow-chat.test.ts#L220	pass
+routing	a reviewed plan with verified connectors retries a model request for a redundant Calendar verifier	tests/workflow-chat.test.ts#L271	pass
+routing	a reviewed plan reports the unavailable Tasks permission before making either draft	tests/workflow-chat.test.ts#L285	pass
+routing	ask(): multi-action request makes separate exact drafts; the dependent action receives only the first verified receipt; no approval means no writes	tests/workflow-chat.test.ts#L308	pass
+routing	ask(): a direct replay without a turn fence after worker death resumes the same run and draft; a later deliberate repeat is a new request	tests/workflow-chat.test.ts#L337	pass
+routing	ask(): a privacy change or deleted conversation stops future steps without drafting	tests/workflow-chat.test.ts#L355	pass
+routing	unit: routing honours opt-out, disabled state, module version, scope and effect contracts	tests/workflow-chat.test.ts#L367	pass
+routing	review 9/11: only positive owner directives request writes or authorise private public queries	tests/workflow-chat.test.ts#L389	pass
+routing	review 10/12: impossible dates and malformed template references are structured validation failures	tests/workflow-chat.test.ts#L406	pass
+routing	review 29: claimRun owns exactly its token; expiry/reclaim and progress-release interleavings	tests/workflow-chat.test.ts#L426	pass
+routing	review 29: claimPlanning returns only its own token; an expired claimant cannot bind a run	tests/workflow-chat.test.ts#L454	pass
+routing	review 12: run admission atomically re-checks the routed artifact and lifecycle revision/state	tests/workflow-chat.test.ts#L463	pass
+routing	review 22: every invocation, retry and reread is durably reserved before dispatch; reads honour the tick deadline	tests/workflow-chat.test.ts#L486	pass
+routing	interrupted Gmail plans only draft from the original verified evidence	tests/workflow-chat.test.ts#L497	pass
+routing	review 23: an interrupted running read step is re-executed; an interrupted action step recovers its draft by stable key	tests/workflow-chat.test.ts#L543	pass
+routing	review 25: cancellation revokes an active worker before it can save or draft	tests/workflow-chat.test.ts#L557	pass
+routing	review 24: a Gmail+saved-sources template is never reused for a Gmail+web request	tests/workflow-chat.test.ts#L568	pass
+routing	review 20: historical wiki-derived turns are sent to the planner only with their original revision intact	tests/workflow-chat.test.ts#L577	pass
+routing	review 21: a Google reconnect during or after a Gmail read never relabels evidence, drafts or answers	tests/workflow-chat.test.ts#L591	pass
+routing	review 28: a crash after the terminal save is finalized later; cancelled/stale/privacy-invalid runs never are	tests/workflow-chat.test.ts#L617	pass
+routing	review 31: forgotten or expired source evidence disqualifies verified reuse and purges dependent runs	tests/workflow-chat.test.ts#L640	pass
+routing	review 18/19: request IDs are bound to body/scope/privacy; concurrent direct asks plan once	tests/workflow-chat.test.ts#L656	pass
+routing	review 22: a never-settling draft is bounded by the tick; a late draft is reconciled by its stable key, never redrafted	tests/workflow-chat.test.ts#L672	pass
+routing	review 28: candidate creation is atomically bound to the still-existing run; a delete between precheck and insert never recreates it	tests/workflow-chat.test.ts#L689	pass
+routing	review 21: Drive identity is captured before the read and a reconnect mid-read attributes nothing	tests/workflow-chat.test.ts#L712	pass
+routing	review 33: a learning off→on toggle during a delayed plan/run revokes its learning claim; ad-hoc execution still completes	tests/workflow-chat.test.ts#L731	pass
+routing	review 33: a restarted request keeps its original learning identity across an off→on toggle	tests/workflow-chat.test.ts#L755	pass
+routing	review 33: a request admitted while learning was off never learns after learning is enabled	tests/workflow-chat.test.ts#L777	pass
+routing	review 33: an off→on toggle between the finalization precheck and the insert never recreates a candidate	tests/workflow-chat.test.ts#L793	pass
+routing	review 33: stale direct-template admission is refused after a learning toggle; the current generation is admitted	tests/workflow-chat.test.ts#L809	pass
+routing	review 34: forgetting a memory purges nested workflow-run lineage and runs that recalled its dependent messages	tests/workflow-chat.test.ts#L833	pass
+routing	review 34: forgetting a wiki-page purges nested workflow-run lineage and runs that recalled its dependent messages	tests/workflow-chat.test.ts#L833	pass
+routing	review 32: a client-ID request is bound to its original head; an unrelated newer turn refuses it before planning or append	tests/workflow-chat.test.ts#L865	pass
+routing	review 32: a client-ID retry after its own committed answer is an immutable replay; linked resumption still advances	tests/workflow-chat.test.ts#L888	pass
+routing	review 32: replaying an approval-linked client request resumes the run without a duplicate append or draft	tests/workflow-chat.test.ts#L900	pass
+routing	review 32: after an unrelated newer turn, replaying an approval-linked client request returns the saved answer without advancing or drafting	tests/workflow-chat.test.ts#L915	pass
+routing	review 32: an unrelated turn after the replay head read (at claim) blocks linked progress and drafts atomically	tests/workflow-chat.test.ts#L944	pass
+routing	review 32: an unrelated turn after the replay head read (at draft) blocks linked progress and drafts atomically	tests/workflow-chat.test.ts#L944	pass
+routing	review 32: an unrelated turn after the replay head read (at save) blocks linked progress and drafts atomically	tests/workflow-chat.test.ts#L944	pass
+routing	review 32: an unrelated turn after initial client-ID admission (at claim) blocks reads/drafts and retires the run	tests/workflow-chat.test.ts#L963	pass
+routing	review 32: an unrelated turn after initial client-ID admission (at draft) blocks reads/drafts and retires the run	tests/workflow-chat.test.ts#L963	pass
+routing	review 32: an unrelated turn after initial client-ID admission (at save) blocks reads/drafts and retires the run	tests/workflow-chat.test.ts#L963	pass
+routing	review 36: a same-ID caller reclaims a dead claimant's expired planning lease under the remaining budget	tests/workflow-chat.test.ts#L976	pass
+routing	review 36: an exhausted planning budget makes no extra call after the lease expires	tests/workflow-chat.test.ts#L991	pass
+routing	review 37: simultaneous same-ID callers past the head precheck commit exactly one pair and return the same saved IDs	tests/workflow-chat.test.ts#L1011	pass
+routing	overlapping no-ID chat calls save one fingerprinted run and one conversation pair	tests/workflow-chat.test.ts#L1025	pass
+routing	model-first chat recovers a saved multi-step run after reopening the database without a client ID	tests/workflow-chat.test.ts#L1039	pass
+routing	review 37: an unrelated turn after the precheck and before the commit claim writes no stale pair	tests/workflow-chat.test.ts#L1068	pass
+routing	review 37: the append commit claim keeps every provenance guard and never leaves a claim behind	tests/workflow-chat.test.ts#L1078	pass
+routing	release integration: a bare Gmail search starts a fresh workflow after a calendar clarification	tests/workflow-chat.test.ts#L1102	pass
+routing	ask(): a successful adaptive workflow answer records exactly one durable outcome correction anchor	tests/workflow-chat.test.ts#L1114	pass
+routing	feedback: unsupported workflow answers also get an anchor; replay is idempotent and a forgotten chat cannot resurrect it	tests/workflow-chat.test.ts#L1124	pass
+routing	feedback: a machine-flagged synthetic memory never enters planner lineage; an unflagged QA work note still does	tests/workflow-chat.test.ts#L1145	pass
+routing	feedback R12: a committed workflow answer missing its outcome is reconciled exactly once on same-ID replay; forgotten context is not resurrected	tests/workflow-chat.test.ts#L1155	pass
+routing	feedback R12 observer: replay re-runs the idempotent observer for an existing outcome whose observation was lost; duplicates and opt-out are blocked	tests/workflow-chat.test.ts#L1178	pass
+routing	feedback R1 transport observer: an executor replay repairs a lost habit observation for an existing outcome idempotently; opt-out and forget block it	tests/workflow-chat.test.ts#L1217	pass
+routing	evidence path: links.read fetches a web citation URL only under the unchanged allowlist	tests/workflow-chat.test.ts#L1257	pass
+routing	evidence path: web.research v2 invalidates old research templates; other families keep their versions	tests/workflow-chat.test.ts#L1277	pass
+routing	empty public research suggests a better public query and leaves dependent work blocked	tests/workflow-chat.test.ts#L1282	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (action receipt storage unavailable)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (button rate limited)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (button response lost)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (implicit cross-app request)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (invitation changed on refresh)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (invitation removed on refresh)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (model chooses not to launch)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (model invents a write)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (normal)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (post rate limited)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (post response lost)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (posting interrupted)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (relinked while waiting)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (reopen active workflow check after source change)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (reopen active workflow check)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (resume named web plan)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (stop named web plan after attempt)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (stop named web plan before approval)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (Telegram approval during quiet hours)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (Telegram stop before approval)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (Telegram stop during relink)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (Telegram then cancel)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (unrelated inbox refresh)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (web approval during quiet hours)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (web approval on an older plan)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (web approval then cancel)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (web approval then relink)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (web approval verified immediately in quiet hours)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (web approval verified immediately then relinked)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (web approval verified immediately with prearmed watch)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (web approval verified immediately)	tests/workflow-chat.test.ts#L1294	pass
+routing	Telegram resumes a Gmail-to-Calendar-to-Gmail plan after independent readback (web approval)	tests/workflow-chat.test.ts#L1294	pass
+routing	a reviewed Calendar step preserves private visibility and the full spoken time range	tests/workflow-chat.test.ts#L1838	pass
+routing	Telegram closes a captured commitment only after both separately approved actions are verified	tests/workflow-chat.test.ts#L1852	pass
+routing	workflow progress keeps the original chat and evidence boundaries across replies	tests/workflow-chat.test.ts#L2124	pass
+routing	an exact title shared across private chats cannot select either plan for stopping	tests/workflow-chat.test.ts#L2153	pass
+routing	cancelling a workflow invalidates the write authority of its already reviewed draft	tests/workflow-chat.test.ts#L2171	pass
+routing	Telegram can finish a named commitment after independent verification of a single reviewed Calendar event	tests/workflow-chat.test.ts#L2193	pass
+routing	Telegram verifies the approved Gmail send and the exact recipient reply as separate commitments	tests/workflow-chat.test.ts#L2320	pass
+routing	Telegram follows the exact reviewed Google Task until the original account verifies completion	tests/workflow-chat.test.ts#L2579	pass
+routing	Telegram follows the exact reviewed Google Task until the original account verifies completion across chats	tests/workflow-chat.test.ts#L2579	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with cross-chat web	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with cross-chat web verified during quiet hours	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with cross-chat web with a forgotten chat	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with Telegram	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with Telegram with a new pairing	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with web	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with web verified and claimed manually	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with web verified before forget	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with web verified before relink	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with web verified before the commitment was linked	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with web verified during quiet hours	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with web verified immediately	tests/workflow-chat.test.ts#L2744	pass
+routing	A reviewed Notion commitment keeps exact receipt and channel boundaries with web with a forgotten chat	tests/workflow-chat.test.ts#L2744	pass
+shopping	grocery enrollment and explicit consent precede any merchant read, bounded selections and inclusive GBP ceiling	tests/student-grocery.test.ts#L24	pass
+shopping	natural text interpretation is private and read-only, keeps unmatched lines and blocks unsupported constraints	tests/student-grocery.test.ts#L38	pass
+shopping	strict budget rejects equality, inclusive default remains unchanged, and strict cannot be edited on open or cancel	tests/student-grocery.test.ts#L57	pass
+shopping	a reviewed basket can create one exact private follow-up with read-only status and no merchant work	tests/student-grocery.test.ts#L67	pass
+shopping	one quote cannot claim two follow-up times; conflict status shows actual schedule after edits	tests/student-grocery.test.ts#L92	pass
+shopping	follow-up tokens are private, source-bound, expire at the due time, and cannot revive a forgotten commitment	tests/student-grocery.test.ts#L113	pass
+shopping	a confirmed follow-up stays acknowledged after basket change and forgetting leaves a non-revivable tombstone	tests/student-grocery.test.ts#L125	pass
+shopping	two independent reviews, real identity guard, concurrent/replayed clicks and unchanged offers	tests/student-grocery.test.ts#L143	pass
+shopping	changed price, unavailable pack, changed budget, unsupported handoff, expiry and cancellation withhold the link	tests/student-grocery.test.ts#L159	pass
+shopping	student route verifies a real public split-pea offer and returns a link without opening it	tests/student-grocery.test.ts#L170	pass
+shopping	removal of the workspace grant during offer verification cannot release even a valid merchant link	tests/student-grocery.test.ts#L193	pass
+shopping	signed students independently compare only current exact UK variants under the requested cap	tests/student-shoe-comparison.test.ts#L25	pass
+shopping	comparison handles down without claiming unverified offers	tests/student-shoe-comparison.test.ts#L35	pass
+shopping	comparison handles empty without claiming unverified offers	tests/student-shoe-comparison.test.ts#L35	pass
+shopping	comparison handles price without claiming unverified offers	tests/student-shoe-comparison.test.ts#L35	pass
+shopping	comparison handles redirect without claiming unverified offers	tests/student-shoe-comparison.test.ts#L35	pass
+shopping	comparison handles region without claiming unverified offers	tests/student-shoe-comparison.test.ts#L35	pass
+shopping	comparison handles stale without claiming unverified offers	tests/student-shoe-comparison.test.ts#L35	pass
+shopping	comparison handles stock without claiming unverified offers	tests/student-shoe-comparison.test.ts#L35	pass
+shopping	comparison handles wrong-id without claiming unverified offers	tests/student-shoe-comparison.test.ts#L35	pass
+shopping	comparison handles wrong-size without claiming unverified offers	tests/student-shoe-comparison.test.ts#L35	pass
+shopping	revocation during a public read suppresses all results and further provider calls	tests/student-shoe-comparison.test.ts#L40	pass

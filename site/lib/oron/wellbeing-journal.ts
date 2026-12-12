@@ -1,32 +1,35 @@
-import {studentMutationGuard,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
 import { HttpError } from './auth';
 import { localDateTime, validTimeZone } from './schedule-time';
-import { db, get, keyGet, seal, settings, unseal } from './store';
+import { db, get, keyGet, seal, settings, unseal, type Data } from './store';
 
 const KIND = 'wellbeing-journal';
 const LIMIT = 200;
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const consentKey = (owner: string) => `wellbeing-journal-consent:${owner}`;
 const encryptionScope = (owner: string) => `${owner}:wellbeing-journal`;
-const consentSql = "EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.enabled')=1)";
 
 type Preferences = { enabled: boolean; overview: boolean };
-type StoredPreferences = Preferences & { revision?: string; revisionAware?: boolean };
+type StoredPreferences = Preferences & { revision?: string; revisionAware?: boolean; generation?:number };
 type JournalInput = { date: string; mood: number | null; note: string; prompt?: string; growthGoal?: string; nextStep?: string };
 export type JournalEntry = JournalInput & { id: string; revision: string };
 type Target = { id: string; revision: string };
 
-type ConsentSnapshot = { raw: string | null; preferences: Preferences; revision: string | null; revisionAware: boolean };
-async function consentSnapshot(owner: string): Promise<ConsentSnapshot> {
-  const raw = await keyGet(consentKey(owner));
-  if (!raw) return {raw:null,preferences:{enabled:false,overview:false},revision:null,revisionAware:false};
+type ConsentSnapshot = { raw: string | null; preferences: Preferences; revision: string | null; revisionAware: boolean; generation:number };
+async function consentSnapshotFromRaw(raw:string|null):Promise<ConsentSnapshot>{
+  if (!raw) return {raw:null,preferences:{enabled:false,overview:false},revision:null,revisionAware:false,generation:0};
   const value = JSON.parse(raw) as StoredPreferences;
   const revision = typeof value.revision === 'string' && ID.test(value.revision)
     ? value.revision
     : 'legacy:' + Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))),byte=>byte.toString(16).padStart(2,'0')).join('');
-  return {raw,preferences:{enabled:value.enabled === true,overview:value.enabled === true && value.overview === true},revision,revisionAware:value.revisionAware === true};
+  return {raw,preferences:{enabled:value.enabled === true,overview:value.enabled === true && value.overview === true},revision,revisionAware:value.revisionAware === true,generation:Number.isSafeInteger(value.generation)&&value.generation!>=0?value.generation!:0};
 }
-async function preferences(owner: string): Promise<Preferences> { return (await consentSnapshot(owner)).preferences; }
+async function consentSnapshot(owner: string): Promise<ConsentSnapshot> { return consentSnapshotFromRaw(await keyGet(consentKey(owner))); }
+function assertJournalRevision(value:Data,snapshot:ConsentSnapshot){
+  const supplied=Object.hasOwn(value,'preferencesRevision');
+  if((supplied&&value.preferencesRevision!==snapshot.revision)||(snapshot.generation>0&&(!supplied||value.preferencesRevision!==snapshot.revision)))
+    throw new HttpError(409,'Your journal changed. Refresh before writing.');
+}
 
 function noMorePermissive(next:Preferences,current:Preferences) {
   return (!next.enabled||current.enabled)&&(!next.overview||current.overview);
@@ -50,13 +53,13 @@ export async function saveJournalPreferences(owner: string, value: Partial<Prefe
   if(next.enabled===current.preferences.enabled&&next.overview===current.preferences.overview){
     if(versioned&&!current.revisionAware){
       const revision=current.revision&&ID.test(current.revision)?current.revision:crypto.randomUUID();
-      await writePreferences(owner,current.raw,JSON.stringify({...next,revision,revisionAware:true}),grant);
+      await writePreferences(owner,current.raw,JSON.stringify({...next,revision,revisionAware:true,generation:current.generation}),grant);
       return next;
     }
     return next;
   }
   const revision=crypto.randomUUID();
-  await writePreferences(owner,current.raw,JSON.stringify({...next,revision,...(versioned||current.revisionAware?{revisionAware:true}:{})}),grant);
+  await writePreferences(owner,current.raw,JSON.stringify({...next,revision,...(versioned||current.revisionAware?{revisionAware:true}:{}),generation:current.generation}),grant);
   return next;
 }
 
@@ -95,8 +98,10 @@ function targetIsValid(target: Target) {
   return typeof target.id === 'string' && ID.test(target.id) && typeof target.revision === 'string' && ID.test(target.revision);
 }
 
-export async function writeJournalEntry(owner: string, value: Partial<JournalInput> & {requestId?:string}, target: Target | null, now = Date.now(),grant?:StudentGrant): Promise<JournalEntry> {
-  if (!(await preferences(owner)).enabled) throw new HttpError(409,'Enable your private journal before adding or editing an entry.');
+export async function writeJournalEntry(owner: string, value: Partial<JournalInput> & {requestId?:string;preferencesRevision?:unknown}, target: Target | null, now = Date.now(),grant?:StudentGrant): Promise<JournalEntry> {
+  const consent=await consentSnapshot(owner);
+  if (!consent.preferences.enabled) throw new HttpError(409,'Enable your private journal before adding or editing an entry.');
+  assertJournalRevision(value as Data,consent);
   if (target && !targetIsValid(target)) throw new HttpError(400,'Choose a valid journal entry and revision.');
   const entry = validateEntry(value, await journalDate(owner,now));
   if (target && (value.prompt === undefined || value.growthGoal === undefined || value.nextStep === undefined)) {
@@ -114,8 +119,8 @@ export async function writeJournalEntry(owner: string, value: Partial<JournalInp
   const data = JSON.stringify({revision,payload:await seal(JSON.stringify(entry),encryptionScope(owner))});
   const guard=studentMutationGuard(grant);
   if (target) {
-    const result = await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND ${consentSql}${guard.sql}`)
-      .bind(data,now,owner,KIND,id,target.revision,consentKey(owner),...guard.bindings).run();
+    const result = await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}`)
+      .bind(data,now,owner,KIND,id,target.revision,consentKey(owner),consent.raw,...guard.bindings).run();
     if (!result.meta.changes) throw new HttpError(409,'This entry or your consent changed. Refresh and try again.');
   } else if (value.requestId !== undefined) {
     if (typeof value.requestId !== 'string' || !ID.test(value.requestId)) throw new HttpError(400,'Reopen the journal to start a new entry.');
@@ -123,16 +128,17 @@ export async function writeJournalEntry(owner: string, value: Partial<JournalInp
     // A receipt contains only a random record ID. It prevents a late retry from recreating a removed entry.
     const [, inserted] = await db().batch([
       db().prepare(`INSERT OR IGNORE INTO keys(key,value,updated_at)
-        SELECT ?,?,? WHERE ${consentSql} AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?${guard.sql}`)
-        .bind(key,id,now,consentKey(owner),owner,KIND,LIMIT,...guard.bindings),
+        SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?${guard.sql}`)
+        .bind(key,id,now,consentKey(owner),consent.raw,owner,KIND,LIMIT,...guard.bindings),
       db().prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
-        SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM keys WHERE key=? AND value=?)${guard.sql}`)
-        .bind(id,owner,KIND,data,now,now,key,id,...guard.bindings),
+        SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM keys WHERE key=? AND value=?) AND (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}`)
+        .bind(id,owner,KIND,data,now,now,key,id,consentKey(owner),consent.raw,...guard.bindings),
     ]);
     if (!inserted.meta.changes) {
       const savedId = await keyGet(key);
       const saved = savedId ? await get(owner,KIND,savedId) : null;
-      if (saved && (await preferences(owner)).enabled) {
+      const current=await consentSnapshot(owner);
+      if (saved && current.raw===consent.raw && current.preferences.enabled) {
         const stored = JSON.parse(await unseal(String(saved.payload),encryptionScope(owner))) as JournalInput;
         if (stored.date===entry.date && stored.mood===entry.mood && stored.note===entry.note && stored.prompt===entry.prompt && stored.growthGoal===entry.growthGoal && stored.nextStep===entry.nextStep)
           return {id:saved.id,revision:String(saved.revision),...stored};
@@ -141,19 +147,82 @@ export async function writeJournalEntry(owner: string, value: Partial<JournalInp
     }
   } else {
     const result = await db().prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
-      SELECT ?,?,?,?,?,? WHERE ${consentSql} AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?${guard.sql}`)
-      .bind(id,owner,KIND,data,now,now,consentKey(owner),owner,KIND,LIMIT,...guard.bindings).run();
+      SELECT ?,?,?,?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?${guard.sql}`)
+      .bind(id,owner,KIND,data,now,now,consentKey(owner),consent.raw,owner,KIND,LIMIT,...guard.bindings).run();
     if (!result.meta.changes) throw new HttpError(409,'Your consent changed or the journal has reached 200 entries. Refresh to review.');
   }
   return { id, revision, ...entry };
 }
 
 export async function removeJournalEntry(owner: string, target: Target,grant?:StudentGrant) {
+  const consent=await consentSnapshot(owner);
   const guard=studentMutationGuard(grant);
   if (!targetIsValid(target)) throw new HttpError(400,'Choose a valid journal entry and revision.');
-  const result=await db().prepare(`DELETE FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=?${guard.sql}`)
-    .bind(owner,KIND,target.id,target.revision,...guard.bindings).run();
+  const result=await db().prepare(`DELETE FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}`)
+    .bind(owner,KIND,target.id,target.revision,consentKey(owner),consent.raw,...guard.bindings).run();
   if (!result.meta.changes && await get(owner,KIND,target.id)) throw new HttpError(409,'This entry changed. Refresh before removing it.');
+}
+
+type JournalClearEntry={id:string;revision:string};
+type JournalClearReview={id:string;expiresAt:number;preferencesRaw:string|null;preferencesRevision:string|null;generation:number;grantGeneration:string|null;entries:JournalClearEntry[]};
+const clearContext=(owner:string)=>owner+':wellbeing-journal-clear';
+const clearReceiptKey=(owner:string,id:string)=>`wellbeing-journal-clear-receipt:${owner}:${id}`;
+function validClearReview(value:unknown):value is JournalClearReview{
+ if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ const row=value as Record<string,unknown>;
+ return typeof row.id==='string'&&ID.test(row.id)&&Number.isSafeInteger(row.expiresAt)&&typeof row.expiresAt==='number'&&
+  (row.preferencesRaw===null||typeof row.preferencesRaw==='string')&&(row.preferencesRevision===null||typeof row.preferencesRevision==='string')&&
+  Number.isSafeInteger(row.generation)&&typeof row.generation==='number'&&row.generation>=0&&(row.grantGeneration===null||typeof row.grantGeneration==='string')&&Array.isArray(row.entries)&&row.entries.length<=LIMIT&&
+  row.entries.every(entry=>!!entry&&typeof entry==='object'&&!Array.isArray(entry)&&typeof entry.id==='string'&&ID.test(entry.id)&&typeof entry.revision==='string'&&ID.test(entry.revision));
+}
+function clearSetFence(owner:string,entries:JournalClearEntry[]){
+ const expected=JSON.stringify(entries.map(entry=>[entry.id,entry.revision]));
+ return {sql:" AND (SELECT json_group_array(json_array(id,json_extract(data,'$.revision'))) FROM (SELECT id,data FROM records WHERE owner=? AND kind=? ORDER BY id))=?",bindings:[owner,KIND,expected]};
+}
+async function clearReceipt(owner:string,id:string){
+ const raw=await keyGet(clearReceiptKey(owner,id));
+ if(!raw)return null;
+ try{const value=JSON.parse(raw) as {id?:unknown;clearedAt?:unknown};return value.id===id&&Number.isSafeInteger(value.clearedAt)?{phase:'cleared' as const,clearedAt:value.clearedAt as number}:null;}catch{return null;}
+}
+export async function reviewJournalClear(owner:string,value:Data,now=Date.now(),grant?:StudentGrant){
+ if(!value||Object.keys(value).some(key=>!['operation','preferencesRevision'].includes(key))||value.operation!=='review')throw new HttpError(400,'Review the exact journal clear request.');
+ const consent=await consentSnapshot(owner);
+ if(value.preferencesRevision!==consent.revision)throw new HttpError(409,'Your journal changed. Refresh before reviewing a clear.');
+ const rows=(await db().prepare('SELECT id,data FROM records WHERE owner=? AND kind=? ORDER BY id LIMIT ?').bind(owner,KIND,LIMIT+1).all<{id:string;data:string}>()).results;
+ if(rows.length>LIMIT)throw new HttpError(503,'The journal could not be reviewed for clearing.');
+ const entries=rows.map(row=>{const data=JSON.parse(row.data) as {revision?:unknown};if(typeof data.revision!=='string'||!ID.test(row.id)||!ID.test(data.revision))throw new HttpError(503,'The journal could not be reviewed for clearing.');return {id:row.id,revision:data.revision};});
+ const current=await consentSnapshot(owner);
+ if(current.raw!==consent.raw||current.generation!==consent.generation)throw new HttpError(409,'Your journal changed. Refresh before reviewing a clear.');
+ if(grant&&!await studentGrantCurrent(grant))throw new HttpError(404,'Journal unavailable.');
+ if(consent.generation>=Number.MAX_SAFE_INTEGER)throw new HttpError(409,'Refresh your journal before clearing it.');
+ const review:JournalClearReview={id:crypto.randomUUID(),expiresAt:now+10*60_000,preferencesRaw:consent.raw,preferencesRevision:consent.revision,generation:consent.generation,grantGeneration:grant?.generation??null,entries};
+ return {phase:'review' as const,token:await seal(JSON.stringify(review),clearContext(owner)),count:entries.length,expiresAt:review.expiresAt};
+}
+export async function confirmJournalClear(owner:string,value:Data,now=Date.now(),grant?:StudentGrant){
+ if(!value||Object.keys(value).some(key=>key!=='operation'&&key!=='token')||value.operation!=='confirm'||typeof value.token!=='string'||value.token.length>48_000)throw new HttpError(400,'Confirm the current journal clear review.');
+ let review:JournalClearReview;
+ try{const parsed=JSON.parse(await unseal(value.token,clearContext(owner))) as unknown;if(!validClearReview(parsed))throw new Error('invalid review');review=parsed;}
+ catch{throw new HttpError(409,'This journal clear review expired or changed.');}
+ if(review.grantGeneration!==(grant?.generation??null))throw new HttpError(409,'Your journal access changed. Review the clear again.');
+ const receipt=await clearReceipt(owner,review.id);if(receipt)return receipt;
+ if(review.expiresAt<=now)throw new HttpError(409,'This journal clear review expired. Refresh your journal before clearing it.');
+ const consent=await consentSnapshot(owner);
+ if(consent.raw!==review.preferencesRaw||consent.revision!==review.preferencesRevision||consent.generation!==review.generation){const recovered=await clearReceipt(owner,review.id);if(recovered)return recovered;throw new HttpError(409,'Your journal changed. Refresh before confirming the clear.');}
+ if(grant&&!await studentGrantCurrent(grant))throw new HttpError(404,'Journal unavailable.');
+ const nextRaw=JSON.stringify({enabled:false,overview:false,revision:review.id,revisionAware:true,generation:review.generation+1});
+ const fence=clearSetFence(owner,review.entries),guard=studentMutationGuard(grant),receiptKey=clearReceiptKey(owner,review.id);
+ await db().batch([
+  db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE ? > round(unixepoch('subsec')*1000) AND (SELECT value FROM keys WHERE key=?) IS ?${fence.sql}${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+   .bind(consentKey(owner),nextRaw,now,review.expiresAt,consentKey(owner),review.preferencesRaw,...fence.bindings,...guard.bindings),
+  db().prepare('DELETE FROM records WHERE owner=? AND kind=? AND (SELECT value FROM keys WHERE key=?) IS ?'+guard.sql)
+   .bind(owner,KIND,consentKey(owner),nextRaw,...guard.bindings),
+  db().prepare('INSERT OR IGNORE INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?')
+   .bind(receiptKey,JSON.stringify({id:review.id,clearedAt:now}),now,consentKey(owner),nextRaw),
+ ]);
+ const result=await clearReceipt(owner,review.id);
+ if(!result)throw new HttpError(409,'Your journal changed. Refresh before confirming the clear.');
+ if(grant&&!await studentGrantCurrent(grant))throw new HttpError(404,'Journal unavailable.');
+ return result;
 }
 
 function median(values: number[]) {
@@ -219,7 +288,7 @@ function describeWeek(entries: JournalEntry[], through: string) {
   return {period:{start:earliest,end:through},entryCount:recent.length,ratingCount:ratings.length,dates,evidence:current.evidence,range,comparison,growth};
 }
 
-export async function readJournal(owner: string, now = Date.now(), through?: unknown) {
+export async function readJournal(owner: string, now = Date.now(), through?: unknown,grant?:StudentGrant) {
   const selected=await consentSnapshot(owner);
   const today=await journalDate(owner,now);
   const reportEnd=reportThrough(through,today);
@@ -233,7 +302,12 @@ export async function readJournal(owner: string, now = Date.now(), through?: unk
   }
   entries.sort((a,b)=>b.date.localeCompare(a.date));
   // A consent change in flight cannot turn a finished read into a new report.
-  const current = await consentSnapshot(owner);
+  const accessGuard=studentMutationGuard(grant);
+  const currentRow=await db().prepare(`SELECT (SELECT value FROM keys WHERE key=?) AS raw WHERE 1=1${accessGuard.sql}`)
+    .bind(consentKey(owner),...accessGuard.bindings).first<{raw:string|null}>();
+  if(!currentRow)throw new HttpError(404,'Journal unavailable.');
+  const current=await consentSnapshotFromRaw(currentRow.raw);
+  if(selected.generation!==current.generation)return {preferences:current.preferences,preferencesRevision:current.revision,today,entries:[],overview:null};
   const stableConsent=selected.raw===current.raw;
   return {preferences:current.preferences,preferencesRevision:current.revision,today,entries,overview:stableConsent&&selected.preferences.overview&&current.preferences.overview ? describeWeek(entries,reportEnd) : null};
 }

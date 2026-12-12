@@ -9,7 +9,7 @@ import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from '../../site/tests/student-telegram-fixture.ts';
 import {createService, readConfig, TICK_PATH} from '../index.mjs';
 
-test('unattended service timer sends each due student goal and one opted-in group alert exactly once across two signed HTTP wake-ups', {timeout: 65000}, async t => {
+test('unattended service timer sends each due student goal, including an invited student, once across signed wakes', {timeout: 65000}, async t => {
   const networkFetch = globalThis.fetch;
   const fixture = await studentTelegramFixture();
   t.after(fixture.close);
@@ -37,6 +37,13 @@ test('unattended service timer sends each due student goal and one opted-in grou
   }
   await fixture.link('student-a', 101);
   await fixture.link('student-b', 202);
+  const invited='student-from-invite',invitePath='/api/student-workspace/invitation';
+  const issued=await fixture.request('private-owner','/api/student-invitations','POST',{operation:'create',email:invited+'@example.test'});
+  assert.equal(issued.status,200);
+  const {code}=await issued.json();
+  const accepted=await fixture.request(invited,invitePath,'POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+  assert.equal(accepted.status,200);
+  await fixture.link(invited,303);
   const preferencesPath='/api/student-workspace/notification-preferences';
   const initialPreferences=await (await fixture.request('student-a',preferencesPath)).json();
   const quietHours={start:'22:00',end:'07:00'};
@@ -48,6 +55,7 @@ test('unattended service timer sends each due student goal and one opted-in grou
   const algebra = await createGoal('student-a', 'Private algebra', true);
   const nextStepGoal = await createGoal('student-a', 'Private next-step review', true);
   const history = await createGoal('student-b', 'Private history', true);
+  const invitedGoal = await createGoal(invited, 'Invited student physics', true);
   await createGoal('student-a', 'Web only biology', false);
   Object.assign(env,{GROUP_COORDINATION_PREVIEW:'pilot',GROUP_COORDINATION_PILOT_PARTICIPANTS:'["student-a","student-b"]',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'["student-b"]'});
   const groupPath='/api/group-coordination';
@@ -106,13 +114,14 @@ test('unattended service timer sends each due student goal and one opted-in grou
   const member=await (await fixture.request('student-b',board)).json();
   assert.equal(member.notices[0].delivery,'sent');
   const goalSends=fixture.sends.filter(send=>!groupAlerts.includes(send));
-  assert.deepEqual(goalSends.map(send => send.chatId).sort(), ['101', '101', '202']);
+  assert.deepEqual(goalSends.map(send => send.chatId).sort(), ['101', '101', '202', '303']);
   assert.match(goalSends.find(send => send.chatId === '101'&&send.text.includes('Private algebra')).text, /Private algebra/);
   const nextStepAlert=goalSends.find(send=>send.chatId==='101'&&send.text.includes('Private next-step review'));
   assert.ok(nextStepAlert);
   assert.match(goalSends.find(send => send.chatId === '202').text, /Private history/);
+  assert.match(goalSends.find(send => send.chatId === '303').text, /Invited student physics/);
   assert.doesNotMatch(JSON.stringify(fixture.sends), /Web only biology/);
-  for (const [student, id] of [['student-a', algebra], ['student-b', history]]) {
+  for (const [student, id] of [['student-a', algebra], ['student-b', history], [invited, invitedGoal]]) {
     const {goals} = await goalApi(student);
     const latest = goals.find(goal => goal.id === id).telegram.latest;
     assert.equal(latest.status, 'sent');
@@ -179,6 +188,7 @@ test('unattended service timer sends each due student goal and one opted-in grou
   const replies = [
     {actor: 'student-a', chat: 101, goal: algebra, text: 'step done', status: 'completed'},
     {actor: 'student-b', chat: 202, goal: history, text: 'defer this step', status: 'deferred'},
+    {actor: invited, chat: 303, goal: invitedGoal, text: 'step done', status: 'completed'},
   ];
   for (const [index, {actor, chat, goal, text, status}] of replies.entries()) {
     const current = (await goalApi(actor)).goals.find(item => item.id === goal);

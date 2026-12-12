@@ -18,7 +18,7 @@ test('student appointments require a current date lookup, exact review and one s
  const f=await studentAppointmentFixture();t.after(f.close);
  const allowed=actors=>{env.STUDENT_APPOINTMENT_PARTICIPANTS=JSON.stringify(actors);};
  allowed(['student-a']);
- let hold,dropBrowserAck=false;
+ let hold,dropBrowserAck=false;const recoveryRequests=[];
  const entry='/student-appointment.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'student-appointment',resolveId(id){if(id===entry)return '\0student-appointment';},
@@ -36,8 +36,9 @@ test('student appointments require a current date lookup, exact review and one s
   });
   await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
   await page.route('**/api/**',async route=>{
-   const req=route.request(),res=await f.request(actor,new URL(req.url()).pathname,req.method(),req.postData()?req.postDataJSON():undefined);
-   const body=await res.text(),op=req.postData()?req.postDataJSON().operation:null;
+   const req=route.request(),requestBody=req.postData()?req.postDataJSON():undefined,res=await f.request(actor,new URL(req.url()).pathname,req.method(),requestBody);
+   const body=await res.text(),op=requestBody?.operation;
+   if(op==='recover-confirmed')recoveryRequests.push({actor,body:requestBody});
    if(op==='slots'&&hold&&actor==='student-a'){
     const barrier=hold;hold=null;barrier.ready();await barrier.promise;
    }
@@ -115,5 +116,40 @@ test('student appointments require a current date lookup, exact review and one s
  allowed(['student-b']);await date(a).fill(later);await lookup(a);
  await panel(a).getByRole('alert').filter({hasText:'unavailable'}).waitFor();assert.equal(await panel(a).getByRole('article').count(),0);
  await rowB.getByRole('status').filter({hasText:'Test booking refused.'}).waitFor();
+
+ allowed(['student-a','student-b']);
+ const accessPath='/api/student-workspace-access',accessResponse=await f.request('private-owner',accessPath),accessData=await accessResponse.json();
+ const firstAccess=accessData.participants.find(item=>item.actor==='student-a');
+ const revoked=await f.request('private-owner',accessPath,'POST',{actor:'student-a',active:false,generation:firstAccess.generation});
+ assert.equal(revoked.status,200);const revokedData=await revoked.json(),revokedGeneration=revokedData.participants.find(item=>item.actor==='student-a').generation;
+ const restored=await f.request('private-owner',accessPath,'POST',{actor:'student-a',active:true,generation:revokedGeneration});
+ assert.equal(restored.status,200);const restoredGeneration=(await restored.json()).participants.find(item=>item.actor==='student-a').generation;
+ const aBinding=f.settings.bindings.find(item=>item.actor==='student-a');aBinding.generation=restoredGeneration;f.configure();
+ const readsBeforeRecoveryMount=f.reads.length;
+ await a.reload();await panel(a).getByRole('button',{name:'Recover previous test appointment'}).waitFor();
+ assert.equal(f.reads.length,readsBeforeRecoveryMount,'a recoverable receipt does not trigger provider reads on mount');
+ assert.equal(await panel(a).getByRole('article').count(),0,'the older receipt remains hidden until explicitly recovered');
+ const postsBeforeRecovery=f.posts.length;
+ aBinding.customerId=32;f.configure();
+ await panel(a).getByRole('button',{name:'Recover previous test appointment'}).click();
+ await panel(a).getByRole('button',{name:'Recover previous test appointment'}).waitFor({state:'detached'});
+ assert.equal(await panel(a).getByText('Verified sandbox booking · Reference '+receipt.receipt,{exact:true}).count(),0,'a stale sandbox binding must not reveal an old receipt');
+ assert.equal(f.posts.length,postsBeforeRecovery);aBinding.customerId=31;f.configure();
+
+ await a.reload();await panel(a).getByRole('button',{name:'Recover previous test appointment'}).waitFor();
+ const peerReads=f.reads.length,peerAttempt=await f.request('student-b',endpoint,'POST',{operation:'recover-confirmed'}),peerText=await peerAttempt.text();
+ assert.equal(await panel(b).getByRole('button',{name:'Recover previous test appointment'}).count(),0,'a peer does not see the recovery affordance');
+ assert.ok(!peerText.includes(receipt.id)&&!peerText.includes(String(receipt.receipt)),'a peer recovery attempt must not disclose another account’s receipt');
+ assert.equal(f.reads.length,peerReads);assert.equal(f.posts.length,postsBeforeRecovery);
+
+ const readsBeforeExplicitRecovery=f.reads.length;
+ await panel(a).getByRole('button',{name:'Recover previous test appointment'}).click();
+ const recoveredCard=panel(a).getByRole('article');
+ await recoveredCard.getByRole('status').filter({hasText:'Verified sandbox booking · Reference '+receipt.receipt}).waitFor();
+ await recoveredCard.getByRole('button',{name:'Reschedule test appointment'}).waitFor();
+ assert.deepEqual(recoveryRequests.at(-1),{actor:'student-a',body:{operation:'recover-confirmed'}});
+ assert.equal(f.posts.length,postsBeforeRecovery,'recovery is read-only and does not create another provider appointment');
+ assert.ok(f.reads.length>readsBeforeExplicitRecovery,'explicit receipt recovery rechecks the existing provider booking');
+ assert.equal(await panel(a).getByRole('button',{name:'Recover previous test appointment'}).count(),0);
  assert.deepEqual(errors,[]);
 });
