@@ -486,6 +486,11 @@ test('scoped recall validates the immediate neighbor without jumping to farther 
     { name: 'mixed sources', details: { sourceIds: ['selected','different'] }, allowed: false },
     { name: 'empty sources', details: { sourceIds: [] }, allowed: false },
     { name: 'source removed', details: { sourceIds: null }, allowed: false },
+    { name: 'null source member', details: { sourceIds: ['selected', null] }, allowed: false },
+    { name: 'unreadable source list', details: { sourceIds: 'undecodable' }, allowed: false },
+    { name: 'unreadable attachment IDs', details: { attachmentIds: 'undecodable' }, allowed: false },
+    { name: 'encoded empty attachment IDs', details: { attachmentIds: ' [ ] ' }, allowed: true },
+    { name: 'encoded occupied attachment IDs', details: { attachmentIds: '["legacy"]' }, allowed: false },
     { name: 'unscoped', details: { unscopedContext: true }, allowed: false },
     { name: 'legacy encoded upload', details: { attachments: '[{"id":"fixture-upload"}]' }, allowed: false },
     { name: 'attachment ref', details: { attachmentIds: ['fixture-upload'] }, allowed: false },
@@ -549,4 +554,76 @@ test('strict adjacent recall observes revocation before reading the exact neighb
   const result = await chats.search(owner,'race marker',{ selectedSourceIds: ['selected'], adjacent: true });
   assert.equal(checked, true);
   assert.deepEqual(result.matches.map(match=>[match.message.id,match.adjacent?.message.id]), [['anchor',undefined]]);
+});
+
+test('multi-term recall folds each candidate body once and keeps literal SQLite matching', async t => {
+  const { sqlite, chats } = fixture(t);
+  const chat = await chats.create('owner', 'fold-search');
+  await chats.ensureLegacy('owner');
+  const insert = sqlite.prepare("INSERT INTO records VALUES (?,?,'message',?,?,?)");
+  const bodies = ['Intro\0after', 'café calendar', '東京 planner', '愀戀挀', 'Event WALRUS', '北海道', '清單', 'école'];
+  const terms = ['after', 'café', '東京', 'ab', 'walrus', '北海道', '清單', 'école', 'notfound', 'second', 'third', 'fourth'];
+  for (const [index, content] of bodies.entries()) {
+    insert.run('fold-' + index, 'owner', JSON.stringify({ conversationId: chat.id, role: 'user', content }), index, index);
+  }
+  const oracle = sqlite.prepare("SELECT id FROM records WHERE kind='message' AND instr(lower(json_extract(data,'$.content')),?)>0");
+  const expected = terms.map(term => oracle.all(term).map(row => String(row.id)));
+  let folds = 0;
+  sqlite.function('lower', { deterministic: true }, value => {
+    folds++;
+    return String(value).replace(/[A-Z]/g, c => c.toLowerCase());
+  });
+  for (let width = 1; width <= terms.length; width++) {
+    const selected = terms.slice(-width);
+    folds = 0;
+    const { matches } = await chats.search('owner', selected.join(' '), { onlyConversationId: chat.id });
+    assert.deepEqual(matches.map(hit => hit.message.id).sort(), expected.slice(-width).flat().sort());
+    assert.equal(folds, bodies.length, 'one body projection per row at width ' + width);
+  }
+});
+
+test('selected-source search skips malformed provenance without losing valid matches', async t => {
+  const { sqlite, chats } = fixture(t);
+  const chat = await chats.create('owner', 'legacy-records');
+  await chats.ensureLegacy('owner');
+  const insert = sqlite.prepare("INSERT INTO records VALUES (?,?,'message',?,?,?)");
+  const valid = { conversationId: chat.id, role: 'user', content: 'Copper orchard', sourceIds: ['chosen'], unscopedContext: false };
+  insert.run('good', 'owner', JSON.stringify(valid), 1, 1);
+  const invalid = [
+    {sourceIds: [null]}, {sourceIds: ['chosen', null]}, {sourceIds: []}, {sourceIds: 'undecodable'},
+    {sourceIds: ['other']}, {attachmentIds: 'undecodable'}, {attachmentIds: '["old"]'}, {attachmentIds: ['old']},
+  ];
+  for (const [i, patch] of invalid.entries()) {
+    insert.run('legacy-' + i, 'owner', JSON.stringify({...valid, ...patch}), i + 2, i + 2);
+    for (const query of ['copper', 'orchard copper']) {
+      const { matches } = await chats.search('owner', query, {selectedSourceIds: ['chosen']});
+      assert.deepEqual(matches.map(hit => hit.message.id), ['good'], JSON.stringify(patch));
+    }
+  }
+});
+
+test('search applies the same private flag rule to anchors and their immediate neighbors', async t => {
+  const { sqlite, chats } = fixture(t);
+  const chat = await chats.create('owner', 'legacy-flags');
+  await chats.ensureLegacy('owner');
+  const insert = sqlite.prepare("INSERT INTO records VALUES (?,?,'message',?,?,?)");
+  const flags = [undefined, null, false, 0, '', true, 'false', '0', -1, 1.5, [], {}];
+  const valid = { conversationId: chat.id, sourceIds: ['selected'], unscopedContext: false };
+  const expected: string[] = [];
+  for (const [i, privateCalculation] of flags.entries()) {
+    for (const [j, role] of ['user', 'assistant'].entries()) {
+      const at = 2 * i + j + 1;
+      const id = role + i;
+      insert.run(id, 'owner', JSON.stringify({ ...valid, role, privateCalculation, content: 'Orchard marker' }), at, at);
+      if (!privateCalculation) expected.unshift(id);
+    }
+  }
+  for (const selectedSourceIds of [undefined, ['selected']]) {
+    const options = { selectedSourceIds, adjacent: true, limit: 50 };
+    const all = await chats.search('owner', 'orchard', options);
+    assert.equal(all.matches.length, 2 * flags.length);
+    const { matches } = await chats.search('owner', 'orchard marker', { ...options, excludePrivateCalculations: true });
+    assert.deepEqual(matches.map(hit => hit.message.id), expected);
+    assert.deepEqual(matches.map(hit => hit.adjacent?.message.id), expected.map((_, i) => expected[i ^ 1]));
+  }
 });

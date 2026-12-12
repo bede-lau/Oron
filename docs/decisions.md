@@ -1113,6 +1113,16 @@ The server and browser can format the same message on opposite sides of London m
 
 The three TfL features use the same search, list and disclosure structure. Reuse these through a typed panel and small server helpers. Keep lane-specific request dispatch, selection projections and ticket formats in the existing adapters. A single all-purpose controller would obscure where the three service contracts differ.
 
+## Share ordered slot defaults while retaining named components
+
+The same class merge and prop forwarding appeared in 18 more wrappers. Use a pure helper for those two operations. A generic component factory would also own component identity and prop inference, complicating refs and polymorphic Base UI rendering. Keeping each named wrapper preserves those contracts and permits new slots through local defaults. Explicit caller attributes still win, including data-slot. The helper has no lifecycle, data access or migration. The v401 differential fixture checks both native and Base UI families under headless WebKit.
+
+## Project search text once and validate legacy records before ranking
+
+Project SQLite text in a one-row subquery to avoid repeated JSON decoding for multi-term queries. This keeps current rows authoritative after deletion, import and row ID changes. A persistent posting index would require write and restore coordination. Bytewise matching could return false positives for UTF-16 text.
+
+A null array member can escape a SQL exclusion through three-valued logic. Require text source IDs and validate attachment ID shape before accepting a selected-source match. Share the same private calculation test for both roles, even for nonboolean legacy values. Test file uploads over loopback because intercepted WebKit multipart messages can omit the file bytes.
+
 ## 10 December · Watch the official Hope & Anchor event feed
 
 Use the venue’s documented Islington JSON feed and the existing signed student concert-watch flow. A bounded complete snapshot establishes which listings are current. Match an optional title phrase in Oron and keep the venue request fixed. The first accepted snapshot is silent. Later checks can alert on a newly seen matching event and link to its exact official listing. Label the published time as doors in London.
@@ -1266,3 +1276,7 @@ Include the Calendar correction from aa083209. A short answer can complete the p
 ### 12 December · One restaurant reminder per signed plan
 
 The v401 review and the earlier scoped handoff use different fields for the original plan identifier. Derive the current student-specific identifier and both older aliases from that original plan. Validate the signed destination before looking up a receipt. The write checks all aliases and removal markers, so a retry cannot recreate a removed reminder or mix two students’ plans.
+
+### 12 December · Preserve the v402 conversation privacy fix
+
+Production advanced to 83093624 while the student release was in review. Base the combined release on Desktop 10cce2468. Preserve its private calculation exclusion, scoped history checks and shared UI slots. The hosted WebKit suite reads uploaded bytes through a loopback server with external requests blocked. Settings can fetch the separate invitation panel during the Telegram expiry scenario. The test permits only a GET there and continues to reject unexpected requests.
