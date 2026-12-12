@@ -1060,3 +1060,7 @@ The commitment policy checks the owner's full finish clause independently of the
 ## Verify a finish condition at link time
 
 The outcome reader can return a verified binding within its private evidence guard. A direct effect requires an approved payload, exact target and verified provider receipt. A completed plan requires every action and its matching receipt, with the same transactional check used by scheduled settlement. The conversation transaction admits that proof and saves the reply, instruction and completion together. Pending results keep their existing recovery paths. A reply or Google Task completion always requires independent observation.
+
+### Scheduler rotation
+
+The signed wake handler keeps the fixed work prefix and registers optional work at stable offsets after it. The numeric cursor identifies the next eligible slot. A missing slot resumes at the first enabled successor and wraps to the start when necessary. The scheduler alone owns the cursor. Registration order is ascending and offsets must remain stable. A provider adapter never changes the rotation mechanism. A stored position is never evidence of consent.

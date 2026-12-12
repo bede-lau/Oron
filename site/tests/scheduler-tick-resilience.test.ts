@@ -762,3 +762,30 @@ test('an overload after the email lease is claimed reaches the signed scheduler 
  assert.ok(!seen.some(sql=>/kind='watch'|workflow-run/.test(sql)));
  assert.deepEqual(telegram,[]);
 });
+
+test('a continuously enabled refresh runs even when student watch eligibility changes at the budget boundary',async t=>{
+ fixture(t);
+ const env={SITE_ORIGIN:'https://example.invalid',TOKEN_ENCRYPTION_KEY:'x'.repeat(32),STUDENT_JOURNAL_PARTICIPANTS:'["learner"]',STUDENT_PUBLIC_WATCH_PARTICIPANTS:'[]'};
+ const originals=Object.getOwnPropertyDescriptors(environment);
+ Object.assign(environment,env);
+ t.after(()=>{for(const key of Object.keys(env)){if(originals[key])Object.defineProperty(environment,key,originals[key]);else delete environment[key];}});
+ let now=T0;
+ t.mock.method(Date,'now',()=>now);
+ const seen:string[]=[];
+ t.mock.method(console,'info',(...args:unknown[])=>{
+  if(args[0]!=='Oron scheduler segment timing')return;
+  if(args[1]==='student-watch-discovery')now+=21_000;
+  if(args[1]==='youtube-push'||args[1]==='student-watches')seen.push(args[1]);
+ });
+ // A signed tick still runs one deferrable task when the first phase used the whole budget.
+ // Remove the watch after its first turn and bring it back every ninth tick.
+ for(let tick=1;tick<=22;tick++){
+  environment.STUDENT_PUBLIC_WATCH_PARTICIPANTS=tick<=9||tick%9===0?'["learner"]':'[]';
+  now+=60_000;
+  const result=await signedTick();
+  assert.equal(result.status,200);
+  assert.ok(result.body.deferred);
+ }
+ assert.ok(seen.includes('student-watches'));
+ assert.ok(seen.filter(name=>name==='youtube-push').length>=2,JSON.stringify(seen));
+});
