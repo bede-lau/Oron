@@ -1263,6 +1263,27 @@ Test absent, malformed, equal, earlier and later deadlines for each proof partic
 
 In `site/tests/calendar-evidence-preflight.test.ts`, the `web commitment readback` cases start with a linked Gmail commitment, prepare one Calendar draft and use the authenticated web action routes with simulated providers. Confirmation, separate execution and read-only reconciliation must return a verified action and make the next status reply include the original evidence and exact event receipt. Approval alone and a lost response leave the commitment active. A forced storage failure preserves the successful action, the scheduled pass repairs the linkage and a repeated confirmation writes no second event.
 
+### 12 December · Daily planning and follow-up states
+
+An active invitation opens a single Today or Tomorrow view in the selected time zone. A linked student can separately choose a scheduled agenda. The workspace shows its own read time. Connected account checks have their own permissions and freshness indicators.
+
+Draft, review, save and acknowledgement are scoped to the admission, channel and workspace generation. A concurrent retry can acknowledge the same stored change. A replacement review, revoked grant or expired first write requires a new review. Previously saved work remains readable after restoration. Completing a task leaves other pending drafts intact.
+
+| Check | Expected result |
+| --- | --- |
+| Signed student and peer | One private save, no peer access, unrelated draft retained |
+| Delayed database statement | Reject expired import, clear, first save or changed deadline |
+| One voice permission and duplicate update | One simulated transcription and no automatic save |
+| Journal and public deadline | Only the reviewed step or selected evidence reaches the saved item |
+| Rail participant and unlisted peer | Local search and official link only for the participant, with separate review for a reminder |
+| Real timer with simulated destinations | One check-in per due goal and one morning alert across five watch ticks |
+
+### 12 December · Understanding a monthly spending target
+
+A native disclosure starts closed and resets on a different saved target. The comparison labels the saved month, category, currency and amount, so a pending edit cannot change the reported limit. It disappears during review and when there is no matching target. The earliest overage wins in the order recorded expenses, estimates, set-aside. A zero remainder means full allocation, even if only the set-aside consumes the target. Otherwise distinguish no matching expenses from a plan below target.
+
+Check exact equality, scope filters, mixed currency scales and category privacy using Node. Verify the disclosure against the mounted component with a single read, draft edits, category changes and a missing target in hosted WebKit.
+
 ## Verify short commitment follow-ups
 
 The signed web fixture in calendar-evidence-preflight.test.ts covers status by name, position and local commitment, a status refresh followed by a review, a conflicting title or number, negation, expired and interrupted context, another chat, removed confirmation and changed commitment. A valid review must return the original action ID. A refresh keeps the original expiry. A separate signed approval can complete the action and a later status refresh must show the result without offering a second approval. The selector sees availability flags, without the private selection record.

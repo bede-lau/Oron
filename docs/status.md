@@ -1,6 +1,6 @@
 # Student roadmap status
 
-Updated 2 December 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
+Updated 12 December 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
 **F05 · Preview recipe ingredients in the grocery panel.** This slice starts with a Hodmedod’s recipe URL. The student sees the original ingredients and which ones match the existing catalogue. The existing review then asks the student to choose the exact items and packs. The targeted browser and publisher checks passed, including a direct read of the public Carlin pea stew article. Full release QA checks the signed route and the unchanged quote flow on the combined source.
 
@@ -475,3 +475,33 @@ Students who have accepted an invitation can open the private manual ledger, rev
 The focused lightweight suite passed 56 checks. A second synthetic student could neither read the first ledger nor approve changes. A restored student could read the saved target and could not reuse an earlier approval. Two signed scheduler wakes produced one generic test alert. All five compiled Worker checks passed, including invited students, owner and bank route denial, and three-decimal currency precision. TypeScript and build passed. Changed-file lint reported zero errors and two pre-existing route warnings. No browser or live financial account was used. This release remains separate from the pending chat capture deployment.
 
 The original money branch passed hosted CI. On the combined v401 student and Calendar source, all 56 signed and five compiled money tests passed again. The release now includes the dining repair from d43f40d2. Recheck the combined branch before publishing. Bank integration remains separate.
+
+### 12 December · Oron v404 released
+
+[Production](https://oron-assistant-260929.bedelau59.chatgpt.site) published at 19:50:59 UTC. [#290](https://github.com/bede-lau/Oron/pull/290) merged at 2d3d6763 including the Calendar correction from aa083209. [#291](https://github.com/bede-lau/Oron/pull/291) merged at b782c50f. The published native commit 3f548b0ded2c906029d74af0c17c5b89070677a9 has app tree c75bba0831e661dfe59512a3855daacc158e8f38, identical to GitHub main and both clean Desktop checkouts. v403 was preserved. No access or data migration was performed.
+
+[Student checks](https://github.com/bede-lau/Oron/actions/runs/49016158966) and [budget checks](https://github.com/bede-lau/Oron/actions/runs/49016190698) passed on the final heads. Local v403 coverage included 165 response and history checks (two skipped), 29 scheduler checks, 16 compiled cases and two unattended simulations. Two quiet-hour page changes across five ticks resulted in one simulated morning notification. An unlinked student received no automatic Telegram access. Calendar answers retain the question, and booking requests remain separate. Duplicate dining reminders across signed formats now resolve to one record.
+
+The first production build stopped on a missing audio dependency. Restored 11 absent locked packages and rebuilt successfully. Production reported GitHub, Google, Notion and Telegram connected, a confirmed Telegram webhook and a scheduler wake at 19:52:35 UTC after publication. No live bot message, independent student pilot, banking transaction or Watch check was performed. The pilot and live provider acceptance items remain open.
+
+### 12 December · F02–F06 private day planning for invited students
+
+Accepted students can open Your day, choose Today or Tomorrow, import selected timetable entries, review an unfinished commitment and choose a private reminder from a journal step. A linked student can explicitly request one voice transcription for web review. The public deadline reader asks before fetching and retains the selected evidence. Listed rail participants can search local stations, review a National Rail link and independently save a private reminder.
+
+The first tests reproduced missing voice setup, late timetable imports and clears, and saves after review expiry or a newly selected due time. An intermediate fix also broke recovery from a damaged draft. Rechecking the database clock and handling only the exact affected draft repaired these cases. An unrelated pending commitment survived completion of another item.
+
+The candidate includes v405 (native c350b8ce, Desktop ea01c3f9) and the web action readback from 4ccabcd5. Local checks passed 648 student and owner cases with ten optional skips, 17 compiled Worker cases with one live-page skip, two unattended scheduler simulations, TypeScript and the build. Changed-file lint had zero errors and two existing unused imports. The rail page and access-list checks also passed. No real Telegram transport, student accounts, booking or provider permission changes were used. Hosted CI and release verification follow separately.
+
+### 12 December · Independent provider checks on 0eed719e
+
+Nineteen public-source checks passed from the local build or signed application routes with isolated state. They covered Discover Uni deadlines, GOV.UK apprenticeship and student-loan news, Google News, TechCrunch, WordPress, Lemmy, live venues, Premier League, TfL, grocery items, a recipe, a basketball shoe variant and dining discovery. The retail checks read products without opening a basket.
+
+Six additional checks passed with the configured OpenAI API. Two searched for specific GOV.UK evidence, two extracted synthetic calendar details and two transcribed synthetic Ogg and M4A voice notes through a simulated Telegram transport. The ambiguous event required clarification and a peer could not confirm the private draft. A separate file-routing regression passed. No production student data or real Telegram, provider booking or payment was used. The appointment container was unavailable in this session. The post-merge v404 [main run](https://github.com/bede-lau/Oron/actions/runs/49018331108) finished successfully.
+
+### 12 December · F07 guidance for a saved budget
+
+In a selected ledger month, open “How to read this budget” under a saved private target. One explanation distinguishes recorded spending, estimated costs, the set-aside, a fully allocated plan, no matching entries or room under the target. It uses the saved limit even while editing, and has no bank, investment or notification side effects.
+
+The first run exposed a fully allocated set-aside with zero expenses being called empty. After correction all 33 focused checks passed, including scope, currency precision, signed ledger, subscriptions and bills. TypeScript and lint passed. A hosted WebKit check covers switching category, editing without saving and switching to a currency with no target. Hosted build and release evidence are tracked separately.
+
+The F00–F04 pilot still needs independent student accounts and device observations, delivery receipts and separately granted provider access. F05 needs provider-specific confirmations for actual bookings. F06 needs participant privacy and usability feedback, with Watch work deferred. F07 bank sandbox and licensed data are unverified. F08 remains opt-in with real group acceptance pending.

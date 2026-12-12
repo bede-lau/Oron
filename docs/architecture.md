@@ -969,6 +969,16 @@ Gmail receipt reuse requires a current source and current revision references on
 
 The owner web adapter passes a successful, verified direct action ID to the existing commitment settlement service before returning the receipt. The service uses the indexed recovery set and rechecks the owner, original instructions, action payload, reviewed target, privacy revision and receipt in storage. Registry membership decides which effects qualify. An email send cannot establish a reply and creating a task cannot establish completion. Workflow advancement remains separate. The web adapter cannot grant approval or initiate another provider write during settlement.
 
+### 12 December · Workspace access for day planning
+
+The route registry accepts named checks from the workspace module. Checks ending in GrantEnabled must accept a StudentGrant and other enabled checks take the actor ID. The route authenticates the actor and resolves the active workspace before calling the selected check. The service and write predicates retain their own validation. A new grant check can be exported and registered without editing dispatch.
+
+Private day planning uses the study grant. The calendar importer, growth reminder, voice permission and deadline reader each maintain their own review and consent requirements. Rail additionally requires explicit participant configuration for the same actor. Search uses the bundled station index and only creates a National Rail link. No booking, account access, model routing or scheduler behavior changes.
+
+### 12 December · Budget guidance
+
+The presentation module reads the existing StudentBudgetComparison only. The existing ledger comparison owns month, normalized category, expense basis and currency filtering. No entry labels, transaction IDs or balances reach the explanation function. Add future explanations at this boundary without extending provider adapters, ledger persistence or scheduler actions.
+
 ## Owner commitment selection across turns
 
 The model chooses whether the owner is asking for a status refresh or to see the selected review. Only an immediately preceding visible owner status or review in this chat can supply the selection. A private lookup can find the original commitment in a different conversation. The reader reopens its exact confirmation under the current owner, checks the revision before presenting a draft and attaches the previous reply to the new evidence. Existing scope, source, expiry, payload and approval checks remain authoritative. A selection never executes an action.

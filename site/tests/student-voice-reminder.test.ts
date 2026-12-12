@@ -224,3 +224,26 @@ test('voice commitment cancellation fences pending transcription, and re-linking
  assert.deepEqual((await f.brief(actor)).reminders,[]);
  assert.deepEqual((await f.brief(actor)).commitments,[]);
 });
+
+test('an invited student may bring one consented voice commitment into Your day with no provider or peer access',async t=>{
+ const f=await setup(t),actor='invited-speaker',day='/api/student-workspace/day';
+ const invitation=await f.request('private-owner','/api/student-invitations','POST',{operation:'create',email:actor+'@example.test'});
+ assert.ok(invitation.ok);
+ const {code}=await invitation.json() as {code:string};
+ assert.ok((await f.request(actor,'/api/student-workspace/invitation','POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'})).ok);
+ await f.link(actor,303);
+ const said='I promised Maya I would send the lab slides tomorrow at 4pm.';
+ f.model(said);
+ assert.match(await f.say(303,'voice commitment'),/one voice note within 10 minutes/);
+ const note=f.voice(303,'ogg','voice-invited');
+ await f.hook(note);await f.hook(note);
+ assert.deepEqual(f.calls,{file:1,bytes:1,transcriptions:1});
+ const load={operation:'load-voice-commitment'};
+ assert.deepEqual(await (await f.request(actor,day,'POST',load)).json(),{text:said});
+ assert.equal((await f.request('student-b',day,'POST',load)).status,409);
+ assert.equal((await f.request(actor,'/api/student-workspace/google-calendar')).status,404);
+ assert.equal((await f.brief(actor)).commitments.length,0);
+ assert.doesNotMatch(JSON.stringify(f.sends),/Maya|lab slides/);
+ await f.say(303,'cancel voice commitment');
+ assert.equal((await f.request(actor,day,'POST',load)).status,409);
+});

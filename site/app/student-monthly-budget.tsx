@@ -3,6 +3,7 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import type {LedgerCurrency,LedgerEntry} from '@/lib/oron/spending-ledger';
 import {ledgerCurrencies,parseLedgerMinor} from '@/lib/oron/spending-ledger-summary';
+import {studentBudgetGuidance} from '@/lib/oron/student-budget-guidance';
 import {budgetCategoryKey,parseBudgetSetAside,studentBudgetComparison,type StudentBudgetTarget} from '@/lib/oron/student-budget-math';
 
 type Target=StudentBudgetTarget&{id:string;version:string;updatedAt:number};
@@ -63,7 +64,8 @@ export default function StudentMonthlyBudget({month,currencies,entries}:{month:s
  },[load]);
  const target=view?.targets.find(target=>targetKey(target)===targetKey(draft))??null;
  const categories=useMemo(()=>Array.from(new Set(entries.filter(entry=>entry.kind==='expense'&&entry.currency===draft.currency).map(entry=>entry.category).filter(Boolean))).sort((a,b)=>a.localeCompare(b)),[entries,draft.currency]);
- const comparison=target?studentBudgetComparison(entries,target):null;
+ const comparison=target&&target.month===month?studentBudgetComparison(entries,target):null;
+ const guidance=comparison?studentBudgetGuidance(comparison):null;
  const change=(next:Partial<Draft>)=>{
   setDraft(current=>{
    if(next.currency!==undefined)return selectedDraft({currency:next.currency,category:''},view?.targets??[]);
@@ -135,7 +137,20 @@ export default function StudentMonthlyBudget({month,currencies,entries}:{month:s
      <button type="button" onClick={()=>void prepare()}>Review private target</button>
      {target&&<button type="button" onClick={()=>void prepare(true)}>Review removal</button>}
     </fieldset>
-    {target&&comparison&&<section aria-label="Current private budget comparison"><h5>Current comparison</h5><p>Recorded expenses · {money(comparison.recordedMinor,target.currency,currencies)}.</p><p>Including estimated manual expenses · {money(comparison.recordedMinor+comparison.estimatedMinor,target.currency,currencies)}.</p>{target.bufferMinor>0&&<p>Set aside · {money(target.bufferMinor,target.currency,currencies)}.</p>}<p>{comparison.remainingIncludingBufferMinor<0?money(Math.abs(comparison.remainingIncludingBufferMinor),target.currency,currencies)+' above your target including estimates and set-aside.':money(comparison.remainingIncludingBufferMinor,target.currency,currencies)+' remaining including estimates and set-aside.'}</p></section>}
+    {target&&comparison&&guidance&&<section aria-label="Current private budget comparison">
+     <h5>Current comparison</h5>
+     <p>Saved target · {target.month} · {target.category||'All expense categories'} · {money(target.limitMinor,target.currency,currencies)}</p>
+     <p>Recorded expenses · {money(comparison.recordedMinor,target.currency,currencies)}.</p>
+     <p>Including estimated manual expenses · {money(comparison.recordedMinor+comparison.estimatedMinor,target.currency,currencies)}.</p>
+     {target.bufferMinor>0&&<p>Set aside · {money(target.bufferMinor,target.currency,currencies)}.</p>}
+     <p>{comparison.remainingIncludingBufferMinor<0?money(Math.abs(comparison.remainingIncludingBufferMinor),target.currency,currencies)+' above your target including estimates and set-aside.':money(comparison.remainingIncludingBufferMinor,target.currency,currencies)+' remaining including estimates and set-aside.'}</p>
+     <details key={target.version}>
+      <summary>How to read this budget</summary>
+      <p><strong>{guidance.title}</strong></p>
+      <p>{guidance.tip}</p>
+      <p>Based only on your manual entries. Oron hasn’t checked your bank balance.</p>
+     </details>
+    </section>}
     {view.targets.length>0&&<section aria-label="Saved private budget targets"><h5>Saved targets for {month}</h5><ul>{view.targets.map(item=><li key={item.id}>{item.category||'All expense categories'} · {money(item.limitMinor,item.currency,currencies)}{item.bufferMinor?` · ${money(item.bufferMinor,item.currency,currencies)} set aside`:''}<button type="button" disabled={busy||loading||checking} onClick={()=>{setDraft(selectedDraft(item,view.targets));setReview(null);setError('');setNotice('');}}>Edit target</button></li>)}</ul></section>}
    </>}
  </section>;

@@ -5,7 +5,7 @@ import type {CommitmentFields,PublicDeadlineEvidence} from './student-commitment
 import {validateStudentCommitmentFields} from './student-commitment-lifecycle';
 import {publicDeadlineUrl,readPublicDeadlineSource} from './student-public-deadline-source';
 import {confirmStudyGoal,reviewStudyGoal} from './student-study-goals';
-import {studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentMutationGuard,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 import {db,keyGet,seal,unseal,type Data} from './store';
 
 type Snapshot=Awaited<ReturnType<typeof readPublicDeadlineSource>>;
@@ -16,18 +16,18 @@ type Cursor={capture:string;expires:number;approval?:string};
 export type PublicDeadlineRead=Snapshot&{token:string};
 export type PublicDeadlineReview={fields:CommitmentFields;source:PublicDeadlineEvidence;token:string;expires:number};
 const keyFor=(g:StudentGrant)=>'student-reminder-chat:public-deadline:'+g.scope;
-const context=(g:StudentGrant)=>JSON.stringify(['student-public-deadline',g.scope,g.generation]);
+const context=(g:StudentGrant)=>JSON.stringify(['student-public-deadline',g.scope,g.generation,...(g.invitation?[g.invitation]:[])]);
 const stale=()=>new HttpError(409,'This deadline review changed or expired. Read the page again.');
 const lifetime=10*60_000;
 const exact=(input:Data,allowed:string[])=>{if(Object.keys(input).some(key=>!allowed.includes(key)))throw new HttpError(400,'Use the public deadline review controls.');};
 
 async function access(g:StudentGrant){
- if(!studentStudyEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Public deadline review unavailable.');
+ if(!studentStudyGrantEnabled(g)||!await studentGrantCurrent(g))throw new HttpError(404,'Public deadline review unavailable.');
 }
 
 async function replace(g:StudentGrant,expected:string|null,cursor:Cursor){
  const guard=studentMutationGuard(g),key=keyFor(g),value=JSON.stringify(cursor),now=Date.now();
- if(!studentStudyEnabled(g.actor))throw stale();
+ if(!studentStudyGrantEnabled(g))throw stale();
  const changed=await db().prepare(`INSERT INTO keys(key,value,updated_at)
   SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,value,now,key,expected,...guard.bindings).run();
