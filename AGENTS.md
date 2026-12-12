@@ -2,9 +2,10 @@
 
 ## Agent cost and quality
 
-- Use Devin exclusively for implementation, fixes, migrations, automated test execution, builds and packaging. Codex and cheaper Codex subagents may research, plan and perform read-only review; do not use them as fallback builders. Keep the primary agent responsible for planning, review and consequential decisions; do not reduce its model or reasoning settings.
-- Check consequential findings against source code or independent evidence before relying on them. Escalate ambiguous or failed work when needed, and preserve the required tests and live verification.
-- Dispatch build work through Devin's verified signed-in interface. Preserve the owner-selected Ultra Cloud preference and verify the model, runtime, repository and branch before dispatch. If Devin is unavailable or out of quota, checkpoint and report it; do not substitute Codex, Cursor or a local API executor. Preserve Oron's production model routing and pricing unless the owner explicitly authorizes a change.
+- Keep coding and verification within Codex until the owner asks to delegate. Preserve production model routing and pricing unless the owner explicitly requests a change.
+- Test responses directly with isolated local chat fixtures and simulated providers. Keep the Telegram client and live bot out of testing. Never turn a simulated result into a claim about delivery or real model quality.
+- For a quick check from `site/`, run `node --experimental-loader ./tests/node-loader.mjs --test --test-name-pattern='^sourced Calendar question' tests/calendar-booking-agent.test.ts`. Use `npm run build` for the production build. Keep CI and source alignment checks.
+- Check consequential findings against source code or independent evidence. Escalate ambiguous or failed work and preserve the required tests.
 
 ## Keep local source and the live Site aligned
 
@@ -23,7 +24,7 @@
 ## Verify connections before reporting completion
 
 - Follow `CONNECTION_SETUP.md`. A Google client ID, Notion token identity or Telegram bot-token check alone does not prove usable account access.
-- Verify Google service reads, a deliberately shared Notion page import, and Telegram account pairing plus a functional smoke test. Report pending authorization or credential steps explicitly.
+- Verify Google service reads, a deliberately shared Notion page import, and Telegram account pairing through configuration status only. Test response handling locally. Report pending authorization or credential steps explicitly.
 - Local preview and the published Site use separate databases. Matching source code does not automatically share connection settings; use the canonical live Site for production setup.
 
 ## Oron’s voice
@@ -40,7 +41,7 @@ The owner prefers casual shorthand such as “ok”, “lol”, “mayb” and �
 
 ## Durable engineering rules
 
-These rules apply to every future task. Apply the `$software-design-patterns` skill when designing or changing a module boundary, starting with its open/closed principle. Detailed contracts live in [docs/architecture.md](docs/architecture.md) and [docs/design.md](docs/design.md); decisions are appended to [docs/decisions.md](docs/decisions.md).
+These rules apply to every future task. Apply `$software-design-patterns` when designing, implementing, extending, refactoring, or reviewing components. Read the relevant decisions, architecture, and design contracts. Verify the open–closed principle for every affected component before declaring the build complete. Detailed contracts live in [docs/architecture.md](docs/architecture.md) and [docs/design.md](docs/design.md); decisions are appended to [docs/decisions.md](docs/decisions.md).
 
 - **Extend, do not edit (open/closed).** A new provider, merchant, tool or channel is a new adapter file registered at a composition root. If adding one requires editing a stable contract, policy, loop or orchestrator, stop and record the contract change in docs/decisions.md first.
 - **Keep four concerns in separate modules:** provider factory and driver, task policy, model loop, orchestrator. A module may depend on a contract, never on another module's internals.

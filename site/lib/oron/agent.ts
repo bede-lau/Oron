@@ -287,9 +287,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const newPageUrl=!attachments.length&&sourceIds===undefined&&!options.generatedPrompt?calendarPageRequest(message):null;
  const selectedEventId=!attachments.length&&sourceIds?.length===1&&requestsAttachmentEvent(message)?sourceIds[0]:null;
  const prepareUpload=/^prepare calendar draft[.!]?$/i.test(message.trim());
- const correction=/^calendar detail:\s*([\s\S]{1,1500})$/i.exec(message.trim())?.[1]?.trim();
+ const explicitCorrection=/^calendar detail:\s*([\s\S]{1,1500})$/i.exec(message.trim())?.[1]?.trim();
  const cancelUpload=/^cancel calendar draft[.!]?$/i.test(message.trim());
- const continuingUpload=!attachments.length&&previousUploadReview&&(prepareUpload||correction||cancelUpload);
+ const continuingUpload=!attachments.length&&previousUploadReview&&(prepareUpload||explicitCorrection||cancelUpload);
  const matchingSourceScope=sourceIds===undefined||!!selectedEventId||sourceIds.length===1&&sourceIds[0]===previousUploadReview?.savedSource?.id;
  const newLabel=unscopedOwnerTurn?/^(?:please\s+)?(?:create|make|add) (?:a |the |an? new )?gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!]?$/i.exec(message.trim()):null;
  const calendarCancellation=unscopedOwnerTurn&&!!options.turn&&(options.ownerTelegramText||options.ownerWebChat)&&!options.voiceDerived&&isCalendarCancellationRequest(message);
@@ -299,7 +299,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const unsupportedAttachmentBooking=attachments.length>0&&sourceIds===undefined&&!options.generatedPrompt
   &&!options.voiceDerived&&attachmentBookingIntent(message)==='external_booking';
  const ownedEventContinuation=hasEventReview&&!!continuingUpload&&!options.voiceDerived;
- const sourcedCalendarContext=ownedEventContinuation?'bound_review'
+ let sourcedCalendarContext:Parameters<typeof routeUserTurn>[0]['sourcedCalendarContext']=ownedEventContinuation?'bound_review'
   :hasEventReview&&newUploadEvent&&!options.voiceDerived&&(deicticMediaRequest(message)
     ||(attachments.length===1&&/^(?:please\s+)?(?:put|add|save|copy)\s+the\s+(?:talk|event|meeting|lecture|seminar|workshop|appointment)\s+(?:on|in|to|onto)\s+(?:(?:my|the|personal|google|primary)\s+)*calendar[.!?]*$/i.test(message.trim())))
     ?'accepted_attachment':undefined;
@@ -377,7 +377,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
    selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,activeCalendarDraft,
    ...(sourcedCalendarContext&&tasks.includes('review_sourced_calendar_event')?{sourcedCalendarContext}:{}),
-   ...(tasks.includes('continue_workspace_chat')?{groceryReview:groceryReview?.id===previousAssistant?.id?'latest':'earlier'}:{}),
+   ...(tasks.includes('continue_workspace_chat')&&tasks.includes('scout_grocery_basket')?{groceryReview:groceryReview?.id===previousAssistant?.id?'latest':'earlier'}:{}),
   }));
   workspaceStage=modelStageReceipt('intent_dispatch',selection.model,'completed',{usage:(selection.attempts||1)>1?undefined:selection.usage});
   operationModel=selection.model;
@@ -503,6 +503,19 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Neutral private-operation prompts never offer this handoff.
  if(groceryAdmission==='continue'&&!privateHandoff&&!calendarCancellation)
   workspaceCandidates.push('continue_workspace_chat');
+ // A plain answer can only revisit the immediately preceding unanswered review.
+ // Offer an isolated choice without displacing another request or sharing its source.
+ const awaitingDetail=modelFirst&&!hasEventReview&&!attachments.length&&matchingSourceScope
+  &&!options.voiceDerived&&!options.generatedPrompt&&!workspaceCandidates.length
+  &&!documentCapture&&!gmailCapture&&!linkedCapture&&!lumaSignupRequest&&!privateCommitmentWatch
+  &&!!previousUploadReview?.question&&!previousUploadReview.payload&&!previousUploadReview.createdActionId
+  &&previousUploadReview.bookingIntent!=='unresolved'&&previousUploadReview.sourceIndexes.length>0
+  &&previousUploadReview.expiresAt>Date.now()&&message.trim().length>0&&message.trim().length<=1500
+  &&!/https?:\/\//i.test(message)&&redactCredentials(message)===message;
+ if(awaitingDetail){
+  sourcedCalendarContext='awaiting_detail';
+  scopedAttachmentTasks.push('review_sourced_calendar_event','continue_workspace_chat');
+ }
  const boundPrivateSourceReview=!!commitment&&!!(commitmentAnchor?.commitmentProposal?.documentSource
   ||commitmentAnchor?.commitmentProposal?.gmailSource?.bodyWitness);
  // The isolated router sees no file metadata. Pass the scope already established
@@ -732,8 +745,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    completion:{status:'needs_input',checks:[],limitations:['No reviewed booking or registration hand-off exists for an uploaded file.']},
    details:{unscopedContext:true},reason:'attachment_booking_unsupported',uploadIds:attachments.map(file=>file.id),sourceRevisions:[],anchor:false});
  }
- if(hasEventReview&&allowsWorkspace('review_sourced_calendar_event')){
-  const prior=continuingUpload?previousUploadReview:undefined;
+ if((hasEventReview||awaitingDetail)&&allowsWorkspace('review_sourced_calendar_event')){
+  const prior=continuingUpload||awaitingDetail?previousUploadReview:undefined;
+  const correction=awaitingDetail?message.trim():explicitCorrection;
   const refs=new Map<string,{id:string;conversationId:string}>();
   const fileMetadata=prior?prior.attachmentIds.map(id=>{
    const original=priorTurns.find(turn=>turn.role==='user'&&turn.attachments?.some(file=>file.id===id));
@@ -770,7 +784,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const selectedSourceId=prior?.savedSource?.id||selectedEventId;
   if(selectedSourceId){
    const current=await readSelectedEventSource(owner,selectedSourceId);
-   if(!current?.source||prior?.savedSource&&prior.savedSource.revision!==current.source.revision)return saveUploadReply({summary:'Select one current, complete document or attach the original file to review this event',sections:[],sources:[],followUp:null});
+   if(prior?.savedSource&&prior.savedSource.revision!==current?.source?.revision)
+    throw new HttpError(409,'That document changed or is unavailable. Select it again to review the event');
+   if(!current?.source)return saveUploadReply({summary:'Select one current, complete document or attach the original file to review this event',sections:[],sources:[],followUp:null});
    page=current;sourceRevisions=[{id:current.source.id,revision:current.source.revision}];
   }
   if(pageUrl){
@@ -783,7 +799,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    if(corrections.length>8)throw new HttpError(400,'Start a new review with the complete event details.');
    const files=prior?await Promise.all(fileMetadata.map(file=>loadModelAttachment(owner,conversation.id,file))):attachments;
    if(files.some(file=>!file))throw new HttpError(409,'An original file is no longer available. Attach it again to review this event.');
-   const extracted=await extractAttachmentEvent(prior?.request||message,corrections,files as ModelAttachment[],prior?.expiresAt||Date.now()+15*60_000,page,prior?.bookingIntent);
+   const extracted=await extractAttachmentEvent(prior?.request||message,corrections,files as ModelAttachment[],prior?.expiresAt||Date.now()+15*60_000,page,prior?.bookingIntent,prior);
    operationModel=extracted.model;
    extractionStage=extracted.stage;
    review=extracted.review;
@@ -795,7 +811,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const action=await ownerActions().create(owner,review.payload,{conversationId:conversation.id,contextMessageRefs,sourceRevisions,evidenceRefs,turn:options.turn,idempotencyKey:options.turn?await turnActionKey(options.turn):'upload-review:'+await actionHash({files:uploadIds,payload:review.payload,reviewExpires:review.expiresAt})});
    return saveUploadReply({summary:'Calendar draft ready. Review the details and approve it when you’re ready',sections:[],sources,followUp:null},{...review,createdActionId:action.id},[action.id]);
   }
-  if(!review.payload)return saveUploadReply({summary:review.bookingIntent==='unresolved'?'This looks like a slot that isn’t booked yet. Nothing is booked, and I can’t make a booking from an image or file':'I need one detail from you. Reply with “Calendar detail:” followed by your answer',sections:[],sources,followUp:review.question},review);
+  if(!review.payload)return saveUploadReply({summary:review.bookingIntent==='unresolved'?'This looks like a slot that isn’t booked yet. Nothing is booked, and I can’t make a booking from an image or file':review.question||'Which event should I add?',sections:[],sources,followUp:review.question},review);
   const event=review.payload;
   const when=event.allDay?`${event.start} through ${new Date(Date.parse(event.end+'T00:00:00Z')-86400000).toISOString().slice(0,10)} (all day)`:formatInterval(Date.parse(event.start),Date.parse(event.end),event.timeZone)+' ('+event.timeZone+')';
   return saveUploadReply({summary:review.savedSource?'Check the event details from your selected source':review.webPage?'Check the event details from the linked page':'Check the event details from your upload',sections:[{title:event.title,items:[when,...(event.location?[event.location]:[]),'Primary calendar']}],sources,followUp:'Reply “Prepare calendar draft” or send a correction starting with “Calendar detail:”'},review);

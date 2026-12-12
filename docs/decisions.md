@@ -982,3 +982,7 @@ Accept current invitation-backed grants for capture and deadline review. Retain 
 ### 12 December · Check notice expiry at the database write
 
 An expiry check using only the Worker's earlier timestamp let a review expire while the write queued. The API returned a conflict but the database contained a reminder and receipt. The single conditional insert now compares the database clock with the earlier of the review expiry and first due instant. At equality it writes neither row. This applies to both single notices and workbook batches.
+
+## 2026-12-12 · Keep sourced Calendar questions paired with their answers
+
+A time alone can answer either the start or the end question. Keep the ordered question alongside each correction in the existing private review, bounded by the same eight corrections and original expiry. Legacy corrections have unknown questions. An isolated model selection may pass the current text to the existing review when a question is open. Its alternatives are clarification and ordinary chat. A time parser could confuse the fields and a general conversation replay would disclose unrelated history. The router needs only the pending state. Original evidence and question text stay inside extraction. The actual question is the reply, with the old prefixed control still accepted. Preparation, provider booking and approval remain separate.
