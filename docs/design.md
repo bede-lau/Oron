@@ -1351,3 +1351,7 @@ Use the isolated owner web turns in workflow-chat.test.ts. Put different pending
 For each canonically encoded record, the original due test implies status is retryable. For other encodings the index predicate admits the record unconditionally. Intersecting the candidate set with the original test therefore gives the original eligible set. Ties retain the same index key sequence, without adding an API guarantee of tie order. A large backlog of future or leased retryable entries can still cost a scan of that subset.
 
 The student WebKit checks use the runtime's pinned Playwright. Verify bytes by extracting from the received file, separate actors, private reminder destination, retry of the same reviewed token, stale result rejection, exact filing timestamps, both budget views, deferred recap clipboard content in an isolated sink, and URL field focus after the scheduled frame. An in-memory clipboard only tests data and ordering. System clipboard integration is outside this fixture.
+
+## Verify a commitment across three chats
+
+Use the isolated web cases in workflow-chat.test.ts. Capture the promise in one chat, start a plan in another, then look it up from a conversation with a different pending plan. Link “that plan” and open its approval. An expired, changed or missing selection must leave the commitment untouched. Simulate lost Calendar and Gmail confirmations, reconcile each once and check that both verified results are required for completion. Removing the selecting status before settlement leaves the promise open.

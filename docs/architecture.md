@@ -1036,3 +1036,7 @@ The learning store owns discovery and atomic lease claims after a reply. Its sha
 The root theme uses the ordered Oron layer. The base sheet supplies spacing, semantic states, tab height and system dark overrides. The later editorial sheet owns the shared palette, font, page widths and motion. Add themes through scoped selectors and tokens in the owning sheet. The component API and stored preference format are unchanged.
 
 Browser upload fixtures give each synthetic student an isolated loopback origin with a real multipart parser. Only the fixture transport joins that origin to the existing local capture handler. The browser blocks outbound traffic. Transport hooks support a deliberately lost acknowledgement, a late response or an expired identity without changing production handlers.
+
+## Tie a commitment to the plan in view
+
+The model selects a link with a literal commitment name and no plan title for “that plan”. The owner turn passes the preceding private selection to the same run resolver used by plan status. It checks the stored run, original request and receipt, plan hash, revision, and owner scope. A successful link records the status message in its own conversation alongside the plan and commitment evidence. The review reference keeps its original expiry. Settlement checks the saved evidence independently of that short window.

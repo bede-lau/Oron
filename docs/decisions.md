@@ -1410,3 +1410,7 @@ Remove a superseded declaration only when a later unconditional declaration cove
 ### 12 December · 3. Exercise file bodies through the browser transport
 
 WebKit's intercepted multipart requests could produce empty files. The calendar and deadline checks now receive the original request on a per-student loopback server. Reconstructing a fake file from the expected bytes would mask an empty upload. These tests pay for a short-lived local server, shut it down after the case and retain the existing review, cancellation and retry assertions. The recap test uses a per-page clipboard sink to exercise deferred content without OS permissions. A focused CI group runs these checks with the existing headless WebKit installation.
+
+## Respect the selected plan when linking a promise
+
+Local discovery could silently attach an unrelated plan after the owner viewed one from another chat. Resolve an immediate reference against the selected run and ask for a name if that evidence has expired or changed. Keep an explicit new title authoritative. Linking grants no execution rights, renews no review window and cannot discard an additional finish condition.

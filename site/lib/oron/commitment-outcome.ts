@@ -15,7 +15,7 @@ import { db, get, type Data, type RecordItem } from './store';
 import { contextMessagesGuard, currentPrivacyRevisionSql, type ContextMessageRef } from './turn-guard';
 import { stripQuotedData, WORKFLOW_MODULES, type ActionKind, type WorkflowRun } from './workflow-contracts';
 import { connectionGuardFor, lineageCurrent } from './workflow-lineage';
-import { readWorkflowActionSteps } from './workflow-progress';
+import { currentPlanSelection, readWorkflowActionSteps, selectedReviewedRuns, type PreviousPlan } from './workflow-progress';
 import { verifiedSuccess } from './workflow-runner';
 import { committedReviewedRuns, getRun } from './workflow-store';
 
@@ -101,6 +101,7 @@ async function currentRun(owner: string, conversationId: string, plan: SavedComp
 function planEvidenceRefs(conversationId: string, plan: CompletionPlan): ContextMessageRef[] {
   const refs = plan.evidenceMessageIds.map(id => ({ id, conversationId }));
   const scope = plan.planScope;
+  if (plan.selectionMessage) refs.push(plan.selectionMessage);
   if (scope) refs.push(...scope.messageIds.map(id => ({ id, conversationId: scope.conversationId })));
   return refs;
 }
@@ -223,7 +224,7 @@ export async function readSavedCommitmentOutcome(owner: string, conversationId: 
     actions: proof ? proof.map(({id,revision}) => ({id,revision,status:'succeeded'})) : currentActions };
 }
 
-export async function commitmentOutcomeForTurn(owner: string, conversationId: string, message: string, args: Data, durable: boolean, telegram?: CommitmentReplyPair, allowCrossChat=false) {
+export async function commitmentOutcomeForTurn(owner: string, conversationId: string, message: string, args: Data, durable: boolean, telegram?: CommitmentReplyPair, allowCrossChat=false, previous?: PreviousPlan) {
   if (args.operation !== 'link' && args.operation !== 'status' && args.operation !== 'stop') return { reply: reply('Which saved commitment should I check?') };
   const title = namedTitle(message, 'commitment', args.commitmentTitle);
   if (!title) return { reply: reply('Which commitment should I check?') };
@@ -232,7 +233,8 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const planTitle = planCondition ? namedTitle(planCondition,'plan',args.planTitle) : null;
   const quotedPlan = !!planTitle && !!planCondition && literalTitles(planCondition,'plan').length === 1;
   const refersToCurrentPlan = args.planTitle === null && !!planCondition
-    && /\b(?:this|that|the current|my current) plan\b/i.test(stripQuotedData(planCondition));
+    && /^(?:when|once|after)\s+(?:this|that|the current|my current) plan\s+(?:(?:is|gets|was|has been)\s+)?(?:fully\s+)?verified$/i.test(planCondition)
+    && /^(?:\s*,?\s+please)?\s*[.!?]?\s*$/i.test(message.slice(message.lastIndexOf(planCondition) + planCondition.length));
   const eligibleCrossChat=allowCrossChat&&durable&&(
     args.operation==='link'&&targets.length===1&&args.planTitle==null&&!!explicitFinishCondition(message,targets[0])
     ||!!planCondition&&(quotedPlan||refersToCurrentPlan)&&literalTitles(message,'commitment').length===1
@@ -292,8 +294,17 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   if (!durable || (!planTitle && !refersToCurrentPlan)) {
     return { reply: reply('Which reviewed plan should finish this commitment?') };
   }
-  const localPlans = await committedReviewedRuns(owner, conversationId, planTitle, !!planTitle);
-  const candidates = localPlans.length || !allowCrossChat || !quotedPlan ? localPlans : await committedReviewedRuns(owner,null,planTitle,true);
+  // A short reference following a status is bound to that status, even when
+  // this chat also has a plan. An expired or invalid selection vetoes fallback.
+  const resume = refersToCurrentPlan && !!previous;
+  const selected = resume && allowCrossChat ? currentPlanSelection(previous.selection) : null;
+  if (resume && (!selected || selected.id !== previous.runId)) {
+    return { reply: reply('Which reviewed plan do you mean? Send its name') };
+  }
+  const matches = selected ? await selectedReviewedRuns(owner, conversationId, selected)
+    : await committedReviewedRuns(owner, conversationId, planTitle, !!planTitle);
+  if (selected && matches.length !== 1) return { reply: reply('That plan changed. Send its name so I can check again') };
+  const candidates = matches.length || !allowCrossChat || !quotedPlan ? matches : await committedReviewedRuns(owner,null,planTitle,true);
   if (candidates.length !== 1) return { reply: reply(candidates.length ? 'Which reviewed plan did you mean? Send its name' : 'I couldn’t find that reviewed plan in this chat') };
   const { run, anchorId, originId } = candidates[0];
   if (!actionSteps(run).length || !['awaiting_approval', 'paused_unknown', 'running', 'succeeded'].includes(run.status) || !await lineageCurrent(owner, run)) {
@@ -301,11 +312,12 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   }
   const scoped = crossChat || run.conversationId !== conversationId;
   const plan: CompletionPlan = { runId:run.id,planHash:run.planHash,commitmentTitle:item.title,privacyRevision:run.privacyRevision,
+    ...(selected && previous ? {selectionMessage:{id:previous.id,conversationId}} : {}),
     evidenceMessageIds:scoped?[...new Set(captureIds)]:[...new Set([...captureIds,anchorId,originId])],
     ...(scoped?{planScope:{conversationId:run.conversationId,messageIds:[anchorId,originId]}}:{}) };
   const provenance = await runProvenance(owner, run, planEvidenceRefs(commitmentConversationId,plan));
   if (!provenance) return { reply: reply('I can’t verify that plan for this commitment') };
-  return { reply: reply('I’ll mark it done once I’ve verified the whole plan'), snapshot, run, plan, provenance };
+  return { reply: reply('I’ll mark it done once I’ve verified the whole plan'), snapshot, run, plan, provenance, selection:selected };
 }
 
 /** Close only committed links with current, byte-matched workflow and provider evidence. */
