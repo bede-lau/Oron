@@ -58,7 +58,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
   try{data=await request<{goals:StudentStudyGoal[]}>(endpoint,{signal});}
   catch(reason){if(signal?.aborted||version!==readVersion.current)return;throw reason;}
   if(signal?.aborted||version!==readVersion.current)return;
-  const current=data.goals.filter(goal=>goal.schedule.type!=='once'||goal.deadlineSource);
+  const current=data.goals.filter(goal=>goal.schedule.type!=='once'||goal.deadlineSource||(goal.workspaceOnly&&!goal.commitment));
   setGoals(current);
   setSupport(previous=>previous&&current.some(goal=>goal.id===previous.goalId&&goal.version===previous.version&&goal.status==='active')?previous:null);
   setAchievement(previous=>previous&&current.some(goal=>goal.id===previous.id&&goal.version===previous.version&&goal.status==='active')?previous:null);
@@ -209,10 +209,10 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
    {editing&&<Button type="button" variant="outline" disabled={busy} onClick={cancelRevision}>Cancel changes</Button>}
   </form>{!editing&&<StudentWorkoutRoutine key={editingRoutine?.id??'new'} post={post} onSaved={async()=>{setEditingRoutine(undefined);await read();}} telegram={telegram} editing={editingRoutine} onCancel={()=>setEditingRoutine(undefined)}/>}</>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void perform(()=>read())}>Refresh study goals</Button>
-  {goals.map(goal=>goal.schedule.type==='once'&&goal.deadlineSource?<article key={goal.id} aria-label={goal.title} className="space-y-2">
+  {goals.map(goal=>goal.schedule.type==='once'?<article key={goal.id} aria-label={goal.title} className="space-y-2">
    <h3 className="font-semibold">{goal.title}</h3>
    <p>{goal.status==='active'?(goal.due?'Due · ':'Private reminder · '):'Stopped · '}{cadence(goal)}</p>
-   <p className="break-words text-sm">Source {goal.deadlineSource.name} · {goal.deadlineSource.fingerprint.slice(0,12)}{goal.deadlineSource.sheet&&<> · {goal.deadlineSource.sheet} · Row {goal.deadlineSource.row}</>}</p>
+   {goal.deadlineSource&&<p className="break-words text-sm">Source {goal.deadlineSource.name} · {goal.deadlineSource.fingerprint.slice(0,12)}{goal.deadlineSource.sheet&&<> · {goal.deadlineSource.sheet} · Row {goal.deadlineSource.row}</>}</p>}
    {goal.status==='active'?<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'stop')}>Stop reminder</Button>:
     <details><summary>Forget this reminder</summary><p>Remove the stopped reminder and its saved source details from your workspace?</p>
      <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'remove')}>Confirm removal</Button>

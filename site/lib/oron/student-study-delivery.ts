@@ -8,7 +8,7 @@ import {billMessage,billTimes} from './student-bill-reminders';
 import {agendaKind} from './student-daily-agenda';
 import {deliverDailyAgenda} from './student-daily-agenda-delivery';
 import {studentBillKind} from './spending-ledger';
-import {studentLedgerEnabled,studentMessagingActors,studentStudyGrantEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
+import {studentLedgerGrantEnabled,studentMessagingActors,studentStudyGrantEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {changeStudyGoal,studyGoalView,type StudentNotification,type StudentStudyGoal} from './student-study-goals';
 import {nextStudentGoalOccurrence,previousStudentGoalOccurrence,workoutSessionAt} from './student-workout-routine';
 import {handleStudentNextStepReply,studentNextStepReplyIntent} from './student-goal-next-step';
@@ -44,7 +44,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   const access=await studentWorkspace(scopes.get(candidate.owner)!);
   const binding=access.mode==='student'&&access.grant.scope===candidate.owner?await studentDeliveryBinding(access.grant):null;
   const pins=[row.id,candidate.owner,candidate.kind,row.version,schedule.dueAt,schedule.readyAt];
-  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion||(candidate.kind===KIND&&!studentStudyGrantEnabled(access.grant))||(bill&&!studentLedgerEnabled(access.grant.actor)||(bill||candidate.kind===agendaKind)&&row.generation!==access.grant.generation)){
+  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion||(candidate.kind===KIND&&!studentStudyGrantEnabled(access.grant))||(bill&&!studentLedgerGrantEnabled(access.grant)||(bill||candidate.kind===agendaKind)&&row.generation!==access.grant.generation)){
    await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.enabled',json('false'),'$.telegram.dueAt',NULL,'$.telegram.readyAt',NULL)"+sameGoal).bind(...pins).run();
    continue;
   }
@@ -129,7 +129,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   const beforeSend=async()=>{
    const permitted=await db().prepare("SELECT 1 AS ok FROM records"+current+sendFence+guard.sql)
     .bind(...receiptPins,row.version,...guard.bindings).first();
-   if((bill&&!studentLedgerEnabled(grant.actor))||(candidate.kind===KIND&&!studentStudyGrantEnabled(grant)))return false;
+   if((bill&&!studentLedgerGrantEnabled(grant))||(candidate.kind===KIND&&!studentStudyGrantEnabled(grant)))return false;
    if(permitted){
     if((bill||isRoutine)&&studentQuietUntil(Date.now(),policy)!==null){preferenceChanged=true;return false;}
     handedOff=true;return true;

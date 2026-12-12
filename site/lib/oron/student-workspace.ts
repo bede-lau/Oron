@@ -32,6 +32,9 @@ export const studentEventEnabled=(actor:string)=>studentGoogleEnabled(actor)&&pa
 export const studentStudyEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_STUDY_GOAL_PARTICIPANTS').includes(actor);
 export const studentStudyGrantEnabled=(grant:StudentGrant)=>!!grant.invitation||studentStudyEnabled(grant.actor);
 export const studentLedgerEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_LEDGER_PARTICIPANTS').includes(actor);
+export const studentLedgerGrantEnabled=(grant:StudentGrant)=>!!grant.invitation||studentLedgerEnabled(grant.actor);
+// Keep old static reviews compatible while pinning new invitation-backed reviews to their exact admission.
+export const studentLedgerReviewContext=(grant:StudentGrant,context:string)=>grant.invitation?JSON.stringify([context,grant.invitation,grant.generation]):context;
 export const studentHealthEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_HEALTH_IMPORT_PARTICIPANTS').includes(actor);
 export const configuredStudentWatchActors=()=>participants('STUDENT_PUBLIC_WATCH_PARTICIPANTS').filter(studentEnrolled);
 const studentWatchEnabled=(actor:string)=>configuredStudentWatchActors().includes(actor);
@@ -93,7 +96,7 @@ export async function studentAccessList(owner:string){
  return Promise.all([...new Set([...participants(),...invited])].filter(id=>id!==owner).map(async actor=>{
   const value=await keyGet(studentWorkspaceAccessKey(await studentWorkspaceScope(owner,actor)));
   return {actor,active:activeGrant(value),generation:value,...(value?.startsWith('left:')?{canRestore:false}:{}),
-   studyGoals:studentStudyEnabled(actor)||invited.includes(actor),telegram:studentTelegramEnabled(actor)||invited.includes(actor),publicWatches:studentWatchEnabled(actor)||(!studentEnrolled(actor)&&invited.includes(actor)),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor),calendarCapture:studentCaptureEnabled(actor)||(!studentEnrolled(actor)&&invited.includes(actor)),grocery:studentGroceryEnabled(actor),tubeTimetable:studentTubeEnabled(actor),railJourney:studentRailJourneyEnabled(actor),contacts:studentContactsEnabled(actor),appointments:studentAppointmentsEnabled(actor),secFilings:studentSecFilingsEnabled(actor)};
+   studyGoals:studentStudyEnabled(actor)||invited.includes(actor),telegram:studentTelegramEnabled(actor)||invited.includes(actor),publicWatches:studentWatchEnabled(actor)||(!studentEnrolled(actor)&&invited.includes(actor)),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor)||(!studentEnrolled(actor)&&invited.includes(actor)),calendarCapture:studentCaptureEnabled(actor)||(!studentEnrolled(actor)&&invited.includes(actor)),grocery:studentGroceryEnabled(actor),tubeTimetable:studentTubeEnabled(actor),railJourney:studentRailJourneyEnabled(actor),contacts:studentContactsEnabled(actor),appointments:studentAppointmentsEnabled(actor),secFilings:studentSecFilingsEnabled(actor)};
  }));
 }
 export async function updateStudentAccess(owner:string,actor:string,active:boolean,generation:string|null,studentLeft=false){

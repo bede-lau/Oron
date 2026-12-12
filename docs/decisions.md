@@ -1298,3 +1298,9 @@ Production advanced to 83093624 while the student release was in review. Base th
 ### 12 December · Preserve the v403 provider and scheduler boundaries
 
 Keep the published v403 source (Desktop 72232153, Sites 4b8779ee) including its strict scheduler acknowledgement checks. Use a single provider-step check after normalizing polite owner requests. A request to copy or save an event can enter Calendar review. A compound request to book, pay or register still needs a separate provider workflow. Reuse the original question for a short Calendar answer without widening approval.
+
+## 12 December · Keep the invited student ledger manual and private
+
+[Actual Budget](https://github.com/actualbudget/actual) focuses on local-first budgeting. [Firefly III](https://github.com/firefly-iii/firefly-iii) manages distinct budgets and transactions. Oron already has a private ledger, so extend its grant policy instead of creating a second financial store. The panel opens on demand. It covers entries, reviewed CSV rows, monthly targets, subscriptions and optional bill notices. It grants no bank, payment, merchant or market-data access. A budget estimate does not establish an account balance.
+
+Continue to encrypt saved data under the stable owner and student scope. Seal pending approvals to the current workspace admission and generation. Existing static roster accounts retain their review format. Explicitly selected Telegram bill reminders require the current private pairing, source revision, opt-in and current grant at delivery. A generic notice carries no financial fields. Use the database clock at conditional insert to prevent approvals crossing expiry.

@@ -942,3 +942,9 @@ For an approved timed event, the server reconstructs a one-time study reminder f
 The chat handler offers a scoped model choice for a short answer to the immediately preceding review. Only the pending state and redacted reply go to this selector. The file, question and conversation history stay outside it. Other workspace requests take priority. The model can return to ordinary chat or ask for clarity. Selecting review carries no permission to create a draft, write an event or make a booking.
 
 The existing private review stores a parallel array of questions beside the owner's corrections. Extraction uses corresponding entries to distinguish a start time from an end time. Questions are untrusted context. Original evidence is rechecked and the original 15-minute deadline stays fixed. A changed saved document requires a new review. No migration, new provider, new storage or change to pricing is required.
+
+### F07 · Private money tools for invited students, 12 December
+
+The student workspace computes ledger availability from the signed grant. The existing panel stays closed until the student opens it. The shared ledger route delegates to the manual ledger, monthly target, subscription and bill modules. Each verifies the same current grant. Stable data uses the student's encrypted scope. Pending approvals additionally bind to the accepted invitation and grant generation. The SQL write checks the database clock, version and student authority together.
+
+Subscription renewals create workspace-only reminders. Generic Telegram bill alerts require an explicit destination, current pairing, a reviewed expense and a live source revision. The scheduler checks admission before claiming and before sending. No new bank connector, money movement, external subscription cancellation, investment model or provider setting is involved.
