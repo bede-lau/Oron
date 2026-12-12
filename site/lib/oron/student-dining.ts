@@ -47,12 +47,18 @@ async function followUpFingerprint(values:unknown[]){
  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(values)));
  return Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join('');
 }
-async function followUpIds(g:StudentGrant,planId:string,legacyId?:string):Promise<string[]>{
- const ids=['student-dining-follow-up:v2:'+await followUpFingerprint([g.scope,planId]),planId];
- if(legacyId)ids.push(legacyId);
- return [...new Set(ids)];
+// Current proofs carry the plan ID. Earlier scoped proofs put it in legacyId.
+// Derive every alias from that plan, never from a supplied storage ID.
+async function followUpIds(g:StudentGrant,proof:Handoff|FollowUp){
+ const current=proof.kind==='follow-up'&&proof.planId!==undefined;
+ const planId=current?proof.planId!:proof.legacyId??proof.id;
+ if(!/^student-dining-follow-up:[a-f0-9]{64}$/.test(planId))throw changed();
+ const id='student-dining-follow-up:v2:'+await followUpFingerprint([g.scope,planId]);
+ const scoped=await scopedFollowUpId(g,planId);
+ if(current?proof.id!==id:proof.legacyId!==undefined&&proof.id!==scoped)throw changed();
+ return [id,planId,scoped] as const;
 }
-function followUpFence(scope:string,ids:string[]){
+function followUpFence(scope:string,ids:readonly string[]){
  const placeholders=ids.map(()=>'?').join(',');
  return {sql:` AND NOT EXISTS(SELECT 1 FROM records WHERE owner=? AND id IN (${placeholders}) AND kind IN ('${goalKind}','${removedKind}'))`,bindings:[scope,...ids]};
 }
@@ -181,8 +187,8 @@ async function review(g:StudentGrant,input:Data){
  await access(g);
  const selectedTime=chosen?.time??requestedTime;
  const source=JSON.stringify([venue.source,venue.id,date,partySize,chosen?.startTime??selectedTime]);
- const id=await legacyFollowUpId(source),legacyId=await scopedFollowUpId(g,id);
- const token=await sealProof(g,{kind:'handoff',id,legacyId,name:venue.name,expires});
+ const id=await legacyFollowUpId(source);
+ const token=await sealProof(g,{kind:'handoff',id,name:venue.name,expires});
  return {kind:'handoff' as const,venue:venueView(venue),date,partySize,selectedTime,
   availability:chosen?'observed' as const:'not-checked' as const,bookingUrl:venue.bookingUrl,checkedAt,expires,token};
 }
@@ -193,17 +199,17 @@ async function reviewFollowUp(g:StudentGrant,input:Data){
     !validClockTime(time)||!validTimeZone(timeZone))throw new HttpError(400,'Choose the local date, time and time zone for your private reminder.');
  const now=Date.now(),nextDueAt=exactReminderTime(date,time,timeZone,now);
  if(typeof nextDueAt==='string')throw new HttpError(400,nextDueAt);
- const planId=handoff.id,legacyId=handoff.legacyId??await scopedFollowUpId(g,planId),ids=await followUpIds(g,planId,legacyId),id=ids[0];
+ const ids=await followUpIds(g,handoff),[id,planId]=ids;
  const occupiedSql=`SELECT 1 FROM records WHERE owner=? AND id IN (${ids.map(()=>'?').join(',')}) AND kind IN ('${goalKind}','${removedKind}')`;
  if(await db().prepare(occupiedSql).bind(g.scope,...ids).first())
   throw new HttpError(409,'This booking plan already has a follow-up. Check Your day.');
  const title=('Check my booking plan for '+handoff.name).slice(0,120);
  const selected=await reviewStudyGoal(g,{title,nextStep:title,timeZone,tone:'gentle',schedule:{type:'once',date,time}},now,undefined,{person:null},{id},true);
  const expires=Math.min(handoff.expires,nextDueAt);
- const token=await sealProof(g,{kind:'follow-up',id,planId,legacyId,studyToken:selected.token,nextDueAt,expires});
+ const token=await sealProof(g,{kind:'follow-up',id,planId,studyToken:selected.token,nextDueAt,expires});
  return {kind:'follow-up-review' as const,title,date,time,timeZone,nextDueAt,token};
 }
-async function followUpResult(g:StudentGrant,ids:string[],review:FollowUp){
+async function followUpResult(g:StudentGrant,ids:readonly string[],review:FollowUp){
  const rows=await getMany(g.scope,goalKind,ids);
  const row=rows.find(Boolean)??null;
  if(!row)return null;
@@ -215,20 +221,17 @@ async function completeFollowUp(g:StudentGrant,input:Data){
  const status=input.operation==='followUpStatus';
  exact(input,status?['operation','token']:['operation','token','approved']);
  if(!status&&input.approved!==true)throw new HttpError(400,'Confirm the private reminder before saving.');
- const sealedReview=await proof(g,input.token,'follow-up',true);
- const planId=sealedReview.planId??sealedReview.legacyId??sealedReview.id;
- const oldScoped=sealedReview.planId?sealedReview.legacyId:(sealedReview.legacyId?sealedReview.id:undefined);
- const ids=await followUpIds(g,planId,oldScoped);
- const id=ids[0],review={...sealedReview,id,planId,legacyId:oldScoped};
+ const review=await proof(g,input.token,'follow-up',true);
+ const ids=await followUpIds(g,review),[id,planId]=ids;
  const saved=await followUpResult(g,ids,review);
  if(saved)return saved;
  if(review.expires<=Date.now()||(await getMany(g.scope,removedKind,ids)).some(Boolean))throw changed();
  if(status)return {kind:'follow-up-reviewable' as const};
  const fence=followUpFence(g.scope,ids);
  let destination:Parameters<typeof confirmStudyGoal>[6];
- if(sealedReview.planId===undefined){
-  if(sealedReview.id===planId)destination={privateOrigin:{signedId:planId,id,nextDueAt:review.nextDueAt}};
-  else if(sealedReview.id!==id)destination={createOnlyRekey:{fromId:sealedReview.id,toId:id}};
+ if(review.planId===undefined){
+  if(review.id===planId)destination={privateOrigin:{signedId:planId,id,nextDueAt:review.nextDueAt}};
+  else if(review.id!==id)destination={createOnlyRekey:{fromId:review.id,toId:id}};
  }
  try{await confirmStudyGoal(g,review.studyToken,Date.now(),fence,review.expires,()=>access(g),destination);}
  catch(error){const existing=await followUpResult(g,ids,review);if(existing)return existing;throw error;}

@@ -1262,3 +1262,7 @@ A time alone can answer either the start or the end question. Keep the ordered q
 Build the student release on the exact published v401 source (Desktop 5fb91a58, Sites ab4d475d). The shared route guard checks the specific capability against the signed grant before and after work. Only the explicit invitation capabilities use grant-based checks. The owner privacy revision, prior student admission, provider permissions and the write-time source and notice expiry rules remain in force.
 
 Include the Calendar correction from aa083209. A short answer can complete the previous unexpired question about a selected source. Provider offers retain their separate booking limits, and answering never approves a Calendar write. Local response checks use Node, SQLite and the compiled Worker. The existing hosted UI fixtures use headless WebKit to keep Chrome out of this test path.
+
+### 12 December · One restaurant reminder per signed plan
+
+The v401 review and the earlier scoped handoff use different fields for the original plan identifier. Derive the current student-specific identifier and both older aliases from that original plan. Validate the signed destination before looking up a receipt. The write checks all aliases and removal markers, so a retry cannot recreate a removed reminder or mix two students’ plans.
