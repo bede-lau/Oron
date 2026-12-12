@@ -4,7 +4,7 @@ import { autoMemorySnapshots } from './auto-memory';
 import { redactCredentials } from './credential-guard';
 import type { AssistantReply } from './format';
 import { get, type Data, type RecordItem } from './store';
-import { WORKFLOW_MODULES, type ActionKind, type WorkflowRun } from './workflow-contracts';
+import { stripQuotedData, WORKFLOW_MODULES, type ActionKind, type WorkflowRun } from './workflow-contracts';
 import { connectionGuardFor, lineageCurrent } from './workflow-lineage';
 import { committedReviewedRuns } from './workflow-store';
 
@@ -46,23 +46,57 @@ function describe(run: WorkflowRun, next: ActionSnapshot | undefined) {
   return `The ${name} draft isn’t ready yet`;
 }
 
-/** Read-only projection of the saved plan and its independently verified action receipts. */
-export async function readWorkflowProgress(owner: string, conversationId: string, message: string, args: Data, allowCrossChat = false) {
+const selectionWindow = 15 * 60_000;
+type PlanSelection = {
+  id: string; conversationId: string; originId: string; anchorId: string;
+  planHash: string; planRevision: number; expiresAt: number;
+  review: { id: string; revision: number; kind: 'approval' | 'receipt' } | null;
+};
+
+export function currentPlanSelection(value: unknown, now = Date.now()): PlanSelection | null {
+  if (!value || typeof value !== 'object') return null;
+  const ref = value as PlanSelection;
+  const validId = (v: unknown) => typeof v === 'string' && !!v && v.length <= 256;
+  return [ref.id,ref.conversationId,ref.originId,ref.anchorId,ref.planHash].every(validId)
+    && Number.isSafeInteger(ref.planRevision) && Number.isSafeInteger(ref.expiresAt)
+    && ref.expiresAt > now && ref.expiresAt <= now + selectionWindow
+    && (ref.review === null || validId(ref.review?.id) && Number.isSafeInteger(ref.review?.revision)
+      && (ref.review.kind === 'approval' || ref.review.kind === 'receipt')) ? ref : null;
+}
+
+/** Re-resolve the saved run and its message pair. A selection never grants execution authority. */
+export async function readWorkflowProgress(owner: string, conversationId: string, message: string, args: Data,
+  allowCrossChat = false, previous?: {id:string; selection:PlanSelection|null}) {
   const title = typeof args.title === 'string' ? args.title.trim().slice(0, 180) : null;
-  if (!['status', 'review'].includes(args.operation) || !['latest', 'named', 'unspecified'].includes(args.target)) return { reply: reply(unavailable) };
+  if (!['status', 'review'].includes(args.operation) || !['latest', 'named', 'unspecified', 'selected'].includes(args.target)) return { reply: reply(unavailable) };
   if (args.target === 'named' && (!title || title.length < 3 || redactCredentials(title) !== title || !message.toLowerCase().includes(title.toLowerCase()))) {
     return { reply: reply('Which plan should I check? Send its name') };
   }
   const lowerMessage = message.toLowerCase(), lowerTitle = title?.toLowerCase();
   const exact = allowCrossChat && args.target === 'named' && lowerTitle &&
     [['“', '”'], ['"', '"'], ['‘', '’'], ["'", "'"]].some(([left, right]) => lowerMessage.includes(left + lowerTitle + right));
-  const candidates = await committedReviewedRuns(owner, exact ? null : conversationId, args.target === 'named' ? title : null, !!exact);
+  const explicitlyLatest = args.target === 'latest' && (previous
+    ? /\b(?:latest|last|most recent)(?:\s+(?:saved\s+)?plan\b|[.!?]?\s*$)/i.test(stripQuotedData(message))
+    : /\b(?:latest|last|most recent)\b/i.test(message));
+  // Older selectors also used latest for “that plan”. Never fall back to a competing local plan.
+  const resume = args.target === 'selected' || !!previous && args.target !== 'named' && !explicitlyLatest;
+  const selected = resume && allowCrossChat ? currentPlanSelection(previous?.selection) : null;
+  if (resume && (!selected || args.title != null || stripQuotedData(message) !== message
+    || /\b(?:other|another|instead|different|never|not|don['’]t|unless|if|latest|last|most recent)\b/i.test(message))) {
+    return { reply: reply('Which plan do you mean? Send its name') };
+  }
+  const candidates = selected
+    ? await committedReviewedRuns(owner, selected.conversationId, null, false, false, {
+      id:selected.id, anchorId:selected.anchorId, originId:selected.originId, crossChat:selected.conversationId!==conversationId,
+    })
+    : await committedReviewedRuns(owner, exact ? null : conversationId, args.target === 'named' ? title : null, !!exact);
+  if (selected && candidates.length !== 1) return { reply: reply(unavailable) };
   if (!candidates.length) return { reply: reply(exact ? 'I couldn’t find a saved plan with that exact name' : 'I couldn’t find that plan in this chat') };
-  const explicitlyLatest = args.target === 'latest' && /\b(?:latest|last|most recent)\b/i.test(message);
   if (candidates.length > 1 && !explicitlyLatest) return { reply: reply(exact
     ? 'I found more than one plan with that name. Open its original chat and ask for the latest plan'
     : 'I found more than one plan. Which one? You can also say “latest”') };
   const { run, anchorId, originId } = candidates[0];
+  if (selected && (run.planHash !== selected.planHash || run.planRevision !== selected.planRevision)) return { reply: reply(unavailable) };
   if (!(await lineageCurrent(owner, run)) || run.status === 'stale') return { reply: reply(unavailable) };
   const lineage = run.lineage;
   const guard = await connectionGuardFor(owner, lineage);
@@ -91,17 +125,26 @@ export async function readWorkflowProgress(owner: string, conversationId: string
     : next && ['running','awaiting_approval','paused_unknown'].includes(run.status) && needsCheck(next) ? next : undefined;
   const receiptCheck = args.operation === 'review' && uncertain?.action?.executionId
     ? { id: uncertain.action.id, revision: uncertain.action.revision, stopped } : undefined;
+  const review: PlanSelection['review'] = pending && next?.action
+    ? { id: pending, revision: next.action.revision, kind:'approval' }
+    : uncertain?.action?.executionId ? { id: uncertain.action.id, revision: uncertain.action.revision, kind:'receipt' } : null;
+  if (selected && args.operation === 'review' && review &&
+      (review.id !== selected.review?.id || review.revision !== selected.review.revision || review.kind !== selected.review.kind)) {
+    return {reply:reply('That plan changed. Ask for it by name to see the latest draft')};
+  }
   const summary = stopped && uncertain ? `Plan stopped. The ${names[uncertain.kind]} still needs checking`
     : next && verifiedCount && run.status !== 'cancelled' ? `${confirmed} ${describe(run, next)}` : describe(run, next);
   return {
     reply: reply(summary, sources),
+    selection: allowCrossChat ? { id:run.id,conversationId:run.conversationId,originId,anchorId,
+      planHash:run.planHash,planRevision:run.planRevision,expiresAt:selected?.expiresAt ?? Date.now()+selectionWindow,review } : undefined,
     actionIds: receiptCheck ? [receiptCheck.id] : args.operation === 'review' && pending ? [pending] : [],
     receiptCheck,
     completion: pending && !receiptCheck ? 'approval_required' as const : run.status === 'succeeded' && !next || run.status === 'cancelled' && !uncertain ? 'evidence_ready' as const : 'incomplete' as const,
     provenance: {
       guard, memoryRevisions, autoMemoryGuards, wikiRevisions: lineage.wikiRevisions ?? [], sourceRevisions: lineage.sourceRevisions,
       inheritedSourceProof: lineage.inheritedSourceProof,
-      contextMessageRefs: [originId, anchorId].map(id => ({ id, conversationId: run.conversationId })).concat(lineage.contextMessageRefs),
+      contextMessageRefs: [originId, anchorId].map(id => ({ id, conversationId: run.conversationId })).concat(lineage.contextMessageRefs, selected && previous ? [{id:previous.id,conversationId}] : []),
     },
     runGuard: { id: run.id, updatedAt: run.updatedAt, privacyRevision: run.privacyRevision, status: run.status, conversationId: run.conversationId },
     actions,

@@ -244,15 +244,15 @@ const capturePlan={status:'plan',question:null,unsupported:[],family:'research-a
  {id:'event',module:'evidence.extract_event',version:1,dependsOn:['mail'],inputs:[stepIn('evidence','mail','evidence')],required:true},
  {id:'cal',module:'action.calendar',version:1,dependsOn:['event'],inputs:[stepIn('title','event','title'),stepIn('start','event','start'),stepIn('end','event','end'),stepIn('timeZone','event','timeZone')],required:true},
  {id:'send',module:'action.email',version:1,dependsOn:['cal'],inputs:[slotIn('to','to'),litIn('subject','Example Expo added'),stepIn('body','cal','receiptUrl')],required:true}]};
-function captureFetch(state:{planner:number;writes:number;gmail:number}){
+function captureFetch(state:{planner:number;writes:number;gmail:number},expo="Example Expo"){
  return (async(url:string|URL|Request,init?:RequestInit)=>{
   const target=new URL(String(url));
   if(target.hostname==='api.openai.com'){
    const body=JSON.parse(String(init?.body));
    if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='classify_action_turn'))return classifierNone();
-   if(body.text?.format?.name==='oron_workflow_plan'){state.planner++;return out(capturePlan);}
-   if(body.text?.format?.name==='gmail_queries')return out({queries:['Example Expo']});
-   if(body.text?.format?.name==='oron_workflow_event')return out({found:true,title:'Example Expo',start:'2031-05-03T10:00:00+01:00',end:'2031-05-03T16:00:00+01:00',timeZone:'Europe/London',location:null,evidenceId:'gmail:expo1',quote:'3 May 2031 from 10:00 to 16:00'});
+   if(body.text?.format?.name==='oron_workflow_plan'){state.planner++;return out({...capturePlan,slots:[{...capturePlan.slots[0],value:expo},capturePlan.slots[1]]});}
+   if(body.text?.format?.name==='gmail_queries')return out({queries:[expo]});
+   if(body.text?.format?.name==='oron_workflow_event')return out({found:true,title:expo,start:'2031-05-03T10:00:00+01:00',end:'2031-05-03T16:00:00+01:00',timeZone:'Europe/London',location:null,evidenceId:'gmail:expo1',quote:'3 May 2031 from 10:00 to 16:00'});
    if(body.text?.format?.name==='personal_memory_facts')return new Response('{}',{status:503});
    throw new Error('unexpected model call '+body.text?.format?.name);
   }
@@ -261,7 +261,7 @@ function captureFetch(state:{planner:number;writes:number;gmail:number}){
    if(target.pathname.endsWith('/profile'))return Response.json({emailAddress:'owner@example.test'});
    state.gmail++;
    if(target.pathname.endsWith('/messages'))return Response.json({messages:[{id:'expo1'}]});
-   return Response.json({id:'expo1',threadId:'t',internalDate:'1900000000000',payload:{mimeType:'text/plain',headers:[{name:'Subject',value:'Example Expo'},{name:'From',value:'events@example.test'},{name:'Date',value:'1 April 2031'}],body:{data:Buffer.from('Example Expo runs 3 May 2031 from 10:00 to 16:00 London time.').toString('base64url')}}});
+   return Response.json({id:'expo1',threadId:'t',internalDate:'1900000000000',payload:{mimeType:'text/plain',headers:[{name:'Subject',value:expo},{name:'From',value:'events@example.test'},{name:'Date',value:'1 April 2031'}],body:{data:Buffer.from(expo+' runs 3 May 2031 from 10:00 to 16:00 London time.').toString('base64url')}}});
   }
   if(target.hostname==='www.googleapis.com'||target.hostname==='tasks.googleapis.com')return Response.json({items:[]});
   throw new Error('unexpected network '+target.href);
@@ -2243,6 +2243,114 @@ test('Telegram closes a captured commitment only after both separately approved 
  assert.equal(await deliverDueFollowups('owner',armed.dueAt,'America/New_York'),0,'verified completion suppresses the scheduled reminder');
  assert.equal(approvals().length,3);
  assert.deepEqual([progressCalls,plannerCalls,calendar.length,tasks.length],[5,3,1,1]);
+});
+
+for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt'] as const)
+test('owner web plan selection: '+mode,async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
+ const f=await captureFixture(t);
+ const counters={planner:0,writes:0,gmail:0};
+ const network=captureFetch(counters);
+ globalThis.fetch=network;
+ const chats=conversationStore(environment.DB);
+ await chats.create('owner','source-chat');
+ const request='Find “Example Expo” in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ const original=await ask('owner',request,false,undefined,'source-chat');
+ globalThis.fetch=captureFetch(counters,'Second Expo');
+ const other=await ask('owner',request.replace('“Example Expo”','the Second Expo'),false,undefined,'current');
+ const run=original.workflow?.runId;
+ assert.ok(run&&original.actionIds.length===1&&other.actionIds.length===1);
+ assert.notEqual(other.actionIds[0],original.actionIds[0]);
+ const before={...counters};
+ const {executeTurn,turnAskOptions,turnFingerprint}=await import('../lib/oron/turns.ts');
+ const prior=environment.MODEL_FIRST_ROUTER;
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;});
+ environment.MODEL_FIRST_ROUTER='true';
+ let index=0;
+ let payload:Data={};
+ async function say(text:string,target:string,operation='review',chat='current'){
+  globalThis.fetch=async(input,init)=>{
+   if(String(input).startsWith('https://api.openai.com/')){
+    const body=JSON.parse(String(init?.body));
+    if(body.tools?.some((tool:Data)=>tool.name==='read_workflow_progress')){
+     const tool=body.tools.find((tool:Data)=>tool.name==='read_workflow_progress');
+     assert.ok(tool.parameters.properties.target.enum.includes('selected'));
+     payload=JSON.parse(body.input);
+     const name=target==='greeting'?'reply_directly':'read_workflow_progress';
+     const args=target==='greeting'?{reply:'Hey'}:{operation,target,title:target==='named'?'Example Expo':null};
+     return Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
+    }
+   }
+   return network(input,init);
+  };
+  t.mock.timers.tick(10);
+  const turn=await executeTurn({owner:'owner',conversationId:chat,key:'owner-plan-selection-'+(++index),channel:'web',
+   requestHash:await turnFingerprint({text,index})},
+   fence=>ask('owner',text,false,undefined,chat,turnAskOptions('owner',fence,{ownerWebChat:true})));
+  assert.equal(turn.kind,'completed');
+  return turn.result;
+ }
+ const first=await say('How’s my plan “Example Expo” going?','named','status');
+ assert.match(first.reply.summary,/waiting for your approval/);
+ assert.deepEqual(first.actionIds,[]);
+ if(mode==='older run'){
+  environment.MODEL_FIRST_ROUTER='false';globalThis.fetch=network;
+  for(let i=0;i<2;i++){
+   t.mock.timers.tick(10);
+   const extra=await ask('owner',request.replace('“Example Expo”','Example Expo')+' Ref '+i,false,undefined,'source-chat');
+   assert.ok(extra.workflow?.runId);
+  }
+  Object.assign(before,counters);environment.MODEL_FIRST_ROUTER='true';
+ }
+ if(mode==='interrupted')await say('hey','greeting');
+ if(mode==='other chat')await chats.create('owner','third');
+ if(mode==='removed anchor')f.sqlite.prepare('DELETE FROM records WHERE id=?').run(original.userId);
+ if(mode==='expired'||mode==='legacy expired')t.mock.timers.tick(16*60000);
+ if(mode==='replaced receipt')f.sqlite.prepare("UPDATE records SET id='replacement-receipt' WHERE id=?").run(original.id);
+ if(mode==='same revision')f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','unknown','$.executionId','new-attempt') WHERE id=?").run(original.actionIds[0]);
+ if(mode==='changed plan')f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.planRevision',2) WHERE id=?").run(run);
+ if(mode==='cancelled'){
+  const {cancelWorkflowRun}=await import('../lib/oron/workflow-chat.ts');
+  assert.equal(await cancelWorkflowRun('owner',run),true);
+ }
+ if(mode==='receipt check'||mode==='receipt refreshed'){
+  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','unknown','$.executionId','test-attempt','$.revision',json_extract(data,'$.revision')+1) WHERE id=?").run(original.actionIds[0]);
+  if(mode==='receipt refreshed'){
+   const refreshed=await say('What happened to it?','selected','status');
+   assert.match(refreshed.reply.summary,/verified result/);
+   assert.deepEqual(refreshed.actionIds,[]);
+  }
+ }
+ if(mode==='revoked')f.setSettings({});
+ if(mode==='changed draft')f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',json_extract(data,'$.revision')+1) WHERE kind='action' AND id=?").run(original.actionIds[0]);
+ if(mode==='fixed expiry'||mode==='refresh'){
+  t.mock.timers.tick(8*60000);
+  const refreshed=await say('Is it still waiting?','selected','status');
+  assert.match(refreshed.reply.summary,/waiting for your approval/);
+  assert.deepEqual(refreshed.actionIds,[]);
+  if(mode==='fixed expiry')t.mock.timers.tick(8*60000);
+ }
+ const snapshots=f.rows('action');
+ const followUp=mode==='conflict'?'Show me “another plan”':mode==='negated'?'Don’t show that approval':'Show its next approval';
+ const target=mode==='legacy latest'||mode==='legacy expired'?'latest':'selected';
+ const result=mode==='explicit latest'?await say('Show my latest plan','latest'):
+  await say(followUp,target,'review',mode==='other chat'?'third':'current');
+ assert.deepEqual(counters,before,'progress must not plan, fetch new Gmail data or write to a provider');
+ if(['review','legacy latest','refresh','older run','receipt refreshed'].includes(mode)){
+  assert.deepEqual(result.actionIds,original.actionIds);
+  assert.equal(payload.workflowSelectionAvailable,true);
+  assert.doesNotMatch(JSON.stringify(payload),/friend@example|Example Expo|wfrun-|source-chat|gmail:expo1/);
+  assert.ok(!JSON.stringify(payload).includes(original.actionIds[0]));
+ }else if(mode==='explicit latest')assert.deepEqual(result.actionIds,other.actionIds);
+ else assert.deepEqual(result.actionIds,[],mode+' must not fall back to the competing local plan');
+ if(mode==='receipt refreshed'){
+  const saved=f.rows('message').find(row=>row.id===result.id);
+  assert.equal(saved.workflowReceiptCheck.id,original.actionIds[0]);
+  assert.equal(saved.workflowReceiptCheck.stopped,false);
+ }
+ if(mode==='cancelled')assert.match(result.reply.summary,/cancelled/);
+ if(mode==='changed draft'||mode==='receipt check'||mode==='same revision')assert.match(result.reply.summary,/changed/);
+ assert.deepEqual(f.rows('action'),snapshots,'reading a plan must not change any action');
 });
 
 test('workflow progress keeps the original chat and evidence boundaries across replies',async t=>{

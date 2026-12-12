@@ -137,8 +137,8 @@ export async function getRunForProjection(owner: string, id: string): Promise<Wo
 }
 
 /** Owner-wide recall requires a literal quoted name. Other queries stay in one chat. */
-export async function committedReviewedRuns(owner: string, conversationId: string | null, title: string | null, exact = false, activeOnly = false) {
-  if (conversationId === null && (!exact || !title)) return [];
+export async function committedReviewedRuns(owner: string, conversationId: string | null, title: string | null, exact = false, activeOnly = false, selection?: {id:string; anchorId:string; originId:string; crossChat:boolean}) {
+  if (conversationId === null && (selection || !exact || !title)) return [];
   const request = "lower(json_extract(run.data,'$.requestText'))";
   const matchTitle = exact
     ? `(instr(${request},'“'||lower(?)||'”')>0 OR instr(${request},'"'||lower(?)||'"')>0 OR instr(${request},'‘'||lower(?)||'’')>0 OR instr(${request},char(39)||lower(?)||char(39))>0)`
@@ -158,9 +158,13 @@ export async function committedReviewedRuns(owner: string, conversationId: strin
     WHERE run.owner=? AND run.kind='workflow-run' AND (? IS NULL OR chat.id=?)
     AND json_extract(run.data,'$.realWorld')=1 AND json_extract(run.data,'$.plan.family')='research-and-capture'
     AND json_extract(run.data,'$.privacyRevision')=${PRIVACY_SQL('run.owner')}
-    AND ${matchTitle}${conversationId === null ? " AND COALESCE(json_extract(original.data,'$.generatedPrompt'),0)=0" : ""}${activeOnly ? " AND json_extract(run.data,'$.status') NOT IN (SELECT value FROM json_each(?))" : ""}
+    AND ${matchTitle}
+    ${selection ? "AND run.id=? AND message.id=? AND original.id=?" : ""}
+    ${conversationId === null || selection?.crossChat ? "AND COALESCE(json_extract(original.data,'$.generatedPrompt'),0)=0" : ""}
+    ${activeOnly ? "AND json_extract(run.data,'$.status') NOT IN (SELECT value FROM json_each(?))" : ""}
     ORDER BY run.created_at DESC,run.id DESC LIMIT 2`)
     .bind(owner, conversationId, conversationId, ...titleBindings,
+      ...(selection ? [selection.id,selection.anchorId,selection.originId] : []),
       ...(activeOnly ? [JSON.stringify(TERMINAL_RUN_STATUSES)] : [])).all<Row & { anchorId: string; originId: string }>()).results || [];
   return rows.flatMap(item => {
     const run = parse<WorkflowRun>(item);

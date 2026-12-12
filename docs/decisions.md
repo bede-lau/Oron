@@ -1394,3 +1394,7 @@ The reader labeled every clip as MP3. Sending the repository’s synthetic M4A t
 Docker Desktop failed a bounded engine check and a direct socket ping. Keep Oron's pinned [Easy!Appointments](https://github.com/alextselegidis/easyappointments) harness and run it on a [GitHub Ubuntu runner](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md). [Testcontainers](https://github.com/testcontainers/testcontainers-node) can provision temporary services, but replacing the harness would also require rebuilding its private network, synthetic identity checks and deliberate lost replies.
 
 Run only on relevant pull requests or manual dispatch. The job needs read-only checkout, no hosted secrets and no deployed provider. Leave the laptop's Docker state alone. Exercise test bookings and a move without requesting a cancellation.
+
+## Preserve the selected plan across short follow-ups
+
+A named status from another conversation could be followed by a review of the newest local plan. Store a short-lived reference on the status reply and resolve the original run directly, even when newer plans exist. Repeating a title can be ambiguous and exposing private history to the selector is unnecessary. If the draft or check changed, request a fresh review. Execution still requires separate approval.
