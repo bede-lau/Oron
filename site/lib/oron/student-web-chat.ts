@@ -6,6 +6,7 @@ import {
 } from './student-commitment-capture';
 import { containsSocialUrl } from './social-link';
 import { commitmentQuestion, openStudentCommitments } from './student-open-commitments';
+import { chatContact, contactQuestion } from './student-chat-contacts';
 import { attentionQuestion, studentAttentionBrief } from './student-attention-brief';
 import { confirmStudyGoal, reviewStudyGoal } from './student-study-goals';
 import { studentGrantCurrent, studentMutationGuard, studentStudyGrantEnabled, studentWebSocialReadGrantEnabled, type StudentGrant } from './student-workspace';
@@ -126,6 +127,11 @@ export async function studentWebChat(grant: StudentGrant, input: unknown, signal
       const socialReview = await studentWebSocialRead(grant,{operation:'review',message:prompt},signal);
       if (socialReview.status !== 'review') throw changed();
       return {...await view(chat),socialReview};
+    }
+    const contact = contactQuestion(prompt);
+    if (contact) {
+      const contactLookup = await chatContact(grant, contact, signal);
+      return { ...await view(chat), contactLookup };
     }
     const lookup = commitmentQuestion(prompt);
     if (lookup) {

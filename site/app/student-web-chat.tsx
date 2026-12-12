@@ -6,6 +6,8 @@ import {Card} from '@/components/ui/card';
 import StudentSocialRead,{type Review as SocialReview} from './student-social-read';
 import OpenCommitmentResults,{parseCommitments} from './student-open-commitments';
 import type {OpenCommitments} from '@/lib/oron/student-open-commitments';
+import StudentChatContact,{parseChatContact} from './student-chat-contact';
+import type {ChatContact} from '@/lib/oron/student-chat-contacts';
 import StudentAttentionBrief,{parseAttentionBrief} from './student-attention-brief';
 import type {AttentionBrief} from '@/lib/oron/student-attention-brief';
 import StudentCalendarCapture from './student-calendar-capture';
@@ -15,7 +17,7 @@ type PersonState='named'|'none'|'unresolved';
 type CommitmentFields={task:string;person:string;personState:PersonState;date:string;time:string;timeZone:string};
 type ChatMessage={id:string;role:'user'|'assistant';text:string};
 type ChatReview={id:string;stage:'draft'|'ready';expiresAt:number;fields:CommitmentFields};
-type ChatEnvelope={attentionBrief?:AttentionBrief;openCommitments?:OpenCommitments;socialReview?:SocialReview;messages:ChatMessage[];review:ChatReview|null;message?:string};
+type ChatEnvelope={contactLookup?:ChatContact;attentionBrief?:AttentionBrief;openCommitments?:OpenCommitments;socialReview?:SocialReview;messages:ChatMessage[];review:ChatReview|null;message?:string};
 
 class ChatRequestError extends Error {constructor(readonly status:number,message:string){super(message);}}
 
@@ -41,7 +43,7 @@ function parseEnvelope(value:unknown):ChatEnvelope{
   typeof post.url!=='string'||!post.url.startsWith('https://')||typeof post.platform!=='string'||
   typeof post.prompt!=='string'||typeof post.expires!=='number'||!Number.isFinite(new Date(post.expires).getTime())))
   throw new Error('The post review could not be verified. Paste the link again.');
- return {messages,review,...(row.attentionBrief!==undefined?{attentionBrief:parseAttentionBrief(row.attentionBrief)}:{}),...(row.openCommitments!==undefined?{openCommitments:parseCommitments(row.openCommitments)}:{}),...(post?{socialReview:post as SocialReview}:{}),...(typeof row.message==='string'?{message:row.message}:{})};
+ return {messages,review,...(row.contactLookup!==undefined?{contactLookup:parseChatContact(row.contactLookup)}:{}),...(row.attentionBrief!==undefined?{attentionBrief:parseAttentionBrief(row.attentionBrief)}:{}),...(row.openCommitments!==undefined?{openCommitments:parseCommitments(row.openCommitments)}:{}),...(post?{socialReview:post as SocialReview}:{}),...(typeof row.message==='string'?{message:row.message}:{})};
 }
 
 async function chatRequest(body?:object):Promise<ChatEnvelope>{
@@ -56,6 +58,7 @@ function timeZone(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone|
 function fieldLabel(value:string){return value.trim()||'Not set';}
 
 export default function StudentWebChat({calendarCapture=false,googleEvent=false,socialRead=false}:{calendarCapture?:boolean;googleEvent?:boolean;socialRead?:boolean}={}){
+ const [contact,setContact]=useState<ChatContact|null>(null);
  const [brief,setBrief]=useState<AttentionBrief|null>(null);
  const [lookup,setLookup]=useState<{result:OpenCommitments;key:string}|null>(null);
  const lookupRevision=useRef(0),briefRevision=useRef(0);
@@ -75,7 +78,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
   setUnavailable(false);
  },[]);
  const clearPrivateState=useCallback(()=>{
-  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setShowCapture(false);setPostReview(null);setLookup(null);setBrief(null);setUnavailable(true);
+  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setShowCapture(false);setPostReview(null);setLookup(null);setBrief(null);setContact(null);setUnavailable(true);
  },[]);
  const refresh=useCallback(async()=>{
   const sequence=++loadSequence.current;
@@ -93,10 +96,24 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
  useEffect(()=>{
   mounted.current=true;
   void (async()=>{setLoading(true);await refresh();if(mounted.current)setLoading(false);})();
-  const invalidate=()=>{lookupRevision.current++;setLookup(null);setBrief(null);};
-  const clearBrief=()=>{briefRevision.current++;setBrief(null);};
+  const boardKey='oron-student-workspace-changed';
+  const board=typeof BroadcastChannel==='function'?new BroadcastChannel(boardKey):null;
+  const forgetTasks=()=>{lookupRevision.current++;setLookup(null);setBrief(null);};
+  if(board)board.onmessage=forgetTasks;
+  const invalidate=()=>{
+   forgetTasks();
+   if(board)board.postMessage('changed');
+   else try{localStorage.setItem(boardKey,crypto.randomUUID());}catch{/* Storage may be disabled. */}
+  };
+  const clearBrief=()=>{briefRevision.current++;setBrief(null);setContact(null);};
+  const changedElsewhere=(e:StorageEvent)=>{
+   if(e.key===boardKey)forgetTasks();
+   if(e.key?.startsWith('oron-student-google-changed:'))clearBrief();
+  };
+  window.addEventListener('storage',changedElsewhere);
+  window.addEventListener('oron-student-contacts-changed',clearBrief);
   const hidden=()=>{if(document.visibilityState!=='visible')clearBrief();};
-  const channels=typeof BroadcastChannel==='function'?['google-calendar','gmail'].map(name=>{
+  const channels=typeof BroadcastChannel==='function'?['google-calendar','gmail','contacts'].map(name=>{
    const channel=new BroadcastChannel('oron-student-google-changed:/api/student-workspace/'+name);
    channel.onmessage=clearBrief;return channel;
   }):[];
@@ -106,7 +123,10 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
   document.addEventListener('visibilitychange',hidden);
   window.addEventListener('oron-student-goal-changed',invalidate);
   window.addEventListener('oron-day-commitment-changed',invalidate);
-  return()=>{mounted.current=false;channels.forEach(channel=>channel.close());
+  return()=>{mounted.current=false;board?.close();
+   window.removeEventListener('storage',changedElsewhere);
+   window.removeEventListener('oron-student-contacts-changed',clearBrief);
+   channels.forEach(channel=>channel.close());
    window.removeEventListener('oron-student-calendar-changed',clearBrief);
    window.removeEventListener('oron-student-gmail-changed',clearBrief);
    window.removeEventListener('pagehide',clearBrief);
@@ -115,19 +135,25 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
  },[refresh]);
 
  useEffect(()=>{
-  if(!brief)return;
-  const timer=setTimeout(()=>setBrief(null),5*60_000);
+  if(!brief&&!contact)return;
+  const sensitive=contact||brief?.googleCalendar.state==='checked'||brief?.gmail.state==='checked';
+  const timer=setTimeout(()=>{setBrief(null);setContact(null);},sensitive?60_000:5*60_000);
   return ()=>clearTimeout(timer);
- },[brief]);
+ },[brief,contact]);
 
  async function submit(body:object,clearComposer=false){
   if(busy||unavailable)return;
-  setBusy(true);setError('');setComposerError('');setNotice('');setLookup(null);setBrief(null);
+  setBusy(true);setError('');setComposerError('');setNotice('');setLookup(null);setBrief(null);setContact(null);
   try{
    const revision=lookupRevision.current,briefRequest=briefRevision.current;
    const next=await chatRequest(body);
    if(!mounted.current)return;
-   if(next.attentionBrief){
+   if(next.contactLookup){
+    if(briefRequest!==briefRevision.current||document.visibilityState!=='visible'){
+     setError('Your contact lookup changed while loading. Please ask again.');return;
+    }
+    setContact(next.contactLookup);
+   }else if(next.attentionBrief){
     if(revision!==lookupRevision.current||briefRequest!==briefRevision.current||document.visibilityState!=='visible'){
      setError('Your brief changed while loading. Ask again to refresh it.');return;
     }
@@ -221,6 +247,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
     </div>
     {composerError&&<p id="student-chat-message-error" role="alert">{composerError}</p>}
    </form>
+   {contact&&<StudentChatContact result={contact} close={()=>{setContact(null);composer.current?.focus();}}/>}
    {brief&&<StudentAttentionBrief brief={brief}
     close={()=>{setBrief(null);composer.current?.focus();}}
     refresh={(calendar,gmail)=>void submit({operation:'refresh-brief',day:brief.day,date:brief.date,timeZone:brief.timeZone,calendar,gmail})}/>}
