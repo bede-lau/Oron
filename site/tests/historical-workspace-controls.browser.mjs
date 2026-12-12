@@ -224,7 +224,7 @@ const settingsEntry = `
 const unrelatedSettingsReads = new Set([
   '/api/bank-sandbox', '/api/jobs', '/api/learning', '/api/specialists', '/api/specialists/tasks',
   '/api/sources', '/api/mcp-connections', '/api/failover', '/api/voice-transcripts', '/api/metrics',
-  '/api/health', '/api/student-workspace-access', '/api/inbox',
+  '/api/health', '/api/student-workspace-access', '/api/student-invitations', '/api/inbox',
 ]);
 
 test('a Settings link expires without accepting the pending Telegram check', async t => {
