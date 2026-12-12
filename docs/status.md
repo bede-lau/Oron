@@ -525,3 +525,17 @@ A controlled test sent a synthetic image and speech through signed local student
 ### 12 December · F05 appointment test infrastructure
 
 The local Docker engine and socket timed out. Both pinned image manifests include the hosted runner architecture. A focused read-only GitHub job now requests the existing appointment and reschedule test against an isolated Easy!Appointments service. Hosted verification is pending. This is synthetic data. A real provider and live student approval are separate requirements.
+
+### 12 December · F05 isolated appointment provider verified
+
+[The hosted rehearsal](https://github.com/bede-lau/Oron/actions/runs/49024973362) passed at d77ea37c with one test, no failures and no skips. Docker Desktop on the laptop did not respond. The read-only GitHub workflow on Ubuntu pulled both matching image digests, then used the existing network-isolated Easy!Appointments 1.6.1 service, MySQL and two signed synthetic students. Two distinct creates and one move survived deliberately lost replies. An independent provider read confirmed the updated time and original receipt. No cancellation was requested. No live merchant, customer, payment or production action was involved.
+
+### 12 December · Additional checks for the student release
+
+At 6ef55159 (app tree 3df38fc4) all ten optional cases skipped in the 691-pass local run passed separately. The appointment case ran in the hosted service test on the same app tree. Nine more passed locally with live sources or real OpenAI processing of synthetic inputs. The checks covered a grocery offer without a basket request, an exact basketball shoe variant, WordPress identity, Tube status, Student Loans Company article evidence, a PDF and image, pasted notices and Ogg and M4A voice corrections. No customer data was used.
+
+Nine additional compiled Worker checks passed with public Vortex, WordPress, TechCrunch, Hope & Anchor, GOV.UK apprenticeship, Premier League roster and kickoff, Google News, Lemmy and Discover Uni evidence. These reads established source availability or quiet first observations. They did not send notifications or confirm a live social media read.
+
+### 12 December · Reconciliation with v409
+
+The candidate now includes v409 source df7e64fb, Desktop 80efc4e4, through #297 at 653a7410. The combined app tree is 446a83078d73352e6e8314668464b40a5ed604bf. Earlier checks above refer to the prior app tree. The combined release needs new local and hosted checks before promotion.
