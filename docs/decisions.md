@@ -1130,3 +1130,7 @@ Commit `33ddb4dfd` switched both chat render sites to the shared activity and ci
 ## Gmail research receipt metadata
 
 Keep the three provenance checks independent. Sharing the typed field lists and decoder prevents a dependency from being projected for one participant and omitted for another. Build the D1 query once from fixed metadata. Preserve alias order, bindings, freshness checks and the eight-message limit.
+
+## Reject malformed research receipt metadata
+
+Read array lengths directly from the record path. Re-parsing a scalar extracted from a JSON string can abort unrelated lookups. Keep the JSON representation of structured fields up to the decoder so a string containing an array cannot impersonate that array. Guard legacy completion member extraction by its JSON type. Apply the existing single-source requirement before limiting candidates.

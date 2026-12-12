@@ -1152,3 +1152,7 @@ Verify mixed requests before and after an offer through Telegram. A mixed captio
 ## Gmail research receipt metadata
 
 Exercise the public receipt lookup with a matching Gmail read and a fresh, verified trace. For each participant, independently change the conversation, add another source, stale or expire the source revision, introduce unrelated context or set the unscoped flag. Each change must remove every returned pointer. A clean control must retain the original link order.
+
+## Reject malformed research receipt metadata
+
+Place nine newer messages with malformed source IDs, Gmail IDs or URL lists ahead of a valid older receipt. The valid links must survive the eight-candidate limit. Test each participant with null, scalar and nested dependency values and malformed scope flags. An invalid member of a legacy completion check must neither raise a database error nor authorize a link. Repeat fresh-read success and failure through the agent entry point.

@@ -904,3 +904,7 @@ Chat and the Agents workspace use `ExactSources` and `ExactThinking` for citatio
 ## Gmail research receipt metadata
 
 The research receipt reader uses one closed list of metadata fields for each of the assistant message, task outcome and task capture. It derives the D1 aliases and corresponding row keys from those lists. The scope decoder handles all three participants. No email text, message body or user-supplied SQL identifier enters the projection.
+
+## Reject malformed research receipt metadata
+
+The cross-conversation receipt reader distinguishes an absent legacy URL list from an explicit empty list, JSON null or a string. Only absence permits recovery from a verified trace. Optional dependency arrays must be absent or empty, and SQLite must decode the scope flag as absent, null or zero. The result remains a pointer that requires a fresh read.

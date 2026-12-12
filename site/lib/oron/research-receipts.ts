@@ -47,7 +47,9 @@ function columns(part: Participant) {
   return [...fields[part], 'UnscopedContext'].map(field => {
     const key = field === 'ObservableMessageId' ? 'observableResult.messageId'
       : field === 'Trace' ? 'exploration.trace' : field[0].toLowerCase() + field.slice(1);
-    return `json_extract(${table}.data,'$.${key}') AS ${part}${field}`;
+    // Keep JSON containers encoded so invalid strings and nulls cannot look like absent lists.
+    const scalar = ['ConversationId', 'TaskCaptureId', 'Result', 'ObservableMessageId', 'UnscopedContext'].includes(field);
+    return `${table}.data ${scalar ? '->>' : '->'} '$.${key}' AS ${part}${field}`;
   }).join(',\n    ');
 }
 
@@ -104,7 +106,8 @@ function requestedConfiguration(value: unknown): boolean {
 /** Reject a row with other source, memory, wiki, attachment, or unscoped dependencies.
  * This deliberately makes cross-conversation URL receipts Gmail-only. */
 function gmailOnlyProvenance(record: Data, source: ResearchReceiptSource, now: number): boolean {
-  if (record.unscopedContext === true || record.unscopedContext === 1) return false;
+  // SQLite returns JSON false as 0. Reject malformed non-null flags as well as true.
+  if (record.unscopedContext != null && record.unscopedContext !== 0) return false;
   for (const value of [record.memoryIds, record.wikiIds, record.attachmentIds]) {
     if (value !== undefined && (!Array.isArray(value) || value.length !== 0)) return false;
   }
@@ -151,20 +154,23 @@ const receiptQuery = `SELECT
     FROM (SELECT id,owner,data,created_at FROM records
       WHERE owner=? AND kind='message' AND json_extract(data,'$.role')='assistant'
         AND created_at>=?
-        AND EXISTS (SELECT 1 FROM json_each(data,'$.sourceIds') source WHERE source.value=?)
-        AND json_array_length(json_extract(data,'$.gmailMessageIds'))=json_array_length(?)
+        AND json_array_length(data,'$.sourceIds')=1 AND json_extract(data,'$.sourceIds[0]')=?
+        AND json_array_length(data,'$.gmailMessageIds')=json_array_length(?)
         AND NOT EXISTS (SELECT 1 FROM json_each(?) current
           WHERE current.value NOT IN (SELECT prior.value FROM json_each(data,'$.gmailMessageIds') prior))
         AND NOT EXISTS (SELECT 1 FROM json_each(data,'$.gmailMessageIds') prior
-          WHERE prior.value NOT IN (SELECT current.value FROM json_each(?) current))
-        AND (json_array_length(json_extract(data,'$.researchResourceUrls'))>0 OR EXISTS (
-          SELECT 1 FROM records candidate_outcome
-          WHERE candidate_outcome.owner=records.owner AND candidate_outcome.kind='task-outcome'
-            AND json_extract(candidate_outcome.data,'$.observableResult.messageId')=records.id
-            AND json_extract(candidate_outcome.data,'$.result')='answered'
-            AND EXISTS (SELECT 1 FROM json_each(candidate_outcome.data,'$.completion.checks') completion_check
-              WHERE json_extract(completion_check.value,'$.id')='requested_configuration'
-                AND json_extract(completion_check.value,'$.status')='satisfied')))
+          WHERE prior.type<>'text' OR prior.value NOT IN (SELECT current.value FROM json_each(?) current))
+        AND ((json_array_length(data,'$.researchResourceUrls')>0
+          AND NOT EXISTS (SELECT 1 FROM json_each(data,'$.researchResourceUrls') url WHERE url.type<>'text'))
+          OR (json_type(data,'$.researchResourceUrls') IS NULL AND EXISTS (
+            SELECT 1 FROM records candidate_outcome
+            WHERE candidate_outcome.owner=records.owner AND candidate_outcome.kind='task-outcome'
+              AND json_extract(candidate_outcome.data,'$.observableResult.messageId')=records.id
+              AND json_extract(candidate_outcome.data,'$.result')='answered'
+              AND EXISTS (SELECT 1 FROM json_each(candidate_outcome.data,'$.completion.checks') completion_check
+                WHERE CASE WHEN completion_check.type='object' THEN
+                  json_extract(completion_check.value,'$.id')='requested_configuration'
+                  AND json_extract(completion_check.value,'$.status')='satisfied' END))))
       ORDER BY created_at DESC,id DESC LIMIT 8) m
     JOIN records conversation ON conversation.owner=m.owner AND conversation.kind='conversation'
       AND conversation.id=json_extract(m.data,'$.conversationId')

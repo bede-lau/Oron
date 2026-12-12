@@ -134,3 +134,57 @@ test('each receipt participant independently excludes unrelated context and stal
     }
   }
 });
+
+test('bad array fields in unrelated messages cannot hide a valid receipt', async t => {
+  const {database, insert, sqlite} = fixture(t);
+  save(insert, receipt());
+  for (const field of ['sourceIds', 'gmailMessageIds', 'researchResourceUrls']) {
+    for (const value of ['', 'bad-json', '["mail-1"]', {}, null, [null], ['gmail', null]]) {
+      sqlite.prepare("DELETE FROM records WHERE id LIKE 'noise-%'").run();
+      for (let i = 0; i < 9; i++) {
+        insert('noise-' + i, 'message', {
+          role: 'assistant', sourceIds: [gmail.id], conversationId: 'other-room',
+          gmailMessageIds: ['mail-1'], researchResourceUrls: [config], [field]: value,
+        }, 'owner', now + i + 1);
+      }
+      assert.deepEqual((await lookup(database)).map(link => link.url), [config, architecture], field);
+    }
+  }
+});
+
+test('malformed dependency arrays never count as an absent or empty scope', async t => {
+  const {database, insert, sqlite} = fixture(t);
+  for (const participant of ['message', 'outcome', 'capture']) {
+    for (const value of ['true', [true], 2, {}]) {
+      sqlite.exec('DELETE FROM records');
+      save(insert, receipt({[participant]: {unscopedContext: value}}));
+      assert.deepEqual(await lookup(database), [], JSON.stringify({participant, value}));
+    }
+    for (const key of ['memoryIds', 'wikiIds', 'attachmentIds', 'contextSourceIds']) {
+      for (const value of [false, '[]', 'broken', null, {}]) {
+        sqlite.exec('DELETE FROM records');
+        save(insert, receipt({[participant]: {[key]: value}}));
+        assert.deepEqual(await lookup(database), [], JSON.stringify({participant, key, value}));
+      }
+    }
+  }
+});
+
+test('only an absent URL list can use the legacy trace fallback', async t => {
+  const {database, insert, sqlite} = fixture(t);
+  for (const value of [undefined, [], null, JSON.stringify([config]), '', 'bad-json']) {
+    sqlite.exec('DELETE FROM records');
+    save(insert, receipt({message: {researchResourceUrls: value}}));
+    assert.deepEqual((await lookup(database)).map(link => link.url), value === undefined ? [config, architecture] : []);
+  }
+});
+
+test('a malformed legacy completion member cannot abort another lookup', async t => {
+  const {database, insert} = fixture(t);
+  save(insert, receipt());
+  insert('noise', 'message', {role: 'assistant', sourceIds: [gmail.id], gmailMessageIds: ['mail-1']});
+  insert('noise-outcome', 'task-outcome', {
+    result: 'answered', observableResult: {messageId: 'noise'}, completion: {checks: ['invalid']},
+  });
+  assert.deepEqual((await lookup(database)).map(link => link.url), [config, architecture]);
+});
