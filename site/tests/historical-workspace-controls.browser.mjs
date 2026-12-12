@@ -63,6 +63,42 @@ test('Calendar capture clears the local notice after the workspace access is rem
   assert.deepEqual(unexpected, []);
 });
 
+test('the optional budget explanation stays with the saved selection and never posts a draft', async t => {
+  const month = '2027-05';
+  const targets = ['', 'Travel'].map((category, index) => ({
+    id: 'plan-' + index, version: 'revision-' + index, month, category, currency: 'GBP',
+    limitMinor: index ? 4000 : 7000, bufferMinor: 500, updatedAt: 1,
+  }));
+  const entries = [
+    { date: '2027-05-01', currency: 'GBP', kind: 'expense', basis: 'recorded', amountMinor: 3000, category: 'Travel' },
+    { date: '2027-05-02', currency: 'GBP', kind: 'expense', basis: 'estimated', amountMinor: 2000, category: 'Travel' },
+  ];
+  const calls = [];
+  const { page, unexpected } = await mountComponent(t, 'student-monthly-budget.tsx', (request, url) => {
+    if (url.pathname !== ledgerPath + '/budgets') return;
+    calls.push([request.method(), url.searchParams.get('month')]);
+    return { json: { month, targets } };
+  }, { month, currencies: { GBP: 2, EUR: 2 }, entries });
+  const explanation = page.locator('summary').filter({ hasText: 'How to read this budget' });
+  const room = page.getByText('The plan is below the target', { exact: true });
+  await explanation.waitFor();
+  assert.equal(await room.isVisible(), false);
+  await explanation.click();
+  await room.waitFor();
+  await page.getByLabel('Monthly target', { exact: true }).fill('1.00');
+  assert.equal(await room.isVisible(), true, 'unsaved edits do not change the explanation');
+  await page.getByLabel('Expense category').selectOption('Travel');
+  assert.equal(await room.count(), 0);
+  const over = page.getByText('Estimates take the plan over the target', { exact: true });
+  assert.equal(await over.isVisible(), false, 'a different target starts closed');
+  await explanation.click();
+  await over.waitFor();
+  await page.getByLabel('Target currency').selectOption('EUR');
+  assert.equal(await explanation.count(), 0);
+  assert.deepEqual(calls, [['GET', month]]);
+  assert.deepEqual(unexpected, []);
+});
+
 test('switching ledger months preserves exactly one independent limit and forecast panel', async t => {
   const entries = [
     { id: 'fixture-jan', date: '2026-01-07', amountMinor: 1000, currency: 'GBP', kind: 'expense', basis: 'recorded', category: 'Fixture January' },
