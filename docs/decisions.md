@@ -1399,6 +1399,18 @@ Run only on relevant pull requests or manual dispatch. The job needs read-only c
 
 A named status from another conversation could be followed by a review of the newest local plan. Store a short-lived reference on the status reply and resolve the original run directly, even when newer plans exist. Repeating a title can be ambiguous and exposing private history to the selector is unnecessary. If the draft or check changed, request a fresh review. Execution still requires separate approval.
 
+### 12 December · 1. Skip terminal outbox history in retry discovery
+
+Two candidate claims after an answer could require inspecting every older failure. An index on raw JSON status would risk failing migration on old malformed payloads. A separate queue would require another transactional write and recovery path. Instead migration 0017 adds a partial index with the same owner, kind and update-time keys as the owner record index. It retains noncanonical data so eligibility and error handling stay in the original predicate. The additional cost is index maintenance on eligible or noncanonical records and a filter on outbox writes. The planner can fall back to the previous index before migration. Existing writes, expiry, diagnostics and retry limits keep their contracts.
+
+### 12 December · 2. Keep a single effective value for shared root styles
+
+Remove a superseded declaration only when a later unconditional declaration covers every original selector branch at the same importance and layer. This includes two sidebar widths inside media queries. Keep the automatic dark active accent under `:root:not([data-theme="light"])`, whose specificity can beat a later plain `:root`. Explicit light and dark themes alone miss this difference. The tradeoff is a dependency on the existing base and editorial import order in globals.css.
+
+### 12 December · 3. Exercise file bodies through the browser transport
+
+WebKit's intercepted multipart requests could produce empty files. The calendar and deadline checks now receive the original request on a per-student loopback server. Reconstructing a fake file from the expected bytes would mask an empty upload. These tests pay for a short-lived local server, shut it down after the case and retain the existing review, cancellation and retry assertions. The recap test uses a per-page clipboard sink to exercise deferred content without OS permissions. A focused CI group runs these checks with the existing headless WebKit installation.
+
 ## Respect the selected plan when linking a promise
 
 Local discovery could silently attach an unrelated plan after the owner viewed one from another chat. Resolve an immediate reference against the selected run and ask for a name if that evidence has expired or changed. Keep an explicit new title authoritative. Linking grants no execution rights, renews no review window and cannot discard an additional finish condition.

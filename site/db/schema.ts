@@ -1,3 +1,4 @@
+import { outcomeRetryCandidates } from './outcome-retry-sql';
 import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core';
 import { mailBucket, mailEventRow, mailStatus } from './mail-event-sql';
 import { sql } from 'drizzle-orm';
@@ -14,6 +15,7 @@ export const records = sqliteTable('records', {
   updatedAt: integer('updated_at').notNull(),
 }, table => [
   index('records_owner_kind').on(table.owner,table.kind,table.updatedAt),
+  index('records_outcome_retry').on(table.owner,table.kind,table.updatedAt).where(sql.raw(outcomeRetryCandidates)),
   index('records_conversation_page').on(table.owner,table.updatedAt,table.id).where(sql.raw("kind='conversation'")),
   index('records_student_expiry_memory').on(table.updatedAt).where(sql.raw("kind='student-text-memory-review'")),
   index('records_student_expiry_watch').on(table.updatedAt).where(sql.raw("kind='student-public-page-watch-delete-tombstone'")),

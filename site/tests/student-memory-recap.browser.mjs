@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import {playwright} from './historical-ui-browser-fixture.mjs';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import {studentFixture} from './student-workspace-fixture.ts';
 
-const require=createRequire(import.meta.url);
-let playwright;
-try{playwright=require('playwright');}
-catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 const path='/api/student-workspace/memory';
 
 test('two signed students explicitly select private notes for an editable, unsaved recap and invalidate stale or cancelled drafts',{timeout:60_000},async t=>{
@@ -36,10 +31,23 @@ test('two signed students explicitly select private notes for an editable, unsav
   load(id){if(id==='\0memory-recap')return "import React from 'react';import {createRoot} from 'react-dom/client';import Panel from '/app/student-memory.tsx';createRoot(document.querySelector('#root')).render(React.createElement(Panel,{scope:window.__studentScope}));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const js=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
- const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
+ const browser=await playwright.webkit.launch({headless:true});t.after(()=>browser.close());
  const errors=[],calls=[];let holdRecap,holdCheck;
  async function open(actor,context,withoutRefreshFallback=false){
-  context??=await browser.newContext({permissions:['clipboard-read','clipboard-write']});const page=await context.newPage();page.setDefaultTimeout(5000);page.on('pageerror',e=>errors.push(e.message));
+  context??=await browser.newContext();const page=await context.newPage();page.setDefaultTimeout(5000);page.on('pageerror',e=>errors.push(e.message));
+  // Keep WebKit's real ClipboardItem and its deferred Blob, without touching the system clipboard.
+  await page.addInitScript(()=>{
+   let text='',pending=Promise.resolve();
+   Object.defineProperty(navigator,'clipboard',{value:{
+    write([item]){
+     const write=item.getType('text/plain').then(blob=>blob.text()).then(value=>{text=value;});
+     pending=write.catch(()=>{});
+     return write;
+    },
+    async writeText(value){text=value;},
+    async readText(){await pending;return text;},
+   }});
+  });
   if(withoutRefreshFallback)await page.addInitScript(()=>{
    const addWindow=window.addEventListener.bind(window),addDocument=document.addEventListener.bind(document);
    window.addEventListener=(type,...args)=>{if(type!=='focus')addWindow(type,...args);};

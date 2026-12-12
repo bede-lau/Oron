@@ -1,3 +1,4 @@
+import {outcomeRetryCandidates} from '../../db/outcome-retry-sql';
 import {sourceRevisionSql} from './source-revision-proof';
 import {getManyRecordRows,getRecordRow,type Data,type StoredRecordRow as Row} from './store';
 import {isSourceEligible} from './knowledge.ts';
@@ -208,7 +209,7 @@ export function learningStore(database:D1Database){
  async function retryOutcomeOutbox(owner:string,options:{messageId?:string;limit?:number}={}){
   const now=Date.now(),limit=Math.max(1,Math.min(5,options.limit??2));
   const due=`json_extract(data,'$.status')='retryable' AND COALESCE(json_extract(data,'$.attempts'),0)<? AND COALESCE(json_extract(data,'$.nextAttemptAt'),0)<=? AND COALESCE(json_extract(data,'$.leaseUntil'),0)<?`;
-  const rows=((await database.prepare(`SELECT id,data FROM records WHERE owner=? AND kind='outcome-outbox' AND ${due} ${options.messageId?"AND json_extract(data,'$.messageId')=?":''} ORDER BY updated_at LIMIT ?`).bind(...(options.messageId?[owner,OUTCOME_RETRY_LIMIT,now,now,options.messageId,limit]:[owner,OUTCOME_RETRY_LIMIT,now,now,limit])).all<{id:string;data:string}>()).results||[]);
+  const rows=((await database.prepare(`SELECT id,data FROM records WHERE owner=? AND ${outcomeRetryCandidates} AND ${due} ${options.messageId?"AND json_extract(data,'$.messageId')=?":''} ORDER BY updated_at LIMIT ?`).bind(...(options.messageId?[owner,OUTCOME_RETRY_LIMIT,now,now,options.messageId,limit]:[owner,OUTCOME_RETRY_LIMIT,now,now,limit])).all<{id:string;data:string}>()).results||[]);
   const results:Array<{messageId:string;userMessageId:string}&(OutcomeRecordResult|{status:'superseded';reason:OutcomeFailureCode})>=[];
   for(const row of rows){
    const entry=JSON.parse(row.data) as Data,token=crypto.randomUUID();

@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import {playwright} from './historical-ui-browser-fixture.mjs';
+import {openCapturePage} from './student-capture-page.mjs';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import ICAL from 'ical.js';
 import {calendarCaptureFixture} from './student-calendar-capture-fixture.ts';
 
-const require=createRequire(import.meta.url);let playwright;
-try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
 test('two signed students paste notices, review only current literal sources, and make no calendar writes before approval',{timeout:60_000},async t=>{
  const f=calendarCaptureFixture();t.after(f.close);
@@ -19,22 +17,18 @@ test('two signed students paste notices, review only current literal sources, an
   load(id){if(id==='\0pasted-calendar-browser')return "import React from 'react';import {createRoot} from 'react-dom/client';import Capture from '/app/student-calendar-capture.tsx';createRoot(document.querySelector('main')).render(React.createElement(Capture));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(x=>x.isEntry).code;
- const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- async function open(actor){
-  const context=await browser.newContext(),page=await context.newPage();page.setDefaultTimeout(7000);page.on('pageerror',e=>errors.push(e.message));
-  await page.addInitScript(()=>{window.__pastedNoticeInjected=false;});
-  await page.route('https://fixture.example.test/',async r=>{assert.equal((await f.landing(actor)).props.calendarCapture,true);await r.fulfill({contentType:'text/html',body:'<!doctype html><main></main><script type="module" src="'+entry+'"></script>'});});
-  await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
-  await page.route('**/api/student-workspace/calendar-capture',async r=>{
-   const req=r.request(),headers=req.headers(),form=headers['content-type']?.startsWith('multipart/form-data'),body=form?await new Response(req.postDataBuffer(),{headers}).formData():req.postDataJSON(),operation=form?body.get('consent'):body.operation;
+ const browser=await playwright.webkit.launch({headless:true});t.after(()=>browser.close());
+ function open(actor){
+  return openCapturePage(t,{browser,actor,fixture:f,errors,entry,script,timeout:7000,
+   init:()=>{window.__pastedNoticeInjected=false;},handle:async body=>{
+   const operation=body instanceof FormData?body.get('consent'):body.operation;
    const identity=expireNextB&&actor==='student-b'?null:actor;if(identity===null)expireNextB=false;
-   const response=await f.post(identity,body),text=await response.text();calls.push({actor,identity,operation,status:response.status,text});
+   const response=await f.post(identity,body),text=await response.clone().text();calls.push({actor,identity,operation,status:response.status,text});
    if(holdNextA&&actor==='student-a'&&operation==='extract'){
     holdNextA=false;const held=heldA;heldA=null;held.ready();await held.release;
    }
-   await r.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:text});
-  });
-  await page.goto('https://fixture.example.test/');return page;
+   return response;
+  }});
  }
  const [a,b]=await Promise.all([open('student-a'),open('student-b')]);
  const paste=p=>p.getByLabel('Class notice or chat excerpt'),extract=p=>p.getByRole('button',{name:'Extract event for review'}),review=p=>p.getByRole('region',{name:'Review event file'});

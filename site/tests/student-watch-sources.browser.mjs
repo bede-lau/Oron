@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import {playwright} from './historical-ui-browser-fixture.mjs';
 import {env} from 'cloudflare:workers';
 import react from '@vitejs/plugin-react';
 import {build} from 'vite';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
-
-const require=createRequire(import.meta.url);
-let playwright;
-try{playwright=require('playwright');}
-catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
 test('signed students choose and explicitly review exact pages and recurring public topics', {timeout:60_000},async t=>{
  const f=await studentTelegramFixture();t.after(f.close);
@@ -22,7 +16,7 @@ test('signed students choose and explicitly review exact pages and recurring pub
   load(id){if(id==='\0student-watch-sources-browser')return "import React from 'react';import {createRoot} from 'react-dom/client';import Watches from '/app/student-public-watches.tsx';createRoot(document.querySelector('#root')).render(React.createElement(Watches,{telegram:true}));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(part=>part.isEntry).code;
- const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
+ const browser=await playwright.webkit.launch({headless:true});t.after(()=>browser.close());
  const errors=[],searchRequests=[],watchRequests=[];let delayedResolve,delayedStartedResolve;
  const delayedStarted=new Promise(resolve=>{delayedStartedResolve=resolve;});
  const watchableUrl='https://www.gov.uk/free-pop-up-market',openOnlyUrl='https://news.bbc.co.uk/community-pop-ups';
@@ -103,6 +97,8 @@ test('signed students choose and explicitly review exact pages and recurring pub
  await a.getByLabel('Check frequency').selectOption(String(5/60));await a.getByRole('checkbox',{name:/Alert my verified private Telegram/}).check();
  await results.getByRole('button',{name:'Use this page'}).click();
  await a.getByLabel('Public page URL').waitFor();assert.equal(await a.getByLabel('Public page URL').inputValue(),watchableUrl);
+ // Selecting a URL schedules focus on the next frame. Wait for that specific field.
+ await a.getByLabel('Public page URL').and(a.locator(':focus')).waitFor({state:'attached',timeout:4000});
  assert.equal(await a.getByLabel('Public page URL').evaluate(node=>document.activeElement===node),true);
  assert.equal(await a.getByLabel('Check frequency').inputValue(),'1');assert.equal(await a.getByRole('checkbox',{name:/Alert my verified private Telegram/}).isChecked(),false);
  assert.equal(await saved('student-a').then(rows=>rows.length),0);
