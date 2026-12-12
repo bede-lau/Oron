@@ -3,6 +3,7 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
+import StudentSocialRead,{type Review as SocialReview} from './student-social-read';
 import StudentCalendarCapture from './student-calendar-capture';
 
 const endpoint='/api/student-workspace/chat';
@@ -10,7 +11,7 @@ type PersonState='named'|'none'|'unresolved';
 type CommitmentFields={task:string;person:string;personState:PersonState;date:string;time:string;timeZone:string};
 type ChatMessage={id:string;role:'user'|'assistant';text:string};
 type ChatReview={id:string;stage:'draft'|'ready';expiresAt:number;fields:CommitmentFields};
-type ChatEnvelope={messages:ChatMessage[];review:ChatReview|null;message?:string};
+type ChatEnvelope={socialReview?:SocialReview;messages:ChatMessage[];review:ChatReview|null;message?:string};
 
 class ChatRequestError extends Error {constructor(readonly status:number,message:string){super(message);}}
 
@@ -31,7 +32,12 @@ function parseEnvelope(value:unknown):ChatEnvelope{
    ['task','person','date','time','timeZone'].some(key=>typeof fields[key]!=='string')||!['named','none','unresolved'].includes(String(fields.personState)))throw new Error('The pending review could not be verified. Refresh and try again.');
   review={id:value.id,stage:value.stage as ChatReview['stage'],expiresAt:value.expiresAt,fields:{task:fields.task as string,person:fields.person as string,personState:fields.personState as PersonState,date:fields.date as string,time:fields.time as string,timeZone:fields.timeZone as string}};
  }
- return {messages,review,...(typeof row.message==='string'?{message:row.message}:{})};
+ const post=row.socialReview as Partial<SocialReview>|undefined;
+ if(post!==undefined&&(!post||post.status!=='review'||typeof post.token!=='string'||!post.token||
+  typeof post.url!=='string'||!post.url.startsWith('https://')||typeof post.platform!=='string'||
+  typeof post.prompt!=='string'||typeof post.expires!=='number'||!Number.isFinite(new Date(post.expires).getTime())))
+  throw new Error('The post review could not be verified. Paste the link again.');
+ return {messages,review,...(post?{socialReview:post as SocialReview}:{}),...(typeof row.message==='string'?{message:row.message}:{})};
 }
 
 async function chatRequest(body?:object):Promise<ChatEnvelope>{
@@ -45,7 +51,8 @@ function emptyFields():CommitmentFields{return {task:'',person:'',personState:'n
 function timeZone(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/London';}catch{return 'Europe/London';}}
 function fieldLabel(value:string){return value.trim()||'Not set';}
 
-export default function StudentWebChat({calendarCapture=false,googleEvent=false}:{calendarCapture?:boolean;googleEvent?:boolean}={}){
+export default function StudentWebChat({calendarCapture=false,googleEvent=false,socialRead=false}:{calendarCapture?:boolean;googleEvent?:boolean;socialRead?:boolean}={}){
+ const [postReview,setPostReview]=useState<SocialReview|null>(null);
  const [showCapture,setShowCapture]=useState(false);
  const [envelope,setEnvelope]=useState<ChatEnvelope>({messages:[],review:null});
  const [fields,setFields]=useState<CommitmentFields>(emptyFields);
@@ -61,7 +68,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false}
   setUnavailable(false);
  },[]);
  const clearPrivateState=useCallback(()=>{
-  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setShowCapture(false);setUnavailable(true);
+  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setShowCapture(false);setPostReview(null);setUnavailable(true);
  },[]);
  const refresh=useCallback(async()=>{
   const sequence=++loadSequence.current;
@@ -86,7 +93,12 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false}
   if(busy||unavailable)return;
   setBusy(true);setError('');setComposerError('');setNotice('');
   try{
-   const next=await chatRequest(body);apply(next);
+   const next=await chatRequest(body);
+   if(next.socialReview){
+    // Leave unsaved task fields alone when opening an independent post review.
+    setPostReview(next.socialReview);
+    setNotice('Review the public post below before sharing it with the reader.');
+   }else apply(next);
    if(clearComposer){setText('');pendingSend.current=null;}
    if(next.message)setNotice(next.message);
    else if(body&&'operation'in body&&body.operation==='confirm')setNotice('Your task was saved in your private workspace.');
@@ -151,6 +163,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false}
      <Button type="button" variant="outline" disabled={busy} onClick={()=>void submit({operation:'cancel',reviewId:review.id})}>Cancel review</Button>
     </div>
    </section>}
+   {socialRead&&<p className="text-sm text-muted-foreground">Paste an Instagram, Facebook, X or YouTube post here. You’ll review the link before Oron reads it.</p>}
    <form className="space-y-2" onSubmit={send}>
     <label htmlFor="student-chat-message" className="font-medium">Message</label>
     <textarea ref={composer} id="student-chat-message" value={text} onChange={event=>{setText(event.target.value);setComposerError('');}} maxLength={600} rows={3} disabled={busy||review?.stage==='ready'} aria-describedby={`student-chat-message-help${composerError?' student-chat-message-error':''}`} aria-invalid={!!composerError} className="w-full resize-y rounded-lg border border-input bg-background px-3 py-2 text-base shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-64" placeholder={review?.stage==='ready'?'Save or cancel the reviewed task before continuing':'What would you like help with?'}/>
@@ -161,6 +174,10 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false}
     </div>
     {composerError&&<p id="student-chat-message-error" role="alert">{composerError}</p>}
    </form>
+   {postReview?<StudentSocialRead key={postReview.token} initialReview={postReview}/>:socialRead&&<details>
+    <summary>Review a longer post question</summary>
+    <StudentSocialRead/>
+   </details>}
    {calendarCapture&&<div id="student-chat-capture" hidden={!showCapture}>
     {showCapture&&<p className="mb-2 text-sm text-muted-foreground">No message needed. Review a class notice, timetable or event link here. Your message draft stays separate.</p>}
     <StudentCalendarCapture googleEvent={googleEvent} privateReminder/>

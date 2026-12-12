@@ -75,6 +75,25 @@ for(const stage of ['/v1/audio/transcriptions','/v1/responses'])test('supersessi
  const stages=['/v1/read','/v1/audio/transcriptions','/v1/responses'];assert.deepEqual(f.calls,stages.slice(0,stages.indexOf(stage)+1));
 });
 
+test('accepted invited web grants require the web roster and bind marker plus database-time confirmation to the admission',async t=>{
+ const f=await setup(t),actor='web-social-invited';let now=Date.now();t.mock.method(Date,'now',()=>now);
+ const issued=await f.request('private-owner','/api/student-invitations','POST',{operation:'create',email:actor+'@example.test'});
+ assert.equal(issued.status,200);const {code}=await issued.json() as {code:string};
+ assert.equal((await f.request(actor,'/api/student-workspace/invitation','POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'})).status,200);
+ assert.equal((await f.review(actor)).status,404,'acceptance alone does not bypass the web social-read roster');
+ f.allow([actor]);let review=await f.review(actor);assert.equal(review.status,200);
+ const marker=JSON.parse(String(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-web-social-read:*'").get()?.value));
+ const invitation=f.sqlite.prepare("SELECT id FROM records WHERE kind='student-workspace-invitation' AND json_extract(data,'$.actor')=? AND json_extract(data,'$.status')='accepted'").get(actor) as {id:string};
+ assert.equal(marker.invitation,invitation.id,'persisted review marker is bound to the exact accepted invitation');
+ f.onNext('UPDATE keys SET value=?',()=>{now+=600_001;});
+ assert.equal((await f.op(actor,{operation:'confirm',token:review.data.token})).status,409);
+ assert.deepEqual(f.calls,[],'SQLite-time expiry prevents the first provider call');
+ now-=600_001;review=await f.review(actor);
+ assert.equal((await f.request('private-owner','/api/student-workspace-access','POST',{actor,active:false,generation:null})).status,200);
+ assert.equal((await f.op(actor,{operation:'confirm',token:review.data.token})).status,404);
+ assert.deepEqual(f.calls,[],'revocation fences an invitation-scoped token');
+});
+
 // Historical fix 61eb6d1c
 for(const [platform,link] of [['instagram',url],['facebook','https://www.facebook.com/reel/123456789/'],['youtube','https://youtu.be/jNQXAC9IVRw']] as const)test('Social review retains only its lease marker before confirmation: '+platform,async t=>{
  const f=await setup(t);f.allow([a,b]);const now=Date.now();t.mock.method(Date,'now',()=>now);

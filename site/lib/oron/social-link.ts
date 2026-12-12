@@ -16,6 +16,18 @@ const platforms = [
   ['Bluesky', /^bsky\.app$/, /^\/profile\/[\w.:-]{3,253}\/post\/[a-z0-9]{5,30}\/?$/],
 ] as const;
 
+// Classification only. An unsupported path, ambiguous prompt or multiple links
+// must not fall through to the general conversation model.
+export function containsSocialUrl(message:string) {
+  for (const match of message.matchAll(/https?:\/\/[^\s<>"`]+/gi)) {
+    try {
+      const host = new URL(match[0]).hostname.replace(/\.$/, '');
+      if (platforms.some(([, pattern]) => pattern.test(host))) return true;
+    } catch { /* Not a parseable URL. */ }
+  }
+  return false;
+}
+
 export function socialLinkTurn(message: string) {
   const links = [...message.matchAll(/https:\/\/[^\s<>"`]+/gi)];
   if (links.length !== 1) return null;
@@ -26,9 +38,9 @@ export function socialLinkTurn(message: string) {
   const match = platforms.find(([, host, path]) => host.test(url.hostname) && path.test(url.pathname));
   if (!match) return null;
   const prompt = message.replace(links[0][0], ' ').replace(/^[\s()[\]<>.,!?;:]+|[\s()[\]<>.,!?;:]+$/g, '');
-  if (/\b(?:do not|don't|never)\s+(?:open|read|look|watch|summari[sz]e|analyse|analyze)\b/i.test(prompt)) return null;
+  if (/\b(?:do not|don['’]t|never)\s+(?:open|read|look|watch|summari[sz]e|analyse|analyze|recap|sum up)\b/i.test(prompt)) return null;
   if (/^(?:(?:please|can you|could you|would you)\s+)*(?:monitor|track|keep an eye|share|send|repost|like|comment|save|book|schedule)\b/i.test(prompt)) return null;
-  if (prompt && !/\b(?:what|who|why|how|summari[sz]e|summary|recap|analys[ei]|analy[sz]e|evaluate|explain|describe|transcrib\w*|translat\w*|tell me|break down|shown|said|happening|going on|watch)\b/i.test(prompt)) return null;
+  if (prompt && !/\b(?:what|who|why|how|tl;?dr|sum (?:it |that |this |this (?:post|reel|clip|video) )?up|summari[sz]e|summary|recap|analys[ei]|analy[sz]e|evaluate|explain|describe|transcrib\w*|translat\w*|tell me|break down|shown|said|happening|going on|watch)\b/i.test(prompt)) return null;
   const requiredId = url.pathname.replace(/\/$/, '') === '/watch' ? url.searchParams.get('v') : null;
   if (url.pathname.replace(/\/$/, '') === '/watch' && !(match[0] === 'YouTube' ? /^[\w-]{11}$/.test(requiredId || '') : /^\d{5,25}$/.test(requiredId || ''))) return null;
   url.search = ''; url.hash = '';
@@ -66,6 +78,16 @@ function limitedReply(link: Target, summary: string, limitations: string[], stag
   return { reply, limitations, stages, read: Boolean(text || author) };
 }
 
+// Preserve the relay's MP3 default, but never label a known M4A or Ogg clip as MP3.
+function socialAudioPart(data:Uint8Array) {
+  const header = String.fromCharCode(...data.subarray(0,12));
+  if (header.startsWith('OggS')) return {type:'audio/ogg',name:'reel.ogg'};
+  if (header.slice(4,8)==='ftyp' && header.length===12) {
+    return {type:'audio/mp4',name:header.slice(8)==='M4A '?'reel.m4a':'reel.mp4'};
+  }
+  return {type:'audio/mpeg',name:'reel.mp3'};
+}
+
 async function transcribe(audio: string, key: string, signal: AbortSignal) {
   const model = runtime().OPENAI_TRANSCRIBE_MODEL || 'gpt-4o-mini-transcribe';
   const data = Uint8Array.from(atob(audio), char => char.charCodeAt(0));
@@ -73,7 +95,8 @@ async function transcribe(audio: string, key: string, signal: AbortSignal) {
   form.append('model', model);
   form.append('response_format', 'json');
   form.append('prompt', 'Transcribe intelligible spoken words only in their original language. Background music or noise alone does not establish speech.');
-  form.append('file', new Blob([data],{type:'audio/mpeg'}), 'reel.mp3');
+  const {type,name}=socialAudioPart(data);
+  form.append('file', new Blob([data],{type}),name);
   try {
     const response = await fetchOpenAI('https://api.openai.com/v1/audio/transcriptions',{
       method:'POST', redirect:'manual', headers:{Authorization:`Bearer ${key}`}, body:form, signal,

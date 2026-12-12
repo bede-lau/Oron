@@ -52,8 +52,14 @@ export async function studentMessagingActors(owner:string){
  return [...new Set([...studentDeliveryActors(),...await acceptedStudentActors(owner)])].filter(actor=>actor!==owner);
 }
 export const studentShoeComparisonEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_SHOE_COMPARISON_PARTICIPANTS').includes(actor);
-export const studentWebSocialReadEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_WEB_SOCIAL_READ_PARTICIPANTS').includes(actor);
-export const studentSocialReadEnabled=(actor:string)=>studentTelegramEnabled(actor)&&participants('STUDENT_SOCIAL_READ_PARTICIPANTS').includes(actor);
+const webSocialListed=(actor:string)=>participants('STUDENT_WEB_SOCIAL_READ_PARTICIPANTS').includes(actor);
+const telegramSocialListed=(actor:string)=>participants('STUDENT_SOCIAL_READ_PARTICIPANTS').includes(actor);
+export const studentWebSocialReadEnabled=(actor:string)=>studentEnrolled(actor)&&webSocialListed(actor);
+export const studentSocialReadEnabled=(actor:string)=>studentTelegramEnabled(actor)&&telegramSocialListed(actor);
+export const studentWebSocialReadGrantEnabled=(grant:StudentGrant)=>
+ grant.invitation?webSocialListed(grant.actor):studentWebSocialReadEnabled(grant.actor);
+export const studentSocialReadGrantEnabled=(grant:StudentGrant)=>
+ grant.invitation?telegramSocialListed(grant.actor):studentSocialReadEnabled(grant.actor);
 export const studentGroupNoticeCandidates=()=>groupPreviewEnabled()?participants('STUDENT_GROUP_TELEGRAM_PARTICIPANTS'):[];
 export function studentGroupNoticeGrantEnabled(grant:StudentGrant){
  return studentGroupNoticeCandidates().includes(grant.actor)&&studentTelegramGrantEnabled(grant)&&

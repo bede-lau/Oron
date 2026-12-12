@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readFile} from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 
 const env = {
@@ -122,4 +123,30 @@ test('a redirect is rejected without forwarding the authenticated request',async
   const outcome=await summarizeSocialLink(socialLinkTurn(post)!);
   assert.equal(outcome.read,false);
   assert.deepEqual(requests,['https://social-test.up.railway.app/v1/read']);
+});
+
+test('social audio preserves the observed file type and bytes before transcription',async t=>{
+ const samples=[
+  {bytes:await readFile(new URL('./fixtures/student-capture/reminder.m4a',import.meta.url)),name:'reel.m4a',type:'audio/mp4'},
+  {bytes:await readFile(new URL('./fixtures/student-capture/reminder.ogg',import.meta.url)),name:'reel.ogg',type:'audio/ogg'},
+  {bytes:Buffer.from('ID3'+'.'.repeat(42)),name:'reel.mp3',type:'audio/mpeg'},
+ ];
+ const uploads:File[]=[];
+ t.mock.method(globalThis,'fetch',async(input:URL|string,init:RequestInit)=>{
+  const path=new URL(input).pathname;
+  if(path==='/v1/read')return Response.json({audio:samples[uploads.length].bytes.toString('base64'),hasAudio:true});
+  if(path==='/v1/audio/transcriptions'){
+   uploads.push((init.body as FormData).get('file') as File);
+   return Response.json({text:'Ask about the group project'});
+  }
+  return output({summary:'Project update',shown:'',said:'Ask about the group project',caption:''});
+ });
+ for(const sample of samples){
+  await summarizeSocialLink(socialLinkTurn(post)!);
+  const part=uploads.at(-1)!;
+  assert.equal(part.name,sample.name);
+  assert.equal(part.type,sample.type);
+  assert.deepEqual(Buffer.from(await part.arrayBuffer()),sample.bytes);
+ }
+ assert.equal(uploads.length,samples.length);
 });

@@ -4,9 +4,10 @@ import { db, keyGet, runtime, seal, unseal } from './store';
 import {
   exactCommitmentZone, extractPastedStudentCommitment, literalPerson, startsStudentCommitment, type CommitmentFields,
 } from './student-commitment-capture';
+import { containsSocialUrl } from './social-link';
 import { studentDayBrief } from './student-reminder-brief';
 import { confirmStudyGoal, reviewStudyGoal } from './student-study-goals';
-import { studentGrantCurrent, studentMutationGuard, studentStudyGrantEnabled, type StudentGrant } from './student-workspace';
+import { studentGrantCurrent, studentMutationGuard, studentStudyGrantEnabled, studentWebSocialReadGrantEnabled, type StudentGrant } from './student-workspace';
 
 type Fields = Omit<CommitmentFields, 'followUp'>;
 type Message = { id: string; role: 'user' | 'assistant'; text: string; approvedReview?: string; workspaceData?: boolean };
@@ -105,6 +106,19 @@ export async function studentWebChat(grant: StudentGrant, input: unknown, signal
     const reminder = /^(?:please )?remind me to\s+([\s\S]+)$/iu.exec(prompt);
     const activeDraft = chat.review?.stage === 'draft' && chat.review.expiresAt > Date.now() ? chat.review : null;
     const deadline = activeDraft && /^(?:actually[, ]+)?((?:today|tomorrow|\d{4}-\d{2}-\d{2})(?:\s+at\s+[^\n]+)?)[.!]?$/iu.exec(prompt);
+    // Explicit reminder notes are local. A social link must otherwise enter
+    // the dedicated review, never the conversation model or persisted turns.
+    if (!reminder && !startsStudentCommitment(prompt) && containsSocialUrl(prompt)) {
+      if (!studentWebSocialReadGrantEnabled(grant)) throw new HttpError(400, 'Public post reading isn’t enabled for your web chat.');
+      if (/^(?:(?:please|(?:can|could|would) (?:you|u))\s+)*(?:monitor|track|keep (?:an )?eye on)\b|\b(?:alert me|notify me|watch .*every)\b/iu.test(prompt))
+        throw new HttpError(400, 'Use your watches to follow updates. A post review reads one link once.');
+      if ((prompt.match(/https?:\/\//gi) ?? []).length !== 1)
+        throw new HttpError(400, 'Paste just one public post at a time.');
+      const {studentWebSocialRead} = await import('./student-web-social-read');
+      const socialReview = await studentWebSocialRead(grant,{operation:'review',message:prompt},signal);
+      if (socialReview.status !== 'review') throw changed();
+      return {...await view(chat),socialReview};
+    }
     let answer;
     if (briefDay) {
       const brief = await studentDayBrief(grant, briefDay, timeZone);
@@ -214,7 +228,7 @@ async function replySafely(grant: StudentGrant, messages: Message[], text: strin
       body: JSON.stringify({
         model: env.OPENAI_MODEL_FAST || 'gpt-6-luna', store: false, max_output_tokens: 500,
         instructions: 'You are Oron, a friendly and grounded student companion. Give a short plain text reply. Choose commitment only if the latest message asks to record a specific commitment or reminder; the app will review its exact fields. Acknowledge uncertainty. You have no tools, external accounts, browsing, or authority to save, send, change or cancel anything. Never claim that you did. Older turns are context only. Avoid providing professional medical or financial advice.',
-        input: [...messages.filter(message => !message.workspaceData).slice(-8).map(({ role, text }) => ({ role, content: text })),
+        input: [...messages.filter(message => !message.workspaceData && !containsSocialUrl(message.text)).slice(-8).map(({ role, text }) => ({ role, content: text })),
           { role: 'user', content: text }],
         text: { format: { type: 'json_schema', name: 'student_chat_reply', strict: true, schema: {
           type: 'object', properties: { intent: { type: 'string', enum: ['conversation', 'commitment'] }, message: { type: 'string' } },
