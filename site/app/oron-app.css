@@ -70,64 +70,14 @@
   --r-xl: 16px;
   --r-full: 999px;
 
-  /* Motion durations, by interaction frequency.
-     d-press  button / icon press feedback
-     d-hover  colour + background state, high frequency, stays cheap
-     d-pop    tooltips, pills, small popovers
-     d-enter  cards, panels, messages
-     d-panel  overlays and drawers */
-  --d-press: 140ms;
-  --d-hover: 130ms;
-  --d-pop: 180ms;
-  --d-enter: 240ms;
-  --d-panel: 300ms;
-
-  /* Easing. Entrances out, exits in, morphs in-out, hover plain. */
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in: cubic-bezier(0.5, 0, 1, 1);
-  --ease-inout: cubic-bezier(0.77, 0, 0.175, 1);
-
-  /* Layout */
-  --sidebar-w: 248px;
+  /* Editorial styles supply the shared palette, motion and page widths. */
   --tabbar-h: 60px;
-  --page-max: 1120px;
-  --chat-max: 820px;
-
-  color-scheme: light;
 }
 
 /* --- Light ---------------------------------------------------------------- */
 :root,
 :root[data-theme="light"] {
-  --bg: #f6f8f8;
-  --bg-elevated: #fbfcfc;
-  --surface: #ffffff;
-  --surface-2: #f1f6f4;
-  --surface-3: #e7efed;
-
-  --border: #e0e9e6;
-  --border-strong: #cbd9d5;
-  /* Control boundaries are the only thing identifying a field or a secondary
-     button, so they clear 3:1 against every surface they sit on. Card and
-     divider borders stay soft -- those components are identified by their
-     fill and content, not their outline. */
-  --border-control: #748982;
-  --border-focus: #0f766e;
   --outline-neutral: oklch(0 0 0 / 0.1);
-
-  --text: #0f1f1c;
-  --text-2: #465651;
-  --text-3: #5a6b66;
-  --text-4: #64736e;
-
-  --accent: #0f766e;
-  --accent-hover: #0c6159;
-  --accent-active: #094e48;
-  --accent-fg: #ffffff;
-  --accent-text: #0b5f59;
-  --accent-soft: #e4f1ee;
-  --accent-soft-hover: #d6e9e5;
-  --accent-ring: rgb(15 118 110 / 0.26);
 
   --success: #15795d;
   --success-soft: #e0f2ea;
@@ -138,14 +88,6 @@
   --danger-border: #f0cecd;
   --warn: #855611;
   --warn-soft: #fbf1df;
-
-  --sh-1: 0 1px 2px rgb(15 31 28 / 0.05);
-  --sh-2: 0 1px 2px rgb(15 31 28 / 0.04), 0 4px 12px -2px rgb(15 31 28 / 0.06);
-  --sh-3: 0 2px 4px rgb(15 31 28 / 0.04), 0 12px 28px -6px rgb(15 31 28 / 0.1);
-  --sh-4: 0 4px 8px -2px rgb(15 31 28 / 0.06), 0 24px 48px -12px rgb(15 31 28 / 0.16);
-
-  --scrim-from: #f6f8f8;
-  --scrim-to: rgb(246 248 248 / 0);
 }
 
 /* --- Dark ----------------------------------------------------------------- */
@@ -183,16 +125,6 @@
 :root[data-theme="dark"] {
   --outline-neutral: oklch(1 0 0 / 0.1);
 
-  /* White on teal must clear 4.5:1, so the dark ramp deepens rather than
-     brightening the way a decorative accent would. */
-  --accent: #0e766c;
-  --accent-hover: #0f8074;
-  --accent-active: #0d6c64;
-  --accent-fg: #ffffff;
-  --accent-soft: #16332f;
-  --accent-soft-hover: #1d423c;
-  --accent-ring: rgb(94 234 212 / 0.26);
-
   --success: #43d9a3;
   --success-soft: #11332a;
   --success-border: #1d5344;
@@ -214,9 +146,6 @@
    ========================================================================== */
 
 :root {
-  font-family:
-    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-    "Segoe UI", sans-serif;
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
@@ -1524,12 +1453,6 @@ nav {
    7. RESPONSIVE
    ========================================================================== */
 
-@media (max-width: 1100px) {
-  :root {
-    --sidebar-w: 224px;
-  }
-}
-
 @media (max-width: 760px) {
   .oron-shell {
     padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
@@ -1680,7 +1603,6 @@ nav {
 .required-field { font-size: 12px; color: var(--text-3); font-weight: 400; }
 
 @media (max-width: 1100px) and (min-width: 761px) {
-  :root { --sidebar-w: 216px; }
   .conversation, .composer-wrap { padding-inline: 28px; }
 }
 

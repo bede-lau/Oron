@@ -1024,3 +1024,9 @@ Student admission combines static and active invited access. The existing STUDEN
 ### F05 isolated provider qualification
 
 The appointment workflow runs the existing signed student tests on a clean Ubuntu runner. Pull the MySQL and Easy!Appointments images by digest before constructing the internal Docker network. The current harness exposes only the loopback bridge with the test instance identity. No new app permission, connector, dependency or deployed service.
+
+### 12 December · Answer retries and root styles
+
+The learning store owns discovery and atomic lease claims after a reply. Its shared storage predicate lets D1 limit discovery to a sparse subset of the owner's outbox. Only the existing eligibility and lease checks decide whether a record can be processed. The summary still counts all failed entries, including terminal failures. The schema extension is additive, and older Workers can ignore it.
+
+The root theme uses the ordered Oron layer. The base sheet supplies spacing, semantic states, tab height and system dark overrides. The later editorial sheet owns the shared palette, font, page widths and motion. Add themes through scoped selectors and tokens in the owning sheet. The component API and stored preference format are unchanged.

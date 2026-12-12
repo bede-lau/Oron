@@ -1394,3 +1394,11 @@ The reader labeled every clip as MP3. Sending the repository’s synthetic M4A t
 Docker Desktop failed a bounded engine check and a direct socket ping. Keep Oron's pinned [Easy!Appointments](https://github.com/alextselegidis/easyappointments) harness and run it on a [GitHub Ubuntu runner](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md). [Testcontainers](https://github.com/testcontainers/testcontainers-node) can provision temporary services, but replacing the harness would also require rebuilding its private network, synthetic identity checks and deliberate lost replies.
 
 Run only on relevant pull requests or manual dispatch. The job needs read-only checkout, no hosted secrets and no deployed provider. Leave the laptop's Docker state alone. Exercise test bookings and a move without requesting a cancellation.
+
+### 12 December · 1. Skip terminal outbox history in retry discovery
+
+Two candidate claims after an answer could require inspecting every older failure. An index on raw JSON status would risk failing migration on old malformed payloads. A separate queue would require another transactional write and recovery path. Instead migration 0017 adds a partial index with the same owner, kind and update-time keys as the owner record index. It retains noncanonical data so eligibility and error handling stay in the original predicate. The additional cost is index maintenance on eligible or noncanonical records and a filter on outbox writes. The planner can fall back to the previous index before migration. Existing writes, expiry, diagnostics and retry limits keep their contracts.
+
+### 12 December · 2. Keep a single effective value for shared root styles
+
+Remove a superseded declaration only when a later unconditional declaration covers every original selector branch at the same importance and layer. This includes two sidebar widths inside media queries. Keep the automatic dark active accent under `:root:not([data-theme="light"])`, whose specificity can beat a later plain `:root`. Explicit light and dark themes alone miss this difference. The tradeoff is a dependency on the existing base and editorial import order in globals.css.

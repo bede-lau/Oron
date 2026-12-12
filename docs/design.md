@@ -1335,3 +1335,13 @@ Verify with signed web and Telegram fixtures for independent channel grants, two
 ### Hosted appointment test
 
 Two different synthetic adult accounts review and approve free bookings. Drop one successful create response and one reschedule response. Reconcile through a read, check the provider's independent receipt and assert two creates, one update and no extra writes. Fail on image mismatch, test failure or skip. Stop the isolated containers on exit and leave the test network and stopped containers on the ephemeral runner until its lifetime ends.
+
+### 12 December · Outcome discovery and style extension checks
+
+| Component | Stable contract and variation | Verification |
+| --- | --- | --- |
+| Learning retry selector | The storage predicate admits all eligible rows. Runtime policy handles owner, optional message, attempts, deadline, lease and oldest-first limit. New failure reasons use the existing status mapping. No lease writer or policy changes. | The generated retry test compares old and migrated schemas, equal-time candidates, capped limits, malformed rows and a lost claim. Existing routing tests exercise actual claims and settlement. Verify no sort and a sparse seek on local D1. |
+| Root tokens | Theme variants extend scoped CSS. Retain import order and variable names. System dark and explicit theme states must remain distinct. | Check later declarations for all removed selector branches, compiler-generated color-scheme rules, and computed values at multiple widths, accents and motion settings. |
+| Source and prompt controls | Components consume existing tokens and slots. Keyboard and focus behavior stay in the controls. | Compare the compiled views in WebKit at six widths, including keyboard activation, input, focus and accessibility attributes. |
+
+For each canonically encoded record, the original due test implies status is retryable. For other encodings the index predicate admits the record unconditionally. Intersecting the candidate set with the original test therefore gives the original eligible set. Ties retain the same index key sequence, without adding an API guarantee of tie order. A large backlog of future or leased retryable entries can still cost a scan of that subset.
