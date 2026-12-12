@@ -984,3 +984,7 @@ The owner web adapter passes a successful, verified direct action ID to the exis
 The route registry accepts named checks from the workspace module. Checks ending in GrantEnabled must accept a StudentGrant and other enabled checks take the actor ID. The route authenticates the actor and resolves the active workspace before calling the selected check. The service and write predicates retain their own validation. A new grant check can be exported and registered without editing dispatch.
 
 Private day planning uses the study grant. The calendar importer, growth reminder, voice permission and deadline reader each maintain their own review and consent requirements. Rail additionally requires explicit participant configuration for the same actor. Search uses the bundled station index and only creates a National Rail link. No booking, account access, model routing or scheduler behavior changes.
+
+### 12 December · Budget guidance
+
+The presentation module reads the existing StudentBudgetComparison only. The existing ledger comparison owns month, normalized category, expense basis and currency filtering. No entry labels, transaction IDs or balances reach the explanation function. Add future explanations at this boundary without extending provider adapters, ledger persistence or scheduler actions.

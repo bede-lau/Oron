@@ -1291,3 +1291,9 @@ Draft, review, save and acknowledgement are scoped to the admission, channel and
 | Journal and public deadline | Only the reviewed step or selected evidence reaches the saved item |
 | Rail participant and unlisted peer | Local search and official link only for the participant, with separate review for a reminder |
 | Real timer with simulated destinations | One check-in per due goal and one morning alert across five watch ticks |
+
+### 12 December · Understanding a monthly spending target
+
+A native disclosure starts closed and resets on a different saved target. The comparison labels the saved month, category, currency and amount, so a pending edit cannot change the reported limit. It disappears during review and when there is no matching target. The earliest overage wins in the order recorded expenses, estimates, set-aside. A zero remainder means full allocation, even if only the set-aside consumes the target. Otherwise distinguish no matching expenses from a plan below target.
+
+Check exact equality, scope filters, mixed currency scales and category privacy using Node. Verify the disclosure against the mounted component with a single read, draft edits, category changes and a missing target in hosted WebKit.
