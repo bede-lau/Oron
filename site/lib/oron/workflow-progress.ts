@@ -66,7 +66,7 @@ export function currentPlanSelection(value: unknown, now = Date.now()): PlanSele
 
 /** Re-resolve the saved run and its message pair. A selection never grants execution authority. */
 export async function readWorkflowProgress(owner: string, conversationId: string, message: string, args: Data,
-  allowCrossChat = false, previous?: {id:string; selection:PlanSelection|null}) {
+  allowCrossChat = false, previous?: {id:string; runId:string; selection:PlanSelection|null}) {
   const title = typeof args.title === 'string' ? args.title.trim().slice(0, 180) : null;
   if (!['status', 'review'].includes(args.operation) || !['latest', 'named', 'unspecified', 'selected'].includes(args.target)) return { reply: reply(unavailable) };
   if (args.target === 'named' && (!title || title.length < 3 || redactCredentials(title) !== title || !message.toLowerCase().includes(title.toLowerCase()))) {
@@ -81,7 +81,10 @@ export async function readWorkflowProgress(owner: string, conversationId: string
   // Older selectors also used latest for “that plan”. Never fall back to a competing local plan.
   const resume = args.target === 'selected' || !!previous && args.target !== 'named' && !explicitlyLatest;
   const selected = resume && allowCrossChat ? currentPlanSelection(previous?.selection) : null;
-  if (resume && (!selected || args.title != null || stripQuotedData(message) !== message
+  // A late status can use ordinary single-plan discovery in this chat. The
+  // previous ID only vetoes a mismatch and cannot authorize another chat or a review.
+  const localStatus = resume && allowCrossChat && !!previous && !selected && args.operation === 'status';
+  if (resume && ((!selected && !localStatus) || args.title != null || stripQuotedData(message) !== message
     || /\b(?:other|another|instead|different|never|not|don['’]t|unless|if|latest|last|most recent)\b/i.test(message))) {
     return { reply: reply('Which plan do you mean? Send its name') };
   }
@@ -90,6 +93,9 @@ export async function readWorkflowProgress(owner: string, conversationId: string
       id:selected.id, anchorId:selected.anchorId, originId:selected.originId, crossChat:selected.conversationId!==conversationId,
     })
     : await committedReviewedRuns(owner, exact ? null : conversationId, args.target === 'named' ? title : null, !!exact);
+  if (localStatus && (candidates.length !== 1 || candidates[0].run.id !== previous?.runId)) {
+    return { reply:reply('Which plan do you mean? Send its name') };
+  }
   if (selected && candidates.length !== 1) return { reply: reply(unavailable) };
   if (!candidates.length) return { reply: reply(exact ? 'I couldn’t find a saved plan with that exact name' : 'I couldn’t find that plan in this chat') };
   if (candidates.length > 1 && !explicitlyLatest) return { reply: reply(exact
@@ -144,7 +150,7 @@ export async function readWorkflowProgress(owner: string, conversationId: string
     provenance: {
       guard, memoryRevisions, autoMemoryGuards, wikiRevisions: lineage.wikiRevisions ?? [], sourceRevisions: lineage.sourceRevisions,
       inheritedSourceProof: lineage.inheritedSourceProof,
-      contextMessageRefs: [originId, anchorId].map(id => ({ id, conversationId: run.conversationId })).concat(lineage.contextMessageRefs, selected && previous ? [{id:previous.id,conversationId}] : []),
+      contextMessageRefs: [originId, anchorId].map(id => ({ id, conversationId: run.conversationId })).concat(lineage.contextMessageRefs, resume && previous ? [{id:previous.id,conversationId}] : []),
     },
     runGuard: { id: run.id, updatedAt: run.updatedAt, privacyRevision: run.privacyRevision, status: run.status, conversationId: run.conversationId },
     actions,

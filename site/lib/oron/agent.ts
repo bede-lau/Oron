@@ -252,7 +252,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const inventoryView=inventoryMarker&&!earlyFenced.has(inventoryMarker.id)
   ?(await import('./commitment-inventory')).currentCommitmentInventory(inventoryMarker.ownerCommitmentInventory):null;
  const previousPlan=inventoryAllowed&&previousAssistant?.ownerPlanSelection&&previousAssistant.id===earlyThread?.messages.at(-1)?.id
-  ?{id:previousAssistant.id,selection:(await import('./workflow-progress')).currentPlanSelection(previousAssistant.ownerPlanSelection)}:undefined;
+  ?{id:previousAssistant.id,runId:previousAssistant.workflowRunId,selection:(await import('./workflow-progress')).currentPlanSelection(previousAssistant.ownerPlanSelection)}:undefined;
  const selection=inventoryAllowed&&previousAssistant?.ownerCommitmentSelection&&previousAssistant.id===earlyThread?.messages.at(-1)?.id
   ?(await import('./commitment-inventory')).currentCommitmentSelection(previousAssistant.ownerCommitmentSelection):null;
  const commitmentOutcomeApi=commitmentTurn&&modelFirst&&/\bcommitment\b/i.test(message)?await import('./commitment-outcome'):null;

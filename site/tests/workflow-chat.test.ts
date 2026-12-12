@@ -2245,7 +2245,7 @@ test('Telegram closes a captured commitment only after both separately approved 
  assert.deepEqual([progressCalls,plannerCalls,calendar.length,tasks.length],[5,3,1,1]);
 });
 
-for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt'] as const)
+for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin'] as const)
 test('owner web plan selection: '+mode,async t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
  const f=await captureFixture(t);
@@ -2290,9 +2290,17 @@ test('owner web plan selection: '+mode,async t=>{
   assert.equal(turn.kind,'completed');
   return turn.result;
  }
- const first=await say('How’s my plan “Example Expo” going?','named','status');
+ const first=await say('How’s my plan “Example Expo” going?','named','status',mode==='expired review in origin'?'source-chat':'current');
  assert.match(first.reply.summary,/waiting for your approval/);
  assert.deepEqual(first.actionIds,[]);
+ if(mode==='expired status'||mode==='expired review in origin'){
+  t.mock.timers.tick(32*60000);
+  const stale=mode==='expired status'?await say('Did that plan finish?','latest','status'):
+   await say('Show that approval','latest','review','source-chat');
+  assert.deepEqual(stale.actionIds,[]);
+  assert.match(stale.reply.summary,/Which plan/);
+  return;
+ }
  if(mode==='older run'){
   environment.MODEL_FIRST_ROUTER='false';globalThis.fetch=network;
   for(let i=0;i<2;i++){
@@ -2353,7 +2361,9 @@ test('owner web plan selection: '+mode,async t=>{
  assert.deepEqual(f.rows('action'),snapshots,'reading a plan must not change any action');
 });
 
-for(const fault of ['none','calendar','email','both'])test('web plan approval and independent readback across chats, lost response: '+fault,async t=>{
+for(const fault of ['none','calendar','email','both','delayed local status'])test('web plan approval and independent readback across chats, lost response: '+fault,async t=>{
+ const delayed=fault==='delayed local status';
+ t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
  const f=await captureFixture(t),counters={planner:0,writes:0,gmail:0};
  const prior=environment.MODEL_FIRST_ROUTER;
  t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;delete environment.webUser;delete environment.webBackground;});
@@ -2406,7 +2416,8 @@ for(const fault of ['none','calendar','email','both'])test('web plan approval an
 
   return data;
  }
- async function chat(message:string,op:string,tgt:string,conversationId='review'){
+ async function chat(message:string,op:string,tgt:string,conversationId=delayed?'current':'review'){
+  t.mock.timers.tick(10);
   operation=op;target=tgt;
   return post('chat',{message,conversationId,requestId:crypto.randomUUID()});
  }
@@ -2437,7 +2448,10 @@ for(const fault of ['none','calendar','email','both'])test('web plan approval an
   assert.equal(result.status,'succeeded');assert.ok(result.receipt.verified);
   const repeated=await post(path+'confirm',{revision:inspected.revision});
   assert.equal(repeated.status,'succeeded');
-  const status=await chat('How’s that going?','status','selected');
+  const late=delayed&&kind==='email';
+  if(late)t.mock.timers.tick(32*60_000);
+  const status=late?await chat('Did that plan finish? Include the receipt links','status','latest'):
+   await chat('How’s that going?','status','selected');
   if(kind==='calendar'){
    assert.match(status.reply.summary,/email draft/);assert.deepEqual(status.actionIds,[]);
    review=await chat('Show its next approval','review','selected');
