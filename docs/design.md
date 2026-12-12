@@ -1384,3 +1384,7 @@ Vary a named plan's verification clause through the signed owner web turn with t
 - Keep a separate ephemeral result outside the conversation. Display scheduled items in time order, unresolved overdue work and at most three recent Inbox headers. Render source text literally. Mark limited results and state when each source was checked. No claim of availability follows from an empty or incomplete calendar.
 - An edited task and unsent message survive these independent reads. Clear the snapshot on close, replacement, data change, account change, tab hide, page exit or five minutes. Reject a refresh after midnight. A late reply cannot repopulate a cleared snapshot.
 - Verify signed reads for two students, no model or durable history writes, local-only requests, exact provider selection, partial data, account replacement, outages, midnight rollover and revoked grants. Exercise a dropped source in WebKit at 375 pixels and both provider states in the compiled Worker. Use fixture accounts for these checks.
+
+## Check a commitment linked after execution
+
+Run the isolated web readback and plan approval fixtures. Link after a verified Calendar result and after both Calendar and Gmail steps succeed. Verify the next reply and receipt links, including for a snoozed promise. Change a payload or receipt, remove a proof or withdraw one during the write. Force a storage error, check that both the acknowledgement and completion roll back, and retry without another provider write. A second condition before or after a named plan must keep the promise open.

@@ -125,7 +125,11 @@ export async function bindDirectCompletion(
   const proofGuard = combined(context.guard,privacyGuard(owner,privacyRevision),
     ...(telegram?[telegramPairGuard(owner,telegram)]:[]),evidence.guard);
   if (!await eligible(proofGuard)) return unavailable;
-  return { plan, contextMessageRefs:context.contextMessageRefs, proofGuard };
+  // A provider write can prove its own effect, never a later reply or task completion.
+  const verified = evidence.verified && !contract.observation;
+  const url = verified ? (contract.receiptSource ? contract.receiptSource(evidence.action) : evidence.action.receipt?.url) : undefined;
+  return { plan, contextMessageRefs:context.contextMessageRefs, proofGuard, verified,
+    sources:url ? [{title:contract.sourceLabel,url}] : [] };
 }
 
 async function currentDirectEvidence(owner:string, conversationId:string, plan:SavedCompletionDirectAction, now:number) {
