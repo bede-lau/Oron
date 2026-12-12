@@ -998,3 +998,7 @@ The shared splitRead helper handles the database result size error for independe
 ### 12 December · Shell style ownership
 
 ExactSidebar owns the rail and account controls. ExactThinking renders agent activity. The app shell positions the notification stack and each Alert owns its actions. New variants can use those components and their scoped styles. Shared navigation, button and SVG rules also serve other surfaces.
+
+## History page ordering
+
+The conversation store orders conversations by updated time and ID, and messages by created time and ID. Older pages start strictly below the last emitted pair. The partial conversation index contains only conversation rows. Message paging keeps its owner, kind and thread index. Neither index grants access. The API still checks the owner and thread and computes the legacy attachment cutoff across the whole thread.

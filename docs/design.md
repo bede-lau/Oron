@@ -1309,3 +1309,7 @@ Check exact equality, scope filters, mixed currency scales and category privacy 
 ### 12 December · Shell style ownership
 
 Check the shell while moving between wide and narrow layouts, changing themes and toggling reduced motion. Exercise navigation, conversation selection and keyboard dismissal with both success and error alerts present. Compare geometry, focus, accessible names and computed styles after transitions settle. Check that mixed selector lists preserve specificity and rule order.
+
+## Verify older history pages
+
+Migrate an existing conversation and generate interleaved owners, threads and tied timestamps with IDs out of insertion order. Traverse each API to exhaustion and compare every ID with an independent ordering. Check that SQLite seeks the cursor and avoids a temporary sort. Exercise the compiled API on new, shallow and deep pages and compare complete body digests with the prior release. Retain invalid cursor and missing owner checks.

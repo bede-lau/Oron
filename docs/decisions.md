@@ -1362,3 +1362,7 @@ A read per hit repeated database trips within each ranked group. A join at initi
 ### 12 December · Shell style ownership
 
 Remove the earlier rail, banner and typing indicator styles after checking the current class producers and compiled client. Keeping generic classes such as `.account` and `.banner` would style unrelated future elements. Retain shared navigation rules and prune only the retired members of selector lists. The remaining `.chat-context button` preserves the specificity contributed by `.banner button` in the transition list.
+
+## Seek directly to the older history boundary
+
+Binding the same timestamp twice in separate OR branches prevented the deployed query planner from seeking past newer rows. Compare the ordered pair directly. The message index already includes the ID. The general owner and kind index leaves a temporary sort for tied conversation times. Add a partial index for conversation pages to avoid sorting arbitrarily large ties. This costs one extra index entry per conversation and maintenance when a chat moves, while leaving message inserts and unrelated kinds outside the index. Cursor encoding, API contracts, provider adapters, policy and dispatch remain unchanged.

@@ -1,0 +1,1 @@
+CREATE INDEX `records_conversation_page` ON `records` (`owner`,`updated_at`,`id`) WHERE kind='conversation';

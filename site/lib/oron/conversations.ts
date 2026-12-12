@@ -296,8 +296,8 @@ export function conversationStore(database: D1Database) {
     await ensureLegacy(owner);
     const boundary = cursor(before);
     const statement = database.prepare(`SELECT * FROM records WHERE owner=? AND kind='conversation'
-      ${boundary ? "AND (updated_at<? OR (updated_at=? AND id<?))" : ""} ORDER BY updated_at DESC,id DESC LIMIT 51`);
-    const rows = (await (boundary ? statement.bind(owner, boundary.time, boundary.time, boundary.id) : statement.bind(owner)).all<Row>()).results || [];
+      ${boundary ? "AND (updated_at,id)<(?,?)" : ""} ORDER BY updated_at DESC,id DESC LIMIT 51`);
+    const rows = (await (boundary ? statement.bind(owner, boundary.time, boundary.id) : statement.bind(owner)).all<Row>()).results || [];
     const hasMore = rows.length > 50;
     const visible = rows.slice(0, 50);
     const last = visible.at(-1);
@@ -317,8 +317,8 @@ export function conversationStore(database: D1Database) {
         CASE WHEN json_type(m.data,'$.unscopedContext') IS NULL AND m.created_at >= (SELECT created_at FROM attachment_cutoff)
           THEN json_set(m.data,'$.unscopedContext',json('true')) ELSE m.data END AS data
       FROM records m WHERE owner=? AND kind='message' AND m.data ->> '$.conversationId'=?
-      ${boundary ? "AND (created_at<? OR (created_at=? AND id<?))" : ""} ORDER BY created_at DESC,id DESC LIMIT ?`);
-    const pagination = boundary ? [boundary.time, boundary.time, boundary.id] : [];
+      ${boundary ? "AND (created_at,id)<(?,?)" : ""} ORDER BY created_at DESC,id DESC LIMIT ?`);
+    const pagination = boundary ? [boundary.time, boundary.id] : [];
     const rows = (await statement.bind(owner, id, owner, id, ...pagination, count + 1).all<Row>()).results || [];
     const visible = rows.slice(0, count);
     const oldest = visible.at(-1);
